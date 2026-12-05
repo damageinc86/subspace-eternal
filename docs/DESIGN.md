@@ -1655,3 +1655,11 @@ Design: `docs/superpowers/specs/2026-12-02-game-mode-graphics-design.md`.
   one bursts on the wall with the thin purple `empburst` ring (as zero's
   client), not the orange bomb explosion (test
   `repelled_emp_mine_bursts_on_the_wall`).
+
+## Map editor asset format ruling (owner, 2026-12-05)
+
+- Standard tilesets remain BMP, with the original 19 x 10 palette and legacy tile properties. Do not require conversion merely because a map is saved as ELV.
+- ETZ (Eternal Extended Tileset) is optional: save the tileset as ETZ only when the map uses the extended tileset function, whether for additional tile IDs or custom tile properties. Retain BMP support for ordinary tilesets. The existing ETZ prototype is a starting point, not the final property-aware schema.
+- Extended Graphics is independent of tilesets. Import legacy LVZ, browse all embedded PNG artwork, preserve supported image/animation/placement definitions, and allow pixel-level placement and editable properties including above/below ships (fly under/over). Rendering order and collision are independent. Save converted extended graphics as EGFX (Eternal Extended Graphics), not LVZ; report unsupported conversion details. Standalone PNG import is also planned.
+- ELV must associate the appropriate BMP or ETZ tileset and EGFX package(s). Using EGFX alone must not trigger ETZ conversion. Native save and legacy export must not silently discard unsupported data.
+- Tile property vocabulary and EGFX schema remain to be designed; do not change classic simulation physics by default.
