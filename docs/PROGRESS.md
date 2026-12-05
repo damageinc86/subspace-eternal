@@ -1030,3 +1030,5 @@ the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
 ## 2026-12-05 — Map editor asset architecture correction
 
 Owner clarified that ordinary tilesets stay BMP; ETZ is retained only for maps using additional tiles or custom tile properties through Extended Tileset. Legacy LVZ imports belong to an independent Extended Graphics browser and convert to native EGFX on native save. Record this ruling in DESIGN before further implementation. Existing ETZ atlas and ELV v5 association code need revision, not deletion. EGFX codec, full LVZ import, artwork placement/properties, and automatic BMP/ETZ selection remain pending. PR #2 remains draft and unmerged.
+
+Owner ruling: the official Eternal Level filename extension is `.elvl` (replacing prototype `.elv`). Continue reading earlier `.elv` files; new native saves use `.elvl`. Binary magic is unchanged.
