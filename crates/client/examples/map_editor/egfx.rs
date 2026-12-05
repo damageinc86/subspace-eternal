@@ -35,6 +35,83 @@ pub struct Package {
 }
 
 impl Package {
+    /// Import every PNG, including artwork not referenced by any placement.
+    /// Unresolved rendering semantics remain explicit rather than guessed.
+    pub fn import_lvz(bytes: &[u8]) -> Result<(Self, Vec<String>), String> {
+        let archive = crate::lvz::archive(bytes)?;
+        let mut package = Self {
+            source_lvz: bytes.to_vec(),
+            ..Self::default()
+        };
+        let mut warnings = Vec::new();
+        for (name, png) in archive.files {
+            if name.to_ascii_lowercase().ends_with(".png") {
+                package.add_png(name, png).map_err(str::to_owned)?;
+            } else {
+                warnings.push(format!("Non-PNG asset retained in original LVZ: {name}"));
+            }
+        }
+        for list in archive.lists {
+            for object in list.objects {
+                if object.id_and_kind & 1 == 0 {
+                    warnings.push(format!("Screen object {} retained in original LVZ", object.id_and_kind >> 1));
+                    continue;
+                }
+                let Some(picture) = list.pictures.get(usize::from(object.image)) else {
+                    warnings.push(format!("Missing picture definition for object {}", object.id_and_kind >> 1));
+                    continue;
+                };
+                let mut matches = package.artwork.iter().enumerate().filter(|(_, art)| art.name.eq_ignore_ascii_case(&picture.name));
+                let Some((artwork, _)) = matches.next() else {
+                    warnings.push(format!("Missing embedded PNG: {}", picture.name));
+                    continue;
+                };
+                if matches.next().is_some() {
+                    warnings.push(format!("Ambiguous artwork name: {}", picture.name));
+                    continue;
+                }
+                let mut raw = [0u8; 10];
+                raw[..2].copy_from_slice(&object.id_and_kind.to_le_bytes());
+                raw[2..4].copy_from_slice(&object.x.to_le_bytes());
+                raw[4..6].copy_from_slice(&object.y.to_le_bytes());
+                raw[6] = object.image;
+                raw[7] = object.layer;
+                raw[8..].copy_from_slice(&object.time_and_mode.to_le_bytes());
+                package.placements.push(Placement {
+                    id: (package.placements.len() + 1) as u32,
+                    artwork: artwork as u32,
+                    x: i32::from(object.x),
+                    y: i32::from(object.y),
+                    order: 2,
+                    opacity: 255,
+                    solid: false,
+                    frames_x: picture.frames_x.max(1) as u16,
+                    frames_y: picture.frames_y.max(1) as u16,
+                    frame_time: picture.frame_time.max(0) as u16,
+                    legacy: Some(raw),
+                });
+                warnings.push(format!("CLV{} object {}: confirm legacy coordinates, rendering order and activation mode", list.version, object.id_and_kind >> 1));
+            }
+        }
+        package.validate().map_err(str::to_owned)?;
+        Ok((package, warnings))
+    }
+
+    pub fn add_png(&mut self, name: String, png: Vec<u8>) -> Result<u32, &'static str> {
+        if self.artwork.len() >= MAX_ITEMS {
+            return Err("Too many artwork assets");
+        }
+        // Decode with the same resource limits as blueprint import.
+        super::blueprint::decode(&png).map_err(|_| "Invalid or oversized PNG")?;
+        let index = self.artwork.len() as u32;
+        self.artwork.push(Artwork { name, png });
+        if let Err(e) = self.validate() {
+            self.artwork.pop();
+            return Err(e);
+        }
+        Ok(index)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.artwork.len() > MAX_ITEMS || self.placements.len() > MAX_ITEMS {
             return Err("Too many EGFX items");
