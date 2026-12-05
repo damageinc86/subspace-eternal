@@ -553,9 +553,9 @@ async fn main() {
                 generation_edge = 1024;
                 generated = None;
             }
-            let style = ["Classic", "Industrial", "Station", "Arena"][usize::from(generation.style)];
+            let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress"][usize::from(generation.style)];
             if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
-                generation.style = (generation.style + 1) % 4;
+                generation.style = (generation.style + 1) % 8;
                 generated = None;
             }
             let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way"][usize::from(generation.symmetry)];
@@ -593,7 +593,7 @@ async fn main() {
             draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
             if generated.is_none() {
                 let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
-                if layout.connected() {
+                if layout.connected() || generation.style >= 4 {
                     generated = Some(layout.cells((0, 0), 1));
                 }
             }
