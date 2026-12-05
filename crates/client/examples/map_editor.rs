@@ -182,7 +182,7 @@ async fn main() {
     let mut autotile = false;
     let mut special_palette = false;
     let mut brush_radius = 0u16;
-    let mut mirror_brush = false;
+    let mut symmetry = 0u8;
     let mut last_brush = None;
     let mut brush_active = false;
     let mut clipboard: Option<selection::Clipboard> = None;
@@ -391,8 +391,9 @@ async fn main() {
                 15.0,
                 GREEN,
             );
-            if button(8.0, top + 366.0, 74.0, "Mirror", mirror_brush) {
-                mirror_brush = !mirror_brush;
+            let symmetry_name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
+            if button(8.0, top + 366.0, 74.0, symmetry_name, symmetry != 0) {
+                symmetry = (symmetry + 1) % 4;
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
@@ -688,7 +689,7 @@ async fn main() {
                         p,
                         brush_radius,
                         doc.edge(),
-                        mirror_brush,
+                        symmetry,
                     );
                     last_brush = Some(p);
                     let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
@@ -713,13 +714,7 @@ async fn main() {
                         };
                         doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
                     } else if let Some(a) = anchor.take() {
-                        let cells = match tool {
-                            1 => tools::line(a, p),
-                            6 => tools::rectangle(a, p, true),
-                            7 => tools::ellipse(a, p, false),
-                            8 => tools::ellipse(a, p, true),
-                            _ => tools::rectangle(a, p, false),
-                        };
+                        let cells = tools::shape(tool, a, p);
                         doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
                     } else {
                         anchor = Some(p);
@@ -768,6 +763,29 @@ async fn main() {
                 }
                 if grid && size >= 16.0 {
                     draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
+                }
+            }
+        }
+        if !preview && !ctrl && matches!(tool, 1 | 2 | 6 | 7 | 8)
+            && canvas.contains(vec2(mouse.0, mouse.1))
+        {
+            if let Some(a) = anchor {
+                let p = (
+                    (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
+                    (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
+                );
+                for (x, y) in tools::shape(tool, a, p) {
+                    let x = i32::from(x) - origin.0;
+                    let y = i32::from(y) - origin.1;
+                    if x >= 0 && x < cols && y >= 0 && y < rows {
+                        draw_rectangle(
+                            left + x as f32 * size,
+                            top + y as f32 * size,
+                            size,
+                            size,
+                            Color::new(0.0, 1.0, 0.85, 0.35),
+                        );
+                    }
                 }
             }
         }
