@@ -21,12 +21,21 @@ pub struct Entity {
     pub team: u16,
 }
 
+/// Authoring properties only; the simulation must explicitly opt in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Environment {
+    pub ambient: u8,
+    pub hazard: u8,
+    pub flags: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sector {
     pub id: u32,
     pub min: Position,
     pub max: Position,
     pub name: String,
+    pub environment: Environment,
 }
 
 #[derive(Clone)]
@@ -178,9 +187,12 @@ impl Document {
             }
             payload.extend_from_slice(&(sector.name.len() as u16).to_le_bytes());
             payload.extend_from_slice(sector.name.as_bytes());
+            payload.push(sector.environment.ambient);
+            payload.push(sector.environment.hazard);
+            payload.extend_from_slice(&sector.environment.flags.to_le_bytes());
         }
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -193,7 +205,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1..=3) {
+        if !matches!(version, 1..=4) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -218,7 +230,7 @@ impl Document {
         } else {
             (payload, &[][..])
         };
-        let (layers, extra) = if version == 3 {
+        let (layers, extra) = if version >= 3 {
             let mut rest = layers;
             let count = read_u32(&mut rest)? as usize;
             let length = count.checked_mul(7).ok_or("Layer count overflow")?;
@@ -256,7 +268,7 @@ impl Document {
             doc.records.clear();
             doc.changes = doc.tiles.clone();
         }
-        if version == 3 {
+        if version >= 3 {
             let mut rest = extra;
             let count = read_u32(&mut rest)?;
             if count > 65_536 {
@@ -286,7 +298,17 @@ impl Document {
                 let name = std::str::from_utf8(take(&mut rest, length)?)
                     .map_err(|_| "Invalid sector name")?
                     .to_owned();
-                doc.add_sector(Sector { id, min, max, name })?;
+                let environment = if version >= 4 {
+                    let values = take(&mut rest, 2)?;
+                    Environment {
+                        ambient: values[0],
+                        hazard: values[1],
+                        flags: read_u16(&mut rest)?,
+                    }
+                } else {
+                    Environment::default()
+                };
+                doc.add_sector(Sector { id, min, max, name, environment })?;
             }
             if !rest.is_empty() {
                 return Err("Unexpected ELV trailing data");
@@ -368,6 +390,7 @@ impl Document {
             min: (a.0.min(b.0), a.1.min(b.1)),
             max: (a.0.max(b.0), a.1.max(b.1)),
             name: format!("Sector {id}"),
+            environment: Environment::default(),
         })?;
         Ok(id)
     }
@@ -741,6 +764,7 @@ mod tests {
             min: (8, 8),
             max: (40, 50),
             name: "Hangar".into(),
+            environment: Environment::default(),
         };
         doc.add_entity(entity.clone()).unwrap();
         doc.add_sector(sector.clone()).unwrap();
@@ -802,6 +826,21 @@ mod tests {
         let mut restored = Document::parse_native(&doc.encode_native()).unwrap();
         restored.undo();
         assert_eq!(restored.entities().count(), 1);
+    }
+
+    #[test]
+    fn environment_properties_roundtrip_and_undo() {
+        let mut doc = Document::blank(512);
+        let id = doc.create_sector((1, 1), (9, 9)).unwrap();
+        let mut sector = doc.sectors[&id].clone();
+        sector.environment = Environment { ambient: 75, hazard: 2, flags: 3 };
+        doc.update_sector(sector.clone()).unwrap();
+        let restored = Document::parse_native(&doc.encode_native()).unwrap();
+        assert_eq!(restored.sectors[&id], sector);
+        doc.undo();
+        assert_eq!(doc.sectors[&id].environment, Environment::default());
+        doc.redo();
+        assert_eq!(doc.sectors[&id], sector);
     }
 
     #[test]
