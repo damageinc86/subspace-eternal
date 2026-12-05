@@ -10,6 +10,7 @@ enum History {
     Tiles(Vec<Edit>),
     Entity(u32, Option<Entity>, Option<Entity>),
     Sector(u32, Option<Sector>, Option<Sector>),
+    Metadata(Box<Metadata>, Box<Metadata>),
 }
 
 /// Stable document-local identity; kind is data, not executable game logic.
@@ -38,9 +39,53 @@ pub struct Sector {
     pub environment: Environment,
 }
 
+/// Portable, document-relative asset names; no paths are opened by the decoder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Metadata {
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub revision: String,
+    pub tileset: String,
+    pub objects: Vec<String>,
+}
+
+impl Metadata {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.title.len() > 255 || self.author.len() > 255
+            || self.description.len() > 4096 || self.revision.len() > 255
+            || self.objects.len() > 256
+        {
+            return Err("Metadata exceeds format limits");
+        }
+        if !self.tileset.is_empty() && !valid_asset(&self.tileset, ".etz") {
+            return Err("Invalid tileset asset name");
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        for name in &self.objects {
+            if !valid_asset(name, ".eob") || !unique.insert(name.to_ascii_lowercase()) {
+                return Err("Invalid or duplicate object asset name");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_asset(name: &str, suffix: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('/')
+        && name.ends_with(suffix)
+        && name.split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".."
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+}
+
 #[derive(Clone)]
 pub struct Document {
     edge: u16,
+    metadata: Metadata,
     native_layers: BTreeMap<(u8, Position), u16>,
     entities: BTreeMap<u32, Entity>,
     sectors: BTreeMap<u32, Sector>,
@@ -59,6 +104,7 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             edge: EDGE,
+            metadata: Metadata::default(),
             native_layers: BTreeMap::new(),
             entities: BTreeMap::new(),
             sectors: BTreeMap::new(),
@@ -115,6 +161,9 @@ impl Document {
             }
             next.paint((x as u16, y as u16), id);
         }
+        next.metadata = self.metadata.clone();
+        next.next_entity_id = self.next_entity_id;
+        next.next_sector_id = self.next_sector_id;
         next.undo.clear();
         *self = next;
         Ok(())
@@ -191,8 +240,15 @@ impl Document {
             payload.push(sector.environment.hazard);
             payload.extend_from_slice(&sector.environment.flags.to_le_bytes());
         }
+        for field in [&self.metadata.title, &self.metadata.author, &self.metadata.description, &self.metadata.revision, &self.metadata.tileset] {
+            write_string(&mut payload, field);
+        }
+        payload.extend_from_slice(&(self.metadata.objects.len() as u16).to_le_bytes());
+        for name in &self.metadata.objects {
+            write_string(&mut payload, name);
+        }
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&5u16.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -205,7 +261,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1..=4) {
+        if !matches!(version, 1..=5) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -310,12 +366,44 @@ impl Document {
                 };
                 doc.add_sector(Sector { id, min, max, name, environment })?;
             }
+            if version >= 5 {
+                let mut metadata = Metadata {
+                    title: read_string(&mut rest)?,
+                    author: read_string(&mut rest)?,
+                    description: read_string(&mut rest)?,
+                    revision: read_string(&mut rest)?,
+                    tileset: read_string(&mut rest)?,
+                    objects: Vec::new(),
+                };
+                let count = read_u16(&mut rest)?;
+                if count > 256 {
+                    return Err("Too many asset references");
+                }
+                for _ in 0..count {
+                    metadata.objects.push(read_string(&mut rest)?);
+                }
+                metadata.validate()?;
+                doc.metadata = metadata;
+            }
             if !rest.is_empty() {
                 return Err("Unexpected ELV trailing data");
             }
         }
         doc.undo.clear();
         Ok(doc)
+    }
+
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    pub fn update_metadata(&mut self, metadata: Metadata) -> Result<(), &'static str> {
+        metadata.validate()?;
+        if self.metadata != metadata {
+            let old = std::mem::replace(&mut self.metadata, metadata.clone());
+            self.record(History::Metadata(Box::new(old), Box::new(metadata)));
+        }
+        Ok(())
     }
 
     pub fn add_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
@@ -517,6 +605,9 @@ impl Document {
         if !self.entities.is_empty() || !self.sectors.is_empty() {
             return Err("Legacy export would lose native entities or sectors");
         }
+        if self.metadata != Metadata::default() {
+            return Err("Legacy export would lose native metadata or asset references");
+        }
         Ok(self.encode())
     }
 
@@ -567,6 +658,9 @@ impl Document {
                 } else {
                     self.entities.remove(id);
                 }
+            }
+            History::Metadata(old, new) => {
+                self.metadata = if forward { new.as_ref() } else { old.as_ref() }.clone();
             }
             History::Sector(id, old, new) => {
                 if let Some(value) = if forward { new } else { old } {
@@ -625,6 +719,18 @@ fn take<'a>(rest: &mut &'a [u8], length: usize) -> Result<&'a [u8], &'static str
     let value = rest.get(..length).ok_or("Truncated ELV section")?;
     *rest = &rest[length..];
     Ok(value)
+}
+
+fn write_string(bytes: &mut Vec<u8>, value: &str) {
+    bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(value.as_bytes());
+}
+
+fn read_string(rest: &mut &[u8]) -> Result<String, &'static str> {
+    let length = usize::from(read_u16(rest)?);
+    std::str::from_utf8(take(rest, length)?)
+        .map(str::to_owned)
+        .map_err(|_| "Invalid metadata UTF-8")
 }
 
 fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
@@ -841,6 +947,31 @@ mod tests {
         assert_eq!(doc.sectors[&id].environment, Environment::default());
         doc.redo();
         assert_eq!(doc.sectors[&id], sector);
+    }
+
+    #[test]
+    fn metadata_roundtrip_and_history() {
+        let mut doc = Document::blank(512);
+        let metadata = Metadata {
+            title: "Hangar 18".into(),
+            author: "Map designer".into(),
+            description: "A station".into(),
+            revision: "1.0".into(),
+            tileset: "tiles/station.etz".into(),
+            objects: vec!["objects/gate.eob".into()],
+        };
+        doc.update_metadata(metadata.clone()).unwrap();
+        assert!(doc.legacy_export().is_err());
+        assert_eq!(Document::parse_native(&doc.encode_native()).unwrap().metadata(), &metadata);
+        doc.undo();
+        assert_eq!(doc.metadata(), &Metadata::default());
+        doc.redo();
+        assert_eq!(doc.metadata(), &metadata);
+        let mut invalid = metadata.clone();
+        invalid.tileset = "../escape.etz".into();
+        assert!(doc.update_metadata(invalid).is_err());
+        doc.resize(1024).unwrap();
+        assert_eq!(doc.metadata(), &metadata);
     }
 
     #[test]
