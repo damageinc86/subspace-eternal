@@ -189,6 +189,8 @@ async fn main() {
     let mut selection_start: Option<document::Position> = None;
     let mut polygon: Vec<document::Position> = Vec::new();
     let mut polygon_closed = false;
+    let mut prefab_slot = 1u16;
+    let prefab_dir = output.parent().unwrap_or_else(|| std::path::Path::new(".")).join("prefabs");
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -585,6 +587,22 @@ async fn main() {
             continue;
         }
         if !preview && can_save {
+            if button(panel_x + 8.0, top + 430.0, 42.0, "-", false) {
+                prefab_slot = prefab_slot.saturating_sub(1).max(1);
+            }
+            if button(panel_x + 54.0, top + 430.0, 42.0, "+", false) {
+                prefab_slot = prefab_slot.saturating_add(1).min(999);
+            }
+            let prefab_path = prefab_dir.join(format!("prefab-{prefab_slot:03}.epf"));
+            draw_text(
+                &format!("EPF {prefab_slot:03} {}", if prefab_path.is_file() { "saved" } else { "empty" }),
+                panel_x + 102.0,
+                top + 449.0,
+                16.0,
+                GREEN,
+            );
+            let load_prefab = button(panel_x + 240.0, top + 430.0, 70.0, "Load", false);
+            let save_prefab = button(panel_x + 316.0, top + 430.0, 78.0, "Save", false);
             if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
                 if polygon_closed {
                     clipboard = selection::Clipboard::copy_polygon(&doc, layer, &polygon);
@@ -618,9 +636,9 @@ async fn main() {
                     }
                 }
             }
-            if ctrl && is_key_pressed(KeyCode::O) {
-                let target = output.with_extension("epf");
-                match std::fs::read(&target) {
+            if load_prefab || (ctrl && is_key_pressed(KeyCode::O)) {
+                let target = &prefab_path;
+                match std::fs::read(target) {
                     Ok(bytes) => match selection::Clipboard::parse(&bytes) {
                         Ok(clip) => {
                             clipboard = Some(clip);
@@ -644,14 +662,16 @@ async fn main() {
                     clip.mirror_vertical();
                     status = "Clipboard mirrored vertically".into();
                 }
-                if ctrl && is_key_pressed(KeyCode::B) {
+                if save_prefab || (ctrl && is_key_pressed(KeyCode::B)) {
                     use std::io::Write;
-                    let target = output.with_extension("epf");
-                    let result = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&target)
-                        .and_then(|mut file| file.write_all(&clip.encode()));
+                    let target = &prefab_path;
+                    let result = std::fs::create_dir_all(&prefab_dir).and_then(|()| {
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(target)
+                            .and_then(|mut file| file.write_all(&clip.encode()))
+                    });
                     status = match result {
                         Ok(()) => format!("Prefab saved: {}", target.display()),
                         Err(e) => format!("Prefab save failed: {e}"),
