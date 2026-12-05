@@ -13,7 +13,6 @@ use document::Document;
 use macroquad::prelude::*;
 use std::path::PathBuf;
 
-const BUILTIN: &[u8] = include_bytes!("../../../assets/maps/svs.lvl");
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
 const GREEN: Color = Color::new(0.40, 0.93, 0.35, 1.0);
 const PANEL: Color = Color::new(0.025, 0.055, 0.045, 1.0);
@@ -90,7 +89,7 @@ async fn main() {
                 Vec::new()
             }
         },
-        None => BUILTIN.to_vec(),
+        None => Vec::new(),
     };
     let mut doc = match Document::parse(&bytes) {
         Ok(doc) => doc,
@@ -102,13 +101,17 @@ async fn main() {
     let mut can_save = !status.starts_with("Open failed");
     let mut tex = texture(&bytes);
     let font = load_ttf_font_from_bytes(FONT).ok();
-    let mut origin = (480i32, 480i32);
+    let mut origin = (0i32, 0i32);
     let mut size = 16.0f32;
     let mut selected = 1u8;
     let mut anchor = None;
     let mut tool = 0u8;
     let mut seed = 1u32;
     let mut preview = false;
+    let mut generation_edge = 1024u16;
+    let mut previous_doc = None;
+    let mut generated = None;
+    let mut grid = true;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         for (key, mode) in [
@@ -120,13 +123,13 @@ async fn main() {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
                 anchor = None;
-                preview = false;
             }
         }
         if !ctrl && is_key_pressed(KeyCode::G) && can_save {
             preview = true;
             anchor = None;
             seed = seed.wrapping_add(1);
+            generated = None;
         }
         if is_key_pressed(KeyCode::Escape) {
             preview = false;
@@ -135,18 +138,20 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) {
             preview = false;
             anchor = None;
+            previous_doc = Some(doc);
             doc = Document::default();
+            origin = (0, 0);
             tex = texture(&[]);
             can_save = true;
             status = "New blank map | use a new output filename".into();
         }
-        if ctrl && is_key_pressed(KeyCode::Z) {
+        if !preview && ctrl && is_key_pressed(KeyCode::Z) {
             doc.undo();
         }
-        if ctrl && is_key_pressed(KeyCode::Y) {
+        if !preview && ctrl && is_key_pressed(KeyCode::Y) {
             doc.redo();
         }
-        if ctrl && is_key_pressed(KeyCode::S) && can_save {
+        if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
             use std::io::Write;
             let result = std::fs::OpenOptions::new()
                 .write(true)
@@ -158,13 +163,14 @@ async fn main() {
                 Err(e) => format!("Export failed: {e} (choose an unused output path)"),
             };
         }
-        let left = 208.0;
-        let top = 64.0;
-        let width = (screen_width() - left - 12.0).max(0.0);
+        let left = 90.0;
+        let top = 100.0;
+        let panel_x = (screen_width() - 414.0).max(left);
+        let width = (panel_x - left - 8.0).max(0.0);
         let height = (screen_height() - top - 50.0).max(0.0);
         let mouse = mouse_position();
-        let cols = (width / size).floor() as i32;
-        let rows = (height / size).floor() as i32;
+        let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
+        let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         let inside = canvas.contains(vec2(mouse.0, mouse.1));
         if inside {
@@ -192,10 +198,10 @@ async fn main() {
                 origin.1 += dy;
             }
         }
-        let cols = (width / size).floor() as i32;
-        let rows = (height / size).floor() as i32;
-        origin.0 = origin.0.clamp(0, (1024 - cols).max(0));
-        origin.1 = origin.1.clamp(0, (1024 - rows).max(0));
+        let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
+        let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
+        origin.0 = origin.0.clamp(0, (i32::from(doc.edge()) - cols).max(0));
+        origin.1 = origin.1.clamp(0, (i32::from(doc.edge()) - rows).max(0));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         clear_background(Color::new(0.015, 0.023, 0.025, 1.0));
         draw_rectangle(0.0, 0.0, screen_width(), 52.0, PANEL);
@@ -206,44 +212,117 @@ async fn main() {
             32.0,
             24,
         );
-        draw_rectangle(8.0, top, 190.0, height, PANEL);
-        draw_rectangle_lines(8.0, top, 190.0, height, 2.0, GRAY);
-        label(font.as_ref(), "TILE PALETTE", 16.0, top + 20.0, 16);
-        for n in 0..=255u16 {
-            let x = 16.0 + f32::from(n % 10) * 17.0;
-            let y = top + 32.0 + f32::from(n / 10) * 17.0;
-            if y + 16.0 > top + height {
-                break;
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let button = |x: f32, y: f32, w: f32, name: &str, active: bool| {
+            let r = Rect::new(x, y, w, 28.0);
+            draw_rectangle(x, y, w, 28.0, if active { DARKGREEN } else { PANEL });
+            draw_rectangle_lines(x, y, w, 28.0, 1.0, GRAY);
+            draw_text(name, x + 5.0, y + 19.0, 17.0, GREEN);
+            clicked && r.contains(vec2(mouse.0, mouse.1))
+        };
+        if button(8.0, 56.0, 65.0, "New", false) && !preview {
+            previous_doc = Some(doc);
+            doc = Document::default();
+            can_save = true;
+            origin = (0, 0);
+            anchor = None;
+        }
+        if button(78.0, 56.0, 110.0, "Canvas size", false) && !preview {
+            let edge = if doc.edge() == 512 { 1024 } else { 512 };
+            status = match doc.resize(edge) {
+                Ok(()) => format!("Canvas {edge}; resize clears history"),
+                Err(e) => e.into(),
+            };
+            anchor = None;
+        }
+        if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
+            if let Some(other) = previous_doc.take() {
+                previous_doc = Some(std::mem::replace(&mut doc, other));
+                anchor = None;
+                origin = (0, 0);
             }
-            let r = Rect::new(x, y, 16.0, 16.0);
-            tile(&tex, n as u8, x, y, 16.0);
+        }
+        if button(298.0, 56.0, 100.0, "Generate", preview) && can_save {
+            preview = true;
+            generated = None;
+            anchor = None;
+        }
+        if button(403.0, 56.0, 65.0, "Grid", grid) {
+            grid = !grid;
+        }
+        if button(473.0, 56.0, 65.0, "Undo", false) && !preview {
+            doc.undo();
+        }
+        if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
+            doc.redo();
+        }
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase"].iter().enumerate() {
+            if button(8.0, top + i as f32 * 34.0, 74.0, name, tool == i as u8) && !preview {
+                tool = i as u8;
+                anchor = None;
+            }
+        }
+        draw_rectangle(panel_x, top, 406.0, height, PANEL);
+        draw_rectangle_lines(panel_x, top, 406.0, height, 2.0, GRAY);
+        label(font.as_ref(), "ORIGINAL TILESET", panel_x + 8.0, top + 20.0, 16);
+        for n in 1..=190u16 {
+            let i = n - 1;
+            let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+            let y = top + 32.0 + f32::from(i / 19) * 20.0;
+            let r = Rect::new(x, y, 19.0, 19.0);
+            tile(&tex, n as u8, x, y, 19.0);
             if selected == n as u8 {
-                draw_rectangle_lines(x, y, 16.0, 16.0, 2.0, TEAL);
+                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
             }
-            if r.contains(vec2(mouse.0, mouse.1)) && is_mouse_button_pressed(MouseButton::Left) {
+            if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
                 selected = n as u8;
             }
         }
-        let generation = if preview {
-            let layout = generator::Layout::generate(seed, true);
-            let start = (
-                origin.0.min(1024 - generator::WIDTH as i32) as u16,
-                origin.1.min(1024 - generator::HEIGHT as i32) as u16,
-            );
-            let cells = layout.cells(start, 1);
-            if is_key_pressed(KeyCode::Enter) && layout.connected() {
-                doc.paint_many(cells.iter().copied());
-                preview = false;
-                status = format!("Generated seed {seed}; Ctrl+Z reverts");
+        label(font.as_ref(), "LEGACY SPECIAL IDS", panel_x + 8.0, top + 252.0, 14);
+        for n in 191..=255u16 {
+            let i = n - 191;
+            let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+            let y = top + 260.0 + f32::from(i / 19) * 20.0;
+            tile(&tex, n as u8, x, y, 19.0);
+            if selected == n as u8 {
+                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
             }
-            Some(
-                cells
-                    .into_iter()
-                    .collect::<std::collections::BTreeMap<_, _>>(),
-            )
-        } else {
-            None
-        };
+            if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
+                selected = n as u8;
+            }
+        }
+        if preview {
+            if button(panel_x + 8.0, top + 352.0, 120.0, "512 x 512", generation_edge == 512) {
+                generation_edge = 512;
+                generated = None;
+            }
+            if button(panel_x + 134.0, top + 352.0, 140.0, "1024 x 1024", generation_edge == 1024) {
+                generation_edge = 1024;
+                generated = None;
+            }
+            if generated.is_none() {
+                let layout = generator::Layout::generate(seed, true, usize::from(generation_edge));
+                if layout.connected() {
+                    generated = Some(layout.cells((0, 0), 1));
+                }
+            }
+            if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) {
+                seed = seed.wrapping_add(1);
+                generated = None;
+            }
+            let accept = button(panel_x + 134.0, top + 386.0, 140.0, "Create map", false)
+                || is_key_pressed(KeyCode::Enter);
+            if accept {
+                if let Some(cells) = generated.take() {
+                    previous_doc = Some(doc);
+                    doc = Document::blank(generation_edge);
+                    doc.paint_many(cells);
+                    preview = false;
+                    origin = (0, 0);
+                    status = format!("Generated seed {seed}; Other map returns to prior document");
+                }
+            }
+        }
         if canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
@@ -251,7 +330,9 @@ async fn main() {
             );
             if is_mouse_button_pressed(MouseButton::Middle) {
                 selected = doc.get(p);
-            } else if is_mouse_button_down(MouseButton::Right) {
+            } else if is_mouse_button_down(MouseButton::Right)
+                || (tool == 4 && is_mouse_button_down(MouseButton::Left))
+            {
                 doc.paint(p, 0);
             } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
                 doc.paint(p, selected);
@@ -276,30 +357,36 @@ async fn main() {
                 let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
                 let sx = left + x as f32 * size;
                 let sy = top + y as f32 * size;
-                let generated = generation.as_ref().and_then(|cells| cells.get(&p));
+
                 tile(
                     &tex,
-                    generated.copied().unwrap_or_else(|| doc.get(p)),
+                    doc.get(p),
                     sx,
                     sy,
                     size,
                 );
-                if generated.is_some() {
-                    draw_rectangle(sx, sy, size, size, Color::new(0.0, 0.6, 0.5, 0.14));
-                }
                 if anchor == Some(p) {
                     draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
                 }
-                if size >= 16.0 {
+                if grid && size >= 16.0 {
                     draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
+                }
+            }
+        }
+        if preview {
+            draw_rectangle(canvas.x, canvas.y, canvas.w, canvas.h, BLACK);
+            let scale = canvas.w.min(canvas.h) / f32::from(generation_edge);
+            if let Some(cells) = &generated {
+                for &((x, y), _) in cells {
+                    draw_rectangle(canvas.x + f32::from(x) * scale, canvas.y + f32::from(y) * scale, scale.max(1.0), scale.max(1.0), GREEN);
                 }
             }
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill"][usize::from(tool)];
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase"][usize::from(tool)];
         let hint = if preview {
-            format!("PREVIEW seed {seed}: Enter replaces tinted area; Esc cancels; G rerolls")
+            format!("GENERATOR seed {seed}: Enter creates independent map; Esc cancels")
         } else {
             format!("{tool_name} | {status}")
         };
