@@ -52,7 +52,12 @@ impl Layout {
         }
         let hub = (edge / 2, edge / 2);
         let hub_radius = if settings.style == 3 { edge / 10 } else { 20 };
-        layout.carve(hub.0 - hub_radius, hub.1 - hub_radius, 2 * hub_radius + 1, 2 * hub_radius + 1);
+        layout.carve(
+            hub.0 - hub_radius,
+            hub.1 - hub_radius,
+            2 * hub_radius + 1,
+            2 * hub_radius + 1,
+        );
         let mut previous = hub;
         let mut centers = vec![hub];
         let margin = corridor / 2 + 2;
@@ -65,19 +70,38 @@ impl Layout {
             };
             let (x, y) = if settings.style == 2 {
                 let quadrant = i % 4;
-                let cx = if quadrant & 1 == 0 { edge / 4 } else { 3 * edge / 4 };
-                let cy = if quadrant & 2 == 0 { edge / 4 } else { 3 * edge / 4 };
+                let cx = if quadrant & 1 == 0 {
+                    edge / 4
+                } else {
+                    3 * edge / 4
+                };
+                let cy = if quadrant & 2 == 0 {
+                    edge / 4
+                } else {
+                    3 * edge / 4
+                };
                 let spread = edge / 5;
                 (
-                    (cx - spread / 2 + random(spread)).saturating_sub(w / 2).clamp(margin, edge - w - margin),
-                    (cy - spread / 2 + random(spread)).saturating_sub(h / 2).clamp(margin, edge - h - margin),
+                    (cx - spread / 2 + random(spread))
+                        .saturating_sub(w / 2)
+                        .clamp(margin, edge - w - margin),
+                    (cy - spread / 2 + random(spread))
+                        .saturating_sub(h / 2)
+                        .clamp(margin, edge - h - margin),
                 )
             } else {
-                (margin + random(edge - w - 2 * margin), margin + random(edge - h - 2 * margin))
+                (
+                    margin + random(edge - w - 2 * margin),
+                    margin + random(edge - h - 2 * margin),
+                )
             };
             layout.carve(x, y, w, h);
             let center = (x + w / 2, y + h / 2);
-            let source = if settings.style == 2 || settings.style == 3 { hub } else { previous };
+            let source = if settings.style == 2 || settings.style == 3 {
+                hub
+            } else {
+                previous
+            };
             layout.connect(source, center, corridor);
             if settings.extra_routes && i > 1 {
                 layout.connect(centers[random(centers.len())], center, corridor);
@@ -103,7 +127,11 @@ impl Layout {
                         2 => (edge - 1 - y) * edge + x,
                         _ => (edge - 1 - y) * edge + edge - 1 - x,
                     };
-                    let open = if self.obstacles { self.open[a] && self.open[b] } else { self.open[a] || self.open[b] };
+                    let open = if self.obstacles {
+                        self.open[a] && self.open[b]
+                    } else {
+                        self.open[a] || self.open[b]
+                    };
                     self.open[a] = open;
                     self.open[b] = open;
                 }
@@ -113,13 +141,20 @@ impl Layout {
 
     // These styles use actual obstacle masks rather than enclosing every flight area.
     // A false cell is a wall; the outer canvas remains open.
-    fn architecture(&mut self, settings: Settings, corridor: usize, random: &mut impl FnMut(usize) -> usize) {
+    fn architecture(
+        &mut self,
+        settings: Settings,
+        corridor: usize,
+        random: &mut impl FnMut(usize) -> usize,
+    ) {
         let edge = self.edge;
         self.open.fill(true);
         let count = settings.rooms.clamp(4, 64);
         let grid = (1..=8).find(|n| n * n >= count).unwrap_or(8);
         let spacing = (edge - 32) / grid;
-        let max_size = (spacing.saturating_sub(corridor + 8)).max(12).min(spacing - 4);
+        let max_size = (spacing.saturating_sub(corridor + 8))
+            .max(12)
+            .min(spacing - 4);
         // Scale motifs, not individual wall tiles, to preserve their architectural grammar.
         let size = if settings.density == 0 {
             max_size
@@ -133,7 +168,11 @@ impl Layout {
             let jitter = (spacing - size).max(1);
             let x = bx + random(jitter);
             let y = by + random(jitter);
-            let style = if settings.style == 14 { 4 + random(10) as u8 } else { settings.style };
+            let style = if settings.style == 14 {
+                4 + random(10) as u8
+            } else {
+                settings.style
+            };
             match style {
                 4 => {
                     // Sparse open-space obstacles, with a small local mirrored motif.
@@ -147,8 +186,18 @@ impl Layout {
                     self.room_outline(x, y, size, size, corridor);
                     self.block(x + size / 2, y + 1, 1, size - 2);
                     self.block(x + 1, y + size / 2, size - 2, 1);
-                    self.carve(x + size / 2, y + size / 4, 1, (corridor / 2).min(size / 4).max(1));
-                    self.carve(x + size / 4, y + size / 2, (corridor / 2).min(size / 4).max(1), 1);
+                    self.carve(
+                        x + size / 2,
+                        y + size / 4,
+                        1,
+                        (corridor / 2).min(size / 4).max(1),
+                    );
+                    self.carve(
+                        x + size / 4,
+                        y + size / 2,
+                        (corridor / 2).min(size / 4).max(1),
+                        1,
+                    );
                     self.carve(x + size / 2, y + 3 * size / 4, 1, 1);
                     self.carve(x + 3 * size / 4, y + size / 2, 1, 1);
                 }
@@ -158,7 +207,13 @@ impl Layout {
                     self.block(x, y, half - 1, half - 1);
                     self.block(x + half + 1, y, size - half - 1, half - 1);
                     self.block(x, y + half + 1, half - 1, size - half - 1);
-                    self.room_outline(x + half + 1, y + half + 1, size - half - 1, size - half - 1, corridor);
+                    self.room_outline(
+                        x + half + 1,
+                        y + half + 1,
+                        size - half - 1,
+                        size - half - 1,
+                        corridor,
+                    );
                 }
                 8 => {
                     // Alternating maze baffles with generous turn-around space.
@@ -293,7 +348,9 @@ impl Layout {
         for y in 0..self.edge {
             for x in 0..self.edge {
                 let boundary = !self.open[y * self.edge + x]
-                    && (self.obstacles || neighbors(x, y, self.edge).any(|(nx, ny)| self.open[ny * self.edge + nx]));
+                    && (self.obstacles
+                        || neighbors(x, y, self.edge)
+                            .any(|(nx, ny)| self.open[ny * self.edge + nx]));
                 let px = usize::from(origin.0) + x;
                 let py = usize::from(origin.1) + y;
                 if boundary && px < 1024 && py < 1024 {
@@ -348,9 +405,21 @@ mod tests {
 
     #[test]
     fn rotation_and_density_controls() {
-        let settings = Settings { style: 4, symmetry: 4, density: 100, ..Settings::default() };
+        let settings = Settings {
+            style: 4,
+            symmetry: 4,
+            density: 100,
+            ..Settings::default()
+        };
         let sparse = Layout::generate(2003, 512, settings);
-        let dense = Layout::generate(2003, 512, Settings { density: 1000, ..settings });
+        let dense = Layout::generate(
+            2003,
+            512,
+            Settings {
+                density: 1000,
+                ..settings
+            },
+        );
         assert!(sparse.coverage() < dense.coverage());
         for i in 0..sparse.open.len() {
             assert_eq!(sparse.open[i], sparse.open[sparse.open.len() - 1 - i]);
@@ -362,7 +431,11 @@ mod tests {
         for edge in [512, 1024] {
             let mut results = Vec::new();
             for style in 4..15 {
-                let settings = Settings { style, symmetry: 0, ..Settings::default() };
+                let settings = Settings {
+                    style,
+                    symmetry: 0,
+                    ..Settings::default()
+                };
                 let a = Layout::generate(2003, edge, settings);
                 let b = Layout::generate(2003, edge, settings);
                 let cells = a.cells((0, 0), 1);
@@ -378,7 +451,14 @@ mod tests {
     #[test]
     fn presets_connected_and_four_way() {
         for style in 0..4 {
-            let settings = Settings { rooms: 16, corridor: 15, symmetry: 3, style, extra_routes: true, ..Settings::default() };
+            let settings = Settings {
+                rooms: 16,
+                corridor: 15,
+                symmetry: 3,
+                style,
+                extra_routes: true,
+                ..Settings::default()
+            };
             let a = Layout::generate(42, 512, settings);
             assert!(a.connected());
             for y in 0..512 {
