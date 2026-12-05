@@ -222,6 +222,7 @@ async fn main() {
     let mut entity_team = 0u16;
     let mut sector_start = None;
     let mut sector_resize = false;
+    let mut environment_view = false;
     let mut selected_entity: Option<u32> = None;
     let mut selected_sector: Option<u32> = None;
     let mut rename_buffer: Option<String> = None;
@@ -1553,6 +1554,35 @@ async fn main() {
                         selected_sector = None;
                         rename_buffer = None;
                     }
+                    if button(panel_x + 194.0, top + 566.0, 180.0, "Environment view", environment_view) {
+                        environment_view = !environment_view;
+                    }
+                    let mut environment = sector.environment;
+                    if button(panel_x + 8.0, top + 602.0, 180.0, &format!("Ambient {}", environment.ambient), false) {
+                        environment.ambient = match environment.ambient {
+                            0 => 25,
+                            25 => 50,
+                            50 => 75,
+                            75 => 100,
+                            _ => 0,
+                        };
+                    }
+                    if button(panel_x + 194.0, top + 602.0, 180.0, &format!("Hazard {}", environment.hazard), false) {
+                        environment.hazard = match environment.hazard {
+                            0..=2 => environment.hazard + 1,
+                            _ => 0,
+                        };
+                    }
+                    for bit in 0..4 {
+                        let flag = 1u16 << bit;
+                        if button(panel_x + 8.0 + bit as f32 * 94.0, top + 638.0, 88.0, &format!("Flag {}", bit + 1), environment.flags & flag != 0) {
+                            environment.flags ^= flag;
+                        }
+                    }
+                    if environment != sector.environment && selected_sector == Some(sector.id) {
+                        sector.environment = environment;
+                        status = doc.update_sector(sector.clone()).map_or_else(|e| e.into(), |_| "Environment authoring properties updated".into());
+                    }
                     if let Some(name) = &mut rename_buffer {
                         while let Some(ch) = get_char_pressed() {
                             if !ch.is_control() && name.len() + ch.len_utf8() <= 255 {
@@ -1582,7 +1612,18 @@ async fn main() {
                     let y = top + y0 as f32 * size;
                     let w = (x1 - x0) as f32 * size;
                     let h = (y1 - y0) as f32 * size;
-                    draw_rectangle(x, y, w, h, Color::new(0.15, 0.5, 0.9, 0.13));
+                    let tint = if environment_view {
+                        let ambient = f32::from(sector.environment.ambient.min(100)) / 100.0;
+                        match sector.environment.hazard {
+                            0 => Color::new(0.15 + ambient * 0.4, 0.5, 0.9, 0.16),
+                            1 => Color::new(0.8, 0.7, 0.1, 0.22),
+                            2 => Color::new(0.95, 0.4, 0.1, 0.25),
+                            _ => Color::new(0.9, 0.1, 0.1, 0.28),
+                        }
+                    } else {
+                        Color::new(0.15, 0.5, 0.9, 0.13)
+                    };
+                    draw_rectangle(x, y, w, h, tint);
                     draw_rectangle_lines(
                         x,
                         y,
@@ -1596,6 +1637,9 @@ async fn main() {
                         SKYBLUE,
                     );
                     draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
+                    if environment_view && h >= 34.0 && w >= 90.0 {
+                        draw_text(format!("A:{} H:{}", sector.environment.ambient, sector.environment.hazard), x + 3.0, y + 30.0, 13.0, WHITE);
+                    }
                 }
             }
             for entity in doc.entities() {
