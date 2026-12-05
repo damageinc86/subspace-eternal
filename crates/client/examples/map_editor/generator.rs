@@ -119,7 +119,8 @@ impl Layout {
             let jitter = (spacing - size).max(1);
             let x = bx + random(jitter);
             let y = by + random(jitter);
-            match settings.style {
+            let style = if settings.style == 14 { 4 + random(10) as u8 } else { settings.style };
+            match style {
                 4 => {
                     // Sparse open-space obstacles, with a small local mirrored motif.
                     let w = (size / 5).max(3);
@@ -144,6 +145,88 @@ impl Layout {
                     self.block(x + half + 1, y, size - half - 1, half - 1);
                     self.block(x, y + half + 1, half - 1, size - half - 1);
                     self.room_outline(x + half + 1, y + half + 1, size - half - 1, size - half - 1, corridor);
+                }
+                8 => {
+                    // Alternating maze baffles with generous turn-around space.
+                    self.room_outline(x, y, size, size, corridor);
+                    let lanes = (size / (corridor + 2)).clamp(2, 8);
+                    let step = size / lanes;
+                    let gap = corridor.min(size / 3).max(3);
+                    for lane in 1..lanes {
+                        let xx = x + lane * step;
+                        if lane % 2 == 0 {
+                            self.block(xx, y + 1, 1, size - gap - 1);
+                        } else {
+                            self.block(xx, y + gap, 1, size - gap - 1);
+                        }
+                        if settings.extra_routes {
+                            self.carve(xx, y + size / 2, 1, gap);
+                        }
+                    }
+                }
+                9 => {
+                    // Sports field: a long pitch, paired goal recesses and center markings as gaps.
+                    let h = (size * 2 / 3).max(8);
+                    self.room_outline(x, y, size, h, corridor);
+                    let goal = (h / 3).max(2);
+                    self.carve(x, y + (h - goal) / 2, 1, goal);
+                    self.carve(x + size - 1, y + (h - goal) / 2, 1, goal);
+                    self.block(x + size / 2, y + 1, 1, 2);
+                    self.block(x + size / 2, y + h - 3, 1, 2);
+                }
+                10 => {
+                    // Tournament courts deliberately sealed from the surrounding map.
+                    self.block(x, y, size, 1);
+                    self.block(x, y + size - 1, size, 1);
+                    self.block(x, y, 1, size);
+                    self.block(x + size - 1, y, 1, size);
+                    let post = (size / 8).max(2);
+                    for dx in [size / 4, 3 * size / 4] {
+                        self.block(x + dx, y + size / 2 - post / 2, 1, post);
+                    }
+                }
+                11 => {
+                    // Irregular planetary islands, built from overlapping elliptical masses.
+                    let radius = (size / 4).max(3);
+                    for _ in 0..4 {
+                        let cx = x + radius + random(size - 2 * radius);
+                        let cy = y + radius + random(size - 2 * radius);
+                        let ry = (radius / 2 + random(radius)).min(radius);
+                        for dy in 0..=2 * ry {
+                            for dx in 0..=2 * radius {
+                                let a = dx as i64 - radius as i64;
+                                let b = dy as i64 - ry as i64;
+                                let rx = radius as i64;
+                                let ry = ry as i64;
+                                if a * a * ry * ry + b * b * rx * rx <= rx * rx * ry * ry {
+                                    self.block(cx + dx - radius, cy + dy - ry as usize, 1, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                12 => {
+                    // Sector hubs: four satellite structures around an open central plaza.
+                    let side = (size / 3).max(4);
+                    for dx in [0, size - side] {
+                        for dy in [0, size - side] {
+                            self.room_outline(x + dx, y + dy, side, side, corridor);
+                        }
+                    }
+                }
+                13 => {
+                    // Infiltration: staggered internal partitions and offset access.
+                    self.room_outline(x, y, size, size, corridor);
+                    let gate = corridor.min(size / 3).max(2);
+                    for k in 1..4 {
+                        let yy = y + k * size / 4;
+                        self.block(x + 1, yy, size - 2, 1);
+                        let offset = if k % 2 == 0 { size / 4 } else { size / 2 };
+                        self.carve(x + offset, yy, gate.min(size - offset - 1), 1);
+                        if settings.extra_routes {
+                            self.carve(x + 1, yy, gate, 1);
+                        }
+                    }
                 }
                 _ => {
                     // Fortified sectors: nested defensive walls and offset gateways.
@@ -248,7 +331,7 @@ mod tests {
     fn archive_styles_have_distinct_obstacle_geometry() {
         for edge in [512, 1024] {
             let mut results = Vec::new();
-            for style in 4..8 {
+            for style in 4..15 {
                 let settings = Settings { style, symmetry: 0, ..Settings::default() };
                 let a = Layout::generate(2003, edge, settings);
                 let b = Layout::generate(2003, edge, settings);
