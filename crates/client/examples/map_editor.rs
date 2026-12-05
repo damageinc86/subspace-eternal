@@ -685,7 +685,12 @@ async fn main() {
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
             if ctrl && is_key_pressed(KeyCode::U) {
-                if let Some((a, b)) = selected_area {
+                if polygon_closed {
+                    status = match selection::Clipboard::move_polygon(&mut doc, layer, &mut polygon, p) {
+                        Ok(()) => "Polygon moved".into(),
+                        Err(e) => e.into(),
+                    };
+                } else if let Some((a, b)) = selected_area {
                     status = match selection::Clipboard::move_area(&mut doc, layer, a, b, p) {
                         Ok(()) => {
                             selected_area = Some((
@@ -728,8 +733,8 @@ async fn main() {
                     } else {
                         selection_start = Some(p);
                         selected_area = None;
-            polygon.clear();
-            polygon_closed = false;
+                        polygon.clear();
+                        polygon_closed = false;
                     }
                 }
             } else if is_mouse_button_pressed(MouseButton::Middle) {
@@ -778,7 +783,7 @@ async fn main() {
                         };
                         doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
                     } else if let Some(a) = anchor.take() {
-                        let cells = tools::shape(tool, a, p);
+                        let cells = tools::shape(tool, a, p, doc.edge(), symmetry);
                         doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
                     } else {
                         anchor = Some(p);
@@ -841,7 +846,7 @@ async fn main() {
                     (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                     (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
                 );
-                for (x, y) in tools::shape(tool, a, p) {
+                for (x, y) in tools::shape(tool, a, p, doc.edge(), symmetry) {
                     let x = i32::from(x) - origin.0;
                     let y = i32::from(y) - origin.1;
                     if x >= 0 && x < cols && y >= 0 && y < rows {
