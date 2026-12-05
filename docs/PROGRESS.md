@@ -1022,3 +1022,7 @@ the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
 - Follow-up: blank 1024 startup, bounded 512/1024 documents, centered 512 legacy export, center-preserving resize that rejects cropping or imported legacy records, right-docked 19x10 palette, separate numeric legacy IDs, clickable tools, grid toggle and separate full-canvas generation preview with independent second document.
 - Limitations: two document slots only; generator is an in-window workspace, not a separate OS window; no native format or extended graphical IDs yet; resize clears history and only uses center anchor. Export uses the existing command-line output path and refuses overwrites. Generation checks floor connectivity only; no ship clearance. New code requires CI and owner testing. No simulation changes.
 - Follow-up PR targets feature/map-editor-foundation, not main; keep open for independent review.
+
+## 2026-12-05 — Eternal formats
+
+- Owner approved .elv, .etz, .epf, .eob, .egm, .ear, .ezn, .ebt; icons deferred. Added provisional ELV v1 envelope, native canvas size, payload CRC, open/save and separate LVL export. See docs/ETERNAL-FORMATS.md. Tests written, validation pending; native layers and extended IDs not implemented. PR #2 remains unmerged.
