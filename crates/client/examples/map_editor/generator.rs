@@ -96,7 +96,10 @@ impl Layout {
             seen[i] = true;
             stack.extend(neighbors(x, y));
         }
-        self.open.iter().zip(seen).all(|(&open, visited)| !open || visited)
+        self.open
+            .iter()
+            .zip(seen)
+            .all(|(&open, visited)| !open || visited)
     }
 }
 
@@ -124,10 +127,7 @@ mod tests {
             assert!(a.connected());
             for y in 0..HEIGHT {
                 for x in 0..WIDTH {
-                    assert_eq!(
-                        a.open[y * WIDTH + x],
-                        a.open[y * WIDTH + WIDTH - 1 - x]
-                    );
+                    assert_eq!(a.open[y * WIDTH + x], a.open[y * WIDTH + WIDTH - 1 - x]);
                 }
             }
         }
