@@ -110,10 +110,20 @@ impl Clipboard {
             .chunks_exact(2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
+        let mask = if version == 1 {
+            vec![true; count]
+        } else {
+            let raw = &bytes[10 + count * 2..];
+            if raw.iter().any(|&v| v > 1) {
+                return Err("Invalid prefab mask");
+            }
+            raw.iter().map(|&v| v == 1).collect()
+        };
         Ok(Self {
             width,
             height,
             cells,
+            mask,
         })
     }
 
