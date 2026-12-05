@@ -6,6 +6,8 @@ mod art;
 mod document;
 #[path = "map_editor/generator.rs"]
 mod generator;
+#[path = "map_editor/tileset.rs"]
+mod tileset;
 #[path = "map_editor/tools.rs"]
 mod tools;
 
@@ -58,6 +60,31 @@ fn tile(tex: &Texture2D, id: u8, x: f32, y: f32, size: f32) {
             draw_text(&id.to_string(), x + 1.0, y + size - 3.0, 12.0, WHITE);
         }
     }
+}
+
+fn extension_tile(
+    atlas: &tileset::Extension,
+    tex: &Texture2D,
+    id: u16,
+    x: f32,
+    y: f32,
+    size: f32,
+) -> bool {
+    let Some((sx, sy)) = atlas.rect(id) else {
+        return false;
+    };
+    draw_texture_ex(
+        tex,
+        x,
+        y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(size, size)),
+            source: Some(Rect::new(f32::from(sx), f32::from(sy), 16.0, 16.0)),
+            ..Default::default()
+        },
+    );
+    true
 }
 
 fn label(font: Option<&Font>, text: &str, x: f32, y: f32, size: u16) {
@@ -120,6 +147,31 @@ async fn main() {
     let mut generation_edge = 1024u16;
     let mut previous_doc = None;
     let mut generated = None;
+    let extension = std::env::args_os().nth(3).and_then(|path| {
+        match std::fs::read(path) {
+            Ok(bytes) => match tileset::Extension::parse(&bytes) {
+                Ok(atlas) => Some(atlas),
+                Err(e) => {
+                    status = format!("ETZ load failed: {e}");
+                    None
+                }
+            },
+            Err(e) => {
+                status = format!("ETZ read failed: {e}");
+                None
+            }
+        }
+    });
+    let extension_tex = extension.as_ref().map(|atlas| {
+        let tex = Texture2D::from_rgba8(
+            tileset::COLUMNS * tileset::TILE,
+            atlas.rows * tileset::TILE,
+            &atlas.pixels,
+        );
+        tex.set_filter(FilterMode::Nearest);
+        tex
+    });
+    let mut extension_row = 0u16;
     let mut grid = true;
     let mut layer = 0u8;
     let mut native_id = 256u16;
@@ -317,6 +369,31 @@ async fn main() {
                 selected = n as u8;
             }
         }
+        if let (Some(atlas), Some(atlas_tex)) = (&extension, &extension_tex) {
+            label(font.as_ref(), "ETERNAL EXTENSION", panel_x + 8.0, top + 252.0, 14);
+            if button(panel_x + 300.0, top + 234.0, 42.0, "Up", false) {
+                extension_row = extension_row.saturating_sub(1);
+            }
+            if button(panel_x + 346.0, top + 234.0, 50.0, "Dn", false) {
+                extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(4));
+            }
+            for row in extension_row..(extension_row + 4).min(atlas.rows) {
+                for col in 0..tileset::COLUMNS {
+                    let id = tileset::FIRST_NATIVE + row * tileset::COLUMNS + col;
+                    let x = panel_x + 8.0 + f32::from(col) * 20.0;
+                    let y = top + 266.0 + f32::from(row - extension_row) * 20.0;
+                    extension_tile(atlas, atlas_tex, id, x, y, 19.0);
+                    if layer != 0 && native_id == id {
+                        draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                    }
+                    if clicked && !preview && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1)) {
+                        native_id = id;
+                        layer = 1;
+                        anchor = None;
+                    }
+                }
+            }
+        } else {
         label(
             font.as_ref(),
             "LEGACY SPECIAL IDS",
@@ -335,6 +412,7 @@ async fn main() {
             if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
                 selected = n as u8;
             }
+        }
         }
         if !preview {
             for (i, name) in ["Legacy", "Art", "Overlay", "Collision"].iter().enumerate() {
@@ -462,7 +540,9 @@ async fn main() {
                 let sy = top + y as f32 * size;
 
                 tile(&tex, doc.get(p), sx, sy, size);
-                if layer != 0 && doc.layer_tile(layer, p) != 0 {
+                let id = doc.layer_tile(layer, p);
+                let drawn = layer != 0 && extension.as_ref().zip(extension_tex.as_ref()).is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size));
+                if layer != 0 && id != 0 && !drawn {
                     draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                     if size >= 16.0 {
                         draw_text(
