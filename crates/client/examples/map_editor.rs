@@ -215,6 +215,9 @@ async fn main() {
     let mut extension_row = 0u16;
     let mut grid = true;
     let mut layer = 0u8;
+    let mut entity_kind = 1u16;
+    let mut entity_team = 0u16;
+    let mut sector_start = None;
     let mut native_id = 256u16;
     let mut autotile = false;
     let mut special_palette = false;
@@ -250,6 +253,8 @@ async fn main() {
             (KeyCode::E, 7),
             (KeyCode::Q, 8),
             (KeyCode::K, 9),
+            (KeyCode::J, 10),
+            (KeyCode::U, 11),
         ] {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
@@ -276,6 +281,7 @@ async fn main() {
         if is_key_pressed(KeyCode::Escape) {
             preview = false;
             anchor = None;
+            sector_start = None;
             selection_start = None;
             selected_area = None;
             polygon.clear();
@@ -422,7 +428,7 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval", "Polygon"]
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval", "Polygon", "Entity", "Sector"]
             .iter()
             .enumerate()
         {
@@ -943,6 +949,25 @@ async fn main() {
                         Err(e) => e.into(),
                     };
                 }
+            } else if tool == 10 && !ctrl {
+                if clicked {
+                    status = match doc.place_entity(entity_kind, p, entity_team) {
+                        Ok(id) => format!("Entity {id} placed (type {entity_kind}, team {entity_team})"),
+                        Err(e) => e.into(),
+                    };
+                }
+            } else if tool == 11 && !ctrl {
+                if clicked {
+                    if let Some(a) = sector_start.take() {
+                        status = match doc.create_sector(a, p) {
+                            Ok(id) => format!("Sector {id} created"),
+                            Err(e) => e.into(),
+                        };
+                    } else {
+                        sector_start = Some(p);
+                        status = "Select opposite sector corner".into();
+                    }
+                }
             } else if tool == 9 && !ctrl {
                 if clicked {
                     if polygon_closed {
@@ -1072,6 +1097,52 @@ async fn main() {
                 }
             }
         }
+        if !preview {
+            if tool == 10 {
+                if button(panel_x + 8.0, top + 470.0, 180.0, &format!("Entity type {entity_kind}"), false) {
+                    entity_kind = entity_kind % 8 + 1;
+                }
+                if button(panel_x + 194.0, top + 470.0, 180.0, &format!("Team {entity_team}"), false) {
+                    entity_team = (entity_team + 1) % 9;
+                }
+            }
+            for sector in doc.sectors() {
+                let x0 = (i32::from(sector.min.0) - origin.0).max(0);
+                let y0 = (i32::from(sector.min.1) - origin.1).max(0);
+                let x1 = (i32::from(sector.max.0) + 1 - origin.0).min(cols);
+                let y1 = (i32::from(sector.max.1) + 1 - origin.1).min(rows);
+                if x1 > x0 && y1 > y0 {
+                    let x = left + x0 as f32 * size;
+                    let y = top + y0 as f32 * size;
+                    let w = (x1 - x0) as f32 * size;
+                    let h = (y1 - y0) as f32 * size;
+                    draw_rectangle(x, y, w, h, Color::new(0.15, 0.5, 0.9, 0.13));
+                    draw_rectangle_lines(x, y, w, h, 1.0, SKYBLUE);
+                    draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
+                }
+            }
+            for entity in doc.entities() {
+                let x = i32::from(entity.position.0) - origin.0;
+                let y = i32::from(entity.position.1) - origin.1;
+                if x >= 0 && y >= 0 && x < cols && y < rows {
+                    let sx = left + (x as f32 + 0.5) * size;
+                    let sy = top + (y as f32 + 0.5) * size;
+                    draw_circle(sx, sy, (size * 0.35).max(2.0), GOLD);
+                    if size >= 16.0 {
+                        draw_text(&entity.kind.to_string(), sx - 3.0, sy + 4.0, 12.0, BLACK);
+                    }
+                }
+            }
+            if tool == 11 {
+                if let Some(a) = sector_start {
+                    let x = i32::from(a.0) - origin.0;
+                    let y = i32::from(a.1) - origin.1;
+                    if x >= 0 && y >= 0 && x < cols && y < rows {
+                        draw_rectangle_lines(left + x as f32 * size, top + y as f32 * size, size, size, 2.0, SKYBLUE);
+                    }
+                }
+            }
+        }
         if !preview && !ctrl && matches!(tool, 1 | 2 | 6 | 7 | 8)
             && canvas.contains(vec2(mouse.0, mouse.1))
         {
@@ -1172,7 +1243,7 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon"][usize::from(tool)];
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon", "Entity", "Sector"][usize::from(tool)];
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
