@@ -157,6 +157,8 @@ async fn main() {
     let mut generated = None;
     let mut clearance_radius = 1usize;
     let mut validation_report: Option<validation::Report> = None;
+    let mut navigation_texture: Option<Texture2D> = None;
+    let mut show_navigation = false;
     let extension = std::env::args_os()
         .nth(3)
         .and_then(|path| match std::fs::read(path) {
@@ -619,9 +621,17 @@ async fn main() {
                 }
             }
             if validation_report.is_none() {
+                navigation_texture = None;
                 if let Some(cells) = &generated {
-                    validation_report = Some(validation::analyze(usize::from(generation_edge), cells, clearance_radius));
+                    let report = validation::analyze(usize::from(generation_edge), cells, clearance_radius);
+                    let overlay = Texture2D::from_rgba8(generation_edge, generation_edge, &report.pixels);
+                    overlay.set_filter(FilterMode::Nearest);
+                    navigation_texture = Some(overlay);
+                    validation_report = Some(report);
                 }
+            }
+            if button(panel_x + 8.0, top + 557.0, 180.0, "Navigation overlay", show_navigation) {
+                show_navigation = !show_navigation;
             }
             if let Some(report) = &validation_report {
                 let accessible = 100.0 * report.navigable as f32 / report.free.max(1) as f32;
@@ -629,6 +639,11 @@ async fn main() {
                 draw_text(&format!("Walls: {} | Free: {}", report.walls, report.free), panel_x + 8.0, top + 584.0, 16.0, GREEN);
                 draw_text(&format!("Clearance: {:.1}% | Regions: {}", accessible, report.regions), panel_x + 8.0, top + 604.0, 16.0, GREEN);
                 draw_text(&format!("Largest region: {:.1}% | Narrow: {}", largest, report.narrow), panel_x + 8.0, top + 624.0, 16.0, GREEN);
+                draw_text(&format!("Pinch candidates: {}", report.pinch_candidates), panel_x + 8.0, top + 644.0, 16.0, GREEN);
+                if show_navigation {
+                    draw_text("Gray: wall | Red: blocked | Gold: pinch", panel_x + 8.0, top + 664.0, 14.0, LIGHTGRAY);
+                    draw_text("Other colors: separate flight regions", panel_x + 8.0, top + 682.0, 14.0, LIGHTGRAY);
+                }
             }
             if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
                 seed = seed.wrapping_add(1);
@@ -978,7 +993,20 @@ async fn main() {
         if preview {
             draw_rectangle(canvas.x, canvas.y, canvas.w, canvas.h, BLACK);
             let scale = canvas.w.min(canvas.h) / f32::from(generation_edge);
-            if let Some(cells) = &generated {
+            if show_navigation && generated.is_some() && navigation_texture.is_some() {
+                if let Some(overlay) = &navigation_texture {
+                    draw_texture_ex(
+                        overlay,
+                        canvas.x,
+                        canvas.y,
+                        WHITE,
+                        DrawTextureParams {
+                            dest_size: Some(vec2(f32::from(generation_edge) * scale, f32::from(generation_edge) * scale)),
+                            ..Default::default()
+                        },
+                    );
+                }
+            } else if let Some(cells) = &generated {
                 for &((x, y), _) in cells {
                     draw_rectangle(
                         canvas.x + f32::from(x) * scale,
