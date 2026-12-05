@@ -65,7 +65,7 @@ fn tile(tex: &Texture2D, id: u8, x: f32, y: f32, size: f32) {
     if id != 0 {
         draw_rectangle(x, y, size, size, Color::new(0.32, 0.22, 0.08, 1.0));
         if size >= 16.0 {
-            draw_text(&id.to_string(), x + 1.0, y + size - 3.0, 12.0, WHITE);
+            draw_text(id.to_string(), x + 1.0, y + size - 3.0, 12.0, WHITE);
         }
     }
 }
@@ -483,7 +483,7 @@ async fn main() {
                 brush_radius = (brush_radius + 1).min(7);
             }
             draw_text(
-                &format!("Brush {}", brush_radius * 2 + 1),
+                format!("Brush {}", brush_radius * 2 + 1),
                 8.0,
                 top + 390.0,
                 15.0,
@@ -611,7 +611,7 @@ async fn main() {
                     autotile = !autotile;
                 }
                 draw_text(
-                    &format!("Native ID {native_id}"),
+                    format!("Native ID {native_id}"),
                     panel_x + 120.0,
                     top + 405.0,
                     18.0,
@@ -652,7 +652,7 @@ async fn main() {
                     generated = None;
                 }
                 draw_text(
-                    &format!("Threshold {}", blueprint_threshold),
+                    format!("Threshold {}", blueprint_threshold),
                     panel_x + 166.0,
                     top + 441.0,
                     16.0,
@@ -837,14 +837,14 @@ async fn main() {
                     }
                 }
                 draw_text(
-                    &format!("Rooms {}", generation.rooms),
+                    format!("Rooms {}", generation.rooms),
                     panel_x + 48.0,
                     top + 477.0,
                     17.0,
                     GREEN,
                 );
                 draw_text(
-                    &format!("Width {}", generation.corridor),
+                    format!("Width {}", generation.corridor),
                     panel_x + 248.0,
                     top + 477.0,
                     17.0,
@@ -863,7 +863,7 @@ async fn main() {
                 if button(panel_x + 200.0, top + 494.0, 90.0, "Lock seed", seed_locked) {
                     seed_locked = !seed_locked;
                 }
-                draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
+                draw_text(seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
                 if button(
                     panel_x + 8.0,
                     top + 530.0,
@@ -1009,14 +1009,14 @@ async fn main() {
                 let accessible = 100.0 * report.navigable as f32 / report.free.max(1) as f32;
                 let largest = 100.0 * report.largest as f32 / report.navigable.max(1) as f32;
                 draw_text(
-                    &format!("Walls: {} | Free: {}", report.walls, report.free),
+                    format!("Walls: {} | Free: {}", report.walls, report.free),
                     panel_x + 8.0,
                     top + 584.0,
                     16.0,
                     GREEN,
                 );
                 draw_text(
-                    &format!(
+                    format!(
                         "Clearance: {:.1}% | Regions: {}",
                         accessible, report.regions
                     ),
@@ -1026,7 +1026,7 @@ async fn main() {
                     GREEN,
                 );
                 draw_text(
-                    &format!(
+                    format!(
                         "Largest region: {:.1}% | Narrow: {}",
                         largest, report.narrow
                     ),
@@ -1036,7 +1036,7 @@ async fn main() {
                     GREEN,
                 );
                 draw_text(
-                    &format!(
+                    format!(
                         "Pinch: {} | Critical: {}",
                         report.pinch_candidates, report.critical_tiles
                     ),
@@ -1111,7 +1111,7 @@ async fn main() {
             }
             let prefab_path = prefab_dir.join(format!("prefab-{prefab_slot:03}.epf"));
             draw_text(
-                &format!(
+                format!(
                     "EPF {prefab_slot:03} {}",
                     if prefab_path.is_file() {
                         "saved"
@@ -1408,7 +1408,7 @@ async fn main() {
                     draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                     if size >= 16.0 {
                         draw_text(
-                            &doc.layer_tile(layer, p).to_string(),
+                            doc.layer_tile(layer, p).to_string(),
                             sx,
                             sy + size - 2.0,
                             10.0,
@@ -1464,7 +1464,7 @@ async fn main() {
                     .cloned();
                 if let Some(mut entity) = entity {
                     draw_text(
-                        &format!(
+                        format!(
                             "Entity #{} at {}, {}",
                             entity.id, entity.position.0, entity.position.1
                         ),
@@ -1497,7 +1497,7 @@ async fn main() {
                     .cloned();
                 if let Some(mut sector) = sector {
                     draw_text(
-                        &format!(
+                        format!(
                             "#{} {}",
                             sector.id,
                             rename_buffer.as_deref().unwrap_or(&sector.name)
@@ -1577,7 +1577,7 @@ async fn main() {
                         draw_circle_lines(sx, sy, (size * 0.48).max(3.0), 2.0, WHITE);
                     }
                     if size >= 16.0 {
-                        draw_text(&entity.kind.to_string(), sx - 3.0, sy + 4.0, 12.0, BLACK);
+                        draw_text(entity.kind.to_string(), sx - 3.0, sy + 4.0, 12.0, BLACK);
                     }
                 }
             }
