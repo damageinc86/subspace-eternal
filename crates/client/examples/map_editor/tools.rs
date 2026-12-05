@@ -97,14 +97,31 @@ pub fn stroke(a: Position, b: Position, radius: u16, edge: u16, symmetry: u8) ->
 }
 
 /// Use the same rasterization for previews and committed shapes.
-pub fn shape(tool: u8, a: Position, b: Position) -> Vec<Position> {
-    match tool {
+pub fn shape(tool: u8, a: Position, b: Position, edge: u16, symmetry: u8) -> Vec<Position> {
+    let original = match tool {
         1 => line(a, b),
         6 => rectangle(a, b, true),
         7 => ellipse(a, b, false),
         8 => ellipse(a, b, true),
         _ => rectangle(a, b, false),
+    };
+    if symmetry == 0 {
+        return original;
     }
+    let mut cells = std::collections::BTreeSet::new();
+    for (x, y) in original {
+        cells.insert((x, y));
+        if symmetry & 1 != 0 {
+            cells.insert((edge - 1 - x, y));
+        }
+        if symmetry & 2 != 0 {
+            cells.insert((x, edge - 1 - y));
+        }
+        if symmetry & 3 == 3 {
+            cells.insert((edge - 1 - x, edge - 1 - y));
+        }
+    }
+    cells.into_iter().collect()
 }
 
 pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
@@ -188,6 +205,16 @@ mod tests {
         assert!(brush.contains(&(511, 0)));
         assert!(brush.contains(&(511, 511)));
         assert!(brush.contains(&(0, 511)));
+    }
+
+    #[test]
+    fn geometric_symmetry_matches_four_quadrants() {
+        let cells = shape(6, (1, 2), (3, 4), 512, 3);
+        assert_eq!(cells.len(), 36);
+        assert!(cells.contains(&(1, 2)));
+        assert!(cells.contains(&(510, 2)));
+        assert!(cells.contains(&(1, 509)));
+        assert!(cells.contains(&(510, 509)));
     }
 
     #[test]
