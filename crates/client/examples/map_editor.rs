@@ -147,8 +147,9 @@ async fn main() {
     let mut generation_edge = 1024u16;
     let mut previous_doc = None;
     let mut generated = None;
-    let extension = std::env::args_os().nth(3).and_then(|path| {
-        match std::fs::read(path) {
+    let extension = std::env::args_os()
+        .nth(3)
+        .and_then(|path| match std::fs::read(path) {
             Ok(bytes) => match tileset::Extension::parse(&bytes) {
                 Ok(atlas) => Some(atlas),
                 Err(e) => {
@@ -160,8 +161,7 @@ async fn main() {
                 status = format!("ETZ read failed: {e}");
                 None
             }
-        }
-    });
+        });
     let extension_tex = extension.as_ref().map(|atlas| {
         let tex = Texture2D::from_rgba8(
             tileset::COLUMNS * tileset::TILE,
@@ -370,7 +370,13 @@ async fn main() {
             }
         }
         if let (Some(atlas), Some(atlas_tex)) = (&extension, &extension_tex) {
-            label(font.as_ref(), "ETERNAL EXTENSION", panel_x + 8.0, top + 252.0, 14);
+            label(
+                font.as_ref(),
+                "ETERNAL EXTENSION",
+                panel_x + 8.0,
+                top + 252.0,
+                14,
+            );
             if button(panel_x + 300.0, top + 234.0, 42.0, "Up", false) {
                 extension_row = extension_row.saturating_sub(1);
             }
@@ -386,7 +392,10 @@ async fn main() {
                     if layer != 0 && native_id == id {
                         draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
                     }
-                    if clicked && !preview && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1)) {
+                    if clicked
+                        && !preview
+                        && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                    {
                         native_id = id;
                         layer = 1;
                         anchor = None;
@@ -394,25 +403,28 @@ async fn main() {
                 }
             }
         } else {
-        label(
-            font.as_ref(),
-            "LEGACY SPECIAL IDS",
-            panel_x + 8.0,
-            top + 252.0,
-            14,
-        );
-        for n in 191..=255u16 {
-            let i = n - 191;
-            let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-            let y = top + 260.0 + f32::from(i / 19) * 20.0;
-            tile(&tex, n as u8, x, y, 19.0);
-            if selected == n as u8 {
-                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+            label(
+                font.as_ref(),
+                "LEGACY SPECIAL IDS",
+                panel_x + 8.0,
+                top + 252.0,
+                14,
+            );
+            for n in 191..=255u16 {
+                let i = n - 191;
+                let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+                let y = top + 260.0 + f32::from(i / 19) * 20.0;
+                tile(&tex, n as u8, x, y, 19.0);
+                if selected == n as u8 {
+                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                }
+                if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                    && clicked
+                    && !preview
+                {
+                    selected = n as u8;
+                }
             }
-            if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
-                selected = n as u8;
-            }
-        }
         }
         if !preview {
             for (i, name) in ["Legacy", "Art", "Overlay", "Collision"].iter().enumerate() {
@@ -541,7 +553,11 @@ async fn main() {
 
                 tile(&tex, doc.get(p), sx, sy, size);
                 let id = doc.layer_tile(layer, p);
-                let drawn = layer != 0 && extension.as_ref().zip(extension_tex.as_ref()).is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size));
+                let drawn = layer != 0
+                    && extension
+                        .as_ref()
+                        .zip(extension_tex.as_ref())
+                        .is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size));
                 if layer != 0 && id != 0 && !drawn {
                     draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                     if size >= 16.0 {
