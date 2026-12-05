@@ -1002,3 +1002,10 @@ Open:
 
 Next session: `docs/HANDOFF-banner.md` (banners, and a turret graphic issue
 the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
+
+## 2026-12-05 — Map editor foundation (review branch)
+
+- Added a standalone Macroquad example with legacy LVL record editing, the game's tileset and font, paint/erase/pick, pan/zoom and per-cell undo/redo.
+- Added byte-preservation and editing tests; no local Rust toolchain, so build and visual verification remain pending.
+- Next: independent review, safe save workflow, object footprint validation and Engineering integration. See `docs/HANDOFF-map-editor.md`.
+- Owner requires feature branches and open pull requests for independent review; no automatic merging.
