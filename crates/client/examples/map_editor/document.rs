@@ -5,10 +5,29 @@ const EDGE: u16 = 1024;
 pub type Position = (u16, u16);
 type Edit = (u8, Position, u16, u16);
 
+/// Stable document-local identity; kind is data, not executable game logic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entity {
+    pub id: u32,
+    pub kind: u16,
+    pub position: Position,
+    pub team: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sector {
+    pub id: u32,
+    pub min: Position,
+    pub max: Position,
+    pub name: String,
+}
+
 #[derive(Clone)]
 pub struct Document {
     edge: u16,
     native_layers: BTreeMap<(u8, Position), u16>,
+    entities: BTreeMap<u32, Entity>,
+    sectors: BTreeMap<u32, Sector>,
     prefix: Vec<u8>,
     records: Vec<[u8; 4]>,
     changes: BTreeMap<Position, u8>,
@@ -23,6 +42,8 @@ impl Default for Document {
         Self {
             edge: EDGE,
             native_layers: BTreeMap::new(),
+            entities: BTreeMap::new(),
+            sectors: BTreeMap::new(),
             prefix: Vec::new(),
             records: Vec::new(),
             changes: BTreeMap::new(),
@@ -60,6 +81,9 @@ impl Document {
         }
         if !self.native_layers.is_empty() {
             return Err("Resize layered maps is not supported yet");
+        }
+        if !self.entities.is_empty() || !self.sectors.is_empty() {
+            return Err("Resize would affect native entities or sectors");
         }
         let shift = (i32::from(edge) - i32::from(self.edge)) / 2;
         let mut next = Self::blank(edge);
@@ -121,14 +145,32 @@ impl Document {
         };
         let mut payload = (legacy.len() as u64).to_le_bytes().to_vec();
         payload.extend_from_slice(&legacy);
+        payload.extend_from_slice(&(self.native_layers.len() as u32).to_le_bytes());
         for (&(layer, (x, y)), &id) in &self.native_layers {
             payload.push(layer);
             payload.extend_from_slice(&x.to_le_bytes());
             payload.extend_from_slice(&y.to_le_bytes());
             payload.extend_from_slice(&id.to_le_bytes());
         }
+        payload.extend_from_slice(&(self.entities.len() as u32).to_le_bytes());
+        for entity in self.entities.values() {
+            payload.extend_from_slice(&entity.id.to_le_bytes());
+            payload.extend_from_slice(&entity.kind.to_le_bytes());
+            payload.extend_from_slice(&entity.position.0.to_le_bytes());
+            payload.extend_from_slice(&entity.position.1.to_le_bytes());
+            payload.extend_from_slice(&entity.team.to_le_bytes());
+        }
+        payload.extend_from_slice(&(self.sectors.len() as u32).to_le_bytes());
+        for sector in self.sectors.values() {
+            payload.extend_from_slice(&sector.id.to_le_bytes());
+            for v in [sector.min.0, sector.min.1, sector.max.0, sector.max.1] {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            payload.extend_from_slice(&(sector.name.len() as u16).to_le_bytes());
+            payload.extend_from_slice(sector.name.as_bytes());
+        }
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&3u16.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -141,7 +183,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1 | 2) {
+        if !matches!(version, 1 | 2 | 3) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -156,7 +198,7 @@ impl Document {
         if checksum(payload) != u32::from_le_bytes(bytes[16..20].try_into().unwrap()) {
             return Err("ELV checksum mismatch");
         }
-        let (legacy, layers) = if version == 2 {
+        let (legacy, layers) = if version >= 2 {
             let size = payload.get(..8).ok_or("Missing legacy payload length")?;
             let size = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
                 .map_err(|_| "Legacy payload too large")?;
@@ -166,7 +208,16 @@ impl Document {
         } else {
             (payload, &[][..])
         };
+        let (layers, extra) = if version == 3 {
+            let mut rest = layers;
+            let count = read_u32(&mut rest)? as usize;
+            let length = count.checked_mul(7).ok_or("Layer count overflow")?;
+            (take(&mut rest, length)?, rest)
+        } else {
+            (layers, &[][..])
+        };
         let mut doc = Self::parse(legacy)?;
+        doc.edge = edge;
         if !layers.chunks_exact(7).remainder().is_empty() {
             return Err("Incomplete native layer record");
         }
@@ -195,8 +246,53 @@ impl Document {
             doc.records.clear();
             doc.changes = doc.tiles.clone();
         }
-        doc.edge = edge;
+        if version == 3 {
+            let mut rest = extra;
+            let count = read_u32(&mut rest)?;
+            if count > 65_536 { return Err("Too many entities"); }
+            for _ in 0..count {
+                let id = read_u32(&mut rest)?;
+                let kind = read_u16(&mut rest)?;
+                let position = (read_u16(&mut rest)?, read_u16(&mut rest)?);
+                let team = read_u16(&mut rest)?;
+                doc.add_entity(Entity { id, kind, position, team })?;
+            }
+            let count = read_u32(&mut rest)?;
+            if count > 65_536 { return Err("Too many sectors"); }
+            for _ in 0..count {
+                let id = read_u32(&mut rest)?;
+                let min = (read_u16(&mut rest)?, read_u16(&mut rest)?);
+                let max = (read_u16(&mut rest)?, read_u16(&mut rest)?);
+                let length = usize::from(read_u16(&mut rest)?);
+                let name = std::str::from_utf8(take(&mut rest, length)?).map_err(|_| "Invalid sector name")?.to_owned();
+                doc.add_sector(Sector { id, min, max, name })?;
+            }
+            if !rest.is_empty() { return Err("Unexpected ELV trailing data"); }
+        }
         Ok(doc)
+    }
+
+    pub fn add_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
+        if entity.id == 0 || entity.kind == 0 || entity.position.0 >= self.edge
+            || entity.position.1 >= self.edge || self.entities.len() >= 65_536
+            || self.entities.contains_key(&entity.id)
+        {
+            return Err("Invalid or duplicate entity");
+        }
+        self.entities.insert(entity.id, entity);
+        Ok(())
+    }
+
+    pub fn add_sector(&mut self, sector: Sector) -> Result<(), &'static str> {
+        if sector.id == 0 || sector.min.0 > sector.max.0 || sector.min.1 > sector.max.1
+            || sector.max.0 >= self.edge || sector.max.1 >= self.edge
+            || sector.name.is_empty() || sector.name.len() > 255
+            || self.sectors.len() >= 65_536 || self.sectors.contains_key(&sector.id)
+        {
+            return Err("Invalid or duplicate sector");
+        }
+        self.sectors.insert(sector.id, sector);
+        Ok(())
     }
 
     pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
@@ -272,6 +368,9 @@ impl Document {
         if !self.native_layers.is_empty() {
             return Err("Legacy export would lose native layers");
         }
+        if !self.entities.is_empty() || !self.sectors.is_empty() {
+            return Err("Legacy export would lose native entities or sectors");
+        }
         Ok(self.encode())
     }
 
@@ -342,6 +441,20 @@ impl Document {
         }
         bytes
     }
+}
+
+fn take<'a>(rest: &mut &'a [u8], length: usize) -> Result<&'a [u8], &'static str> {
+    let value = rest.get(..length).ok_or("Truncated ELV section")?;
+    *rest = &rest[length..];
+    Ok(value)
+}
+
+fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
+    Ok(u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()))
+}
+
+fn read_u32(rest: &mut &[u8]) -> Result<u32, &'static str> {
+    Ok(u32::from_le_bytes(take(rest, 4)?.try_into().unwrap()))
 }
 
 // CRC-32/ISO-HDLC, for accidental corruption detection.
@@ -457,6 +570,21 @@ mod tests {
         assert_eq!(doc.layer_tile(1, (3, 3)), 0);
         doc.redo();
         assert_eq!(doc.layer_tile(1, (3, 3)), 257);
+    }
+
+    #[test]
+    fn native_entities_and_sectors_roundtrip() {
+        let mut doc = Document::blank(512);
+        let entity = Entity { id: 42, kind: 1, position: (10, 20), team: 2 };
+        let sector = Sector { id: 7, min: (8, 8), max: (40, 50), name: "Hangar".into() };
+        doc.add_entity(entity.clone()).unwrap();
+        doc.add_sector(sector.clone()).unwrap();
+        assert!(doc.add_entity(entity.clone()).is_err());
+        let restored = Document::parse_native(&doc.encode_native()).unwrap();
+        assert_eq!(restored.entities.get(&42), Some(&entity));
+        assert_eq!(restored.sectors.get(&7), Some(&sector));
+        assert!(restored.legacy_export().is_err());
+        assert!(doc.resize(1024).is_err());
     }
 
     #[test]
