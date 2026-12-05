@@ -1015,3 +1015,10 @@ the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
 - Owner approved advanced tools, native map architecture, autotiling, procedural generation, image conversion and gameplay-aware validation roadmap.
 - Added line, outline rectangle, flood fill, multi-cell undo/redo and a seeded mirrored room/corridor generator with preview/confirm/cancel and basic floor connectivity check.
 - Pending: CI and visual review; native schema, autotiling, image import, advanced validation, safe object editing and hangar integration. PR #1 remains draft and unmerged.
+
+## 2026-12-05 — Map editor workspace follow-up
+
+- Owner verified the foundation editor compiles and launches on Windows; basic tools and procedural insertion worked in local testing.
+- Follow-up: blank 1024 startup, bounded 512/1024 documents, centered 512 legacy export, center-preserving resize that rejects cropping or imported legacy records, right-docked 19x10 palette, separate numeric legacy IDs, clickable tools, grid toggle and separate full-canvas generation preview with independent second document.
+- Limitations: two document slots only; generator is an in-window workspace, not a separate OS window; no native format or extended graphical IDs yet; resize clears history and only uses center anchor. Export uses the existing command-line output path and refuses overwrites. Generation checks floor connectivity only; no ship clearance. New code requires CI and owner testing. No simulation changes.
+- Follow-up PR targets feature/map-editor-foundation, not main; keep open for independent review.
