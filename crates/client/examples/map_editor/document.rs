@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 const EDGE: u16 = 1024;
 pub type Position = (u16, u16);
-type Edit = (Position, u8, u8);
+type Edit = (u8, Position, u16, u16);
 
 #[derive(Clone)]
 pub struct Document {
@@ -202,10 +202,42 @@ impl Document {
     }
 
     pub fn set_layer_tile(&mut self, layer: u8, p: Position, id: u16) {
-        if !(1..=3).contains(&layer) || p.0 >= self.edge || p.1 >= self.edge {
+        self.paint_layer_many(layer, [(p, id)]);
+    }
+
+    pub fn paint_layer_many(
+        &mut self,
+        layer: u8,
+        cells: impl IntoIterator<Item = (Position, u16)>,
+    ) {
+        if layer > 3 {
             return;
         }
-        if id == 0 {
+        let mut edits = Vec::new();
+        for (p, id) in cells {
+            if p.0 >= self.edge || p.1 >= self.edge || (layer == 0 && id > 255) {
+                continue;
+            }
+            let old = if layer == 0 {
+                u16::from(self.get(p))
+            } else {
+                self.layer_tile(layer, p)
+            };
+            if old != id {
+                self.apply_layer(layer, p, id);
+                edits.push((layer, p, old, id));
+            }
+        }
+        if !edits.is_empty() {
+            self.undo.push(edits);
+            self.redo.clear();
+        }
+    }
+
+    fn apply_layer(&mut self, layer: u8, p: Position, id: u16) {
+        if layer == 0 {
+            self.apply(p, id as u8);
+        } else if id == 0 {
             self.native_layers.remove(&(layer, p));
         } else {
             self.native_layers.insert((layer, p), id);
@@ -238,25 +270,13 @@ impl Document {
 
     /// One reversible operation, even when thousands of cells change.
     pub fn paint_many(&mut self, cells: impl IntoIterator<Item = (Position, u8)>) {
-        let mut edits = Vec::new();
-        for (p, id) in cells {
-            if p.0 >= self.edge || p.1 >= self.edge || self.get(p) == id {
-                continue;
-            }
-            let old = self.get(p);
-            self.apply(p, id);
-            edits.push((p, old, id));
-        }
-        if !edits.is_empty() {
-            self.undo.push(edits);
-            self.redo.clear();
-        }
+        self.paint_layer_many(0, cells.into_iter().map(|(p, id)| (p, u16::from(id))));
     }
 
     pub fn undo(&mut self) {
         if let Some(edits) = self.undo.pop() {
-            for &(p, old, _) in edits.iter().rev() {
-                self.apply(p, old);
+            for &(layer, p, old, _) in edits.iter().rev() {
+                self.apply_layer(layer, p, old);
             }
             self.redo.push(edits);
         }
@@ -264,8 +284,8 @@ impl Document {
 
     pub fn redo(&mut self) {
         if let Some(edits) = self.redo.pop() {
-            for &(p, _, new) in &edits {
-                self.apply(p, new);
+            for &(layer, p, _, new) in &edits {
+                self.apply_layer(layer, p, new);
             }
             self.undo.push(edits);
         }
@@ -400,6 +420,17 @@ mod tests {
         assert_eq!(restored.layer_tile(1, (12, 8)), 4000);
         assert_eq!(restored.layer_tile(2, (12, 8)), 65535);
         assert!(restored.legacy_export().is_err());
+    }
+
+    #[test]
+    fn native_layer_history_is_atomic() {
+        let mut doc = Document::blank(512);
+        doc.paint_layer_many(1, [((2, 3), 256), ((3, 3), 257)]);
+        doc.undo();
+        assert_eq!(doc.layer_tile(1, (2, 3)), 0);
+        assert_eq!(doc.layer_tile(1, (3, 3)), 0);
+        doc.redo();
+        assert_eq!(doc.layer_tile(1, (3, 3)), 257);
     }
 
     #[test]
