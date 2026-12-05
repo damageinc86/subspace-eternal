@@ -214,8 +214,7 @@ impl Document {
         if self.edge == 512 {
             let mut bytes = Vec::new();
             for (&(x, y), &id) in &self.tiles {
-                let word =
-                    u32::from(x + 256) | (u32::from(y + 256) << 12) | (u32::from(id) << 24);
+                let word = u32::from(x + 256) | (u32::from(y + 256) << 12) | (u32::from(id) << 24);
                 bytes.extend_from_slice(&word.to_le_bytes());
             }
             return bytes;
