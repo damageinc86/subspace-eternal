@@ -1665,3 +1665,5 @@ Design: `docs/superpowers/specs/2026-12-02-game-mode-graphics-design.md`.
 - Tile property vocabulary and EGFX schema remain to be designed; do not change classic simulation physics by default.
 
 Owner ruling: the official Eternal Level filename extension is `.elvl` (replacing prototype `.elv`). Continue reading earlier `.elv` files; new native saves use `.elvl`. Binary magic is unchanged.
+
+Owner ruling (2026-12-05): a map is an arena in Subspace Eternal. Remove `.ear` from the planned file ecosystem; `.elvl` is the arena document. Keep zone organization and gameplay configurations distinct. No separate arena file or duplicate map definition is required.
