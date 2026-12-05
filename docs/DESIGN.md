@@ -1663,3 +1663,5 @@ Design: `docs/superpowers/specs/2026-12-02-game-mode-graphics-design.md`.
 - Extended Graphics is independent of tilesets. Import legacy LVZ, browse all embedded PNG artwork, preserve supported image/animation/placement definitions, and allow pixel-level placement and editable properties including above/below ships (fly under/over). Rendering order and collision are independent. Save converted extended graphics as EGFX (Eternal Extended Graphics), not LVZ; report unsupported conversion details. Standalone PNG import is also planned.
 - ELV must associate the appropriate BMP or ETZ tileset and EGFX package(s). Using EGFX alone must not trigger ETZ conversion. Native save and legacy export must not silently discard unsupported data.
 - Tile property vocabulary and EGFX schema remain to be designed; do not change classic simulation physics by default.
+
+Owner ruling: the official Eternal Level filename extension is `.elvl` (replacing prototype `.elv`). Continue reading earlier `.elv` files; new native saves use `.elvl`. Binary magic is unchanged.
