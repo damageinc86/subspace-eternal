@@ -5,8 +5,9 @@ const EDGE: u16 = 1024;
 pub type Position = (u16, u16);
 type Edit = (Position, u8, u8);
 
-#[derive(Default)]
+#[derive(Clone)]
 pub struct Document {
+    edge: u16,
     prefix: Vec<u8>,
     records: Vec<[u8; 4]>,
     changes: BTreeMap<Position, u8>,
@@ -15,7 +16,56 @@ pub struct Document {
     redo: Vec<Vec<Edit>>,
 }
 
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            edge: EDGE,
+            prefix: Vec::new(),
+            records: Vec::new(),
+            changes: BTreeMap::new(),
+            tiles: BTreeMap::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+}
+
 impl Document {
+    pub fn blank(edge: u16) -> Self {
+        assert!(matches!(edge, 512 | 1024));
+        Self { edge, ..Self::default() }
+    }
+
+    pub fn edge(&self) -> u16 {
+        self.edge
+    }
+
+    // Refuse cropping and opaque legacy metadata rather than silently losing it.
+    pub fn resize(&mut self, edge: u16) -> Result<(), &'static str> {
+        if !matches!(edge, 512 | 1024) {
+            return Err("Unsupported canvas size");
+        }
+        if edge == self.edge {
+            return Ok(());
+        }
+        if !self.prefix.is_empty() || !self.records.is_empty() {
+            return Err("Resize imported legacy maps only after native conversion");
+        }
+        let shift = (i32::from(edge) - i32::from(self.edge)) / 2;
+        let mut next = Self::blank(edge);
+        for (&(x, y), &id) in &self.tiles {
+            let x = i32::from(x) + shift;
+            let y = i32::from(y) + shift;
+            if x < 0 || y < 0 || x >= i32::from(edge) || y >= i32::from(edge) {
+                return Err("Resize would crop tiles");
+            }
+            next.paint((x as u16, y as u16), id);
+        }
+        next.undo.clear();
+        *self = next;
+        Ok(())
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         let offset = if bytes.starts_with(b"BM") {
             let len = bytes.get(2..6).ok_or("Incomplete bitmap header")?;
@@ -70,7 +120,7 @@ impl Document {
     pub fn paint_many(&mut self, cells: impl IntoIterator<Item = (Position, u8)>) {
         let mut edits = Vec::new();
         for (p, id) in cells {
-            if p.0 >= EDGE || p.1 >= EDGE || self.get(p) == id {
+            if p.0 >= self.edge || p.1 >= self.edge || self.get(p) == id {
                 continue;
             }
             let old = self.get(p);
@@ -102,6 +152,14 @@ impl Document {
     }
 
     pub fn encode(&self) -> Vec<u8> {
+        if self.edge == 512 {
+            let mut bytes = Vec::new();
+            for (&(x, y), &id) in &self.tiles {
+                let word = u32::from(x + 256) | (u32::from(y + 256) << 12) | (u32::from(id) << 24);
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            return bytes;
+        }
         let mut bytes = self.prefix.clone();
         // Preserve original ordering, duplicates, unknown and out-of-range
         // records at untouched coordinates, and all opaque metadata.
@@ -164,6 +222,22 @@ mod tests {
         doc.redo();
         assert_eq!(doc.get((4, 7)), 0);
         assert!(doc.encode().is_empty());
+    }
+
+    #[test]
+    fn small_canvas_exports_centered_and_rejects_outside_edits() {
+        let mut doc = Document::blank(512);
+        doc.paint((0, 0), 1);
+        doc.paint((511, 511), 2);
+        doc.paint((512, 0), 3);
+        let exported = Document::parse(&doc.encode()).unwrap();
+        assert_eq!(exported.get((256, 256)), 1);
+        assert_eq!(exported.get((767, 767)), 2);
+        assert_eq!(doc.get((512, 0)), 0);
+        doc.resize(1024).unwrap();
+        assert_eq!(doc.get((256, 256)), 1);
+        doc.resize(512).unwrap();
+        assert_eq!(doc.get((0, 0)), 1);
     }
 
     #[test]
