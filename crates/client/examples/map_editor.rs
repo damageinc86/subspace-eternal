@@ -114,7 +114,7 @@ async fn main() {
     let source = std::env::args_os().nth(1).map(PathBuf::from);
     let output = std::env::args_os()
         .nth(2)
-        .map_or_else(|| PathBuf::from("edited-map.elv"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("edited-map.elvl"), PathBuf::from);
     let mut status = String::from("Ready | Ctrl+S saves ELV; Ctrl+Shift+S exports LVL");
     let bytes = match source {
         Some(ref path) => match std::fs::read(path) {
@@ -143,7 +143,7 @@ async fn main() {
     let native_input = bytes.starts_with(b"ELV\0")
         || source
             .as_ref()
-            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elv")));
+            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elvl") || e.eq_ignore_ascii_case("elv")));
     let parsed = if blueprint_input {
         Ok(Document::default())
     } else if native_input {
@@ -408,7 +408,7 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
             use std::io::Write;
             let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-            let target = output.with_extension(if legacy { "lvl" } else { "elv" });
+            let target = output.with_extension(if legacy { "lvl" } else { "elvl" });
             let payload = if legacy {
                 doc.legacy_export()
             } else {
