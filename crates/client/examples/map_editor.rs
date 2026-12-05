@@ -2,6 +2,8 @@
 #[path = "../src/art.rs"]
 #[allow(dead_code)]
 mod art;
+#[path = "map_editor/blueprint.rs"]
+mod blueprint;
 #[path = "map_editor/document.rs"]
 mod document;
 #[path = "map_editor/generator.rs"]
@@ -16,8 +18,6 @@ mod tileset;
 mod tools;
 #[path = "map_editor/validation.rs"]
 mod validation;
-#[path = "map_editor/blueprint.rs"]
-mod blueprint;
 
 use document::Document;
 use macroquad::prelude::*;
@@ -126,7 +126,9 @@ async fn main() {
         },
         None => Vec::new(),
     };
-    let blueprint_input = source.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
+    let blueprint_input = source
+        .as_ref()
+        .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
     let blueprint_image = if blueprint_input {
         match blueprint::decode(&bytes) {
             Ok(image) => Some(image),
@@ -174,7 +176,8 @@ async fn main() {
     let mut cleanup = blueprint::Cleanup::default();
     let mut show_source = false;
     let blueprint_texture = blueprint_image.as_ref().map(|image| {
-        let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+        let tex =
+            Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
         tex.set_filter(FilterMode::Nearest);
         tex
     });
@@ -234,7 +237,10 @@ async fn main() {
     let mut polygon: Vec<document::Position> = Vec::new();
     let mut polygon_closed = false;
     let mut prefab_slot = 1u16;
-    let prefab_dir = output.parent().unwrap_or_else(|| std::path::Path::new(".")).join("prefabs");
+    let prefab_dir = output
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("prefabs");
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -266,7 +272,12 @@ async fn main() {
                 selection_start = None;
             }
         }
-        if rename_buffer.is_none() && !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
+        if rename_buffer.is_none()
+            && !ctrl
+            && is_key_pressed(KeyCode::G)
+            && can_save
+            && previous_doc.is_none()
+        {
             preview = true;
             blueprint_mode = false;
             anchor = None;
@@ -276,7 +287,12 @@ async fn main() {
             generated = None;
             refinement_original = None;
         }
-        if rename_buffer.is_none() && !ctrl && is_key_pressed(KeyCode::I) && blueprint_image.is_some() && previous_doc.is_none() {
+        if rename_buffer.is_none()
+            && !ctrl
+            && is_key_pressed(KeyCode::I)
+            && blueprint_image.is_some()
+            && previous_doc.is_none()
+        {
             preview = true;
             blueprint_mode = true;
             generated = None;
@@ -436,9 +452,22 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval", "Polygon", "Entity", "Sector"]
-            .iter()
-            .enumerate()
+        for (i, name) in [
+            "Pencil",
+            "Line",
+            "Rect",
+            "Fill",
+            "Erase",
+            "Select",
+            "Solid rect",
+            "Ellipse",
+            "Solid oval",
+            "Polygon",
+            "Entity",
+            "Sector",
+        ]
+        .iter()
+        .enumerate()
         {
             if button(8.0, top + i as f32 * 34.0, 74.0, name, tool == i as u8) && !preview {
                 tool = i as u8;
@@ -600,7 +629,7 @@ async fn main() {
             ) {
                 generation_edge = 512;
                 generated = None;
-            refinement_original = None;
+                refinement_original = None;
             }
             if button(
                 panel_x + 134.0,
@@ -611,7 +640,7 @@ async fn main() {
             ) {
                 generation_edge = 1024;
                 generated = None;
-            refinement_original = None;
+                refinement_original = None;
             }
             if blueprint_mode {
                 if button(panel_x + 8.0, top + 422.0, 70.0, "Threshold -", false) {
@@ -622,31 +651,99 @@ async fn main() {
                     blueprint_threshold = blueprint_threshold.saturating_add(8);
                     generated = None;
                 }
-                draw_text(&format!("Threshold {}", blueprint_threshold), panel_x + 166.0, top + 441.0, 16.0, GREEN);
-                if button(panel_x + 8.0, top + 458.0, 180.0, if dark_walls { "Dark walls" } else { "Light walls" }, false) {
+                draw_text(
+                    &format!("Threshold {}", blueprint_threshold),
+                    panel_x + 166.0,
+                    top + 441.0,
+                    16.0,
+                    GREEN,
+                );
+                if button(
+                    panel_x + 8.0,
+                    top + 458.0,
+                    180.0,
+                    if dark_walls {
+                        "Dark walls"
+                    } else {
+                        "Light walls"
+                    },
+                    false,
+                ) {
                     dark_walls = !dark_walls;
                     generated = None;
                 }
-                if button(panel_x + 194.0, top + 458.0, 200.0, "Source image", show_source) {
+                if button(
+                    panel_x + 194.0,
+                    top + 458.0,
+                    200.0,
+                    "Source image",
+                    show_source,
+                ) {
                     show_source = !show_source;
                 }
-                if button(panel_x + 8.0, top + 494.0, 125.0, &format!("Noise < {}", cleanup.min_component), false) {
-                    cleanup.min_component = match cleanup.min_component { 0 => 4, 4 => 16, 16 => 64, _ => 0 };
+                if button(
+                    panel_x + 8.0,
+                    top + 494.0,
+                    125.0,
+                    &format!("Noise < {}", cleanup.min_component),
+                    false,
+                ) {
+                    cleanup.min_component = match cleanup.min_component {
+                        0 => 4,
+                        4 => 16,
+                        16 => 64,
+                        _ => 0,
+                    };
                     generated = None;
                 }
-                if button(panel_x + 139.0, top + 494.0, 126.0, &format!("Gap {}", cleanup.close_gap), false) {
-                    cleanup.close_gap = match cleanup.close_gap { 0 => 1, 1 => 2, 2 => 4, 4 => 8, _ => 0 };
+                if button(
+                    panel_x + 139.0,
+                    top + 494.0,
+                    126.0,
+                    &format!("Gap {}", cleanup.close_gap),
+                    false,
+                ) {
+                    cleanup.close_gap = match cleanup.close_gap {
+                        0 => 1,
+                        1 => 2,
+                        2 => 4,
+                        4 => 8,
+                        _ => 0,
+                    };
                     generated = None;
                 }
-                if button(panel_x + 271.0, top + 494.0, 125.0, "Thicken", cleanup.thicken) {
+                if button(
+                    panel_x + 271.0,
+                    top + 494.0,
+                    125.0,
+                    "Thicken",
+                    cleanup.thicken,
+                ) {
                     cleanup.thicken = !cleanup.thicken;
                     generated = None;
                 }
-                if button(panel_x + 8.0, top + 530.0, 180.0, &format!("Color tolerance {}", color_tolerance), false) {
-                    color_tolerance = match color_tolerance { 24 => 48, 48 => 96, 96 => 8, _ => 24 };
+                if button(
+                    panel_x + 8.0,
+                    top + 530.0,
+                    180.0,
+                    &format!("Color tolerance {}", color_tolerance),
+                    false,
+                ) {
+                    color_tolerance = match color_tolerance {
+                        24 => 48,
+                        48 => 96,
+                        96 => 8,
+                        _ => 24,
+                    };
                     generated = None;
                 }
-                if button(panel_x + 8.0, top + 386.0, 120.0, "Clear color", blueprint_color.is_some()) {
+                if button(
+                    panel_x + 8.0,
+                    top + 386.0,
+                    120.0,
+                    "Clear color",
+                    blueprint_color.is_some(),
+                ) {
                     blueprint_color = None;
                     generated = None;
                 }
@@ -656,10 +753,20 @@ async fn main() {
                         let ratio = side / image.width().max(image.height()) as f32;
                         let w = image.width() as f32 * ratio;
                         let h = image.height() as f32 * ratio;
-                        let source_rect = Rect::new(canvas.x + (side - w) / 2.0, canvas.y + (side - h) / 2.0, w, h);
-                        if ratio > 0.0 && source_rect.contains(vec2(mouse.0, mouse.1)) && is_mouse_button_pressed(MouseButton::Middle) {
-                            let x = (((mouse.0 - source_rect.x) / ratio) as u32).min(image.width() - 1);
-                            let y = (((mouse.1 - source_rect.y) / ratio) as u32).min(image.height() - 1);
+                        let source_rect = Rect::new(
+                            canvas.x + (side - w) / 2.0,
+                            canvas.y + (side - h) / 2.0,
+                            w,
+                            h,
+                        );
+                        if ratio > 0.0
+                            && source_rect.contains(vec2(mouse.0, mouse.1))
+                            && is_mouse_button_pressed(MouseButton::Middle)
+                        {
+                            let x =
+                                (((mouse.0 - source_rect.x) / ratio) as u32).min(image.width() - 1);
+                            let y = (((mouse.1 - source_rect.y) / ratio) as u32)
+                                .min(image.height() - 1);
                             let [r, g, b, a] = image.get_pixel(x, y).0;
                             if a >= 128 {
                                 blueprint_color = Some([r, g, b]);
@@ -670,65 +777,126 @@ async fn main() {
                     }
                 }
             } else {
-            let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress", "Maze", "Sports", "Tournament", "Planetary", "Sectors", "Infiltration", "Hybrid"][usize::from(generation.style)];
-            if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
-                generation.style = (generation.style + 1) % 15;
-                generated = None;
-            refinement_original = None;
-            }
-            let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way", "Rotate 180"][usize::from(generation.symmetry)];
-            if button(panel_x + 139.0, top + 422.0, 126.0, sym, false) {
-                generation.symmetry = (generation.symmetry + 1) % 5;
-                generated = None;
-            refinement_original = None;
-            }
-            if button(panel_x + 271.0, top + 422.0, 125.0, "Extra routes", generation.extra_routes) {
-                generation.extra_routes = !generation.extra_routes;
-                generated = None;
-            refinement_original = None;
-            }
-            for (offset, delta, name) in [(8.0, -1i32, "-"), (160.0, 1i32, "+")] {
-                if button(panel_x + offset, top + 458.0, 34.0, name, false) {
-                    generation.rooms = (generation.rooms as i32 + delta * 4).clamp(4, 64) as usize;
+                let style = [
+                    "Classic",
+                    "Industrial",
+                    "Station",
+                    "Arena",
+                    "Open space",
+                    "Modular",
+                    "Urban",
+                    "Fortress",
+                    "Maze",
+                    "Sports",
+                    "Tournament",
+                    "Planetary",
+                    "Sectors",
+                    "Infiltration",
+                    "Hybrid",
+                ][usize::from(generation.style)];
+                if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
+                    generation.style = (generation.style + 1) % 15;
                     generated = None;
-            refinement_original = None;
+                    refinement_original = None;
                 }
-                if button(panel_x + offset + 200.0, top + 458.0, 34.0, name, false) {
-                    generation.corridor = (generation.corridor as i32 + delta * 2).clamp(3, 31) as usize;
+                let sym = [
+                    "No symmetry",
+                    "Horizontal",
+                    "Vertical",
+                    "Four-way",
+                    "Rotate 180",
+                ][usize::from(generation.symmetry)];
+                if button(panel_x + 139.0, top + 422.0, 126.0, sym, false) {
+                    generation.symmetry = (generation.symmetry + 1) % 5;
                     generated = None;
-            refinement_original = None;
+                    refinement_original = None;
+                }
+                if button(
+                    panel_x + 271.0,
+                    top + 422.0,
+                    125.0,
+                    "Extra routes",
+                    generation.extra_routes,
+                ) {
+                    generation.extra_routes = !generation.extra_routes;
+                    generated = None;
+                    refinement_original = None;
+                }
+                for (offset, delta, name) in [(8.0, -1i32, "-"), (160.0, 1i32, "+")] {
+                    if button(panel_x + offset, top + 458.0, 34.0, name, false) {
+                        generation.rooms =
+                            (generation.rooms as i32 + delta * 4).clamp(4, 64) as usize;
+                        generated = None;
+                        refinement_original = None;
+                    }
+                    if button(panel_x + offset + 200.0, top + 458.0, 34.0, name, false) {
+                        generation.corridor =
+                            (generation.corridor as i32 + delta * 2).clamp(3, 31) as usize;
+                        generated = None;
+                        refinement_original = None;
+                    }
+                }
+                draw_text(
+                    &format!("Rooms {}", generation.rooms),
+                    panel_x + 48.0,
+                    top + 477.0,
+                    17.0,
+                    GREEN,
+                );
+                draw_text(
+                    &format!("Width {}", generation.corridor),
+                    panel_x + 248.0,
+                    top + 477.0,
+                    17.0,
+                    GREEN,
+                );
+                if button(panel_x + 8.0, top + 494.0, 90.0, "Seed -", false) {
+                    seed = seed.wrapping_sub(1);
+                    generated = None;
+                    refinement_original = None;
+                }
+                if button(panel_x + 104.0, top + 494.0, 90.0, "Seed +", false) {
+                    seed = seed.wrapping_add(1);
+                    generated = None;
+                    refinement_original = None;
+                }
+                if button(panel_x + 200.0, top + 494.0, 90.0, "Lock seed", seed_locked) {
+                    seed_locked = !seed_locked;
+                }
+                draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
+                if button(
+                    panel_x + 8.0,
+                    top + 530.0,
+                    180.0,
+                    &format!(
+                        "Density: {}",
+                        if generation.density == 0 {
+                            "Default".to_owned()
+                        } else {
+                            generation.density.to_string()
+                        }
+                    ),
+                    false,
+                ) {
+                    generation.density = match generation.density {
+                        0 => 100,
+                        100 => 250,
+                        250 => 500,
+                        500 => 750,
+                        750 => 1000,
+                        _ => 0,
+                    };
+                    generated = None;
+                    refinement_original = None;
                 }
             }
-            draw_text(&format!("Rooms {}", generation.rooms), panel_x + 48.0, top + 477.0, 17.0, GREEN);
-            draw_text(&format!("Width {}", generation.corridor), panel_x + 248.0, top + 477.0, 17.0, GREEN);
-            if button(panel_x + 8.0, top + 494.0, 90.0, "Seed -", false) {
-                seed = seed.wrapping_sub(1);
-                generated = None;
-            refinement_original = None;
-            }
-            if button(panel_x + 104.0, top + 494.0, 90.0, "Seed +", false) {
-                seed = seed.wrapping_add(1);
-                generated = None;
-            refinement_original = None;
-            }
-            if button(panel_x + 200.0, top + 494.0, 90.0, "Lock seed", seed_locked) {
-                seed_locked = !seed_locked;
-            }
-            draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
-            if button(panel_x + 8.0, top + 530.0, 180.0, &format!("Density: {}", if generation.density == 0 { "Default".to_owned() } else { generation.density.to_string() }), false) {
-                generation.density = match generation.density {
-                    0 => 100,
-                    100 => 250,
-                    250 => 500,
-                    500 => 750,
-                    750 => 1000,
-                    _ => 0,
-                };
-                generated = None;
-            refinement_original = None;
-            }
-            }
-            if button(panel_x + 194.0, top + 530.0, 200.0, &format!("Clearance radius: {}", clearance_radius), false) {
+            if button(
+                panel_x + 194.0,
+                top + 530.0,
+                200.0,
+                &format!("Clearance radius: {}", clearance_radius),
+                false,
+            ) {
                 clearance_radius = (clearance_radius + 1) % 5;
                 validation_report = None;
                 if let Some(original) = refinement_original.take() {
@@ -739,17 +907,31 @@ async fn main() {
                 validation_report = None;
                 if blueprint_mode {
                     if let Some(image) = &blueprint_image {
-                        let raw = blueprint::rasterize(image, generation_edge, blueprint_threshold, dark_walls, blueprint_color.map(|rgb| (rgb, color_tolerance)));
+                        let raw = blueprint::rasterize(
+                            image,
+                            generation_edge,
+                            blueprint_threshold,
+                            dark_walls,
+                            blueprint_color.map(|rgb| (rgb, color_tolerance)),
+                        );
                         let cleaned = blueprint::cleanup(generation_edge, &raw, cleanup);
-                        status = format!("Blueprint: {} raw tiles -> {} cleaned tiles", raw.len(), cleaned.len());
+                        status = format!(
+                            "Blueprint: {} raw tiles -> {} cleaned tiles",
+                            raw.len(),
+                            cleaned.len()
+                        );
                         generated = Some(cleaned);
                     }
                 } else {
-                let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
-                if layout.connected() || generation.style >= 4 {
-                    status = format!("Structural coverage: {:.2}%", layout.coverage() as f32 / 100.0);
-                    generated = Some(layout.cells((0, 0), 1));
-                }
+                    let layout =
+                        generator::Layout::generate(seed, usize::from(generation_edge), generation);
+                    if layout.connected() || generation.style >= 4 {
+                        status = format!(
+                            "Structural coverage: {:.2}%",
+                            layout.coverage() as f32 / 100.0
+                        );
+                        generated = Some(layout.cells((0, 0), 1));
+                    }
                 }
             }
             if refinement_original.is_some() {
@@ -762,14 +944,39 @@ async fn main() {
                     validation_report = None;
                     status = "Original geometry restored".into();
                 }
-            } else if !blueprint_mode && generation.style != 10 && generation.style != 14
-                && button(panel_x + 200.0, top + 557.0, 194.0, "Suggest opening", false)
+            } else if !blueprint_mode
+                && generation.style != 10
+                && generation.style != 14
+                && button(
+                    panel_x + 200.0,
+                    top + 557.0,
+                    194.0,
+                    "Suggest opening",
+                    false,
+                )
             {
                 if let Some(cells) = &generated {
-                    let before = validation::analyze(usize::from(generation_edge), cells, clearance_radius);
-                    if let Some(proposal) = validation::refine(usize::from(generation_edge), cells, clearance_radius, generation.symmetry) {
-                        let after = validation::analyze(usize::from(generation_edge), &proposal, clearance_radius);
-                        status = format!("Regions {} -> {}; critical {} -> {}; walls removed {}", before.regions, after.regions, before.critical_tiles, after.critical_tiles, cells.len().saturating_sub(proposal.len()));
+                    let before =
+                        validation::analyze(usize::from(generation_edge), cells, clearance_radius);
+                    if let Some(proposal) = validation::refine(
+                        usize::from(generation_edge),
+                        cells,
+                        clearance_radius,
+                        generation.symmetry,
+                    ) {
+                        let after = validation::analyze(
+                            usize::from(generation_edge),
+                            &proposal,
+                            clearance_radius,
+                        );
+                        status = format!(
+                            "Regions {} -> {}; critical {} -> {}; walls removed {}",
+                            before.regions,
+                            after.regions,
+                            before.critical_tiles,
+                            after.critical_tiles,
+                            cells.len().saturating_sub(proposal.len())
+                        );
                         refinement_original = generated.replace(proposal);
                         validation_report = None;
                     } else {
@@ -780,32 +987,88 @@ async fn main() {
             if validation_report.is_none() {
                 navigation_texture = None;
                 if let Some(cells) = &generated {
-                    let report = validation::analyze(usize::from(generation_edge), cells, clearance_radius);
-                    let overlay = Texture2D::from_rgba8(generation_edge, generation_edge, &report.pixels);
+                    let report =
+                        validation::analyze(usize::from(generation_edge), cells, clearance_radius);
+                    let overlay =
+                        Texture2D::from_rgba8(generation_edge, generation_edge, &report.pixels);
                     overlay.set_filter(FilterMode::Nearest);
                     navigation_texture = Some(overlay);
                     validation_report = Some(report);
                 }
             }
-            if button(panel_x + 8.0, top + 557.0, 180.0, "Navigation overlay", show_navigation) {
+            if button(
+                panel_x + 8.0,
+                top + 557.0,
+                180.0,
+                "Navigation overlay",
+                show_navigation,
+            ) {
                 show_navigation = !show_navigation;
             }
             if let Some(report) = &validation_report {
                 let accessible = 100.0 * report.navigable as f32 / report.free.max(1) as f32;
                 let largest = 100.0 * report.largest as f32 / report.navigable.max(1) as f32;
-                draw_text(&format!("Walls: {} | Free: {}", report.walls, report.free), panel_x + 8.0, top + 584.0, 16.0, GREEN);
-                draw_text(&format!("Clearance: {:.1}% | Regions: {}", accessible, report.regions), panel_x + 8.0, top + 604.0, 16.0, GREEN);
-                draw_text(&format!("Largest region: {:.1}% | Narrow: {}", largest, report.narrow), panel_x + 8.0, top + 624.0, 16.0, GREEN);
-                draw_text(&format!("Pinch: {} | Critical: {}", report.pinch_candidates, report.critical_tiles), panel_x + 8.0, top + 644.0, 16.0, GREEN);
+                draw_text(
+                    &format!("Walls: {} | Free: {}", report.walls, report.free),
+                    panel_x + 8.0,
+                    top + 584.0,
+                    16.0,
+                    GREEN,
+                );
+                draw_text(
+                    &format!(
+                        "Clearance: {:.1}% | Regions: {}",
+                        accessible, report.regions
+                    ),
+                    panel_x + 8.0,
+                    top + 604.0,
+                    16.0,
+                    GREEN,
+                );
+                draw_text(
+                    &format!(
+                        "Largest region: {:.1}% | Narrow: {}",
+                        largest, report.narrow
+                    ),
+                    panel_x + 8.0,
+                    top + 624.0,
+                    16.0,
+                    GREEN,
+                );
+                draw_text(
+                    &format!(
+                        "Pinch: {} | Critical: {}",
+                        report.pinch_candidates, report.critical_tiles
+                    ),
+                    panel_x + 8.0,
+                    top + 644.0,
+                    16.0,
+                    GREEN,
+                );
                 if show_navigation {
-                    draw_text("Gray: wall | Red: blocked | Gold: pinch", panel_x + 8.0, top + 664.0, 14.0, LIGHTGRAY);
-                    draw_text("Pink: critical | Other: flight regions", panel_x + 8.0, top + 682.0, 14.0, LIGHTGRAY);
+                    draw_text(
+                        "Gray: wall | Red: blocked | Gold: pinch",
+                        panel_x + 8.0,
+                        top + 664.0,
+                        14.0,
+                        LIGHTGRAY,
+                    );
+                    draw_text(
+                        "Pink: critical | Other: flight regions",
+                        panel_x + 8.0,
+                        top + 682.0,
+                        14.0,
+                        LIGHTGRAY,
+                    );
                 }
             }
-            if !blueprint_mode && button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
+            if !blueprint_mode
+                && button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false)
+                && !seed_locked
+            {
                 seed = seed.wrapping_add(1);
                 generated = None;
-            refinement_original = None;
+                refinement_original = None;
             }
             let accept = button(panel_x + 134.0, top + 386.0, 140.0, "Create map", false)
                 || is_key_pressed(KeyCode::Enter);
@@ -848,7 +1111,14 @@ async fn main() {
             }
             let prefab_path = prefab_dir.join(format!("prefab-{prefab_slot:03}.epf"));
             draw_text(
-                &format!("EPF {prefab_slot:03} {}", if prefab_path.is_file() { "saved" } else { "empty" }),
+                &format!(
+                    "EPF {prefab_slot:03} {}",
+                    if prefab_path.is_file() {
+                        "saved"
+                    } else {
+                        "empty"
+                    }
+                ),
                 panel_x + 102.0,
                 top + 449.0,
                 16.0,
@@ -939,17 +1209,20 @@ async fn main() {
             );
             if ctrl && is_key_pressed(KeyCode::U) {
                 if polygon_closed {
-                    status = match selection::Clipboard::move_polygon(&mut doc, layer, &mut polygon, p) {
+                    status = match selection::Clipboard::move_polygon(
+                        &mut doc,
+                        layer,
+                        &mut polygon,
+                        p,
+                    ) {
                         Ok(()) => "Polygon moved".into(),
                         Err(e) => e.into(),
                     };
                 } else if let Some((a, b)) = selected_area {
                     status = match selection::Clipboard::move_area(&mut doc, layer, a, b, p) {
                         Ok(()) => {
-                            selected_area = Some((
-                                p,
-                                (p.0 + a.0.abs_diff(b.0), p.1 + a.1.abs_diff(b.1)),
-                            ));
+                            selected_area =
+                                Some((p, (p.0 + a.0.abs_diff(b.0), p.1 + a.1.abs_diff(b.1))));
                             "Selection moved".into()
                         }
                         Err(e) => e.into(),
@@ -965,11 +1238,16 @@ async fn main() {
             } else if tool == 10 && !ctrl {
                 if clicked {
                     let existing = doc.entities().find(|e| e.position == p).cloned();
-                    let moving = doc.entities().find(|e| Some(e.id) == selected_entity).cloned();
+                    let moving = doc
+                        .entities()
+                        .find(|e| Some(e.id) == selected_entity)
+                        .cloned();
                     if relocate {
                         if let Some(mut entity) = moving {
                             entity.position = p;
-                            status = doc.update_entity(entity).map_or_else(|e| e.into(), |_| "Entity moved".into());
+                            status = doc
+                                .update_entity(entity)
+                                .map_or_else(|e| e.into(), |_| "Entity moved".into());
                         }
                         relocate = false;
                     } else if let Some(entity) = existing {
@@ -978,7 +1256,10 @@ async fn main() {
                         entity_team = entity.team;
                     } else {
                         status = match doc.place_entity(entity_kind, p, entity_team) {
-                            Ok(id) => { selected_entity = Some(id); format!("Entity {id} placed") }
+                            Ok(id) => {
+                                selected_entity = Some(id);
+                                format!("Entity {id} placed")
+                            }
                             Err(e) => e.into(),
                         };
                     }
@@ -989,11 +1270,22 @@ async fn main() {
                         // Finish or cancel the name edit before modifying geometry.
                     } else if let Some(a) = sector_start.take() {
                         status = match doc.create_sector(a, p) {
-                            Ok(id) => { selected_sector = Some(id); format!("Sector {id} created") },
+                            Ok(id) => {
+                                selected_sector = Some(id);
+                                format!("Sector {id} created")
+                            }
                             Err(e) => e.into(),
                         };
                     } else {
-                        let existing = doc.sectors().filter(|s| p.0 >= s.min.0 && p.0 <= s.max.0 && p.1 >= s.min.1 && p.1 <= s.max.1).min_by_key(|s| u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1)).map(|s| s.id);
+                        let existing = doc
+                            .sectors()
+                            .filter(|s| {
+                                p.0 >= s.min.0 && p.0 <= s.max.0 && p.1 >= s.min.1 && p.1 <= s.max.1
+                            })
+                            .min_by_key(|s| {
+                                u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1)
+                            })
+                            .map(|s| s.id);
                         if let Some(id) = existing {
                             selected_sector = Some(id);
                             status = format!("Sector {id} selected; Shift-click starts new sector");
@@ -1044,7 +1336,11 @@ async fn main() {
                 let erase = is_mouse_button_down(MouseButton::Right)
                     || (tool == 4 && is_mouse_button_down(MouseButton::Left));
                 let paint = tool == 0 && is_mouse_button_down(MouseButton::Left);
-                let id = if layer == 0 { u16::from(selected) } else { native_id };
+                let id = if layer == 0 {
+                    u16::from(selected)
+                } else {
+                    native_id
+                };
                 if erase || paint {
                     if !brush_active {
                         doc.begin_stroke();
@@ -1062,14 +1358,19 @@ async fn main() {
                     let auto_base = auto_base.filter(|&base| {
                         autotile
                             && (1..=2).contains(&layer)
-                            && extension.as_ref().is_some_and(|atlas| atlas.rect(base + 15).is_some())
+                            && extension
+                                .as_ref()
+                                .is_some_and(|atlas| atlas.rect(base + 15).is_some())
                     });
                     if let Some(base) = auto_base {
                         for cell in cells {
                             material::brush(&mut doc, layer, cell, base, erase);
                         }
                     } else {
-                        doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, if erase { 0 } else { id })));
+                        doc.paint_layer_many(
+                            layer,
+                            cells.into_iter().map(|p| (p, if erase { 0 } else { id })),
+                        );
                     }
                 } else if clicked {
                     if tool == 3 {
@@ -1137,21 +1438,47 @@ async fn main() {
         }
         if !preview {
             if tool == 10 {
-                if button(panel_x + 8.0, top + 470.0, 180.0, &format!("Entity type {entity_kind}"), false) {
+                if button(
+                    panel_x + 8.0,
+                    top + 470.0,
+                    180.0,
+                    &format!("Entity type {entity_kind}"),
+                    false,
+                ) {
                     entity_kind = entity_kind % 8 + 1;
                 }
-                if button(panel_x + 194.0, top + 470.0, 180.0, &format!("Team {entity_team}"), false) {
+                if button(
+                    panel_x + 194.0,
+                    top + 470.0,
+                    180.0,
+                    &format!("Team {entity_team}"),
+                    false,
+                ) {
                     entity_team = (entity_team + 1) % 9;
                 }
             }
             if tool == 10 {
-                let entity = doc.entities().find(|e| Some(e.id) == selected_entity).cloned();
+                let entity = doc
+                    .entities()
+                    .find(|e| Some(e.id) == selected_entity)
+                    .cloned();
                 if let Some(mut entity) = entity {
-                    draw_text(&format!("Entity #{} at {}, {}", entity.id, entity.position.0, entity.position.1), panel_x + 8.0, top + 520.0, 17.0, GREEN);
+                    draw_text(
+                        &format!(
+                            "Entity #{} at {}, {}",
+                            entity.id, entity.position.0, entity.position.1
+                        ),
+                        panel_x + 8.0,
+                        top + 520.0,
+                        17.0,
+                        GREEN,
+                    );
                     if button(panel_x + 8.0, top + 530.0, 120.0, "Apply type/team", false) {
                         entity.kind = entity_kind;
                         entity.team = entity_team;
-                        status = doc.update_entity(entity.clone()).map_or_else(|e| e.into(), |_| "Entity updated".into());
+                        status = doc
+                            .update_entity(entity.clone())
+                            .map_or_else(|e| e.into(), |_| "Entity updated".into());
                     }
                     if button(panel_x + 134.0, top + 530.0, 120.0, "Move", relocate) {
                         relocate = !relocate;
@@ -1164,10 +1491,29 @@ async fn main() {
                 }
             }
             if tool == 11 {
-                let sector = doc.sectors().find(|s| Some(s.id) == selected_sector).cloned();
+                let sector = doc
+                    .sectors()
+                    .find(|s| Some(s.id) == selected_sector)
+                    .cloned();
                 if let Some(mut sector) = sector {
-                    draw_text(&format!("#{} {}", sector.id, rename_buffer.as_deref().unwrap_or(&sector.name)), panel_x + 8.0, top + 520.0, 17.0, GREEN);
-                    if button(panel_x + 8.0, top + 530.0, 180.0, "Rename", rename_buffer.is_some()) {
+                    draw_text(
+                        &format!(
+                            "#{} {}",
+                            sector.id,
+                            rename_buffer.as_deref().unwrap_or(&sector.name)
+                        ),
+                        panel_x + 8.0,
+                        top + 520.0,
+                        17.0,
+                        GREEN,
+                    );
+                    if button(
+                        panel_x + 8.0,
+                        top + 530.0,
+                        180.0,
+                        "Rename",
+                        rename_buffer.is_some(),
+                    ) {
                         rename_buffer = Some(sector.name.clone());
                     }
                     if button(panel_x + 194.0, top + 530.0, 180.0, "Delete", false) {
@@ -1186,7 +1532,9 @@ async fn main() {
                         }
                         if is_key_pressed(KeyCode::Enter) && !name.is_empty() {
                             sector.name = name.clone();
-                            status = doc.update_sector(sector).map_or_else(|e| e.into(), |_| "Sector renamed".into());
+                            status = doc
+                                .update_sector(sector)
+                                .map_or_else(|e| e.into(), |_| "Sector renamed".into());
                             rename_buffer = None;
                         }
                     }
@@ -1203,7 +1551,18 @@ async fn main() {
                     let w = (x1 - x0) as f32 * size;
                     let h = (y1 - y0) as f32 * size;
                     draw_rectangle(x, y, w, h, Color::new(0.15, 0.5, 0.9, 0.13));
-                    draw_rectangle_lines(x, y, w, h, if selected_sector == Some(sector.id) { 3.0 } else { 1.0 }, SKYBLUE);
+                    draw_rectangle_lines(
+                        x,
+                        y,
+                        w,
+                        h,
+                        if selected_sector == Some(sector.id) {
+                            3.0
+                        } else {
+                            1.0
+                        },
+                        SKYBLUE,
+                    );
                     draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
                 }
             }
@@ -1227,12 +1586,21 @@ async fn main() {
                     let x = i32::from(a.0) - origin.0;
                     let y = i32::from(a.1) - origin.1;
                     if x >= 0 && y >= 0 && x < cols && y < rows {
-                        draw_rectangle_lines(left + x as f32 * size, top + y as f32 * size, size, size, 2.0, SKYBLUE);
+                        draw_rectangle_lines(
+                            left + x as f32 * size,
+                            top + y as f32 * size,
+                            size,
+                            size,
+                            2.0,
+                            SKYBLUE,
+                        );
                     }
                 }
             }
         }
-        if !preview && !ctrl && matches!(tool, 1 | 2 | 6 | 7 | 8)
+        if !preview
+            && !ctrl
+            && matches!(tool, 1 | 2 | 6 | 7 | 8)
             && canvas.contains(vec2(mouse.0, mouse.1))
         {
             if let Some(a) = anchor {
@@ -1274,11 +1642,9 @@ async fn main() {
                             draw_rectangle(sx, sy, size, size, BLACK);
                         } else if layer == 0 && id <= 255 {
                             tile(&tex, id as u8, sx, sy, size);
-                        } else if !extension
-                            .as_ref()
-                            .zip(extension_tex.as_ref())
-                            .is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size))
-                        {
+                        } else if !extension.as_ref().zip(extension_tex.as_ref()).is_some_and(
+                            |(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size),
+                        ) {
                             draw_rectangle(sx, sy, size, size, DARKGRAY);
                         }
                         draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.16));
@@ -1303,7 +1669,16 @@ async fn main() {
                     let ratio = side / source.width().max(source.height());
                     let w = source.width() * ratio;
                     let h = source.height() * ratio;
-                    draw_texture_ex(source, canvas.x + (side - w) / 2.0, canvas.y + (side - h) / 2.0, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), ..Default::default() });
+                    draw_texture_ex(
+                        source,
+                        canvas.x + (side - w) / 2.0,
+                        canvas.y + (side - h) / 2.0,
+                        WHITE,
+                        DrawTextureParams {
+                            dest_size: Some(vec2(w, h)),
+                            ..Default::default()
+                        },
+                    );
                 }
             } else if show_navigation && generated.is_some() && navigation_texture.is_some() {
                 if let Some(overlay) = &navigation_texture {
@@ -1313,7 +1688,10 @@ async fn main() {
                         canvas.y,
                         WHITE,
                         DrawTextureParams {
-                            dest_size: Some(vec2(f32::from(generation_edge) * scale, f32::from(generation_edge) * scale)),
+                            dest_size: Some(vec2(
+                                f32::from(generation_edge) * scale,
+                                f32::from(generation_edge) * scale,
+                            )),
                             ..Default::default()
                         },
                     );
@@ -1332,7 +1710,20 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon", "Entity", "Sector"][usize::from(tool)];
+        let tool_name = [
+            "Pencil",
+            "Line",
+            "Rectangle",
+            "Fill",
+            "Erase",
+            "Select",
+            "Solid rectangle",
+            "Ellipse",
+            "Solid ellipse",
+            "Polygon",
+            "Entity",
+            "Sector",
+        ][usize::from(tool)];
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
