@@ -58,7 +58,10 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         }
     }
     let navigable = distance.iter().filter(|&&d| d > radius).count();
-    let narrow = distance.iter().filter(|&&d| d > radius && d <= radius.saturating_add(1)).count();
+    let narrow = distance
+        .iter()
+        .filter(|&&d| d > radius && d <= radius.saturating_add(1))
+        .count();
     let mut labels = vec![0u32; edge * edge];
     let mut regions = 0;
     let mut largest = 0;
@@ -73,7 +76,12 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         while let Some(i) = queue.pop_front() {
             count += 1;
             let (x, y) = (i % edge, i / edge);
-            for (xx, yy) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            for (xx, yy) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
                 if xx >= edge || yy >= edge {
                     continue;
                 }
@@ -88,14 +96,19 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
     }
     let critical = articulation_tiles(edge, &labels);
     let critical_tiles = critical.iter().filter(|&&v| v).count();
-    let palette = [[50, 126, 98], [62, 107, 173], [145, 91, 158], [162, 131, 57], [66, 145, 157]];
+    let palette = [
+        [50, 126, 98],
+        [62, 107, 173],
+        [145, 91, 158],
+        [162, 131, 57],
+        [66, 145, 157],
+    ];
     let mut pixels = Vec::with_capacity(edge * edge * 4);
     let mut pinch_candidates = 0;
     for i in 0..distance.len() {
         let (x, y) = (i % edge, i / edge);
-        let pass = |xx: usize, yy: usize| {
-            xx < edge && yy < edge && distance[yy * edge + xx] > radius
-        };
+        let pass =
+            |xx: usize, yy: usize| xx < edge && yy < edge && distance[yy * edge + xx] > radius;
         let horizontal = pass(x.wrapping_sub(1), y) && pass(x + 1, y);
         let vertical = pass(x, y.wrapping_sub(1)) && pass(x, y + 1);
         let pinch = distance[i] == radius.saturating_add(1)
@@ -117,7 +130,17 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         };
         pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
     }
-    Report { walls, free: edge * edge - walls, navigable, regions, largest, narrow, pinch_candidates, critical_tiles, pixels }
+    Report {
+        walls,
+        free: edge * edge - walls,
+        navigable,
+        regions,
+        largest,
+        narrow,
+        pinch_candidates,
+        critical_tiles,
+        pixels,
+    }
 }
 
 /// Iterative Tarjan articulation-point analysis on the four-neighbor flight graph.
@@ -210,11 +233,13 @@ pub fn refine(
             }
             let horizontal = (x - width / 2..=x + width / 2).all(|xx| {
                 solid[y * edge + xx]
-                    && (1..=radius + 1).all(|d| !solid[(y - d) * edge + xx] && !solid[(y + d) * edge + xx])
+                    && (1..=radius + 1)
+                        .all(|d| !solid[(y - d) * edge + xx] && !solid[(y + d) * edge + xx])
             });
             let vertical = (y - width / 2..=y + width / 2).all(|yy| {
                 solid[yy * edge + x]
-                    && (1..=radius + 1).all(|d| !solid[yy * edge + x - d] && !solid[yy * edge + x + d])
+                    && (1..=radius + 1)
+                        .all(|d| !solid[yy * edge + x - d] && !solid[yy * edge + x + d])
             });
             if horizontal || vertical {
                 candidates.push((x, y, horizontal));
@@ -226,7 +251,11 @@ pub fn refine(
     for &(x, y, horizontal) in candidates.iter().step_by(stride).take(8) {
         let mut removed = std::collections::BTreeSet::new();
         for d in 0..width {
-            let (xx, yy) = if horizontal { (x + d - width / 2, y) } else { (x, y + d - width / 2) };
+            let (xx, yy) = if horizontal {
+                (x + d - width / 2, y)
+            } else {
+                (x, y + d - width / 2)
+            };
             removed.insert((xx as u16, yy as u16));
             if symmetry & 1 != 0 {
                 removed.insert(((edge - 1 - xx) as u16, yy as u16));
@@ -238,13 +267,16 @@ pub fn refine(
                 removed.insert(((edge - 1 - xx) as u16, (edge - 1 - yy) as u16));
             }
         }
-        let proposal: Vec<_> = cells.iter().copied().filter(|(p, id)| {
-            !(1..=160).contains(id) || !removed.contains(p)
-        }).collect();
+        let proposal: Vec<_> = cells
+            .iter()
+            .copied()
+            .filter(|(p, id)| !(1..=160).contains(id) || !removed.contains(p))
+            .collect();
         let report = analyze(edge, &proposal, radius);
         if report.navigable >= baseline.navigable
             && report.regions <= baseline.regions
-            && (report.regions < baseline.regions || report.critical_tiles < baseline.critical_tiles)
+            && (report.regions < baseline.regions
+                || report.critical_tiles < baseline.critical_tiles)
         {
             return Some(proposal);
         }
@@ -258,7 +290,10 @@ mod tests {
 
     #[test]
     fn clearance_distinguishes_single_tile_gateway() {
-        let walls: Vec<_> = (0..21u16).filter(|&y| y != 10).map(|y| ((10, y), 1)).collect();
+        let walls: Vec<_> = (0..21u16)
+            .filter(|&y| y != 10)
+            .map(|y| ((10, y), 1))
+            .collect();
         let point = analyze(21, &walls, 0);
         let ship = analyze(21, &walls, 1);
         assert_eq!(point.regions, 1);
