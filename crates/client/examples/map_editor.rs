@@ -121,6 +121,8 @@ async fn main() {
     let mut previous_doc = None;
     let mut generated = None;
     let mut grid = true;
+    let mut layer = 0u8;
+    let mut native_id = 256u16;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         for (key, mode) in [
@@ -165,15 +167,17 @@ async fn main() {
             let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             let target = output.with_extension(if legacy { "lvl" } else { "elv" });
             let payload = if legacy {
-                doc.encode()
+                doc.legacy_export()
             } else {
-                doc.encode_native()
+                Ok(doc.encode_native())
             };
-            let result = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-                .and_then(|mut file| file.write_all(&payload));
+            let result = payload.map_err(std::io::Error::other).and_then(|payload| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .and_then(|mut file| file.write_all(&payload))
+            });
             status = match result {
                 Ok(()) => format!("Saved {}", target.display()),
                 Err(e) => format!("Export failed: {e} (choose an unused output path)"),
@@ -332,6 +336,35 @@ async fn main() {
                 selected = n as u8;
             }
         }
+        if !preview {
+            for (i, name) in ["Legacy", "Art", "Overlay", "Collision"].iter().enumerate() {
+                if button(
+                    panel_x + 8.0 + i as f32 * 96.0,
+                    top + 352.0,
+                    92.0,
+                    name,
+                    layer == i as u8,
+                ) {
+                    layer = i as u8;
+                    anchor = None;
+                }
+            }
+            if layer != 0 {
+                if button(panel_x + 8.0, top + 386.0, 50.0, "-", false) {
+                    native_id = native_id.saturating_sub(1).max(1);
+                }
+                if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
+                    native_id = native_id.saturating_add(1);
+                }
+                draw_text(
+                    &format!("Native ID {native_id}"),
+                    panel_x + 120.0,
+                    top + 405.0,
+                    18.0,
+                    GREEN,
+                );
+            }
+        }
         if preview {
             if button(
                 panel_x + 8.0,
@@ -388,7 +421,17 @@ async fn main() {
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
-            if is_mouse_button_pressed(MouseButton::Middle) {
+            if layer != 0 {
+                if is_mouse_button_pressed(MouseButton::Middle) {
+                    native_id = doc.layer_tile(layer, p).max(1);
+                } else if is_mouse_button_down(MouseButton::Right)
+                    || (tool == 4 && is_mouse_button_down(MouseButton::Left))
+                {
+                    doc.set_layer_tile(layer, p, 0);
+                } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
+                    doc.set_layer_tile(layer, p, native_id);
+                }
+            } else if is_mouse_button_pressed(MouseButton::Middle) {
                 selected = doc.get(p);
             } else if is_mouse_button_down(MouseButton::Right)
                 || (tool == 4 && is_mouse_button_down(MouseButton::Left))
@@ -419,6 +462,18 @@ async fn main() {
                 let sy = top + y as f32 * size;
 
                 tile(&tex, doc.get(p), sx, sy, size);
+                if layer != 0 && doc.layer_tile(layer, p) != 0 {
+                    draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
+                    if size >= 16.0 {
+                        draw_text(
+                            &doc.layer_tile(layer, p).to_string(),
+                            sx,
+                            sy + size - 2.0,
+                            10.0,
+                            WHITE,
+                        );
+                    }
+                }
                 if anchor == Some(p) {
                     draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
                 }
@@ -448,7 +503,7 @@ async fn main() {
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
-            format!("{tool_name} | {status}")
+            format!("{tool_name} | layer {layer} | {status}")
         };
         label(
             font.as_ref(),
