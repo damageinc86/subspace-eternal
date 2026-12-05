@@ -169,6 +169,9 @@ async fn main() {
     let mut blueprint_mode = blueprint_image.is_some();
     let mut blueprint_threshold = 128u8;
     let mut dark_walls = true;
+    let mut blueprint_color: Option<[u8; 3]> = None;
+    let mut color_tolerance = 24u8;
+    let mut cleanup = blueprint::Cleanup::default();
     let mut show_source = false;
     let blueprint_texture = blueprint_image.as_ref().map(|image| {
         let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
@@ -613,6 +616,45 @@ async fn main() {
                 if button(panel_x + 194.0, top + 458.0, 200.0, "Source image", show_source) {
                     show_source = !show_source;
                 }
+                if button(panel_x + 8.0, top + 494.0, 125.0, &format!("Noise < {}", cleanup.min_component), false) {
+                    cleanup.min_component = match cleanup.min_component { 0 => 4, 4 => 16, 16 => 64, _ => 0 };
+                    generated = None;
+                }
+                if button(panel_x + 139.0, top + 494.0, 126.0, &format!("Gap {}", cleanup.close_gap), false) {
+                    cleanup.close_gap = match cleanup.close_gap { 0 => 1, 1 => 2, 2 => 4, 4 => 8, _ => 0 };
+                    generated = None;
+                }
+                if button(panel_x + 271.0, top + 494.0, 125.0, "Thicken", cleanup.thicken) {
+                    cleanup.thicken = !cleanup.thicken;
+                    generated = None;
+                }
+                if button(panel_x + 8.0, top + 530.0, 180.0, &format!("Color tolerance {}", color_tolerance), false) {
+                    color_tolerance = match color_tolerance { 24 => 48, 48 => 96, 96 => 8, _ => 24 };
+                    generated = None;
+                }
+                if button(panel_x + 8.0, top + 386.0, 120.0, "Clear color", blueprint_color.is_some()) {
+                    blueprint_color = None;
+                    generated = None;
+                }
+                if show_source {
+                    if let Some(image) = &blueprint_image {
+                        let side = canvas.w.min(canvas.h);
+                        let ratio = side / image.width().max(image.height()) as f32;
+                        let w = image.width() as f32 * ratio;
+                        let h = image.height() as f32 * ratio;
+                        let source_rect = Rect::new(canvas.x + (side - w) / 2.0, canvas.y + (side - h) / 2.0, w, h);
+                        if ratio > 0.0 && source_rect.contains(vec2(mouse.0, mouse.1)) && is_mouse_button_pressed(MouseButton::Middle) {
+                            let x = (((mouse.0 - source_rect.x) / ratio) as u32).min(image.width() - 1);
+                            let y = (((mouse.1 - source_rect.y) / ratio) as u32).min(image.height() - 1);
+                            let [r, g, b, a] = image.get_pixel(x, y).0;
+                            if a >= 128 {
+                                blueprint_color = Some([r, g, b]);
+                                generated = None;
+                                status = format!("Sampled RGB {r}, {g}, {b}; turn off Source image to review conversion");
+                            }
+                        }
+                    }
+                }
             } else {
             let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress", "Maze", "Sports", "Tournament", "Planetary", "Sectors", "Infiltration", "Hybrid"][usize::from(generation.style)];
             if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
@@ -683,7 +725,10 @@ async fn main() {
                 validation_report = None;
                 if blueprint_mode {
                     if let Some(image) = &blueprint_image {
-                        generated = Some(blueprint::rasterize(image, generation_edge, blueprint_threshold, dark_walls));
+                        let raw = blueprint::rasterize(image, generation_edge, blueprint_threshold, dark_walls, blueprint_color.map(|rgb| (rgb, color_tolerance)));
+                        let cleaned = blueprint::cleanup(generation_edge, &raw, cleanup);
+                        status = format!("Blueprint: {} raw tiles -> {} cleaned tiles", raw.len(), cleaned.len());
+                        generated = Some(cleaned);
                     }
                 } else {
                 let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
