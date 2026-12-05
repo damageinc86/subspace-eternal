@@ -44,19 +44,19 @@ pub fn rectangle(a: Position, b: Position, filled: bool) -> Vec<Position> {
 }
 
 pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
-    const EDGE: usize = 1024;
-    if usize::from(start.0) >= EDGE || usize::from(start.1) >= EDGE {
+    let edge = usize::from(doc.edge());
+    if usize::from(start.0) >= edge || usize::from(start.1) >= edge {
         return Vec::new();
     }
     let target = doc.get(start);
     if target == replacement {
         return Vec::new();
     }
-    let mut seen = vec![false; EDGE * EDGE];
+    let mut seen = vec![false; edge * edge];
     let mut queue = VecDeque::from([start]);
     let mut result = Vec::new();
     while let Some((x, y)) = queue.pop_front() {
-        let index = usize::from(y) * EDGE + usize::from(x);
+        let index = usize::from(y) * edge + usize::from(x);
         if seen[index] {
             continue;
         }
@@ -71,10 +71,10 @@ pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
         if y > 0 {
             queue.push_back((x, y - 1));
         }
-        if usize::from(x) + 1 < EDGE {
+        if usize::from(x) + 1 < edge {
             queue.push_back((x + 1, y));
         }
-        if usize::from(y) + 1 < EDGE {
+        if usize::from(y) + 1 < edge {
             queue.push_back((x, y + 1));
         }
     }
