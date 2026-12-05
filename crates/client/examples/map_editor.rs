@@ -14,6 +14,8 @@ mod selection;
 mod tileset;
 #[path = "map_editor/tools.rs"]
 mod tools;
+#[path = "map_editor/validation.rs"]
+mod validation;
 
 use document::Document;
 use macroquad::prelude::*;
@@ -153,6 +155,8 @@ async fn main() {
     let mut seed_locked = false;
     let mut previous_doc = None;
     let mut generated = None;
+    let mut clearance_radius = 1usize;
+    let mut validation_report: Option<validation::Report> = None;
     let extension = std::env::args_os()
         .nth(3)
         .and_then(|path| match std::fs::read(path) {
@@ -602,12 +606,29 @@ async fn main() {
                 };
                 generated = None;
             }
+            if button(panel_x + 194.0, top + 530.0, 200.0, &format!("Clearance radius: {}", clearance_radius), false) {
+                clearance_radius = (clearance_radius + 1) % 5;
+                validation_report = None;
+            }
             if generated.is_none() {
+                validation_report = None;
                 let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
                 if layout.connected() || generation.style >= 4 {
                     status = format!("Structural coverage: {:.2}%", layout.coverage() as f32 / 100.0);
                     generated = Some(layout.cells((0, 0), 1));
                 }
+            }
+            if validation_report.is_none() {
+                if let Some(cells) = &generated {
+                    validation_report = Some(validation::analyze(usize::from(generation_edge), cells, clearance_radius));
+                }
+            }
+            if let Some(report) = &validation_report {
+                let accessible = 100.0 * report.navigable as f32 / report.free.max(1) as f32;
+                let largest = 100.0 * report.largest as f32 / report.navigable.max(1) as f32;
+                draw_text(&format!("Walls: {} | Free: {}", report.walls, report.free), panel_x + 8.0, top + 584.0, 16.0, GREEN);
+                draw_text(&format!("Clearance: {:.1}% | Regions: {}", accessible, report.regions), panel_x + 8.0, top + 604.0, 16.0, GREEN);
+                draw_text(&format!("Largest region: {:.1}% | Narrow: {}", largest, report.narrow), panel_x + 8.0, top + 624.0, 16.0, GREEN);
             }
             if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
                 seed = seed.wrapping_add(1);
