@@ -637,7 +637,20 @@ async fn main() {
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
-            if ctrl && is_key_pressed(KeyCode::V) {
+            if ctrl && is_key_pressed(KeyCode::U) {
+                if let Some((a, b)) = selected_area {
+                    status = match selection::Clipboard::move_area(&mut doc, layer, a, b, p) {
+                        Ok(()) => {
+                            selected_area = Some((
+                                p,
+                                (p.0 + a.0.abs_diff(b.0), p.1 + a.1.abs_diff(b.1)),
+                            ));
+                            "Selection moved".into()
+                        }
+                        Err(e) => e.into(),
+                    };
+                }
+            } else if ctrl && is_key_pressed(KeyCode::V) {
                 if let Some(clip) = &clipboard {
                     status = match clip.paste(&mut doc, layer, p) {
                         Ok(()) => "Clipboard pasted".into(),
@@ -765,6 +778,25 @@ async fn main() {
                 let p = (origin.0 as u16 + x, origin.1 as u16 + y);
                 let w = f32::from(clip.width).min((cols as f32 - f32::from(x)).max(0.0));
                 let h = f32::from(clip.height).min((rows as f32 - f32::from(y)).max(0.0));
+                for yy in 0..clip.height.min((rows - i32::from(y)).max(0) as u16) {
+                    for xx in 0..clip.width.min((cols - i32::from(x)).max(0) as u16) {
+                        let id = clip.cell(xx, yy);
+                        let sx = left + f32::from(x + xx) * size;
+                        let sy = top + f32::from(y + yy) * size;
+                        if id == 0 {
+                            draw_rectangle(sx, sy, size, size, BLACK);
+                        } else if layer == 0 && id <= 255 {
+                            tile(&tex, id as u8, sx, sy, size);
+                        } else if !extension
+                            .as_ref()
+                            .zip(extension_tex.as_ref())
+                            .is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size))
+                        {
+                            draw_rectangle(sx, sy, size, size, DARKGRAY);
+                        }
+                        draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.16));
+                    }
+                }
                 draw_rectangle_lines(
                     left + f32::from(x) * size,
                     top + f32::from(y) * size,
@@ -809,7 +841,7 @@ async fn main() {
             15,
         );
         draw_text(
-            "M select | Ctrl+C/X/V clipboard | Ctrl+R/H/J transform | Ctrl+B/O save/load EPF",
+            "M select | Ctrl+C/X/V clipboard | Ctrl+U move | Ctrl+R/H/J transform | Ctrl+B/O EPF",
             12.0,
             screen_height() - 9.0,
             16.0,
