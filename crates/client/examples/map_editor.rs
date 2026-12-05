@@ -181,17 +181,33 @@ async fn main() {
     let mut native_id = 256u16;
     let mut autotile = false;
     let mut special_palette = false;
+    let mut brush_radius = 0u16;
+    let mut mirror_brush = false;
+    let mut last_brush = None;
+    let mut brush_active = false;
     let mut clipboard: Option<selection::Clipboard> = None;
     let mut selection_start: Option<document::Position> = None;
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        if brush_active
+            && (ctrl
+                || (!is_mouse_button_down(MouseButton::Left)
+                    && !is_mouse_button_down(MouseButton::Right)))
+        {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+        }
         for (key, mode) in [
             (KeyCode::P, 0),
             (KeyCode::L, 1),
             (KeyCode::R, 2),
             (KeyCode::F, 3),
             (KeyCode::M, 5),
+            (KeyCode::T, 6),
+            (KeyCode::E, 7),
+            (KeyCode::Q, 8),
         ] {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
@@ -351,7 +367,7 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select"]
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval"]
             .iter()
             .enumerate()
         {
@@ -359,6 +375,24 @@ async fn main() {
                 tool = i as u8;
                 anchor = None;
                 selection_start = None;
+            }
+        }
+        if !preview {
+            if button(8.0, top + 310.0, 34.0, "-", false) {
+                brush_radius = brush_radius.saturating_sub(1);
+            }
+            if button(48.0, top + 310.0, 34.0, "+", false) {
+                brush_radius = (brush_radius + 1).min(7);
+            }
+            draw_text(
+                &format!("Brush {}", brush_radius * 2 + 1),
+                8.0,
+                top + 356.0,
+                15.0,
+                GREEN,
+            );
+            if button(8.0, top + 366.0, 74.0, "Mirror", mirror_brush) {
+                mirror_brush = !mirror_brush;
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
@@ -534,6 +568,9 @@ async fn main() {
             }
         }
         if workspace_changed {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
             selection_start = None;
             selected_area = None;
             next_frame().await;
@@ -617,55 +654,67 @@ async fn main() {
                         selected_area = None;
                     }
                 }
-            } else if layer != 0 {
-                let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
-                let auto_base = auto_base.filter(|&base| {
-                    autotile
-                        && layer <= 2
-                        && extension
-                            .as_ref()
-                            .is_some_and(|atlas| atlas.rect(base + 15).is_some())
-                });
-                if is_mouse_button_pressed(MouseButton::Middle) {
-                    native_id = doc.layer_tile(layer, p).max(1);
-                } else if is_mouse_button_down(MouseButton::Right)
-                    || (tool == 4 && is_mouse_button_down(MouseButton::Left))
-                {
-                    if let Some(base) = auto_base {
-                        material::brush(&mut doc, layer, p, base, true);
-                    } else {
-                        doc.set_layer_tile(layer, p, 0);
-                    }
-                } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
-                    if let Some(base) = auto_base {
-                        material::brush(&mut doc, layer, p, base, false);
-                    } else {
-                        doc.set_layer_tile(layer, p, native_id);
-                    }
-                }
             } else if is_mouse_button_pressed(MouseButton::Middle) {
-                selected = doc.get(p);
-            } else if is_mouse_button_down(MouseButton::Right)
-                || (tool == 4 && is_mouse_button_down(MouseButton::Left))
-            {
-                doc.paint(p, 0);
-            } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
-                doc.paint(p, selected);
-            } else if is_mouse_button_pressed(MouseButton::Left) {
-                if tool == 3 {
-                    let cells = tools::fill(&doc, p, selected);
-                    doc.paint_many(cells.into_iter().map(|p| (p, selected)));
-                } else if let Some(a) = anchor.take() {
-                    let cells = if tool == 1 {
-                        tools::line(a, p)
-                    } else {
-                        tools::rectangle(a, p, false)
-                    };
-                    doc.paint_many(cells.into_iter().map(|p| (p, selected)));
+                if layer == 0 {
+                    selected = doc.get(p);
                 } else {
-                    anchor = Some(p);
+                    native_id = doc.layer_tile(layer, p).max(1);
+                }
+            } else if !ctrl {
+                let erase = is_mouse_button_down(MouseButton::Right)
+                    || (tool == 4 && is_mouse_button_down(MouseButton::Left));
+                let paint = tool == 0 && is_mouse_button_down(MouseButton::Left);
+                let id = if layer == 0 { u16::from(selected) } else { native_id };
+                if erase || paint {
+                    if !brush_active {
+                        doc.begin_stroke();
+                        brush_active = true;
+                    }
+                    let cells = tools::stroke(
+                        last_brush.unwrap_or(p),
+                        p,
+                        brush_radius,
+                        doc.edge(),
+                        mirror_brush,
+                    );
+                    last_brush = Some(p);
+                    let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
+                    let auto_base = auto_base.filter(|&base| {
+                        autotile
+                            && (1..=2).contains(&layer)
+                            && extension.as_ref().is_some_and(|atlas| atlas.rect(base + 15).is_some())
+                    });
+                    if let Some(base) = auto_base {
+                        for cell in cells {
+                            material::brush(&mut doc, layer, cell, base, erase);
+                        }
+                    } else {
+                        doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, if erase { 0 } else { id })));
+                    }
+                } else if clicked {
+                    if tool == 3 {
+                        let cells = if layer == 0 {
+                            tools::fill(&doc, p, selected)
+                        } else {
+                            tools::fill_layer(&doc, layer, p, id)
+                        };
+                        doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
+                    } else if let Some(a) = anchor.take() {
+                        let cells = match tool {
+                            1 => tools::line(a, p),
+                            6 => tools::rectangle(a, p, true),
+                            7 => tools::ellipse(a, p, false),
+                            8 => tools::ellipse(a, p, true),
+                            _ => tools::rectangle(a, p, false),
+                        };
+                        doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, id)));
+                    } else {
+                        anchor = Some(p);
+                    }
                 }
             }
+        } else {
+            last_brush = None;
         }
         for y in 0..rows {
             for x in 0..cols {
@@ -743,7 +792,7 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"][usize::from(tool)];
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse"][usize::from(tool)];
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
