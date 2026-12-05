@@ -111,15 +111,14 @@ impl Document {
         } else {
             0
         };
-        if (bytes.len() - offset) % 4 != 0 {
+        if !(bytes.len() - offset).is_multiple_of(4) {
             return Err("Incomplete tile record");
         }
         let mut doc = Self {
             prefix: bytes[..offset].to_vec(),
             ..Self::default()
         };
-        for chunk in bytes[offset..].chunks_exact(4) {
-            let record: [u8; 4] = chunk.try_into().unwrap();
+        for &record in bytes[offset..].as_chunks::<4>().0 {
             let (p, id) = decode(record);
             if p.0 < EDGE && p.1 < EDGE {
                 if id == 0 {
@@ -183,7 +182,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1 | 2 | 3) {
+        if !matches!(version, 1..=3) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -218,10 +217,10 @@ impl Document {
         };
         let mut doc = Self::parse(legacy)?;
         doc.edge = edge;
-        if !layers.chunks_exact(7).remainder().is_empty() {
+        if !layers.as_chunks::<7>().1.is_empty() {
             return Err("Incomplete native layer record");
         }
-        for entry in layers.chunks_exact(7) {
+        for entry in layers.as_chunks::<7>().0 {
             let layer = entry[0];
             let x = u16::from_le_bytes([entry[1], entry[2]]);
             let y = u16::from_le_bytes([entry[3], entry[4]]);
@@ -404,6 +403,7 @@ impl Document {
         self.native_layers.get(&(layer, p)).copied().unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub fn set_layer_tile(&mut self, layer: u8, p: Position, id: u16) {
         self.paint_layer_many(layer, [(p, id)]);
     }
