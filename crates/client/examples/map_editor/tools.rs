@@ -75,19 +75,36 @@ pub fn ellipse(a: Position, b: Position, filled: bool) -> Vec<Position> {
 }
 
 /// Interpolated square brush footprint, clipped to the canvas.
-pub fn stroke(a: Position, b: Position, radius: u16, edge: u16, mirror: bool) -> Vec<Position> {
+pub fn stroke(a: Position, b: Position, radius: u16, edge: u16, symmetry: u8) -> Vec<Position> {
     let mut cells = std::collections::BTreeSet::new();
     for (x, y) in line(a, b) {
         for yy in y.saturating_sub(radius)..=y.saturating_add(radius).min(edge - 1) {
             for xx in x.saturating_sub(radius)..=x.saturating_add(radius).min(edge - 1) {
                 cells.insert((xx, yy));
-                if mirror {
+                if symmetry & 1 != 0 {
                     cells.insert((edge - 1 - xx, yy));
+                }
+                if symmetry & 2 != 0 {
+                    cells.insert((xx, edge - 1 - yy));
+                }
+                if symmetry & 3 == 3 {
+                    cells.insert((edge - 1 - xx, edge - 1 - yy));
                 }
             }
         }
     }
     cells.into_iter().collect()
+}
+
+/// Use the same rasterization for previews and committed shapes.
+pub fn shape(tool: u8, a: Position, b: Position) -> Vec<Position> {
+    match tool {
+        1 => line(a, b),
+        6 => rectangle(a, b, true),
+        7 => ellipse(a, b, false),
+        8 => ellipse(a, b, true),
+        _ => rectangle(a, b, false),
+    }
 }
 
 pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
@@ -165,10 +182,12 @@ mod tests {
         assert!(cells.contains(&(5, 5)));
         assert!(!cells.contains(&(2, 2)));
         assert!(!ellipse((2, 2), (8, 8), false).contains(&(5, 5)));
-        let brush = stroke((0, 0), (3, 0), 1, 512, true);
+        let brush = stroke((0, 0), (3, 0), 1, 512, 3);
         assert!(brush.contains(&(4, 1)));
         assert!(brush.contains(&(507, 1)));
         assert!(brush.contains(&(511, 0)));
+        assert!(brush.contains(&(511, 511)));
+        assert!(brush.contains(&(0, 511)));
     }
 
     #[test]
