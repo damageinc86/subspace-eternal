@@ -553,9 +553,9 @@ async fn main() {
                 generation_edge = 1024;
                 generated = None;
             }
-            let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress"][usize::from(generation.style)];
+            let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress", "Maze", "Sports", "Tournament", "Planetary", "Sectors", "Infiltration", "Hybrid"][usize::from(generation.style)];
             if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
-                generation.style = (generation.style + 1) % 8;
+                generation.style = (generation.style + 1) % 15;
                 generated = None;
             }
             let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way"][usize::from(generation.symmetry)];
