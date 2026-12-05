@@ -4,10 +4,10 @@
 mod art;
 #[path = "map_editor/document.rs"]
 mod document;
-#[path = "map_editor/tools.rs"]
-mod tools;
 #[path = "map_editor/generator.rs"]
 mod generator;
+#[path = "map_editor/tools.rs"]
+mod tools;
 
 use document::Document;
 use macroquad::prelude::*;
@@ -78,10 +78,9 @@ fn label(font: Option<&Font>, text: &str, x: f32, y: f32, size: u16) {
 #[macroquad::main(conf)]
 async fn main() {
     let source = std::env::args_os().nth(1).map(PathBuf::from);
-    let output = std::env::args_os().nth(2).map_or_else(
-        || PathBuf::from("edited-map.lvl"),
-        PathBuf::from,
-    );
+    let output = std::env::args_os()
+        .nth(2)
+        .map_or_else(|| PathBuf::from("edited-map.lvl"), PathBuf::from);
     let mut status = String::from("Ready | Ctrl+S exports a new file");
     let bytes = match source {
         Some(ref path) => match std::fs::read(path) {
@@ -112,7 +111,12 @@ async fn main() {
     let mut preview = false;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        for (key, mode) in [(KeyCode::P, 0), (KeyCode::L, 1), (KeyCode::R, 2), (KeyCode::F, 3)] {
+        for (key, mode) in [
+            (KeyCode::P, 0),
+            (KeyCode::L, 1),
+            (KeyCode::R, 2),
+            (KeyCode::F, 3),
+        ] {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
                 anchor = None;
@@ -172,7 +176,11 @@ async fn main() {
                 size = next;
             }
         }
-        let speed = if is_key_down(KeyCode::LeftShift) { 8 } else { 1 };
+        let speed = if is_key_down(KeyCode::LeftShift) {
+            8
+        } else {
+            1
+        };
         for (key, dx, dy) in [
             (KeyCode::Left, -speed, 0),
             (KeyCode::Right, speed, 0),
@@ -191,7 +199,13 @@ async fn main() {
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         clear_background(Color::new(0.015, 0.023, 0.025, 1.0));
         draw_rectangle(0.0, 0.0, screen_width(), 52.0, PANEL);
-        label(font.as_ref(), "SUBSPACE ETERNAL   /   MAP ENGINEERING", 16.0, 32.0, 24);
+        label(
+            font.as_ref(),
+            "SUBSPACE ETERNAL   /   MAP ENGINEERING",
+            16.0,
+            32.0,
+            24,
+        );
         draw_rectangle(8.0, top, 190.0, height, PANEL);
         draw_rectangle_lines(8.0, top, 190.0, height, 2.0, GRAY);
         label(font.as_ref(), "TILE PALETTE", 16.0, top + 20.0, 16);
@@ -212,14 +226,21 @@ async fn main() {
         }
         let generation = if preview {
             let layout = generator::Layout::generate(seed, true);
-            let start = (origin.0.min(1024 - generator::WIDTH as i32) as u16, origin.1.min(1024 - generator::HEIGHT as i32) as u16);
+            let start = (
+                origin.0.min(1024 - generator::WIDTH as i32) as u16,
+                origin.1.min(1024 - generator::HEIGHT as i32) as u16,
+            );
             let cells = layout.cells(start, 1);
             if is_key_pressed(KeyCode::Enter) && layout.connected() {
                 doc.paint_many(cells.iter().copied());
                 preview = false;
                 status = format!("Generated seed {seed}; Ctrl+Z reverts");
             }
-            Some(cells.into_iter().collect::<std::collections::BTreeMap<_, _>>())
+            Some(
+                cells
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
         } else {
             None
         };
@@ -239,7 +260,11 @@ async fn main() {
                     let cells = tools::fill(&doc, p, selected);
                     doc.paint_many(cells.into_iter().map(|p| (p, selected)));
                 } else if let Some(a) = anchor.take() {
-                    let cells = if tool == 1 { tools::line(a, p) } else { tools::rectangle(a, p, false) };
+                    let cells = if tool == 1 {
+                        tools::line(a, p)
+                    } else {
+                        tools::rectangle(a, p, false)
+                    };
                     doc.paint_many(cells.into_iter().map(|p| (p, selected)));
                 } else {
                     anchor = Some(p);
@@ -252,7 +277,13 @@ async fn main() {
                 let sx = left + x as f32 * size;
                 let sy = top + y as f32 * size;
                 let generated = generation.as_ref().and_then(|cells| cells.get(&p));
-                tile(&tex, generated.copied().unwrap_or_else(|| doc.get(p)), sx, sy, size);
+                tile(
+                    &tex,
+                    generated.copied().unwrap_or_else(|| doc.get(p)),
+                    sx,
+                    sy,
+                    size,
+                );
                 if generated.is_some() {
                     draw_rectangle(sx, sy, size, size, Color::new(0.0, 0.6, 0.5, 0.14));
                 }
@@ -267,10 +298,17 @@ async fn main() {
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
         let tool_name = ["Pencil", "Line", "Rectangle", "Fill"][usize::from(tool)];
-        let hint = if preview { format!("PREVIEW seed {seed}: Enter replaces tinted area; Esc cancels; G rerolls") } else { format!("{tool_name} | {status}") };
+        let hint = if preview {
+            format!("PREVIEW seed {seed}: Enter replaces tinted area; Esc cancels; G rerolls")
+        } else {
+            format!("{tool_name} | {status}")
+        };
         label(
             font.as_ref(),
-            &format!("TILE {selected:03} | X {} Y {} | {size:.0} PX | {hint}", origin.0, origin.1),
+            &format!(
+                "TILE {selected:03} | X {} Y {} | {size:.0} PX | {hint}",
+                origin.0, origin.1
+            ),
             12.0,
             bottom,
             15,
