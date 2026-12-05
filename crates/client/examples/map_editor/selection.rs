@@ -149,18 +149,48 @@ impl Clipboard {
         target: Position,
     ) -> Result<(), &'static str> {
         let clip = Self::copy(doc, layer, a, b).ok_or("Invalid selection")?;
-        if !clip.fits(doc.edge(), target) {
+        let origin = (a.0.min(b.0), a.1.min(b.1));
+        clip.move_from(doc, layer, origin, target)
+    }
+
+    pub fn move_polygon(
+        doc: &mut Document,
+        layer: u8,
+        points: &mut [Position],
+        target: Position,
+    ) -> Result<(), &'static str> {
+        let clip = Self::copy_polygon(doc, layer, points).ok_or("Invalid polygon")?;
+        let origin = (
+            points.iter().map(|p| p.0).min().ok_or("Empty polygon")?,
+            points.iter().map(|p| p.1).min().ok_or("Empty polygon")?,
+        );
+        clip.move_from(doc, layer, origin, target)?;
+        for p in points {
+            *p = (target.0 + p.0 - origin.0, target.1 + p.1 - origin.1);
+        }
+        Ok(())
+    }
+
+    fn move_from(
+        &self,
+        doc: &mut Document,
+        layer: u8,
+        origin: Position,
+        target: Position,
+    ) -> Result<(), &'static str> {
+        if !self.fits(doc.edge(), origin) || !self.fits(doc.edge(), target) {
             return Err("Move would exceed canvas");
         }
-        let origin = (a.0.min(b.0), a.1.min(b.1));
         doc.begin_stroke();
         doc.paint_layer_many(
             layer,
-            (0..clip.height).flat_map(|y| {
-                (0..clip.width).map(move |x| ((origin.0 + x, origin.1 + y), 0))
+            (0..self.height).flat_map(|y| {
+                (0..self.width).filter_map(move |x| {
+                    self.selected(x, y).then_some(((origin.0 + x, origin.1 + y), 0))
+                })
             }),
         );
-        let result = clip.paste(doc, layer, target);
+        let result = self.paste(doc, layer, target);
         doc.end_stroke();
         result
     }
@@ -217,6 +247,22 @@ mod tests {
         clip.paste(&mut doc, 0, (10, 10)).unwrap();
         assert_eq!(doc.get((10, 10)), 10);
         assert_eq!(doc.get((12, 12)), 30);
+    }
+
+    #[test]
+    fn polygon_move_preserves_unselected_cells() {
+        let mut doc = Document::blank(512);
+        doc.paint_many([((1, 1), 10), ((3, 3), 20), ((12, 12), 30)]);
+        let mut points = [(1, 1), (3, 1), (1, 3)];
+        Clipboard::move_polygon(&mut doc, 0, &mut points, (10, 10)).unwrap();
+        assert_eq!(points[0], (10, 10));
+        assert_eq!(doc.get((1, 1)), 0);
+        assert_eq!(doc.get((3, 3)), 20);
+        assert_eq!(doc.get((10, 10)), 10);
+        assert_eq!(doc.get((12, 12)), 30);
+        doc.undo();
+        assert_eq!(doc.get((1, 1)), 10);
+        assert_eq!(doc.get((10, 10)), 0);
     }
 
     #[test]
