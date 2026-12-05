@@ -60,3 +60,9 @@ The Rust implementation follows the existing project's map format documentation.
 - No local Rust toolchain or Git network access was available in the authoring
   environment; compilation, CI results and visual verification are not claimed.
 - Leave PR open for independent review; do not merge automatically.
+
+## Roadmap extension (owner approved, 2026-12-05)
+
+The existing prototype now includes line (L), outline rectangle (R), flood fill (F), pencil (P) and multi-cell transactions. Line and rectangle use two clicks. G previews a deterministic mirrored room/corridor layout at the viewport origin, G again changes seed, Enter applies the tinted 64 x 48 replacement area as one undoable transaction, Escape cancels. The generator uses wall tile 1, not autotiling. Connectivity checks concern the internal four-neighbor floor mask only, not actual ship clearance or collision topology. Existing map metadata and special object overlaps remain unvalidated. Freehand strokes still use per-cell history. Do not use on production maps without review.
+
+The owner approved roadmap phases 2–7 as direction; native schema, autotile rules, image conversion, configurable generation and gameplay-aware scoring remain future work. No new dependencies. Tests added for shape/fill history and seeded symmetry/connectivity; not executed locally. Review UI shortcuts and formatting in CI.
