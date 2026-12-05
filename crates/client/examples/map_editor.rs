@@ -4,6 +4,10 @@
 mod art;
 #[path = "map_editor/document.rs"]
 mod document;
+#[path = "map_editor/tools.rs"]
+mod tools;
+#[path = "map_editor/generator.rs"]
+mod generator;
 
 use document::Document;
 use macroquad::prelude::*;
@@ -102,9 +106,31 @@ async fn main() {
     let mut origin = (480i32, 480i32);
     let mut size = 16.0f32;
     let mut selected = 1u8;
+    let mut anchor = None;
+    let mut tool = 0u8;
+    let mut seed = 1u32;
+    let mut preview = false;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        for (key, mode) in [(KeyCode::P, 0), (KeyCode::L, 1), (KeyCode::R, 2), (KeyCode::F, 3)] {
+            if !ctrl && is_key_pressed(key) {
+                tool = mode;
+                anchor = None;
+                preview = false;
+            }
+        }
+        if !ctrl && is_key_pressed(KeyCode::G) && can_save {
+            preview = true;
+            anchor = None;
+            seed = seed.wrapping_add(1);
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            preview = false;
+            anchor = None;
+        }
         if ctrl && is_key_pressed(KeyCode::N) {
+            preview = false;
+            anchor = None;
             doc = Document::default();
             tex = texture(&[]);
             can_save = true;
@@ -184,7 +210,20 @@ async fn main() {
                 selected = n as u8;
             }
         }
-        if canvas.contains(vec2(mouse.0, mouse.1)) && can_save {
+        let generation = if preview {
+            let layout = generator::Layout::generate(seed, true);
+            let start = (origin.0.min(1024 - generator::WIDTH as i32) as u16, origin.1.min(1024 - generator::HEIGHT as i32) as u16);
+            let cells = layout.cells(start, 1);
+            if is_key_pressed(KeyCode::Enter) && layout.connected() {
+                doc.paint_many(cells.iter().copied());
+                preview = false;
+                status = format!("Generated seed {seed}; Ctrl+Z reverts");
+            }
+            Some(cells.into_iter().collect::<std::collections::BTreeMap<_, _>>())
+        } else {
+            None
+        };
+        if canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
@@ -193,8 +232,18 @@ async fn main() {
                 selected = doc.get(p);
             } else if is_mouse_button_down(MouseButton::Right) {
                 doc.paint(p, 0);
-            } else if is_mouse_button_down(MouseButton::Left) {
+            } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
                 doc.paint(p, selected);
+            } else if is_mouse_button_pressed(MouseButton::Left) {
+                if tool == 3 {
+                    let cells = tools::fill(&doc, p, selected);
+                    doc.paint_many(cells.into_iter().map(|p| (p, selected)));
+                } else if let Some(a) = anchor.take() {
+                    let cells = if tool == 1 { tools::line(a, p) } else { tools::rectangle(a, p, false) };
+                    doc.paint_many(cells.into_iter().map(|p| (p, selected)));
+                } else {
+                    anchor = Some(p);
+                }
             }
         }
         for y in 0..rows {
@@ -202,7 +251,14 @@ async fn main() {
                 let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
                 let sx = left + x as f32 * size;
                 let sy = top + y as f32 * size;
-                tile(&tex, doc.get(p), sx, sy, size);
+                let generated = generation.as_ref().and_then(|cells| cells.get(&p));
+                tile(&tex, generated.copied().unwrap_or_else(|| doc.get(p)), sx, sy, size);
+                if generated.is_some() {
+                    draw_rectangle(sx, sy, size, size, Color::new(0.0, 0.6, 0.5, 0.14));
+                }
+                if anchor == Some(p) {
+                    draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
+                }
                 if size >= 16.0 {
                     draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
                 }
@@ -210,15 +266,17 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill"][usize::from(tool)];
+        let hint = if preview { format!("PREVIEW seed {seed}: Enter replaces tinted area; Esc cancels; G rerolls") } else { format!("{tool_name} | {status}") };
         label(
             font.as_ref(),
-            &format!("TILE {selected:03} | X {} Y {} | {size:.0} PX | {status}", origin.0, origin.1),
+            &format!("TILE {selected:03} | X {} Y {} | {size:.0} PX | {hint}", origin.0, origin.1),
             12.0,
             bottom,
             15,
         );
         draw_text(
-            "Paint: left | Erase: right | Pick: middle | Pan: arrows | Zoom: wheel | Ctrl+N/Z/Y/S",
+            "P pencil | L line | R rectangle | F fill | G generate | Arrows pan | Wheel zoom | Ctrl+N/Z/Y/S",
             12.0,
             screen_height() - 9.0,
             16.0,
