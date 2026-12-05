@@ -4,8 +4,7 @@ use std::collections::BTreeSet;
 
 pub fn brush(doc: &mut Document, layer: u8, p: Position, base: u16, erase: bool) {
     if !(1..=2).contains(&layer)
-        || base < 256
-        || base > u16::MAX - 15
+        || !(256..=u16::MAX - 15).contains(&base)
         || p.0 >= doc.edge()
         || p.1 >= doc.edge()
     {
