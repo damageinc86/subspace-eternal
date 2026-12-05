@@ -1,0 +1,159 @@
+//! Editable legacy records, deliberately separate from the expanded simulation map.
+use std::collections::BTreeMap;
+
+const EDGE: u16 = 1024;
+type Position = (u16, u16);
+type Edit = (Position, u8, u8);
+
+#[derive(Default)]
+pub struct Document {
+    prefix: Vec<u8>,
+    records: Vec<[u8; 4]>,
+    changes: BTreeMap<Position, u8>,
+    tiles: BTreeMap<Position, u8>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+impl Document {
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let offset = if bytes.starts_with(b"BM") {
+            let len = bytes.get(2..6).ok_or("Incomplete bitmap header")?;
+            let n = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+            if n < 14 || n > bytes.len() {
+                return Err("Invalid embedded bitmap length");
+            }
+            n
+        } else {
+            0
+        };
+        if (bytes.len() - offset) % 4 != 0 {
+            return Err("Incomplete tile record");
+        }
+        let mut doc = Self {
+            prefix: bytes[..offset].to_vec(),
+            ..Self::default()
+        };
+        for chunk in bytes[offset..].chunks_exact(4) {
+            let record: [u8; 4] = chunk.try_into().unwrap();
+            let (p, id) = decode(record);
+            if p.0 < EDGE && p.1 < EDGE {
+                if id == 0 {
+                    doc.tiles.remove(&p);
+                } else {
+                    doc.tiles.insert(p, id);
+                }
+            }
+            doc.records.push(record);
+        }
+        Ok(doc)
+    }
+
+    pub fn get(&self, p: Position) -> u8 {
+        self.tiles.get(&p).copied().unwrap_or(0)
+    }
+
+    fn apply(&mut self, p: Position, id: u8) {
+        if id == 0 {
+            self.tiles.remove(&p);
+        } else {
+            self.tiles.insert(p, id);
+        }
+        self.changes.insert(p, id);
+    }
+
+    pub fn paint(&mut self, p: Position, id: u8) {
+        if p.0 >= EDGE || p.1 >= EDGE || self.get(p) == id {
+            return;
+        }
+        let old = self.get(p);
+        self.apply(p, id);
+        self.undo.push((p, old, id));
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some((p, old, new)) = self.undo.pop() {
+            self.apply(p, old);
+            self.redo.push((p, old, new));
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some((p, old, new)) = self.redo.pop() {
+            self.apply(p, new);
+            self.undo.push((p, old, new));
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = self.prefix.clone();
+        // Preserve original ordering, duplicates, unknown and out-of-range
+        // records at untouched coordinates, and all opaque metadata.
+        for &record in &self.records {
+            if !self.changes.contains_key(&decode(record).0) {
+                bytes.extend_from_slice(&record);
+            }
+        }
+        for (&(x, y), &id) in &self.changes {
+            if id != 0 {
+                let word = u32::from(x) | (u32::from(y) << 12) | (u32::from(id) << 24);
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        bytes
+    }
+}
+
+fn decode(record: [u8; 4]) -> (Position, u8) {
+    let word = u32::from_le_bytes(record);
+    (
+        ((word & 4095) as u16, ((word >> 12) & 4095) as u16),
+        record[3],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untouched_map_is_identical() {
+        let bytes = include_bytes!("../../../../testdata/svs/svs.lvl");
+        let doc = Document::parse(bytes).unwrap();
+        assert_eq!(doc.encode(), bytes);
+    }
+
+    #[test]
+    fn preserves_prefix_and_special_anchors() {
+        let mut bytes = b"BM".to_vec();
+        bytes.extend_from_slice(&14u32.to_le_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        let mut doc = Document::parse(&bytes).unwrap();
+        doc.paint((10, 12), 219);
+        let result = doc.encode();
+        assert_eq!(&result[..14], &bytes);
+        assert_eq!(result.len(), 18);
+        assert_eq!(Document::parse(&result).unwrap().get((10, 12)), 219);
+        assert_eq!(Document::parse(&result).unwrap().get((11, 12)), 0);
+    }
+
+    #[test]
+    fn paint_erase_and_history() {
+        let mut doc = Document::default();
+        doc.paint((4, 7), 170);
+        doc.paint((4, 7), 0);
+        assert_eq!(doc.get((4, 7)), 0);
+        doc.undo();
+        assert_eq!(doc.get((4, 7)), 170);
+        doc.redo();
+        assert_eq!(doc.get((4, 7)), 0);
+        assert!(doc.encode().is_empty());
+    }
+
+    #[test]
+    fn invalid_inputs_are_rejected() {
+        assert!(Document::parse(b"BM").is_err());
+        assert!(Document::parse(&[1, 2, 3]).is_err());
+    }
+}
