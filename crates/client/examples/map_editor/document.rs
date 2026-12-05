@@ -322,6 +322,35 @@ impl Document {
         Ok(id)
     }
 
+    pub fn update_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
+        if !self.entities.contains_key(&entity.id) || entity.kind == 0
+            || entity.position.0 >= self.edge || entity.position.1 >= self.edge
+        {
+            return Err("Invalid entity edit");
+        }
+        self.entities.insert(entity.id, entity);
+        Ok(())
+    }
+
+    pub fn update_sector(&mut self, sector: Sector) -> Result<(), &'static str> {
+        if !self.sectors.contains_key(&sector.id) || sector.min.0 > sector.max.0
+            || sector.min.1 > sector.max.1 || sector.max.0 >= self.edge
+            || sector.max.1 >= self.edge || sector.name.is_empty() || sector.name.len() > 255
+        {
+            return Err("Invalid sector edit");
+        }
+        self.sectors.insert(sector.id, sector);
+        Ok(())
+    }
+
+    pub fn remove_entity(&mut self, id: u32) -> Option<Entity> {
+        self.entities.remove(&id)
+    }
+
+    pub fn remove_sector(&mut self, id: u32) -> Option<Sector> {
+        self.sectors.remove(&id)
+    }
+
     pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
         self.native_layers.get(&(layer, p)).copied().unwrap_or(0)
     }
@@ -612,6 +641,27 @@ mod tests {
         assert_eq!(restored.sectors.get(&7), Some(&sector));
         assert!(restored.legacy_export().is_err());
         assert!(doc.resize(1024).is_err());
+    }
+
+    #[test]
+    fn entity_and_sector_edits_validate_and_persist() {
+        let mut doc = Document::blank(512);
+        let id = doc.place_entity(1, (10, 20), 0).unwrap();
+        let sid = doc.create_sector((5, 5), (20, 20)).unwrap();
+        let mut entity = doc.entities().next().unwrap().clone();
+        entity.position = (30, 40);
+        entity.team = 3;
+        doc.update_entity(entity.clone()).unwrap();
+        let mut sector = doc.sectors().next().unwrap().clone();
+        sector.name = "Engineering".into();
+        doc.update_sector(sector.clone()).unwrap();
+        let mut bad = entity.clone();
+        bad.position = (512, 0);
+        assert!(doc.update_entity(bad).is_err());
+        let mut restored = Document::parse_native(&doc.encode_native()).unwrap();
+        assert_eq!(restored.remove_entity(id), Some(entity));
+        assert_eq!(restored.remove_sector(sid), Some(sector));
+        assert!(restored.legacy_export().is_ok());
     }
 
     #[test]
