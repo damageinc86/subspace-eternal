@@ -10,6 +10,8 @@ pub struct Report {
     pub regions: usize,
     pub largest: usize,
     pub narrow: usize,
+    pub pinch_candidates: usize,
+    pub pixels: Vec<u8>,
 }
 
 /// Conservative square clearance: a ship center requires radius tiles free
@@ -56,16 +58,16 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
     }
     let navigable = distance.iter().filter(|&&d| d > radius).count();
     let narrow = distance.iter().filter(|&&d| d > radius && d <= radius.saturating_add(1)).count();
-    let mut seen = vec![false; edge * edge];
+    let mut labels = vec![0u32; edge * edge];
     let mut regions = 0;
     let mut largest = 0;
-    for start in 0..seen.len() {
-        if seen[start] || distance[start] <= radius {
+    for start in 0..labels.len() {
+        if labels[start] != 0 || distance[start] <= radius {
             continue;
         }
         regions += 1;
         let mut count = 0;
-        seen[start] = true;
+        labels[start] = regions as u32;
         queue.push_back(start);
         while let Some(i) = queue.pop_front() {
             count += 1;
@@ -75,15 +77,42 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
                     continue;
                 }
                 let j = yy * edge + xx;
-                if !seen[j] && distance[j] > radius {
-                    seen[j] = true;
+                if labels[j] == 0 && distance[j] > radius {
+                    labels[j] = regions as u32;
                     queue.push_back(j);
                 }
             }
         }
         largest = largest.max(count);
     }
-    Report { walls, free: edge * edge - walls, navigable, regions, largest, narrow }
+    let palette = [[50, 126, 98], [62, 107, 173], [145, 91, 158], [162, 131, 57], [66, 145, 157]];
+    let mut pixels = Vec::with_capacity(edge * edge * 4);
+    let mut pinch_candidates = 0;
+    for i in 0..distance.len() {
+        let (x, y) = (i % edge, i / edge);
+        let pass = |xx: usize, yy: usize| {
+            xx < edge && yy < edge && distance[yy * edge + xx] > radius
+        };
+        let horizontal = pass(x.wrapping_sub(1), y) && pass(x + 1, y);
+        let vertical = pass(x, y.wrapping_sub(1)) && pass(x, y + 1);
+        let pinch = distance[i] == radius.saturating_add(1)
+            && ((horizontal && !pass(x, y.wrapping_sub(1)) && !pass(x, y + 1))
+                || (vertical && !pass(x.wrapping_sub(1), y) && !pass(x + 1, y)));
+        let rgb = if solid[i] {
+            [190, 194, 185]
+        } else if labels[i] == 0 {
+            [105, 37, 42]
+        } else if pinch {
+            pinch_candidates += 1;
+            [255, 193, 58]
+        } else if distance[i] == radius.saturating_add(1) {
+            [125, 94, 46]
+        } else {
+            palette[(labels[i] as usize - 1) % palette.len()]
+        };
+        pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    Report { walls, free: edge * edge - walls, navigable, regions, largest, narrow, pinch_candidates, pixels }
 }
 
 #[cfg(test)]
@@ -99,6 +128,8 @@ mod tests {
         assert_eq!(ship.regions, 2);
         assert!(ship.navigable < point.navigable);
         assert_eq!(point.walls, 20);
+        assert!(point.pinch_candidates > 0);
+        assert_eq!(point.pixels.len(), 21 * 21 * 4);
         assert!(ship.largest < ship.navigable);
         assert!(ship.narrow > 0);
     }
