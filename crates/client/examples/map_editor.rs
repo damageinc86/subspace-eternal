@@ -218,6 +218,10 @@ async fn main() {
     let mut entity_kind = 1u16;
     let mut entity_team = 0u16;
     let mut sector_start = None;
+    let mut selected_entity: Option<u32> = None;
+    let mut selected_sector: Option<u32> = None;
+    let mut rename_buffer: Option<String> = None;
+    let mut relocate = false;
     let mut native_id = 256u16;
     let mut autotile = false;
     let mut special_palette = false;
@@ -256,13 +260,13 @@ async fn main() {
             (KeyCode::J, 10),
             (KeyCode::U, 11),
         ] {
-            if !ctrl && is_key_pressed(key) {
+            if rename_buffer.is_none() && !ctrl && is_key_pressed(key) {
                 tool = mode;
                 anchor = None;
                 selection_start = None;
             }
         }
-        if !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
+        if rename_buffer.is_none() && !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
             preview = true;
             blueprint_mode = false;
             anchor = None;
@@ -272,7 +276,7 @@ async fn main() {
             generated = None;
             refinement_original = None;
         }
-        if !ctrl && is_key_pressed(KeyCode::I) && blueprint_image.is_some() && previous_doc.is_none() {
+        if rename_buffer.is_none() && !ctrl && is_key_pressed(KeyCode::I) && blueprint_image.is_some() && previous_doc.is_none() {
             preview = true;
             blueprint_mode = true;
             generated = None;
@@ -282,6 +286,10 @@ async fn main() {
             preview = false;
             anchor = None;
             sector_start = None;
+            selected_entity = None;
+            selected_sector = None;
+            rename_buffer = None;
+            relocate = false;
             selection_start = None;
             selected_area = None;
             polygon.clear();
@@ -819,6 +827,11 @@ async fn main() {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
+            selected_entity = None;
+            selected_sector = None;
+            rename_buffer = None;
+            relocate = false;
+            sector_start = None;
             selection_start = None;
             selected_area = None;
             polygon.clear();
@@ -951,21 +964,46 @@ async fn main() {
                 }
             } else if tool == 10 && !ctrl {
                 if clicked {
-                    status = match doc.place_entity(entity_kind, p, entity_team) {
-                        Ok(id) => format!("Entity {id} placed (type {entity_kind}, team {entity_team})"),
-                        Err(e) => e.into(),
-                    };
+                    let existing = doc.entities().find(|e| e.position == p).cloned();
+                    let moving = doc.entities().find(|e| Some(e.id) == selected_entity).cloned();
+                    if relocate {
+                        if let Some(mut entity) = moving {
+                            entity.position = p;
+                            status = doc.update_entity(entity).map_or_else(|e| e.into(), |_| "Entity moved".into());
+                        }
+                        relocate = false;
+                    } else if let Some(entity) = existing {
+                        selected_entity = Some(entity.id);
+                        entity_kind = entity.kind;
+                        entity_team = entity.team;
+                    } else {
+                        status = match doc.place_entity(entity_kind, p, entity_team) {
+                            Ok(id) => { selected_entity = Some(id); format!("Entity {id} placed") }
+                            Err(e) => e.into(),
+                        };
+                    }
                 }
             } else if tool == 11 && !ctrl {
                 if clicked {
-                    if let Some(a) = sector_start.take() {
+                    if rename_buffer.is_some() {
+                        // Finish or cancel the name edit before modifying geometry.
+                    } else if let Some(a) = sector_start.take() {
                         status = match doc.create_sector(a, p) {
-                            Ok(id) => format!("Sector {id} created"),
+                            Ok(id) => { selected_sector = Some(id); format!("Sector {id} created") },
                             Err(e) => e.into(),
                         };
                     } else {
-                        sector_start = Some(p);
-                        status = "Select opposite sector corner".into();
+                        let existing = doc.sectors().filter(|s| p.0 >= s.min.0 && p.0 <= s.max.0 && p.1 >= s.min.1 && p.1 <= s.max.1).min_by_key(|s| u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1)).map(|s| s.id);
+                        if let Some(id) = existing {
+                            selected_sector = Some(id);
+                            status = format!("Sector {id} selected; Shift-click starts new sector");
+                            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
+                                sector_start = Some(p);
+                            }
+                        } else {
+                            sector_start = Some(p);
+                            status = "Select opposite sector corner".into();
+                        }
                     }
                 }
             } else if tool == 9 && !ctrl {
@@ -1106,6 +1144,54 @@ async fn main() {
                     entity_team = (entity_team + 1) % 9;
                 }
             }
+            if tool == 10 {
+                let entity = doc.entities().find(|e| Some(e.id) == selected_entity).cloned();
+                if let Some(mut entity) = entity {
+                    draw_text(&format!("Entity #{} at {}, {}", entity.id, entity.position.0, entity.position.1), panel_x + 8.0, top + 520.0, 17.0, GREEN);
+                    if button(panel_x + 8.0, top + 530.0, 120.0, "Apply type/team", false) {
+                        entity.kind = entity_kind;
+                        entity.team = entity_team;
+                        status = doc.update_entity(entity.clone()).map_or_else(|e| e.into(), |_| "Entity updated".into());
+                    }
+                    if button(panel_x + 134.0, top + 530.0, 120.0, "Move", relocate) {
+                        relocate = !relocate;
+                    }
+                    if button(panel_x + 260.0, top + 530.0, 120.0, "Delete", false) {
+                        doc.remove_entity(entity.id);
+                        selected_entity = None;
+                        relocate = false;
+                    }
+                }
+            }
+            if tool == 11 {
+                let sector = doc.sectors().find(|s| Some(s.id) == selected_sector).cloned();
+                if let Some(mut sector) = sector {
+                    draw_text(&format!("#{} {}", sector.id, rename_buffer.as_deref().unwrap_or(&sector.name)), panel_x + 8.0, top + 520.0, 17.0, GREEN);
+                    if button(panel_x + 8.0, top + 530.0, 180.0, "Rename", rename_buffer.is_some()) {
+                        rename_buffer = Some(sector.name.clone());
+                    }
+                    if button(panel_x + 194.0, top + 530.0, 180.0, "Delete", false) {
+                        doc.remove_sector(sector.id);
+                        selected_sector = None;
+                        rename_buffer = None;
+                    }
+                    if let Some(name) = &mut rename_buffer {
+                        while let Some(ch) = get_char_pressed() {
+                            if !ch.is_control() && name.len() + ch.len_utf8() <= 255 {
+                                name.push(ch);
+                            }
+                        }
+                        if is_key_pressed(KeyCode::Backspace) {
+                            name.pop();
+                        }
+                        if is_key_pressed(KeyCode::Enter) && !name.is_empty() {
+                            sector.name = name.clone();
+                            status = doc.update_sector(sector).map_or_else(|e| e.into(), |_| "Sector renamed".into());
+                            rename_buffer = None;
+                        }
+                    }
+                }
+            }
             for sector in doc.sectors() {
                 let x0 = (i32::from(sector.min.0) - origin.0).max(0);
                 let y0 = (i32::from(sector.min.1) - origin.1).max(0);
@@ -1117,7 +1203,7 @@ async fn main() {
                     let w = (x1 - x0) as f32 * size;
                     let h = (y1 - y0) as f32 * size;
                     draw_rectangle(x, y, w, h, Color::new(0.15, 0.5, 0.9, 0.13));
-                    draw_rectangle_lines(x, y, w, h, 1.0, SKYBLUE);
+                    draw_rectangle_lines(x, y, w, h, if selected_sector == Some(sector.id) { 3.0 } else { 1.0 }, SKYBLUE);
                     draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
                 }
             }
@@ -1128,6 +1214,9 @@ async fn main() {
                     let sx = left + (x as f32 + 0.5) * size;
                     let sy = top + (y as f32 + 0.5) * size;
                     draw_circle(sx, sy, (size * 0.35).max(2.0), GOLD);
+                    if selected_entity == Some(entity.id) {
+                        draw_circle_lines(sx, sy, (size * 0.48).max(3.0), 2.0, WHITE);
+                    }
                     if size >= 16.0 {
                         draw_text(&entity.kind.to_string(), sx - 3.0, sy + 4.0, 12.0, BLACK);
                     }
