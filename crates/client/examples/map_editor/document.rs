@@ -5,6 +5,13 @@ const EDGE: u16 = 1024;
 pub type Position = (u16, u16);
 type Edit = (u8, Position, u16, u16);
 
+#[derive(Clone)]
+enum History {
+    Tiles(Vec<Edit>),
+    Entity(u32, Option<Entity>, Option<Entity>),
+    Sector(u32, Option<Sector>, Option<Sector>),
+}
+
 /// Stable document-local identity; kind is data, not executable game logic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entity {
@@ -28,13 +35,15 @@ pub struct Document {
     native_layers: BTreeMap<(u8, Position), u16>,
     entities: BTreeMap<u32, Entity>,
     sectors: BTreeMap<u32, Sector>,
+    next_entity_id: u32,
+    next_sector_id: u32,
     prefix: Vec<u8>,
     records: Vec<[u8; 4]>,
     changes: BTreeMap<Position, u8>,
     tiles: BTreeMap<Position, u8>,
-    undo: Vec<Vec<Edit>>,
+    undo: Vec<History>,
     stroke_open: bool,
-    redo: Vec<Vec<Edit>>,
+    redo: Vec<History>,
 }
 
 impl Default for Document {
@@ -44,6 +53,8 @@ impl Default for Document {
             native_layers: BTreeMap::new(),
             entities: BTreeMap::new(),
             sectors: BTreeMap::new(),
+            next_entity_id: 1,
+            next_sector_id: 1,
             prefix: Vec::new(),
             records: Vec::new(),
             changes: BTreeMap::new(),
@@ -281,6 +292,7 @@ impl Document {
                 return Err("Unexpected ELV trailing data");
             }
         }
+        doc.undo.clear();
         Ok(doc)
     }
 
@@ -294,7 +306,9 @@ impl Document {
         {
             return Err("Invalid or duplicate entity");
         }
-        self.entities.insert(entity.id, entity);
+        self.next_entity_id = self.next_entity_id.max(entity.id.saturating_add(1));
+        self.entities.insert(entity.id, entity.clone());
+        self.record(History::Entity(entity.id, None, Some(entity)));
         Ok(())
     }
 
@@ -311,7 +325,9 @@ impl Document {
         {
             return Err("Invalid or duplicate sector");
         }
-        self.sectors.insert(sector.id, sector);
+        self.next_sector_id = self.next_sector_id.max(sector.id.saturating_add(1));
+        self.sectors.insert(sector.id, sector.clone());
+        self.record(History::Sector(sector.id, None, Some(sector)));
         Ok(())
     }
 
@@ -329,14 +345,10 @@ impl Document {
         position: Position,
         team: u16,
     ) -> Result<u32, &'static str> {
-        let id = self
-            .entities
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or("Entity identity exhausted")?;
+        let id = self.next_entity_id;
+        if id == u32::MAX {
+            return Err("Entity identity exhausted");
+        }
         self.add_entity(Entity {
             id,
             kind,
@@ -347,14 +359,10 @@ impl Document {
     }
 
     pub fn create_sector(&mut self, a: Position, b: Position) -> Result<u32, &'static str> {
-        let id = self
-            .sectors
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or("Sector identity exhausted")?;
+        let id = self.next_sector_id;
+        if id == u32::MAX {
+            return Err("Sector identity exhausted");
+        }
         self.add_sector(Sector {
             id,
             min: (a.0.min(b.0), a.1.min(b.1)),
@@ -372,7 +380,10 @@ impl Document {
         {
             return Err("Invalid entity edit");
         }
-        self.entities.insert(entity.id, entity);
+        let old = self.entities.insert(entity.id, entity.clone());
+        if old.as_ref() != Some(&entity) {
+            self.record(History::Entity(entity.id, old, Some(entity)));
+        }
         Ok(())
     }
 
@@ -387,16 +398,23 @@ impl Document {
         {
             return Err("Invalid sector edit");
         }
-        self.sectors.insert(sector.id, sector);
+        let old = self.sectors.insert(sector.id, sector.clone());
+        if old.as_ref() != Some(&sector) {
+            self.record(History::Sector(sector.id, old, Some(sector)));
+        }
         Ok(())
     }
 
     pub fn remove_entity(&mut self, id: u32) -> Option<Entity> {
-        self.entities.remove(&id)
+        let old = self.entities.remove(&id)?;
+        self.record(History::Entity(id, Some(old.clone()), None));
+        Some(old)
     }
 
     pub fn remove_sector(&mut self, id: u32) -> Option<Sector> {
-        self.sectors.remove(&id)
+        let old = self.sectors.remove(&id)?;
+        self.record(History::Sector(id, Some(old.clone()), None));
+        Some(old)
     }
 
     pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
@@ -433,11 +451,11 @@ impl Document {
         }
         if !edits.is_empty() {
             if self.stroke_open {
-                if let Some(stroke) = self.undo.last_mut() {
+                if let Some(History::Tiles(stroke)) = self.undo.last_mut() {
                     stroke.extend(edits);
                 }
             } else {
-                self.undo.push(edits);
+                self.undo.push(History::Tiles(edits));
             }
             self.redo.clear();
         }
@@ -445,7 +463,7 @@ impl Document {
 
     pub fn begin_stroke(&mut self) {
         if !self.stroke_open {
-            self.undo.push(Vec::new());
+            self.undo.push(History::Tiles(Vec::new()));
             self.stroke_open = true;
         }
     }
@@ -453,7 +471,7 @@ impl Document {
     pub fn end_stroke(&mut self) {
         if self.stroke_open {
             self.stroke_open = false;
-            if self.undo.last().is_some_and(Vec::is_empty) {
+            if matches!(self.undo.last(), Some(History::Tiles(edits)) if edits.is_empty()) {
                 self.undo.pop();
             }
         }
@@ -501,23 +519,55 @@ impl Document {
         self.paint_layer_many(0, cells.into_iter().map(|(p, id)| (p, u16::from(id))));
     }
 
+    fn record(&mut self, edit: History) {
+        self.end_stroke();
+        self.undo.push(edit);
+        self.redo.clear();
+    }
+
+    fn apply_history(&mut self, edit: &History, forward: bool) {
+        match edit {
+            History::Tiles(edits) => {
+                if forward {
+                    for &(layer, p, _, new) in edits {
+                        self.apply_layer(layer, p, new);
+                    }
+                } else {
+                    for &(layer, p, old, _) in edits.iter().rev() {
+                        self.apply_layer(layer, p, old);
+                    }
+                }
+            }
+            History::Entity(id, old, new) => {
+                if let Some(value) = if forward { new } else { old } {
+                    self.entities.insert(*id, value.clone());
+                } else {
+                    self.entities.remove(id);
+                }
+            }
+            History::Sector(id, old, new) => {
+                if let Some(value) = if forward { new } else { old } {
+                    self.sectors.insert(*id, value.clone());
+                } else {
+                    self.sectors.remove(id);
+                }
+            }
+        }
+    }
+
     pub fn undo(&mut self) {
         self.end_stroke();
-        if let Some(edits) = self.undo.pop() {
-            for &(layer, p, old, _) in edits.iter().rev() {
-                self.apply_layer(layer, p, old);
-            }
-            self.redo.push(edits);
+        if let Some(edit) = self.undo.pop() {
+            self.apply_history(&edit, false);
+            self.redo.push(edit);
         }
     }
 
     pub fn redo(&mut self) {
         self.end_stroke();
-        if let Some(edits) = self.redo.pop() {
-            for &(layer, p, _, new) in &edits {
-                self.apply_layer(layer, p, new);
-            }
-            self.undo.push(edits);
+        if let Some(edit) = self.redo.pop() {
+            self.apply_history(&edit, true);
+            self.undo.push(edit);
         }
     }
 
@@ -721,6 +771,37 @@ mod tests {
         assert_eq!(restored.remove_entity(id), Some(entity));
         assert_eq!(restored.remove_sector(sid), Some(sector));
         assert!(restored.legacy_export().is_ok());
+    }
+
+    #[test]
+    fn mixed_history_and_nonreused_ids() {
+        let mut doc = Document::blank(512);
+        let id = doc.place_entity(1, (5, 5), 0).unwrap();
+        doc.paint((6, 6), 1);
+        let sid = doc.create_sector((2, 2), (8, 8)).unwrap();
+        let mut sector = doc.sectors().next().unwrap().clone();
+        sector.name = "Hangar".into();
+        doc.update_sector(sector).unwrap();
+        doc.remove_entity(id).unwrap();
+        doc.undo();
+        assert!(doc.entities.contains_key(&id));
+        doc.undo();
+        assert_eq!(doc.sectors[&sid].name, "Sector 1");
+        doc.undo();
+        assert!(doc.sectors.is_empty());
+        doc.undo();
+        assert_eq!(doc.get((6, 6)), 0);
+        doc.redo();
+        assert_eq!(doc.get((6, 6)), 1);
+        doc.redo();
+        doc.redo();
+        doc.redo();
+        assert!(doc.entities.is_empty());
+        assert_eq!(doc.sectors[&sid].name, "Hangar");
+        assert!(doc.place_entity(1, (7, 7), 0).unwrap() > id);
+        let mut restored = Document::parse_native(&doc.encode_native()).unwrap();
+        restored.undo();
+        assert_eq!(restored.entities().count(), 1);
     }
 
     #[test]
