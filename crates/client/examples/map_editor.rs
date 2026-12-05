@@ -187,6 +187,8 @@ async fn main() {
     let mut brush_active = false;
     let mut clipboard: Option<selection::Clipboard> = None;
     let mut selection_start: Option<document::Position> = None;
+    let mut polygon: Vec<document::Position> = Vec::new();
+    let mut polygon_closed = false;
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -208,6 +210,7 @@ async fn main() {
             (KeyCode::T, 6),
             (KeyCode::E, 7),
             (KeyCode::Q, 8),
+            (KeyCode::K, 9),
         ] {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
@@ -226,6 +229,8 @@ async fn main() {
             anchor = None;
             selection_start = None;
             selected_area = None;
+            polygon.clear();
+            polygon_closed = false;
         }
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
@@ -367,7 +372,7 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval"]
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select", "Solid rect", "Ellipse", "Solid oval", "Polygon"]
             .iter()
             .enumerate()
         {
@@ -378,21 +383,21 @@ async fn main() {
             }
         }
         if !preview {
-            if button(8.0, top + 310.0, 34.0, "-", false) {
+            if button(8.0, top + 344.0, 34.0, "-", false) {
                 brush_radius = brush_radius.saturating_sub(1);
             }
-            if button(48.0, top + 310.0, 34.0, "+", false) {
+            if button(48.0, top + 344.0, 34.0, "+", false) {
                 brush_radius = (brush_radius + 1).min(7);
             }
             draw_text(
                 &format!("Brush {}", brush_radius * 2 + 1),
                 8.0,
-                top + 356.0,
+                top + 390.0,
                 15.0,
                 GREEN,
             );
             let symmetry_name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-            if button(8.0, top + 366.0, 74.0, symmetry_name, symmetry != 0) {
+            if button(8.0, top + 400.0, 74.0, symmetry_name, symmetry != 0) {
                 symmetry = (symmetry + 1) % 4;
             }
         }
@@ -574,12 +579,33 @@ async fn main() {
             last_brush = None;
             selection_start = None;
             selected_area = None;
+            polygon.clear();
+            polygon_closed = false;
             next_frame().await;
             continue;
         }
         if !preview && can_save {
             if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
-                if let Some((a, b)) = selected_area {
+                if polygon_closed {
+                    clipboard = selection::Clipboard::copy_polygon(&doc, layer, &polygon);
+                    if clipboard.is_some() {
+                        if is_key_pressed(KeyCode::X) {
+                            let min_x = polygon.iter().map(|p| p.0).min().unwrap_or(0);
+                            let min_y = polygon.iter().map(|p| p.1).min().unwrap_or(0);
+                            if let Some(clip) = &clipboard {
+                                let cells = (0..clip.height).flat_map(|y| {
+                                    (0..clip.width).filter_map(move |x| {
+                                        clip.selected(x, y).then_some(((min_x + x, min_y + y), 0))
+                                    })
+                                });
+                                doc.paint_layer_many(layer, cells);
+                            }
+                            status = "Polygon cut".into();
+                        } else {
+                            status = "Polygon copied".into();
+                        }
+                    }
+                } else if let Some((a, b)) = selected_area {
                     clipboard = selection::Clipboard::copy(&doc, layer, a, b);
                     if clipboard.is_some() {
                         if is_key_pressed(KeyCode::X) {
@@ -658,6 +684,22 @@ async fn main() {
                         Err(e) => e.into(),
                     };
                 }
+            } else if tool == 9 && !ctrl {
+                if clicked {
+                    if polygon_closed {
+                        polygon.clear();
+                        polygon_closed = false;
+                    }
+                    selected_area = None;
+                    if polygon.len() < 256 && polygon.last() != Some(&p) {
+                        polygon.push(p);
+                    }
+                    status = "Polygon: click vertices; Enter closes".into();
+                }
+                if is_key_pressed(KeyCode::Enter) && polygon.len() >= 3 {
+                    polygon_closed = true;
+                    status = "Polygon selected | Ctrl+C/X/V".into();
+                }
             } else if tool == 5 {
                 if clicked {
                     if let Some(a) = selection_start.take() {
@@ -666,6 +708,8 @@ async fn main() {
                     } else {
                         selection_start = Some(p);
                         selected_area = None;
+            polygon.clear();
+            polygon_closed = false;
                     }
                 }
             } else if is_mouse_button_pressed(MouseButton::Middle) {
@@ -758,6 +802,9 @@ async fn main() {
                         draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
                     }
                 }
+                if polygon_closed && selection::polygon_contains(&polygon, p) {
+                    draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                }
                 if anchor == Some(p) || selection_start == Some(p) {
                     draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
                 }
@@ -789,7 +836,7 @@ async fn main() {
                 }
             }
         }
-        if !preview && tool == 5 && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(clip) = &clipboard {
                 let x = ((mouse.0 - left) / size) as u16;
                 let y = ((mouse.1 - top) / size) as u16;
@@ -798,6 +845,9 @@ async fn main() {
                 let h = f32::from(clip.height).min((rows as f32 - f32::from(y)).max(0.0));
                 for yy in 0..clip.height.min((rows - i32::from(y)).max(0) as u16) {
                     for xx in 0..clip.width.min((cols - i32::from(x)).max(0) as u16) {
+                        if !clip.selected(xx, yy) {
+                            continue;
+                        }
                         let id = clip.cell(xx, yy);
                         let sx = left + f32::from(x + xx) * size;
                         let sy = top + f32::from(y + yy) * size;
@@ -842,7 +892,7 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse"][usize::from(tool)];
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select", "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon"][usize::from(tool)];
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
@@ -859,7 +909,7 @@ async fn main() {
             15,
         );
         draw_text(
-            "M select | Ctrl+C/X/V clipboard | Ctrl+U move | Ctrl+R/H/J transform | Ctrl+B/O EPF",
+            "M rectangle | K polygon | Enter closes | Ctrl+C/X/V clipboard | Ctrl+B/O EPF",
             12.0,
             screen_height() - 9.0,
             16.0,
