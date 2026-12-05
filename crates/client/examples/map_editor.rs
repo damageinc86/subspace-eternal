@@ -221,6 +221,7 @@ async fn main() {
     let mut entity_kind = 1u16;
     let mut entity_team = 0u16;
     let mut sector_start = None;
+    let mut sector_resize = false;
     let mut selected_entity: Option<u32> = None;
     let mut selected_sector: Option<u32> = None;
     let mut rename_buffer: Option<String> = None;
@@ -268,6 +269,8 @@ async fn main() {
         ] {
             if rename_buffer.is_none() && !ctrl && is_key_pressed(key) {
                 tool = mode;
+                sector_resize = false;
+                sector_start = None;
                 anchor = None;
                 selection_start = None;
             }
@@ -302,6 +305,7 @@ async fn main() {
             preview = false;
             anchor = None;
             sector_start = None;
+            sector_resize = false;
             selected_entity = None;
             selected_sector = None;
             rename_buffer = None;
@@ -1095,6 +1099,7 @@ async fn main() {
             rename_buffer = None;
             relocate = false;
             sector_start = None;
+            sector_resize = false;
             selection_start = None;
             selected_area = None;
             polygon.clear();
@@ -1269,6 +1274,15 @@ async fn main() {
                     if rename_buffer.is_some() {
                         // Finish or cancel the name edit before modifying geometry.
                     } else if let Some(a) = sector_start.take() {
+                        if sector_resize {
+                            let current = doc.sectors().find(|s| Some(s.id) == selected_sector).cloned();
+                            if let Some(mut sector) = current {
+                                sector.min = (a.0.min(p.0), a.1.min(p.1));
+                                sector.max = (a.0.max(p.0), a.1.max(p.1));
+                                status = doc.update_sector(sector).map_or_else(|e| e.into(), |_| "Sector boundaries updated".into());
+                            }
+                            sector_resize = false;
+                        } else {
                         status = match doc.create_sector(a, p) {
                             Ok(id) => {
                                 selected_sector = Some(id);
@@ -1276,6 +1290,10 @@ async fn main() {
                             }
                             Err(e) => e.into(),
                         };
+                        }
+                    } else if sector_resize {
+                        sector_start = Some(p);
+                        status = "Select opposite corner for sector resize".into();
                     } else {
                         let existing = doc
                             .sectors()
@@ -1514,9 +1532,23 @@ async fn main() {
                         "Rename",
                         rename_buffer.is_some(),
                     ) {
+                        sector_resize = false;
+                        sector_start = None;
                         rename_buffer = Some(sector.name.clone());
                     }
+                    if button(panel_x + 8.0, top + 566.0, 180.0, "Redraw bounds", sector_resize) {
+                        sector_resize = !sector_resize;
+                        sector_start = None;
+                        rename_buffer = None;
+                        status = if sector_resize {
+                            "Select two new corners; Escape cancels".into()
+                        } else {
+                            "Boundary editing cancelled".into()
+                        };
+                    }
                     if button(panel_x + 194.0, top + 530.0, 180.0, "Delete", false) {
+                        sector_resize = false;
+                        sector_start = None;
                         doc.remove_sector(sector.id);
                         selected_sector = None;
                         rename_buffer = None;
