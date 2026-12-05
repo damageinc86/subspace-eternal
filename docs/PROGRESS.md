@@ -1026,3 +1026,7 @@ the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
 ## 2026-12-05 — Eternal formats
 
 - Owner approved .elv, .etz, .epf, .eob, .egm, .ear, .ezn, .ebt; icons deferred. Added provisional ELV v1 envelope, native canvas size, payload CRC, open/save and separate LVL export. See docs/ETERNAL-FORMATS.md. Tests written, validation pending; native layers and extended IDs not implemented. PR #2 remains unmerged.
+
+## 2026-12-05 — Map editor asset architecture correction
+
+Owner clarified that ordinary tilesets stay BMP; ETZ is retained only for maps using additional tiles or custom tile properties through Extended Tileset. Legacy LVZ imports belong to an independent Extended Graphics browser and convert to native EGFX on native save. Record this ruling in DESIGN before further implementation. Existing ETZ atlas and ELV v5 association code need revision, not deletion. EGFX codec, full LVZ import, artwork placement/properties, and automatic BMP/ETZ selection remain pending. PR #2 remains draft and unmerged.
