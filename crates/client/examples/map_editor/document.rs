@@ -8,6 +8,7 @@ type Edit = (Position, u8, u8);
 #[derive(Clone)]
 pub struct Document {
     edge: u16,
+    native_layers: BTreeMap<(u8, Position), u16>,
     prefix: Vec<u8>,
     records: Vec<[u8; 4]>,
     changes: BTreeMap<Position, u8>,
@@ -20,6 +21,7 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             edge: EDGE,
+            native_layers: BTreeMap::new(),
             prefix: Vec::new(),
             records: Vec::new(),
             changes: BTreeMap::new(),
@@ -53,6 +55,9 @@ impl Document {
         }
         if !self.prefix.is_empty() || !self.records.is_empty() {
             return Err("Resize imported legacy maps only after native conversion");
+        }
+        if !self.native_layers.is_empty() {
+            return Err("Resize layered maps is not supported yet");
         }
         let shift = (i32::from(edge) - i32::from(self.edge)) / 2;
         let mut next = Self::blank(edge);
@@ -102,18 +107,26 @@ impl Document {
         Ok(doc)
     }
 
-    /// Native v1 wraps the lossless legacy payload with explicit canvas size.
+    /// Native v2 adds sparse independent layers to the legacy payload.
     /// Small canvases store local coordinates, not centered export coordinates.
     pub fn encode_native(&self) -> Vec<u8> {
-        let payload = if self.edge == 512 {
+        let legacy = if self.edge == 512 {
             let mut local = self.clone();
             local.edge = EDGE;
             local.encode()
         } else {
             self.encode()
         };
+        let mut payload = (legacy.len() as u64).to_le_bytes().to_vec();
+        payload.extend_from_slice(&legacy);
+        for (&(layer, (x, y)), &id) in &self.native_layers {
+            payload.push(layer);
+            payload.extend_from_slice(&x.to_le_bytes());
+            payload.extend_from_slice(&y.to_le_bytes());
+            payload.extend_from_slice(&id.to_le_bytes());
+        }
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -125,7 +138,8 @@ impl Document {
         if bytes.len() < 20 || !bytes.starts_with(b"ELV\0") {
             return Err("Invalid ELV header");
         }
-        if u16::from_le_bytes(bytes[4..6].try_into().unwrap()) != 1 {
+        let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+        if !matches!(version, 1 | 2) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -140,7 +154,32 @@ impl Document {
         if checksum(payload) != u32::from_le_bytes(bytes[16..20].try_into().unwrap()) {
             return Err("ELV checksum mismatch");
         }
-        let mut doc = Self::parse(payload)?;
+        let (legacy, layers) = if version == 2 {
+            let size = payload.get(..8).ok_or("Missing legacy payload length")?;
+            let size = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
+                .map_err(|_| "Legacy payload too large")?;
+            let rest = &payload[8..];
+            let legacy = rest.get(..size).ok_or("Invalid legacy payload length")?;
+            (legacy, &rest[size..])
+        } else {
+            (payload, &[][..])
+        };
+        let mut doc = Self::parse(legacy)?;
+        if !layers.chunks_exact(7).remainder().is_empty() {
+            return Err("Incomplete native layer record");
+        }
+        for entry in layers.chunks_exact(7) {
+            let layer = entry[0];
+            let x = u16::from_le_bytes([entry[1], entry[2]]);
+            let y = u16::from_le_bytes([entry[3], entry[4]]);
+            let id = u16::from_le_bytes([entry[5], entry[6]]);
+            if !(1..=3).contains(&layer) || x >= edge || y >= edge || id == 0 {
+                return Err("Invalid native layer record");
+            }
+            if doc.native_layers.insert((layer, (x, y)), id).is_some() {
+                return Err("Duplicate native layer record");
+            }
+        }
         if edge == 512 {
             if !doc.prefix.is_empty() {
                 return Err("Embedded legacy metadata not supported on small canvas");
@@ -156,6 +195,28 @@ impl Document {
         }
         doc.edge = edge;
         Ok(doc)
+    }
+
+    pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
+        self.native_layers.get(&(layer, p)).copied().unwrap_or(0)
+    }
+
+    pub fn set_layer_tile(&mut self, layer: u8, p: Position, id: u16) {
+        if !(1..=3).contains(&layer) || p.0 >= self.edge || p.1 >= self.edge {
+            return;
+        }
+        if id == 0 {
+            self.native_layers.remove(&(layer, p));
+        } else {
+            self.native_layers.insert((layer, p), id);
+        }
+    }
+
+    pub fn legacy_export(&self) -> Result<Vec<u8>, &'static str> {
+        if !self.native_layers.is_empty() {
+            return Err("Legacy export would lose native layers");
+        }
+        Ok(self.encode())
     }
 
     pub fn get(&self, p: Position) -> u8 {
@@ -326,6 +387,19 @@ mod tests {
             bytes[last] ^= 1;
             assert!(Document::parse_native(&bytes).is_err());
         }
+    }
+
+    #[test]
+    fn layers_preserve_wide_ids_and_block_lossy_export() {
+        let mut doc = Document::blank(512);
+        doc.paint((12, 8), 190);
+        doc.set_layer_tile(1, (12, 8), 4000);
+        doc.set_layer_tile(2, (12, 8), 65535);
+        let restored = Document::parse_native(&doc.encode_native()).unwrap();
+        assert_eq!(restored.get((12, 8)), 190);
+        assert_eq!(restored.layer_tile(1, (12, 8)), 4000);
+        assert_eq!(restored.layer_tile(2, (12, 8)), 65535);
+        assert!(restored.legacy_export().is_err());
     }
 
     #[test]
