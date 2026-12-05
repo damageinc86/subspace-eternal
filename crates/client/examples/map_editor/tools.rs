@@ -43,12 +43,70 @@ pub fn rectangle(a: Position, b: Position, filled: bool) -> Vec<Position> {
     cells
 }
 
+/// Raster ellipse contained within the inclusive bounding rectangle.
+pub fn ellipse(a: Position, b: Position, filled: bool) -> Vec<Position> {
+    let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+    let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+    let w = i64::from(x1 - x0);
+    let h = i64::from(y1 - y0);
+    if w == 0 || h == 0 {
+        return line(a, b);
+    }
+    let inside = |x: i64, y: i64| {
+        let dx = 2 * x - w;
+        let dy = 2 * y - h;
+        dx * dx * h * h + dy * dy * w * w <= w * w * h * h
+    };
+    let mut cells = Vec::new();
+    for y in 0..=h {
+        for x in 0..=w {
+            if inside(x, y)
+                && (filled
+                    || !inside(x - 1, y)
+                    || !inside(x + 1, y)
+                    || !inside(x, y - 1)
+                    || !inside(x, y + 1))
+            {
+                cells.push((x0 + x as u16, y0 + y as u16));
+            }
+        }
+    }
+    cells
+}
+
+/// Interpolated square brush footprint, clipped to the canvas.
+pub fn stroke(a: Position, b: Position, radius: u16, edge: u16, mirror: bool) -> Vec<Position> {
+    let mut cells = std::collections::BTreeSet::new();
+    for (x, y) in line(a, b) {
+        for yy in y.saturating_sub(radius)..=y.saturating_add(radius).min(edge - 1) {
+            for xx in x.saturating_sub(radius)..=x.saturating_add(radius).min(edge - 1) {
+                cells.insert((xx, yy));
+                if mirror {
+                    cells.insert((edge - 1 - xx, yy));
+                }
+            }
+        }
+    }
+    cells.into_iter().collect()
+}
+
 pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
+    fill_layer(doc, 0, start, u16::from(replacement))
+}
+
+pub fn fill_layer(doc: &Document, layer: u8, start: Position, replacement: u16) -> Vec<Position> {
+    let get = |p| {
+        if layer == 0 {
+            u16::from(doc.get(p))
+        } else {
+            doc.layer_tile(layer, p)
+        }
+    };
     let edge = usize::from(doc.edge());
     if usize::from(start.0) >= edge || usize::from(start.1) >= edge {
         return Vec::new();
     }
-    let target = doc.get(start);
+    let target = get(start);
     if target == replacement {
         return Vec::new();
     }
@@ -61,7 +119,7 @@ pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
             continue;
         }
         seen[index] = true;
-        if doc.get((x, y)) != target {
+        if get((x, y)) != target {
             continue;
         }
         result.push((x, y));
@@ -99,6 +157,18 @@ mod tests {
         assert_eq!(doc.get((4, 4)), 1);
         doc.redo();
         assert_eq!(doc.get((5, 5)), 2);
+    }
+
+    #[test]
+    fn ellipse_and_mirrored_stroke() {
+        let cells = ellipse((2, 2), (8, 8), true);
+        assert!(cells.contains(&(5, 5)));
+        assert!(!cells.contains(&(2, 2)));
+        assert!(!ellipse((2, 2), (8, 8), false).contains(&(5, 5)));
+        let brush = stroke((0, 0), (3, 0), 1, 512, true);
+        assert!(brush.contains(&(4, 1)));
+        assert!(brush.contains(&(507, 1)));
+        assert!(brush.contains(&(511, 0)));
     }
 
     #[test]
