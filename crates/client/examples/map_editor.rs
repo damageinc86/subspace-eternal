@@ -244,8 +244,72 @@ async fn main() {
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("prefabs");
     let mut selected_area: Option<(document::Position, document::Position)> = None;
+    let mut metadata_draft: Option<document::Metadata> = None;
+    let mut metadata_field = 0usize;
+    let mut metadata_objects = String::new();
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        if let Some(draft) = &mut metadata_draft {
+            clear_background(PANEL);
+            draw_text("MAP PROPERTIES", 24.0, 38.0, 28.0, GREEN);
+            draw_text("Tab: next field | Enter: apply | Escape: cancel | Backspace: erase", 24.0, 65.0, 18.0, LIGHTGRAY);
+            let fields = [
+                ("Title", &mut draft.title, 255),
+                ("Author", &mut draft.author, 255),
+                ("Description", &mut draft.description, 4096),
+                ("Revision", &mut draft.revision, 255),
+                ("Tileset (.etz)", &mut draft.tileset, 255),
+                ("Objects (.eob; comma separated)", &mut metadata_objects, 65535),
+            ];
+            if is_key_pressed(KeyCode::Tab) {
+                metadata_field = (metadata_field + 1) % fields.len();
+            }
+            let click = is_mouse_button_pressed(MouseButton::Left);
+            let (mx, my) = mouse_position();
+            for (i, (name, value, limit)) in fields.into_iter().enumerate() {
+                let y = 90.0 + i as f32 * 64.0;
+                let r = Rect::new(24.0, y + 20.0, (screen_width() - 48.0).max(80.0), 34.0);
+                if click && r.contains(vec2(mx, my)) {
+                    metadata_field = i;
+                }
+                if metadata_field == i {
+                    while let Some(ch) = get_char_pressed() {
+                        if !ch.is_control() && !ctrl && value.len() + ch.len_utf8() <= limit {
+                            value.push(ch);
+                        }
+                    }
+                    if is_key_pressed(KeyCode::Backspace) {
+                        value.pop();
+                    }
+                }
+                draw_text(name, 24.0, y + 15.0, 18.0, GREEN);
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, if metadata_field == i { 2.0 } else { 1.0 }, if metadata_field == i { TEAL } else { GRAY });
+                let mut visible = String::new();
+                for ch in value.chars().rev() {
+                    if visible.len() >= 1024 || measure_text(&visible, None, 18, 1.0).width >= r.w - 32.0 {
+                        break;
+                    }
+                    visible.insert(0, ch);
+                }
+                draw_text(visible, r.x + 8.0, r.y + 23.0, 18.0, WHITE);
+            }
+            draw_text(status.as_str(), 24.0, 520.0, 18.0, GREEN);
+            if is_key_pressed(KeyCode::Escape) {
+                metadata_draft = None;
+                status = "Map properties cancelled".into();
+            } else if is_key_pressed(KeyCode::Enter) {
+                draft.objects = metadata_objects.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                match doc.update_metadata(draft.clone()) {
+                    Ok(()) => {
+                        metadata_draft = None;
+                        status = "Map properties applied".into();
+                    }
+                    Err(e) => status = e.into(),
+                }
+            }
+            next_frame().await;
+            continue;
+        }
         if brush_active
             && (ctrl
                 || (!is_mouse_button_down(MouseButton::Left)
@@ -456,6 +520,17 @@ async fn main() {
         }
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
+        }
+        if button(613.0, 56.0, 115.0, "Properties", false) && !preview && can_save {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            metadata_objects = doc.metadata().objects.join(", ");
+            metadata_draft = Some(doc.metadata().clone());
+            metadata_field = 0;
+            status = "Edit map properties; Enter applies".into();
+            next_frame().await;
+            continue;
         }
         for (i, name) in [
             "Pencil",
