@@ -111,7 +111,7 @@ fn neighbors(x: usize, y: usize, edge: usize) -> impl Iterator<Item = (usize, us
         (x, y + 1),
     ]
     .into_iter()
-    .filter(|&(nx, ny)| nx < edge && ny < edge)
+    .filter(move |&(nx, ny)| nx < edge && ny < edge)
 }
 
 #[cfg(test)]
