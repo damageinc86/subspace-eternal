@@ -1,6 +1,6 @@
 # Eternal file formats
 
-Owner-approved extensions: .elvl (level/arena), .etz (optional extended tileset), .egfx (extended graphics), .epf (prefab), .eob (object), .egm (game mode), .ezn (zone), .ebt (bot). Standard tilesets remain BMP. ELVL, ETZ, EPF and EOB have prototype codecs; EGFX and other native formats remain planned or subject to compatibility review. Do not migrate existing configurations without compatibility review. Icons and OS associations are deferred.
+Owner-approved extensions: .elvl (level/arena), .etz (optional extended tileset), .egfx (extended graphics), .epf (prefab), .eob (object), .egm (game mode), .ezn (zone), .ebot (bot). Standard tilesets remain BMP. ELVL, ETZ, EPF and EOB have prototype codecs; EGFX and other native formats remain planned or subject to compatibility review. Do not migrate existing configurations without compatibility review. Icons and OS associations are deferred.
 
 ## ELV v1 prototype
 
@@ -18,3 +18,5 @@ Native level files now use `.elvl`. Earlier prototype `.elv` files remain readab
 ## Arena identity
 
 The ELVL document is the arena itself. No separate EAR file is planned. Zone configuration may organize and reference ELVL arenas; gameplay configuration remains independent of map geometry. Exact runtime associations are pending implementation.
+
+Owner ruling (2026-12-05): use `.ebot` for Eternal Bot files, replacing the reserved `.ebt` extension. Preserve existing bot configuration compatibility; native migration remains subject to implementation and review.
