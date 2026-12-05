@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 const EDGE: u16 = 1024;
-type Position = (u16, u16);
+pub type Position = (u16, u16);
 type Edit = (Position, u8, u8);
 
 #[derive(Default)]
@@ -11,8 +11,8 @@ pub struct Document {
     records: Vec<[u8; 4]>,
     changes: BTreeMap<Position, u8>,
     tiles: BTreeMap<Position, u8>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<Vec<Edit>>,
+    redo: Vec<Vec<Edit>>,
 }
 
 impl Document {
@@ -63,26 +63,41 @@ impl Document {
     }
 
     pub fn paint(&mut self, p: Position, id: u8) {
-        if p.0 >= EDGE || p.1 >= EDGE || self.get(p) == id {
-            return;
+        self.paint_many([(p, id)]);
+    }
+
+    /// One reversible operation, even when thousands of cells change.
+    pub fn paint_many(&mut self, cells: impl IntoIterator<Item = (Position, u8)>) {
+        let mut edits = Vec::new();
+        for (p, id) in cells {
+            if p.0 >= EDGE || p.1 >= EDGE || self.get(p) == id {
+                continue;
+            }
+            let old = self.get(p);
+            self.apply(p, id);
+            edits.push((p, old, id));
         }
-        let old = self.get(p);
-        self.apply(p, id);
-        self.undo.push((p, old, id));
-        self.redo.clear();
+        if !edits.is_empty() {
+            self.undo.push(edits);
+            self.redo.clear();
+        }
     }
 
     pub fn undo(&mut self) {
-        if let Some((p, old, new)) = self.undo.pop() {
-            self.apply(p, old);
-            self.redo.push((p, old, new));
+        if let Some(edits) = self.undo.pop() {
+            for &(p, old, _) in edits.iter().rev() {
+                self.apply(p, old);
+            }
+            self.redo.push(edits);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some((p, old, new)) = self.redo.pop() {
-            self.apply(p, new);
-            self.undo.push((p, old, new));
+        if let Some(edits) = self.redo.pop() {
+            for &(p, _, new) in &edits {
+                self.apply(p, new);
+            }
+            self.undo.push(edits);
         }
     }
 
