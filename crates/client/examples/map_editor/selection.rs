@@ -93,10 +93,37 @@ impl Clipboard {
             && u32::from(p.1) + u32::from(self.height) <= u32::from(edge)
     }
 
+    pub fn cell(&self, x: u16, y: u16) -> u16 {
+        self.cells[usize::from(y) * usize::from(self.width) + usize::from(x)]
+    }
+
+    /// Move a rectangle as one reversible edit, including overlapping destinations.
+    pub fn move_area(
+        doc: &mut Document,
+        layer: u8,
+        a: Position,
+        b: Position,
+        target: Position,
+    ) -> Result<(), &'static str> {
+        let clip = Self::copy(doc, layer, a, b).ok_or("Invalid selection")?;
+        if !clip.fits(doc.edge(), target) {
+            return Err("Move would exceed canvas");
+        }
+        let origin = (a.0.min(b.0), a.1.min(b.1));
+        doc.begin_stroke();
+        doc.paint_layer_many(
+            layer,
+            (0..clip.height).flat_map(|y| {
+                (0..clip.width).map(move |x| ((origin.0 + x, origin.1 + y), 0))
+            }),
+        );
+        let result = clip.paste(doc, layer, target);
+        doc.end_stroke();
+        result
+    }
+
     pub fn paste(&self, doc: &mut Document, layer: u8, p: Position) -> Result<(), &'static str> {
-        if layer > 3
-            || !self.fits(doc.edge(), p)
-        {
+        if layer > 3 || !self.fits(doc.edge(), p) {
             return Err("Paste would exceed canvas");
         }
         if layer == 0 && self.cells.iter().any(|&id| id > 255) {
@@ -116,6 +143,17 @@ impl Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_move_is_one_undo() {
+        let mut doc = Document::blank(512);
+        doc.paint_many([((1, 1), 10), ((2, 1), 20), ((3, 1), 30)]);
+        Clipboard::move_area(&mut doc, 0, (1, 1), (2, 1), (2, 1)).unwrap();
+        assert_eq!((doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))), (0, 10, 20));
+        doc.undo();
+        assert_eq!((doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))), (10, 20, 30));
+        assert!(Clipboard::move_area(&mut doc, 0, (1, 1), (2, 1), (511, 1)).is_err());
+    }
 
     #[test]
     fn prefab_roundtrip_and_vertical_mirror() {
