@@ -37,8 +37,14 @@ impl Clipboard {
         if points.len() < 3 || points.len() > 256 {
             return None;
         }
-        let a = (points.iter().map(|p| p.0).min()?, points.iter().map(|p| p.1).min()?);
-        let b = (points.iter().map(|p| p.0).max()?, points.iter().map(|p| p.1).max()?);
+        let a = (
+            points.iter().map(|p| p.0).min()?,
+            points.iter().map(|p| p.1).min()?,
+        );
+        let b = (
+            points.iter().map(|p| p.0).max()?,
+            points.iter().map(|p| p.1).max()?,
+        );
         let mut clip = Self::copy(doc, layer, a, b)?;
         for y in 0..clip.height {
             for x in 0..clip.width {
@@ -93,7 +99,10 @@ impl Clipboard {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() < 10 || &bytes[..4] != b"EPF\0" || !matches!(u16::from_le_bytes([bytes[4], bytes[5]]), 1 | 2) {
+        if bytes.len() < 10
+            || &bytes[..4] != b"EPF\0"
+            || !matches!(u16::from_le_bytes([bytes[4], bytes[5]]), 1 | 2)
+        {
             return Err("Invalid EPF header or version");
         }
         let width = u16::from_le_bytes([bytes[6], bytes[7]]);
@@ -186,7 +195,8 @@ impl Clipboard {
             layer,
             (0..self.height).flat_map(|y| {
                 (0..self.width).filter_map(move |x| {
-                    self.selected(x, y).then_some(((origin.0 + x, origin.1 + y), 0))
+                    self.selected(x, y)
+                        .then_some(((origin.0 + x, origin.1 + y), 0))
                 })
             }),
         );
@@ -199,15 +209,23 @@ impl Clipboard {
         if layer > 3 || !self.fits(doc.edge(), p) {
             return Err("Paste would exceed canvas");
         }
-        if layer == 0 && self.cells.iter().zip(&self.mask).any(|(&id, &selected)| selected && id > 255) {
+        if layer == 0
+            && self
+                .cells
+                .iter()
+                .zip(&self.mask)
+                .any(|(&id, &selected)| selected && id > 255)
+        {
             return Err("Native tile IDs cannot be pasted to legacy layer");
         }
         let width = usize::from(self.width);
         doc.paint_layer_many(
             layer,
-            self.cells.iter().enumerate().filter(|(i, _)| self.mask[*i]).map(|(i, &id)| {
-                ((p.0 + (i % width) as u16, p.1 + (i / width) as u16), id)
-            }),
+            self.cells
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.mask[*i])
+                .map(|(i, &id)| ((p.0 + (i % width) as u16, p.1 + (i / width) as u16), id)),
         );
         Ok(())
     }
@@ -270,9 +288,15 @@ mod tests {
         let mut doc = Document::blank(512);
         doc.paint_many([((1, 1), 10), ((2, 1), 20), ((3, 1), 30)]);
         Clipboard::move_area(&mut doc, 0, (1, 1), (2, 1), (2, 1)).unwrap();
-        assert_eq!((doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))), (0, 10, 20));
+        assert_eq!(
+            (doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))),
+            (0, 10, 20)
+        );
         doc.undo();
-        assert_eq!((doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))), (10, 20, 30));
+        assert_eq!(
+            (doc.get((1, 1)), doc.get((2, 1)), doc.get((3, 1))),
+            (10, 20, 30)
+        );
         assert!(Clipboard::move_area(&mut doc, 0, (1, 1), (2, 1), (511, 1)).is_err());
     }
 
