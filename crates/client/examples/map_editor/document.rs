@@ -33,7 +33,10 @@ impl Default for Document {
 impl Document {
     pub fn blank(edge: u16) -> Self {
         assert!(matches!(edge, 512 | 1024));
-        Self { edge, ..Self::default() }
+        Self {
+            edge,
+            ..Self::default()
+        }
     }
 
     pub fn edge(&self) -> u16 {
@@ -99,6 +102,62 @@ impl Document {
         Ok(doc)
     }
 
+    /// Native v1 wraps the lossless legacy payload with explicit canvas size.
+    /// Small canvases store local coordinates, not centered export coordinates.
+    pub fn encode_native(&self) -> Vec<u8> {
+        let payload = if self.edge == 512 {
+            let mut local = self.clone();
+            local.edge = EDGE;
+            local.encode()
+        } else {
+            self.encode()
+        };
+        let mut bytes = b"ELV\0".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&self.edge.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        bytes
+    }
+
+    pub fn parse_native(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 20 || !bytes.starts_with(b"ELV\0") {
+            return Err("Invalid ELV header");
+        }
+        if u16::from_le_bytes(bytes[4..6].try_into().unwrap()) != 1 {
+            return Err("Unsupported ELV version");
+        }
+        let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
+        if !matches!(edge, 512 | 1024) {
+            return Err("Invalid ELV canvas size");
+        }
+        let length = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        let payload = &bytes[20..];
+        if length != payload.len() as u64 {
+            return Err("Invalid ELV payload length");
+        }
+        if checksum(payload) != u32::from_le_bytes(bytes[16..20].try_into().unwrap()) {
+            return Err("ELV checksum mismatch");
+        }
+        let mut doc = Self::parse(payload)?;
+        if edge == 512 {
+            if !doc.prefix.is_empty() {
+                return Err("Embedded legacy metadata not supported on small canvas");
+            }
+            for &record in &doc.records {
+                let (p, _) = decode(record);
+                if p.0 >= edge || p.1 >= edge {
+                    return Err("ELV record outside canvas");
+                }
+            }
+            doc.records.clear();
+            doc.changes = doc.tiles.clone();
+        }
+        doc.edge = edge;
+        Ok(doc)
+    }
+
     pub fn get(&self, p: Position) -> u8 {
         self.tiles.get(&p).copied().unwrap_or(0)
     }
@@ -155,7 +214,8 @@ impl Document {
         if self.edge == 512 {
             let mut bytes = Vec::new();
             for (&(x, y), &id) in &self.tiles {
-                let word = u32::from(x + 256) | (u32::from(y + 256) << 12) | (u32::from(id) << 24);
+                let word =
+                    u32::from(x + 256) | (u32::from(y + 256) << 12) | (u32::from(id) << 24);
                 bytes.extend_from_slice(&word.to_le_bytes());
             }
             return bytes;
@@ -176,6 +236,18 @@ impl Document {
         }
         bytes
     }
+}
+
+// CRC-32/ISO-HDLC, for accidental corruption detection.
+fn checksum(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
 }
 
 fn decode(record: [u8; 4]) -> (Position, u8) {
@@ -238,6 +310,23 @@ mod tests {
         assert_eq!(doc.get((256, 256)), 1);
         doc.resize(512).unwrap();
         assert_eq!(doc.get((0, 0)), 1);
+    }
+
+    #[test]
+    fn native_round_trip_and_corruption() {
+        assert_eq!(checksum(b"123456789"), 0xcbf43926);
+        for edge in [512, 1024] {
+            let mut doc = Document::blank(edge);
+            doc.paint((edge - 1, edge - 1), 190);
+            let mut bytes = doc.encode_native();
+            let restored = Document::parse_native(&bytes).unwrap();
+            assert_eq!(restored.edge(), edge);
+            assert_eq!(restored.encode(), doc.encode());
+            assert_eq!(restored.get((edge - 1, edge - 1)), 190);
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            assert!(Document::parse_native(&bytes).is_err());
+        }
     }
 
     #[test]
