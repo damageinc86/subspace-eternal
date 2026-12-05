@@ -10,7 +10,10 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode().map(|im| im.to_rgba8()).map_err(|e| e.to_string())
+    reader
+        .decode()
+        .map(|im| im.to_rgba8())
+        .map_err(|e| e.to_string())
 }
 
 /// Fit the reference into the canvas without stretching. Transparent pixels
@@ -44,9 +47,13 @@ pub fn rasterize(
             for yy in y0..y1 {
                 for xx in x0..x1 {
                     let [r, g, b, a] = image.get_pixel(xx, yy).0;
-                    let luma = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000;
+                    let luma =
+                        (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000;
                     let matches = if let Some((target, tolerance)) = color {
-                        [r, g, b].iter().zip(target).all(|(&v, t)| v.abs_diff(t) <= tolerance)
+                        [r, g, b]
+                            .iter()
+                            .zip(target)
+                            .all(|(&v, t)| v.abs_diff(t) <= tolerance)
                     } else if dark_walls {
                         luma <= u32::from(threshold)
                     } else {
@@ -125,14 +132,16 @@ pub fn cleanup(edge: u16, cells: &[(Position, u8)], settings: Cleanup) -> Vec<(P
                     continue;
                 }
                 for d in 2..=gap + 1 {
-                    if x + d < n && original[y * n + x + d]
+                    if x + d < n
+                        && original[y * n + x + d]
                         && (1..d).all(|k| !original[y * n + x + k])
                     {
                         for k in 1..d {
                             mask[y * n + x + k] = true;
                         }
                     }
-                    if y + d < n && original[(y + d) * n + x]
+                    if y + d < n
+                        && original[(y + d) * n + x]
                         && (1..d).all(|k| !original[(y + k) * n + x])
                     {
                         for k in 1..d {
@@ -148,7 +157,12 @@ pub fn cleanup(edge: u16, cells: &[(Position, u8)], settings: Cleanup) -> Vec<(P
         for y in 0..n {
             for x in 0..n {
                 if original[y * n + x] {
-                    for (xx, yy) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                    for (xx, yy) in [
+                        (x.wrapping_sub(1), y),
+                        (x + 1, y),
+                        (x, y.wrapping_sub(1)),
+                        (x, y + 1),
+                    ] {
                         if xx < n && yy < n {
                             mask[yy * n + xx] = true;
                         }
@@ -157,9 +171,10 @@ pub fn cleanup(edge: u16, cells: &[(Position, u8)], settings: Cleanup) -> Vec<(P
             }
         }
     }
-    mask.into_iter().enumerate().filter_map(|(i, wall)| {
-        wall.then_some((((i % n) as u16, (i / n) as u16), 1))
-    }).collect()
+    mask.into_iter()
+        .enumerate()
+        .filter_map(|(i, wall)| wall.then_some((((i % n) as u16, (i / n) as u16), 1)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -174,14 +189,30 @@ mod tests {
         let cells = rasterize(&image, 512, 128, true, None);
         assert_eq!(cells.len(), 128 * 128);
         assert_eq!(cells.first(), Some(&((0, 128), 1)));
-        assert!(cells.iter().all(|&((x, y), _)| x < 128 && (128..256).contains(&y)));
+        assert!(cells
+            .iter()
+            .all(|&((x, y), _)| x < 128 && (128..256).contains(&y)));
         assert!(rasterize(&image, 512, 128, false, None).is_empty());
     }
 
     #[test]
     fn removes_specks_and_bridges_small_gaps() {
-        let cells = vec![((1, 1), 1), ((5, 5), 1), ((6, 5), 1), ((8, 5), 1), ((9, 5), 1)];
-        let result = cleanup(16, &cells, Cleanup { min_component: 2, close_gap: 1, thicken: false });
+        let cells = vec![
+            ((1, 1), 1),
+            ((5, 5), 1),
+            ((6, 5), 1),
+            ((8, 5), 1),
+            ((9, 5), 1),
+        ];
+        let result = cleanup(
+            16,
+            &cells,
+            Cleanup {
+                min_component: 2,
+                close_gap: 1,
+                thicken: false,
+            },
+        );
         assert!(!result.contains(&((1, 1), 1)));
         assert!(result.contains(&((7, 5), 1)));
         assert_eq!(result.len(), 5);
