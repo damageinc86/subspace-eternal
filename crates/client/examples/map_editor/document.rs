@@ -14,6 +14,7 @@ pub struct Document {
     changes: BTreeMap<Position, u8>,
     tiles: BTreeMap<Position, u8>,
     undo: Vec<Vec<Edit>>,
+    stroke_open: bool,
     redo: Vec<Vec<Edit>>,
 }
 
@@ -27,6 +28,7 @@ impl Default for Document {
             changes: BTreeMap::new(),
             tiles: BTreeMap::new(),
             undo: Vec::new(),
+            stroke_open: false,
             redo: Vec::new(),
         }
     }
@@ -229,8 +231,30 @@ impl Document {
             }
         }
         if !edits.is_empty() {
-            self.undo.push(edits);
+            if self.stroke_open {
+                if let Some(stroke) = self.undo.last_mut() {
+                    stroke.extend(edits);
+                }
+            } else {
+                self.undo.push(edits);
+            }
             self.redo.clear();
+        }
+    }
+
+    pub fn begin_stroke(&mut self) {
+        if !self.stroke_open {
+            self.undo.push(Vec::new());
+            self.stroke_open = true;
+        }
+    }
+
+    pub fn end_stroke(&mut self) {
+        if self.stroke_open {
+            self.stroke_open = false;
+            if self.undo.last().is_some_and(Vec::is_empty) {
+                self.undo.pop();
+            }
         }
     }
 
@@ -274,6 +298,7 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
+        self.end_stroke();
         if let Some(edits) = self.undo.pop() {
             for &(layer, p, old, _) in edits.iter().rev() {
                 self.apply_layer(layer, p, old);
@@ -283,6 +308,7 @@ impl Document {
     }
 
     pub fn redo(&mut self) {
+        self.end_stroke();
         if let Some(edits) = self.redo.pop() {
             for &(layer, p, _, new) in &edits {
                 self.apply_layer(layer, p, new);
