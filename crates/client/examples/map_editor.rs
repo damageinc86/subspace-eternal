@@ -149,6 +149,8 @@ async fn main() {
     let mut seed = 1u32;
     let mut preview = false;
     let mut generation_edge = 1024u16;
+    let mut generation = generator::Settings::default();
+    let mut seed_locked = false;
     let mut previous_doc = None;
     let mut generated = None;
     let extension = std::env::args_os()
@@ -223,7 +225,9 @@ async fn main() {
         if !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
             preview = true;
             anchor = None;
-            seed = seed.wrapping_add(1);
+            if !seed_locked {
+                seed = seed.wrapping_add(1);
+            }
             generated = None;
         }
         if is_key_pressed(KeyCode::Escape) {
@@ -549,13 +553,51 @@ async fn main() {
                 generation_edge = 1024;
                 generated = None;
             }
+            let style = ["Classic", "Industrial", "Station", "Arena"][usize::from(generation.style)];
+            if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
+                generation.style = (generation.style + 1) % 4;
+                generated = None;
+            }
+            let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way"][usize::from(generation.symmetry)];
+            if button(panel_x + 139.0, top + 422.0, 126.0, sym, false) {
+                generation.symmetry = (generation.symmetry + 1) % 4;
+                generated = None;
+            }
+            if button(panel_x + 271.0, top + 422.0, 125.0, "Extra routes", generation.extra_routes) {
+                generation.extra_routes = !generation.extra_routes;
+                generated = None;
+            }
+            for (offset, delta, name) in [(8.0, -1i32, "-"), (160.0, 1i32, "+")] {
+                if button(panel_x + offset, top + 458.0, 34.0, name, false) {
+                    generation.rooms = (generation.rooms as i32 + delta * 4).clamp(4, 64) as usize;
+                    generated = None;
+                }
+                if button(panel_x + offset + 200.0, top + 458.0, 34.0, name, false) {
+                    generation.corridor = (generation.corridor as i32 + delta * 2).clamp(3, 31) as usize;
+                    generated = None;
+                }
+            }
+            draw_text(&format!("Rooms {}", generation.rooms), panel_x + 48.0, top + 477.0, 17.0, GREEN);
+            draw_text(&format!("Width {}", generation.corridor), panel_x + 248.0, top + 477.0, 17.0, GREEN);
+            if button(panel_x + 8.0, top + 494.0, 90.0, "Seed -", false) {
+                seed = seed.wrapping_sub(1);
+                generated = None;
+            }
+            if button(panel_x + 104.0, top + 494.0, 90.0, "Seed +", false) {
+                seed = seed.wrapping_add(1);
+                generated = None;
+            }
+            if button(panel_x + 200.0, top + 494.0, 90.0, "Lock seed", seed_locked) {
+                seed_locked = !seed_locked;
+            }
+            draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
             if generated.is_none() {
-                let layout = generator::Layout::generate(seed, true, usize::from(generation_edge));
+                let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
                 if layout.connected() {
                     generated = Some(layout.cells((0, 0), 1));
                 }
             }
-            if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) {
+            if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
                 seed = seed.wrapping_add(1);
                 generated = None;
             }
