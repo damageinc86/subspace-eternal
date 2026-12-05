@@ -1009,3 +1009,9 @@ the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
 - Added byte-preservation and editing tests; no local Rust toolchain, so build and visual verification remain pending.
 - Next: independent review, safe save workflow, object footprint validation and Engineering integration. See `docs/HANDOFF-map-editor.md`.
 - Owner requires feature branches and open pull requests for independent review; no automatic merging.
+
+## 2026-12-05 — Map editor roadmap extension
+
+- Owner approved advanced tools, native map architecture, autotiling, procedural generation, image conversion and gameplay-aware validation roadmap.
+- Added line, outline rectangle, flood fill, multi-cell undo/redo and a seeded mirrored room/corridor generator with preview/confirm/cancel and basic floor connectivity check.
+- Pending: CI and visual review; native schema, autotiling, image import, advanced validation, safe object editing and hangar integration. PR #1 remains draft and unmerged.
