@@ -6,6 +6,8 @@ mod art;
 mod document;
 #[path = "map_editor/generator.rs"]
 mod generator;
+#[path = "map_editor/material.rs"]
+mod material;
 #[path = "map_editor/tileset.rs"]
 mod tileset;
 #[path = "map_editor/tools.rs"]
@@ -175,6 +177,8 @@ async fn main() {
     let mut grid = true;
     let mut layer = 0u8;
     let mut native_id = 256u16;
+    let mut autotile = false;
+    let mut special_palette = false;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         for (key, mode) in [
@@ -367,9 +371,17 @@ async fn main() {
             }
             if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
                 selected = n as u8;
+                layer = 0;
             }
         }
-        if let (Some(atlas), Some(atlas_tex)) = (&extension, &extension_tex) {
+        if extension.is_some()
+            && button(panel_x + 220.0, top + 234.0, 76.0, "Special", special_palette)
+        {
+            special_palette = !special_palette;
+        }
+        if let (Some(atlas), Some(atlas_tex), false) =
+            (&extension, &extension_tex, special_palette)
+        {
             label(
                 font.as_ref(),
                 "ETERNAL EXTENSION",
@@ -423,6 +435,7 @@ async fn main() {
                     && !preview
                 {
                     selected = n as u8;
+                    layer = 0;
                 }
             }
         }
@@ -445,6 +458,9 @@ async fn main() {
                 }
                 if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
                     native_id = native_id.saturating_add(1);
+                }
+                if button(panel_x + 275.0, top + 386.0, 110.0, "Auto NESW", autotile) {
+                    autotile = !autotile;
                 }
                 draw_text(
                     &format!("Native ID {native_id}"),
@@ -512,14 +528,28 @@ async fn main() {
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
             if layer != 0 {
+                let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
+                let auto_base = auto_base.filter(|&base| {
+                    autotile && layer <= 2 && extension.as_ref().is_some_and(|atlas| {
+                        atlas.rect(base + 15).is_some()
+                    })
+                });
                 if is_mouse_button_pressed(MouseButton::Middle) {
                     native_id = doc.layer_tile(layer, p).max(1);
                 } else if is_mouse_button_down(MouseButton::Right)
                     || (tool == 4 && is_mouse_button_down(MouseButton::Left))
                 {
-                    doc.set_layer_tile(layer, p, 0);
+                    if let Some(base) = auto_base {
+                        material::brush(&mut doc, layer, p, base, true);
+                    } else {
+                        doc.set_layer_tile(layer, p, 0);
+                    }
                 } else if tool == 0 && is_mouse_button_down(MouseButton::Left) {
-                    doc.set_layer_tile(layer, p, native_id);
+                    if let Some(base) = auto_base {
+                        material::brush(&mut doc, layer, p, base, false);
+                    } else {
+                        doc.set_layer_tile(layer, p, native_id);
+                    }
                 }
             } else if is_mouse_button_pressed(MouseButton::Middle) {
                 selected = doc.get(p);
