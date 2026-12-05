@@ -49,10 +49,53 @@ impl Clipboard {
         }
     }
 
+    pub fn mirror_vertical(&mut self) {
+        self.cells.reverse();
+        self.mirror();
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = b"EPF\0".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&self.width.to_le_bytes());
+        bytes.extend_from_slice(&self.height.to_le_bytes());
+        for id in &self.cells {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 10 || &bytes[..6] != b"EPF\0\x01\x00" {
+            return Err("Invalid EPF header or version");
+        }
+        let width = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let height = u16::from_le_bytes([bytes[8], bytes[9]]);
+        if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+            return Err("Invalid prefab dimensions");
+        }
+        if bytes.len() != 10 + 2 * usize::from(width) * usize::from(height) {
+            return Err("Invalid prefab payload length");
+        }
+        let cells = bytes[10..]
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        Ok(Self {
+            width,
+            height,
+            cells,
+        })
+    }
+
+    pub fn fits(&self, edge: u16, p: Position) -> bool {
+        u32::from(p.0) + u32::from(self.width) <= u32::from(edge)
+            && u32::from(p.1) + u32::from(self.height) <= u32::from(edge)
+    }
+
     pub fn paste(&self, doc: &mut Document, layer: u8, p: Position) -> Result<(), &'static str> {
         if layer > 3
-            || u32::from(p.0) + u32::from(self.width) > u32::from(doc.edge())
-            || u32::from(p.1) + u32::from(self.height) > u32::from(doc.edge())
+            || !self.fits(doc.edge(), p)
         {
             return Err("Paste would exceed canvas");
         }
@@ -73,6 +116,20 @@ impl Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefab_roundtrip_and_vertical_mirror() {
+        let mut doc = Document::blank(512);
+        doc.set_layer_tile(1, (1, 1), 300);
+        let mut clip = Clipboard::copy(&doc, 1, (1, 1), (2, 2)).unwrap();
+        clip.mirror_vertical();
+        let bytes = clip.encode();
+        let decoded = Clipboard::parse(&bytes).unwrap();
+        assert!(Clipboard::parse(&bytes[..bytes.len() - 1]).is_err());
+        assert!(decoded.paste(&mut doc, 0, (10, 10)).is_err());
+        decoded.paste(&mut doc, 1, (10, 10)).unwrap();
+        assert_eq!(doc.layer_tile(1, (10, 11)), 300);
+    }
 
     #[test]
     fn rotate_mirror_paste_and_undo() {
