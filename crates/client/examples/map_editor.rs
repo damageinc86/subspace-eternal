@@ -554,6 +554,19 @@ async fn main() {
                     }
                 }
             }
+            if ctrl && is_key_pressed(KeyCode::O) {
+                let target = output.with_extension("epf");
+                match std::fs::read(&target) {
+                    Ok(bytes) => match selection::Clipboard::parse(&bytes) {
+                        Ok(clip) => {
+                            clipboard = Some(clip);
+                            status = format!("Prefab loaded: {}", target.display());
+                        }
+                        Err(e) => status = e.into(),
+                    },
+                    Err(e) => status = format!("Prefab load failed: {e}"),
+                }
+            }
             if let Some(clip) = clipboard.as_mut() {
                 if ctrl && is_key_pressed(KeyCode::R) {
                     clip.rotate();
@@ -562,6 +575,23 @@ async fn main() {
                 if ctrl && is_key_pressed(KeyCode::H) {
                     clip.mirror();
                     status = "Clipboard mirrored".into();
+                }
+                if ctrl && is_key_pressed(KeyCode::J) {
+                    clip.mirror_vertical();
+                    status = "Clipboard mirrored vertically".into();
+                }
+                if ctrl && is_key_pressed(KeyCode::B) {
+                    use std::io::Write;
+                    let target = output.with_extension("epf");
+                    let result = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .and_then(|mut file| file.write_all(&clip.encode()));
+                    status = match result {
+                        Ok(()) => format!("Prefab saved: {}", target.display()),
+                        Err(e) => format!("Prefab save failed: {e}"),
+                    };
                 }
             }
         }
@@ -679,6 +709,23 @@ async fn main() {
                 }
             }
         }
+        if !preview && tool == 5 && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
+            if let Some(clip) = &clipboard {
+                let x = ((mouse.0 - left) / size) as u16;
+                let y = ((mouse.1 - top) / size) as u16;
+                let p = (origin.0 as u16 + x, origin.1 as u16 + y);
+                let w = f32::from(clip.width).min((cols as f32 - f32::from(x)).max(0.0));
+                let h = f32::from(clip.height).min((rows as f32 - f32::from(y)).max(0.0));
+                draw_rectangle_lines(
+                    left + f32::from(x) * size,
+                    top + f32::from(y) * size,
+                    w * size,
+                    h * size,
+                    2.0,
+                    if clip.fits(doc.edge(), p) { TEAL } else { RED },
+                );
+            }
+        }
         if preview {
             draw_rectangle(canvas.x, canvas.y, canvas.w, canvas.h, BLACK);
             let scale = canvas.w.min(canvas.h) / f32::from(generation_edge);
@@ -713,7 +760,7 @@ async fn main() {
             15,
         );
         draw_text(
-            "M select | Ctrl+C/X copy/cut | Ctrl+V paste at cursor | Ctrl+R rotate | Ctrl+H mirror",
+            "M select | Ctrl+C/X/V clipboard | Ctrl+R/H/J transform | Ctrl+B/O save/load EPF",
             12.0,
             screen_height() - 9.0,
             16.0,
