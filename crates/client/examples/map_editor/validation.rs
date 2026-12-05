@@ -180,6 +180,78 @@ fn articulation_tiles(edge: usize, labels: &[u32]) -> Vec<bool> {
     critical
 }
 
+/// Propose a bounded, symmetry-preserving opening in a straight wall.
+/// Only accept an opening if it reduces clearance-region fragmentation or
+/// critical navigation tiles without reducing navigable area.
+/// The original geometry remains untouched.
+pub fn refine(
+    edge: usize,
+    cells: &[(Position, u8)],
+    radius: usize,
+    symmetry: u8,
+) -> Option<Vec<(Position, u8)>> {
+    let baseline = analyze(edge, cells, radius);
+    let mut solid = vec![false; edge * edge];
+    for &((x, y), id) in cells {
+        if usize::from(x) < edge && usize::from(y) < edge && (1..=160).contains(&id) {
+            solid[usize::from(y) * edge + usize::from(x)] = true;
+        }
+    }
+    let width = radius.saturating_mul(2).saturating_add(3).min(15);
+    let margin = width + 1;
+    if edge <= margin * 2 {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for y in margin..edge - margin {
+        for x in margin..edge - margin {
+            if !solid[y * edge + x] {
+                continue;
+            }
+            let horizontal = (x - width / 2..=x + width / 2).all(|xx| {
+                solid[y * edge + xx]
+                    && (1..=radius + 1).all(|d| !solid[(y - d) * edge + xx] && !solid[(y + d) * edge + xx])
+            });
+            let vertical = (y - width / 2..=y + width / 2).all(|yy| {
+                solid[yy * edge + x]
+                    && (1..=radius + 1).all(|d| !solid[yy * edge + x - d] && !solid[yy * edge + x + d])
+            });
+            if horizontal || vertical {
+                candidates.push((x, y, horizontal));
+            }
+        }
+    }
+    // Bound expensive full-map graph evaluations; sample across the canvas.
+    let stride = candidates.len().div_ceil(8).max(1);
+    for &(x, y, horizontal) in candidates.iter().step_by(stride).take(8) {
+        let mut removed = std::collections::BTreeSet::new();
+        for d in 0..width {
+            let (xx, yy) = if horizontal { (x + d - width / 2, y) } else { (x, y + d - width / 2) };
+            removed.insert((xx as u16, yy as u16));
+            if symmetry & 1 != 0 {
+                removed.insert(((edge - 1 - xx) as u16, yy as u16));
+            }
+            if symmetry & 2 != 0 {
+                removed.insert((xx as u16, (edge - 1 - yy) as u16));
+            }
+            if symmetry & 3 == 3 || symmetry & 4 != 0 {
+                removed.insert(((edge - 1 - xx) as u16, (edge - 1 - yy) as u16));
+            }
+        }
+        let proposal: Vec<_> = cells.iter().copied().filter(|(p, id)| {
+            !(1..=160).contains(id) || !removed.contains(p)
+        }).collect();
+        let report = analyze(edge, &proposal, radius);
+        if report.navigable >= baseline.navigable
+            && report.regions <= baseline.regions
+            && (report.regions < baseline.regions || report.critical_tiles < baseline.critical_tiles)
+        {
+            return Some(proposal);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +283,15 @@ mod tests {
         assert_eq!(report.regions, 1);
         assert_eq!(report.critical_tiles, 0);
         assert!(report.pinch_candidates > 0);
+    }
+
+    #[test]
+    fn refinement_can_open_a_dividing_wall() {
+        let walls: Vec<_> = (0..31u16).map(|y| ((15, y), 1)).collect();
+        let refined = refine(31, &walls, 1, 0).unwrap();
+        assert_eq!(analyze(31, &walls, 1).regions, 2);
+        assert_eq!(analyze(31, &refined, 1).regions, 1);
+        assert!(refined.len() < walls.len());
     }
 
     #[test]
