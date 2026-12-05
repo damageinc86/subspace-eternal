@@ -92,7 +92,9 @@ async fn main() {
         None => Vec::new(),
     };
     let native_input = bytes.starts_with(b"ELV\0")
-        || source.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elv")));
+        || source
+            .as_ref()
+            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elv")));
     let parsed = if native_input {
         Document::parse_native(&bytes)
     } else {
@@ -162,7 +164,11 @@ async fn main() {
             use std::io::Write;
             let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             let target = output.with_extension(if legacy { "lvl" } else { "elv" });
-            let payload = if legacy { doc.encode() } else { doc.encode_native() };
+            let payload = if legacy {
+                doc.encode()
+            } else {
+                doc.encode_native()
+            };
             let result = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -276,7 +282,10 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase"].iter().enumerate() {
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase"]
+            .iter()
+            .enumerate()
+        {
             if button(8.0, top + i as f32 * 34.0, 74.0, name, tool == i as u8) && !preview {
                 tool = i as u8;
                 anchor = None;
@@ -284,7 +293,13 @@ async fn main() {
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
         draw_rectangle_lines(panel_x, top, 406.0, height, 2.0, GRAY);
-        label(font.as_ref(), "ORIGINAL TILESET", panel_x + 8.0, top + 20.0, 16);
+        label(
+            font.as_ref(),
+            "ORIGINAL TILESET",
+            panel_x + 8.0,
+            top + 20.0,
+            16,
+        );
         for n in 1..=190u16 {
             let i = n - 1;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -298,7 +313,13 @@ async fn main() {
                 selected = n as u8;
             }
         }
-        label(font.as_ref(), "LEGACY SPECIAL IDS", panel_x + 8.0, top + 252.0, 14);
+        label(
+            font.as_ref(),
+            "LEGACY SPECIAL IDS",
+            panel_x + 8.0,
+            top + 252.0,
+            14,
+        );
         for n in 191..=255u16 {
             let i = n - 191;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -312,11 +333,23 @@ async fn main() {
             }
         }
         if preview {
-            if button(panel_x + 8.0, top + 352.0, 120.0, "512 x 512", generation_edge == 512) {
+            if button(
+                panel_x + 8.0,
+                top + 352.0,
+                120.0,
+                "512 x 512",
+                generation_edge == 512,
+            ) {
                 generation_edge = 512;
                 generated = None;
             }
-            if button(panel_x + 134.0, top + 352.0, 140.0, "1024 x 1024", generation_edge == 1024) {
+            if button(
+                panel_x + 134.0,
+                top + 352.0,
+                140.0,
+                "1024 x 1024",
+                generation_edge == 1024,
+            ) {
                 generation_edge = 1024;
                 generated = None;
             }
@@ -385,13 +418,7 @@ async fn main() {
                 let sx = left + x as f32 * size;
                 let sy = top + y as f32 * size;
 
-                tile(
-                    &tex,
-                    doc.get(p),
-                    sx,
-                    sy,
-                    size,
-                );
+                tile(&tex, doc.get(p), sx, sy, size);
                 if anchor == Some(p) {
                     draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
                 }
@@ -405,7 +432,13 @@ async fn main() {
             let scale = canvas.w.min(canvas.h) / f32::from(generation_edge);
             if let Some(cells) = &generated {
                 for &((x, y), _) in cells {
-                    draw_rectangle(canvas.x + f32::from(x) * scale, canvas.y + f32::from(y) * scale, scale.max(1.0), scale.max(1.0), GREEN);
+                    draw_rectangle(
+                        canvas.x + f32::from(x) * scale,
+                        canvas.y + f32::from(y) * scale,
+                        scale.max(1.0),
+                        scale.max(1.0),
+                        GREEN,
+                    );
                 }
             }
         }
