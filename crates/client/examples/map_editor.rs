@@ -16,6 +16,8 @@ mod tileset;
 mod tools;
 #[path = "map_editor/validation.rs"]
 mod validation;
+#[path = "map_editor/blueprint.rs"]
+mod blueprint;
 
 use document::Document;
 use macroquad::prelude::*;
@@ -124,11 +126,25 @@ async fn main() {
         },
         None => Vec::new(),
     };
+    let blueprint_input = source.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")));
+    let blueprint_image = if blueprint_input {
+        match blueprint::decode(&bytes) {
+            Ok(image) => Some(image),
+            Err(e) => {
+                status = format!("Open failed: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let native_input = bytes.starts_with(b"ELV\0")
         || source
             .as_ref()
             .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elv")));
-    let parsed = if native_input {
+    let parsed = if blueprint_input {
+        Ok(Document::default())
+    } else if native_input {
         Document::parse_native(&bytes)
     } else {
         Document::parse(&bytes)
@@ -149,7 +165,16 @@ async fn main() {
     let mut anchor = None;
     let mut tool = 0u8;
     let mut seed = 1u32;
-    let mut preview = false;
+    let mut preview = blueprint_image.is_some();
+    let mut blueprint_mode = blueprint_image.is_some();
+    let mut blueprint_threshold = 128u8;
+    let mut dark_walls = true;
+    let mut show_source = false;
+    let blueprint_texture = blueprint_image.as_ref().map(|image| {
+        let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+        tex.set_filter(FilterMode::Nearest);
+        tex
+    });
     let mut generation_edge = 1024u16;
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
@@ -231,10 +256,17 @@ async fn main() {
         }
         if !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
             preview = true;
+            blueprint_mode = false;
             anchor = None;
             if !seed_locked {
                 seed = seed.wrapping_add(1);
             }
+            generated = None;
+            refinement_original = None;
+        }
+        if !ctrl && is_key_pressed(KeyCode::I) && blueprint_image.is_some() && previous_doc.is_none() {
+            preview = true;
+            blueprint_mode = true;
             generated = None;
             refinement_original = None;
         }
@@ -564,6 +596,24 @@ async fn main() {
                 generated = None;
             refinement_original = None;
             }
+            if blueprint_mode {
+                if button(panel_x + 8.0, top + 422.0, 70.0, "Threshold -", false) {
+                    blueprint_threshold = blueprint_threshold.saturating_sub(8);
+                    generated = None;
+                }
+                if button(panel_x + 86.0, top + 422.0, 70.0, "Threshold +", false) {
+                    blueprint_threshold = blueprint_threshold.saturating_add(8);
+                    generated = None;
+                }
+                draw_text(&format!("Threshold {}", blueprint_threshold), panel_x + 166.0, top + 441.0, 16.0, GREEN);
+                if button(panel_x + 8.0, top + 458.0, 180.0, if dark_walls { "Dark walls" } else { "Light walls" }, false) {
+                    dark_walls = !dark_walls;
+                    generated = None;
+                }
+                if button(panel_x + 194.0, top + 458.0, 200.0, "Source image", show_source) {
+                    show_source = !show_source;
+                }
+            } else {
             let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress", "Maze", "Sports", "Tournament", "Planetary", "Sectors", "Infiltration", "Hybrid"][usize::from(generation.style)];
             if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
                 generation.style = (generation.style + 1) % 15;
@@ -621,6 +671,7 @@ async fn main() {
                 generated = None;
             refinement_original = None;
             }
+            }
             if button(panel_x + 194.0, top + 530.0, 200.0, &format!("Clearance radius: {}", clearance_radius), false) {
                 clearance_radius = (clearance_radius + 1) % 5;
                 validation_report = None;
@@ -630,10 +681,16 @@ async fn main() {
             }
             if generated.is_none() {
                 validation_report = None;
+                if blueprint_mode {
+                    if let Some(image) = &blueprint_image {
+                        generated = Some(blueprint::rasterize(image, generation_edge, blueprint_threshold, dark_walls));
+                    }
+                } else {
                 let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
                 if layout.connected() || generation.style >= 4 {
                     status = format!("Structural coverage: {:.2}%", layout.coverage() as f32 / 100.0);
                     generated = Some(layout.cells((0, 0), 1));
+                }
                 }
             }
             if refinement_original.is_some() {
@@ -646,7 +703,7 @@ async fn main() {
                     validation_report = None;
                     status = "Original geometry restored".into();
                 }
-            } else if generation.style != 10 && generation.style != 14
+            } else if !blueprint_mode && generation.style != 10 && generation.style != 14
                 && button(panel_x + 200.0, top + 557.0, 194.0, "Suggest opening", false)
             {
                 if let Some(cells) = &generated {
@@ -686,7 +743,7 @@ async fn main() {
                     draw_text("Pink: critical | Other: flight regions", panel_x + 8.0, top + 682.0, 14.0, LIGHTGRAY);
                 }
             }
-            if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
+            if !blueprint_mode && button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
                 seed = seed.wrapping_add(1);
                 generated = None;
             refinement_original = None;
@@ -1035,7 +1092,15 @@ async fn main() {
         if preview {
             draw_rectangle(canvas.x, canvas.y, canvas.w, canvas.h, BLACK);
             let scale = canvas.w.min(canvas.h) / f32::from(generation_edge);
-            if show_navigation && generated.is_some() && navigation_texture.is_some() {
+            if blueprint_mode && show_source {
+                if let Some(source) = &blueprint_texture {
+                    let side = f32::from(generation_edge) * scale;
+                    let ratio = side / source.width().max(source.height());
+                    let w = source.width() * ratio;
+                    let h = source.height() * ratio;
+                    draw_texture_ex(source, canvas.x + (side - w) / 2.0, canvas.y + (side - h) / 2.0, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), ..Default::default() });
+                }
+            } else if show_navigation && generated.is_some() && navigation_texture.is_some() {
                 if let Some(overlay) = &navigation_texture {
                     draw_texture_ex(
                         overlay,
