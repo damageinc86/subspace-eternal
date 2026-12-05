@@ -639,10 +639,10 @@ async fn main() {
                 draw_text(&format!("Walls: {} | Free: {}", report.walls, report.free), panel_x + 8.0, top + 584.0, 16.0, GREEN);
                 draw_text(&format!("Clearance: {:.1}% | Regions: {}", accessible, report.regions), panel_x + 8.0, top + 604.0, 16.0, GREEN);
                 draw_text(&format!("Largest region: {:.1}% | Narrow: {}", largest, report.narrow), panel_x + 8.0, top + 624.0, 16.0, GREEN);
-                draw_text(&format!("Pinch candidates: {}", report.pinch_candidates), panel_x + 8.0, top + 644.0, 16.0, GREEN);
+                draw_text(&format!("Pinch: {} | Critical: {}", report.pinch_candidates, report.critical_tiles), panel_x + 8.0, top + 644.0, 16.0, GREEN);
                 if show_navigation {
                     draw_text("Gray: wall | Red: blocked | Gold: pinch", panel_x + 8.0, top + 664.0, 14.0, LIGHTGRAY);
-                    draw_text("Other colors: separate flight regions", panel_x + 8.0, top + 682.0, 14.0, LIGHTGRAY);
+                    draw_text("Pink: critical | Other: flight regions", panel_x + 8.0, top + 682.0, 14.0, LIGHTGRAY);
                 }
             }
             if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
