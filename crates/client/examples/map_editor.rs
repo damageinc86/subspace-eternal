@@ -155,6 +155,7 @@ async fn main() {
     let mut seed_locked = false;
     let mut previous_doc = None;
     let mut generated = None;
+    let mut refinement_original = None;
     let mut clearance_radius = 1usize;
     let mut validation_report: Option<validation::Report> = None;
     let mut navigation_texture: Option<Texture2D> = None;
@@ -235,6 +236,7 @@ async fn main() {
                 seed = seed.wrapping_add(1);
             }
             generated = None;
+            refinement_original = None;
         }
         if is_key_pressed(KeyCode::Escape) {
             preview = false;
@@ -373,6 +375,7 @@ async fn main() {
         if button(298.0, 56.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
             preview = true;
             generated = None;
+            refinement_original = None;
             anchor = None;
         }
         if button(403.0, 56.0, 65.0, "Grid", grid) {
@@ -548,6 +551,7 @@ async fn main() {
             ) {
                 generation_edge = 512;
                 generated = None;
+            refinement_original = None;
             }
             if button(
                 panel_x + 134.0,
@@ -558,29 +562,35 @@ async fn main() {
             ) {
                 generation_edge = 1024;
                 generated = None;
+            refinement_original = None;
             }
             let style = ["Classic", "Industrial", "Station", "Arena", "Open space", "Modular", "Urban", "Fortress", "Maze", "Sports", "Tournament", "Planetary", "Sectors", "Infiltration", "Hybrid"][usize::from(generation.style)];
             if button(panel_x + 8.0, top + 422.0, 125.0, style, false) {
                 generation.style = (generation.style + 1) % 15;
                 generated = None;
+            refinement_original = None;
             }
             let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way", "Rotate 180"][usize::from(generation.symmetry)];
             if button(panel_x + 139.0, top + 422.0, 126.0, sym, false) {
                 generation.symmetry = (generation.symmetry + 1) % 5;
                 generated = None;
+            refinement_original = None;
             }
             if button(panel_x + 271.0, top + 422.0, 125.0, "Extra routes", generation.extra_routes) {
                 generation.extra_routes = !generation.extra_routes;
                 generated = None;
+            refinement_original = None;
             }
             for (offset, delta, name) in [(8.0, -1i32, "-"), (160.0, 1i32, "+")] {
                 if button(panel_x + offset, top + 458.0, 34.0, name, false) {
                     generation.rooms = (generation.rooms as i32 + delta * 4).clamp(4, 64) as usize;
                     generated = None;
+            refinement_original = None;
                 }
                 if button(panel_x + offset + 200.0, top + 458.0, 34.0, name, false) {
                     generation.corridor = (generation.corridor as i32 + delta * 2).clamp(3, 31) as usize;
                     generated = None;
+            refinement_original = None;
                 }
             }
             draw_text(&format!("Rooms {}", generation.rooms), panel_x + 48.0, top + 477.0, 17.0, GREEN);
@@ -588,10 +598,12 @@ async fn main() {
             if button(panel_x + 8.0, top + 494.0, 90.0, "Seed -", false) {
                 seed = seed.wrapping_sub(1);
                 generated = None;
+            refinement_original = None;
             }
             if button(panel_x + 104.0, top + 494.0, 90.0, "Seed +", false) {
                 seed = seed.wrapping_add(1);
                 generated = None;
+            refinement_original = None;
             }
             if button(panel_x + 200.0, top + 494.0, 90.0, "Lock seed", seed_locked) {
                 seed_locked = !seed_locked;
@@ -607,10 +619,14 @@ async fn main() {
                     _ => 0,
                 };
                 generated = None;
+            refinement_original = None;
             }
             if button(panel_x + 194.0, top + 530.0, 200.0, &format!("Clearance radius: {}", clearance_radius), false) {
                 clearance_radius = (clearance_radius + 1) % 5;
                 validation_report = None;
+                if let Some(original) = refinement_original.take() {
+                    generated = Some(original);
+                }
             }
             if generated.is_none() {
                 validation_report = None;
@@ -618,6 +634,31 @@ async fn main() {
                 if layout.connected() || generation.style >= 4 {
                     status = format!("Structural coverage: {:.2}%", layout.coverage() as f32 / 100.0);
                     generated = Some(layout.cells((0, 0), 1));
+                }
+            }
+            if refinement_original.is_some() {
+                if button(panel_x + 200.0, top + 557.0, 92.0, "Keep", false) {
+                    refinement_original = None;
+                    status = "Refinement accepted".into();
+                }
+                if button(panel_x + 298.0, top + 557.0, 96.0, "Reject", false) {
+                    generated = refinement_original.take();
+                    validation_report = None;
+                    status = "Original geometry restored".into();
+                }
+            } else if generation.style != 10 && generation.style != 14
+                && button(panel_x + 200.0, top + 557.0, 194.0, "Suggest opening", false)
+            {
+                if let Some(cells) = &generated {
+                    let before = validation::analyze(usize::from(generation_edge), cells, clearance_radius);
+                    if let Some(proposal) = validation::refine(usize::from(generation_edge), cells, clearance_radius, generation.symmetry) {
+                        let after = validation::analyze(usize::from(generation_edge), &proposal, clearance_radius);
+                        status = format!("Regions {} -> {}; critical {} -> {}; walls removed {}", before.regions, after.regions, before.critical_tiles, after.critical_tiles, cells.len().saturating_sub(proposal.len()));
+                        refinement_original = generated.replace(proposal);
+                        validation_report = None;
+                    } else {
+                        status = "No improving opening found in sampled candidates".into();
+                    }
                 }
             }
             if validation_report.is_none() {
@@ -648,10 +689,11 @@ async fn main() {
             if button(panel_x + 8.0, top + 386.0, 120.0, "Reroll", false) && !seed_locked {
                 seed = seed.wrapping_add(1);
                 generated = None;
+            refinement_original = None;
             }
             let accept = button(panel_x + 134.0, top + 386.0, 140.0, "Create map", false)
                 || is_key_pressed(KeyCode::Enter);
-            if accept && previous_doc.is_none() {
+            if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
                     previous_doc = Some((doc, tex.clone(), can_save));
