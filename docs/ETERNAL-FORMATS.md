@@ -1,6 +1,6 @@
 # Eternal file formats
 
-Owner-approved extensions: .elv (level), .etz (tileset), .epf (prefab), .eob (object), .egm (game mode), .ear (arena), .ezn (zone), .ebt (bot). Only ELV has an initial codec; other formats are reserved names, not implemented formats. Do not migrate existing configurations without compatibility review. Icons and OS associations are deferred.
+Owner-approved extensions: .elvl (level), .etz (tileset), .epf (prefab), .eob (object), .egm (game mode), .ear (arena), .ezn (zone), .ebt (bot). Only ELV has an initial codec; other formats are reserved names, not implemented formats. Do not migrate existing configurations without compatibility review. Icons and OS associations are deferred.
 
 ## ELV v1 prototype
 
@@ -11,3 +11,6 @@ Native 512 coordinates remain local. Legacy export centers them by adding 256 to
 ## Remaining work
 
 Native layer model, wider tile identifiers and safe compatibility reports; ETZ graphics rows preserving original 19x10 positions; EPF selection/transform/prefab tools; configurable generator, image import, clearance validation, integrated Hangar editor, visual polish. Preserve gameplay rules as separate work.
+
+
+Native level files now use `.elvl`. Earlier prototype `.elv` files remain readable; the internal binary magic stays unchanged for compatibility.
