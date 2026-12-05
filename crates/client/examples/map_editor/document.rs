@@ -249,32 +249,48 @@ impl Document {
         if version == 3 {
             let mut rest = extra;
             let count = read_u32(&mut rest)?;
-            if count > 65_536 { return Err("Too many entities"); }
+            if count > 65_536 {
+                return Err("Too many entities");
+            }
             for _ in 0..count {
                 let id = read_u32(&mut rest)?;
                 let kind = read_u16(&mut rest)?;
                 let position = (read_u16(&mut rest)?, read_u16(&mut rest)?);
                 let team = read_u16(&mut rest)?;
-                doc.add_entity(Entity { id, kind, position, team })?;
+                doc.add_entity(Entity {
+                    id,
+                    kind,
+                    position,
+                    team,
+                })?;
             }
             let count = read_u32(&mut rest)?;
-            if count > 65_536 { return Err("Too many sectors"); }
+            if count > 65_536 {
+                return Err("Too many sectors");
+            }
             for _ in 0..count {
                 let id = read_u32(&mut rest)?;
                 let min = (read_u16(&mut rest)?, read_u16(&mut rest)?);
                 let max = (read_u16(&mut rest)?, read_u16(&mut rest)?);
                 let length = usize::from(read_u16(&mut rest)?);
-                let name = std::str::from_utf8(take(&mut rest, length)?).map_err(|_| "Invalid sector name")?.to_owned();
+                let name = std::str::from_utf8(take(&mut rest, length)?)
+                    .map_err(|_| "Invalid sector name")?
+                    .to_owned();
                 doc.add_sector(Sector { id, min, max, name })?;
             }
-            if !rest.is_empty() { return Err("Unexpected ELV trailing data"); }
+            if !rest.is_empty() {
+                return Err("Unexpected ELV trailing data");
+            }
         }
         Ok(doc)
     }
 
     pub fn add_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
-        if entity.id == 0 || entity.kind == 0 || entity.position.0 >= self.edge
-            || entity.position.1 >= self.edge || self.entities.len() >= 65_536
+        if entity.id == 0
+            || entity.kind == 0
+            || entity.position.0 >= self.edge
+            || entity.position.1 >= self.edge
+            || self.entities.len() >= 65_536
             || self.entities.contains_key(&entity.id)
         {
             return Err("Invalid or duplicate entity");
@@ -284,10 +300,15 @@ impl Document {
     }
 
     pub fn add_sector(&mut self, sector: Sector) -> Result<(), &'static str> {
-        if sector.id == 0 || sector.min.0 > sector.max.0 || sector.min.1 > sector.max.1
-            || sector.max.0 >= self.edge || sector.max.1 >= self.edge
-            || sector.name.is_empty() || sector.name.len() > 255
-            || self.sectors.len() >= 65_536 || self.sectors.contains_key(&sector.id)
+        if sector.id == 0
+            || sector.min.0 > sector.max.0
+            || sector.min.1 > sector.max.1
+            || sector.max.0 >= self.edge
+            || sector.max.1 >= self.edge
+            || sector.name.is_empty()
+            || sector.name.len() > 255
+            || self.sectors.len() >= 65_536
+            || self.sectors.contains_key(&sector.id)
         {
             return Err("Invalid or duplicate sector");
         }
@@ -303,16 +324,38 @@ impl Document {
         self.sectors.values()
     }
 
-    pub fn place_entity(&mut self, kind: u16, position: Position, team: u16) -> Result<u32, &'static str> {
-        let id = self.entities.keys().next_back().copied().unwrap_or(0)
-            .checked_add(1).ok_or("Entity identity exhausted")?;
-        self.add_entity(Entity { id, kind, position, team })?;
+    pub fn place_entity(
+        &mut self,
+        kind: u16,
+        position: Position,
+        team: u16,
+    ) -> Result<u32, &'static str> {
+        let id = self
+            .entities
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Entity identity exhausted")?;
+        self.add_entity(Entity {
+            id,
+            kind,
+            position,
+            team,
+        })?;
         Ok(id)
     }
 
     pub fn create_sector(&mut self, a: Position, b: Position) -> Result<u32, &'static str> {
-        let id = self.sectors.keys().next_back().copied().unwrap_or(0)
-            .checked_add(1).ok_or("Sector identity exhausted")?;
+        let id = self
+            .sectors
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Sector identity exhausted")?;
         self.add_sector(Sector {
             id,
             min: (a.0.min(b.0), a.1.min(b.1)),
@@ -323,8 +366,10 @@ impl Document {
     }
 
     pub fn update_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
-        if !self.entities.contains_key(&entity.id) || entity.kind == 0
-            || entity.position.0 >= self.edge || entity.position.1 >= self.edge
+        if !self.entities.contains_key(&entity.id)
+            || entity.kind == 0
+            || entity.position.0 >= self.edge
+            || entity.position.1 >= self.edge
         {
             return Err("Invalid entity edit");
         }
@@ -333,9 +378,13 @@ impl Document {
     }
 
     pub fn update_sector(&mut self, sector: Sector) -> Result<(), &'static str> {
-        if !self.sectors.contains_key(&sector.id) || sector.min.0 > sector.max.0
-            || sector.min.1 > sector.max.1 || sector.max.0 >= self.edge
-            || sector.max.1 >= self.edge || sector.name.is_empty() || sector.name.len() > 255
+        if !self.sectors.contains_key(&sector.id)
+            || sector.min.0 > sector.max.0
+            || sector.min.1 > sector.max.1
+            || sector.max.0 >= self.edge
+            || sector.max.1 >= self.edge
+            || sector.name.is_empty()
+            || sector.name.len() > 255
         {
             return Err("Invalid sector edit");
         }
@@ -631,8 +680,18 @@ mod tests {
     #[test]
     fn native_entities_and_sectors_roundtrip() {
         let mut doc = Document::blank(512);
-        let entity = Entity { id: 42, kind: 1, position: (10, 20), team: 2 };
-        let sector = Sector { id: 7, min: (8, 8), max: (40, 50), name: "Hangar".into() };
+        let entity = Entity {
+            id: 42,
+            kind: 1,
+            position: (10, 20),
+            team: 2,
+        };
+        let sector = Sector {
+            id: 7,
+            min: (8, 8),
+            max: (40, 50),
+            name: "Hangar".into(),
+        };
         doc.add_entity(entity.clone()).unwrap();
         doc.add_sector(sector.clone()).unwrap();
         assert!(doc.add_entity(entity.clone()).is_err());
