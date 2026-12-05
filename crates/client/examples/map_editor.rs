@@ -191,30 +191,12 @@ async fn main() {
     let mut validation_report: Option<validation::Report> = None;
     let mut navigation_texture: Option<Texture2D> = None;
     let mut show_navigation = false;
-    let extension = std::env::args_os()
-        .nth(3)
-        .and_then(|path| match std::fs::read(path) {
-            Ok(bytes) => match tileset::Extension::parse(&bytes) {
-                Ok(atlas) => Some(atlas),
-                Err(e) => {
-                    status = format!("ETZ load failed: {e}");
-                    None
-                }
-            },
-            Err(e) => {
-                status = format!("ETZ read failed: {e}");
-                None
-            }
-        });
-    let extension_tex = extension.as_ref().map(|atlas| {
-        let tex = Texture2D::from_rgba8(
-            tileset::COLUMNS * tileset::TILE,
-            atlas.rows * tileset::TILE,
-            &atlas.pixels,
-        );
-        tex.set_filter(FilterMode::Nearest);
-        tex
-    });
+    let extension_override = std::env::args_os().nth(3).map(PathBuf::from);
+    let mut asset_root = source.as_ref().and_then(|p| p.parent()).unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let output_root = output.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let mut loaded_path: Option<PathBuf> = None;
+    let mut extension = None;
+    let mut extension_tex = None;
     let mut extension_row = 0u16;
     let mut grid = true;
     let mut layer = 0u8;
@@ -249,6 +231,31 @@ async fn main() {
     let mut metadata_objects = String::new();
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let associated = &doc.metadata().tileset;
+        let requested_path = if associated.is_empty() {
+            extension_override.clone()
+        } else {
+            Some(asset_root.join(associated))
+        };
+        if requested_path != loaded_path {
+            extension = None;
+            extension_tex = None;
+            loaded_path = requested_path;
+            extension_row = 0;
+            if let Some(path) = &loaded_path {
+                match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| tileset::Extension::parse(&bytes).map_err(str::to_owned)) {
+                    Ok(atlas) => {
+                        let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                        texture.set_filter(FilterMode::Nearest);
+                        extension_tex = Some(texture);
+                        extension = Some(atlas);
+                        status = format!("Loaded ETZ {}", path.display());
+                    }
+                    Err(e) => status = format!("ETZ {} unavailable: {e}", path.display()),
+                }
+            }
+        }
+
         if let Some(draft) = &mut metadata_draft {
             clear_background(PANEL);
             draw_text("MAP PROPERTIES", 24.0, 38.0, 28.0, GREEN);
@@ -303,6 +310,7 @@ async fn main() {
                     Ok(()) => {
                         metadata_draft = None;
                         status = "Map properties applied".into();
+                        loaded_path = None;
                     }
                     Err(e) => status = e.into(),
                 }
@@ -383,7 +391,8 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
-            previous_doc = Some((doc, tex.clone(), can_save));
+            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+            asset_root = output_root.clone();
             doc = Document::default();
             origin = (0, 0);
             tex = texture(&[]);
@@ -477,7 +486,8 @@ async fn main() {
         };
         if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
-            previous_doc = Some((doc, tex.clone(), can_save));
+            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+            asset_root = output_root.clone();
             doc = Document::default();
             tex = texture(&[]);
             can_save = true;
@@ -496,11 +506,12 @@ async fn main() {
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
-                let (other_doc, other_tex, other_save) = other;
+                let (other_doc, other_tex, other_save, other_root) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
                     std::mem::replace(&mut can_save, other_save),
+                    std::mem::replace(&mut asset_root, other_root),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -1155,7 +1166,8 @@ async fn main() {
             if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_doc = Some((doc, tex.clone(), can_save));
+                    previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+            asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
                     tex = texture(&[]);
                     can_save = true;
