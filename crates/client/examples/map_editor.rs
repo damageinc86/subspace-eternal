@@ -125,7 +125,7 @@ async fn main() {
                 anchor = None;
             }
         }
-        if !ctrl && is_key_pressed(KeyCode::G) && can_save {
+        if !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
             preview = true;
             anchor = None;
             seed = seed.wrapping_add(1);
@@ -135,10 +135,10 @@ async fn main() {
             preview = false;
             anchor = None;
         }
-        if ctrl && is_key_pressed(KeyCode::N) {
+        if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
-            previous_doc = Some(doc);
+            previous_doc = Some((doc, tex.clone(), can_save));
             doc = Document::default();
             origin = (0, 0);
             tex = texture(&[]);
@@ -213,6 +213,7 @@ async fn main() {
             24,
         );
         let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let mut workspace_changed = false;
         let button = |x: f32, y: f32, w: f32, name: &str, active: bool| {
             let r = Rect::new(x, y, w, 28.0);
             draw_rectangle(x, y, w, 28.0, if active { DARKGREEN } else { PANEL });
@@ -220,14 +221,17 @@ async fn main() {
             draw_text(name, x + 5.0, y + 19.0, 17.0, GREEN);
             clicked && r.contains(vec2(mouse.0, mouse.1))
         };
-        if button(8.0, 56.0, 65.0, "New", false) && !preview {
-            previous_doc = Some(doc);
+        if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
+            workspace_changed = true;
+            previous_doc = Some((doc, tex.clone(), can_save));
             doc = Document::default();
+            tex = texture(&[]);
             can_save = true;
             origin = (0, 0);
             anchor = None;
         }
         if button(78.0, 56.0, 110.0, "Canvas size", false) && !preview {
+            workspace_changed = true;
             let edge = if doc.edge() == 512 { 1024 } else { 512 };
             status = match doc.resize(edge) {
                 Ok(()) => format!("Canvas {edge}; resize clears history"),
@@ -237,12 +241,18 @@ async fn main() {
         }
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
-                previous_doc = Some(std::mem::replace(&mut doc, other));
+                workspace_changed = true;
+                let (other_doc, other_tex, other_save) = other;
+                previous_doc = Some((
+                    std::mem::replace(&mut doc, other_doc),
+                    std::mem::replace(&mut tex, other_tex),
+                    std::mem::replace(&mut can_save, other_save),
+                ));
                 anchor = None;
                 origin = (0, 0);
             }
         }
-        if button(298.0, 56.0, 100.0, "Generate", preview) && can_save {
+        if button(298.0, 56.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
             preview = true;
             generated = None;
             anchor = None;
@@ -312,16 +322,23 @@ async fn main() {
             }
             let accept = button(panel_x + 134.0, top + 386.0, 140.0, "Create map", false)
                 || is_key_pressed(KeyCode::Enter);
-            if accept {
+            if accept && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
-                    previous_doc = Some(doc);
+                    workspace_changed = true;
+                    previous_doc = Some((doc, tex.clone(), can_save));
                     doc = Document::blank(generation_edge);
+                    tex = texture(&[]);
+                    can_save = true;
                     doc.paint_many(cells);
                     preview = false;
                     origin = (0, 0);
                     status = format!("Generated seed {seed}; Other map returns to prior document");
                 }
             }
+        }
+        if workspace_changed {
+            next_frame().await;
+            continue;
         }
         if canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
@@ -386,7 +403,7 @@ async fn main() {
         let bottom = screen_height() - 28.0;
         let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase"][usize::from(tool)];
         let hint = if preview {
-            format!("GENERATOR seed {seed}: Enter creates independent map; Esc cancels")
+            format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
             format!("{tool_name} | {status}")
         };
