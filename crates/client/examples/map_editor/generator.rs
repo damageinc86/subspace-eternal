@@ -8,6 +8,8 @@ pub struct Settings {
     pub symmetry: u8,
     pub style: u8,
     pub extra_routes: bool,
+    /// Relative motif density preference (0–1000); zero uses the style default.
+    pub density: usize,
 }
 
 impl Default for Settings {
@@ -18,6 +20,7 @@ impl Default for Settings {
             symmetry: 1,
             style: 0,
             extra_routes: false,
+            density: 0,
         }
     }
 }
@@ -88,14 +91,18 @@ impl Layout {
 
     fn reflect(&mut self, symmetry: u8) {
         let edge = self.edge;
-        for axis in [1u8, 2] {
+        for axis in [1u8, 2, 4] {
             if symmetry & axis == 0 {
                 continue;
             }
             for y in 0..edge {
                 for x in 0..edge {
                     let a = y * edge + x;
-                    let b = if axis == 1 { y * edge + edge - 1 - x } else { (edge - 1 - y) * edge + x };
+                    let b = match axis {
+                        1 => y * edge + edge - 1 - x,
+                        2 => (edge - 1 - y) * edge + x,
+                        _ => (edge - 1 - y) * edge + edge - 1 - x,
+                    };
                     let open = if self.obstacles { self.open[a] && self.open[b] } else { self.open[a] || self.open[b] };
                     self.open[a] = open;
                     self.open[b] = open;
@@ -112,7 +119,14 @@ impl Layout {
         let count = settings.rooms.clamp(4, 64);
         let grid = (1..=8).find(|n| n * n >= count).unwrap_or(8);
         let spacing = (edge - 32) / grid;
-        let size = (spacing.saturating_sub(corridor + 8)).max(12).min(spacing - 4);
+        let max_size = (spacing.saturating_sub(corridor + 8)).max(12).min(spacing - 4);
+        // Scale motifs, not individual wall tiles, to preserve their architectural grammar.
+        let size = if settings.density == 0 {
+            max_size
+        } else {
+            let ratio = (settings.density.min(1000) as f64 / 1000.0).sqrt();
+            ((max_size as f64 * ratio).round() as usize).clamp(12, max_size)
+        };
         for i in 0..count {
             let bx = 16 + (i % grid) * spacing;
             let by = 16 + (i / grid) * spacing;
@@ -290,6 +304,11 @@ impl Layout {
         result
     }
 
+    /// Actual emitted wall coverage, in basis points of the full canvas.
+    pub fn coverage(&self) -> usize {
+        self.cells((0, 0), 1).len() * 10_000 / (self.edge * self.edge)
+    }
+
     /// Four-neighbor connectivity, not a ship clearance or gameplay check.
     pub fn connected(&self) -> bool {
         let Some(start) = self.open.iter().position(|&cell| cell) else {
@@ -328,6 +347,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotation_and_density_controls() {
+        let settings = Settings { style: 4, symmetry: 4, density: 100, ..Settings::default() };
+        let sparse = Layout::generate(2003, 512, settings);
+        let dense = Layout::generate(2003, 512, Settings { density: 1000, ..settings });
+        assert!(sparse.coverage() < dense.coverage());
+        for i in 0..sparse.open.len() {
+            assert_eq!(sparse.open[i], sparse.open[sparse.open.len() - 1 - i]);
+        }
+    }
+
+    #[test]
     fn archive_styles_have_distinct_obstacle_geometry() {
         for edge in [512, 1024] {
             let mut results = Vec::new();
@@ -348,7 +378,7 @@ mod tests {
     #[test]
     fn presets_connected_and_four_way() {
         for style in 0..4 {
-            let settings = Settings { rooms: 16, corridor: 15, symmetry: 3, style, extra_routes: true };
+            let settings = Settings { rooms: 16, corridor: 15, symmetry: 3, style, extra_routes: true, ..Settings::default() };
             let a = Layout::generate(42, 512, settings);
             assert!(a.connected());
             for y in 0..512 {
