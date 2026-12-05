@@ -558,9 +558,9 @@ async fn main() {
                 generation.style = (generation.style + 1) % 15;
                 generated = None;
             }
-            let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way"][usize::from(generation.symmetry)];
+            let sym = ["No symmetry", "Horizontal", "Vertical", "Four-way", "Rotate 180"][usize::from(generation.symmetry)];
             if button(panel_x + 139.0, top + 422.0, 126.0, sym, false) {
-                generation.symmetry = (generation.symmetry + 1) % 4;
+                generation.symmetry = (generation.symmetry + 1) % 5;
                 generated = None;
             }
             if button(panel_x + 271.0, top + 422.0, 125.0, "Extra routes", generation.extra_routes) {
@@ -591,9 +591,21 @@ async fn main() {
                 seed_locked = !seed_locked;
             }
             draw_text(&seed.to_string(), panel_x + 296.0, top + 513.0, 16.0, GREEN);
+            if button(panel_x + 8.0, top + 530.0, 180.0, &format!("Density: {}", if generation.density == 0 { "Default".to_owned() } else { generation.density.to_string() }), false) {
+                generation.density = match generation.density {
+                    0 => 100,
+                    100 => 250,
+                    250 => 500,
+                    500 => 750,
+                    750 => 1000,
+                    _ => 0,
+                };
+                generated = None;
+            }
             if generated.is_none() {
                 let layout = generator::Layout::generate(seed, usize::from(generation_edge), generation);
                 if layout.connected() || generation.style >= 4 {
+                    status = format!("Structural coverage: {:.2}%", layout.coverage() as f32 / 100.0);
                     generated = Some(layout.cells((0, 0), 1));
                 }
             }
