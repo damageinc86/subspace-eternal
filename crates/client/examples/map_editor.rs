@@ -375,12 +375,17 @@ async fn main() {
             }
         }
         if extension.is_some()
-            && button(panel_x + 220.0, top + 234.0, 76.0, "Special", special_palette)
+            && button(
+                panel_x + 220.0,
+                top + 234.0,
+                76.0,
+                "Special",
+                special_palette,
+            )
         {
             special_palette = !special_palette;
         }
-        if let (Some(atlas), Some(atlas_tex), false) =
-            (&extension, &extension_tex, special_palette)
+        if let (Some(atlas), Some(atlas_tex), false) = (&extension, &extension_tex, special_palette)
         {
             label(
                 font.as_ref(),
@@ -530,9 +535,11 @@ async fn main() {
             if layer != 0 {
                 let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
                 let auto_base = auto_base.filter(|&base| {
-                    autotile && layer <= 2 && extension.as_ref().is_some_and(|atlas| {
-                        atlas.rect(base + 15).is_some()
-                    })
+                    autotile
+                        && layer <= 2
+                        && extension
+                            .as_ref()
+                            .is_some_and(|atlas| atlas.rect(base + 15).is_some())
                 });
                 if is_mouse_button_pressed(MouseButton::Middle) {
                     native_id = doc.layer_tile(layer, p).max(1);
