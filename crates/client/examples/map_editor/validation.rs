@@ -11,6 +11,7 @@ pub struct Report {
     pub largest: usize,
     pub narrow: usize,
     pub pinch_candidates: usize,
+    pub critical_tiles: usize,
     pub pixels: Vec<u8>,
 }
 
@@ -85,6 +86,8 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         }
         largest = largest.max(count);
     }
+    let critical = articulation_tiles(edge, &labels);
+    let critical_tiles = critical.iter().filter(|&&v| v).count();
     let palette = [[50, 126, 98], [62, 107, 173], [145, 91, 158], [162, 131, 57], [66, 145, 157]];
     let mut pixels = Vec::with_capacity(edge * edge * 4);
     let mut pinch_candidates = 0;
@@ -98,12 +101,14 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         let pinch = distance[i] == radius.saturating_add(1)
             && ((horizontal && !pass(x, y.wrapping_sub(1)) && !pass(x, y + 1))
                 || (vertical && !pass(x.wrapping_sub(1), y) && !pass(x + 1, y)));
+        pinch_candidates += usize::from(pinch);
         let rgb = if solid[i] {
             [190, 194, 185]
         } else if labels[i] == 0 {
             [105, 37, 42]
+        } else if critical[i] {
+            [255, 84, 160]
         } else if pinch {
-            pinch_candidates += 1;
             [255, 193, 58]
         } else if distance[i] == radius.saturating_add(1) {
             [125, 94, 46]
@@ -112,7 +117,67 @@ pub fn analyze(edge: usize, cells: &[(Position, u8)], radius: usize) -> Report {
         };
         pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
     }
-    Report { walls, free: edge * edge - walls, navigable, regions, largest, narrow, pinch_candidates, pixels }
+    Report { walls, free: edge * edge - walls, navigable, regions, largest, narrow, pinch_candidates, critical_tiles, pixels }
+}
+
+/// Iterative Tarjan articulation-point analysis on the four-neighbor flight graph.
+/// Removing a marked vertex increases its connected component count.
+/// Explicit stack avoids recursion overflow on a full 1024-square canvas.
+fn articulation_tiles(edge: usize, labels: &[u32]) -> Vec<bool> {
+    let n = labels.len();
+    let mut discovered = vec![0u32; n];
+    let mut low = vec![0u32; n];
+    let mut critical = vec![false; n];
+    let mut clock = 0u32;
+    // Frames hold vertex, parent, next neighbor direction and DFS child count.
+    let mut stack: Vec<(usize, usize, u8, u8)> = Vec::new();
+    for root in 0..n {
+        if labels[root] == 0 || discovered[root] != 0 {
+            continue;
+        }
+        clock += 1;
+        discovered[root] = clock;
+        low[root] = clock;
+        stack.push((root, n, 0, 0));
+        while let Some(&(v, parent, direction, children)) = stack.last() {
+            if direction == 4 {
+                stack.pop();
+                if parent == n {
+                    critical[v] = children > 1;
+                } else {
+                    low[parent] = low[parent].min(low[v]);
+                    if discovered[parent] <= low[v]
+                        && stack.last().is_some_and(|frame| frame.1 != n)
+                    {
+                        critical[parent] = true;
+                    }
+                }
+                continue;
+            }
+            stack.last_mut().unwrap().2 += 1;
+            let (x, y) = (v % edge, v / edge);
+            let neighbor = match direction {
+                0 if x > 0 => v - 1,
+                1 if x + 1 < edge => v + 1,
+                2 if y > 0 => v - edge,
+                3 if y + 1 < edge => v + edge,
+                _ => continue,
+            };
+            if labels[neighbor] == 0 || neighbor == parent {
+                continue;
+            }
+            if discovered[neighbor] == 0 {
+                stack.last_mut().unwrap().3 += 1;
+                clock += 1;
+                discovered[neighbor] = clock;
+                low[neighbor] = clock;
+                stack.push((neighbor, v, 0, 0));
+            } else {
+                low[v] = low[v].min(discovered[neighbor]);
+            }
+        }
+    }
+    critical
 }
 
 #[cfg(test)]
@@ -129,9 +194,23 @@ mod tests {
         assert!(ship.navigable < point.navigable);
         assert_eq!(point.walls, 20);
         assert!(point.pinch_candidates > 0);
+        assert!(point.critical_tiles > 0);
+        assert_eq!(ship.critical_tiles, 0);
         assert_eq!(point.pixels.len(), 21 * 21 * 4);
         assert!(ship.largest < ship.navigable);
         assert!(ship.narrow > 0);
+    }
+
+    #[test]
+    fn redundant_gateway_removes_single_tile_bottleneck() {
+        let walls: Vec<_> = (0..21u16)
+            .filter(|&y| y != 5 && y != 15)
+            .map(|y| ((10, y), 1))
+            .collect();
+        let report = analyze(21, &walls, 0);
+        assert_eq!(report.regions, 1);
+        assert_eq!(report.critical_tiles, 0);
+        assert!(report.pinch_candidates > 0);
     }
 
     #[test]
@@ -141,5 +220,6 @@ mod tests {
         assert_eq!(report.regions, 1);
         assert_eq!(report.largest, 36);
         assert_eq!(report.free, 100);
+        assert_eq!(report.critical_tiles, 0);
     }
 }
