@@ -295,6 +295,33 @@ impl Document {
         Ok(())
     }
 
+    pub fn entities(&self) -> impl Iterator<Item = &Entity> {
+        self.entities.values()
+    }
+
+    pub fn sectors(&self) -> impl Iterator<Item = &Sector> {
+        self.sectors.values()
+    }
+
+    pub fn place_entity(&mut self, kind: u16, position: Position, team: u16) -> Result<u32, &'static str> {
+        let id = self.entities.keys().next_back().copied().unwrap_or(0)
+            .checked_add(1).ok_or("Entity identity exhausted")?;
+        self.add_entity(Entity { id, kind, position, team })?;
+        Ok(id)
+    }
+
+    pub fn create_sector(&mut self, a: Position, b: Position) -> Result<u32, &'static str> {
+        let id = self.sectors.keys().next_back().copied().unwrap_or(0)
+            .checked_add(1).ok_or("Sector identity exhausted")?;
+        self.add_sector(Sector {
+            id,
+            min: (a.0.min(b.0), a.1.min(b.1)),
+            max: (a.0.max(b.0), a.1.max(b.1)),
+            name: format!("Sector {id}"),
+        })?;
+        Ok(id)
+    }
+
     pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
         self.native_layers.get(&(layer, p)).copied().unwrap_or(0)
     }
