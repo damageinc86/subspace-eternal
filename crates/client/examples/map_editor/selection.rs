@@ -5,6 +5,7 @@ pub struct Clipboard {
     pub width: u16,
     pub height: u16,
     cells: Vec<u16>,
+    mask: Vec<bool>,
 }
 
 impl Clipboard {
@@ -27,19 +28,40 @@ impl Clipboard {
         Some(Self {
             width: right - x + 1,
             height: bottom - y + 1,
+            mask: vec![true; cells.len()],
             cells,
         })
     }
 
+    pub fn copy_polygon(doc: &Document, layer: u8, points: &[Position]) -> Option<Self> {
+        if points.len() < 3 || points.len() > 256 {
+            return None;
+        }
+        let a = (points.iter().map(|p| p.0).min()?, points.iter().map(|p| p.1).min()?);
+        let b = (points.iter().map(|p| p.0).max()?, points.iter().map(|p| p.1).max()?);
+        let mut clip = Self::copy(doc, layer, a, b)?;
+        for y in 0..clip.height {
+            for x in 0..clip.width {
+                let index = usize::from(y) * usize::from(clip.width) + usize::from(x);
+                clip.mask[index] = polygon_contains(points, (a.0 + x, a.1 + y));
+            }
+        }
+        Some(clip)
+    }
+
     pub fn rotate(&mut self) {
         let mut cells = vec![0; self.cells.len()];
+        let mut mask = vec![false; self.mask.len()];
         for y in 0..usize::from(self.height) {
             for x in 0..usize::from(self.width) {
-                cells[x * usize::from(self.height) + usize::from(self.height) - 1 - y] =
-                    self.cells[y * usize::from(self.width) + x];
+                let dst = x * usize::from(self.height) + usize::from(self.height) - 1 - y;
+                let src = y * usize::from(self.width) + x;
+                cells[dst] = self.cells[src];
+                mask[dst] = self.mask[src];
             }
         }
         self.cells = cells;
+        self.mask = mask;
         std::mem::swap(&mut self.width, &mut self.height);
     }
 
@@ -47,26 +69,31 @@ impl Clipboard {
         for row in self.cells.chunks_exact_mut(usize::from(self.width)) {
             row.reverse();
         }
+        for row in self.mask.chunks_exact_mut(usize::from(self.width)) {
+            row.reverse();
+        }
     }
 
     pub fn mirror_vertical(&mut self) {
         self.cells.reverse();
+        self.mask.reverse();
         self.mirror();
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = b"EPF\0".to_vec();
-        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
         bytes.extend_from_slice(&self.width.to_le_bytes());
         bytes.extend_from_slice(&self.height.to_le_bytes());
         for id in &self.cells {
             bytes.extend_from_slice(&id.to_le_bytes());
         }
+        bytes.extend(self.mask.iter().map(|&selected| u8::from(selected)));
         bytes
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() < 10 || &bytes[..6] != b"EPF\0\x01\x00" {
+        if bytes.len() < 10 || &bytes[..4] != b"EPF\0" || !matches!(u16::from_le_bytes([bytes[4], bytes[5]]), 1 | 2) {
             return Err("Invalid EPF header or version");
         }
         let width = u16::from_le_bytes([bytes[6], bytes[7]]);
@@ -74,10 +101,12 @@ impl Clipboard {
         if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
             return Err("Invalid prefab dimensions");
         }
-        if bytes.len() != 10 + 2 * usize::from(width) * usize::from(height) {
+        let count = usize::from(width) * usize::from(height);
+        let version = bytes[4];
+        if bytes.len() != 10 + count * if version == 1 { 2 } else { 3 } {
             return Err("Invalid prefab payload length");
         }
-        let cells = bytes[10..]
+        let cells: Vec<u16> = bytes[10..10 + count * 2]
             .chunks_exact(2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
@@ -91,6 +120,10 @@ impl Clipboard {
     pub fn fits(&self, edge: u16, p: Position) -> bool {
         u32::from(p.0) + u32::from(self.width) <= u32::from(edge)
             && u32::from(p.1) + u32::from(self.height) <= u32::from(edge)
+    }
+
+    pub fn selected(&self, x: u16, y: u16) -> bool {
+        self.mask[usize::from(y) * usize::from(self.width) + usize::from(x)]
     }
 
     pub fn cell(&self, x: u16, y: u16) -> u16 {
@@ -126,13 +159,13 @@ impl Clipboard {
         if layer > 3 || !self.fits(doc.edge(), p) {
             return Err("Paste would exceed canvas");
         }
-        if layer == 0 && self.cells.iter().any(|&id| id > 255) {
+        if layer == 0 && self.cells.iter().zip(&self.mask).any(|(&id, &selected)| selected && id > 255) {
             return Err("Native tile IDs cannot be pasted to legacy layer");
         }
         let width = usize::from(self.width);
         doc.paint_layer_many(
             layer,
-            self.cells.iter().enumerate().map(|(i, &id)| {
+            self.cells.iter().enumerate().filter(|(i, _)| self.mask[*i]).map(|(i, &id)| {
                 ((p.0 + (i % width) as u16, p.1 + (i / width) as u16), id)
             }),
         );
@@ -140,9 +173,41 @@ impl Clipboard {
     }
 }
 
+/// Even-odd polygon rasterization at tile centers; boundary tiles are included.
+pub fn polygon_contains(points: &[Position], p: Position) -> bool {
+    let (x, y) = (i64::from(p.0), i64::from(p.1));
+    let mut inside = false;
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let (ax, ay) = (i64::from(a.0), i64::from(a.1));
+        let (bx, by) = (i64::from(b.0), i64::from(b.1));
+        let cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+        if cross == 0 && x >= ax.min(bx) && x <= ax.max(bx) && y >= ay.min(by) && y <= ay.max(by) {
+            return true;
+        }
+        if (ay > y) != (by > y) && (cross > 0) == (by > ay) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polygon_mask_preserves_unselected_destination() {
+        let mut doc = Document::blank(512);
+        doc.paint((1, 1), 10);
+        doc.paint((3, 3), 20);
+        doc.paint((12, 12), 30);
+        let clip = Clipboard::copy_polygon(&doc, 0, &[(1, 1), (3, 1), (1, 3)]).unwrap();
+        assert!(!clip.selected(2, 2));
+        let clip = Clipboard::parse(&clip.encode()).unwrap();
+        clip.paste(&mut doc, 0, (10, 10)).unwrap();
+        assert_eq!(doc.get((10, 10)), 10);
+        assert_eq!(doc.get((12, 12)), 30);
+    }
 
     #[test]
     fn overlapping_move_is_one_undo() {
