@@ -8,6 +8,8 @@ mod document;
 mod generator;
 #[path = "map_editor/material.rs"]
 mod material;
+#[path = "map_editor/selection.rs"]
+mod selection;
 #[path = "map_editor/tileset.rs"]
 mod tileset;
 #[path = "map_editor/tools.rs"]
@@ -179,6 +181,9 @@ async fn main() {
     let mut native_id = 256u16;
     let mut autotile = false;
     let mut special_palette = false;
+    let mut clipboard: Option<selection::Clipboard> = None;
+    let mut selection_start: Option<document::Position> = None;
+    let mut selected_area: Option<(document::Position, document::Position)> = None;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         for (key, mode) in [
@@ -186,10 +191,12 @@ async fn main() {
             (KeyCode::L, 1),
             (KeyCode::R, 2),
             (KeyCode::F, 3),
+            (KeyCode::M, 5),
         ] {
             if !ctrl && is_key_pressed(key) {
                 tool = mode;
                 anchor = None;
+                selection_start = None;
             }
         }
         if !ctrl && is_key_pressed(KeyCode::G) && can_save && previous_doc.is_none() {
@@ -201,6 +208,8 @@ async fn main() {
         if is_key_pressed(KeyCode::Escape) {
             preview = false;
             anchor = None;
+            selection_start = None;
+            selected_area = None;
         }
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
@@ -342,13 +351,14 @@ async fn main() {
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
             doc.redo();
         }
-        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase"]
+        for (i, name) in ["Pencil", "Line", "Rect", "Fill", "Erase", "Select"]
             .iter()
             .enumerate()
         {
             if button(8.0, top + i as f32 * 34.0, 74.0, name, tool == i as u8) && !preview {
                 tool = i as u8;
                 anchor = None;
+                selection_start = None;
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
@@ -524,15 +534,60 @@ async fn main() {
             }
         }
         if workspace_changed {
+            selection_start = None;
+            selected_area = None;
             next_frame().await;
             continue;
+        }
+        if !preview && can_save {
+            if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
+                if let Some((a, b)) = selected_area {
+                    clipboard = selection::Clipboard::copy(&doc, layer, a, b);
+                    if clipboard.is_some() {
+                        if is_key_pressed(KeyCode::X) {
+                            let cells = tools::rectangle(a, b, true);
+                            doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, 0)));
+                            status = "Selection cut".into();
+                        } else {
+                            status = "Selection copied".into();
+                        }
+                    }
+                }
+            }
+            if let Some(clip) = clipboard.as_mut() {
+                if ctrl && is_key_pressed(KeyCode::R) {
+                    clip.rotate();
+                    status = "Clipboard rotated".into();
+                }
+                if ctrl && is_key_pressed(KeyCode::H) {
+                    clip.mirror();
+                    status = "Clipboard mirrored".into();
+                }
+            }
         }
         if canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
-            if layer != 0 {
+            if ctrl && is_key_pressed(KeyCode::V) {
+                if let Some(clip) = &clipboard {
+                    status = match clip.paste(&mut doc, layer, p) {
+                        Ok(()) => "Clipboard pasted".into(),
+                        Err(e) => e.into(),
+                    };
+                }
+            } else if tool == 5 {
+                if clicked {
+                    if let Some(a) = selection_start.take() {
+                        selected_area = Some((a, p));
+                        status = "Selected | Ctrl+C/X/V/R/H".into();
+                    } else {
+                        selection_start = Some(p);
+                        selected_area = None;
+                    }
+                }
+            } else if layer != 0 {
                 let auto_base = native_id.checked_sub(256).map(|id| 256 + id / 16 * 16);
                 let auto_base = auto_base.filter(|&base| {
                     autotile
@@ -607,7 +662,16 @@ async fn main() {
                         );
                     }
                 }
-                if anchor == Some(p) {
+                if let Some((a, b)) = selected_area {
+                    if p.0 >= a.0.min(b.0)
+                        && p.0 <= a.0.max(b.0)
+                        && p.1 >= a.1.min(b.1)
+                        && p.1 <= a.1.max(b.1)
+                    {
+                        draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                    }
+                }
+                if anchor == Some(p) || selection_start == Some(p) {
                     draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
                 }
                 if grid && size >= 16.0 {
@@ -632,7 +696,7 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         let bottom = screen_height() - 28.0;
-        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase"][usize::from(tool)];
+        let tool_name = ["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"][usize::from(tool)];
         let hint = if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
@@ -649,7 +713,7 @@ async fn main() {
             15,
         );
         draw_text(
-            "P pencil | L line | R rectangle | F fill | G generate | Arrows pan | Wheel zoom | Ctrl+N/Z/Y/S",
+            "M select | Ctrl+C/X copy/cut | Ctrl+V paste at cursor | Ctrl+R rotate | Ctrl+H mirror",
             12.0,
             screen_height() - 9.0,
             16.0,
