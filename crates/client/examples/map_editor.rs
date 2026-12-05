@@ -79,8 +79,8 @@ async fn main() {
     let source = std::env::args_os().nth(1).map(PathBuf::from);
     let output = std::env::args_os()
         .nth(2)
-        .map_or_else(|| PathBuf::from("edited-map.lvl"), PathBuf::from);
-    let mut status = String::from("Ready | Ctrl+S exports a new file");
+        .map_or_else(|| PathBuf::from("edited-map.elv"), PathBuf::from);
+    let mut status = String::from("Ready | Ctrl+S saves ELV; Ctrl+Shift+S exports LVL");
     let bytes = match source {
         Some(ref path) => match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -91,7 +91,14 @@ async fn main() {
         },
         None => Vec::new(),
     };
-    let mut doc = match Document::parse(&bytes) {
+    let native_input = bytes.starts_with(b"ELV\0")
+        || source.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elv")));
+    let parsed = if native_input {
+        Document::parse_native(&bytes)
+    } else {
+        Document::parse(&bytes)
+    };
+    let mut doc = match parsed {
         Ok(doc) => doc,
         Err(e) => {
             status = format!("Open failed: {e}");
@@ -99,7 +106,7 @@ async fn main() {
         }
     };
     let mut can_save = !status.starts_with("Open failed");
-    let mut tex = texture(&bytes);
+    let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
     let mut origin = (0i32, 0i32);
     let mut size = 16.0f32;
@@ -153,13 +160,16 @@ async fn main() {
         }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
             use std::io::Write;
+            let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            let target = output.with_extension(if legacy { "lvl" } else { "elv" });
+            let payload = if legacy { doc.encode() } else { doc.encode_native() };
             let result = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&output)
-                .and_then(|mut file| file.write_all(&doc.encode()));
+                .open(&target)
+                .and_then(|mut file| file.write_all(&payload));
             status = match result {
-                Ok(()) => format!("Exported {}", output.display()),
+                Ok(()) => format!("Saved {}", target.display()),
                 Err(e) => format!("Export failed: {e} (choose an unused output path)"),
             };
         }
