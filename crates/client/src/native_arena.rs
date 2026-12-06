@@ -160,27 +160,22 @@ impl NativeArena {
         }
     }
 
-    /// Until the native renderer and small-arena spawn logic are integrated,
-    /// allow only arenas that the existing renderer can represent faithfully.
+    /// Supported native geometry and artwork may enter gameplay. Features
+    /// without runtime semantics remain explicitly gated.
     pub fn check_playable(&self) -> Result<(), String> {
-        if self.document.edge() != 1024
-            || self
-                .document
-                .occupied_positions()
-                .any(|p| (1..=3).any(|layer| self.document.layer_tile(layer, p) != 0))
-            || self
-                .atlas
-                .as_ref()
-                .is_some_and(|a| a.requires_etz(self.document.used_tile_ids()))
-            || self
-                .graphics
-                .as_ref()
-                .is_some_and(|g| !g.placements.is_empty() || !g.source_lvz.is_empty())
-            || self.document.entities().next().is_some()
-            || self.document.sectors().next().is_some()
-            || !self.document.metadata().objects.is_empty()
-        {
-            return Err("Native arena loaded, but its extended rendering, spawn or gameplay features are not yet enabled".into());
+        if self.document.entities().next().is_some() {
+            return Err("Native entity gameplay is not yet supported".into());
+        }
+        if self.document.sectors().next().is_some() {
+            return Err("Native sector gameplay is not yet supported".into());
+        }
+        if !self.document.metadata().objects.is_empty() {
+            return Err("Referenced Eternal Objects are not yet supported in gameplay".into());
+        }
+        if self.graphics.as_ref().is_some_and(|g| {
+            !g.source_lvz.is_empty() || g.placements.iter().any(|p| p.order == 2)
+        }) {
+            return Err("Legacy LVZ conversion requires explicit resolution before gameplay".into());
         }
         Ok(())
     }
@@ -383,6 +378,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_native_arena_is_eligible_for_gameplay() {
+        let mut doc = document::Document::blank(512);
+        doc.paint_layer_many(1, [((20, 21), 3)]);
+        doc.paint_layer_many(3, [((20, 21), 3)]);
+        let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
+        assert_eq!(loaded.map.edge(), 512);
+        assert!(loaded.map.is_solid(20, 21));
+        assert!(loaded.check_playable().is_ok());
+        assert!(NativeArena::check_spawn(&loaded.map, 14).is_ok());
+    }
+
+    #[test]
     fn native_render_order_preserves_legacy_and_explicit_overrides() {
         let default = tileset::Properties::default();
         assert!(!tile_over(1, default, 0));
@@ -425,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn native_loader_compiles_geometry_and_gates_unrendered_features() {
+    fn native_loader_compiles_geometry_and_gates_unsupported_features() {
         let mut doc = document::Document::blank(1024);
         doc.paint((10, 11), 1);
         let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
@@ -434,6 +441,9 @@ mod tests {
         doc.paint_layer_many(3, [((20, 21), 1)]);
         let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
         assert!(loaded.map.is_solid(20, 21));
+        assert!(loaded.check_playable().is_ok());
+        doc.place_entity(1, (30, 30), 0).unwrap();
+        let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
         assert!(loaded.check_playable().is_err());
         let mut metadata = doc.metadata().clone();
         metadata.tileset = "missing-tileset.etz".into();
