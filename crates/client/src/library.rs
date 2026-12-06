@@ -276,18 +276,6 @@ impl Library {
         }
     }
 
-    pub fn base_tileset_bytes(&self, name: &str) -> Result<Vec<u8>, String> {
-        let bytes = self
-            .maps
-            .get(name)
-            .ok_or_else(|| format!("map \"{name}\" is missing"))?;
-        if self.native_maps.contains(name) || crate::native_arena::is_native(bytes) {
-            Ok(crate::native_arena::NativeArena::load(bytes, &self.map_root)?.base_tileset_bytes())
-        } else {
-            Ok(bytes.clone())
-        }
-    }
-
     /// A picture pack by name.
     pub fn pack(&self, name: &str) -> Result<&PackFiles, String> {
         self.packs
