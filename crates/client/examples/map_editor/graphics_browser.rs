@@ -26,6 +26,8 @@ pub struct Browser {
     preview_texture: Option<(usize, Texture2D)>,
     package: egfx::Package,
     cached_payload: OnceCell<ArenaPayload>,
+    draw_order: Option<Vec<usize>>,
+    artwork_dimensions: std::collections::BTreeMap<usize, Option<(u32, u32)>>,
     path: String,
     status: String,
     warnings: Vec<String>,
@@ -45,6 +47,30 @@ fn transformed_bounds(w: f32, h: f32, degrees: u16) -> Rect {
     let bw = w * cos.abs() + h * sin.abs();
     let bh = w * sin.abs() + h * cos.abs();
     Rect::new((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
+}
+
+fn ordered_placements(placements: &[egfx::Placement]) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..placements.len()).collect();
+    indices.sort_by_key(|&i| (placements[i].order, i));
+    indices
+}
+
+fn artwork_dimensions(png: &[u8]) -> Option<(u32, u32)> {
+    // Read the PNG header through the image decoder; no pixel allocation.
+    let (w, h) = image::ImageReader::with_format(
+        std::io::Cursor::new(png),
+        image::ImageFormat::Png,
+    )
+    .into_dimensions()
+    .ok()?;
+    (w > 0 && h > 0 && w <= 2048 && h <= 2048).then_some((w, h))
+}
+
+fn intersects_canvas(bounds: Rect, canvas: Rect) -> bool {
+    bounds.x + bounds.w > canvas.x
+        && bounds.y + bounds.h > canvas.y
+        && bounds.x < canvas.x + canvas.w
+        && bounds.y < canvas.y + canvas.h
 }
 
 fn fits_canvas(x: i32, y: i32, bounds: Rect, edge: u16) -> bool {
@@ -67,6 +93,8 @@ impl Browser {
         self.editing = false;
         self.moving = false;
         self.canvas_textures.clear();
+        self.artwork_dimensions.clear();
+        self.draw_order = None;
     }
 
     /// Load the arena's own package, without exposing another document's assets.
@@ -202,6 +230,7 @@ impl Browser {
 
     fn record(&mut self, edit: Edit) {
         self.cached_payload.take();
+        self.draw_order = None;
         self.undo.push(edit);
         self.redo.clear();
         self.dirty = true;
@@ -209,6 +238,7 @@ impl Browser {
 
     fn apply_edit(&mut self, edit: &Edit, forward: bool) {
         self.cached_payload.take();
+        self.draw_order = None;
         let (from, to) = if forward {
             (&edit.before, &edit.after)
         } else {
@@ -281,39 +311,25 @@ impl Browser {
         let mut hit = None;
         let ticks = (get_time() * 100.0) as u64;
         let mut selected_size = None;
-        // Provisional bounded texture cache; reuse the same image for all placements.
-        let mut indices: Vec<usize> = (0..self.package.placements.len()).collect();
-        indices.sort_by_key(|&i| (self.package.placements[i].order, i));
-        for i in indices {
+        // Keep stable layer order until placement history changes.
+        let indices = self
+            .draw_order
+            .get_or_insert_with(|| ordered_placements(&self.package.placements));
+        for &i in indices.iter() {
             let p = &self.package.placements[i];
             let index = p.artwork as usize;
-            if !self.canvas_textures.contains_key(&index) {
-                if self.canvas_textures.len() >= 32 {
-                    continue;
-                }
-                let Some(art) = self.package.artwork.get(index) else {
-                    continue;
-                };
-                let Ok(image) = blueprint::decode(&art.png) else {
-                    continue;
-                };
-                // Bound the full-resolution GPU cache to 32 textures, each <= 2048 square.
-                if image.width() > 2048 || image.height() > 2048 {
-                    continue;
-                }
-                let tex = Texture2D::from_rgba8(
-                    image.width() as u16,
-                    image.height() as u16,
-                    image.as_raw(),
-                );
-                tex.set_filter(FilterMode::Nearest);
-                self.canvas_textures.insert(index, tex);
-            }
-            let Some(tex) = self.canvas_textures.get(&index) else {
+            let Some(art) = self.package.artwork.get(index) else {
                 continue;
             };
-            let fw = tex.width() / f32::from(p.frames_x.max(1));
-            let fh = tex.height() / f32::from(p.frames_y.max(1));
+            let Some((image_w, image_h)) = *self
+                .artwork_dimensions
+                .entry(index)
+                .or_insert_with(|| artwork_dimensions(&art.png))
+            else {
+                continue;
+            };
+            let fw = image_w as f32 / f32::from(p.frames_x.max(1));
+            let fh = image_h as f32 / f32::from(p.frames_y.max(1));
             let w = fw * f32::from(p.scale_x) / 100.0;
             let h = fh * f32::from(p.scale_y) / 100.0;
             let x = canvas.x + (p.x as f32 - origin.0 as f32 * 16.0) * scale;
@@ -328,13 +344,31 @@ impl Browser {
                 local.w * scale,
                 local.h * scale,
             );
-            if bounds.x + bounds.w <= canvas.x
-                || bounds.y + bounds.h <= canvas.y
-                || bounds.x >= canvas.x + canvas.w
-                || bounds.y >= canvas.y + canvas.h
-            {
+            if !intersects_canvas(bounds, canvas) {
                 continue;
             }
+            // Only visible artwork may consume the bounded GPU texture cache.
+            if !self.canvas_textures.contains_key(&index) {
+                if self.canvas_textures.len() >= 32 {
+                    continue;
+                }
+                let Ok(image) = blueprint::decode(&art.png) else {
+                    continue;
+                };
+                if image.dimensions() != (image_w, image_h) {
+                    continue;
+                }
+                let tex = Texture2D::from_rgba8(
+                    image.width() as u16,
+                    image.height() as u16,
+                    image.as_raw(),
+                );
+                tex.set_filter(FilterMode::Nearest);
+                self.canvas_textures.insert(index, tex);
+            }
+            let Some(tex) = self.canvas_textures.get(&index) else {
+                continue;
+            };
             let count = u64::from(p.frames_x) * u64::from(p.frames_y);
             let frame = if self.animate && p.frame_time > 0 && count > 1 {
                 (ticks % u64::from(p.frame_time)) * count / u64::from(p.frame_time)
@@ -896,6 +930,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offscreen_culling_respects_rotated_bounds_and_viewport_edges() {
+        let canvas = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert!(!intersects_canvas(
+            Rect::new(100.0, 20.0, 10.0, 10.0),
+            canvas
+        ));
+        assert!(intersects_canvas(
+            Rect::new(99.0, 20.0, 10.0, 10.0),
+            canvas
+        ));
+        assert!(!intersects_canvas(
+            Rect::new(-20.0, 20.0, 20.0, 10.0),
+            canvas
+        ));
+        let local = transformed_bounds(10.0, 40.0, 90);
+        assert!(intersects_canvas(
+            Rect::new(105.0 + local.x, 20.0 + local.y, local.w, local.h),
+            canvas
+        ));
+        assert_eq!(artwork_dimensions(b"invalid"), None);
+    }
+
+    #[test]
     fn arena_payload_cache_reuses_bytes_and_invalidates_on_history() {
         let mut browser = Browser::default();
         assert!(browser.arena_payload().unwrap().is_none());
@@ -930,8 +987,11 @@ mod tests {
             after: Some(placement),
         });
         let edited = browser.arena_payload().unwrap().unwrap();
+        browser.draw_order = Some(ordered_placements(&browser.package.placements));
+        assert_eq!(browser.draw_order.as_deref(), Some([0usize].as_slice()));
         assert_ne!(first, edited);
         browser.undo();
+        assert!(browser.draw_order.is_none());
         assert_eq!(first, browser.arena_payload().unwrap().unwrap());
         browser.redo();
         assert_eq!(edited, browser.arena_payload().unwrap().unwrap());
