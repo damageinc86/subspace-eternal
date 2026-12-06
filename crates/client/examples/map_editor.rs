@@ -3507,7 +3507,12 @@ async fn main() {
             layers_width = (mouse.0 - layers_position.x).clamp(402.0, max_width);
         }
         if show_floating_layers {
-            let header = Rect::new(layers_position.x, layers_position.y, layers_width - 142.0, 28.0);
+            let header = Rect::new(
+                layers_position.x,
+                layers_position.y,
+                layers_width - 142.0,
+                28.0,
+            );
             if desktop_menu.is_none()
                 && panel_owner == Some(2)
                 && header.contains(vec2(mouse.0, mouse.1))
@@ -4455,7 +4460,13 @@ async fn main() {
                     if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
                         native_id = native_id.saturating_add(1);
                     }
-                    if button(panel_x + 275.0 + extra, top + 386.0, 110.0, "Auto NESW", autotile) {
+                    if button(
+                        panel_x + 275.0 + extra,
+                        top + 386.0,
+                        110.0,
+                        "Auto NESW",
+                        autotile,
+                    ) {
                         autotile = !autotile;
                     }
                     draw_text(
