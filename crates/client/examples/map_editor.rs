@@ -805,7 +805,7 @@ async fn main() {
         Option<PathBuf>,
         Option<PathBuf>,
     );
-    type InactiveArena = (StoredArena, Vec<u8>, AssetSnapshot, ((i32, i32), f32));
+    type InactiveArena = (StoredArena, Vec<u8>, AssetSnapshot, ((i32, i32), f32), bool);
     let mut previous_doc: Vec<InactiveArena> = Vec::new();
     let mut tab_offset = 0usize;
     let mut active_tab = 0usize;
@@ -970,6 +970,8 @@ async fn main() {
         };
     }
     let mut saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
+    let mut tab_dirty = false;
+    let mut tab_refresh = 0.0f64;
     let mut initial_asset_load = true;
     prevent_quit();
     loop {
@@ -986,6 +988,7 @@ async fn main() {
             native_source = None;
             asset_root = output_root.clone();
             saved_map = doc.encode_native();
+            tab_refresh = 0.0;
             saved_assets = AssetSnapshot::capture(None, &graphics);
             can_save = true;
             origin = (0, 0);
@@ -1026,6 +1029,8 @@ async fn main() {
                         match result {
                             Ok((map, native)) => {
                                 doc.end_stroke();
+                                let dirty = doc.encode_native() != saved_map
+                                    || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
                                 previous_doc.insert(
                                     active_tab.min(previous_doc.len()),
                                     (
@@ -1052,6 +1057,7 @@ async fn main() {
                                             ),
                                         ),
                                         (origin, size),
+                                        dirty,
                                     ),
                                 );
                                 active_tab = previous_doc.len();
@@ -1067,6 +1073,7 @@ async fn main() {
                                     legacy_source = Some(path.clone());
                                 }
                                 saved_map = doc.encode_native();
+                                tab_refresh = 0.0;
                                 tex = texture(&doc.encode());
                                 can_save = true;
                                 origin = (0, 0);
@@ -1164,7 +1171,7 @@ async fn main() {
             }
         }
         if close_secondary {
-            if let Some((other, map, assets, _)) = previous_doc.get(secondary_index) {
+            if let Some((other, map, assets, _, _)) = previous_doc.get(secondary_index) {
                 let dirty = other.0.encode_native() != *map
                     || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets;
                 if dirty {
@@ -2562,6 +2569,8 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && !preview {
             preview = false;
             anchor = None;
+            let dirty = doc.encode_native() != saved_map
+                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
             previous_doc.insert(
                 active_tab.min(previous_doc.len()),
                 (
@@ -2585,6 +2594,7 @@ async fn main() {
                         AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
                     ),
                     (origin, size),
+                    dirty,
                 ),
             );
             active_tab = previous_doc.len();
@@ -2592,6 +2602,7 @@ async fn main() {
             asset_root = output_root.clone();
             doc = Document::default();
             saved_map = doc.encode_native();
+            tab_refresh = 0.0;
             origin = (0, 0);
             size = 16.0;
             tex = texture(&[]);
@@ -2629,6 +2640,7 @@ async fn main() {
                 status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                     Ok(()) => {
                         saved_map = doc.encode_native();
+                        tab_refresh = 0.0;
                         saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
                         format!("Saved legacy {}", target.display())
                     }
@@ -2646,6 +2658,7 @@ async fn main() {
                 ) {
                     Ok(()) => {
                         saved_map = doc.encode_native();
+                        tab_refresh = 0.0;
                         saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
                         format!("Saved {}", target.display())
                     }
@@ -3075,6 +3088,7 @@ async fn main() {
                             Ok(message) => {
                                 status = message;
                                 saved_map = doc.encode_native();
+                                tab_refresh = 0.0;
                                 saved_assets =
                                     AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 native_source = Some(target);
@@ -3108,6 +3122,7 @@ async fn main() {
                         status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                             Ok(()) => {
                                 saved_map = doc.encode_native();
+                                tab_refresh = 0.0;
                                 saved_assets =
                                     AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 format!("Saved legacy {}", target.display())
@@ -3127,6 +3142,7 @@ async fn main() {
                         ) {
                             Ok(()) => {
                                 saved_map = doc.encode_native();
+                                tab_refresh = 0.0;
                                 saved_assets =
                                     AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 format!("Saved {}", target.display())
@@ -3170,6 +3186,7 @@ async fn main() {
                                     target.display()
                                 );
                                 saved_map = doc.encode_native();
+                                tab_refresh = 0.0;
                                 saved_assets =
                                     AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 native_source = Some(target);
@@ -3781,9 +3798,12 @@ async fn main() {
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-        let tab_name = if doc.encode_native() != saved_map
-            || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets
-        {
+        if get_time() >= tab_refresh {
+            tab_dirty = doc.encode_native() != saved_map
+                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+            tab_refresh = get_time() + 0.25;
+        }
+        let tab_name = if tab_dirty {
             format!("{tab_name} *")
         } else {
             tab_name.into_owned()
@@ -3809,16 +3829,14 @@ async fn main() {
             let name = if active {
                 tab_name.clone()
             } else {
-                let (other, map, assets, _) = &previous_doc[index];
+                let (other, _, _, _, dirty) = &previous_doc[index];
                 let name = other
                     .11
                     .as_ref()
                     .or(other.10.as_ref())
                     .and_then(|p| p.file_name())
                     .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-                if other.0.encode_native() != *map
-                    || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets
-                {
+                if *dirty {
                     format!("{name} *")
                 } else {
                     name.into_owned()
@@ -3897,7 +3915,8 @@ async fn main() {
                             doc.layer_tile(1, p),
                             doc.layer_tile(2, p),
                         ];
-                        let mut draw_ids = Vec::with_capacity(3);
+                        let mut draw_ids = [(0, 0, 0u16); 3];
+                        let mut draw_count = 0;
                         for (i, id) in ids.into_iter().enumerate() {
                             if id != 0
                                 && if composite_layers {
@@ -3915,11 +3934,12 @@ async fn main() {
                                     2 => 2,
                                     _ => 1,
                                 };
-                                draw_ids.push((priority, i, id));
+                                draw_ids[draw_count] = (priority, i, id);
+                                draw_count += 1;
                             }
                         }
-                        draw_ids.sort_unstable();
-                        for (_, _, id) in draw_ids {
+                        draw_ids[..draw_count].sort_unstable();
+                        for &(_, _, id) in &draw_ids[..draw_count] {
                             if !visual_tile(
                                 &tex,
                                 extension.as_ref(),
@@ -4258,6 +4278,8 @@ async fn main() {
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview {
             workspace_changed = true;
+            let dirty = doc.encode_native() != saved_map
+                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
             previous_doc.insert(
                 active_tab.min(previous_doc.len()),
                 (
@@ -4281,6 +4303,7 @@ async fn main() {
                         AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
                     ),
                     (origin, size),
+                    dirty,
                 ),
             );
             active_tab = previous_doc.len();
@@ -4288,6 +4311,7 @@ async fn main() {
             asset_root = output_root.clone();
             doc = Document::default();
             saved_map = doc.encode_native();
+            tab_refresh = 0.0;
             tex = texture(&[]);
             can_save = true;
             origin = (0, 0);
@@ -4311,7 +4335,9 @@ async fn main() {
         {
             let index = other_tab_clicked.unwrap_or(0).min(previous_doc.len() - 1);
             let next_tab = if index < active_tab { index } else { index + 1 };
-            let (other, map, assets, view) = previous_doc.remove(index);
+            let dirty = doc.encode_native() != saved_map
+                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+            let (other, map, assets, view, _) = previous_doc.remove(index);
             workspace_changed = true;
             let (
                 other_doc,
@@ -4348,6 +4374,7 @@ async fn main() {
                     std::mem::replace(&mut origin, view.0),
                     std::mem::replace(&mut size, view.1),
                 ),
+                dirty,
             );
             anchor = None;
             if switch_after_close {
@@ -5196,6 +5223,8 @@ async fn main() {
             if accept && refinement_original.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
+                    let dirty = doc.encode_native() != saved_map
+                        || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
                     previous_doc.insert(
                         active_tab.min(previous_doc.len()),
                         (
@@ -5219,6 +5248,7 @@ async fn main() {
                                 AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
                             ),
                             (origin, size),
+                            dirty,
                         ),
                     );
                     active_tab = previous_doc.len();
@@ -5236,6 +5266,7 @@ async fn main() {
             }
         }
         if workspace_changed {
+            tab_refresh = 0.0;
             pan_start = None;
             navigator_texture = None;
             object_placing = false;
