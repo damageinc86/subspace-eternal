@@ -91,6 +91,15 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
     if !lib.ships.contains_key(&c.ships) {
         return Err(format!("ship settings \"{}\" are missing", c.ships));
     }
+    if crate::native_arena::is_native(&lib.maps[&c.map]) {
+        let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
+        let radius = sim::settings::ShipSettings::all_from_cfg(&cfg)
+            .iter()
+            .map(sim::settings::ShipSettings::radius_pixels)
+            .max()
+            .unwrap_or(14);
+        crate::native_arena::NativeArena::check_spawn(&tiles, radius)?;
+    }
     let mode = lib.mode(&c.mode)?;
     if let Some(g) = &mode.graphics {
         if !lib.packs.contains_key(g) {
@@ -101,7 +110,7 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
         }
     }
     if mode.needs_flags() {
-        let flags = (0..1024).any(|y| (0..1024).any(|x| tiles.get(x, y) == 170));
+        let flags = (0..tiles.edge()).any(|y| (0..tiles.edge()).any(|x| tiles.get(x, y) == 170));
         if !flags {
             return Err(format!(
                 "mode \"{}\" needs flags, and map \"{}\" has none",
