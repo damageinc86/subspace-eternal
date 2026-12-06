@@ -3145,7 +3145,10 @@ async fn main() {
             ) {
                 composite_layers = !composite_layers;
             }
-            for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"].iter().enumerate() {
+            for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"]
+                .iter()
+                .enumerate()
+            {
                 let x = panel_x + 8.0 + i as f32 * 96.0;
                 let y = top + 352.0;
                 if button(x, y, 26.0, "", visible_layers[i]) {
