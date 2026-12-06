@@ -3260,10 +3260,13 @@ async fn main() {
                 .rev()
                 .take_while(|&&id| id != 0)
                 .any(|&id| match id {
-                    1 if palette_floating && !focus_mode => {
-                        Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)
-                            .contains(vec2(mouse.0, mouse.1))
-                    }
+                    1 if palette_floating && !focus_mode => Rect::new(
+                        palette_position.x,
+                        palette_position.y,
+                        palette_width,
+                        palette_height,
+                    )
+                    .contains(vec2(mouse.0, mouse.1)),
                     2 if layers_floating && !focus_mode => {
                         Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)
                             .contains(vec2(mouse.0, mouse.1))
@@ -3327,8 +3330,14 @@ async fn main() {
                     nav_size + 42.0,
                 )
             }),
-            (palette_floating && !preview && !focus_mode)
-                .then(|| Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)),
+            (palette_floating && !preview && !focus_mode).then(|| {
+                Rect::new(
+                    palette_position.x,
+                    palette_position.y,
+                    palette_width,
+                    palette_height,
+                )
+            }),
             (layers_floating && !preview && !focus_mode)
                 .then(|| Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)),
         ];
@@ -3439,15 +3448,22 @@ async fn main() {
             if let Some(offset) = palette_move {
                 palette_position = vec2(mouse.0, mouse.1) + offset;
             }
-            palette_position.x = palette_position.x.clamp(left, (panel_x - palette_width).max(left));
+            palette_position.x = palette_position
+                .x
+                .clamp(left, (panel_x - palette_width).max(left));
             palette_position.y = palette_position
                 .y
                 .clamp(top, (screen_height() - palette_height - 52.0).max(top));
         }
         let palette_blocks_canvas = show_floating_palette
             && (palette_move.is_some()
-                || Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)
-                    .contains(vec2(mouse.0, mouse.1)));
+                || Rect::new(
+                    palette_position.x,
+                    palette_position.y,
+                    palette_width,
+                    palette_height,
+                )
+                .contains(vec2(mouse.0, mouse.1)));
         let show_floating_layers = layers_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
             || !show_floating_layers
@@ -4297,7 +4313,8 @@ async fn main() {
                             if clicked
                                 && $input
                                 && !preview
-                                && Rect::new(x, y, pitch - 1.0, pitch - 1.0).contains(vec2(mouse.0, mouse.1))
+                                && Rect::new(x, y, pitch - 1.0, pitch - 1.0)
+                                    .contains(vec2(mouse.0, mouse.1))
                             {
                                 native_id = id;
                                 layer = 1;
@@ -4321,7 +4338,8 @@ async fn main() {
                         if selected == n as u8 {
                             draw_rectangle_lines(x, y, pitch - 1.0, pitch - 1.0, 2.0, GREEN);
                         }
-                        if Rect::new(x, y, pitch - 1.0, pitch - 1.0).contains(vec2(mouse.0, mouse.1))
+                        if Rect::new(x, y, pitch - 1.0, pitch - 1.0)
+                            .contains(vec2(mouse.0, mouse.1))
                             && clicked
                             && $input
                             && !preview
