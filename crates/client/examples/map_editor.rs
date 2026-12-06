@@ -2686,7 +2686,7 @@ async fn main() {
             continue;
         }
         let left = 130.0;
-        let top = 146.0;
+        let top = 180.0;
         let panel_x = (screen_width() - 414.0).max(left);
         let reserved = if navigator_open && !preview {
             200.0
@@ -2753,13 +2753,13 @@ async fn main() {
         draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
         draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
         draw_text("TOOLS", 12.0, 138.0, 16.0, GREEN);
-        draw_rectangle(left, 120.0, width, 24.0, CHROME);
+        draw_rectangle(left, 152.0, width, 26.0, CHROME);
         let tab_name = native_source
             .as_ref()
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-        draw_text(&tab_name, left + 10.0, 137.0, 16.0, INK);
+        draw_text(&tab_name, left + 10.0, 169.0, 16.0, INK);
         label(
             font.as_ref(),
             "SUBSPACE ETERNAL   /   MAP ENGINEERING",
@@ -3069,49 +3069,52 @@ async fn main() {
             }
         }
         if !preview {
-            let tool_options_y = top + 390.0;
-            draw_rectangle(4.0, tool_options_y, 116.0, 120.0, CHROME);
-            draw_text("TOOL OPTIONS", 10.0, tool_options_y + 17.0, 13.0, INK);
+            draw_rectangle(left, 120.0, width, 24.0, CHROME);
+            let tool_names = [
+                "Pencil", "Line", "Rectangle", "Fill", "Erase", "Selection",
+                "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon", "Entity", "Sector",
+            ];
+            draw_text(tool_names[usize::from(tool)], left + 8.0, 137.0, 15.0, INK);
             if matches!(tool, 0 | 4) {
-                if button(8.0, tool_options_y + 24.0, 52.0, "-", false) {
+                let (bx, by) = if width >= 300.0 {
+                    (left + 130.0, 120.0)
+                } else {
+                    (8.0, top + 424.0)
+                };
+                if button(bx, by, 28.0, "-", false) {
                     brush_radius = brush_radius.saturating_sub(1);
                 }
-                if button(64.0, tool_options_y + 24.0, 52.0, "+", false) {
+                if button(bx + 32.0, by, 28.0, "+", false) {
                     brush_radius = (brush_radius + 1).min(7);
                 }
                 draw_text(
                     format!("Brush: {}", brush_radius * 2 + 1),
-                    12.0,
-                    tool_options_y + 68.0,
+                    if width >= 300.0 { bx + 68.0 } else { bx },
+                    if width >= 300.0 { by + 17.0 } else { by + 45.0 },
                     15.0,
                     INK,
                 );
-            } else {
-                let hint = match tool {
-                    5 => "Drag selection",
-                    9 => "Enter to close",
-                    10 => "Place entity",
-                    11 => "Drag sector",
-                    3 => "Click to fill",
-                    _ => "Drag to draw",
-                };
-                draw_text(hint, 10.0, tool_options_y + 43.0, 14.0, INK);
             }
             if tool <= 8 && tool != 5 {
                 let name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-                if button(8.0, tool_options_y + 82.0, 108.0, name, symmetry != 0) {
+                let (sx, sy) = if width >= 450.0 {
+                    (left + 300.0, 120.0)
+                } else {
+                    (8.0, top + 390.0)
+                };
+                if button(sx, sy, 108.0, name, symmetry != 0) {
                     symmetry = (symmetry + 1) % 4;
                 }
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
         draw_rectangle_lines(panel_x, top, 406.0, height, 1.0, EDGE);
-        draw_rectangle(panel_x, 120.0, 406.0, 24.0, CHROME);
+        draw_rectangle(panel_x, 152.0, 406.0, 26.0, CHROME);
         label(
             font.as_ref(),
             "TILESET / PALETTE",
             panel_x + 10.0,
-            137.0,
+            169.0,
             16,
         );
         for n in 1..=190u16 {
