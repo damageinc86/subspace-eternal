@@ -124,7 +124,11 @@ pub struct Extension {
 /// copied, never the full base BMP or the entire atlas.
 #[derive(Clone)]
 enum Edit {
-    Behavior { id: u16, before: Behavior, after: Behavior },
+    Behavior {
+        id: u16,
+        before: Behavior,
+        after: Behavior,
+    },
     Properties {
         id: u16,
         before: Properties,
@@ -184,7 +188,12 @@ impl History {
         Ok(())
     }
 
-    pub fn behavior(&mut self, atlas: &mut Extension, id: u16, after: Behavior) -> Result<(), &'static str> {
+    pub fn behavior(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: Behavior,
+    ) -> Result<(), &'static str> {
         let before = atlas.behaviors.get(&id).copied().unwrap_or_default();
         atlas.set_behavior(id, after)?;
         if before != after {
@@ -338,7 +347,9 @@ impl History {
 
     fn apply(atlas: &mut Extension, edit: &Edit, forward: bool) -> Result<(), &'static str> {
         match edit {
-            Edit::Behavior { id, before, after } => atlas.set_behavior(*id, if forward { *after } else { *before }),
+            Edit::Behavior { id, before, after } => {
+                atlas.set_behavior(*id, if forward { *after } else { *before })
+            }
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
             }
@@ -726,7 +737,13 @@ impl Extension {
             if !self.valid_tile(id) || !behavior.valid() || *behavior == Behavior::default() {
                 return Err("Invalid ETZ behavior record");
             }
-            for value in [id, behavior.damage_per_second, behavior.drag_per_mille, behavior.team.unwrap_or(u16::MAX), behavior.destructible_hp] {
+            for value in [
+                id,
+                behavior.damage_per_second,
+                behavior.drag_per_mille,
+                behavior.team.unwrap_or(u16::MAX),
+                behavior.destructible_hp,
+            ] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -932,8 +949,12 @@ mod tests {
             }
         }
         let mut atlas = Extension::default();
-        atlas.set_collision_mask(2, Some(CollisionMask([u16::MAX; 16]))).unwrap();
-        let candidates = atlas.legacy_collision_candidates(&palette, [1, 1, 2, 3, 162, 173, 219]).unwrap();
+        atlas
+            .set_collision_mask(2, Some(CollisionMask([u16::MAX; 16])))
+            .unwrap();
+        let candidates = atlas
+            .legacy_collision_candidates(&palette, [1, 1, 2, 3, 162, 173, 219])
+            .unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].0, 1);
         assert!(candidates[0].1.solid(0, 15));
@@ -945,19 +966,42 @@ mod tests {
         assert!(!atlas.requires_etz([1]));
         assert!(atlas.collision_masks.contains_key(&2));
         assert!(history.redo(&mut atlas).unwrap());
-        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().collision_masks[&1], candidates[0].1);
+        assert_eq!(
+            Extension::parse(&atlas.encode().unwrap())
+                .unwrap()
+                .collision_masks[&1],
+            candidates[0].1
+        );
     }
 
     #[test]
     fn behavior_roundtrip_history_and_legacy_default() {
         let mut atlas = Extension::default();
         let mut history = History::default();
-        let behavior = Behavior { damage_per_second: 100, drag_per_mille: 900, team: Some(2), destructible_hp: 500 };
+        let behavior = Behavior {
+            damage_per_second: 100,
+            drag_per_mille: 900,
+            team: Some(2),
+            destructible_hp: 500,
+        };
         history.behavior(&mut atlas, 42, behavior).unwrap();
         assert!(atlas.requires_etz([42]));
         assert!(!atlas.requires_etz([43]));
-        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().behaviors[&42], behavior);
-        assert!(atlas.set_behavior(42, Behavior { drag_per_mille: 1001, ..behavior }).is_err());
+        assert_eq!(
+            Extension::parse(&atlas.encode().unwrap())
+                .unwrap()
+                .behaviors[&42],
+            behavior
+        );
+        assert!(atlas
+            .set_behavior(
+                42,
+                Behavior {
+                    drag_per_mille: 1001,
+                    ..behavior
+                }
+            )
+            .is_err());
         assert!(history.undo(&mut atlas, [42]).unwrap());
         assert!(!atlas.requires_etz([42]));
         assert!(history.redo(&mut atlas).unwrap());
