@@ -252,6 +252,24 @@ fn extension_tile(
     true
 }
 
+// Resolve visual frames without changing the stored tile identity.
+fn visual_tile(
+    base: &Texture2D,
+    atlas: Option<&tileset::Extension>,
+    extra: Option<&Texture2D>,
+    id: u16,
+    rect: Rect,
+    ticks: Option<u64>,
+) -> bool {
+    let visual = ticks.and_then(|t| atlas.map(|a| a.visual_id(id, t))).unwrap_or(id);
+    if visual <= 255 {
+        tile(base, visual as u8, rect.x, rect.y, rect.w);
+        true
+    } else {
+        atlas.zip(extra).is_some_and(|(a, tex)| extension_tile(a, tex, visual, rect.x, rect.y, rect.w))
+    }
+}
+
 fn label(font: Option<&Font>, text: &str, x: f32, y: f32, size: u16) {
     draw_text_ex(
         text,
@@ -368,6 +386,12 @@ async fn main() {
     let mut pixel_draft: Option<pixel_editor::Editor> = None;
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
+    let mut animation_open = false;
+    let mut animation_frames = String::new();
+    let mut animation_ticks = 10u16;
+    let mut animation_loop = true;
+    let mut animation_start = get_time();
+    let mut animate_tiles = false;
     let mut tile_properties_id = 1u16;
     let mut tile_properties_draft = tileset::Properties::default();
     let mut grid = true;
@@ -610,7 +634,7 @@ async fn main() {
                 let result = (|| -> Result<tileset::Extension, String> {
                     if extension
                         .as_ref()
-                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty())
+                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty())
                     {
                         return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
                     }
@@ -796,6 +820,84 @@ async fn main() {
             next_frame().await;
             continue;
         }
+        if animation_open {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / TILE ANIMATION", 24.0, 40.0, 27.0, GREEN);
+            draw_text(format!("Owner tile {}", tile_properties_id), 24.0, 75.0, 20.0, WHITE);
+            draw_text("Frame IDs, comma separated, in playback order", 24.0, 114.0, 19.0, GREEN);
+            while let Some(ch) = get_char_pressed() {
+                if (ch.is_ascii_digit() || ch == ',' || ch == ' ') && !ctrl && animation_frames.len() < 2048 {
+                    animation_frames.push(ch);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                animation_frames.pop();
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                animation_frames.clear();
+            }
+            draw_rectangle_lines(24.0, 126.0, (screen_width() - 48.0).max(80.0), 36.0, 1.0, TEAL);
+            let tail: String = animation_frames.chars().rev().take(90).collect::<Vec<_>>().into_iter().rev().collect();
+            draw_text(tail, 32.0, 150.0, 18.0, WHITE);
+            let frames: Result<Vec<u16>, _> = animation_frames.split(',').map(|v| v.trim().parse()).collect();
+            if button(24.0, 177.0, 145.0, "Sequential + 1", false) {
+                if let Ok(mut ids) = frames.clone() {
+                    if ids.len() < 256 {
+                        if let Some(next) = ids.last().and_then(|v| v.checked_add(1)) {
+                            ids.push(next);
+                            animation_frames = ids.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                        }
+                    }
+                }
+            }
+            if button(24.0, 220.0, 42.0, "-", false) {
+                animation_ticks = animation_ticks.saturating_sub(1).max(1);
+            }
+            if button(72.0, 220.0, 42.0, "+", false) {
+                animation_ticks = animation_ticks.saturating_add(1);
+            }
+            draw_text(format!("{} ms per frame", u32::from(animation_ticks) * 10), 128.0, 241.0, 19.0, WHITE);
+            if button(24.0, 260.0, 150.0, if animation_loop { "Looping" } else { "Play once" }, animation_loop) {
+                animation_loop = !animation_loop;
+                animation_start = get_time();
+            }
+            if button(184.0, 260.0, 145.0, "Restart preview", false) {
+                animation_start = get_time();
+            }
+            let draft = frames.ok().filter(|ids| (2..=256).contains(&ids.len()) && ids.iter().all(|&id| (1..=190).contains(&id) || extension.as_ref().is_some_and(|a| a.rect(id).is_some()))).map(|frames| tileset::Animation { frames, frame_ticks: animation_ticks, looping: animation_loop });
+            if let Some(a) = &draft {
+                let id = a.frame_at(((get_time() - animation_start) * 100.0) as u64);
+                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, Rect::new(24.0, 310.0, 112.0, 112.0), None);
+                draw_text(format!("Preview frame ID {id}"), 150.0, 350.0, 19.0, WHITE);
+            } else {
+                draw_text("Enter 2-256 valid artwork tile IDs", 24.0, 350.0, 19.0, ORANGE);
+            }
+            if button(24.0, 450.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                animation_open = false;
+            } else {
+                let remove = button(134.0, 450.0, 145.0, "Remove animation", false);
+                let apply = button(289.0, 450.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter);
+                if remove || apply {
+                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        status = "Associated tileset is missing".into();
+                    } else if apply && draft.is_none() && !remove {
+                        status = "Invalid animation frame sequence".into();
+                    } else {
+                        let atlas = extension.get_or_insert_with(tileset::Extension::default);
+                        match tileset_history.animation(atlas, tile_properties_id, if remove { None } else { draft }) {
+                            Ok(()) => {
+                                animation_open = false;
+                                status = "Tile animation updated".into();
+                            }
+                            Err(e) => status = e.into(),
+                        }
+                    }
+                }
+            }
+            draw_text(status.as_str(), 24.0, 512.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
         if tile_properties_open {
             clear_background(PANEL);
             draw_text(
@@ -877,6 +979,21 @@ async fn main() {
                 19.0,
                 WHITE,
             );
+            if button(399.0, 336.0, 156.0, "Edit animation", false) {
+                if let Some(a) = extension.as_ref().and_then(|a| a.animations.get(&tile_properties_id)) {
+                    animation_frames = a.frames.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                    animation_ticks = a.frame_ticks;
+                    animation_loop = a.looping;
+                } else {
+                    animation_frames = format!("{}, {}", tile_properties_id, tile_properties_id);
+                    animation_ticks = 10;
+                    animation_loop = true;
+                }
+                animation_start = get_time();
+                animation_open = true;
+                next_frame().await;
+                continue;
+            }
             if button(24.0, 336.0, 150.0, "Reset to default", false) {
                 *p = tileset::Properties::default();
             }
@@ -2322,19 +2439,21 @@ async fn main() {
         } else {
             last_brush = None;
         }
+        if !preview && button(panel_x + 8.0, top + 234.0, 154.0, "Animate tiles", animate_tiles) {
+            animate_tiles = !animate_tiles;
+            animation_start = get_time();
+        }
+        let tile_ticks = animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
         for y in 0..rows {
             for x in 0..cols {
                 let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
                 let sx = left + x as f32 * size;
                 let sy = top + y as f32 * size;
 
-                tile(&tex, doc.get(p), sx, sy, size);
+                let rect = Rect::new(sx, sy, size, size);
+                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), u16::from(doc.get(p)), rect, tile_ticks);
                 let id = doc.layer_tile(layer, p);
-                let drawn = layer != 0
-                    && extension
-                        .as_ref()
-                        .zip(extension_tex.as_ref())
-                        .is_some_and(|(atlas, tex)| extension_tile(atlas, tex, id, sx, sy, size));
+                let drawn = layer != 0 && visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, rect, tile_ticks);
                 if layer != 0 && id != 0 && !drawn {
                     draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                     if size >= 16.0 {
