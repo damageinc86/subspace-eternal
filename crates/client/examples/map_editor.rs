@@ -191,6 +191,27 @@ fn draw_canvas_size(edge: u16) {
     );
 }
 
+fn draw_grid_assist(canvas: Rect, origin: (i32, i32), tile_size: f32) {
+    let x = [256, 768].map(|tile| canvas.x + (tile - origin.0) as f32 * tile_size);
+    let y = [256, 768].map(|tile| canvas.y + (tile - origin.1) as f32 * tile_size);
+    let right = canvas.x + canvas.w;
+    let bottom = canvas.y + canvas.h;
+    for line_x in x {
+        let start = y[0].max(canvas.y);
+        let end = y[1].min(bottom);
+        if line_x >= canvas.x && line_x <= right && start < end {
+            draw_line(line_x, start, line_x, end, 3.0, TEAL);
+        }
+    }
+    for line_y in y {
+        let start = x[0].max(canvas.x);
+        let end = x[1].min(right);
+        if line_y >= canvas.y && line_y <= bottom && start < end {
+            draw_line(start, line_y, end, line_y, 3.0, TEAL);
+        }
+    }
+}
+
 fn cursor_tile(
     pointer: Vec2,
     canvas: Rect,
@@ -1214,7 +1235,8 @@ async fn main() {
         tex.set_filter(FilterMode::Nearest);
         tex
     });
-    let mut generation_edge = 1024u16;
+    let generation_edge = 1024u16;
+    let mut grid_assist = true;
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
     type StoredArena = (
@@ -4565,12 +4587,11 @@ async fn main() {
         let toolbar_button =
             |x, w, label, active| button(x * toolbar_scale, 86.0, w * toolbar_scale, label, active);
         const CANVAS_SIZE_MENU: usize = 7;
-        const CANVAS_EDGES: [u16; 2] = [512, 1024];
         let canvas_size_x = 78.0 * toolbar_scale;
         if toolbar_button(
             78.0,
             110.0,
-            "Canvas size v",
+            "Canvas",
             desktop_menu == Some(CANVAS_SIZE_MENU),
         ) && !preview
         {
@@ -4588,6 +4609,9 @@ async fn main() {
         if let Some(menu) = desktop_menu {
             // Draw the map and palette without running any underlying input handlers.
             draw_map_tiles!();
+            if grid_assist && !preview && doc.edge() == 1024 {
+                draw_grid_assist(canvas, origin, size);
+            }
             draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
             draw_rectangle(panel_x, top, panel_width, height, PANEL);
             if show_inspector && (preview || (palette_open && !palette_floating)) {
@@ -4653,27 +4677,28 @@ async fn main() {
                     "Edit graphic placements",
                     "Save EGFX...",
                 ],
-                CANVAS_SIZE_MENU => &["512 x 512", "1024 x 1024"],
+                CANVAS_SIZE_MENU => &["1024 x 1024", "512x512 grid assist"],
                 _ => &["Keyboard shortcuts", "Font status"],
             };
             let menu_x = 8.0 + menu as f32 * (menu_width + 4.0);
             let (mx, dropdown_width, menu_y) = if menu == CANVAS_SIZE_MENU {
-                (canvas_size_x, 154.0, 115.0)
+                (canvas_size_x, 318.0, 115.0)
             } else {
                 let (x, width) = desktop_dropdown(screen_width(), menu_x);
                 (x, width, 77.0)
             };
             let dropdown_font = short_font.as_ref().filter(|_| dropdown_width >= 400.0);
-            draw_rectangle(
-                mx,
-                menu_y,
-                dropdown_width,
-                entries.len() as f32 * 32.0 + 8.0,
-                PANEL,
-            );
+            let canvas_menu = menu == CANVAS_SIZE_MENU;
+            let menu_height = if canvas_menu {
+                40.0
+            } else {
+                entries.len() as f32 * 32.0 + 8.0
+            };
+            draw_rectangle(mx, menu_y, dropdown_width, menu_height, PANEL);
             for (i, entry) in entries.iter().enumerate() {
                 let checked = match (menu, i) {
-                    (CANVAS_SIZE_MENU, i) => doc.edge() == CANVAS_EDGES[i],
+                    (CANVAS_SIZE_MENU, 0) => doc.edge() == 1024,
+                    (CANVAS_SIZE_MENU, 1) => grid_assist,
                     (2, 12) => sectors_visible,
                     (3, 2) => tool == 10,
                     (3, 5) => visible_layers[2],
@@ -4683,15 +4708,20 @@ async fn main() {
                     (5, 3) => inspector_open,
                     _ => false,
                 };
-                if styled_button(
-                    mx + 4.0,
-                    menu_y + 4.0 + i as f32 * 32.0,
-                    dropdown_width - 8.0,
-                    entry,
-                    checked,
-                    true,
-                    dropdown_font,
-                ) {
+                let (x, y, w) = if canvas_menu {
+                    if i == 0 {
+                        (mx + 4.0, menu_y + 4.0, 166.0)
+                    } else {
+                        (mx + 170.0, menu_y + 4.0, 144.0)
+                    }
+                } else {
+                    (
+                        mx + 4.0,
+                        menu_y + 4.0 + i as f32 * 32.0,
+                        dropdown_width - 8.0,
+                    )
+                };
+                if styled_button(x, y, w, entry, checked, true, dropdown_font) {
                     match (menu, i) {
                         (0, 0) if can_save && !preview => {
                             graphics.cancel_tools();
@@ -4835,8 +4865,9 @@ async fn main() {
                                     .into();
                         }
                         (6, 1) => status.clone_from(&font_status),
-                        (CANVAS_SIZE_MENU, i) if !preview => {
-                            let edge = CANVAS_EDGES[i];
+                        (CANVAS_SIZE_MENU, 1) => grid_assist = !grid_assist,
+                        (CANVAS_SIZE_MENU, 0) if !preview => {
+                            let edge = 1024;
                             if edge != doc.edge() {
                                 let result = if graphics.has_placements() {
                                     Err("Resize would affect extended graphics placements")
@@ -4868,12 +4899,7 @@ async fn main() {
                     desktop_menu = None;
                 }
             }
-            let menu_rect = Rect::new(
-                mx,
-                menu_y,
-                dropdown_width,
-                entries.len() as f32 * 32.0 + 8.0,
-            );
+            let menu_rect = Rect::new(mx, menu_y, dropdown_width, menu_height);
             draw_canvas_size(doc.edge());
             if is_key_pressed(KeyCode::Escape)
                 || (!menu_clicked
@@ -5497,28 +5523,6 @@ async fn main() {
             draw_layers_panel!(panel_x, top, false, panel_owner.is_none());
         }
         if preview {
-            if button(
-                panel_x + 8.0,
-                top + 352.0,
-                120.0,
-                "512 x 512",
-                generation_edge == 512,
-            ) {
-                generation_edge = 512;
-                generated = None;
-                refinement_original = None;
-            }
-            if button(
-                panel_x + 134.0,
-                top + 352.0,
-                140.0,
-                "1024 x 1024",
-                generation_edge == 1024,
-            ) {
-                generation_edge = 1024;
-                generated = None;
-                refinement_original = None;
-            }
             if blueprint_mode {
                 if button(panel_x + 8.0, top + 422.0, 70.0, "Threshold -", false) {
                     blueprint_threshold = blueprint_threshold.saturating_sub(8);
@@ -6623,11 +6627,17 @@ async fn main() {
             graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
             if can_save && graphics.placing {
                 let input = pan_start.is_none() && !navigator_resize && !navigator_blocks_canvas;
-                graphics.canvas_frame(canvas, origin, size, doc.edge(), input, &mut status);
-                if !graphics.placing {
+                if graphics.canvas_frame(canvas, origin, size, doc.edge(), input, &mut status) {
                     graphics.retain_history_at(doc.content_revision());
+                    tool = 5;
+                    anchor = None;
+                    selection_start = None;
+                    lasso_drag = false;
                 }
             }
+        }
+        if grid_assist && !preview && doc.edge() == 1024 {
+            draw_grid_assist(canvas, origin, size);
         }
         if !preview && tool == 10 {
             let sector = doc

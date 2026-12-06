@@ -16,8 +16,26 @@ fn preview_png(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         None => return Err("unrecognized image format".into()),
     };
     let artwork = super::blueprint::decode_format(&bytes, format)?;
-    if format == ImageFormat::Png {
-        return Ok(bytes);
+    transparent_png(artwork, (format == ImageFormat::Png).then_some(bytes))
+}
+
+fn transparent_png(
+    mut artwork: image::RgbaImage,
+    original: Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    use image::ImageFormat;
+
+    let mut changed = false;
+    for pixel in artwork.pixels_mut() {
+        if pixel.0[..3] == [0, 0, 0] && pixel[3] != 0 {
+            pixel[3] = 0;
+            changed = true;
+        }
+    }
+    if !changed {
+        if let Some(original) = original {
+            return Ok(original);
+        }
     }
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(artwork)
@@ -73,7 +91,7 @@ impl Package {
             match preview_png(&name, bytes) {
                 Ok(png) => {
                     // Keep the legacy filename so placement records still resolve.
-                    package.add_png(name, png).map_err(str::to_owned)?;
+                    package.push_png(name, png).map_err(str::to_owned)?;
                 }
                 Err(error) => warnings.push(format!("{name} retained in original LVZ: {error}")),
             }
@@ -221,11 +239,15 @@ impl Package {
     }
 
     pub fn add_png(&mut self, name: String, png: Vec<u8>) -> Result<u32, &'static str> {
+        let artwork = super::blueprint::decode(&png).map_err(|_| "Invalid or oversized PNG")?;
+        let png = transparent_png(artwork, Some(png)).map_err(|_| "Cannot encode artwork PNG")?;
+        self.push_png(name, png)
+    }
+
+    fn push_png(&mut self, name: String, png: Vec<u8>) -> Result<u32, &'static str> {
         if self.artwork.len() >= MAX_ITEMS {
             return Err("Too many artwork assets");
         }
-        // Decode with the same resource limits as blueprint import.
-        super::blueprint::decode(&png).map_err(|_| "Invalid or oversized PNG")?;
         let index = self.artwork.len() as u32;
         self.artwork.push(Artwork { name, png });
         if let Err(e) = self.validate() {
@@ -404,6 +426,30 @@ fn read32(r: &mut &[u8]) -> Result<u32, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_exact_black_becomes_transparent() {
+        let mut artwork = image::RgbaImage::new(3, 1);
+        for (x, pixel) in [[0, 0, 0, 255], [1, 0, 0, 128], [200, 3, 5, 0]]
+            .into_iter()
+            .enumerate()
+        {
+            artwork.put_pixel(x as u32, 0, image::Rgba(pixel));
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        artwork
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let mut package = Package::default();
+        package.add_png("art.png".into(), bytes.clone()).unwrap();
+        let normalized = preview_png("embedded.png", bytes).unwrap();
+        assert_eq!(normalized, package.artwork[0].png);
+        let output = super::super::blueprint::decode(&normalized).unwrap();
+        assert_eq!(output.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(output.get_pixel(1, 0), artwork.get_pixel(1, 0));
+        assert_eq!(output.get_pixel(2, 0), artwork.get_pixel(2, 0));
+    }
 
     #[test]
     fn append_lvz_and_remove_unused_artwork_preserves_remaining_archives() {

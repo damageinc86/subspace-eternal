@@ -1012,14 +1012,14 @@ impl Browser {
         edge: u16,
         input: bool,
         status: &mut String,
-    ) {
+    ) -> bool {
         if !self.placing {
-            return;
+            return false;
         }
         if is_key_pressed(KeyCode::Escape) {
             self.placing = false;
             self.imprint_drag = false;
-            return;
+            return false;
         }
         let dropping = self.imprint_drag && is_mouse_button_released(MouseButton::Left);
         if dropping || !is_mouse_button_down(MouseButton::Left) {
@@ -1027,18 +1027,18 @@ impl Browser {
         }
         let Some(index) = self.selected else {
             self.placing = false;
-            return;
+            return false;
         };
         let (mx, my) = mouse_position();
         if !input || !canvas.contains(vec2(mx, my)) {
-            return;
+            return false;
         }
         let scale = tile_size / 16.0;
         let x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
         let y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
         let Some(tex) = self.texture_for_selected() else {
             *status = "Artwork preview unavailable".into();
-            return;
+            return false;
         };
         let (w, h) = (tex.width(), tex.height());
         let dw = (w * scale).min(canvas.x + canvas.w - mx);
@@ -1061,11 +1061,11 @@ impl Browser {
             let limit = i32::from(edge) * 16;
             if x < 0 || y < 0 || x + w as i32 > limit || y + h as i32 > limit {
                 *status = "Artwork would exceed canvas".into();
-                return;
+                return false;
             }
             let Some(id) = self.high_water.checked_add(1) else {
                 *status = "Placement identity exhausted".into();
-                return;
+                return false;
             };
             let properties = self
                 .artwork_properties
@@ -1091,7 +1091,7 @@ impl Browser {
             if let Err(e) = self.package.validate() {
                 self.package.placements.pop();
                 *status = e.into();
-                return;
+                return false;
             }
             self.high_water = id;
             self.selected_placement = Some(id);
@@ -1101,11 +1101,12 @@ impl Browser {
                 before: None,
                 after: Some(self.package.placements[index].clone()),
             });
-            if dropping {
-                self.placing = false;
-            }
+            self.placing = false;
+            self.imprint_drag = false;
             *status = format!("Artwork {id} placed at pixel {x}, {y}");
+            return true;
         }
+        false
     }
 
     /// Independent rendering and collision properties; all edits persist in EGFX.
