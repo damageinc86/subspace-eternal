@@ -1,7 +1,9 @@
 //! Extended Graphics authoring workspace, independent of the tile palette.
 use super::{blueprint, button, egfx, GREEN, PANEL, TEAL};
 use macroquad::prelude::*;
-use std::{io::Write, path::Path};
+use std::{cell::OnceCell, io::Write, path::Path, sync::Arc};
+
+pub(super) type ArenaPayload = Result<Option<Arc<[u8]>>, String>;
 
 // Store only changed placement records, not PNGs or whole package snapshots.
 #[derive(Clone)]
@@ -23,6 +25,7 @@ pub struct Browser {
     selected_placement: Option<u32>,
     preview_texture: Option<(usize, Texture2D)>,
     package: egfx::Package,
+    cached_payload: OnceCell<ArenaPayload>,
     path: String,
     status: String,
     warnings: Vec<String>,
@@ -68,6 +71,7 @@ impl Browser {
 
     /// Load the arena's own package, without exposing another document's assets.
     pub fn open_associated(&mut self, path: &Path) -> Result<(), String> {
+        self.cached_payload.take();
         self.missing_association = true;
         self.path = path.to_string_lossy().into_owned();
         self.load()
@@ -88,14 +92,20 @@ impl Browser {
         }
     }
 
-    pub fn arena_payload(&self) -> Result<Option<Vec<u8>>, String> {
+    pub fn arena_payload(&self) -> ArenaPayload {
+        self.cached_payload
+            .get_or_init(|| self.encode_arena_payload())
+            .clone()
+    }
+
+    fn encode_arena_payload(&self) -> ArenaPayload {
         if self.missing_association {
             return Err(
                 "Associated EGFX is missing or invalid; open a replacement package first".into(),
             );
         }
         if self.has_graphics() {
-            Ok(Some(self.package.encode().map_err(str::to_owned)?))
+            Ok(Some(self.package.encode().map_err(str::to_owned)?.into()))
         } else {
             Ok(None)
         }
@@ -152,6 +162,7 @@ impl Browser {
             }
             _ => return Err("Enter an LVZ, PNG or EGFX filename".into()),
         }
+        self.cached_payload.take();
         self.rebuild();
         self.status = format!(
             "{} images; {} placements; {} conversion warnings",
@@ -190,12 +201,14 @@ impl Browser {
     }
 
     fn record(&mut self, edit: Edit) {
+        self.cached_payload.take();
         self.undo.push(edit);
         self.redo.clear();
         self.dirty = true;
     }
 
     fn apply_edit(&mut self, edit: &Edit, forward: bool) {
+        self.cached_payload.take();
         let (from, to) = if forward {
             (&edit.before, &edit.after)
         } else {

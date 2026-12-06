@@ -132,7 +132,7 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 21]> {
 #[derive(PartialEq, Eq)]
 struct AssetSnapshot {
     tileset: Result<Option<Vec<u8>>, &'static str>,
-    graphics: Result<Option<Vec<u8>>, String>,
+    graphics: graphics_browser::ArenaPayload,
 }
 
 impl AssetSnapshot {
@@ -4192,13 +4192,7 @@ async fn main() {
                             && p.1 >= a.1.min(b.1)
                             && p.1 <= a.1.max(b.1)
                         {
-                            draw_rectangle(
-                                sx,
-                                sy,
-                                size,
-                                size,
-                                Color::new(0.0, 1.0, 0.85, 0.18),
-                            );
+                            draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
                         }
                     }
                     if polygon_closed && selection::polygon_contains(&polygon, p) {
