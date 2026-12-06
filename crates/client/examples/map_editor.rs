@@ -73,6 +73,48 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     is_mouse_button_pressed(MouseButton::Left) && hover
 }
 
+// Small vector glyphs stay crisp at every window resolution.
+fn tool_button(x: f32, y: f32, name: &str, kind: usize, active: bool) -> bool {
+    let clicked = button(x, y, 108.0, "", active);
+    let color = if active { GREEN } else { INK };
+    let cx = x + 15.0;
+    let cy = y + 14.0;
+    match kind {
+        0 => {
+            draw_line(cx - 6.0, cy + 6.0, cx + 5.0, cy - 5.0, 3.0, color);
+            draw_line(cx - 7.0, cy + 7.0, cx - 3.0, cy + 6.0, 1.0, color);
+        }
+        1 => draw_line(cx - 7.0, cy + 6.0, cx + 7.0, cy - 6.0, 2.0, color),
+        2 | 5 => draw_rectangle_lines(cx - 7.0, cy - 6.0, 14.0, 12.0, 1.5, color),
+        3 => {
+            draw_line(cx, cy - 7.0, cx - 7.0, cy, 2.0, color);
+            draw_line(cx - 7.0, cy, cx, cy + 6.0, 2.0, color);
+            draw_line(cx, cy + 6.0, cx + 7.0, cy, 2.0, color);
+            draw_line(cx + 7.0, cy, cx, cy - 7.0, 2.0, color);
+            draw_circle(cx + 8.0, cy + 7.0, 2.0, color);
+        }
+        4 => {
+            draw_line(cx - 6.0, cy + 4.0, cx + 3.0, cy - 5.0, 6.0, color);
+            draw_line(cx - 7.0, cy + 7.0, cx + 7.0, cy + 7.0, 1.0, color);
+        }
+        6 => draw_rectangle(cx - 7.0, cy - 6.0, 14.0, 12.0, color),
+        7 => draw_ellipse_lines(cx, cy, 8.0, 5.0, 0.0, 1.5, color),
+        8 => draw_ellipse(cx, cy, 8.0, 5.0, 0.0, color),
+        9 => draw_poly_lines(cx, cy, 5, 8.0, -90.0, 1.5, color),
+        10 => {
+            draw_circle_lines(cx, cy, 6.0, 1.5, color);
+            draw_circle(cx, cy, 2.0, color);
+        }
+        _ => {
+            draw_rectangle_lines(cx - 7.0, cy - 7.0, 14.0, 14.0, 1.5, color);
+            draw_line(cx - 7.0, cy, cx + 7.0, cy, 1.0, color);
+            draw_line(cx, cy - 7.0, cx, cy + 7.0, 1.0, color);
+        }
+    }
+    draw_text(name, x + 30.0, y + 19.0, 14.0, color);
+    clicked
+}
+
 // New-file saves only: never overwrite an existing arena or its artwork.
 fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -1061,7 +1103,7 @@ async fn main() {
                         let y = 282.0 + f32::from(row - extension_row) * 20.0;
                         extension_tile(atlas, atlas_tex, id, x, y, 19.0);
                         if native_id == id {
-                            draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                            draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                         }
                         if is_mouse_button_pressed(MouseButton::Left)
                             && Rect::new(x, y, 19.0, 19.0).contains(vec2(mx, my))
@@ -2943,7 +2985,7 @@ async fn main() {
         .iter()
         .enumerate()
         {
-            if button(8.0, top + i as f32 * 32.0, 108.0, name, tool == i as u8) && !preview {
+            if tool_button(8.0, top + i as f32 * 32.0, name, i, tool == i as u8) && !preview {
                 tool = i as u8;
                 anchor = None;
                 selection_start = None;
