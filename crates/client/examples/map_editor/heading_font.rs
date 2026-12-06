@@ -38,11 +38,31 @@ impl HeadingTone {
 // Bounds in the supplied 1257 x 78 sheet, with a three-pixel gap between
 // most glyphs. Some letters have internal gaps; keep those within the glyph.
 const UPPER: [(u16, u16); 26] = [
-    (729, 753), (756, 783), (786, 813), (816, 843), (846, 867),
-    (870, 891), (894, 918), (921, 945), (948, 954), (957, 978),
-    (981, 1005), (1008, 1029), (1032, 1056), (1059, 1092), (1095, 1125),
-    (0, 27), (30, 63), (66, 93), (96, 123), (126, 150),
-    (153, 180), (183, 216), (219, 264), (267, 300), (303, 333),
+    (729, 753),
+    (756, 783),
+    (786, 813),
+    (816, 843),
+    (846, 867),
+    (870, 891),
+    (894, 918),
+    (921, 945),
+    (948, 954),
+    (957, 978),
+    (981, 1005),
+    (1008, 1029),
+    (1032, 1056),
+    (1059, 1092),
+    (1095, 1125),
+    (0, 27),
+    (30, 63),
+    (66, 93),
+    (96, 123),
+    (126, 150),
+    (153, 180),
+    (183, 216),
+    (219, 264),
+    (267, 300),
+    (303, 333),
     (336, 363),
 ];
 
@@ -87,9 +107,11 @@ fn roots() -> Vec<PathBuf> {
         roots.push(PathBuf::from(root));
     }
     roots.push(PathBuf::from("assets/fonts"));
+    roots.push(PathBuf::from("art/fonts"));
     if let Ok(exe) = std::env::current_exe() {
         for parent in exe.ancestors().skip(1).take(5) {
             roots.push(parent.join("assets/fonts"));
+            roots.push(parent.join("art/fonts"));
         }
     }
     roots
@@ -120,7 +142,10 @@ impl Headings {
     /// The sheets were enlarged by 3x. Use whole native-pixel scales only.
     /// The caller supplies a bounded rectangle so headings cannot overlap controls.
     pub fn draw(&self, text: &str, rect: Rect, tone: HeadingTone) -> bool {
-        let Some(texture) = self.sheets[tone as usize].as_ref() else {
+        let Some(texture) = self.sheets[tone as usize]
+            .as_ref()
+            .or(self.sheets[HeadingTone::Silver as usize].as_ref())
+        else {
             return false;
         };
         let Some(width) = heading_width(text) else {
@@ -129,9 +154,7 @@ impl Headings {
         if width <= 0.0 {
             return false;
         }
-        let native_scale = (rect.w * 3.0 / width)
-            .min(rect.h / 13.0)
-            .floor();
+        let native_scale = (rect.w * 3.0 / width).min(rect.h / 13.0).floor();
         if native_scale < 1.0 {
             return false;
         }
