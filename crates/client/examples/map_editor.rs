@@ -605,6 +605,7 @@ async fn main() {
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
     let mut file_menu_open = false;
+    let mut desktop_menu: Option<usize> = None;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2590,7 +2591,7 @@ async fn main() {
             continue;
         }
         let left = 130.0;
-        let top = 116.0;
+        let top = 146.0;
         let panel_x = (screen_width() - 414.0).max(left);
         let width = (panel_x - left - 8.0).max(0.0);
         let height = (screen_height() - top - 50.0).max(0.0);
@@ -2631,18 +2632,19 @@ async fn main() {
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         clear_background(Color::new(0.015, 0.023, 0.025, 1.0));
         draw_rectangle(0.0, 0.0, screen_width(), 46.0, PANEL);
-        draw_rectangle(0.0, 48.0, screen_width(), 40.0, CHROME);
-        draw_line(0.0, 88.0, screen_width(), 88.0, 1.0, EDGE);
-        draw_rectangle(0.0, 90.0, left - 6.0, screen_height() - 140.0, PANEL);
-        draw_rectangle_lines(0.0, 90.0, left - 6.0, screen_height() - 140.0, 1.0, EDGE);
-        draw_text("TOOLS", 12.0, 108.0, 16.0, GREEN);
-        draw_rectangle(left, 90.0, width, 24.0, CHROME);
+        draw_rectangle(0.0, 46.0, screen_width(), 30.0, PANEL);
+        draw_rectangle(0.0, 78.0, screen_width(), 40.0, CHROME);
+        draw_line(0.0, 118.0, screen_width(), 118.0, 1.0, EDGE);
+        draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
+        draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
+        draw_text("TOOLS", 12.0, 138.0, 16.0, GREEN);
+        draw_rectangle(left, 120.0, width, 24.0, CHROME);
         let tab_name = native_source
             .as_ref()
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-        draw_text(&tab_name, left + 10.0, 107.0, 16.0, INK);
+        draw_text(&tab_name, left + 10.0, 137.0, 16.0, INK);
         label(
             font.as_ref(),
             "SUBSPACE ETERNAL   /   MAP ENGINEERING",
@@ -2650,21 +2652,94 @@ async fn main() {
             30.0,
             22,
         );
-        if !preview
-            && can_save
-            && button(
-                (screen_width() - 90.0).max(500.0),
-                12.0,
-                82.0,
-                "File",
-                false,
-            )
-        {
-            doc.end_stroke();
-            brush_active = false;
-            last_brush = None;
-            graphics.cancel_tools();
-            file_menu_open = true;
+        // Modal command menus consume the entire frame, so a menu click
+        // cannot also paint the canvas or activate a panel underneath.
+        let menu_names = ["File", "Edit", "View", "Layer", "Tools", "Window", "Help"];
+        let mut menu_clicked = false;
+        for (i, name) in menu_names.iter().enumerate() {
+            if button(8.0 + i as f32 * 76.0, 47.0, 72.0, name, desktop_menu == Some(i)) {
+                desktop_menu = if desktop_menu == Some(i) { None } else { Some(i) };
+                menu_clicked = true;
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+            }
+        }
+        if let Some(menu) = desktop_menu {
+            let entries: &[&str] = match menu {
+                0 => &["Save / Save As / Convert"],
+                1 => &["Undo", "Redo"],
+                2 => &["Toggle grid", "Zoom in", "Zoom out"],
+                3 => &["Legacy", "Art", "Overlay", "Collision"],
+                4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
+                5 => &["Extended Graphics", "Tileset art", "Eternal Objects"],
+                _ => &["Keyboard shortcuts"],
+            };
+            let mx = 8.0 + menu as f32 * 76.0;
+            draw_rectangle(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0, PANEL);
+            for (i, entry) in entries.iter().enumerate() {
+                if button(mx + 4.0, 81.0 + i as f32 * 32.0, 236.0, entry, false) {
+                    match (menu, i) {
+                        (0, 0) if can_save && !preview => {
+                            graphics.cancel_tools();
+                            file_menu_open = true;
+                        }
+                        (1, 0) if !preview => {
+                            if graphics.editing || graphics.placing {
+                                graphics.undo();
+                            } else {
+                                doc.undo();
+                            }
+                        }
+                        (1, 1) if !preview => {
+                            if graphics.editing || graphics.placing {
+                                graphics.redo();
+                            } else {
+                                doc.redo();
+                            }
+                        }
+                        (2, 0) => grid = !grid,
+                        (2, 1) => size = (size * 2.0).min(64.0),
+                        (2, 2) => size = (size * 0.5).max(4.0),
+                        (3, n) if !preview => {
+                            layer = n as u8;
+                            anchor = None;
+                        }
+                        (4, n) if !preview => {
+                            tool = n as u8;
+                            anchor = None;
+                            selection_start = None;
+                        }
+                        (5, 0) if !preview => graphics.open = true,
+                        (5, 1) if !preview && can_save => {
+                            graphics.cancel_tools();
+                            tileset_workspace = true;
+                        }
+                        (5, 2) if !preview && can_save => {
+                            graphics.cancel_tools();
+                            object_placing = false;
+                            object_workspace = true;
+                        }
+                        (6, 0) => {
+                            status = "Ctrl+S save | Ctrl+Z/Y undo/redo | G generate | mouse wheel zoom".into();
+                        }
+                        _ => {}
+                    }
+                    desktop_menu = None;
+                }
+            }
+            let menu_rect = Rect::new(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0);
+            if is_key_pressed(KeyCode::Escape)
+                || (!menu_clicked
+                    && is_mouse_button_pressed(MouseButton::Left)
+                    && !menu_rect.contains(vec2(mouse.0, mouse.1)))
+            {
+                desktop_menu = None;
+            }
+            next_frame().await;
+            continue;
+        }
+        if menu_clicked {
             next_frame().await;
             continue;
         }
@@ -2693,7 +2768,7 @@ async fn main() {
         }
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         let mut workspace_changed = false;
-        if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
+        if button(8.0, 86.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
             previous_doc = Some((
                 doc,
@@ -2716,7 +2791,7 @@ async fn main() {
             origin = (0, 0);
             anchor = None;
         }
-        if button(78.0, 56.0, 110.0, "Canvas size", false) && !preview {
+        if button(78.0, 86.0, 110.0, "Canvas size", false) && !preview {
             workspace_changed = true;
             let edge = if doc.edge() == 512 { 1024 } else { 512 };
             status = match doc.resize(edge) {
@@ -2725,7 +2800,7 @@ async fn main() {
             };
             anchor = None;
         }
-        if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
+        if button(193.0, 86.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
                 let (
@@ -2760,30 +2835,30 @@ async fn main() {
                 origin = (0, 0);
             }
         }
-        if button(298.0, 56.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
+        if button(298.0, 86.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
             preview = true;
             generated = None;
             refinement_original = None;
             anchor = None;
         }
-        if button(403.0, 56.0, 65.0, "Grid", grid) {
+        if button(403.0, 86.0, 65.0, "Grid", grid) {
             grid = !grid;
         }
-        if button(473.0, 56.0, 65.0, "Undo", false) && !preview {
+        if button(473.0, 86.0, 65.0, "Undo", false) && !preview {
             if graphics.editing || graphics.placing {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
-        if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
+        if button(543.0, 86.0, 65.0, "Redo", false) && !preview {
             if graphics.editing || graphics.placing {
                 graphics.redo();
             } else {
                 doc.redo();
             }
         }
-        if button(613.0, 56.0, 115.0, "Properties", false) && !preview && can_save {
+        if button(613.0, 86.0, 115.0, "Properties", false) && !preview && can_save {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -2794,7 +2869,7 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(733.0, 56.0, 148.0, "Extended Graphics", false) && !preview {
+        if button(733.0, 86.0, 148.0, "Extended Graphics", false) && !preview {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -2802,7 +2877,7 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(1029.0, 56.0, 110.0, "Tileset art", false) && !preview && can_save {
+        if button(1029.0, 86.0, 110.0, "Tileset art", false) && !preview && can_save {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -2811,7 +2886,7 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(886.0, 56.0, 138.0, "Tile properties", false) && !preview && can_save {
+        if button(886.0, 86.0, 138.0, "Tile properties", false) && !preview && can_save {
             let id = if layer == 0 {
                 u16::from(selected)
             } else {
@@ -2883,8 +2958,8 @@ async fn main() {
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
         draw_rectangle_lines(panel_x, top, 406.0, height, 1.0, EDGE);
-        draw_rectangle(panel_x, 90.0, 406.0, 24.0, CHROME);
-        label(font.as_ref(), "TILESET / PALETTE", panel_x + 10.0, 107.0, 16);
+        draw_rectangle(panel_x, 120.0, 406.0, 24.0, CHROME);
+        label(font.as_ref(), "TILESET / PALETTE", panel_x + 10.0, 137.0, 16);
         for n in 1..=190u16 {
             let i = n - 1;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -3891,7 +3966,7 @@ async fn main() {
         if !preview
             && button(
                 1144.0,
-                56.0,
+                86.0,
                 130.0,
                 "Check collision",
                 false,
