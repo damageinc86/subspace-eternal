@@ -3222,7 +3222,7 @@ async fn main() {
             brush_active = false;
             last_brush = None;
         }
-        if navigator_resize {
+        if navigator_resize && !navigator_floating {
             navigator_width = (panel_x - mouse.0).clamp(120.0, 360.0);
         }
         let reserved = if show_navigator && !navigator_floating {
@@ -3231,6 +3231,43 @@ async fn main() {
             0.0
         };
         let width = (panel_x - left - 8.0 - reserved).max(0.0);
+        // Floating Navigator uses a bottom-right resize handle.
+        let floating_extent = (navigator_width - 20.0)
+            .min((panel_x - left - 20.0).max(0.0))
+            .min((screen_height() - top - 90.0).max(0.0));
+        let floating_resize_handle = Rect::new(
+            navigator_position.x + floating_extent - 15.0,
+            navigator_position.y + floating_extent - 2.0,
+            20.0,
+            20.0,
+        );
+        let floating_resize_hover = show_navigator
+            && navigator_floating
+            && desktop_menu.is_none()
+            && floating_resize_handle.contains(vec2(mouse.0, mouse.1))
+            && !panel_order.iter().rev().take_while(|&&id| id != 0).any(|&id| {
+                match id {
+                    1 if palette_floating && !focus_mode => {
+                        Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)
+                            .contains(vec2(mouse.0, mouse.1))
+                    }
+                    2 if layers_floating && !focus_mode => {
+                        Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)
+                            .contains(vec2(mouse.0, mouse.1))
+                    }
+                    _ => false,
+                }
+            });
+        if floating_resize_hover && is_mouse_button_pressed(MouseButton::Left) {
+            navigator_resize = true;
+            navigator_drag = false;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+        }
+        if navigator_resize && navigator_floating {
+            navigator_width = (mouse.0 - navigator_position.x + 25.0).clamp(120.0, 360.0);
+        }
         let nav_size = if show_navigator && navigator_floating {
             (navigator_width - 20.0)
                 .min((panel_x - left - 20.0).max(0.0))
@@ -3402,7 +3439,8 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = docking_panel.is_some()
+        let navigator_blocks_canvas = navigator_resize
+            || docking_panel.is_some()
             || palette_blocks_canvas
             || layers_blocks_canvas
             || show_navigator
@@ -5750,6 +5788,21 @@ async fn main() {
             match id {
                 0 if show_navigator && navigator_floating && nav.w > 0.0 => {
                     draw_navigator_panel!();
+                    let color = if floating_resize_hover || navigator_resize {
+                        GREEN
+                    } else {
+                        EDGE
+                    };
+                    for offset in [0.0, 5.0, 10.0] {
+                        draw_line(
+                            nav.x + nav.w - 14.0 + offset,
+                            nav.y + nav.h + 14.0,
+                            nav.x + nav.w,
+                            nav.y + nav.h + offset,
+                            1.0,
+                            color,
+                        );
+                    }
                 }
                 1 if show_floating_palette => {
                     draw_tileset_palette!(
