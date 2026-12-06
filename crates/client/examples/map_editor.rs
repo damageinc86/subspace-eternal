@@ -4162,7 +4162,7 @@ async fn main() {
                                 draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                             }
                             if clicked
-                                    && $input
+                                && $input
                                 && !preview
                                 && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                             {
@@ -4190,7 +4190,7 @@ async fn main() {
                         }
                         if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                             && clicked
-                        && $input
+                            && $input
                             && !preview
                         {
                             selected = n as u8;
