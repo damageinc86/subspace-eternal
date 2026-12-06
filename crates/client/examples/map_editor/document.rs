@@ -47,6 +47,7 @@ pub struct Metadata {
     pub description: String,
     pub revision: String,
     pub tileset: String,
+    pub graphics: String,
     pub objects: Vec<String>,
 }
 
@@ -62,6 +63,9 @@ impl Metadata {
         }
         if !self.tileset.is_empty() && !valid_asset(&self.tileset, ".etz") {
             return Err("Invalid tileset asset name");
+        }
+        if !self.graphics.is_empty() && !valid_asset(&self.graphics, ".egfx") {
+            return Err("Invalid extended graphics asset name");
         }
         let mut unique = std::collections::BTreeSet::new();
         for name in &self.objects {
@@ -259,8 +263,9 @@ impl Document {
         for name in &self.metadata.objects {
             write_string(&mut payload, name);
         }
+        write_string(&mut payload, &self.metadata.graphics);
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&5u16.to_le_bytes());
+        bytes.extend_from_slice(&6u16.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -273,7 +278,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1..=5) {
+        if !matches!(version, 1..=6) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -391,6 +396,7 @@ impl Document {
                     description: read_string(&mut rest)?,
                     revision: read_string(&mut rest)?,
                     tileset: read_string(&mut rest)?,
+                    graphics: String::new(),
                     objects: Vec::new(),
                 };
                 let count = read_u16(&mut rest)?;
@@ -399,6 +405,9 @@ impl Document {
                 }
                 for _ in 0..count {
                     metadata.objects.push(read_string(&mut rest)?);
+                }
+                if version >= 6 {
+                    metadata.graphics = read_string(&mut rest)?;
                 }
                 metadata.validate()?;
                 doc.metadata = metadata;
