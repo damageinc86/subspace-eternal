@@ -1007,31 +1007,25 @@ async fn main() {
                         match result {
                             Ok((map, native)) => {
                                 doc.end_stroke();
-                                previous_doc.insert(active_tab.min(previous_doc.len()), (
+                                previous_doc.insert(
+                                    active_tab.min(previous_doc.len()),
                                     (
-                                        doc,
-                                        tex.clone(),
-                                        can_save,
-                                        asset_root.clone(),
-                                        std::mem::take(&mut graphics),
-                                        extension.take(),
-                                        extension_tex.take(),
-                                        loaded_path.take(),
-                                        extension_override.take(),
-                                        std::mem::take(&mut tileset_history),
-                                        legacy_source.take(),
-                                        native_source.take(),
-                                    ),
-                                    std::mem::take(&mut saved_map),
-                                    std::mem::replace(
-                                        &mut saved_assets,
-                                        AssetSnapshot::capture(
-                                            None,
-                                            &graphics_browser::Browser::default(),
+                                        (
+                                            doc,
+                                            tex.clone(),
+                                            can_save,
+                                            asset_root.clone(),
+                                            std::mem::take(&mut graphics),
+                                            extension.take(),
+                                            extension_tex.take(),
+                                            loaded_path.take(),
+                                            extension_override.take(),
+                                            std::mem::take(&mut tileset_history),
+                                            legacy_source.take(),
+                                            native_source.take(),
                                         ),
                                     ),
-                                    (origin, size),
-                                ));
+                                );
                                 active_tab = previous_doc.len();
                                 tab_offset = active_tab;
                                 doc = map;
@@ -2540,28 +2534,31 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && !preview {
             preview = false;
             anchor = None;
-            previous_doc.insert(active_tab.min(previous_doc.len()), (
+            previous_doc.insert(
+                active_tab.min(previous_doc.len()),
                 (
-                    doc,
-                    tex.clone(),
-                    can_save,
-                    asset_root.clone(),
-                    std::mem::take(&mut graphics),
-                    extension.take(),
-                    extension_tex.take(),
-                    loaded_path.take(),
-                    extension_override.take(),
-                    std::mem::take(&mut tileset_history),
-                    legacy_source.take(),
-                    native_source.take(),
+                    (
+                        doc,
+                        tex.clone(),
+                        can_save,
+                        asset_root.clone(),
+                        std::mem::take(&mut graphics),
+                        extension.take(),
+                        extension_tex.take(),
+                        loaded_path.take(),
+                        extension_override.take(),
+                        std::mem::take(&mut tileset_history),
+                        legacy_source.take(),
+                        native_source.take(),
+                    ),
+                    std::mem::take(&mut saved_map),
+                    std::mem::replace(
+                        &mut saved_assets,
+                        AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                    ),
+                    (origin, size),
                 ),
-                std::mem::take(&mut saved_map),
-                std::mem::replace(
-                    &mut saved_assets,
-                    AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-                ),
-                (origin, size),
-            ));
+            );
             active_tab = previous_doc.len();
             tab_offset = active_tab;
             asset_root = output_root.clone();
@@ -4233,28 +4230,31 @@ async fn main() {
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview {
             workspace_changed = true;
-            previous_doc.insert(active_tab.min(previous_doc.len()), (
+            previous_doc.insert(
+                active_tab.min(previous_doc.len()),
                 (
-                    doc,
-                    tex.clone(),
-                    can_save,
-                    asset_root.clone(),
-                    std::mem::take(&mut graphics),
-                    extension.take(),
-                    extension_tex.take(),
-                    loaded_path.take(),
-                    extension_override.take(),
-                    std::mem::take(&mut tileset_history),
-                    legacy_source.take(),
-                    native_source.take(),
+                    (
+                        doc,
+                        tex.clone(),
+                        can_save,
+                        asset_root.clone(),
+                        std::mem::take(&mut graphics),
+                        extension.take(),
+                        extension_tex.take(),
+                        loaded_path.take(),
+                        extension_override.take(),
+                        std::mem::take(&mut tileset_history),
+                        legacy_source.take(),
+                        native_source.take(),
+                    ),
+                    std::mem::take(&mut saved_map),
+                    std::mem::replace(
+                        &mut saved_assets,
+                        AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                    ),
+                    (origin, size),
                 ),
-                std::mem::take(&mut saved_map),
-                std::mem::replace(
-                    &mut saved_assets,
-                    AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-                ),
-                (origin, size),
-            ));
+            );
             active_tab = previous_doc.len();
             tab_offset = active_tab;
             asset_root = output_root.clone();
@@ -5168,28 +5168,31 @@ async fn main() {
             if accept && refinement_original.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_doc.insert(active_tab.min(previous_doc.len()), (
+                    previous_doc.insert(
+                        active_tab.min(previous_doc.len()),
                         (
-                            doc,
-                            tex.clone(),
-                            can_save,
-                            asset_root.clone(),
-                            std::mem::take(&mut graphics),
-                            extension.take(),
-                            extension_tex.take(),
-                            loaded_path.take(),
-                            extension_override.take(),
-                            std::mem::take(&mut tileset_history),
-                            legacy_source.take(),
-                            native_source.take(),
+                            (
+                                doc,
+                                tex.clone(),
+                                can_save,
+                                asset_root.clone(),
+                                std::mem::take(&mut graphics),
+                                extension.take(),
+                                extension_tex.take(),
+                                loaded_path.take(),
+                                extension_override.take(),
+                                std::mem::take(&mut tileset_history),
+                                legacy_source.take(),
+                                native_source.take(),
+                            ),
+                            std::mem::take(&mut saved_map),
+                            std::mem::replace(
+                                &mut saved_assets,
+                                AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                            ),
+                            (origin, size),
                         ),
-                        std::mem::take(&mut saved_map),
-                        std::mem::replace(
-                            &mut saved_assets,
-                            AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-                        ),
-                        (origin, size),
-                    ));
+                    );
                     active_tab = previous_doc.len();
                     tab_offset = active_tab;
                     asset_root = output_root.clone();
