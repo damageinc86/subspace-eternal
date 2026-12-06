@@ -118,11 +118,16 @@ fn convert_legacy(
     let art = art::tileset_for(&staged.base_bmp);
     let palette = image::RgbaImage::from_raw(art.width, art.height, art.pixels)
         .ok_or("Invalid legacy palette pixels")?;
-    let masks = staged.legacy_collision_candidates(&palette, 1..=161).map_err(str::to_owned)?;
+    let masks = staged
+        .legacy_collision_candidates(&palette, 1..=161)
+        .map_err(str::to_owned)?;
     let mut staged_history = tileset::History::default();
-    staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
+    staged_history
+        .collision_upgrade(&mut staged, &masks)
+        .map_err(str::to_owned)?;
     let mut map = collision::compile(doc, Some(&staged)).map_err(str::to_owned)?;
-    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package()?).map_err(str::to_owned)?;
+    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package()?)
+        .map_err(str::to_owned)?;
     save_arena(doc, graphics, Some(&staged), target, root, false)?;
     Ok((staged, masks.len()))
 }
@@ -159,19 +164,36 @@ fn publish_arena(
         Ok(())
     })();
     if let Err(e) = result {
-        let failures: Vec<_> = written.into_iter().filter_map(|p| std::fs::remove_file(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
-        return Err(format!("Save failed: {e}; cleanup errors: {}", failures.join("; ")));
+        let failures: Vec<_> = written
+            .into_iter()
+            .filter_map(|p| {
+                std::fs::remove_file(p)
+                    .err()
+                    .map(|e| format!("{}: {e}", p.display()))
+            })
+            .collect();
+        return Err(format!(
+            "Save failed: {e}; cleanup errors: {}",
+            failures.join("; ")
+        ));
     }
     Ok(())
 }
 
 /// Allocate a new sidecar revision without overwriting any previous asset.
 /// Old revisions may be shared with other arenas and are never deleted.
-fn sidecar_path(target: &std::path::Path, extension: &str, replace: bool) -> Result<PathBuf, String> {
+fn sidecar_path(
+    target: &std::path::Path,
+    extension: &str,
+    replace: bool,
+) -> Result<PathBuf, String> {
     if !replace {
         return Ok(target.with_extension(extension));
     }
-    let stem = target.file_stem().and_then(|s| s.to_str()).ok_or("Invalid arena filename")?;
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid arena filename")?;
     for revision in 1..=100_000 {
         let path = target.with_file_name(format!("{stem}-r{revision}.{extension}"));
         if !path.exists() {
@@ -478,11 +500,19 @@ async fn main() {
     };
     let mut can_save = !status.starts_with("Open failed");
     // Track the imported legacy document independently of generated/new tabs.
-    let mut legacy_source = source.as_ref().filter(|p| {
-        can_save && !native_input && !blueprint_input
-            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lvl"))
-    }).cloned();
-    let mut native_source = source.as_ref().filter(|_| can_save && native_input).cloned();
+    let mut legacy_source = source
+        .as_ref()
+        .filter(|p| {
+            can_save
+                && !native_input
+                && !blueprint_input
+                && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lvl"))
+        })
+        .cloned();
+    let mut native_source = source
+        .as_ref()
+        .filter(|_| can_save && native_input)
+        .cloned();
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
     let mut origin = (0i32, 0i32);
@@ -1986,7 +2016,10 @@ async fn main() {
             }
         }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview && !file_menu_open {
-            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) || (legacy_source.is_none() && native_source.is_none()) {
+            if is_key_down(KeyCode::LeftShift)
+                || is_key_down(KeyCode::RightShift)
+                || (legacy_source.is_none() && native_source.is_none())
+            {
                 save_as_path = Some(output.with_extension("elvl").to_string_lossy().into_owned());
                 file_menu_open = true;
             } else if let Some(target) = legacy_source.as_ref() {
@@ -1997,7 +2030,14 @@ async fn main() {
                 };
             } else if let Some(target) = native_source.as_ref() {
                 doc.end_stroke();
-                status = match save_arena(&doc, &mut graphics, extension.as_ref(), target, &asset_root, true) {
+                status = match save_arena(
+                    &doc,
+                    &mut graphics,
+                    extension.as_ref(),
+                    target,
+                    &asset_root,
+                    true,
+                ) {
                     Ok(()) => format!("Saved {}", target.display()),
                     Err(e) => e,
                 };
@@ -2054,10 +2094,21 @@ async fn main() {
                                 extension = Some(staged);
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
-                                format!("Saved {} with {count} upgraded tile shapes", target.display())
+                                format!(
+                                    "Saved {} with {count} upgraded tile shapes",
+                                    target.display()
+                                )
                             })
                         } else {
-                            save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root, false).map(|()| format!("Saved {}", target.display()))
+                            save_arena(
+                                &doc,
+                                &mut graphics,
+                                extension.as_ref(),
+                                &target,
+                                &asset_root,
+                                false,
+                            )
+                            .map(|()| format!("Saved {}", target.display()))
                         };
                         match result {
                             Ok(message) => {
@@ -2085,7 +2136,14 @@ async fn main() {
                         file_menu_open = false;
                     } else if let Some(target) = native_source.as_ref() {
                         doc.end_stroke();
-                        status = match save_arena(&doc, &mut graphics, extension.as_ref(), target, &asset_root, true) {
+                        status = match save_arena(
+                            &doc,
+                            &mut graphics,
+                            extension.as_ref(),
+                            target,
+                            &asset_root,
+                            true,
+                        ) {
                             Ok(()) => format!("Saved {}", target.display()),
                             Err(e) => e,
                         };
@@ -2121,7 +2179,10 @@ async fn main() {
                                 extension = Some(staged);
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
-                                status = format!("Updated {}: {count} upgraded tile shapes", target.display());
+                                status = format!(
+                                    "Updated {}: {count} upgraded tile shapes",
+                                    target.display()
+                                );
                                 native_source = Some(target);
                                 file_menu_open = false;
                             }
@@ -3007,8 +3068,8 @@ async fn main() {
                         loaded_path.take(),
                         extension_override.take(),
                         std::mem::take(&mut tileset_history),
-                legacy_source.take(),
-                native_source.take(),
+                        legacy_source.take(),
+                        native_source.take(),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
@@ -3943,7 +4004,13 @@ mod save_tests {
         write_new(&map, b"old map").unwrap();
         let next = sidecar_path(&map, "etz", true).unwrap();
         assert_ne!(next, old);
-        publish_arena(&map, &[(next.clone(), b"new atlas".to_vec())], b"new map", true).unwrap();
+        publish_arena(
+            &map,
+            &[(next.clone(), b"new atlas".to_vec())],
+            b"new map",
+            true,
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&map).unwrap(), b"new map");
         assert_eq!(std::fs::read(&old).unwrap(), b"old atlas");
         assert_eq!(std::fs::read(&next).unwrap(), b"new atlas");
@@ -3951,7 +4018,13 @@ mod save_tests {
         assert_eq!(std::fs::read(&map).unwrap(), b"new map");
         let fresh = sidecar_path(&map, "etz", true).unwrap();
         let missing = root.join("missing").join("asset.egfx");
-        assert!(publish_arena(&map, &[(fresh.clone(), vec![1]), (missing, vec![2])], b"bad map", true).is_err());
+        assert!(publish_arena(
+            &map,
+            &[(fresh.clone(), vec![1]), (missing, vec![2])],
+            b"bad map",
+            true
+        )
+        .is_err());
         assert!(!fresh.exists());
         assert_eq!(std::fs::read(&map).unwrap(), b"new map");
         std::fs::remove_dir_all(root).unwrap();
