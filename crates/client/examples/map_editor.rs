@@ -17,6 +17,8 @@ mod graphics_browser;
 #[path = "../src/lvz.rs"]
 #[allow(dead_code)]
 mod lvz;
+#[path = "map_editor/heading_font.rs"]
+mod heading_font;
 #[path = "map_editor/material.rs"]
 mod material;
 #[path = "map_editor/object.rs"]
@@ -767,6 +769,7 @@ async fn main() {
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
     let short_font = ShortFont::load();
+    let headings = heading_font::Headings::load();
     let mut origin = (0i32, 0i32);
     let mut pan_start: Option<((f32, f32), (i32, i32))> = None;
     let mut size = 16.0f32;
@@ -3792,7 +3795,13 @@ async fn main() {
         draw_line(0.0, 118.0, screen_width(), 118.0, 1.0, EDGE);
         draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
         draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
-        draw_text("TOOLS", 12.0, 138.0, 16.0, GREEN);
+        if !headings.draw(
+            "TOOLS",
+            Rect::new(12.0, 120.0, left - 24.0, 26.0),
+            heading_font::HeadingTone::Silver,
+        ) {
+            draw_text("TOOLS", 12.0, 138.0, 16.0, GREEN);
+        }
         draw_rectangle(left, 152.0, width, 26.0, CHROME);
         let tab_name = native_source
             .as_ref()
@@ -3891,13 +3900,14 @@ async fn main() {
                 tab_offset = (tab_offset + 1).min(total_tabs.saturating_sub(slots));
             }
         }
-        label(
-            font.as_ref(),
-            "SUBSPACE ETERNAL   /   MAP ENGINEERING",
-            16.0,
-            30.0,
-            22,
-        );
+        let title = "SUBSPACE ETERNAL   /   MAP ENGINEERING";
+        if !headings.draw(
+            title,
+            Rect::new(16.0, 0.0, (screen_width() - 282.0).max(0.0), 46.0),
+            heading_font::HeadingTone::Green,
+        ) {
+            label(font.as_ref(), title, 16.0, 30.0, 22);
+        }
         macro_rules! draw_map_tiles {
             () => {{
                 let tile_ticks =
@@ -4563,13 +4573,19 @@ async fn main() {
                     draw_rectangle_lines(panel_x, top - 28.0, extent, tall, 1.0, EDGE);
                 }
                 draw_rectangle(panel_x, top - 28.0, extent, 26.0, CHROME);
-                label(
-                    font.as_ref(),
+                if !headings.draw(
                     "TILESET / PALETTE",
-                    panel_x + 10.0,
-                    top - 11.0,
-                    16,
-                );
+                    Rect::new(panel_x + 10.0, top - 28.0, extent - 48.0, 26.0),
+                    heading_font::HeadingTone::Silver,
+                ) {
+                    label(
+                        font.as_ref(),
+                        "TILESET / PALETTE",
+                        panel_x + 10.0,
+                        top - 11.0,
+                        16,
+                    );
+                }
                 for n in 1..=190u16 {
                     let i = n - 1;
                     let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
@@ -4688,7 +4704,13 @@ async fn main() {
                 draw_rectangle(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, CHROME);
                 draw_rectangle_lines(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, 1.0, EDGE);
                 let header_y = if $floating { top + 326.0 } else { top + 20.0 };
-                draw_text("LAYERS", panel_x + 8.0, header_y, 15.0, INK);
+                if !headings.draw(
+                    "LAYERS",
+                    Rect::new(panel_x + 8.0, header_y - 20.0, extent - 200.0, 26.0),
+                    heading_font::HeadingTone::Silver,
+                ) {
+                    draw_text("LAYERS", panel_x + 8.0, header_y, 15.0, INK);
+                }
                 if button(
                     panel_x + 274.0 + extra,
                     if $floating { top + 306.0 } else { top + 2.0 },
@@ -6162,7 +6184,13 @@ async fn main() {
                 } else {
                     "NAVIGATOR"
                 };
-                draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+                if !headings.draw(
+                    heading,
+                    Rect::new(nav.x + 4.0, nav.y - 24.0, (nav.w - 32.0).max(0.0), 24.0),
+                    heading_font::HeadingTone::Silver,
+                ) {
+                    draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+                }
                 draw_text(
                     "Click or drag to pan",
                     nav.x,
