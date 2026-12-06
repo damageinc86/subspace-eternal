@@ -257,7 +257,7 @@ impl Library {
         let bytes = self
             .maps
             .get(name)
-            .ok_or_else(|| format!("Map {name} is missing"))?;
+            .ok_or_else(|| format!("map \"{name}\" is missing"))?;
         if self.native_maps.contains(name) || crate::native_arena::is_native(bytes) {
             let arena = crate::native_arena::NativeArena::load(bytes, &self.map_root)?;
             arena.check_playable()?;
@@ -272,7 +272,7 @@ impl Library {
             Ok(arena.map)
         } else {
             sim::map::TileMap::from_lvl(&self.maps[name])
-                .map_err(|_| format!("Map {name} can't be read"))
+                .map_err(|_| format!("map \"{name}\" can't be read"))
         }
     }
 
@@ -280,7 +280,7 @@ impl Library {
         let bytes = self
             .maps
             .get(name)
-            .ok_or_else(|| format!("Map {name} is missing"))?;
+            .ok_or_else(|| format!("map \"{name}\" is missing"))?;
         if self.native_maps.contains(name) || crate::native_arena::is_native(bytes) {
             Ok(crate::native_arena::NativeArena::load(bytes, &self.map_root)?.base_tileset_bytes())
         } else {
