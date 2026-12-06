@@ -120,7 +120,9 @@ pub fn window_origin(px: i64, py: i64, view: u32, zoomed: u32) -> (u32, u32) {
 
 fn window_origin_for(px: i64, py: i64, view: u32, zoomed: u32, world: i64) -> (u32, u32) {
     let max = zoomed.saturating_sub(view) as i64;
-    let at = |p: i64| (p.clamp(0, world - 1) * i64::from(zoomed) / world - (view / 2) as i64).clamp(0, max) as u32;
+    let at = |p: i64| {
+        (p.clamp(0, world - 1) * i64::from(zoomed) / world - (view / 2) as i64).clamp(0, max) as u32
+    };
     (at(px), at(py))
 }
 
@@ -234,7 +236,8 @@ impl Radar {
             let Some((tex, view, zoomed)) = &self.small else {
                 return;
             };
-            let (ox, oy) = window_origin_for(ship_px.0, ship_px.1, *view, *zoomed, self.world_pixels);
+            let (ox, oy) =
+                window_origin_for(ship_px.0, ship_px.1, *view, *zoomed, self.world_pixels);
             let (x0, y0) = (bx - *view as f32, by - *view as f32);
             draw_texture_ex(
                 tex,
@@ -246,7 +249,14 @@ impl Radar {
                     ..Default::default()
                 },
             );
-            ((x0, y0), (ox as f32, oy as f32, *zoomed as f32 / self.world_pixels as f32))
+            (
+                (x0, y0),
+                (
+                    ox as f32,
+                    oy as f32,
+                    *zoomed as f32 / self.world_pixels as f32,
+                ),
+            )
         };
         let place = |px: i64, py: i64| {
             (
@@ -286,7 +296,10 @@ impl Radar {
         }
         draw_rectangle(dx - 1.0, dy - 1.0, 2.0, 2.0, YELLOW);
         // Clock and map square, right-aligned above the radar.
-        let label = format!("{clock}  {}", map_square_for(ship_px.0, ship_px.1, self.world_pixels));
+        let label = format!(
+            "{clock}  {}",
+            map_square_for(ship_px.0, ship_px.1, self.world_pixels)
+        );
         let x = crate::view::ui_w() - 5.0 - label.len() as f32 * BitmapFont::W;
         font.draw(&label, x, top_left.1 - 16.0, TextColour::White);
     }
@@ -380,7 +393,8 @@ mod tests {
         let mut map = TileMap::empty();
         map.set_native_edge(512).unwrap();
         map.set(511, 0, 1);
-        map.set_native_collision(256, 256, NativeCollision::SOLID).unwrap();
+        map.set_native_collision(256, 256, NativeCollision::SOLID)
+            .unwrap();
         let image = map_image(&map, 512);
         assert_eq!(image.get(511, 0), [90, 90, 90, 255]);
         assert_eq!(image.get(256, 256), [90, 90, 90, 255]);
