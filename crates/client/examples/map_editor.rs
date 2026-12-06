@@ -706,6 +706,8 @@ async fn main() {
     let mut navigator_width = 200.0f32;
     let mut navigator_resize = false;
     let mut inspector_width = 414.0f32;
+    let mut inspector_open = true;
+    let mut focus_mode = false;
     let mut inspector_resize = false;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
@@ -2695,10 +2697,17 @@ async fn main() {
         }
         let left = 130.0;
         let top = 180.0;
+        let show_inspector = preview || (inspector_open && !focus_mode);
+        let show_navigator = navigator_open && !focus_mode && !preview;
         let mouse = mouse_position();
         let max_inspector = (screen_width() - left - 160.0).clamp(414.0, 700.0);
-        let panel_x = (screen_width() - inspector_width.min(max_inspector)).max(left);
-        let inspector_hover = !preview
+        let panel_x = if show_inspector {
+            (screen_width() - inspector_width.min(max_inspector)).max(left)
+        } else {
+            screen_width()
+        };
+        let inspector_hover = show_inspector
+            && !preview
             && desktop_menu.is_none()
             && (mouse.0 - panel_x + 4.0).abs() <= 4.0
             && mouse.1 >= top
@@ -2715,10 +2724,14 @@ async fn main() {
         if inspector_resize {
             inspector_width = (screen_width() - mouse.0 - 4.0).clamp(414.0, max_inspector);
         }
-        let panel_x = (screen_width() - inspector_width.min(max_inspector)).max(left);
+        let panel_x = if show_inspector {
+            (screen_width() - inspector_width.min(max_inspector)).max(left)
+        } else {
+            screen_width()
+        };
         let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
-        let divider_hover = navigator_open
+        let divider_hover = show_navigator
             && !inspector_resize
             && !preview
             && desktop_menu.is_none()
@@ -2737,7 +2750,7 @@ async fn main() {
         if navigator_resize {
             navigator_width = (panel_x - mouse.0).clamp(120.0, 360.0);
         }
-        let reserved = if navigator_open && !preview {
+        let reserved = if show_navigator {
             navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
             0.0
@@ -2795,8 +2808,7 @@ async fn main() {
         }
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
-        if navigator_open
-            && !preview
+        if show_navigator
             && desktop_menu.is_none()
             && nav.w > 0.0
             && !navigator_resize
@@ -3015,6 +3027,8 @@ async fn main() {
                     "Navigator",
                     "Larger Navigator",
                     "Smaller Navigator",
+                    "Toggle inspector",
+                    "Toggle focus mode",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
@@ -3053,6 +3067,8 @@ async fn main() {
                         }
                         (2, 4) => navigator_width = (navigator_width + 40.0).min(360.0),
                         (2, 5) => navigator_width = (navigator_width - 40.0).max(120.0),
+                        (2, 6) => inspector_open = !inspector_open,
+                        (2, 7) => focus_mode = !focus_mode,
                         (3, n) if !preview => {
                             layer = n as u8;
                             anchor = None;
@@ -4891,7 +4907,7 @@ async fn main() {
                 GREEN,
             );
         }
-        if !preview {
+        if show_inspector && !preview {
             let color = if inspector_resize || inspector_hover {
                 GREEN
             } else {
@@ -4952,7 +4968,7 @@ async fn main() {
             INK,
         );
         draw_text(
-            "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | Ctrl+C/X/V: clipboard",
+            "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | View: panels / focus",
             12.0,
             screen_height() - 9.0,
             16.0,
