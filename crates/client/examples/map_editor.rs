@@ -709,9 +709,24 @@ async fn main() {
     let mut generation_edge = 1024u16;
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
-    let mut previous_doc = None;
+    type StoredArena = (
+        Document,
+        Texture2D,
+        bool,
+        PathBuf,
+        graphics_browser::Browser,
+        Option<tileset::Extension>,
+        Option<Texture2D>,
+        Option<PathBuf>,
+        Option<PathBuf>,
+        tileset::History,
+        Option<PathBuf>,
+        Option<PathBuf>,
+    );
+    let mut previous_doc: Option<StoredArena> = None;
     let mut close_secondary = false;
     let mut close_active = false;
+    let mut close_after_save_as = false;
     let mut switch_after_close = false;
     let mut saved_map = doc.encode_native();
     let mut previous_saved_map = Vec::new();
@@ -866,7 +881,13 @@ async fn main() {
                             true,
                         )
                     } else {
-                        Err("Untitled map: cancel and use Save As first".into())
+                        close_active = false;
+                        close_after_save_as = true;
+                        file_menu_open = true;
+                        save_as_path =
+                            Some(output.with_extension("elvl").to_string_lossy().into_owned());
+                        next_frame().await;
+                        continue;
                     };
                     match result {
                         Ok(()) => discard = true,
@@ -2779,6 +2800,10 @@ async fn main() {
                                 native_source = Some(target);
                                 save_as_path = None;
                                 file_menu_open = false;
+                                if close_after_save_as {
+                                    close_after_save_as = false;
+                                    switch_after_close = true;
+                                }
                             }
                             Err(e) => status = format!("Save As failed: {e}"),
                         }
@@ -2787,6 +2812,11 @@ async fn main() {
                     || is_key_pressed(KeyCode::Escape)
                 {
                     save_as_path = None;
+                    if close_after_save_as {
+                        close_after_save_as = false;
+                        file_menu_open = false;
+                        close_active = true;
+                    }
                 }
             } else {
                 if button(24.0, 66.0, 230.0, "Save", false) {
