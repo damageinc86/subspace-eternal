@@ -659,10 +659,28 @@ fn move_axis(ship: &mut Ship, axis: Axis, radius: i64, bounce: i64, map: &TileMa
     let last = (other + r) / UNITS_PER_TILE;
 
     let f = ship.frequency;
-    let collided = (first..=last).any(|t| match axis {
-        Axis::X => map.is_solid_for(check, t, f),
-        Axis::Y => map.is_solid_for(t, check, f),
-    });
+    let collided = if map.has_native_collision() {
+        // Sweep the leading edge across every crossed world pixel. This
+        // preserves the axis-aligned ship footprint and prevents tunneling
+        // through a one-pixel native obstacle. Legacy maps use the original
+        // tile test below, unchanged.
+        let old_edge = if vel >= 0 { pos + r } else { pos - r };
+        let start = old_edge.div_euclid(UNITS_PER_PIXEL);
+        let end = edge.div_euclid(UNITS_PER_PIXEL);
+        let low = (other - r).div_euclid(UNITS_PER_PIXEL);
+        let high = (other + r).div_euclid(UNITS_PER_PIXEL);
+        (start.min(end)..=start.max(end)).any(|leading| {
+            (low..=high).any(|cross| match axis {
+                Axis::X => map.is_pixel_solid_for(leading, cross, f),
+                Axis::Y => map.is_pixel_solid_for(cross, leading, f),
+            })
+        })
+    } else {
+        (first..=last).any(|t| match axis {
+            Axis::X => map.is_solid_for(check, t, f),
+            Axis::Y => map.is_solid_for(t, check, f),
+        })
+    };
 
     let (v_axis, v_other) = match axis {
         Axis::X => (&mut ship.vx, &mut ship.vy),
@@ -710,6 +728,24 @@ mod tests {
         ..Input::NONE
     };
     const NONE: Input = Input::NONE;
+
+    #[test]
+    fn native_ship_sweeps_thin_walls_and_allows_open_pixels() {
+        use crate::map::NativeCollision;
+        let mut map = TileMap::empty();
+        let mut rows = [0; 16];
+        rows[8] = 1 << 8;
+        map.set_native_collision(10, 10, NativeCollision(rows)).unwrap();
+        let mut ship = Ship::spawn(&settings(), 164, 168);
+        ship.vx = 10 * PX;
+        assert!(move_axis(&mut ship, Axis::X, 1, 16, &map));
+        assert_eq!(ship.x, 164 * PX);
+        assert_eq!(ship.vx, -10 * PX);
+        ship.y = 164 * PX;
+        ship.vx = 10 * PX;
+        assert!(!move_axis(&mut ship, Axis::X, 1, 16, &map));
+        assert_eq!(ship.x, 174 * PX);
+    }
 
     #[test]
     fn thrust_changes_velocity_then_ship_moves_next_tick() {
