@@ -2637,7 +2637,11 @@ async fn main() {
         let left = 130.0;
         let top = 146.0;
         let panel_x = (screen_width() - 414.0).max(left);
-        let reserved = if navigator_open && !preview { 200.0 } else { 0.0 };
+        let reserved = if navigator_open && !preview {
+            200.0
+        } else {
+            0.0
+        };
         let width = (panel_x - left - 8.0 - reserved).max(0.0);
         let height = (screen_height() - top - 50.0).max(0.0);
         let mouse = mouse_position();
@@ -4610,9 +4614,7 @@ async fn main() {
                 }
                 let edge = usize::from(doc.edge());
                 for (x, y) in doc.occupied_positions() {
-                    let at = (usize::from(y) * 128 / edge * 128
-                        + usize::from(x) * 128 / edge)
-                        * 4;
+                    let at = (usize::from(y) * 128 / edge * 128 + usize::from(x) * 128 / edge) * 4;
                     pixels[at..at + 4].copy_from_slice(&[112, 170, 125, 255]);
                 }
                 let texture = Texture2D::from_rgba8(128, 128, &pixels);
