@@ -852,7 +852,11 @@ async fn main() {
         layers_position = vec2(values[9], values[10]);
         palette_floating = values[11] != 0.0;
         palette_position = vec2(values[12], values[13]);
-        panel_order = [values[14] as usize, values[15] as usize, values[16] as usize];
+        panel_order = [
+            values[14] as usize,
+            values[15] as usize,
+            values[16] as usize,
+        ];
     }
     let mut saved_preferences = String::new();
     let mut save_as_path: Option<String> = None;
@@ -3234,6 +3238,37 @@ async fn main() {
         } else {
             (reserved - 20.0).max(0.0)
         };
+        // Capture the drag owner before release clears the panel's move state.
+        let docking_panel = if navigator_move.is_some() {
+            Some(0)
+        } else if palette_move.is_some() {
+            Some(1)
+        } else if layers_move.is_some() {
+            Some(2)
+        } else {
+            None
+        };
+        let dock_target = Rect::new(
+            (panel_x - 32.0).max(left),
+            top,
+            64.0,
+            (screen_height() - top - 50.0).max(0.0),
+        );
+        let dock_hover = docking_panel.is_some()
+            && !preview
+            && !focus_mode
+            && desktop_menu.is_none()
+            && dock_target.contains(vec2(mouse.0, mouse.1));
+        if dock_hover && is_mouse_button_released(MouseButton::Left) {
+            match docking_panel {
+                Some(0) => navigator_floating = false,
+                Some(1) => palette_floating = false,
+                Some(2) => layers_floating = false,
+                _ => {}
+            }
+            inspector_open = true;
+            status = "Panel docked".into();
+        }
         let floating_rects = [
             (show_navigator && navigator_floating).then(|| {
                 Rect::new(
@@ -3251,11 +3286,11 @@ async fn main() {
         let panel_owner = panel_order.iter().rev().copied().find(|&id| {
             floating_rects[id].is_some_and(|rect| rect.contains(vec2(mouse.0, mouse.1)))
         });
-        if desktop_menu.is_none() && is_mouse_button_pressed(MouseButton::Left) {
-            if let Some(id) = panel_owner {
-                let index = panel_order.iter().position(|&entry| entry == id).unwrap();
-                panel_order[index..].rotate_left(1);
-            }
+        if let Some(id) = panel_owner.filter(|_| {
+            desktop_menu.is_none() && is_mouse_button_pressed(MouseButton::Left)
+        }) {
+            let index = panel_order.iter().position(|&entry| entry == id).unwrap();
+            panel_order[index..].rotate_left(1);
         }
         if !is_mouse_button_down(MouseButton::Left) || !show_navigator || desktop_menu.is_some() {
             navigator_move = None;
@@ -3367,7 +3402,8 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = palette_blocks_canvas
+        let navigator_blocks_canvas = docking_panel.is_some()
+            || palette_blocks_canvas
             || layers_blocks_canvas
             || show_navigator
                 && navigator_floating
@@ -5750,6 +5786,24 @@ async fn main() {
                 EDGE
             };
             draw_line(x, top, x, top + height, 2.0, color);
+        }
+        if dock_hover && is_mouse_button_down(MouseButton::Left) {
+            draw_rectangle(
+                dock_target.x,
+                dock_target.y,
+                dock_target.w,
+                dock_target.h,
+                Color::new(0.25, 0.75, 0.40, 0.20),
+            );
+            draw_rectangle_lines(
+                dock_target.x,
+                dock_target.y,
+                dock_target.w,
+                dock_target.h,
+                2.0,
+                GREEN,
+            );
+            draw_text("DOCK", dock_target.x + 8.0, dock_target.y + 20.0, 16.0, GREEN);
         }
         let bottom = screen_height() - 28.0;
         let tool_name = [
