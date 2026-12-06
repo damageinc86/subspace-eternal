@@ -51,8 +51,20 @@ impl Editor {
         let (mut px, mut py) = self.last.unwrap_or((x, y));
         while (px, py) != (x, y) {
             self.image.put_pixel(px, py, color);
-            px = if px < x { px + 1 } else if px > x { px - 1 } else { px };
-            py = if py < y { py + 1 } else if py > y { py - 1 } else { py };
+            px = if px < x {
+                px + 1
+            } else if px > x {
+                px - 1
+            } else {
+                px
+            };
+            py = if py < y {
+                py + 1
+            } else if py > y {
+                py - 1
+            } else {
+                py
+            };
         }
         self.image.put_pixel(x, y, color);
         self.last = Some((x, y));
@@ -72,17 +84,31 @@ impl Editor {
                 continue;
             }
             self.image.put_pixel(x, y, color);
-            if x > 0 { stack.push((x - 1, y)); }
-            if x < 15 { stack.push((x + 1, y)); }
-            if y > 0 { stack.push((x, y - 1)); }
-            if y < 15 { stack.push((x, y + 1)); }
+            if x > 0 {
+                stack.push((x - 1, y));
+            }
+            if x < 15 {
+                stack.push((x + 1, y));
+            }
+            if y > 0 {
+                stack.push((x, y - 1));
+            }
+            if y < 15 {
+                stack.push((x, y + 1));
+            }
         }
         self.finish_stroke();
     }
 
     pub fn frame(&mut self) -> Action {
         clear_background(PANEL);
-        draw_text(&format!("TILE {} / PIXEL EDITOR", self.id), 24.0, 38.0, 26.0, GREEN);
+        draw_text(
+            &format!("TILE {} / PIXEL EDITOR", self.id),
+            24.0,
+            38.0,
+            26.0,
+            GREEN,
+        );
         if is_key_pressed(KeyCode::Escape) || button(24.0, 52.0, 90.0, "Cancel", false) {
             return Action::Cancel;
         }
@@ -114,7 +140,9 @@ impl Editor {
                 self.brush = self.image.get_pixel(x, y).0;
             } else if is_key_pressed(KeyCode::F) {
                 self.fill(x, y);
-            } else if is_mouse_button_down(MouseButton::Left) || is_mouse_button_down(MouseButton::Right) {
+            } else if is_mouse_button_down(MouseButton::Left)
+                || is_mouse_button_down(MouseButton::Right)
+            {
                 self.paint(x, y, is_mouse_button_down(MouseButton::Right));
             } else {
                 self.finish_stroke();
@@ -126,7 +154,13 @@ impl Editor {
             for x in 0..16 {
                 let px = canvas.x + x as f32 * size;
                 let py = canvas.y + y as f32 * size;
-                draw_rectangle(px, py, size, size, if (x + y) % 2 == 0 { GRAY } else { DARKGRAY });
+                draw_rectangle(
+                    px,
+                    py,
+                    size,
+                    size,
+                    if (x + y) % 2 == 0 { GRAY } else { DARKGRAY },
+                );
                 let [r, g, b, a] = self.image.get_pixel(x, y).0;
                 draw_rectangle(px, py, size, size, Color::from_rgba(r, g, b, a));
                 draw_rectangle_lines(px, py, size, size, 1.0, Color::new(0.0, 0.0, 0.0, 0.25));
@@ -143,7 +177,13 @@ impl Editor {
             if button(panel_x + 45.0, y, 40.0, "+", false) {
                 self.brush[i] = self.brush[i].saturating_add(step);
             }
-            draw_text(&format!("{name}: {}", self.brush[i]), panel_x + 95.0, y + 20.0, 17.0, WHITE);
+            draw_text(
+                &format!("{name}: {}", self.brush[i]),
+                panel_x + 95.0,
+                y + 20.0,
+                17.0,
+                WHITE,
+            );
         }
         let [r, g, b, a] = self.brush;
         draw_rectangle(panel_x, 278.0, 64.0, 48.0, GRAY);
@@ -154,8 +194,20 @@ impl Editor {
             self.image = RgbaImage::new(16, 16);
             self.finish_stroke();
         }
-        draw_text("Left paint / right erase / middle sample / F fill", 24.0, screen_height() - 42.0, 16.0, GREEN);
-        draw_text("Shift: fine RGBA adjustment. Apply saves one atlas history entry.", 24.0, screen_height() - 20.0, 16.0, WHITE);
+        draw_text(
+            "Left paint / right erase / middle sample / F fill",
+            24.0,
+            screen_height() - 42.0,
+            16.0,
+            GREEN,
+        );
+        draw_text(
+            "Shift: fine RGBA adjustment. Apply saves one atlas history entry.",
+            24.0,
+            screen_height() - 20.0,
+            16.0,
+            WHITE,
+        );
         Action::Continue
     }
 }
