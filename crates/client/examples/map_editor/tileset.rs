@@ -42,9 +42,21 @@ pub struct Extension {
 /// copied, never the full base BMP or the entire atlas.
 #[derive(Clone)]
 enum Edit {
-    Properties { id: u16, before: Properties, after: Properties },
-    Append { before_rows: u16, after_rows: u16, pixels: Vec<u8> },
-    Replace { id: u16, before: image::RgbaImage, after: image::RgbaImage },
+    Properties {
+        id: u16,
+        before: Properties,
+        after: Properties,
+    },
+    Append {
+        before_rows: u16,
+        after_rows: u16,
+        pixels: Vec<u8>,
+    },
+    Replace {
+        id: u16,
+        before: image::RgbaImage,
+        after: image::RgbaImage,
+    },
 }
 
 #[derive(Default)]
@@ -59,7 +71,12 @@ impl History {
         self.redo.clear();
     }
 
-    pub fn properties(&mut self, atlas: &mut Extension, id: u16, after: Properties) -> Result<(), &'static str> {
+    pub fn properties(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: Properties,
+    ) -> Result<(), &'static str> {
         let before = atlas.properties.get(&id).copied().unwrap_or_default();
         atlas.set_properties(id, after)?;
         if before != after {
@@ -68,25 +85,48 @@ impl History {
         Ok(())
     }
 
-    pub fn append(&mut self, atlas: &mut Extension, image: &image::RgbaImage) -> Result<(u16, u16), &'static str> {
+    pub fn append(
+        &mut self,
+        atlas: &mut Extension,
+        image: &image::RgbaImage,
+    ) -> Result<(u16, u16), &'static str> {
         let before_rows = atlas.rows;
         let (first, count) = atlas.append_sheet(image)?;
         let pixels = atlas.pixels[Extension::pixel_len(before_rows)..].to_vec();
-        self.record(Edit::Append { before_rows, after_rows: atlas.rows, pixels });
+        self.record(Edit::Append {
+            before_rows,
+            after_rows: atlas.rows,
+            pixels,
+        });
         Ok((first, count))
     }
 
-    pub fn replace(&mut self, atlas: &mut Extension, id: u16, after: &image::RgbaImage) -> Result<(), &'static str> {
+    pub fn replace(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: &image::RgbaImage,
+    ) -> Result<(), &'static str> {
         let before = atlas.tile_image(id)?;
         atlas.replace_tile(id, after)?;
         if before != *after {
-            self.record(Edit::Replace { id, before, after: after.clone() });
+            self.record(Edit::Replace {
+                id,
+                before,
+                after: after.clone(),
+            });
         }
         Ok(())
     }
 
-    pub fn undo(&mut self, atlas: &mut Extension, used: impl IntoIterator<Item = u16>) -> Result<bool, &'static str> {
-        let Some(edit) = self.undo.last() else { return Ok(false) };
+    pub fn undo(
+        &mut self,
+        atlas: &mut Extension,
+        used: impl IntoIterator<Item = u16>,
+    ) -> Result<bool, &'static str> {
+        let Some(edit) = self.undo.last() else {
+            return Ok(false);
+        };
         if let Edit::Append { before_rows, .. } = edit {
             let cutoff = FIRST_NATIVE + before_rows * COLUMNS;
             if used.into_iter().any(|id| id >= cutoff)
@@ -101,7 +141,9 @@ impl History {
     }
 
     pub fn redo(&mut self, atlas: &mut Extension) -> Result<bool, &'static str> {
-        let Some(edit) = self.redo.last() else { return Ok(false) };
+        let Some(edit) = self.redo.last() else {
+            return Ok(false);
+        };
         Self::apply(atlas, edit, true)?;
         self.undo.push(self.redo.pop().unwrap());
         Ok(true)
@@ -109,15 +151,27 @@ impl History {
 
     fn apply(atlas: &mut Extension, edit: &Edit, forward: bool) -> Result<(), &'static str> {
         match edit {
-            Edit::Properties { id, before, after } => atlas.set_properties(*id, if forward { *after } else { *before }),
-            Edit::Replace { id, before, after } => atlas.replace_tile(*id, if forward { after } else { before }),
-            Edit::Append { before_rows, after_rows, pixels } => {
+            Edit::Properties { id, before, after } => {
+                atlas.set_properties(*id, if forward { *after } else { *before })
+            }
+            Edit::Replace { id, before, after } => {
+                atlas.replace_tile(*id, if forward { after } else { before })
+            }
+            Edit::Append {
+                before_rows,
+                after_rows,
+                pixels,
+            } => {
                 if forward {
-                    if atlas.rows != *before_rows { return Err("Atlas history no longer matches"); }
+                    if atlas.rows != *before_rows {
+                        return Err("Atlas history no longer matches");
+                    }
                     atlas.pixels.extend_from_slice(pixels);
                     atlas.rows = *after_rows;
                 } else {
-                    if atlas.rows != *after_rows { return Err("Atlas history no longer matches"); }
+                    if atlas.rows != *after_rows {
+                        return Err("Atlas history no longer matches");
+                    }
                     atlas.pixels.truncate(Extension::pixel_len(*before_rows));
                     atlas.rows = *before_rows;
                 }
@@ -134,7 +188,8 @@ impl Extension {
         for row in 0..usize::from(TILE) {
             let from = ((usize::from(y) + row) * usize::from(WIDTH) + usize::from(x)) * 4;
             let to = row * usize::from(TILE) * 4;
-            image.as_mut()[to..to + usize::from(TILE) * 4].copy_from_slice(&self.pixels[from..from + usize::from(TILE) * 4]);
+            image.as_mut()[to..to + usize::from(TILE) * 4]
+                .copy_from_slice(&self.pixels[from..from + usize::from(TILE) * 4]);
         }
         Ok(image)
     }
@@ -153,7 +208,6 @@ impl Extension {
             Ok(("bmp", atlas.base_bmp))
         }
     }
-
     pub fn from_bmp(bytes: Vec<u8>) -> Result<Self, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 || !bytes.starts_with(b"BM") {
             return Err("Invalid BMP tileset");
@@ -201,7 +255,9 @@ impl Extension {
             for y in 0..tile {
                 for x in 0..tile {
                     let at = ((usize::from(dy) + y as usize) * usize::from(WIDTH)
-                        + usize::from(dx) + x as usize) * 4;
+                        + usize::from(dx)
+                        + x as usize)
+                        * 4;
                     self.pixels[at..at + 4].copy_from_slice(&image.get_pixel(sx + x, sy + y).0);
                 }
             }
@@ -372,7 +428,10 @@ mod tests {
         let blue = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]));
         history.append(&mut atlas, &red).unwrap();
         history.replace(&mut atlas, 256, &blue).unwrap();
-        let custom = Properties { collision: 2, ..Properties::default() };
+        let custom = Properties {
+            collision: 2,
+            ..Properties::default()
+        };
         history.properties(&mut atlas, 256, custom).unwrap();
         assert!(history.undo(&mut atlas, [256]).unwrap());
         assert!(!atlas.properties.contains_key(&256));
