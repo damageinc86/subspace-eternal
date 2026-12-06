@@ -735,7 +735,8 @@ mod tests {
         let mut map = TileMap::empty();
         let mut rows = [0; 16];
         rows[8] = 1 << 8;
-        map.set_native_collision(10, 10, NativeCollision(rows)).unwrap();
+        map.set_native_collision(10, 10, NativeCollision(rows))
+            .unwrap();
         let mut ship = Ship::spawn(&settings(), 164, 168);
         ship.vx = 10 * PX;
         assert!(move_axis(&mut ship, Axis::X, 1, 16, &map));
