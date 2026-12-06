@@ -192,6 +192,21 @@ fn fit_tab_name(name: &str, dirty: bool, width: f32, measure: impl Fn(&str) -> f
     }
 }
 
+// Emit contiguous solid spans instead of one rectangle per mask pixel.
+// A wider integer permits a run of all sixteen bits without overflow.
+fn mask_row_spans(row: u16) -> impl Iterator<Item = (u32, u32)> {
+    let mut bits = u32::from(row);
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let start = bits.trailing_zeros();
+        let length = (bits >> start).trailing_ones();
+        bits &= !(((1u32 << length) - 1) << start);
+        Some((start, length))
+    })
+}
+
 fn draw_status_text(text: &str, rect: Rect, color: Color) {
     let text = fit_status_text(text, rect.w.max(0.0), |s| {
         measure_text(s, None, 15, 1.0).width
@@ -3945,8 +3960,8 @@ async fn main() {
                 map_dirty = doc.encode_native() != saved_map;
                 checked_content_revision = revision;
             }
-            tab_dirty = map_dirty
-                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+            tab_dirty =
+                map_dirty || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
             tab_refresh = get_time() + 0.25;
         }
         let tab_name = tab_name.into_owned();
@@ -4109,17 +4124,15 @@ async fn main() {
                                 for id in ids {
                                     if let Some(mask) = atlas.collision_masks.get(&id) {
                                         let step = size / 16.0;
-                                        for yy in 0..16 {
-                                            for xx in 0..16 {
-                                                if mask.solid(xx, yy) {
-                                                    draw_rectangle(
-                                                        sx + xx as f32 * step,
-                                                        sy + yy as f32 * step,
-                                                        step,
-                                                        step,
-                                                        Color::new(1.0, 0.1, 0.05, 0.35),
-                                                    );
-                                                }
+                                        for (yy, &row) in mask.0.iter().enumerate() {
+                                            for (xx, length) in mask_row_spans(row) {
+                                                draw_rectangle(
+                                                    sx + xx as f32 * step,
+                                                    sy + yy as f32 * step,
+                                                    length as f32 * step,
+                                                    step,
+                                                    Color::new(1.0, 0.1, 0.05, 0.35),
+                                                );
                                             }
                                         }
                                     }
@@ -6601,6 +6614,22 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn collision_row_spans_preserve_every_mask_pattern() {
+        assert_eq!(mask_row_spans(0).count(), 0);
+        assert_eq!(mask_row_spans(u16::MAX).collect::<Vec<_>>(), [(0, 16)]);
+        for row in 0..=u16::MAX {
+            let mut reconstructed = 0u32;
+            for (start, length) in mask_row_spans(row) {
+                assert!(length > 0 && start + length <= 16);
+                let span = ((1u32 << length) - 1) << start;
+                assert_eq!(reconstructed & span, 0);
+                reconstructed |= span;
+            }
+            assert_eq!(reconstructed, u32::from(row));
+        }
+    }
 
     #[test]
     fn shortened_tabs_preserve_unsaved_marker_and_unicode() {
