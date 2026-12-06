@@ -20,7 +20,12 @@ pub struct Properties {
 
 impl Default for Properties {
     fn default() -> Self {
-        Self { collision: 0, order: 0, opacity: 255, material: 0 }
+        Self {
+            collision: 0,
+            order: 0,
+            opacity: 255,
+            material: 0,
+        }
     }
 }
 
@@ -38,13 +43,21 @@ impl Extension {
         if bytes.len() > 16 * 1024 * 1024 || !bytes.starts_with(b"BM") {
             return Err("Invalid BMP tileset");
         }
-        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Bmp);
-        if reader.into_dimensions().map_err(|_| "Invalid BMP dimensions")? != (u32::from(WIDTH), 160) {
+        let reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Bmp);
+        if reader
+            .into_dimensions()
+            .map_err(|_| "Invalid BMP dimensions")?
+            != (u32::from(WIDTH), 160)
+        {
             return Err("Legacy tileset must be 304 x 160 pixels");
         }
         image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
             .map_err(|_| "Invalid BMP pixels")?;
-        Ok(Self { base_bmp: bytes, ..Self::default() })
+        Ok(Self {
+            base_bmp: bytes,
+            ..Self::default()
+        })
     }
 
     fn pixel_len(rows: u16) -> usize {
@@ -68,11 +81,13 @@ impl Extension {
     }
 
     pub fn requires_etz(&self, used: impl IntoIterator<Item = u16>) -> bool {
-        used.into_iter().any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id))
+        used.into_iter()
+            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id))
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
-        if self.rows > MAX_ROWS || self.pixels.len() != Self::pixel_len(self.rows)
+        if self.rows > MAX_ROWS
+            || self.pixels.len() != Self::pixel_len(self.rows)
             || self.base_bmp.len() > 16 * 1024 * 1024
             || (!self.base_bmp.is_empty() && !self.base_bmp.starts_with(b"BM"))
             || self.properties.len() > 4096
@@ -87,7 +102,8 @@ impl Extension {
         out.extend_from_slice(&self.base_bmp);
         out.extend_from_slice(&self.pixels);
         for (&id, p) in &self.properties {
-            if !self.valid_tile(id) || p.collision > 2 || p.order > 2 || *p == Properties::default() {
+            if !self.valid_tile(id) || p.collision > 2 || p.order > 2 || *p == Properties::default()
+            {
                 return Err("Invalid ETZ property record");
             }
             out.extend_from_slice(&id.to_le_bytes());
@@ -111,14 +127,19 @@ impl Extension {
             if rows == 0 || bytes.len() - 8 != expected {
                 return Err("Invalid ETZ v1 pixel length");
             }
-            return Ok(Self { rows, pixels: bytes[8..].to_vec(), ..Self::default() });
+            return Ok(Self {
+                rows,
+                pixels: bytes[8..].to_vec(),
+                ..Self::default()
+            });
         }
         if version != 2 || bytes.len() < 14 {
             return Err("Unsupported ETZ version");
         }
         let bmp_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let count = usize::from(u16::from_le_bytes(bytes[12..14].try_into().unwrap()));
-        if bmp_size > 16 * 1024 * 1024 || count > 4096
+        if bmp_size > 16 * 1024 * 1024
+            || count > 4096
             || bytes.len() != 14 + bmp_size + expected + count * 7
         {
             return Err("Invalid ETZ payload length");
@@ -136,7 +157,9 @@ impl Extension {
         for record in bytes[end + expected..].chunks_exact(7) {
             let id = u16::from_le_bytes([record[0], record[1]]);
             let p = Properties {
-                collision: record[2], order: record[3], opacity: record[4],
+                collision: record[2],
+                order: record[3],
+                opacity: record[4],
                 material: u16::from_le_bytes([record[5], record[6]]),
             };
             if atlas.properties.contains_key(&id) || p == Properties::default() {
@@ -163,7 +186,12 @@ mod tests {
     #[test]
     fn property_only_atlas_and_usage_roundtrip() {
         let mut atlas = Extension::default();
-        let custom = Properties { collision: 2, order: 1, opacity: 170, material: 3 };
+        let custom = Properties {
+            collision: 2,
+            order: 1,
+            opacity: 170,
+            material: 3,
+        };
         atlas.set_properties(42, custom).unwrap();
         assert!(!atlas.requires_etz([1, 2, 3]));
         assert!(atlas.requires_etz([42]));
