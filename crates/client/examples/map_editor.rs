@@ -3090,8 +3090,18 @@ async fn main() {
         if !preview {
             draw_rectangle(left, 120.0, width, 24.0, CHROME);
             let tool_names = [
-                "Pencil", "Line", "Rectangle", "Fill", "Erase", "Selection",
-                "Solid rectangle", "Ellipse", "Solid ellipse", "Polygon", "Entity", "Sector",
+                "Pencil",
+                "Line",
+                "Rectangle",
+                "Fill",
+                "Erase",
+                "Selection",
+                "Solid rectangle",
+                "Ellipse",
+                "Solid ellipse",
+                "Polygon",
+                "Entity",
+                "Sector",
             ];
             draw_text(tool_names[usize::from(tool)], left + 8.0, 137.0, 15.0, INK);
             if matches!(tool, 0 | 4) {
