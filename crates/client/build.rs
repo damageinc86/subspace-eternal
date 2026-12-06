@@ -50,17 +50,18 @@ fn main() {
         "raptor_hangar_orange.png",
         "raptor_hangar_red.png",
     ] {
-        let path = fonts.join(name);
-        if let Ok(path) = path.canonicalize()
-            && path.is_file()
-        {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let _ = writeln!(
-                out,
-                "    ({name:?}, include_bytes!({:?})),",
-                path.display().to_string()
-            );
+        let Ok(path) = fonts.join(name).canonicalize() else {
+            continue;
+        };
+        if !path.is_file() {
+            continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
+        let _ = writeln!(
+            out,
+            "    ({name:?}, include_bytes!({:?})),",
+            path.display().to_string()
+        );
     }
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("editor_fonts.rs");
