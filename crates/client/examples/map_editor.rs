@@ -3277,7 +3277,9 @@ async fn main() {
                 && !focus_mode
                 && Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
                     .contains(pointer));
-        if preview || focus_mode || desktop_menu.is_some()
+        if preview
+            || focus_mode
+            || desktop_menu.is_some()
             || !is_mouse_button_down(MouseButton::Left)
         {
             undock_pending = None;
@@ -3304,17 +3306,17 @@ async fn main() {
                 (show_inspector && layers_open && !layers_floating)
                     .then(|| Rect::new(panel_x + 4.0, top, 260.0, 30.0)),
             ];
-            if let Some(id) = docked_headers.iter().position(|rect| {
-                rect.is_some_and(|header| header.contains(pointer))
-            }) {
+            if let Some(id) = docked_headers
+                .iter()
+                .position(|rect| rect.is_some_and(|header| header.contains(pointer)))
+            {
                 undock_pending = Some((id, pointer));
                 doc.end_stroke();
                 brush_active = false;
                 last_brush = None;
             }
         }
-        if let Some((id, _)) = undock_pending.filter(|(_, start)| pointer.distance(*start) >= 8.0)
-        {
+        if let Some((id, _)) = undock_pending.filter(|(_, start)| pointer.distance(*start) >= 8.0) {
             match id {
                 0 => {
                     navigator_floating = true;
