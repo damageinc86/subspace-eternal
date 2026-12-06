@@ -17,6 +17,8 @@ use std::path::Path;
 #[derive(Clone, Debug, Default)]
 pub struct Library {
     pub maps: BTreeMap<String, Vec<u8>>,
+    map_root: std::path::PathBuf,
+    native_maps: std::collections::BTreeSet<String>,
     pub ships: BTreeMap<String, String>,
     pub modes: BTreeMap<String, String>,
     /// File name (without `.crate`) -> crate text.
@@ -143,6 +145,7 @@ impl Library {
     /// lineup in the old `zones/local-svs.txt` moves into the SVS crate.
     pub fn load_from(dir: &Path) -> (Library, Vec<String>) {
         let mut l = Library::builtin();
+        l.map_root = dir.join("library/maps");
         let mut msgs = Vec::new();
         let mut each = |sub: &str, ext: &str, f: &mut dyn FnMut(String, Vec<u8>)| {
             let Ok(rd) = std::fs::read_dir(dir.join(sub)) else {
@@ -168,6 +171,12 @@ impl Library {
         each("library/maps", "lvl", &mut |n, b| {
             l.maps.insert(n, b);
         });
+        for extension in ["elv", "elvl"] {
+            each("library/maps", extension, &mut |n, b| {
+                l.native_maps.insert(n.clone());
+                l.maps.insert(n, b);
+            });
+        }
         each("library/ships", "conf", &mut |n, b| {
             l.ships.insert(n, text(b));
         });
@@ -239,6 +248,32 @@ impl Library {
             }
         }
         (l, msgs)
+    }
+
+    pub fn native_arena(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::native_arena::NativeArena>, String> {
+        let bytes = self
+            .maps
+            .get(name)
+            .ok_or_else(|| format!("map \"{name}\" is missing"))?;
+        if self.native_maps.contains(name) || crate::native_arena::is_native(bytes) {
+            let arena = crate::native_arena::NativeArena::load(bytes, &self.map_root)?;
+            arena.check_playable()?;
+            Ok(Some(arena))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn arena_map(&self, name: &str) -> Result<sim::map::TileMap, String> {
+        if let Some(arena) = self.native_arena(name)? {
+            Ok(arena.map)
+        } else {
+            sim::map::TileMap::from_lvl(&self.maps[name])
+                .map_err(|_| format!("map \"{name}\" can't be read"))
+        }
     }
 
     /// A picture pack by name.

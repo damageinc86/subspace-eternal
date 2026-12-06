@@ -1,0 +1,332 @@
+//! Native extended graphics: embedded PNGs and independent pixel placements.
+use std::collections::BTreeSet;
+
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ITEMS: usize = 65_536;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artwork {
+    pub name: String,
+    pub png: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub id: u32,
+    pub artwork: u32,
+    pub x: i32,
+    pub y: i32,
+    // 0 = below ships, 1 = above ships, 2 = unresolved legacy order.
+    pub order: u8,
+    pub opacity: u8,
+    pub solid: bool,
+    pub frames_x: u16,
+    pub frames_y: u16,
+    pub frame_time: u16,
+    pub legacy: Option<[u8; 10]>,
+    pub scale_x: u16,
+    pub scale_y: u16,
+    pub rotation: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Package {
+    pub artwork: Vec<Artwork>,
+    pub placements: Vec<Placement>,
+    // Original LVZ retained until all legacy semantics can be migrated.
+    pub source_lvz: Vec<u8>,
+}
+
+impl Package {
+    /// Import every PNG, including artwork not referenced by any placement.
+    /// Unresolved rendering semantics remain explicit rather than guessed.
+    pub fn import_lvz(bytes: &[u8]) -> Result<(Self, Vec<String>), String> {
+        let archive = crate::lvz::archive(bytes)?;
+        let mut package = Self {
+            source_lvz: bytes.to_vec(),
+            ..Self::default()
+        };
+        let mut warnings = Vec::new();
+        for (name, png) in archive.files {
+            if name.to_ascii_lowercase().ends_with(".png") {
+                package.add_png(name, png).map_err(str::to_owned)?;
+            } else {
+                warnings.push(format!("Non-PNG asset retained in original LVZ: {name}"));
+            }
+        }
+        for list in archive.lists {
+            for object in list.objects {
+                if object.id_and_kind & 1 == 0 {
+                    warnings.push(format!(
+                        "Screen object {} retained in original LVZ",
+                        object.id_and_kind >> 1
+                    ));
+                    continue;
+                }
+                let Some(picture) = list.pictures.get(usize::from(object.image)) else {
+                    warnings.push(format!(
+                        "Missing picture definition for object {}",
+                        object.id_and_kind >> 1
+                    ));
+                    continue;
+                };
+                let mut matches = package
+                    .artwork
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, art)| art.name.eq_ignore_ascii_case(&picture.name));
+                let Some((artwork, _)) = matches.next() else {
+                    warnings.push(format!("Missing embedded PNG: {}", picture.name));
+                    continue;
+                };
+                if matches.next().is_some() {
+                    warnings.push(format!("Ambiguous artwork name: {}", picture.name));
+                    continue;
+                }
+                let mut raw = [0u8; 10];
+                raw[..2].copy_from_slice(&object.id_and_kind.to_le_bytes());
+                raw[2..4].copy_from_slice(&object.x.to_le_bytes());
+                raw[4..6].copy_from_slice(&object.y.to_le_bytes());
+                raw[6] = object.image;
+                raw[7] = object.layer;
+                raw[8..].copy_from_slice(&object.time_and_mode.to_le_bytes());
+                package.placements.push(Placement {
+                    id: (package.placements.len() + 1) as u32,
+                    artwork: artwork as u32,
+                    x: i32::from(object.x),
+                    y: i32::from(object.y),
+                    order: 2,
+                    opacity: 255,
+                    solid: false,
+                    frames_x: picture.frames_x.max(1) as u16,
+                    frames_y: picture.frames_y.max(1) as u16,
+                    frame_time: picture.frame_time.max(0) as u16,
+                    legacy: Some(raw),
+                    scale_x: 100,
+                    scale_y: 100,
+                    rotation: 0,
+                });
+                warnings.push(format!("CLV{} object {}: confirm legacy coordinates, rendering order and activation mode", list.version, object.id_and_kind >> 1));
+            }
+        }
+        package.validate().map_err(str::to_owned)?;
+        Ok((package, warnings))
+    }
+
+    pub fn add_png(&mut self, name: String, png: Vec<u8>) -> Result<u32, &'static str> {
+        if self.artwork.len() >= MAX_ITEMS {
+            return Err("Too many artwork assets");
+        }
+        // Decode with the same resource limits as blueprint import.
+        super::blueprint::decode(&png).map_err(|_| "Invalid or oversized PNG")?;
+        let index = self.artwork.len() as u32;
+        self.artwork.push(Artwork { name, png });
+        if let Err(e) = self.validate() {
+            self.artwork.pop();
+            return Err(e);
+        }
+        Ok(index)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.artwork.len() > MAX_ITEMS || self.placements.len() > MAX_ITEMS {
+            return Err("Too many EGFX items");
+        }
+        let mut size = self.source_lvz.len();
+        for art in &self.artwork {
+            if art.name.is_empty()
+                || art.name.len() > 4096
+                || !art.png.starts_with(b"\x89PNG\r\n\x1a\n")
+            {
+                return Err("Invalid EGFX artwork");
+            }
+            size = size
+                .checked_add(art.png.len() + art.name.len() + 6)
+                .ok_or("EGFX size overflow")?;
+        }
+        if size > MAX_BYTES {
+            return Err("EGFX exceeds size limit");
+        }
+        let mut ids = BTreeSet::new();
+        for p in &self.placements {
+            if p.id == 0
+                || !ids.insert(p.id)
+                || p.artwork as usize >= self.artwork.len()
+                || p.order > 2
+                || p.frames_x == 0
+                || p.frames_y == 0
+                || !(1..=800).contains(&p.scale_x)
+                || !(1..=800).contains(&p.scale_y)
+                || p.rotation >= 360
+                || (p.order == 2 && p.legacy.is_none())
+            {
+                return Err("Invalid EGFX placement");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        self.validate()?;
+        let mut out = b"EGFX".to_vec();
+        out.extend_from_slice(&2u16.to_le_bytes());
+        put32(&mut out, self.artwork.len() as u32);
+        put32(&mut out, self.placements.len() as u32);
+        put32(&mut out, self.source_lvz.len() as u32);
+        for art in &self.artwork {
+            out.extend_from_slice(&(art.name.len() as u16).to_le_bytes());
+            put32(&mut out, art.png.len() as u32);
+            out.extend_from_slice(art.name.as_bytes());
+            out.extend_from_slice(&art.png);
+        }
+        for p in &self.placements {
+            put32(&mut out, p.id);
+            put32(&mut out, p.artwork);
+            out.extend_from_slice(&p.x.to_le_bytes());
+            out.extend_from_slice(&p.y.to_le_bytes());
+            out.extend_from_slice(&[p.order, p.opacity, u8::from(p.solid)]);
+            for v in [p.frames_x, p.frames_y, p.frame_time] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in [p.scale_x, p.scale_y, p.rotation] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.push(u8::from(p.legacy.is_some()));
+            if let Some(raw) = p.legacy {
+                out.extend_from_slice(&raw);
+            }
+        }
+        out.extend_from_slice(&self.source_lvz);
+        if out.len() > MAX_BYTES {
+            return Err("EGFX exceeds size limit");
+        }
+        Ok(out)
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() > MAX_BYTES || !bytes.starts_with(b"EGFX") {
+            return Err("Invalid EGFX header or size");
+        }
+        let mut r = &bytes[4..];
+        let version = read16(&mut r)?;
+        if !matches!(version, 1 | 2) {
+            return Err("Unsupported EGFX version");
+        }
+        let images = read32(&mut r)? as usize;
+        let objects = read32(&mut r)? as usize;
+        let source_size = read32(&mut r)? as usize;
+        if images > MAX_ITEMS || objects > MAX_ITEMS {
+            return Err("Too many EGFX items");
+        }
+        let mut package = Self::default();
+        for _ in 0..images {
+            let name_size = usize::from(read16(&mut r)?);
+            let png_size = read32(&mut r)? as usize;
+            let name = std::str::from_utf8(take(&mut r, name_size)?)
+                .map_err(|_| "Invalid artwork name")?
+                .to_owned();
+            let png = take(&mut r, png_size)?.to_vec();
+            package.artwork.push(Artwork { name, png });
+        }
+        for _ in 0..objects {
+            let id = read32(&mut r)?;
+            let artwork = read32(&mut r)?;
+            let x = read32(&mut r)? as i32;
+            let y = read32(&mut r)? as i32;
+            let properties = take(&mut r, 3)?;
+            let frames_x = read16(&mut r)?;
+            let frames_y = read16(&mut r)?;
+            let frame_time = read16(&mut r)?;
+            let (scale_x, scale_y, rotation) = if version == 2 {
+                (read16(&mut r)?, read16(&mut r)?, read16(&mut r)?)
+            } else {
+                (100, 100, 0)
+            };
+            let legacy = match take(&mut r, 1)?[0] {
+                0 => None,
+                1 => Some(take(&mut r, 10)?.try_into().unwrap()),
+                _ => return Err("Invalid legacy marker"),
+            };
+            if properties[2] > 1 {
+                return Err("Invalid collision marker");
+            }
+            package.placements.push(Placement {
+                id,
+                artwork,
+                x,
+                y,
+                order: properties[0],
+                opacity: properties[1],
+                solid: properties[2] != 0,
+                frames_x,
+                frames_y,
+                frame_time,
+                legacy,
+                scale_x,
+                scale_y,
+                rotation,
+            });
+        }
+        package.source_lvz = take(&mut r, source_size)?.to_vec();
+        if !r.is_empty() {
+            return Err("Unexpected EGFX trailing data");
+        }
+        package.validate()?;
+        Ok(package)
+    }
+}
+
+fn put32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn take<'a>(r: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
+    let data = r.get(..n).ok_or("Truncated EGFX")?;
+    *r = &r[n..];
+    Ok(data)
+}
+
+fn read16(r: &mut &[u8]) -> Result<u16, &'static str> {
+    Ok(u16::from_le_bytes(take(r, 2)?.try_into().unwrap()))
+}
+
+fn read32(r: &mut &[u8]) -> Result<u32, &'static str> {
+    Ok(u32::from_le_bytes(take(r, 4)?.try_into().unwrap()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_invalid_reference() {
+        let mut p = Package {
+            artwork: vec![Artwork {
+                name: "gate.png".into(),
+                png: b"\x89PNG\r\n\x1a\n".to_vec(),
+            }],
+            placements: vec![Placement {
+                id: 1,
+                artwork: 0,
+                x: -20,
+                y: 123,
+                order: 2,
+                opacity: 255,
+                solid: false,
+                frames_x: 2,
+                frames_y: 1,
+                frame_time: 50,
+                legacy: Some([3; 10]),
+                scale_x: 150,
+                scale_y: 75,
+                rotation: 90,
+            }],
+            source_lvz: b"CONT".to_vec(),
+        };
+        let bytes = p.encode().unwrap();
+        assert_eq!(Package::parse(&bytes).unwrap(), p);
+        assert!(Package::parse(&bytes[..bytes.len() - 1]).is_err());
+        p.placements[0].artwork = 1;
+        assert!(p.encode().is_err());
+    }
+}

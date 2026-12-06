@@ -2,7 +2,7 @@
 //! flag room, found the way zero's `TrenchWars::BuildFlagroom` finds it
 //! (plushmonkey's zero, MIT).
 
-use sim::map::{TileMap, MAP_TILES};
+use sim::map::TileMap;
 
 /// The flag room: where the base's flags are, the tile just below its
 /// entrance, and every tile counted as inside it.
@@ -20,7 +20,6 @@ impl FlagRoom {
     }
 }
 
-const N: i64 = MAP_TILES;
 const MAX_FLOOD_DISTANCE: i32 = 100;
 const MAX_DOOR_TRAVERSE: i32 = 2;
 const CORRIDOR_INCLUSION: i32 = 6;
@@ -112,9 +111,10 @@ fn corridor_type(map: &TileMap, x: i64, y: i64, center: bool) -> Corridor {
 /// breadth-first flood from the flags' average, at most 100 tiles deep and
 /// two doors through, capped at side corridors and curved at the roof.
 pub fn flag_room(map: &TileMap) -> Option<FlagRoom> {
+    let edge = map.edge();
     let mut flags = Vec::new();
-    for y in 0..N {
-        for x in 0..N {
+    for y in 0..edge {
+        for x in 0..edge {
             if map.get(x, y) == 170 {
                 flags.push((x, y));
             }
@@ -133,16 +133,16 @@ pub fn flag_room(map: &TileMap) -> Option<FlagRoom> {
         (fx - MAX_FLOOD_DISTANCE as i64..=fx + MAX_FLOOD_DISTANCE as i64)
             .any(|x| is_door(map, x, y) && (y - fy).abs() < 20 && (x - fx).abs() < 40)
     });
-    let mut seen = vec![false; (N * N) as usize];
+    let mut seen = vec![false; (edge * edge) as usize];
     let mut tiles = Vec::new();
     let mut visit = |x: i64, y: i64, seen: &mut Vec<bool>| {
-        if (0..N).contains(&x) && (0..N).contains(&y) && !seen[(y * N + x) as usize] {
-            seen[(y * N + x) as usize] = true;
+        if (0..edge).contains(&x) && (0..edge).contains(&y) && !seen[(y * edge + x) as usize] {
+            seen[(y * edge + x) as usize] = true;
             tiles.push((x, y));
         }
     };
     let visited = |x: i64, y: i64, seen: &Vec<bool>| {
-        !(0..N).contains(&x) || !(0..N).contains(&y) || seen[(y * N + x) as usize]
+        !(0..edge).contains(&x) || !(0..edge).contains(&y) || seen[(y * edge + x) as usize]
     };
     // (x, y, depth, doors passed, corridors passed)
     let mut queue = std::collections::VecDeque::new();

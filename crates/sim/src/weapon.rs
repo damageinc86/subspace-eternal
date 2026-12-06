@@ -761,10 +761,28 @@ fn integrate(map: &TileMap, w: &mut Weapon, gravity: i16) -> Outcome {
         if tile == TILE_WEAPON_KILLER {
             return Outcome::TimedOut;
         }
-        if tile == TILE_THOR_KILLER
-            || tile == TILE_WEAPON_SOLID
-            || map.is_solid_for(tx, ty, w.frequency)
-        {
+        let wall = if map.has_native_collision() {
+            // Traverse every crossed pixel along this axis. Native masks can
+            // be thinner than a weapon's movement in one tick.
+            let (start, end, cross) = if axis == 0 {
+                (prev, w.x, w.y)
+            } else {
+                (prev, w.y, w.x)
+            };
+            let start = start.div_euclid(UNITS_PER_PIXEL);
+            let end = end.div_euclid(UNITS_PER_PIXEL);
+            let cross = cross.div_euclid(UNITS_PER_PIXEL);
+            (start.min(end)..=start.max(end)).any(|p| {
+                let (x, y) = if axis == 0 { (p, cross) } else { (cross, p) };
+                let tile = map.get(x.div_euclid(16), y.div_euclid(16));
+                tile == TILE_THOR_KILLER
+                    || tile == TILE_WEAPON_SOLID
+                    || map.is_pixel_solid_for(x, y, w.frequency)
+            })
+        } else {
+            map.is_solid_for(tx, ty, w.frequency)
+        };
+        if tile == TILE_THOR_KILLER || tile == TILE_WEAPON_SOLID || wall {
             if axis == 0 {
                 w.x = prev;
                 w.vx = -w.vx;
@@ -886,6 +904,36 @@ mod tests {
             weapons.tick(map, arena, targets, &mut out, &mut Vec::new());
         }
         out
+    }
+
+    #[test]
+    fn native_projectiles_sweep_thin_walls_without_blocking_clear_pixels() {
+        use crate::map::NativeCollision;
+        let mut map = TileMap::empty();
+        let mut rows = [0; 16];
+        rows[8] = 1 << 8;
+        map.set_native_collision(10, 10, NativeCollision(rows))
+            .unwrap();
+        let mut weapon = Weapon {
+            kind: bullet(0),
+            x: 164 * UNITS_PER_PIXEL,
+            y: 168 * UNITS_PER_PIXEL,
+            vx: 10 * UNITS_PER_PIXEL,
+            vy: 0,
+            owner: 0,
+            frequency: 0,
+            remaining_ticks: 100,
+            age: 1,
+        };
+        assert!(matches!(
+            integrate(&map, &mut weapon, 0),
+            Outcome::WallExplosion
+        ));
+        assert_eq!(weapon.x, 164 * UNITS_PER_PIXEL);
+        weapon.y = 164 * UNITS_PER_PIXEL;
+        weapon.vx = 10 * UNITS_PER_PIXEL;
+        assert!(matches!(integrate(&map, &mut weapon, 0), Outcome::Continue));
+        assert_eq!(weapon.x, 174 * UNITS_PER_PIXEL);
     }
 
     #[test]

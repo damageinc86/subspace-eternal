@@ -1,15 +1,14 @@
 //! Finding a way around walls (A*), with room for the ship's radius.
 
 use crate::reach::{ship_line_clear, Reach, STEPS};
-use sim::map::{TileMap, MAP_TILES};
+use sim::map::TileMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-
-const N: usize = MAP_TILES as usize;
 
 /// A* over tiles, reusing its buffers between searches.
 pub struct Pathfinder {
     radius_px: i64,
+    edge: usize,
     cost: Vec<u32>,
     from: Vec<u32>,
     seen: Vec<u32>,
@@ -32,9 +31,10 @@ impl Pathfinder {
     pub fn new(radius_px: i64) -> Self {
         Self {
             radius_px,
-            cost: vec![0; N * N],
-            from: vec![0; N * N],
-            seen: vec![0; N * N],
+            edge: 0,
+            cost: Vec::new(),
+            from: Vec::new(),
+            seen: Vec::new(),
             generation: 0,
             open: BinaryHeap::new(),
             max_tiles: 60_000,
@@ -53,8 +53,17 @@ impl Pathfinder {
         from: (u16, u16),
         to: (u16, u16),
     ) -> Option<Vec<(u16, u16)>> {
-        if !reach.connected(from, to) {
+        let edge = reach.edge();
+        if edge != map.edge() as usize || !reach.connected(from, to) {
             return None;
+        }
+        if self.edge != edge {
+            self.edge = edge;
+            self.cost.resize(edge * edge, 0);
+            self.from.resize(edge * edge, 0);
+            self.seen.clear();
+            self.seen.resize(edge * edge, 0);
+            self.generation = 0;
         }
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
@@ -62,9 +71,9 @@ impl Pathfinder {
             self.generation = 1;
         }
         let g = self.generation;
-        let idx = |t: (u16, u16)| t.1 as usize * N + t.0 as usize;
+        let idx = |t: (u16, u16)| t.1 as usize * edge + t.0 as usize;
         let h = |i: usize| {
-            let (x, y) = ((i % N) as i64, (i / N) as i64);
+            let (x, y) = ((i % edge) as i64, (i / edge) as i64);
             let (dx, dy) = ((x - to.0 as i64).abs(), (y - to.1 as i64).abs());
             // Weighted (x2): slightly longer paths, far fewer tiles searched.
             (2 * (10 * dx.max(dy) + 4 * dx.min(dy))) as u32
@@ -90,7 +99,7 @@ impl Pathfinder {
             if f > self.cost[i] + h(i) {
                 continue; // stale entry
             }
-            let (x, y) = ((i % N) as i32, (i / N) as i32);
+            let (x, y) = ((i % edge) as i32, (i / edge) as i32);
             for (dx, dy) in STEPS {
                 let (nx, ny) = (x + dx, y + dy);
                 if !reach.fits(nx, ny) || reach.doors_at(nx, ny) & map.doors_closed != 0 {
@@ -99,7 +108,7 @@ impl Pathfinder {
                 if dx != 0 && dy != 0 && !(reach.fits(x + dx, y) && reach.fits(x, y + dy)) {
                     continue;
                 }
-                let j = ny as usize * N + nx as usize;
+                let j = ny as usize * edge + nx as usize;
                 let c = self.cost[i] + if dx != 0 && dy != 0 { 14 } else { 10 };
                 if self.seen[j] != g || c < self.cost[j] {
                     self.seen[j] = g;
@@ -116,7 +125,7 @@ impl Pathfinder {
         let mut i = goal;
         while i != s {
             i = self.from[i] as usize;
-            tiles.push(((i % N) as u16, (i / N) as u16));
+            tiles.push(((i % edge) as u16, (i / edge) as u16));
         }
         tiles.reverse();
         Some(self.smooth(map, reach, &tiles))
@@ -145,6 +154,38 @@ impl Pathfinder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_pathfinder_resizes_and_routes_around_collision_masks() {
+        use super::*;
+        use sim::map::NativeCollision;
+        let mut map = TileMap::empty();
+        map.set_native_edge(512).unwrap();
+        for y in 0..512 {
+            if !(250..=260).contains(&y) {
+                map.set_native_collision(256, y, NativeCollision::SOLID)
+                    .unwrap();
+            }
+        }
+        let reach = Reach::build(&map, 14);
+        assert_eq!(reach.edge(), 512);
+        assert!(!reach.fits(512, 100));
+        assert!(!reach.fits(256, 200));
+        let mut path = Pathfinder::new(14);
+        let route = path.find(&map, &reach, (240, 240), (270, 240)).unwrap();
+        assert_eq!(route.first(), Some(&(240, 240)));
+        assert_eq!(route.last(), Some(&(270, 240)));
+        assert!(route.iter().all(|&(x, y)| x < 512 && y < 512));
+        assert!(route.windows(2).all(|w| {
+            let px = |p: (u16, u16)| (i64::from(p.0) * 16, i64::from(p.1) * 16);
+            ship_line_clear(&map, px(w[0]), px(w[1]), 14)
+        }));
+        let legacy = TileMap::empty();
+        let legacy_reach = Reach::build(&legacy, 14);
+        assert!(path
+            .find(&legacy, &legacy_reach, (600, 600), (610, 610))
+            .is_some());
+    }
+
     use super::*;
     use crate::reach::{line_clear, tests::maze, Reach};
     use sim::map::TileMap;

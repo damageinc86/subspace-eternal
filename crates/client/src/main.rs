@@ -25,6 +25,7 @@ mod library;
 mod lighting;
 mod lvz;
 mod mode_details;
+mod native_arena;
 mod options;
 mod radar;
 mod settings_screen;
@@ -214,6 +215,38 @@ fn new_game(
     game
 }
 
+// The scene and base palette come from the same validated snapshot as
+// simulation geometry. If scene preparation fails, never fly invisible walls.
+fn prepare_scene(
+    game: &mut Game,
+    library: &library::Library,
+) -> (Option<native_arena::Scene>, Texture2D) {
+    if let Some(arena) = game.native_arena.take() {
+        let bytes = arena.base_tileset_bytes();
+        match native_arena::Scene::new(arena) {
+            Ok(scene) => return (Some(scene), texture(&art::tileset_for(&bytes))),
+            Err(e) => {
+                let kind = game.kind();
+                let failed_zone = game.zone_name().to_owned();
+                *game = Game::with(
+                    TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid"),
+                    kind,
+                    None,
+                );
+                game.bot_notices.push(format!(
+                    "Cannot enter {failed_zone}: {e}; returned to the built-in test arena"
+                ));
+                return (None, texture(&art::tileset_for(MAP_BYTES)));
+            }
+        }
+    }
+    let bytes = game
+        .zone
+        .as_ref()
+        .map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
+    (None, texture(&art::tileset_for(bytes)))
+}
+
 /// Which screen is showing: the hangar, the join screen, or the game.
 enum Screen {
     Hangar(Box<hangar::Hangar>),
@@ -262,7 +295,6 @@ async fn main() {
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
     let art = Art::load(MAP_BYTES);
-    let mut tiles_tex = texture(&art.tiles);
     let ships_tex = texture(&art.ships);
     let nightwasp_tex = texture(&art.nightwasp);
     let object_tex: Vec<Texture2D> = art.objects.iter().map(|s| texture(&s.image)).collect();
@@ -327,9 +359,7 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
-    if let Some((_, c)) = &game.zone {
-        tiles_tex = texture(&art::tileset_for(&library.maps[&c.map]));
-    }
+    let (mut native_scene, mut tiles_tex) = prepare_scene(&mut game, &library);
     game.bot_notices
         .extend(library_notes.into_iter().map(|n| format!("Library: {n}")));
     let mut menu = ui::MenuBar::new(
@@ -734,12 +764,7 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         game = new_game(&zones, zone_index, &library, j.ship(), None);
-                        // The zone's own tileset and radar picture.
-                        let bytes = game
-                            .zone
-                            .as_ref()
-                            .map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
-                        tiles_tex = texture(&art::tileset_for(bytes));
+                        (native_scene, tiles_tex) = prepare_scene(&mut game, &library);
                         radar.forget();
                         effects = combat::Effects::default();
                         menu.set_mode(ui::BarMode::Game);
@@ -936,7 +961,11 @@ async fn main() {
         if show_graphics {
             draw_stars(cam);
         }
-        draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        if let Some(scene) = &native_scene {
+            scene.draw(game.map(), &tiles_tex, cam, game.tick, false);
+        } else {
+            draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        }
         // Settings > Video > Light effects: walls lit by weapons and effects.
         let light_strength = if show_graphics {
             options.lighting as f32 / 100.0
@@ -963,7 +992,13 @@ async fn main() {
             &lights,
             light_strength,
             |x, y| to_screen(cam, x, y),
-            || draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips),
+            || {
+                if let Some(scene) = &native_scene {
+                    scene.draw(game.map(), &tiles_tex, cam, game.tick, false);
+                } else {
+                    draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+                }
+            },
         );
         draw_objects(&game, &art, &object_tex, cam);
         draw_flags(&game, &art, &object_tex, cam);
@@ -984,7 +1019,11 @@ async fn main() {
             options.names,
         );
         effects.draw(&game, &art, &effect_tex, cam, true);
-        draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
+        if let Some(scene) = &native_scene {
+            scene.draw(game.map(), &tiles_tex, cam, game.tick, true);
+        } else {
+            draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
+        }
         view::ui_layer();
         // The developer read-out (speed, tile, keys) only on request
         // (owner, 2026-11-29: not for players).

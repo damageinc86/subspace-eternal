@@ -75,10 +75,54 @@ pub const TILE_WEAPON_SOLID: u8 = 191;
 /// Tile id that stops thors too.
 pub const TILE_THOR_KILLER: u8 = 242;
 
+/// Optional per-cell native collision, independent of the legacy tile ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeCollision(pub [u16; 16]);
+
+impl NativeCollision {
+    pub const PASSABLE: Self = Self([0; 16]);
+    pub const SOLID: Self = Self([u16::MAX; 16]);
+
+    pub fn any(self) -> bool {
+        self.0.iter().any(|&row| row != 0)
+    }
+
+    pub fn pixel(self, x: usize, y: usize) -> bool {
+        x < 16 && y < 16 && self.0[y] & (1 << x) != 0
+    }
+
+    /// Union independent collision contributions from multiple native layers.
+    pub fn union(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+}
+
 /// A full-size map. Coordinates outside the map count as solid walls.
+/// Authored native spawn, using a specific frequency or any frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeSpawn {
+    pub id: u32,
+    pub x: u16,
+    pub y: u16,
+    pub frequency: Option<u16>,
+}
+
+/// Named native region, available to mode and bot logic. Bounds are inclusive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSector {
+    pub id: u32,
+    pub min: (u16, u16),
+    pub max: (u16, u16),
+    pub name: String,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
+    native_sectors: Vec<NativeSector>,
+    native_spawns: Vec<NativeSpawn>,
     tiles: Vec<u8>,
+    native_edge: i64,
+    native_collision: std::collections::BTreeMap<usize, NativeCollision>,
     /// Records for multi-tile objects (asteroids, stations, wormholes), as
     /// placed in the file (top-left corner).
     pub objects: Vec<MapObject>,
@@ -106,6 +150,10 @@ impl TileMap {
     pub fn empty() -> Self {
         Self {
             tiles: vec![0; (MAP_TILES * MAP_TILES) as usize],
+            native_edge: MAP_TILES,
+            native_spawns: Vec::new(),
+            native_sectors: Vec::new(),
+            native_collision: std::collections::BTreeMap::new(),
             objects: Vec::new(),
             bricks: Vec::new(),
             doors_closed: 0xFF,
@@ -185,9 +233,146 @@ impl TileMap {
         }
     }
 
+    /// Limit a native arena to its local 512 or 1024 tile coordinates.
+    /// This is not used when loading ordinary LVL maps.
+    pub fn set_native_sectors(
+        &mut self,
+        mut sectors: Vec<NativeSector>,
+    ) -> Result<(), &'static str> {
+        sectors.sort_by_key(|s| s.id);
+        if sectors.iter().any(|s| {
+            s.id == 0
+                || s.min.0 > s.max.0
+                || s.min.1 > s.max.1
+                || i64::from(s.max.0) >= self.native_edge
+                || i64::from(s.max.1) >= self.native_edge
+                || s.name.is_empty()
+                || s.name.len() > 255
+        }) || sectors.windows(2).any(|w| w[0].id == w[1].id)
+        {
+            return Err("Invalid native sector");
+        }
+        self.native_sectors = sectors;
+        Ok(())
+    }
+
+    /// Resolve the most specific named sector, then lowest stable ID.
+    pub fn native_sector_at(&self, x: i64, y: i64) -> Option<&NativeSector> {
+        self.native_sectors
+            .iter()
+            .filter(|s| {
+                (i64::from(s.min.0)..=i64::from(s.max.0)).contains(&x)
+                    && (i64::from(s.min.1)..=i64::from(s.max.1)).contains(&y)
+            })
+            .min_by_key(|s| {
+                (
+                    u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1),
+                    s.id,
+                )
+            })
+    }
+
+    pub fn native_spawns(&self) -> &[NativeSpawn] {
+        &self.native_spawns
+    }
+
+    pub fn set_native_spawns(&mut self, mut spawns: Vec<NativeSpawn>) -> Result<(), &'static str> {
+        spawns.sort_by_key(|s| s.id);
+        if spawns.iter().any(|s| {
+            s.id == 0 || i64::from(s.x) >= self.native_edge || i64::from(s.y) >= self.native_edge
+        }) || spawns.windows(2).any(|w| w[0].id == w[1].id)
+        {
+            return Err("Invalid native spawn marker");
+        }
+        self.native_spawns = spawns;
+        Ok(())
+    }
+
+    pub fn set_native_edge(&mut self, edge: i64) -> Result<(), &'static str> {
+        if !matches!(edge, 512 | 1024) {
+            return Err("Unsupported native arena size");
+        }
+        self.native_edge = edge;
+        Ok(())
+    }
+
+    pub fn set_native_collision(
+        &mut self,
+        x: i64,
+        y: i64,
+        mask: NativeCollision,
+    ) -> Result<(), &'static str> {
+        if !(0..self.native_edge).contains(&x) || !(0..self.native_edge).contains(&y) {
+            return Err("Native collision outside arena");
+        }
+        let i = Self::index(x, y).ok_or("Native collision outside map")?;
+        self.native_collision.insert(i, mask);
+        Ok(())
+    }
+
+    /// Add a solid native contribution without discarding an existing
+    /// explicit passable override or freezing dynamic legacy objects.
+    pub fn add_native_collision(
+        &mut self,
+        x: i64,
+        y: i64,
+        mask: NativeCollision,
+    ) -> Result<(), &'static str> {
+        if !(0..self.native_edge).contains(&x) || !(0..self.native_edge).contains(&y) {
+            return Err("Native collision outside arena");
+        }
+        let i = Self::index(x, y).ok_or("Native collision outside map")?;
+        if matches!(self.tiles[i], 162..=169 | 191..=255) {
+            return Err("Native collision overlaps a legacy door or special tile");
+        }
+        let base = self.native_collision.get(&i).copied().unwrap_or_else(|| {
+            if tile_is_solid(self.tiles[i]) {
+                NativeCollision::SOLID
+            } else {
+                NativeCollision::PASSABLE
+            }
+        });
+        self.native_collision.insert(i, base.union(mask));
+        Ok(())
+    }
+
+    /// Playable arena edge in tiles; legacy arenas retain 1024.
+    pub fn edge(&self) -> i64 {
+        self.native_edge
+    }
+
+    pub fn has_native_collision(&self) -> bool {
+        !self.native_collision.is_empty() || self.native_edge != MAP_TILES
+    }
+
+    /// Exact integer pixel query for native collision consumers. Legacy
+    /// doors and team bricks remain governed by their existing rules.
+    pub fn is_pixel_solid_for(&self, x: i64, y: i64, frequency: u16) -> bool {
+        let (tx, ty) = (x.div_euclid(16), y.div_euclid(16));
+        if !(0..self.native_edge).contains(&tx) || !(0..self.native_edge).contains(&ty) {
+            return true;
+        }
+        let i = Self::index(tx, ty).unwrap();
+        let solid = self.native_collision.get(&i).map_or_else(
+            || self.is_solid(tx, ty),
+            |mask| mask.pixel(x.rem_euclid(16) as usize, y.rem_euclid(16) as usize),
+        );
+        solid
+            || self
+                .bricks
+                .iter()
+                .any(|b| b.x == tx && b.y == ty && b.frequency != frequency)
+    }
+
     /// Whether the tile blocks ships. Outside the map is always solid.
+    /// Tile-level consumers conservatively treat any occupied mask pixel
+    /// as a solid tile; exact consumers may use the pixel query instead.
     pub fn is_solid(&self, x: i64, y: i64) -> bool {
+        if !(0..self.native_edge).contains(&x) || !(0..self.native_edge).contains(&y) {
+            return true;
+        }
         match Self::index(x, y) {
+            Some(i) if self.native_collision.contains_key(&i) => self.native_collision[&i].any(),
             Some(i) => match self.tiles[i] {
                 id @ 162..=169 => self.doors_closed >> (id - 162) & 1 != 0,
                 id => tile_is_solid(id),
@@ -223,6 +408,35 @@ impl TileMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_collision_is_explicit_and_legacy_default_is_unchanged() {
+        let mut map = TileMap::empty();
+        map.set(4, 5, 1);
+        assert!(!map.has_native_collision());
+        assert!(map.is_pixel_solid_for(64, 80, 0));
+        let mut rows = [0; 16];
+        rows[0] = 1;
+        map.set_native_collision(4, 5, NativeCollision(rows))
+            .unwrap();
+        assert!(map.has_native_collision());
+        assert!(map.is_solid(4, 5));
+        assert!(map.is_pixel_solid_for(64, 80, 0));
+        assert!(!map.is_pixel_solid_for(65, 80, 0));
+        map.set_native_collision(4, 5, NativeCollision::PASSABLE)
+            .unwrap();
+        assert!(!map.is_solid(4, 5));
+        map.set_native_edge(512).unwrap();
+        assert!(map.is_solid(512, 0));
+        assert!(map.is_pixel_solid_for(8192, 0, 0));
+        assert!(map
+            .set_native_collision(512, 0, NativeCollision::SOLID)
+            .is_err());
+        assert_eq!(
+            NativeCollision(rows).union(NativeCollision::SOLID),
+            NativeCollision::SOLID
+        );
+    }
 
     #[test]
     fn solidity_table() {

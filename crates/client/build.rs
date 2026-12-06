@@ -34,6 +34,52 @@ fn main() {
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("licensed_art.rs");
     std::fs::write(dest, out).unwrap();
+
+    // Accept prepared sheets in fonts/ or the owner's original PNGs at
+    // the root of the private artwork repository. Never copy them into
+    // the public source tree.
+    let fonts = art.join("fonts");
+    println!("cargo:rerun-if-changed={}", fonts.display());
+    let mut out = String::from("pub const FILES: &[(&str, &[u8])] = &[\n");
+    for (name, original) in [
+        ("shrtfont.png", "shrtfont.png"),
+        ("hugefont.png", "hugefont.png"),
+        ("raptor_hangar_silver.png", "Raptor_Hangar_Silver_Large.png"),
+        (
+            "raptor_hangar_green.png",
+            "Raptor_Hangar_Neon_Green_Large.png",
+        ),
+        (
+            "raptor_hangar_gold.png",
+            "Raptor_Hangar_Gold_Large_Sheet.png",
+        ),
+        ("raptor_hangar_violet.png", "Raptor_Hangar_Violet_Large.png"),
+        (
+            "raptor_hangar_orange.png",
+            "Raptor_Hangar_Original_Orange_Large.png",
+        ),
+        ("raptor_hangar_red.png", "Raptor_Hangar_Red_Large.png"),
+    ] {
+        let prepared = fonts.join(name);
+        let source = art.join(original);
+        println!("cargo:rerun-if-changed={}", prepared.display());
+        println!("cargo:rerun-if-changed={}", source.display());
+        let Some(path) = [prepared, source]
+            .into_iter()
+            .find(|path| path.is_file())
+            .and_then(|path| path.canonicalize().ok())
+        else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "    ({name:?}, include_bytes!({:?})),",
+            path.display().to_string()
+        );
+    }
+    out.push_str("];\n");
+    let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("editor_fonts.rs");
+    std::fs::write(dest, out).unwrap();
 }
 
 fn find_hangar(art: &Path) -> Option<PathBuf> {

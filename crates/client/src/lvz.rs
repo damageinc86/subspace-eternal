@@ -59,20 +59,63 @@ fn coordinate(v: u16) -> (Anchor, i16) {
     (anchor, (v as i16) >> 4)
 }
 
-/// Read a `.lvz` file.
-pub fn import(bytes: &[u8]) -> Result<Imported, String> {
+/// Unfiltered archive data for map artwork import. Raw placement fields
+/// retain their original bit patterns until the renderer interprets them.
+#[derive(Debug)]
+pub struct Archive {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub lists: Vec<ObjectList>,
+}
+
+#[derive(Debug)]
+pub struct ObjectList {
+    // Read by the map editor's conversion report, not the screen-pack importer.
+    #[allow(dead_code)]
+    pub version: u8,
+    pub objects: Vec<RawObject>,
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Debug)]
+pub struct RawObject {
+    pub id_and_kind: u16,
+    pub x: u16,
+    pub y: u16,
+    pub image: u8,
+    pub layer: u8,
+    pub time_and_mode: u16,
+}
+
+#[derive(Debug)]
+pub struct Picture {
+    pub frames_x: i16,
+    pub frames_y: i16,
+    pub frame_time: i16,
+    pub name: String,
+}
+
+/// Read all archive sections, including unreferenced artwork and map objects.
+pub fn archive(bytes: &[u8]) -> Result<Archive, String> {
     let mut r = Reader { b: bytes, at: 0 };
     if r.take(4)? != b"CONT" {
         return Err("not a .lvz file".into());
     }
     let sections = r.u32()?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut objects_data = None;
+    let mut lists = Vec::new();
+    let mut total = 0usize;
+    if sections > 65_536 {
+        return Err("Too many LVZ sections".into());
+    }
     for _ in 0..sections {
         if r.take(4)? != b"CONT" {
             return Err("a section is damaged".into());
         }
         let size = r.u32()? as usize;
+        total = total.checked_add(size).ok_or("LVZ size overflow")?;
+        if total > 256 * 1024 * 1024 || size > 64 * 1024 * 1024 {
+            return Err("LVZ exceeds decompression limits".into());
+        }
         let time = r.u32()?;
         let packed = r.u32()? as usize;
         let name = r.name()?;
@@ -84,40 +127,87 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
             Err(_) if packed == size => data.to_vec(),
             Err(_) => return Err(format!("\"{name}\" can't be unpacked")),
         };
+        if data.len() != size {
+            return Err(format!("LVZ section size mismatch: {name}"));
+        }
         if name.is_empty() && time == 0 {
-            objects_data = Some(data);
+            lists.push(parse_list(&data)?);
         } else {
             files.push((name, data));
         }
     }
-    let data = objects_data.ok_or("the file has no picture list")?;
-    let mut r = Reader { b: &data, at: 0 };
+    Ok(Archive { files, lists })
+}
+
+fn parse_list(data: &[u8]) -> Result<ObjectList, String> {
+    let mut r = Reader { b: data, at: 0 };
     let magic = r.take(4)?;
     if magic != b"CLV1" && magic != b"CLV2" {
         return Err("the picture list is damaged".into());
     }
     let object_count = r.u32()?;
     let picture_count = r.u32()?;
+    let version = magic[3] - b'0';
     let mut raw = Vec::new();
     for _ in 0..object_count {
         let id = r.u16()?;
         let (x, y) = (r.u16()?, r.u16()?);
         let b = r.take(4)?;
-        raw.push((id, x, y, b[0], b[1], u16::from_le_bytes([b[2], b[3]])));
+        raw.push(RawObject {
+            id_and_kind: id,
+            x,
+            y,
+            image: b[0],
+            layer: b[1],
+            time_and_mode: u16::from_le_bytes([b[2], b[3]]),
+        });
     }
     let mut pictures = Vec::new();
     for _ in 0..picture_count {
         let (fx, fy, ft) = (r.u16()? as i16, r.u16()? as i16, r.u16()? as i16);
-        pictures.push((fx, fy, ft, r.name()?));
+        pictures.push(Picture {
+            frames_x: fx,
+            frames_y: fy,
+            frame_time: ft,
+            name: r.name()?,
+        });
     }
+    Ok(ObjectList {
+        version,
+        objects: raw,
+        pictures,
+    })
+}
+
+/// Read a legacy screen-picture pack, preserving the existing game-mode API.
+pub fn import(bytes: &[u8]) -> Result<Imported, String> {
+    let Archive {
+        mut files,
+        mut lists,
+    } = archive(bytes)?;
+    let list = lists.pop().ok_or("the file has no picture list")?;
     let mut objects = Vec::new();
     let mut map_objects_skipped = 0;
-    for (id, x, y, image, layer, time) in raw {
+    for RawObject {
+        id_and_kind: id,
+        x,
+        y,
+        image,
+        layer,
+        time_and_mode: time,
+    } in list.objects
+    {
         if id & 1 != 0 {
             map_objects_skipped += 1;
             continue;
         }
-        let Some((fx, fy, ft, picture)) = pictures.get(image as usize) else {
+        let Some(Picture {
+            frames_x: fx,
+            frames_y: fy,
+            frame_time: ft,
+            name: picture,
+        }) = list.pictures.get(image as usize)
+        else {
             return Err(format!("picture {id} uses a picture that isn't there"));
         };
         let (x_anchor, x) = coordinate(x);
@@ -161,6 +251,40 @@ mod tests {
         .last()
         .unwrap()
         .to_owned()
+    }
+
+    #[test]
+    fn archive_retains_unreferenced_files_and_map_records() {
+        fn section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+            out.extend_from_slice(b"CONT");
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+            out.extend_from_slice(data);
+        }
+        let mut bytes = b"CONT".to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        section(&mut bytes, "unused.png", b"art");
+        let mut list = b"CLV2".to_vec();
+        list.extend_from_slice(&1u32.to_le_bytes());
+        list.extend_from_slice(&1u32.to_le_bytes());
+        for value in [3u16, 123, 456] {
+            list.extend_from_slice(&value.to_le_bytes());
+        }
+        list.extend_from_slice(&[0, 2, 0, 0]);
+        for value in [1u16, 1, 0] {
+            list.extend_from_slice(&value.to_le_bytes());
+        }
+        list.extend_from_slice(b"unused.png\0");
+        section(&mut bytes, "", &list);
+        let archive = archive(&bytes).unwrap();
+        assert_eq!(archive.files[0].0, "unused.png");
+        assert_eq!(archive.lists[0].version, 2);
+        assert_eq!(archive.lists[0].objects[0].id_and_kind, 3);
+        assert_eq!(archive.lists[0].objects[0].x, 123);
+        assert_eq!(archive.lists[0].objects[0].y, 456);
     }
 
     #[test]

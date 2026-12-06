@@ -1002,3 +1002,99 @@ Open:
 
 Next session: `docs/HANDOFF-banner.md` (banners, and a turret graphic issue
 the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
+
+## 2026-12-05 — Map editor foundation (review branch)
+
+- Added a standalone Macroquad example with legacy LVL record editing, the game's tileset and font, paint/erase/pick, pan/zoom and per-cell undo/redo.
+- Added byte-preservation and editing tests; no local Rust toolchain, so build and visual verification remain pending.
+- Next: independent review, safe save workflow, object footprint validation and Engineering integration. See `docs/HANDOFF-map-editor.md`.
+- Owner requires feature branches and open pull requests for independent review; no automatic merging.
+
+## 2026-12-05 — Map editor roadmap extension
+
+- Owner approved advanced tools, native map architecture, autotiling, procedural generation, image conversion and gameplay-aware validation roadmap.
+- Added line, outline rectangle, flood fill, multi-cell undo/redo and a seeded mirrored room/corridor generator with preview/confirm/cancel and basic floor connectivity check.
+- Pending: CI and visual review; native schema, autotiling, image import, advanced validation, safe object editing and hangar integration. PR #1 remains draft and unmerged.
+
+## 2026-12-05 — Map editor workspace follow-up
+
+- Owner verified the foundation editor compiles and launches on Windows; basic tools and procedural insertion worked in local testing.
+- Follow-up: blank 1024 startup, bounded 512/1024 documents, centered 512 legacy export, center-preserving resize that rejects cropping or imported legacy records, right-docked 19x10 palette, separate numeric legacy IDs, clickable tools, grid toggle and separate full-canvas generation preview with independent second document.
+- Limitations: two document slots only; generator is an in-window workspace, not a separate OS window; no native format or extended graphical IDs yet; resize clears history and only uses center anchor. Export uses the existing command-line output path and refuses overwrites. Generation checks floor connectivity only; no ship clearance. New code requires CI and owner testing. No simulation changes.
+- Follow-up PR targets feature/map-editor-foundation, not main; keep open for independent review.
+
+## 2026-12-05 — Eternal formats
+
+- Owner approved .elv, .etz, .epf, .eob, .egm, .ear, .ezn, .ebt; icons deferred. Added provisional ELV v1 envelope, native canvas size, payload CRC, open/save and separate LVL export. See docs/ETERNAL-FORMATS.md. Tests written, validation pending; native layers and extended IDs not implemented. PR #2 remains unmerged.
+
+## 2026-12-05 — Map editor asset architecture correction
+
+Owner clarified that ordinary tilesets stay BMP; ETZ is retained only for maps using additional tiles or custom tile properties through Extended Tileset. Legacy LVZ imports belong to an independent Extended Graphics browser and convert to native EGFX on native save. Record this ruling in DESIGN before further implementation. Existing ETZ atlas and ELV v5 association code need revision, not deletion. EGFX codec, full LVZ import, artwork placement/properties, and automatic BMP/ETZ selection remain pending. PR #2 remains draft and unmerged.
+
+Owner ruling: the official Eternal Level filename extension is `.elvl` (replacing prototype `.elv`). Continue reading earlier `.elv` files; new native saves use `.elvl`. Binary magic is unchanged.
+
+Owner ruling (2026-12-05): a map is an arena in Subspace Eternal. Remove `.ear` from the planned file ecosystem; `.elvl` is the arena document. Keep zone organization and gameplay configurations distinct. No separate arena file or duplicate map definition is required.
+
+Owner ruling (2026-12-05): use `.ebot` for Eternal Bot files, replacing the reserved `.ebt` extension. Preserve existing bot configuration compatibility; native migration remains subject to implementation and review.
+
+## 2026-12-05 — Extended asset authoring (PR #2)
+
+- The last confirmed green Windows/Linux baseline is 4728aa4 (run 47586706526). Subsequent transformations, ELVL v6 associations, coordinated sidecar saves, ETZ v2, and tile-property UI await new CI and graphical review.
+- EGFX imports legacy LVZ archives and PNGs, retains source LVZ and raw placement fields, and supports a paginated browser, independent placements, opacity, animation, center rotation, scaling, selection, and placement history. Legacy activation and rendering interpretation remain unresolved; runtime rendering/collision are pending.
+- ELVL v6 stores a relative EGFX reference. Native Save As writes required sidecars without overwriting existing files; failed writes attempt rollback. Missing dependencies block saving. Ordinary BMPs remain BMP; ETZ v2 is selected when an extended tile ID or a used custom tile property requires it. Tile property inspector supports collision, order, opacity, and material; reset removes override. Per-document tileset state is isolated. Tile-property edits do not yet have undo/redo.
+- Next: CI corrections, tileset creation/import and property undo, actual rendering and collision integration, full graphical review, Hangar integration, and documentation. Do not merge PR #2 automatically.
+
+## 2026-12-05 — Native arena runtime integration
+
+- Last confirmed green Windows/Linux baseline: 242b5f1, workflow 47589379288. Subsequent ETZ v3 animation, v4 material definitions, v5 collision masks, composite artwork, native collision compilation, swept ship/projectile collision, and EGFX collision remain under CI verification. Latest preceding failed workflow 47590789864 stopped at rustfmt.
+- The runtime now shares editor codecs via native_arena.rs, validates relative BMP/ETZ/EGFX/EOB dependencies (including symlink escape and size checks), compiles native tile and EGFX collision, and discovers .elvl and older .elv maps in library/maps. Zone checks and game creation call the shared loader. Native files take precedence over legacy files with the same library stem; .elvl takes precedence over .elv. Native base tileset bytes are used for the existing renderer.
+- Safety gate: only 1024-square legacy-compatible native arenas may enter gameplay until native rendering, 512-square spawning, entities/sectors and objects are supported. No claim of graphical or runtime verification yet. Next: native runtime render data and above/below-ship passes, small-map spawn/radar, CI fixes and end-to-end testing. Main untouched; PR #2 remains draft.
+
+## Legacy collision upgrade — 2026-12-05
+
+Owner requested native collision benefits for existing LVLs without changing map structure. Added silhouette candidate scan, batch undo/redo, preview with tile-by-tile inclusion and direct non-overwriting ELVL conversion. Existing collision overrides and special legacy semantics are preserved. Custom masks trigger ETZ; no-mask conversion retains the existing BMP rules. CI and graphical verification pending.
+
+- Owner refinement: replaced the collision-specific review wizard with a single **Update .lvl to .elvl** main-toolbar action. Automatically upgrade the full ordinary wall palette, including unused angled tiles; save an ELVL and associated ETZ when custom masks exist, otherwise BMP. Preserve original files and enable all native editing capabilities without requiring further edits. CI verification pending.
+
+- Native in-place Save now publishes new immutable sidecar revisions before replacing ELVL; existing assets remain untouched. Active native paths are recorded on open, conversion and Save As, and retained independently per tab. Added save rollback tests. Latest preceding CI run 47594223295 failed at formatting; applied matching corrections, remaining formatting and compilation verification pending.
+
+- Added native spawn markers and named sectors to the simulation map, connected native loading and deterministic spawn selection, and added editor labels and bot sector reports. Regression cases cover blocked markers and overlapping regions. Previous object workspace baseline passed Linux fmt/clippy/tests (47594828591); newer object browser formatting corrections applied. Current changes pending CI; reserved entity/environment semantics remain gated.
+
+## 2026-12-06 — Map Engineering typography checkpoint (PR #2)
+
+Owner-confirmed remaining roadmap, in order:
+
+1. Original Subspace bitmap fonts — in progress. Short (384 x 128, 8 x 8 cells) and Huge (768 x 384, 16 x 24 cells) loaders and bounded coordinate readout exist; functional UI coverage and visual checks remain.
+2. Raptor Hangar header fonts — in progress. Six 1257 x 78 sheets supplied by owner. Variable-width uppercase heading renderer, green active workspace titles, silver panel headings and fallback font implemented. Main editor and secondary tileset/object/property/file workspace titles are connected. Other colors supported by loader; their semantic assignments remain open. Actual font assets still need placement in art/fonts before visual verification.
+3. Visual refinement — pending.
+4. Performance optimization — pending.
+5. Interactive Windows testing — pending.
+6. Hangar integration — pending.
+
+- `tools/import_editor_fonts.py` accepts the original PNG/WebP names (including (1) suffix), checks dimensions, removes black/near-black backgrounds, and writes PNGs into the ignored art/fonts directory by default. Use Python with Pillow installed. Keep original artwork and licensing separate from the source branch; the image files have not yet been uploaded. The editor remains usable with fallback typography.
+- Commit f0d6893 adds heading coverage to secondary workspaces after fixing the punctuation-coordinate compilation error in 1bb9ffa. CI and interactive rendering are not yet confirmed for this checkpoint.
+- Continue PR #2 on feature/map-editor-workspace. Do not create a new branch, merge automatically, or mark either font task complete without asset and visual verification.
+
+## 2026-12-06 — Embedded typography and workspace refinement (PR #2)
+
+Current roadmap status (supersedes the earlier typography checkpoint):
+
+1. Original Subspace bitmap fonts — implemented; mandatory embedded artwork tests pass. Original Short and Huge PNGs reside in the private artwork repository; visual verification remains open.
+2. Raptor Hangar header fonts — implemented; all six original PNGs are embedded and pass mandatory image-decoding tests. Silver panel headings and green workspace titles retain the owner-approved scheme. Visual verification remains open.
+3. Visual refinement — in progress. Responsive desktop menus, contextual toolbar and status bar, Unicode-safe filename truncation preserving unsaved indicators, and unified dockable panel header styling. Header chrome changes in caa5d2c await CI and graphical review.
+4. Performance optimization — pending.
+5. Interactive Windows testing — pending, including visual verification of both font families, narrow layouts, docking, resizing, and middle-button canvas pan.
+6. Hangar integration — pending.
+
+- Artwork transfer blocker resolved: the owner uploaded all eight original PNGs to the root of the private artwork repository. Build-time aliases support those originals or prepared PNGs in art/fonts; no artwork was committed to the public code repository. CI requires embedded assets when the private-art token is available. Help > Font status reports actual loaded sheet counts.
+- Confirmed Windows/Linux CI: 436c300 passed mandatory font asset verification; 893aaa2 passed all checks including the document-tab and contextual toolbar regressions (run 47629338747).
+- Keep the existing PR #2 draft and feature/map-editor-workspace branch. Main is not to be merged automatically.
+
+## 2026-12-06 — Performance implementation checkpoint (PR #2)
+
+- Implemented change-driven Navigator caching; exact document dirty comparisons keyed by content revision; collision mask row-span batching; sparse low-zoom rendering with dense fallback; tileset dirty-state caching; shared EGFX serialization; cached placement order and pre-decode offscreen culling.
+- Last confirmed full Windows/Linux baseline at this checkpoint: 0af7439 (Navigator caching, run 47629990889). Linux passed asset caching and EGFX regression tests at 47dcd8f; Windows and newer code remain under verification. Formatting corrections applied to offscreen culling. Do not infer frame-rate improvements from operation counts.
+- Opt-in CPU diagnostic (synthetic 1024-square arena, no licensed assets or GPU needed):
+  `cargo test --release -p client --example map_editor benchmark_editor_cpu_paths -- --ignored --nocapture`
+  Reports dense vs cached sparse occupancy iteration and serialization vs content revision checks, with exact result assertions. It is not a GPU benchmark or an end-to-end rendering comparison.
+- Remaining: bounded texture cache management, final CI, interactive Windows review (including middle mouse pan, font rendering, docking, low zoom, native/legacy saves), then Hangar integration. Keep PR #2 draft and main untouched.

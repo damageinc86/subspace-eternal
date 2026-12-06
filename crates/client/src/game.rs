@@ -47,6 +47,8 @@ pub struct Game {
     pub mode_out: Vec<modes::Out>,
     /// The zone crate this game came from and its file name, if any.
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
+    /// Validated native snapshot; moved into the scene before gameplay.
+    pub native_arena: Option<crate::native_arena::NativeArena>,
     /// While spectating: the player we watch (chosen with Tab from the
     /// roster's tick), whose view the screen, radar and sounds use.
     pub watched: Option<u16>,
@@ -83,9 +85,13 @@ impl Game {
         kind: ShipKind,
         near: Option<(i64, i64)>,
     ) -> Result<Self, String> {
-        crate::zonecrate::check(c, lib)?;
-        let map = TileMap::from_lvl(&lib.maps[&c.map])
-            .map_err(|_| format!("map \"{}\" can't be read", c.map))?;
+        let native = lib.native_arena(&c.map)?;
+        let map = if let Some(arena) = &native {
+            arena.map.clone()
+        } else {
+            lib.arena_map(&c.map)?
+        };
+        crate::zonecrate::check_with_map(c, lib, &map)?;
         let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
         let mode = lib.mode(&c.mode)?;
         let mut world = World::new(map);
@@ -124,6 +130,7 @@ impl Game {
             .map(|p| format!("Zone crate: {p}"))
             .collect();
         g.zone = Some((file.to_owned(), c.clone()));
+        g.native_arena = native;
         Ok(g)
     }
 
@@ -177,6 +184,7 @@ impl Game {
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
             zone: None,
+            native_arena: None,
             watched: None,
             spawn_override: None,
             roam: None,
@@ -269,7 +277,7 @@ impl Game {
         if dx != 0 || dy != 0 {
             self.watched = None;
             let step = (Self::ROAM_SPEED * dt * if fast { 2.5 } else { 1.0 }) as i64;
-            let edge = (sim::map::MAP_TILES * 16 - 1) * 1000;
+            let edge = (self.world.map.edge() * 16 - 1) * 1000;
             view.x = (view.x + i64::from(dx) * step).clamp(0, edge);
             view.y = (view.y + i64::from(dy) * step).clamp(0, edge);
         }
@@ -467,7 +475,17 @@ fn merge_pressed(a: Input, b: Input) -> Input {
 /// original rules in `sim::spawn`.)
 pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
     let r = (settings.radius_pixels() + 16) * UNITS_PER_PIXEL;
-    for ring in 0i64..512 {
+    let edge = map.edge();
+    let near = if map.has_native_collision() {
+        (near.0.clamp(0, edge - 1), near.1.clamp(0, edge - 1))
+    } else {
+        near
+    };
+    for ring in 0i64..(if map.has_native_collision() {
+        edge
+    } else {
+        512
+    }) {
         for dy in -ring..=ring {
             for dx in -ring..=ring {
                 if dx.abs() != ring && dy.abs() != ring {
@@ -482,7 +500,7 @@ pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
             }
         }
     }
-    Ship::spawn(settings, 512 * 16, 512 * 16)
+    Ship::spawn(settings, map.edge() * 8, map.edge() * 8)
 }
 
 #[cfg(test)]

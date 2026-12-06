@@ -456,6 +456,7 @@ const BUILT_IN_SHIPS: &[u8] = include_bytes!("../../../assets/graphics/ships.bm2
 const BUILT_IN_NIGHTWASP: &[u8] = include_bytes!("../../../assets/graphics/nightwasp.png");
 /// The pictures the game draws with.
 pub struct Art {
+    #[allow(dead_code)] // Retained for art loading tests and editor consumers.
     pub tiles: Rgba,
     pub tiles_source: Source,
     pub ships: Rgba,

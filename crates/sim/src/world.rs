@@ -1122,7 +1122,7 @@ impl World {
             }
             if !end_done {
                 let n = (end.0 + step.0, end.1 + step.1);
-                if n.0 < 1024 && n.1 < 1024 && free(&self.map, n.0, n.1) {
+                if n.0 < self.map.edge() && n.1 < self.map.edge() && free(&self.map, n.0, n.1) {
                     end = n;
                     count += 1;
                 } else {

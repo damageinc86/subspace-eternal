@@ -87,14 +87,28 @@ pub fn write(c: &ZoneCrate) -> String {
 /// Whether the crate can be entered with this library: every piece there
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
-    let map = lib
-        .maps
-        .get(&c.map)
-        .ok_or_else(|| format!("map \"{}\" is missing", c.map))?;
-    let tiles =
-        sim::map::TileMap::from_lvl(map).map_err(|_| format!("map \"{}\" can't be read", c.map))?;
+    let tiles = lib.arena_map(&c.map)?;
+    check_with_map(c, lib, &tiles)
+}
+
+/// Reuse the validated snapshot actually entering the world rather than
+/// opening its sidecars again between validation and gameplay.
+pub fn check_with_map(
+    c: &ZoneCrate,
+    lib: &Library,
+    tiles: &sim::map::TileMap,
+) -> Result<(), String> {
     if !lib.ships.contains_key(&c.ships) {
         return Err(format!("ship settings \"{}\" are missing", c.ships));
+    }
+    if crate::native_arena::is_native(&lib.maps[&c.map]) {
+        let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
+        let radius = sim::settings::ShipSettings::all_from_cfg(&cfg)
+            .iter()
+            .map(sim::settings::ShipSettings::radius_pixels)
+            .max()
+            .unwrap_or(14);
+        crate::native_arena::NativeArena::check_spawn(tiles, radius)?;
     }
     let mode = lib.mode(&c.mode)?;
     if let Some(g) = &mode.graphics {
@@ -106,7 +120,7 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
         }
     }
     if mode.needs_flags() {
-        let flags = (0..1024).any(|y| (0..1024).any(|x| tiles.get(x, y) == 170));
+        let flags = (0..tiles.edge()).any(|y| (0..tiles.edge()).any(|x| tiles.get(x, y) == 170));
         if !flags {
             return Err(format!(
                 "mode \"{}\" needs flags, and map \"{}\" has none",

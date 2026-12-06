@@ -105,19 +105,24 @@ impl Greens {
         if a.prize_delay <= 0 || self.counter < a.prize_delay as u32 {
             return;
         }
+        let edge = map.edge() as u32;
         let extent = (a.minimum_virtual as i64 + a.upgrade_virtual as i64 * player_count as i64)
-            .clamp(3, 1024) as u32;
+            .clamp(3, i64::from(edge)) as u32;
         let mut rng = VieRng::new(seed);
         for _ in 0..a.prize_hide_count {
             let rx = rng.next();
             let ry = rng.next();
-            let x = ((rx % (extent - 2)) + 1 + (1024 - extent) / 2) as i64;
-            let y = ((ry % (extent - 2)) + 1 + (1024 - extent) / 2) as i64;
+            let x = ((rx % (extent - 2)) + 1 + (edge - extent) / 2) as i64;
+            let y = ((ry % (extent - 2)) + 1 + (edge - extent) / 2) as i64;
             let prize_id = crate::prize::generate_prize_id(arena, &mut rng, true);
             let range = (a.prize_max_exist as i32 - a.prize_min_exist as i32).max(0) as u32;
             let duration = rng.next() % (range + 1) + a.prize_min_exist as u32;
             // Prize 0 (all weights zero) places nothing, as in the reference.
-            if prize_id != 0 && self.list.len() < max && map.get(x, y) == 0 {
+            if prize_id != 0
+                && self.list.len() < max
+                && map.get(x, y) == 0
+                && (!map.has_native_collision() || !map.is_solid(x, y))
+            {
                 self.list.push(Green {
                     x,
                     y,
