@@ -90,13 +90,16 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 8]> {
-    let values: Vec<f32> = text
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 11]> {
+    let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
         .collect::<Result<_, _>>()
         .ok()?;
-    let values: [f32; 8] = values.try_into().ok()?;
+    if values.len() == 8 {
+        values.extend([0.0, 150.0, 240.0]);
+    }
+    let values: [f32; 11] = values.try_into().ok()?;
     values
         .iter()
         .all(|value| value.is_finite())
@@ -825,6 +828,8 @@ async fn main() {
         inspector_width = values[5].clamp(414.0, 700.0);
         inspector_open = values[6] != 0.0;
         focus_mode = values[7] != 0.0;
+        layers_floating = values[8] != 0.0;
+        layers_position = vec2(values[9], values[10]);
     }
     let mut saved_preferences = String::new();
     let mut save_as_path: Option<String> = None;
@@ -3098,9 +3103,13 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if !navigator_resize && !inspector_resize && navigator_move.is_none() {
+        if !navigator_resize
+            && !inspector_resize
+            && navigator_move.is_none()
+            && layers_move.is_none()
+        {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3109,6 +3118,9 @@ async fn main() {
                 inspector_width,
                 u8::from(inspector_open),
                 u8::from(focus_mode),
+                u8::from(layers_floating),
+                layers_position.x,
+                layers_position.y,
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -3260,9 +3272,7 @@ async fn main() {
             if let Some(offset) = layers_move {
                 layers_position = vec2(mouse.0, mouse.1) + offset;
             }
-            layers_position.x = layers_position
-                .x
-                .clamp(left, (panel_x - 400.0).max(left));
+            layers_position.x = layers_position.x.clamp(left, (panel_x - 400.0).max(left));
             layers_position.y = layers_position
                 .y
                 .clamp(top, (screen_height() - 164.0).max(top));
@@ -3271,11 +3281,12 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = layers_blocks_canvas || show_navigator
-            && navigator_floating
-            && (navigator_move.is_some()
-                || Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0)
-                    .contains(vec2(mouse.0, mouse.1)));
+        let navigator_blocks_canvas = layers_blocks_canvas
+            || show_navigator
+                && navigator_floating
+                && (navigator_move.is_some()
+                    || Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0)
+                        .contains(vec2(mouse.0, mouse.1)));
         let height = (screen_height() - top - 50.0).max(0.0);
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
@@ -4143,7 +4154,10 @@ async fn main() {
                             extension
                                 .as_ref()
                                 .and_then(|a| a.material_for_tile(native_id))
-                                .map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
+                                .map_or_else(
+                                    || format!("Native ID {native_id}"),
+                                    |m| m.name.clone(),
+                                )
                         } else {
                             format!("Native ID {native_id}")
                         },
@@ -5651,7 +5665,11 @@ mod save_tests {
 
     #[test]
     fn workspace_preferences_reject_invalid_values() {
-        assert!(parse_workspace_preferences("1 200 0 180 230 414 1 0").is_some());
+        let old = parse_workspace_preferences("1 200 0 180 230 414 1 0").unwrap();
+        assert_eq!(&old[8..], &[0.0, 150.0, 240.0]);
+        let new = parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400").unwrap();
+        assert_eq!(&new[8..], &[1.0, 300.0, 400.0]);
+        assert!(parse_workspace_preferences("1 200 0 180 230 414 1 0 1 NaN 400").is_none());
         assert!(parse_workspace_preferences("1 200").is_none());
         assert!(parse_workspace_preferences("1 NaN 0 180 230 414 1 0").is_none());
         assert!(parse_workspace_preferences("1 inf 0 180 230 414 1 0").is_none());
