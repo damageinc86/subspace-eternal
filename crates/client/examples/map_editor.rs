@@ -90,7 +90,7 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 17]> {
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 18]> {
     let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
@@ -105,7 +105,10 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 17]> {
     if values.len() == 14 {
         values.extend([0.0, 1.0, 2.0]);
     }
-    let values: [f32; 17] = values.try_into().ok()?;
+    if values.len() == 17 {
+        values.push(20.0);
+    }
+    let values: [f32; 18] = values.try_into().ok()?;
     let mut order = [values[14], values[15], values[16]];
     order.sort_by(f32::total_cmp);
     if order != [0.0, 1.0, 2.0] {
@@ -830,6 +833,8 @@ async fn main() {
     let mut palette_floating = false;
     let mut palette_position = vec2(150.0, 360.0);
     let mut palette_move = None;
+    let mut palette_pitch = 20.0f32;
+    let mut palette_resize = false;
     // Back to front: Navigator, Tileset, Layers.
     let mut panel_order = [0usize, 1, 2];
     let mut inspector_width = 414.0f32;
@@ -852,6 +857,7 @@ async fn main() {
         layers_position = vec2(values[9], values[10]);
         palette_floating = values[11] != 0.0;
         palette_position = vec2(values[12], values[13]);
+        palette_pitch = values[17].clamp(20.0, 32.0);
         panel_order = [
             values[14] as usize,
             values[15] as usize,
@@ -3135,9 +3141,10 @@ async fn main() {
             && navigator_move.is_none()
             && layers_move.is_none()
             && palette_move.is_none()
+            && !palette_resize
         {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3155,6 +3162,7 @@ async fn main() {
                 panel_order[0],
                 panel_order[1],
                 panel_order[2],
+                palette_pitch,
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -3235,6 +3243,8 @@ async fn main() {
         let floating_extent = (navigator_width - 20.0)
             .min((panel_x - left - 20.0).max(0.0))
             .min((screen_height() - top - 90.0).max(0.0));
+        let palette_width = 20.0 + 19.0 * palette_pitch;
+        let palette_height = 94.0 + 14.0 * palette_pitch;
         let floating_resize_handle = Rect::new(
             navigator_position.x + floating_extent - 15.0,
             navigator_position.y + floating_extent - 2.0,
@@ -3251,7 +3261,7 @@ async fn main() {
                 .take_while(|&&id| id != 0)
                 .any(|&id| match id {
                     1 if palette_floating && !focus_mode => {
-                        Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)
+                        Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)
                             .contains(vec2(mouse.0, mouse.1))
                     }
                     2 if layers_floating && !focus_mode => {
@@ -3318,7 +3328,7 @@ async fn main() {
                 )
             }),
             (palette_floating && !preview && !focus_mode)
-                .then(|| Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)),
+                .then(|| Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)),
             (layers_floating && !preview && !focus_mode)
                 .then(|| Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)),
         ];
@@ -3386,8 +3396,36 @@ async fn main() {
         {
             palette_move = None;
         }
+        if !is_mouse_button_down(MouseButton::Left)
+            || !show_floating_palette
+            || desktop_menu.is_some()
+        {
+            palette_resize = false;
+        }
+        let palette_handle = Rect::new(
+            palette_position.x + palette_width - 18.0,
+            palette_position.y + palette_height - 18.0,
+            18.0,
+            18.0,
+        );
+        if show_floating_palette
+            && panel_owner == Some(1)
+            && desktop_menu.is_none()
+            && palette_handle.contains(vec2(mouse.0, mouse.1))
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            palette_resize = true;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+        }
+        if palette_resize {
+            palette_pitch = ((mouse.0 - palette_position.x - 20.0) / 19.0)
+                .round()
+                .clamp(20.0, 32.0);
+        }
         if show_floating_palette {
-            let header = Rect::new(palette_position.x, palette_position.y, 400.0, 26.0);
+            let header = Rect::new(palette_position.x, palette_position.y, palette_width, 26.0);
             if desktop_menu.is_none()
                 && panel_owner == Some(1)
                 && header.contains(vec2(mouse.0, mouse.1))
@@ -3401,14 +3439,14 @@ async fn main() {
             if let Some(offset) = palette_move {
                 palette_position = vec2(mouse.0, mouse.1) + offset;
             }
-            palette_position.x = palette_position.x.clamp(left, (panel_x - 400.0).max(left));
+            palette_position.x = palette_position.x.clamp(left, (panel_x - palette_width).max(left));
             palette_position.y = palette_position
                 .y
-                .clamp(top, (screen_height() - 426.0).max(top));
+                .clamp(top, (screen_height() - palette_height - 52.0).max(top));
         }
         let palette_blocks_canvas = show_floating_palette
             && (palette_move.is_some()
-                || Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)
+                || Rect::new(palette_position.x, palette_position.y, palette_width, palette_height)
                     .contains(vec2(mouse.0, mouse.1)));
         let show_floating_layers = layers_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
@@ -3441,7 +3479,8 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = navigator_resize
+        let navigator_blocks_canvas = palette_resize
+            || navigator_resize
             || docking_panel.is_some()
             || palette_blocks_canvas
             || layers_blocks_canvas
@@ -3837,6 +3876,7 @@ async fn main() {
                             navigator_floating = false;
                             layers_floating = false;
                             palette_floating = false;
+                            palette_pitch = 20.0;
                             panel_order = [0, 1, 2];
                             palette_position = vec2(150.0, 360.0);
                             layers_position = vec2(150.0, 240.0);
@@ -4187,12 +4227,16 @@ async fn main() {
             ($x:expr, $y:expr, $floating:expr, $input:expr) => {{
                 let panel_x = $x;
                 let top = $y;
+                let pitch = if $floating { palette_pitch } else { 20.0 };
+                let extra = 10.0 * (pitch - 20.0);
+                let extent = 20.0 + 19.0 * pitch;
+                let tall = 94.0 + 14.0 * pitch;
                 let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
                 if $floating {
-                    draw_rectangle(panel_x, top - 28.0, 400.0, 374.0, PANEL);
-                    draw_rectangle_lines(panel_x, top - 28.0, 400.0, 374.0, 1.0, EDGE);
+                    draw_rectangle(panel_x, top - 28.0, extent, tall, PANEL);
+                    draw_rectangle_lines(panel_x, top - 28.0, extent, tall, 1.0, EDGE);
                 }
-                draw_rectangle(panel_x, top - 28.0, 400.0, 26.0, CHROME);
+                draw_rectangle(panel_x, top - 28.0, extent, 26.0, CHROME);
                 label(
                     font.as_ref(),
                     "TILESET / PALETTE",
@@ -4202,12 +4246,12 @@ async fn main() {
                 );
                 for n in 1..=190u16 {
                     let i = n - 1;
-                    let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-                    let y = top + 32.0 + f32::from(i / 19) * 20.0;
-                    let r = Rect::new(x, y, 19.0, 19.0);
-                    tile(&tex, n as u8, x, y, 19.0);
+                    let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
+                    let y = top + 32.0 + f32::from(i / 19) * pitch;
+                    let r = Rect::new(x, y, pitch - 1.0, pitch - 1.0);
+                    tile(&tex, n as u8, x, y, pitch - 1.0);
                     if selected == n as u8 {
-                        draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                        draw_rectangle_lines(x, y, pitch - 1.0, pitch - 1.0, 2.0, GREEN);
                     }
                     if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview && $input {
                         selected = n as u8;
@@ -4217,7 +4261,7 @@ async fn main() {
                 if extension.is_some()
                     && button(
                         panel_x + 220.0,
-                        top + 234.0,
+                        top + 234.0 + extra,
                         76.0,
                         "Special",
                         special_palette,
@@ -4232,28 +4276,28 @@ async fn main() {
                         font.as_ref(),
                         "ETERNAL EXTENSION",
                         panel_x + 8.0,
-                        top + 252.0,
+                        top + 252.0 + extra,
                         14,
                     );
-                    if button(panel_x + 300.0, top + 234.0, 42.0, "Up", false) {
+                    if button(panel_x + 300.0, top + 234.0 + extra, 42.0, "Up", false) {
                         extension_row = extension_row.saturating_sub(1);
                     }
-                    if button(panel_x + 346.0, top + 234.0, 50.0, "Dn", false) {
+                    if button(panel_x + 346.0, top + 234.0 + extra, 50.0, "Dn", false) {
                         extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(4));
                     }
                     for row in extension_row..(extension_row + 4).min(atlas.rows) {
                         for col in 0..tileset::COLUMNS {
                             let id = tileset::FIRST_NATIVE + row * tileset::COLUMNS + col;
-                            let x = panel_x + 8.0 + f32::from(col) * 20.0;
-                            let y = top + 266.0 + f32::from(row - extension_row) * 20.0;
-                            extension_tile(atlas, atlas_tex, id, x, y, 19.0);
+                            let x = panel_x + 8.0 + f32::from(col) * pitch;
+                            let y = top + 266.0 + extra + f32::from(row - extension_row) * pitch;
+                            extension_tile(atlas, atlas_tex, id, x, y, pitch - 1.0);
                             if layer != 0 && native_id == id {
-                                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                                draw_rectangle_lines(x, y, pitch - 1.0, pitch - 1.0, 2.0, GREEN);
                             }
                             if clicked
                                 && $input
                                 && !preview
-                                && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                                && Rect::new(x, y, pitch - 1.0, pitch - 1.0).contains(vec2(mouse.0, mouse.1))
                             {
                                 native_id = id;
                                 layer = 1;
@@ -4266,18 +4310,18 @@ async fn main() {
                         font.as_ref(),
                         "LEGACY SPECIAL IDS",
                         panel_x + 8.0,
-                        top + 252.0,
+                        top + 252.0 + extra,
                         14,
                     );
                     for n in 191..=255u16 {
                         let i = n - 191;
-                        let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-                        let y = top + 260.0 + f32::from(i / 19) * 20.0;
-                        tile(&tex, n as u8, x, y, 19.0);
+                        let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
+                        let y = top + 260.0 + extra + f32::from(i / 19) * pitch;
+                        tile(&tex, n as u8, x, y, pitch - 1.0);
                         if selected == n as u8 {
-                            draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                            draw_rectangle_lines(x, y, pitch - 1.0, pitch - 1.0, 2.0, GREEN);
                         }
-                        if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                        if Rect::new(x, y, pitch - 1.0, pitch - 1.0).contains(vec2(mouse.0, mouse.1))
                             && clicked
                             && $input
                             && !preview
@@ -4286,6 +4330,16 @@ async fn main() {
                             layer = 0;
                         }
                     }
+                }
+                if $floating {
+                    draw_line(
+                        panel_x + extent - 16.0,
+                        top - 28.0 + tall - 2.0,
+                        panel_x + extent - 2.0,
+                        top - 28.0 + tall - 16.0,
+                        2.0,
+                        if palette_resize { GREEN } else { EDGE },
+                    );
                 }
             }};
         }
@@ -5933,11 +5987,12 @@ mod save_tests {
         let full =
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260").unwrap();
         assert_eq!(&full[11..14], &[1.0, 200.0, 260.0]);
-        assert_eq!(&full[14..], &[0.0, 1.0, 2.0]);
+        assert_eq!(&full[14..17], &[0.0, 1.0, 2.0]);
+        assert_eq!(full[17], 20.0);
         let stacked =
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 0 1")
                 .unwrap();
-        assert_eq!(&stacked[14..], &[2.0, 0.0, 1.0]);
+        assert_eq!(&stacked[14..17], &[2.0, 0.0, 1.0]);
         assert!(
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 2 1")
                 .is_none()
