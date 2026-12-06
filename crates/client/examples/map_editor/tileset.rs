@@ -29,6 +29,27 @@ impl Default for Properties {
     }
 }
 
+/// Frame IDs are artwork references, not replacement collision tiles.
+/// Durations are in deterministic 100 Hz ticks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Animation {
+    pub frames: Vec<u16>,
+    pub frame_ticks: u16,
+    pub looping: bool,
+}
+
+impl Animation {
+    pub fn frame_at(&self, ticks: u64) -> u16 {
+        let index = ticks / u64::from(self.frame_ticks);
+        let count = self.frames.len() as u64;
+        self.frames[if self.looping {
+            (index % count) as usize
+        } else {
+            index.min(count - 1) as usize
+        }]
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Extension {
     pub rows: u16,
@@ -36,6 +57,7 @@ pub struct Extension {
     // Original 19x10 BMP bytes, when provided. Empty uses the map's base artwork.
     pub base_bmp: Vec<u8>,
     pub properties: BTreeMap<u16, Properties>,
+    pub animations: BTreeMap<u16, Animation>,
 }
 
 /// Reversible atlas edits. Only appended rows or a single changed tile are
@@ -46,6 +68,11 @@ enum Edit {
         id: u16,
         before: Properties,
         after: Properties,
+    },
+    Animation {
+        id: u16,
+        before: Option<Animation>,
+        after: Option<Animation>,
     },
     Append {
         before_rows: u16,
@@ -81,6 +108,20 @@ impl History {
         atlas.set_properties(id, after)?;
         if before != after {
             self.record(Edit::Properties { id, before, after });
+        }
+        Ok(())
+    }
+
+    pub fn animation(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: Option<Animation>,
+    ) -> Result<(), &'static str> {
+        let before = atlas.animations.get(&id).cloned();
+        atlas.set_animation(id, after.clone())?;
+        if before != after {
+            self.record(Edit::Animation { id, before, after });
         }
         Ok(())
     }
@@ -131,6 +172,7 @@ impl History {
             let cutoff = FIRST_NATIVE + before_rows * COLUMNS;
             if used.into_iter().any(|id| id >= cutoff)
                 || atlas.properties.keys().any(|&id| id >= cutoff)
+                || atlas.animations.iter().any(|(&id, a)| id >= cutoff || a.frames.iter().any(|&frame| frame >= cutoff))
             {
                 return Err("Remove map tiles using the appended rows before undoing their import");
             }
@@ -153,6 +195,9 @@ impl History {
         match edit {
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
+            }
+            Edit::Animation { id, before, after } => {
+                atlas.set_animation(*id, if forward { after.clone() } else { before.clone() })
             }
             Edit::Replace { id, before, after } => {
                 atlas.replace_tile(*id, if forward { after } else { before })
@@ -204,7 +249,7 @@ impl Extension {
         if atlas.base_bmp.is_empty() {
             atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
         }
-        if atlas.rows > 0 || !atlas.properties.is_empty() {
+        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() {
             Ok(("etz", atlas.encode()?))
         } else {
             Ok(("bmp", atlas.base_bmp))
@@ -302,9 +347,35 @@ impl Extension {
         Ok(())
     }
 
+    pub fn set_animation(&mut self, id: u16, animation: Option<Animation>) -> Result<(), &'static str> {
+        if !self.valid_tile(id) {
+            return Err("Invalid animation owner tile");
+        }
+        if let Some(a) = animation {
+            if !self.valid_animation(&a) {
+                return Err("Animation needs 2 to 256 valid frame IDs and positive frame duration");
+            }
+            self.animations.insert(id, a);
+        } else {
+            self.animations.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn valid_animation(&self, a: &Animation) -> bool {
+        (2..=256).contains(&a.frames.len())
+            && a.frame_ticks > 0
+            && a.frames.iter().all(|&id| self.valid_tile(id))
+    }
+
+    /// Resolve one visual frame only; do not recursively animate frame IDs.
+    pub fn visual_id(&self, id: u16, ticks: u64) -> u16 {
+        self.animations.get(&id).map_or(id, |a| a.frame_at(ticks))
+    }
+
     pub fn requires_etz(&self, used: impl IntoIterator<Item = u16>) -> bool {
         used.into_iter()
-            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id))
+            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id))
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -313,11 +384,12 @@ impl Extension {
             || self.base_bmp.len() > 16 * 1024 * 1024
             || (!self.base_bmp.is_empty() && !self.base_bmp.starts_with(b"BM"))
             || self.properties.len() > 4096
+            || self.animations.len() > 4096
         {
             return Err("Invalid ETZ atlas");
         }
         let mut out = b"ETZ\0".to_vec();
-        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&3u16.to_le_bytes());
         out.extend_from_slice(&self.rows.to_le_bytes());
         out.extend_from_slice(&(self.base_bmp.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.properties.len() as u16).to_le_bytes());
@@ -331,6 +403,19 @@ impl Extension {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&[p.collision, p.order, p.opacity]);
             out.extend_from_slice(&p.material.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.animations.len() as u16).to_le_bytes());
+        for (&id, animation) in &self.animations {
+            if !self.valid_tile(id) || !self.valid_animation(animation) {
+                return Err("Invalid ETZ animation");
+            }
+            for value in [id, animation.frame_ticks, animation.frames.len() as u16] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out.push(u8::from(animation.looping));
+            for frame in &animation.frames {
+                out.extend_from_slice(&frame.to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -355,14 +440,15 @@ impl Extension {
                 ..Self::default()
             });
         }
-        if version != 2 || bytes.len() < 14 {
+        if !matches!(version, 2 | 3) || bytes.len() < 14 {
             return Err("Unsupported ETZ version");
         }
         let bmp_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let count = usize::from(u16::from_le_bytes(bytes[12..14].try_into().unwrap()));
         if bmp_size > 16 * 1024 * 1024
             || count > 4096
-            || bytes.len() != 14 + bmp_size + expected + count * 7
+            || bytes.len() < 14 + bmp_size + expected + count * 7
+            || (version == 2 && bytes.len() != 14 + bmp_size + expected + count * 7)
         {
             return Err("Invalid ETZ payload length");
         }
@@ -372,11 +458,13 @@ impl Extension {
             base_bmp: bytes[14..end].to_vec(),
             pixels: bytes[end..end + expected].to_vec(),
             properties: BTreeMap::new(),
+            animations: BTreeMap::new(),
         };
         if !atlas.base_bmp.is_empty() {
             Self::from_bmp(atlas.base_bmp.clone())?;
         }
-        for record in bytes[end + expected..].as_chunks::<7>().0 {
+        let properties_end = end + expected + count * 7;
+        for record in bytes[end + expected..properties_end].as_chunks::<7>().0 {
             let id = u16::from_le_bytes([record[0], record[1]]);
             let p = Properties {
                 collision: record[2],
@@ -388,6 +476,34 @@ impl Extension {
                 return Err("Duplicate or empty ETZ property record");
             }
             atlas.set_properties(id, p)?;
+        }
+        if version == 3 {
+            let mut rest = &bytes[properties_end..];
+            let count = usize::from(read_u16(&mut rest)?);
+            if count > 4096 {
+                return Err("Too many ETZ animations");
+            }
+            for _ in 0..count {
+                let id = read_u16(&mut rest)?;
+                let frame_ticks = read_u16(&mut rest)?;
+                let frame_count = usize::from(read_u16(&mut rest)?);
+                let looping = match rest.split_first() {
+                    Some((&0, tail)) => { rest = tail; false }
+                    Some((&1, tail)) => { rest = tail; true }
+                    _ => return Err("Invalid ETZ animation loop flag"),
+                };
+                if !(2..=256).contains(&frame_count) || atlas.animations.contains_key(&id) {
+                    return Err("Invalid ETZ animation frame count or duplicate owner");
+                }
+                let mut frames = Vec::with_capacity(frame_count);
+                for _ in 0..frame_count {
+                    frames.push(read_u16(&mut rest)?);
+                }
+                atlas.set_animation(id, Some(Animation { frames, frame_ticks, looping }))?;
+            }
+            if !rest.is_empty() {
+                return Err("Unexpected ETZ trailing data");
+            }
         }
         Ok(atlas)
     }
@@ -401,9 +517,37 @@ impl Extension {
     }
 }
 
+fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
+    let data = rest.get(..2).ok_or("Truncated ETZ animation")?;
+    *rest = &rest[2..];
+    Ok(u16::from_le_bytes(data.try_into().unwrap()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_roundtrip_timing_and_history() {
+        let mut atlas = Extension::default();
+        let mut history = History::default();
+        history.append(&mut atlas, &image::RgbaImage::new(32, 16)).unwrap();
+        let animation = Animation { frames: vec![256, 257, 1], frame_ticks: 5, looping: true };
+        history.animation(&mut atlas, 42, Some(animation.clone())).unwrap();
+        assert!(atlas.requires_etz([42]));
+        assert_eq!(atlas.visual_id(42, 0), 256);
+        assert_eq!(atlas.visual_id(42, 5), 257);
+        assert_eq!(atlas.visual_id(42, 15), 256);
+        let parsed = Extension::parse(&atlas.encode().unwrap()).unwrap();
+        assert_eq!(parsed.animations[&42], animation);
+        assert!(history.undo(&mut atlas, [42]).unwrap());
+        assert!(!atlas.requires_etz([42]));
+        assert!(history.redo(&mut atlas).unwrap());
+        let mut once = animation;
+        once.looping = false;
+        assert_eq!(once.frame_at(1000), 1);
+        assert!(atlas.set_animation(42, Some(Animation { frames: vec![1, 5000], frame_ticks: 5, looping: true })).is_err());
+    }
 
     #[test]
     fn append_and_replace_preserve_existing_tile_ids() {
