@@ -479,7 +479,10 @@ impl ZeroBrain {
                             pos.x as u32, pos.y as u32
                         ),
                     );
-                    if let Some(sector) = world.map.native_sector_at(pos.x.floor() as i64, pos.y.floor() as i64) {
+                    if let Some(sector) = world
+                .map
+                .native_sector_at(pos.x.floor() as i64, pos.y.floor() as i64)
+            {
                         reply(&mut out, format!("Sector: {}", sector.name));
                     }
                     reply(&mut out, format!("Behavior: {}", self.current_behavior()));
