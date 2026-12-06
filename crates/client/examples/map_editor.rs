@@ -812,6 +812,9 @@ async fn main() {
     let mut layers_floating = false;
     let mut layers_position = vec2(150.0, 240.0);
     let mut layers_move = None;
+    let mut palette_floating = false;
+    let mut palette_position = vec2(150.0, 360.0);
+    let mut palette_move = None;
     let mut inspector_width = 414.0f32;
     let mut inspector_open = true;
     let mut focus_mode = false;
@@ -3251,6 +3254,36 @@ async fn main() {
         } else {
             Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
         };
+        let show_floating_palette = palette_floating && !preview && !focus_mode;
+        if !is_mouse_button_down(MouseButton::Left)
+            || !show_floating_palette
+            || desktop_menu.is_some()
+        {
+            palette_move = None;
+        }
+        if show_floating_palette {
+            let header = Rect::new(palette_position.x, palette_position.y, 400.0, 26.0);
+            if desktop_menu.is_none()
+                && header.contains(vec2(mouse.0, mouse.1))
+                && is_mouse_button_pressed(MouseButton::Left)
+            {
+                palette_move = Some(palette_position - vec2(mouse.0, mouse.1));
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+            }
+            if let Some(offset) = palette_move {
+                palette_position = vec2(mouse.0, mouse.1) + offset;
+            }
+            palette_position.x = palette_position.x.clamp(left, (panel_x - 400.0).max(left));
+            palette_position.y = palette_position
+                .y
+                .clamp(top, (screen_height() - 426.0).max(top));
+        }
+        let palette_blocks_canvas = show_floating_palette
+            && (palette_move.is_some()
+                || Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)
+                    .contains(vec2(mouse.0, mouse.1)));
         let show_floating_layers = layers_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
             || !show_floating_layers
@@ -3281,7 +3314,8 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = layers_blocks_canvas
+        let navigator_blocks_canvas = palette_blocks_canvas
+            || layers_blocks_canvas
             || show_navigator
                 && navigator_floating
                 && (navigator_move.is_some()
@@ -3604,6 +3638,7 @@ async fn main() {
                     "Float / dock Navigator",
                     "Reset workspace layout",
                     "Float / dock Layers",
+                    "Float / dock Tileset",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
@@ -3667,6 +3702,8 @@ async fn main() {
                             navigator_width = 200.0;
                             navigator_floating = false;
                             layers_floating = false;
+                            palette_floating = false;
+                            palette_position = vec2(150.0, 360.0);
                             layers_position = vec2(150.0, 240.0);
                             navigator_position = vec2(180.0, 230.0);
                             inspector_width = 414.0;
@@ -3677,6 +3714,11 @@ async fn main() {
                             layers_floating = !layers_floating;
                             focus_mode = false;
                             inspector_open = true;
+                        }
+                        (2, 11) => {
+                            palette_floating = !palette_floating;
+                            inspector_open = true;
+                            focus_mode = false;
                         }
                         (3, n) if !preview => {
                             layer = n as u8;
@@ -4006,97 +4048,110 @@ async fn main() {
         }
         draw_rectangle(panel_x, top, panel_width, height, PANEL);
         draw_rectangle_lines(panel_x, top, panel_width, height, 1.0, EDGE);
-        draw_rectangle(panel_x, 152.0, panel_width, 26.0, CHROME);
-        label(
-            font.as_ref(),
-            "TILESET / PALETTE",
-            panel_x + 10.0,
-            169.0,
-            16,
-        );
-        for n in 1..=190u16 {
-            let i = n - 1;
-            let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-            let y = top + 32.0 + f32::from(i / 19) * 20.0;
-            let r = Rect::new(x, y, 19.0, 19.0);
-            tile(&tex, n as u8, x, y, 19.0);
-            if selected == n as u8 {
-                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
-            }
-            if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
-                selected = n as u8;
-                layer = 0;
-            }
-        }
-        if extension.is_some()
-            && button(
-                panel_x + 220.0,
-                top + 234.0,
-                76.0,
-                "Special",
-                special_palette,
-            )
-        {
-            special_palette = !special_palette;
-        }
-        if let (Some(atlas), Some(atlas_tex), false) = (&extension, &extension_tex, special_palette)
-        {
-            label(
-                font.as_ref(),
-                "ETERNAL EXTENSION",
-                panel_x + 8.0,
-                top + 252.0,
-                14,
-            );
-            if button(panel_x + 300.0, top + 234.0, 42.0, "Up", false) {
-                extension_row = extension_row.saturating_sub(1);
-            }
-            if button(panel_x + 346.0, top + 234.0, 50.0, "Dn", false) {
-                extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(4));
-            }
-            for row in extension_row..(extension_row + 4).min(atlas.rows) {
-                for col in 0..tileset::COLUMNS {
-                    let id = tileset::FIRST_NATIVE + row * tileset::COLUMNS + col;
-                    let x = panel_x + 8.0 + f32::from(col) * 20.0;
-                    let y = top + 266.0 + f32::from(row - extension_row) * 20.0;
-                    extension_tile(atlas, atlas_tex, id, x, y, 19.0);
-                    if layer != 0 && native_id == id {
+        macro_rules! draw_tileset_palette {
+            ($x:expr, $y:expr, $floating:expr) => {{
+                let panel_x = $x;
+                let top = $y;
+                if $floating {
+                    draw_rectangle(panel_x, top - 28.0, 400.0, 374.0, PANEL);
+                    draw_rectangle_lines(panel_x, top - 28.0, 400.0, 374.0, 1.0, EDGE);
+                }
+                draw_rectangle(panel_x, top - 28.0, 400.0, 26.0, CHROME);
+                label(
+                    font.as_ref(),
+                    "TILESET / PALETTE",
+                    panel_x + 10.0,
+                    top - 11.0,
+                    16,
+                );
+                for n in 1..=190u16 {
+                    let i = n - 1;
+                    let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+                    let y = top + 32.0 + f32::from(i / 19) * 20.0;
+                    let r = Rect::new(x, y, 19.0, 19.0);
+                    tile(&tex, n as u8, x, y, 19.0);
+                    if selected == n as u8 {
                         draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                     }
-                    if clicked
-                        && !preview
-                        && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
-                    {
-                        native_id = id;
-                        layer = 1;
-                        anchor = None;
+                    if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
+                        selected = n as u8;
+                        layer = 0;
                     }
                 }
-            }
-        } else {
-            label(
-                font.as_ref(),
-                "LEGACY SPECIAL IDS",
-                panel_x + 8.0,
-                top + 252.0,
-                14,
-            );
-            for n in 191..=255u16 {
-                let i = n - 191;
-                let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-                let y = top + 260.0 + f32::from(i / 19) * 20.0;
-                tile(&tex, n as u8, x, y, 19.0);
-                if selected == n as u8 {
-                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
-                }
-                if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
-                    && clicked
-                    && !preview
+                if extension.is_some()
+                    && button(
+                        panel_x + 220.0,
+                        top + 234.0,
+                        76.0,
+                        "Special",
+                        special_palette,
+                    )
                 {
-                    selected = n as u8;
-                    layer = 0;
+                    special_palette = !special_palette;
                 }
-            }
+                if let (Some(atlas), Some(atlas_tex), false) = (&extension, &extension_tex, special_palette)
+                {
+                    label(
+                        font.as_ref(),
+                        "ETERNAL EXTENSION",
+                        panel_x + 8.0,
+                        top + 252.0,
+                        14,
+                    );
+                    if button(panel_x + 300.0, top + 234.0, 42.0, "Up", false) {
+                        extension_row = extension_row.saturating_sub(1);
+                    }
+                    if button(panel_x + 346.0, top + 234.0, 50.0, "Dn", false) {
+                        extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(4));
+                    }
+                    for row in extension_row..(extension_row + 4).min(atlas.rows) {
+                        for col in 0..tileset::COLUMNS {
+                            let id = tileset::FIRST_NATIVE + row * tileset::COLUMNS + col;
+                            let x = panel_x + 8.0 + f32::from(col) * 20.0;
+                            let y = top + 266.0 + f32::from(row - extension_row) * 20.0;
+                            extension_tile(atlas, atlas_tex, id, x, y, 19.0);
+                            if layer != 0 && native_id == id {
+                                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                            }
+                            if clicked
+                                && !preview
+                                && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                            {
+                                native_id = id;
+                                layer = 1;
+                                anchor = None;
+                            }
+                        }
+                    }
+                } else {
+                    label(
+                        font.as_ref(),
+                        "LEGACY SPECIAL IDS",
+                        panel_x + 8.0,
+                        top + 252.0,
+                        14,
+                    );
+                    for n in 191..=255u16 {
+                        let i = n - 191;
+                        let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+                        let y = top + 260.0 + f32::from(i / 19) * 20.0;
+                        tile(&tex, n as u8, x, y, 19.0);
+                        if selected == n as u8 {
+                            draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                        }
+                        if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
+                            && clicked
+                            && !preview
+                        {
+                            selected = n as u8;
+                            layer = 0;
+                        }
+                    }
+                }
+            }};
+        }
+        if show_inspector && (!palette_floating || preview) {
+            draw_tileset_palette!(panel_x, top, false);
         }
         macro_rules! draw_layers_panel {
             ($panel_x:expr, $top:expr, $floating:expr) => {{
@@ -5584,6 +5639,9 @@ async fn main() {
                 1.5,
                 GREEN,
             );
+        }
+        if show_floating_palette {
+            draw_tileset_palette!(palette_position.x, palette_position.y + 28.0, true);
         }
         if show_floating_layers {
             draw_layers_panel!(layers_position.x, layers_position.y - 306.0, true);
