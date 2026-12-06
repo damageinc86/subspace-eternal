@@ -60,6 +60,55 @@ impl Extension {
         })
     }
 
+    /// Append a tile-aligned PNG sheet, packed left to right into fresh
+    /// 19-column rows. Existing IDs and pixels never move.
+    pub fn append_sheet(&mut self, image: &image::RgbaImage) -> Result<(u16, u16), &'static str> {
+        let (w, h) = image.dimensions();
+        let tile = u32::from(TILE);
+        if w == 0 || h == 0 || !w.is_multiple_of(tile) || !h.is_multiple_of(tile) {
+            return Err("PNG dimensions must be multiples of 16");
+        }
+        let cols = w / tile;
+        let count = cols.checked_mul(h / tile).ok_or("Too many tiles")?;
+        let added = count.div_ceil(u32::from(COLUMNS));
+        if u32::from(self.rows) + added > u32::from(MAX_ROWS) {
+            return Err("Extended tileset exceeds 128 rows");
+        }
+        let first = FIRST_NATIVE + self.rows * COLUMNS;
+        let new_rows = self.rows + added as u16;
+        self.pixels.resize(Self::pixel_len(new_rows), 0);
+        self.rows = new_rows;
+        for index in 0..count {
+            let sx = (index % cols) * tile;
+            let sy = (index / cols) * tile;
+            let id = first + index as u16;
+            let (dx, dy) = self.rect(id).unwrap();
+            for y in 0..tile {
+                for x in 0..tile {
+                    let at = ((usize::from(dy) + y as usize) * usize::from(WIDTH)
+                        + usize::from(dx) + x as usize) * 4;
+                    self.pixels[at..at + 4].copy_from_slice(&image.get_pixel(sx + x, sy + y).0);
+                }
+            }
+        }
+        Ok((first, count as u16))
+    }
+
+    /// Replace one existing extended tile without changing its identity or properties.
+    pub fn replace_tile(&mut self, id: u16, image: &image::RgbaImage) -> Result<(), &'static str> {
+        if image.dimensions() != (u32::from(TILE), u32::from(TILE)) {
+            return Err("Replacement artwork must be exactly 16 x 16");
+        }
+        let (dx, dy) = self.rect(id).ok_or("Select an existing extended tile")?;
+        for y in 0..usize::from(TILE) {
+            let at = ((usize::from(dy) + y) * usize::from(WIDTH) + usize::from(dx)) * 4;
+            let source = y * usize::from(TILE) * 4;
+            self.pixels[at..at + usize::from(TILE) * 4]
+                .copy_from_slice(&image.as_raw()[source..source + usize::from(TILE) * 4]);
+        }
+        Ok(())
+    }
+
     fn pixel_len(rows: u16) -> usize {
         usize::from(WIDTH) * usize::from(rows) * usize::from(TILE) * 4
     }
@@ -182,6 +231,23 @@ impl Extension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_and_replace_preserve_existing_tile_ids() {
+        let mut atlas = Extension::default();
+        let first = image::RgbaImage::from_pixel(32, 16, image::Rgba([10, 20, 30, 255]));
+        assert_eq!(atlas.append_sheet(&first).unwrap(), (256, 2));
+        let second = image::RgbaImage::from_pixel(16, 16, image::Rgba([50, 60, 70, 255]));
+        assert_eq!(atlas.append_sheet(&second).unwrap(), (275, 1));
+        assert_eq!(atlas.rect(256), Some((0, 0)));
+        assert_eq!(&atlas.pixels[..4], &[10, 20, 30, 255]);
+        atlas.replace_tile(256, &second).unwrap();
+        assert_eq!(&atlas.pixels[..4], &[50, 60, 70, 255]);
+        assert!(atlas.append_sheet(&image::RgbaImage::new(17, 16)).is_err());
+        assert!(atlas.replace_tile(1, &second).is_err());
+        let parsed = Extension::parse(&atlas.encode().unwrap()).unwrap();
+        assert_eq!(parsed.pixels, atlas.pixels);
+    }
 
     #[test]
     fn property_only_atlas_and_usage_roundtrip() {
