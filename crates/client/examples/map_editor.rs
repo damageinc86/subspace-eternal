@@ -3055,7 +3055,7 @@ async fn main() {
             let r = Rect::new(x, y, 19.0, 19.0);
             tile(&tex, n as u8, x, y, 19.0);
             if selected == n as u8 {
-                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
             }
             if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
                 selected = n as u8;
@@ -3095,7 +3095,7 @@ async fn main() {
                     let y = top + 266.0 + f32::from(row - extension_row) * 20.0;
                     extension_tile(atlas, atlas_tex, id, x, y, 19.0);
                     if layer != 0 && native_id == id {
-                        draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                        draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                     }
                     if clicked
                         && !preview
@@ -3121,7 +3121,7 @@ async fn main() {
                 let y = top + 260.0 + f32::from(i / 19) * 20.0;
                 tile(&tex, n as u8, x, y, 19.0);
                 if selected == n as u8 {
-                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                 }
                 if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                     && clicked
@@ -3135,35 +3135,30 @@ async fn main() {
         if !preview {
             draw_rectangle(panel_x + 4.0, top + 346.0, 398.0, 72.0, CHROME);
             draw_rectangle_lines(panel_x + 4.0, top + 346.0, 398.0, 72.0, 1.0, EDGE);
-            draw_text("LAYER VISIBILITY", panel_x + 282.0, top + 20.0, 12.0, INK);
+            draw_text("LAYERS", panel_x + 8.0, top + 20.0, 15.0, INK);
             if button(
-                panel_x + 8.0,
+                panel_x + 274.0,
                 top + 2.0,
-                130.0,
+                122.0,
                 "Composite",
                 composite_layers,
             ) {
                 composite_layers = !composite_layers;
             }
-            for (i, name) in ["L", "A", "O", "C"].iter().enumerate() {
-                if button(
-                    panel_x + 144.0 + i as f32 * 34.0,
-                    top + 2.0,
-                    30.0,
-                    name,
-                    visible_layers[i],
-                ) {
+            for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"].iter().enumerate() {
+                let x = panel_x + 8.0 + i as f32 * 96.0;
+                let y = top + 352.0;
+                if button(x, y, 26.0, "", visible_layers[i]) {
                     visible_layers[i] = !visible_layers[i];
                 }
-            }
-            for (i, name) in ["Legacy", "Art", "Overlay", "Collision"].iter().enumerate() {
-                if button(
-                    panel_x + 8.0 + i as f32 * 96.0,
-                    top + 352.0,
-                    92.0,
-                    name,
-                    layer == i as u8,
-                ) {
+                let ink = if visible_layers[i] { GREEN } else { INK };
+                draw_ellipse_lines(x + 13.0, y + 14.0, 8.0, 4.5, 0.0, 1.0, ink);
+                if visible_layers[i] {
+                    draw_circle(x + 13.0, y + 14.0, 2.0, ink);
+                } else {
+                    draw_line(x + 6.0, y + 21.0, x + 20.0, y + 7.0, 1.5, ink);
+                }
+                if button(x + 28.0, y, 64.0, name, layer == i as u8) {
                     layer = i as u8;
                     anchor = None;
                 }
