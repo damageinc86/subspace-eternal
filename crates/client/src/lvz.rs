@@ -170,21 +170,42 @@ fn parse_list(data: &[u8]) -> Result<ObjectList, String> {
             name: r.name()?,
         });
     }
-    Ok(ObjectList { version, objects: raw, pictures })
+    Ok(ObjectList {
+        version,
+        objects: raw,
+        pictures,
+    })
 }
 
 /// Read a legacy screen-picture pack, preserving the existing game-mode API.
 pub fn import(bytes: &[u8]) -> Result<Imported, String> {
-    let Archive { mut files, mut lists } = archive(bytes)?;
+    let Archive {
+        mut files,
+        mut lists,
+    } = archive(bytes)?;
     let list = lists.pop().ok_or("the file has no picture list")?;
     let mut objects = Vec::new();
     let mut map_objects_skipped = 0;
-    for RawObject { id_and_kind: id, x, y, image, layer, time_and_mode: time } in list.objects {
+    for RawObject {
+        id_and_kind: id,
+        x,
+        y,
+        image,
+        layer,
+        time_and_mode: time,
+    } in list.objects
+    {
         if id & 1 != 0 {
             map_objects_skipped += 1;
             continue;
         }
-        let Some(Picture { frames_x: fx, frames_y: fy, frame_time: ft, name: picture }) = list.pictures.get(image as usize) else {
+        let Some(Picture {
+            frames_x: fx,
+            frames_y: fy,
+            frame_time: ft,
+            name: picture,
+        }) = list.pictures.get(image as usize)
+        else {
             return Err(format!("picture {id} uses a picture that isn't there"));
         };
         let (x_anchor, x) = coordinate(x);
