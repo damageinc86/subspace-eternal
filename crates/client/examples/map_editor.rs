@@ -705,6 +705,9 @@ async fn main() {
     let mut navigator_drag = false;
     let mut navigator_width = 200.0f32;
     let mut navigator_resize = false;
+    let mut navigator_floating = false;
+    let mut navigator_position = vec2(180.0, 230.0);
+    let mut navigator_move = None;
     let mut inspector_width = 414.0f32;
     let mut inspector_open = true;
     let mut focus_mode = false;
@@ -2732,6 +2735,7 @@ async fn main() {
         let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
         let divider_hover = show_navigator
+            && !navigator_floating
             && !inspector_resize
             && !preview
             && desktop_menu.is_none()
@@ -2750,19 +2754,71 @@ async fn main() {
         if navigator_resize {
             navigator_width = (panel_x - mouse.0).clamp(120.0, 360.0);
         }
-        let reserved = if show_navigator {
+        let reserved = if show_navigator && !navigator_floating {
             navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
             0.0
         };
         let width = (panel_x - left - 8.0 - reserved).max(0.0);
-        let nav_size = (reserved - 20.0).max(0.0);
-        let nav = Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size);
+        let nav_size = if show_navigator && navigator_floating {
+            (navigator_width - 20.0)
+                .min((panel_x - left - 20.0).max(0.0))
+                .min((screen_height() - top - 90.0).max(0.0))
+        } else {
+            (reserved - 20.0).max(0.0)
+        };
+        if !is_mouse_button_down(MouseButton::Left) || !show_navigator || desktop_menu.is_some() {
+            navigator_move = None;
+        }
+        if navigator_floating && show_navigator {
+            navigator_position.x = navigator_position
+                .x
+                .clamp(left + 5.0, (panel_x - nav_size - 5.0).max(left + 5.0));
+            navigator_position.y = navigator_position.y.clamp(
+                top + 24.0,
+                (screen_height() - nav_size - 70.0).max(top + 24.0),
+            );
+            let header = Rect::new(
+                navigator_position.x - 5.0,
+                navigator_position.y - 24.0,
+                nav_size + 10.0,
+                24.0,
+            );
+            if desktop_menu.is_none()
+                && header.contains(vec2(mouse.0, mouse.1))
+                && is_mouse_button_pressed(MouseButton::Left)
+            {
+                navigator_move = Some(navigator_position - vec2(mouse.0, mouse.1));
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+            }
+            if let Some(offset) = navigator_move {
+                navigator_position = vec2(mouse.0, mouse.1) + offset;
+                navigator_position.x = navigator_position
+                    .x
+                    .clamp(left + 5.0, (panel_x - nav_size - 5.0).max(left + 5.0));
+                navigator_position.y = navigator_position.y.clamp(
+                    top + 24.0,
+                    (screen_height() - nav_size - 70.0).max(top + 24.0),
+                );
+            }
+        }
+        let nav = if navigator_floating {
+            Rect::new(navigator_position.x, navigator_position.y, nav_size, nav_size)
+        } else {
+            Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
+        };
+        let navigator_blocks_canvas = show_navigator
+            && navigator_floating
+            && (navigator_move.is_some()
+                || Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0)
+                    .contains(vec2(mouse.0, mouse.1)));
         let height = (screen_height() - top - 50.0).max(0.0);
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
-        let inside = canvas.contains(vec2(mouse.0, mouse.1));
+        let inside = canvas.contains(vec2(mouse.0, mouse.1)) && !navigator_blocks_canvas;
         if !is_mouse_button_down(MouseButton::Middle) || preview || desktop_menu.is_some() {
             pan_start = None;
         }
@@ -3029,6 +3085,7 @@ async fn main() {
                     "Smaller Navigator",
                     "Toggle inspector",
                     "Toggle focus mode",
+                    "Float / dock Navigator",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
@@ -3069,6 +3126,11 @@ async fn main() {
                         (2, 5) => navigator_width = (navigator_width - 40.0).max(120.0),
                         (2, 6) => inspector_open = !inspector_open,
                         (2, 7) => focus_mode = !focus_mode,
+                        (2, 8) => {
+                            navigator_floating = !navigator_floating;
+                            navigator_open = true;
+                            focus_mode = false;
+                        }
                         (3, n) if !preview => {
                             layer = n as u8;
                             anchor = None;
@@ -4124,6 +4186,7 @@ async fn main() {
             && !preview
             && can_save
             && !navigator_drag
+            && !navigator_blocks_canvas
             && !navigator_resize
             && !inspector_resize
             && pan_start.is_none()
@@ -4150,6 +4213,7 @@ async fn main() {
         }
         if pan_start.is_none()
             && !navigator_drag
+            && !navigator_blocks_canvas
             && !navigator_resize
             && !inspector_resize
             && !object_placing
@@ -4456,7 +4520,12 @@ async fn main() {
         }
         if !preview {
             graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
-            if can_save && graphics.placing && pan_start.is_none() && !navigator_resize {
+            if can_save
+                && graphics.placing
+                && pan_start.is_none()
+                && !navigator_resize
+                && !navigator_blocks_canvas
+            {
                 graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
             }
         }
@@ -4859,7 +4928,7 @@ async fn main() {
             1.0,
             EDGE,
         );
-        if navigator_open && !preview {
+        if show_navigator && nav.w > 0.0 {
             // Periodic refresh also captures keyboard edits, undo and document swaps.
             if navigator_texture.is_none() || get_time() >= navigator_refresh {
                 navigator_refresh = get_time() + 0.35;
@@ -4877,7 +4946,12 @@ async fn main() {
                 navigator_texture = Some(texture);
             }
             draw_rectangle(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0, PANEL);
-            draw_text("NAVIGATOR", nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+            let heading = if navigator_floating {
+                "NAVIGATOR / DRAG"
+            } else {
+                "NAVIGATOR"
+            };
+            draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
             draw_text(
                 "Click or drag to pan",
                 nav.x,
