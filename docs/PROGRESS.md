@@ -1059,3 +1059,18 @@ Owner requested native collision benefits for existing LVLs without changing map
 - Native in-place Save now publishes new immutable sidecar revisions before replacing ELVL; existing assets remain untouched. Active native paths are recorded on open, conversion and Save As, and retained independently per tab. Added save rollback tests. Latest preceding CI run 47594223295 failed at formatting; applied matching corrections, remaining formatting and compilation verification pending.
 
 - Added native spawn markers and named sectors to the simulation map, connected native loading and deterministic spawn selection, and added editor labels and bot sector reports. Regression cases cover blocked markers and overlapping regions. Previous object workspace baseline passed Linux fmt/clippy/tests (47594828591); newer object browser formatting corrections applied. Current changes pending CI; reserved entity/environment semantics remain gated.
+
+## 2026-12-06 — Map Engineering typography checkpoint (PR #2)
+
+Owner-confirmed remaining roadmap, in order:
+
+1. Original Subspace bitmap fonts — in progress. Short (384 x 128, 8 x 8 cells) and Huge (768 x 384, 16 x 24 cells) loaders and bounded coordinate readout exist; functional UI coverage and visual checks remain.
+2. Raptor Hangar header fonts — in progress. Six 1257 x 78 sheets supplied by owner. Variable-width uppercase heading renderer, green active workspace titles, silver panel headings and fallback font implemented. Main editor and secondary tileset/object/property/file workspace titles are connected. Other colors supported by loader; their semantic assignments remain open. Actual font assets still need placement in art/fonts before visual verification.
+3. Visual refinement — pending.
+4. Performance optimization — pending.
+5. Interactive Windows testing — pending.
+6. Hangar integration — pending.
+
+- `tools/import_editor_fonts.py` accepts the original PNG/WebP names (including (1) suffix), checks dimensions, removes black/near-black backgrounds, and writes PNGs into the ignored art/fonts directory by default. Use Python with Pillow installed. Keep original artwork and licensing separate from the source branch; the image files have not yet been uploaded. The editor remains usable with fallback typography.
+- Commit f0d6893 adds heading coverage to secondary workspaces after fixing the punctuation-coordinate compilation error in 1bb9ffa. CI and interactive rendering are not yet confirmed for this checkpoint.
+- Continue PR #2 on feature/map-editor-workspace. Do not create a new branch, merge automatically, or mark either font task complete without asset and visual verification.
