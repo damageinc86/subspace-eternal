@@ -1321,6 +1321,7 @@ async fn main() {
         }
         if !preview {
             graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
+            graphics.inspector(panel_x + 4.0, top + 432.0, doc.edge(), &mut status);
         }
         if !preview && can_save && graphics.placing {
             graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
