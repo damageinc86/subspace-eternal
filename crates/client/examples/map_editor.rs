@@ -144,6 +144,19 @@ impl AssetSnapshot {
     }
 }
 
+// Seven desktop menus share a uniform width, with space for six 16-pixel
+// bitmap glyphs at normal window sizes. Clamp the dropdown to the viewport.
+fn desktop_menu_width(window_width: f32) -> f32 {
+    ((window_width - 16.0) / 7.0 - 4.0)
+        .floor()
+        .clamp(40.0, 108.0)
+}
+
+fn desktop_dropdown(window_width: f32, menu_x: f32) -> (f32, f32) {
+    let width = (window_width - 16.0).clamp(40.0, 400.0);
+    (menu_x.min((window_width - width - 8.0).max(8.0)), width)
+}
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     panel_button(x, y, w, name, active, true)
 }
@@ -4054,16 +4067,18 @@ async fn main() {
         // Modal command menus consume the entire frame, so a menu click
         // cannot also paint the canvas or activate a panel underneath.
         let menu_names = ["File", "Edit", "View", "Layer", "Tools", "Window", "Help"];
+        let menu_width = desktop_menu_width(screen_width());
+        let menu_font = short_font.as_ref().filter(|_| menu_width >= 104.0);
         let mut menu_clicked = false;
         for (i, name) in menu_names.iter().enumerate() {
             if styled_button(
-                8.0 + i as f32 * 76.0,
+                8.0 + i as f32 * (menu_width + 4.0),
                 47.0,
-                72.0,
+                menu_width,
                 name,
                 desktop_menu == Some(i),
                 true,
-                short_font.as_ref(),
+                menu_font,
             ) {
                 desktop_menu = if desktop_menu == Some(i) {
                     None
@@ -4139,8 +4154,16 @@ async fn main() {
                 ],
                 _ => &["Keyboard shortcuts", "Font status"],
             };
-            let mx = 8.0 + menu as f32 * 76.0;
-            draw_rectangle(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0, PANEL);
+            let menu_x = 8.0 + menu as f32 * (menu_width + 4.0);
+            let (mx, dropdown_width) = desktop_dropdown(screen_width(), menu_x);
+            let dropdown_font = short_font.as_ref().filter(|_| dropdown_width >= 400.0);
+            draw_rectangle(
+                mx,
+                77.0,
+                dropdown_width,
+                entries.len() as f32 * 32.0 + 8.0,
+                PANEL,
+            );
             for (i, entry) in entries.iter().enumerate() {
                 let checked = menu == 5
                     && match i {
@@ -4153,11 +4176,11 @@ async fn main() {
                 if styled_button(
                     mx + 4.0,
                     81.0 + i as f32 * 32.0,
-                    236.0,
+                    dropdown_width - 8.0,
                     entry,
                     checked,
                     true,
-                    short_font.as_ref(),
+                    dropdown_font,
                 ) {
                     match (menu, i) {
                         (0, 0) if can_save && !preview => {
@@ -4289,7 +4312,7 @@ async fn main() {
                     desktop_menu = None;
                 }
             }
-            let menu_rect = Rect::new(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0);
+            let menu_rect = Rect::new(mx, 77.0, dropdown_width, entries.len() as f32 * 32.0 + 8.0);
             if is_key_pressed(KeyCode::Escape)
                 || (!menu_clicked
                     && is_mouse_button_pressed(MouseButton::Left)
@@ -6471,6 +6494,19 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn desktop_menus_fit_normal_and_narrow_windows() {
+        for window in [640.0, 800.0, 1440.0, 1920.0] {
+            let width = desktop_menu_width(window);
+            let last = 8.0 + 6.0 * (width + 4.0);
+            assert!(last + width <= window - 8.0);
+            let (x, dropdown_width) = desktop_dropdown(window, last);
+            assert!(x >= 8.0);
+            assert!(x + dropdown_width <= window - 8.0);
+        }
+        assert_eq!(desktop_menu_width(1440.0), 108.0);
+    }
 
     #[test]
     fn bitmap_text_fits_only_at_whole_pixel_scales() {
