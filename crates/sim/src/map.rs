@@ -261,6 +261,11 @@ impl TileMap {
         Ok(())
     }
 
+    /// Playable arena edge in tiles; legacy arenas retain 1024.
+    pub fn edge(&self) -> i64 {
+        self.native_edge
+    }
+
     pub fn has_native_collision(&self) -> bool {
         !self.native_collision.is_empty() || self.native_edge != MAP_TILES
     }
