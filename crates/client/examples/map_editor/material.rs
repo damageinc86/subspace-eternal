@@ -12,11 +12,14 @@ pub fn brush(doc: &mut Document, layer: u8, p: Position, base: u16, erase: bool)
 
 /// Apply explicit connectivity variants as one reversible map operation.
 /// Nonmembers are never overwritten, including while erasing.
-pub fn brush_variants(doc: &mut Document, layer: u8, p: Position, variants: &[u16; 16], erase: bool) {
-    if !(1..=2).contains(&layer)
-        || variants.contains(&0)
-        || p.0 >= doc.edge()
-        || p.1 >= doc.edge()
+pub fn brush_variants(
+    doc: &mut Document,
+    layer: u8,
+    p: Position,
+    variants: &[u16; 16],
+    erase: bool,
+) {
+    if !(1..=2).contains(&layer) || variants.contains(&0) || p.0 >= doc.edge() || p.1 >= doc.edge()
     {
         return;
     }
