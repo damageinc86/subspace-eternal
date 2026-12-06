@@ -144,16 +144,16 @@ impl NativeArena {
 
     /// Check that the largest configured ship has at least one clear spawn.
     /// Native spawn uses a conservative tile footprint and a full-map fallback.
-    pub fn check_spawn(&self, radius: i64) -> Result<(), String> {
-        let edge = self.document.edge();
+    pub fn check_spawn(map: &TileMap, radius: i64) -> Result<(), String> {
+        let edge = map.edge() as u16;
         let centre = edge / 2;
         if radius < 0 || radius * 2 >= i64::from(edge) * 16 {
             return Err(format!("No clear spawn for a ship with a {radius}-pixel radius"));
         }
-        if sim::spawn::can_fit(&self.map, centre, centre, radius) {
+        if sim::spawn::can_fit(map, centre, centre, radius) {
             return Ok(());
         }
-        if (0..edge).any(|y| (0..edge).any(|x| sim::spawn::can_fit(&self.map, x, y, radius))) {
+        if (0..edge).any(|y| (0..edge).any(|x| sim::spawn::can_fit(map, x, y, radius))) {
             Ok(())
         } else {
             Err(format!("No clear spawn for a ship with a {radius}-pixel radius"))
@@ -420,8 +420,8 @@ mod tests {
     fn spawn_validation_requires_ship_clearance() {
         let doc = document::Document::blank(512);
         let arena = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
-        assert!(arena.check_spawn(14).is_ok());
-        assert!(arena.check_spawn(8192).is_err());
+        assert!(NativeArena::check_spawn(&arena.map,14).is_ok());
+        assert!(NativeArena::check_spawn(&arena.map,8192).is_err());
     }
 
     #[test]
