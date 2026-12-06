@@ -705,6 +705,8 @@ async fn main() {
     let mut navigator_drag = false;
     let mut navigator_width = 200.0f32;
     let mut navigator_resize = false;
+    let mut inspector_width = 414.0f32;
+    let mut inspector_resize = false;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2693,10 +2695,31 @@ async fn main() {
         }
         let left = 130.0;
         let top = 180.0;
-        let panel_x = (screen_width() - 414.0).max(left);
         let mouse = mouse_position();
+        let max_inspector = (screen_width() - left - 160.0).clamp(414.0, 700.0);
+        let panel_x = (screen_width() - inspector_width.min(max_inspector)).max(left);
+        let inspector_hover = !preview
+            && desktop_menu.is_none()
+            && (mouse.0 - panel_x + 4.0).abs() <= 4.0
+            && mouse.1 >= top
+            && mouse.1 < screen_height() - 50.0;
+        if !is_mouse_button_down(MouseButton::Left) || preview || desktop_menu.is_some() {
+            inspector_resize = false;
+        }
+        if inspector_hover && is_mouse_button_pressed(MouseButton::Left) {
+            inspector_resize = true;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+        }
+        if inspector_resize {
+            inspector_width = (screen_width() - mouse.0 - 4.0).clamp(414.0, max_inspector);
+        }
+        let panel_x = (screen_width() - inspector_width.min(max_inspector)).max(left);
+        let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
         let divider_hover = navigator_open
+            && !inspector_resize
             && !preview
             && desktop_menu.is_none()
             && (mouse.0 - divider_x).abs() <= 5.0
@@ -2773,6 +2796,7 @@ async fn main() {
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         if navigator_open && !preview && desktop_menu.is_none() && nav.w > 0.0 && !navigator_resize
+            && !inspector_resize
         {
             if is_mouse_button_pressed(MouseButton::Left) {
                 navigator_drag = nav.contains(vec2(mouse.0, mouse.1));
@@ -2965,8 +2989,8 @@ async fn main() {
             // Draw the map and palette without running any underlying input handlers.
             draw_map_tiles!();
             draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
-            draw_rectangle(panel_x, top, 406.0, height, PANEL);
-            draw_rectangle(panel_x, top - 28.0, 406.0, 26.0, CHROME);
+            draw_rectangle(panel_x, top, panel_width, height, PANEL);
+            draw_rectangle(panel_x, top - 28.0, panel_width, 26.0, CHROME);
             draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
             for n in 1..=190u16 {
                 let i = n - 1;
@@ -3092,7 +3116,7 @@ async fn main() {
             object_placing = false;
             status = "Object placement stopped".into();
         }
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let clicked = is_mouse_button_pressed(MouseButton::Left) && !inspector_resize;
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
@@ -3315,9 +3339,9 @@ async fn main() {
                 }
             }
         }
-        draw_rectangle(panel_x, top, 406.0, height, PANEL);
-        draw_rectangle_lines(panel_x, top, 406.0, height, 1.0, EDGE);
-        draw_rectangle(panel_x, 152.0, 406.0, 26.0, CHROME);
+        draw_rectangle(panel_x, top, panel_width, height, PANEL);
+        draw_rectangle_lines(panel_x, top, panel_width, height, 1.0, EDGE);
+        draw_rectangle(panel_x, 152.0, panel_width, 26.0, CHROME);
         label(
             font.as_ref(),
             "TILESET / PALETTE",
@@ -4081,6 +4105,7 @@ async fn main() {
             && can_save
             && !navigator_drag
             && !navigator_resize
+            && !inspector_resize
             && pan_start.is_none()
             && canvas.contains(vec2(mouse.0, mouse.1))
         {
@@ -4106,6 +4131,7 @@ async fn main() {
         if pan_start.is_none()
             && !navigator_drag
             && !navigator_resize
+            && !inspector_resize
             && !object_placing
             && !graphics.editing
             && !graphics.placing
@@ -4860,6 +4886,14 @@ async fn main() {
                 1.5,
                 GREEN,
             );
+        }
+        if !preview {
+            let color = if inspector_resize || inspector_hover {
+                GREEN
+            } else {
+                EDGE
+            };
+            draw_line(panel_x - 4.0, top, panel_x - 4.0, top + height, 2.0, color);
         }
         if reserved > 0.0 {
             let x = panel_x - reserved;
