@@ -24,6 +24,9 @@ pub struct Placement {
     pub frames_y: u16,
     pub frame_time: u16,
     pub legacy: Option<[u8; 10]>,
+    pub scale_x: u16,
+    pub scale_y: u16,
+    pub rotation: u16,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +102,9 @@ impl Package {
                     frames_y: picture.frames_y.max(1) as u16,
                     frame_time: picture.frame_time.max(0) as u16,
                     legacy: Some(raw),
+                    scale_x: 100,
+                    scale_y: 100,
+                    rotation: 0,
                 });
                 warnings.push(format!("CLV{} object {}: confirm legacy coordinates, rendering order and activation mode", list.version, object.id_and_kind >> 1));
             }
@@ -149,6 +155,9 @@ impl Package {
                 || p.order > 2
                 || p.frames_x == 0
                 || p.frames_y == 0
+                || !(1..=800).contains(&p.scale_x)
+                || !(1..=800).contains(&p.scale_y)
+                || p.rotation >= 360
                 || (p.order == 2 && p.legacy.is_none())
             {
                 return Err("Invalid EGFX placement");
@@ -160,7 +169,7 @@ impl Package {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let mut out = b"EGFX".to_vec();
-        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
         put32(&mut out, self.artwork.len() as u32);
         put32(&mut out, self.placements.len() as u32);
         put32(&mut out, self.source_lvz.len() as u32);
@@ -177,6 +186,9 @@ impl Package {
             out.extend_from_slice(&p.y.to_le_bytes());
             out.extend_from_slice(&[p.order, p.opacity, u8::from(p.solid)]);
             for v in [p.frames_x, p.frames_y, p.frame_time] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in [p.scale_x, p.scale_y, p.rotation] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             out.push(u8::from(p.legacy.is_some()));
@@ -196,7 +208,8 @@ impl Package {
             return Err("Invalid EGFX header or size");
         }
         let mut r = &bytes[4..];
-        if read16(&mut r)? != 1 {
+        let version = read16(&mut r)?;
+        if !matches!(version, 1 | 2) {
             return Err("Unsupported EGFX version");
         }
         let images = read32(&mut r)? as usize;
@@ -224,6 +237,11 @@ impl Package {
             let frames_x = read16(&mut r)?;
             let frames_y = read16(&mut r)?;
             let frame_time = read16(&mut r)?;
+            let (scale_x, scale_y, rotation) = if version == 2 {
+                (read16(&mut r)?, read16(&mut r)?, read16(&mut r)?)
+            } else {
+                (100, 100, 0)
+            };
             let legacy = match take(&mut r, 1)?[0] {
                 0 => None,
                 1 => Some(take(&mut r, 10)?.try_into().unwrap()),
@@ -244,6 +262,9 @@ impl Package {
                 frames_y,
                 frame_time,
                 legacy,
+                scale_x,
+                scale_y,
+                rotation,
             });
         }
         package.source_lvz = take(&mut r, source_size)?.to_vec();
@@ -296,6 +317,9 @@ mod tests {
                 frames_y: 1,
                 frame_time: 50,
                 legacy: Some([3; 10]),
+                scale_x: 150,
+                scale_y: 75,
+                rotation: 90,
             }],
             source_lvz: b"CONT".to_vec(),
         };
