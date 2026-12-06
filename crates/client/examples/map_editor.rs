@@ -176,6 +176,22 @@ fn fit_status_text(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Str
     "...".into()
 }
 
+// Preserve the unsaved-change marker even when a filename is shortened.
+fn fit_tab_name(name: &str, dirty: bool, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if !dirty {
+        return fit_status_text(name, width, measure);
+    }
+    if width < measure("*") {
+        return String::new();
+    }
+    let shortened = fit_status_text(name, width, |s| measure(&format!("{s} *")));
+    if shortened.is_empty() {
+        "*".into()
+    } else {
+        format!("{shortened} *")
+    }
+}
+
 fn draw_status_text(text: &str, rect: Rect, color: Color) {
     let text = fit_status_text(text, rect.w.max(0.0), |s| {
         measure_text(s, None, 15, 1.0).width
@@ -3900,12 +3916,8 @@ async fn main() {
                 || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
             tab_refresh = get_time() + 0.25;
         }
-        let tab_name = if tab_dirty {
-            format!("{tab_name} *")
-        } else {
-            tab_name.into_owned()
-        };
-        let tab_width = (width / 2.0 - 4.0).clamp(70.0, 160.0);
+        let tab_name = tab_name.into_owned();
+        let tab_width = (width / 2.0 - 4.0).clamp(70.0, 160.0).min(width);
         let can_close_tab = !preview && width >= 148.0;
         let name_width = if can_close_tab {
             tab_width - 28.0
@@ -3914,7 +3926,11 @@ async fn main() {
         };
         let total_tabs = previous_doc.len() + 1;
         active_tab = active_tab.min(total_tabs - 1);
-        let slots = (((width - 64.0) / (tab_width + 4.0)).floor() as usize).max(1);
+        let slots = if width < 32.0 {
+            0
+        } else {
+            (((width - 64.0) / (tab_width + 4.0)).floor() as usize).max(1)
+        };
         tab_offset = tab_offset.min(total_tabs.saturating_sub(slots));
         let mut active_close_clicked = false;
         let mut other_tab_clicked = None;
@@ -3923,8 +3939,8 @@ async fn main() {
         for slot in tab_offset..(tab_offset + slots).min(total_tabs) {
             let active = slot == active_tab;
             let index = if slot > active_tab { slot - 1 } else { slot };
-            let name = if active {
-                tab_name.clone()
+            let (name, dirty) = if active {
+                (tab_name.clone(), tab_dirty)
             } else {
                 let (other, _, _, _, dirty) = &previous_doc[index];
                 let name = other
@@ -3933,12 +3949,11 @@ async fn main() {
                     .or(other.10.as_ref())
                     .and_then(|p| p.file_name())
                     .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-                if *dirty {
-                    format!("{name} *")
-                } else {
-                    name.into_owned()
-                }
+                (name.into_owned(), *dirty)
             };
+            let name = fit_tab_name(&name, dirty, (name_width - 8.0).max(0.0), |s| {
+                measure_text(s, None, 14, 1.0).width
+            });
             let x = left + (slot - tab_offset) as f32 * (tab_width + 4.0);
             if button(x, 150.0, name_width, &name, active) && !preview {
                 tab_drag = Some((slot, mouse.0));
@@ -4672,15 +4687,7 @@ async fn main() {
                 if styled_button(bx, by, 28.0, "-", false, true, short_font.as_ref()) {
                     brush_radius = brush_radius.saturating_sub(1);
                 }
-                if styled_button(
-                    bx + 32.0,
-                    by,
-                    28.0,
-                    "+",
-                    false,
-                    true,
-                    short_font.as_ref(),
-                ) {
+                if styled_button(bx + 32.0, by, 28.0, "+", false, true, short_font.as_ref()) {
                     brush_radius = (brush_radius + 1).min(7);
                 }
                 let brush_label = format!("Brush: {}", brush_radius * 2 + 1);
@@ -6568,6 +6575,16 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn shortened_tabs_preserve_unsaved_marker_and_unicode() {
+        let measure = |s: &str| s.chars().count() as f32;
+        assert_eq!(fit_tab_name("map", true, 5.0, measure), "map *");
+        assert_eq!(fit_tab_name("éabcdef", true, 7.0, measure), "éa... *");
+        assert_eq!(fit_tab_name("long filename", true, 2.0, measure), "*");
+        assert_eq!(fit_tab_name("long filename", false, 5.0, measure), "lo...");
+        assert_eq!(fit_tab_name("map", true, 0.0, measure), "");
+    }
 
     #[test]
     fn contextual_controls_fit_toolbar_or_fall_back_to_sidebar() {
