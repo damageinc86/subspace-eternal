@@ -34,6 +34,21 @@ pub struct Browser {
     high_water: u32,
 }
 
+// Bounds of a center-rotated rectangle relative to its unrotated top-left.
+fn transformed_bounds(w: f32, h: f32, degrees: u16) -> Rect {
+    let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+    let bw = w * cos.abs() + h * sin.abs();
+    let bh = w * sin.abs() + h * cos.abs();
+    Rect::new((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
+}
+
+fn fits_canvas(x: i32, y: i32, bounds: Rect, edge: u16) -> bool {
+    let limit = f32::from(edge) * 16.0;
+    let x = x as f32 + bounds.x;
+    let y = y as f32 + bounds.y;
+    x >= -0.001 && y >= -0.001 && x + bounds.w <= limit + 0.001 && y + bounds.h <= limit + 0.001
+}
+
 impl Browser {
     fn rebuild(&mut self) {
         self.thumbnails.clear();
@@ -239,19 +254,20 @@ impl Browser {
             let Some(tex) = self.canvas_textures.get(&index) else {
                 continue;
             };
-            let w = tex.width() / f32::from(p.frames_x.max(1));
-            let h = tex.height() / f32::from(p.frames_y.max(1));
+            let fw = tex.width() / f32::from(p.frames_x.max(1));
+            let fh = tex.height() / f32::from(p.frames_y.max(1));
+            let w = fw * f32::from(p.scale_x) / 100.0;
+            let h = fh * f32::from(p.scale_y) / 100.0;
             let x = canvas.x + (p.x as f32 - origin.0 as f32 * 16.0) * scale;
             let y = canvas.y + (p.y as f32 - origin.1 as f32 * 16.0) * scale;
-            let bounds = Rect::new(x, y, w * scale, h * scale);
+            let local = transformed_bounds(w, h, p.rotation);
             if self.selected_placement == Some(p.id) {
-                selected_size = Some((w.ceil() as i32, h.ceil() as i32));
+                selected_size = Some(local);
             }
-            let x0 = x.max(canvas.x);
-            let y0 = y.max(canvas.y);
-            let x1 = (x + bounds.w).min(canvas.x + canvas.w);
-            let y1 = (y + bounds.h).min(canvas.y + canvas.h);
-            if x1 <= x0 || y1 <= y0 {
+            let bounds = Rect::new(x + local.x * scale, y + local.y * scale, local.w * scale, local.h * scale);
+            if bounds.x + bounds.w <= canvas.x || bounds.y + bounds.h <= canvas.y
+                || bounds.x >= canvas.x + canvas.w || bounds.y >= canvas.y + canvas.h
+            {
                 continue;
             }
             let count = u64::from(p.frames_x) * u64::from(p.frames_y);
@@ -260,28 +276,35 @@ impl Browser {
             } else {
                 0
             };
-            let sx = (frame % u64::from(p.frames_x)) as f32 * w;
-            let sy = (frame / u64::from(p.frames_x)) as f32 * h;
+            let sx = (frame % u64::from(p.frames_x)) as f32 * fw;
+            let sy = (frame / u64::from(p.frames_x)) as f32 * fh;
+            // Scissor rather than crop the source rectangle: clipping must not
+            // change the pivot or distort rotated sprites.
+            unsafe {
+                get_internal_gl().quad_gl.scissor(Some((canvas.x as i32, canvas.y as i32, canvas.w as i32, canvas.h as i32)));
+            }
             draw_texture_ex(
-                tex,
-                x0,
-                y0,
+                tex, x, y,
                 Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0),
                 DrawTextureParams {
-                    source: Some(Rect::new(
-                        sx + (x0 - x) / scale,
-                        sy + (y0 - y) / scale,
-                        (x1 - x0) / scale,
-                        (y1 - y0) / scale,
-                    )),
-                    dest_size: Some(vec2(x1 - x0, y1 - y0)),
+                    source: Some(Rect::new(sx, sy, fw, fh)),
+                    dest_size: Some(vec2(w * scale, h * scale)),
+                    rotation: f32::from(p.rotation).to_radians(),
                     ..Default::default()
                 },
             );
             if self.editing && self.selected_placement == Some(p.id) {
-                draw_rectangle_lines(x0, y0, x1 - x0, y1 - y0, 2.0, TEAL);
+                draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 2.0, TEAL);
             }
-            if inside && bounds.contains(vec2(mx, my)) {
+            unsafe {
+                get_internal_gl().quad_gl.scissor(None);
+            }
+            let center = vec2(x + w * scale * 0.5, y + h * scale * 0.5);
+            let delta = vec2(mx, my) - center;
+            let (sin, cos) = f32::from(p.rotation).to_radians().sin_cos();
+            let local_x = delta.x * cos + delta.y * sin;
+            let local_y = -delta.x * sin + delta.y * cos;
+            if inside && local_x.abs() <= w * scale * 0.5 && local_y.abs() <= h * scale * 0.5 {
                 hit = Some(p.id);
             }
         }
@@ -308,10 +331,8 @@ impl Browser {
         }
         if inside && is_mouse_button_pressed(MouseButton::Left) {
             if self.moving {
-                if let (Some(id), Some((w, h))) = (self.selected_placement, selected_size) {
-                    let limit = i32::from(edge) * 16;
-                    if world_x >= 0 && world_y >= 0 && world_x + w <= limit && world_y + h <= limit
-                    {
+                if let (Some(id), Some(bounds)) = (self.selected_placement, selected_size) {
+                    if fits_canvas(world_x, world_y, bounds, edge) {
                         if let Some(index) = self.package.placements.iter().position(|p| p.id == id)
                         {
                             let before = self.package.placements[index].clone();
@@ -533,12 +554,12 @@ impl Browser {
                     *status = "Frame grid must divide image dimensions exactly".into();
                     return;
                 }
-                let limit = i32::from(edge) * 16;
-                if p.x < 0
-                    || p.y < 0
-                    || p.x.saturating_add(i32::from(w / p.frames_x)) > limit
-                    || p.y.saturating_add(i32::from(h / p.frames_y)) > limit
-                {
+                let bounds = transformed_bounds(
+                    f32::from(w / p.frames_x) * f32::from(p.scale_x) / 100.0,
+                    f32::from(h / p.frames_y) * f32::from(p.scale_y) / 100.0,
+                    p.rotation,
+                );
+                if !fits_canvas(p.x, p.y, bounds, edge) {
                     *status = "Artwork bounds require correction before changing properties".into();
                     return;
                 }
