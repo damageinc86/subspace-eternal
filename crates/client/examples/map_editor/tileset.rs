@@ -242,8 +242,14 @@ impl History {
             if used.into_iter().any(|id| id >= cutoff)
                 || atlas.properties.keys().any(|&id| id >= cutoff)
                 || atlas.collision_masks.keys().any(|&id| id >= cutoff)
-                || atlas.animations.iter().any(|(&id, a)| id >= cutoff || a.frames.iter().any(|&frame| frame >= cutoff))
-                || atlas.materials.values().any(|m| m.variants.iter().any(|&id| id >= cutoff))
+                || atlas
+                    .animations
+                    .iter()
+                    .any(|(&id, a)| id >= cutoff || a.frames.iter().any(|&frame| frame >= cutoff))
+                || atlas
+                    .materials
+                    .values()
+                    .any(|m| m.variants.iter().any(|&id| id >= cutoff))
             {
                 return Err("Remove map tiles using the appended rows before undoing their import");
             }
@@ -270,12 +276,22 @@ impl History {
             Edit::Collision { id, before, after } => {
                 atlas.set_collision_mask(*id, if forward { *after } else { *before })
             }
-            Edit::Material { id, before, after } => {
-                atlas.set_material(*id, if forward { after.clone() } else { before.clone() })
-            }
-            Edit::Animation { id, before, after } => {
-                atlas.set_animation(*id, if forward { after.clone() } else { before.clone() })
-            }
+            Edit::Material { id, before, after } => atlas.set_material(
+                *id,
+                if forward {
+                    after.clone()
+                } else {
+                    before.clone()
+                },
+            ),
+            Edit::Animation { id, before, after } => atlas.set_animation(
+                *id,
+                if forward {
+                    after.clone()
+                } else {
+                    before.clone()
+                },
+            ),
             Edit::Replace { id, before, after } => {
                 atlas.replace_tile(*id, if forward { after } else { before })
             }
@@ -326,7 +342,12 @@ impl Extension {
         if atlas.base_bmp.is_empty() {
             atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
         }
-        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() || !atlas.collision_masks.is_empty() {
+        if atlas.rows > 0
+            || !atlas.properties.is_empty()
+            || !atlas.animations.is_empty()
+            || !atlas.materials.is_empty()
+            || !atlas.collision_masks.is_empty()
+        {
             Ok(("etz", atlas.encode()?))
         } else {
             Ok(("bmp", atlas.base_bmp))
@@ -424,7 +445,11 @@ impl Extension {
         Ok(())
     }
 
-    pub fn set_collision_mask(&mut self, id: u16, value: Option<CollisionMask>) -> Result<(), &'static str> {
+    pub fn set_collision_mask(
+        &mut self,
+        id: u16,
+        value: Option<CollisionMask>,
+    ) -> Result<(), &'static str> {
         if !self.valid_tile(id) {
             return Err("Invalid collision mask tile ID");
         }
@@ -441,10 +466,15 @@ impl Extension {
             return Err("Material ID zero is reserved");
         }
         if let Some(m) = value {
-            if m.name.trim().is_empty() || m.name.len() > 255 || !m.variants.iter().all(|&tile| self.valid_tile(tile)) {
+            if m.name.trim().is_empty()
+                || m.name.len() > 255
+                || !m.variants.iter().all(|&tile| self.valid_tile(tile))
+            {
                 return Err("Material requires a name and sixteen valid artwork IDs");
             }
-            if self.materials.iter().any(|(&other, group)| other != id && group.variants.iter().any(|tile| m.variants.contains(tile))) {
+            if self.materials.iter().any(|(&other, group)| {
+                other != id && group.variants.iter().any(|tile| m.variants.contains(tile))
+            }) {
                 return Err("Artwork tile already belongs to another explicit material");
             }
             self.materials.insert(id, m);
@@ -458,7 +488,11 @@ impl Extension {
         self.materials.values().find(|m| m.variants.contains(&tile))
     }
 
-    pub fn set_animation(&mut self, id: u16, animation: Option<Animation>) -> Result<(), &'static str> {
+    pub fn set_animation(
+        &mut self,
+        id: u16,
+        animation: Option<Animation>,
+    ) -> Result<(), &'static str> {
         if !self.valid_tile(id) {
             return Err("Invalid animation owner tile");
         }
@@ -485,8 +519,13 @@ impl Extension {
     }
 
     pub fn requires_etz(&self, used: impl IntoIterator<Item = u16>) -> bool {
-        used.into_iter()
-            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id) || self.material_for_tile(id).is_some() || self.collision_masks.contains_key(&id))
+        used.into_iter().any(|id| {
+            id >= FIRST_NATIVE
+                || self.properties.contains_key(&id)
+                || self.animations.contains_key(&id)
+                || self.material_for_tile(id).is_some()
+                || self.collision_masks.contains_key(&id)
+        })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -532,7 +571,11 @@ impl Extension {
         }
         out.extend_from_slice(&(self.materials.len() as u16).to_le_bytes());
         for (&id, m) in &self.materials {
-            if id == 0 || m.name.trim().is_empty() || m.name.len() > 255 || !m.variants.iter().all(|&tile| self.valid_tile(tile)) {
+            if id == 0
+                || m.name.trim().is_empty()
+                || m.name.len() > 255
+                || !m.variants.iter().all(|&tile| self.valid_tile(tile))
+            {
                 return Err("Invalid ETZ material");
             }
             out.extend_from_slice(&id.to_le_bytes());
@@ -625,8 +668,14 @@ impl Extension {
                 let frame_ticks = read_u16(&mut rest)?;
                 let frame_count = usize::from(read_u16(&mut rest)?);
                 let looping = match rest.split_first() {
-                    Some((&0, tail)) => { rest = tail; false }
-                    Some((&1, tail)) => { rest = tail; true }
+                    Some((&0, tail)) => {
+                        rest = tail;
+                        false
+                    }
+                    Some((&1, tail)) => {
+                        rest = tail;
+                        true
+                    }
                     _ => return Err("Invalid ETZ animation loop flag"),
                 };
                 if !(2..=256).contains(&frame_count) || atlas.animations.contains_key(&id) {
@@ -636,7 +685,14 @@ impl Extension {
                 for _ in 0..frame_count {
                     frames.push(read_u16(&mut rest)?);
                 }
-                atlas.set_animation(id, Some(Animation { frames, frame_ticks, looping }))?;
+                atlas.set_animation(
+                    id,
+                    Some(Animation {
+                        frames,
+                        frame_ticks,
+                        looping,
+                    }),
+                )?;
             }
             if version >= 4 {
                 let count = usize::from(read_u16(&mut rest)?);
@@ -647,7 +703,10 @@ impl Extension {
                     let id = read_u16(&mut rest)?;
                     let (&length, tail) = rest.split_first().ok_or("Truncated material name")?;
                     let length = usize::from(length);
-                    let name = std::str::from_utf8(tail.get(..length).ok_or("Truncated material name")?).map_err(|_| "Invalid material name")?.to_owned();
+                    let name =
+                        std::str::from_utf8(tail.get(..length).ok_or("Truncated material name")?)
+                            .map_err(|_| "Invalid material name")?
+                            .to_owned();
                     rest = &tail[length..];
                     let mut variants = [0; 16];
                     for tile in &mut variants {
@@ -717,7 +776,9 @@ mod tests {
         assert!(atlas.requires_etz([42]));
         let parsed = Extension::parse(&atlas.encode().unwrap()).unwrap();
         assert_eq!(parsed.collision_masks[&42], mask);
-        history.collision_mask(&mut atlas, 42, Some(CollisionMask::default())).unwrap();
+        history
+            .collision_mask(&mut atlas, 42, Some(CollisionMask::default()))
+            .unwrap();
         assert!(atlas.requires_etz([42]));
         assert!(history.undo(&mut atlas, [42]).unwrap());
         assert_eq!(atlas.collision_masks[&42], mask);
@@ -731,12 +792,22 @@ mod tests {
     fn explicit_material_roundtrip_and_history() {
         let mut atlas = Extension::default();
         let mut history = History::default();
-        let material = Material { name: "Steel".into(), variants: std::array::from_fn(|i| 20 + i as u16 * 2) };
-        history.material(&mut atlas, 1, Some(material.clone())).unwrap();
+        let material = Material {
+            name: "Steel".into(),
+            variants: std::array::from_fn(|i| 20 + i as u16 * 2),
+        };
+        history
+            .material(&mut atlas, 1, Some(material.clone()))
+            .unwrap();
         assert!(atlas.requires_etz([20]));
         assert_eq!(atlas.material_for_tile(22), Some(&material));
         assert!(atlas.set_material(2, Some(material.clone())).is_err());
-        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().materials[&1], material);
+        assert_eq!(
+            Extension::parse(&atlas.encode().unwrap())
+                .unwrap()
+                .materials[&1],
+            material
+        );
         assert!(history.undo(&mut atlas, [20]).unwrap());
         assert!(!atlas.requires_etz([20]));
         assert!(history.redo(&mut atlas).unwrap());
@@ -747,9 +818,17 @@ mod tests {
     fn animation_roundtrip_timing_and_history() {
         let mut atlas = Extension::default();
         let mut history = History::default();
-        history.append(&mut atlas, &image::RgbaImage::new(32, 16)).unwrap();
-        let animation = Animation { frames: vec![256, 257, 1], frame_ticks: 5, looping: true };
-        history.animation(&mut atlas, 42, Some(animation.clone())).unwrap();
+        history
+            .append(&mut atlas, &image::RgbaImage::new(32, 16))
+            .unwrap();
+        let animation = Animation {
+            frames: vec![256, 257, 1],
+            frame_ticks: 5,
+            looping: true,
+        };
+        history
+            .animation(&mut atlas, 42, Some(animation.clone()))
+            .unwrap();
         assert!(atlas.requires_etz([42]));
         assert_eq!(atlas.visual_id(42, 0), 256);
         assert_eq!(atlas.visual_id(42, 5), 257);
@@ -762,7 +841,16 @@ mod tests {
         let mut once = animation;
         once.looping = false;
         assert_eq!(once.frame_at(1000), 1);
-        assert!(atlas.set_animation(42, Some(Animation { frames: vec![1, 5000], frame_ticks: 5, looping: true })).is_err());
+        assert!(atlas
+            .set_animation(
+                42,
+                Some(Animation {
+                    frames: vec![1, 5000],
+                    frame_ticks: 5,
+                    looping: true
+                })
+            )
+            .is_err());
     }
 
     #[test]
