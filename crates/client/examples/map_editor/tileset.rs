@@ -79,6 +79,34 @@ impl CollisionMask {
     }
 }
 
+/// Optional game-mode authoring metadata. No effect on classic physics.
+/// Damage is energy points per second; drag is per-mille (1000 = unchanged).
+/// Team restriction is optional; destructible HP zero means indestructible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behavior {
+    pub damage_per_second: u16,
+    pub drag_per_mille: u16,
+    pub team: Option<u16>,
+    pub destructible_hp: u16,
+}
+
+impl Default for Behavior {
+    fn default() -> Self {
+        Self {
+            damage_per_second: 0,
+            drag_per_mille: 1000,
+            team: None,
+            destructible_hp: 0,
+        }
+    }
+}
+
+impl Behavior {
+    fn valid(self) -> bool {
+        self.drag_per_mille <= 1000 && self.team.is_none_or(|team| team <= 9999)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Extension {
     pub rows: u16,
@@ -89,12 +117,14 @@ pub struct Extension {
     pub animations: BTreeMap<u16, Animation>,
     pub materials: BTreeMap<u16, Material>,
     pub collision_masks: BTreeMap<u16, CollisionMask>,
+    pub behaviors: BTreeMap<u16, Behavior>,
 }
 
 /// Reversible atlas edits. Only appended rows or a single changed tile are
 /// copied, never the full base BMP or the entire atlas.
 #[derive(Clone)]
 enum Edit {
+    Behavior { id: u16, before: Behavior, after: Behavior },
     Properties {
         id: u16,
         before: Properties,
@@ -149,6 +179,15 @@ impl History {
         atlas.set_properties(id, after)?;
         if before != after {
             self.record(Edit::Properties { id, before, after });
+        }
+        Ok(())
+    }
+
+    pub fn behavior(&mut self, atlas: &mut Extension, id: u16, after: Behavior) -> Result<(), &'static str> {
+        let before = atlas.behaviors.get(&id).copied().unwrap_or_default();
+        atlas.set_behavior(id, after)?;
+        if before != after {
+            self.record(Edit::Behavior { id, before, after });
         }
         Ok(())
     }
@@ -242,6 +281,7 @@ impl History {
             if used.into_iter().any(|id| id >= cutoff)
                 || atlas.properties.keys().any(|&id| id >= cutoff)
                 || atlas.collision_masks.keys().any(|&id| id >= cutoff)
+                || atlas.behaviors.keys().any(|&id| id >= cutoff)
                 || atlas
                     .animations
                     .iter()
@@ -270,6 +310,7 @@ impl History {
 
     fn apply(atlas: &mut Extension, edit: &Edit, forward: bool) -> Result<(), &'static str> {
         match edit {
+            Edit::Behavior { id, before, after } => atlas.set_behavior(*id, if forward { *after } else { *before }),
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
             }
@@ -347,6 +388,7 @@ impl Extension {
             || !atlas.animations.is_empty()
             || !atlas.materials.is_empty()
             || !atlas.collision_masks.is_empty()
+            || !atlas.behaviors.is_empty()
         {
             Ok(("etz", atlas.encode()?))
         } else {
@@ -445,6 +487,18 @@ impl Extension {
         Ok(())
     }
 
+    pub fn set_behavior(&mut self, id: u16, value: Behavior) -> Result<(), &'static str> {
+        if !self.valid_tile(id) || !value.valid() {
+            return Err("Invalid tile behavior");
+        }
+        if value == Behavior::default() {
+            self.behaviors.remove(&id);
+        } else {
+            self.behaviors.insert(id, value);
+        }
+        Ok(())
+    }
+
     pub fn set_collision_mask(
         &mut self,
         id: u16,
@@ -525,6 +579,7 @@ impl Extension {
                 || self.animations.contains_key(&id)
                 || self.material_for_tile(id).is_some()
                 || self.collision_masks.contains_key(&id)
+                || self.behaviors.contains_key(&id)
         })
     }
 
@@ -537,11 +592,12 @@ impl Extension {
             || self.animations.len() > 4096
             || self.materials.len() > 4096
             || self.collision_masks.len() > 4096
+            || self.behaviors.len() > 4096
         {
             return Err("Invalid ETZ atlas");
         }
         let mut out = b"ETZ\0".to_vec();
-        out.extend_from_slice(&5u16.to_le_bytes());
+        out.extend_from_slice(&6u16.to_le_bytes());
         out.extend_from_slice(&self.rows.to_le_bytes());
         out.extend_from_slice(&(self.base_bmp.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.properties.len() as u16).to_le_bytes());
@@ -595,6 +651,15 @@ impl Extension {
                 out.extend_from_slice(&row.to_le_bytes());
             }
         }
+        out.extend_from_slice(&(self.behaviors.len() as u16).to_le_bytes());
+        for (&id, behavior) in &self.behaviors {
+            if !self.valid_tile(id) || !behavior.valid() || *behavior == Behavior::default() {
+                return Err("Invalid ETZ behavior record");
+            }
+            for value in [id, behavior.damage_per_second, behavior.drag_per_mille, behavior.team.unwrap_or(u16::MAX), behavior.destructible_hp] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
         Ok(out)
     }
 
@@ -618,7 +683,7 @@ impl Extension {
                 ..Self::default()
             });
         }
-        if !matches!(version, 2..=5) || bytes.len() < 14 {
+        if !matches!(version, 2..=6) || bytes.len() < 14 {
             return Err("Unsupported ETZ version");
         }
         let bmp_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
@@ -639,6 +704,7 @@ impl Extension {
             animations: BTreeMap::new(),
             materials: BTreeMap::new(),
             collision_masks: BTreeMap::new(),
+            behaviors: BTreeMap::new(),
         };
         if !atlas.base_bmp.is_empty() {
             Self::from_bmp(atlas.base_bmp.clone())?;
@@ -735,6 +801,29 @@ impl Extension {
                     atlas.set_collision_mask(id, Some(CollisionMask(rows)))?;
                 }
             }
+            if version >= 6 {
+                let count = usize::from(read_u16(&mut rest)?);
+                if count > 4096 {
+                    return Err("Too many ETZ behaviors");
+                }
+                for _ in 0..count {
+                    let id = read_u16(&mut rest)?;
+                    let damage_per_second = read_u16(&mut rest)?;
+                    let drag_per_mille = read_u16(&mut rest)?;
+                    let team = read_u16(&mut rest)?;
+                    let destructible_hp = read_u16(&mut rest)?;
+                    let behavior = Behavior {
+                        damage_per_second,
+                        drag_per_mille,
+                        team: (team != u16::MAX).then_some(team),
+                        destructible_hp,
+                    };
+                    if atlas.behaviors.contains_key(&id) || behavior == Behavior::default() {
+                        return Err("Duplicate or empty ETZ behavior");
+                    }
+                    atlas.set_behavior(id, behavior)?;
+                }
+            }
             if !rest.is_empty() {
                 return Err("Unexpected ETZ trailing data");
             }
@@ -760,6 +849,26 @@ fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn behavior_roundtrip_history_and_legacy_default() {
+        let mut atlas = Extension::default();
+        let mut history = History::default();
+        let behavior = Behavior { damage_per_second: 100, drag_per_mille: 900, team: Some(2), destructible_hp: 500 };
+        history.behavior(&mut atlas, 42, behavior).unwrap();
+        assert!(atlas.requires_etz([42]));
+        assert!(!atlas.requires_etz([43]));
+        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().behaviors[&42], behavior);
+        assert!(atlas.set_behavior(42, Behavior { drag_per_mille: 1001, ..behavior }).is_err());
+        assert!(history.undo(&mut atlas, [42]).unwrap());
+        assert!(!atlas.requires_etz([42]));
+        assert!(history.redo(&mut atlas).unwrap());
+        assert_eq!(atlas.behaviors[&42], behavior);
+        let mut old = Extension::default().encode().unwrap();
+        old[4..6].copy_from_slice(&5u16.to_le_bytes());
+        old.truncate(old.len() - 2);
+        assert!(Extension::parse(&old).unwrap().behaviors.is_empty());
+    }
 
     #[test]
     fn collision_masks_preserve_shape_empty_override_and_history() {
