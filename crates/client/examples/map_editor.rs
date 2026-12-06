@@ -289,7 +289,7 @@ async fn main() {
     let mut validation_report: Option<validation::Report> = None;
     let mut navigation_texture: Option<Texture2D> = None;
     let mut show_navigation = false;
-    let extension_override = std::env::args_os().nth(3).map(PathBuf::from);
+    let mut extension_override = std::env::args_os().nth(3).map(PathBuf::from);
     let mut asset_root = source
         .as_ref()
         .and_then(|p| p.parent())
@@ -303,6 +303,9 @@ async fn main() {
     let mut extension = None;
     let mut extension_tex = None;
     let mut extension_row = 0u16;
+    let mut tile_properties_open = false;
+    let mut tile_properties_id = 1u16;
+    let mut tile_properties_draft = tileset::Properties::default();
     let mut grid = true;
     let mut layer = 0u8;
     let mut entity_kind = 1u16;
@@ -388,6 +391,69 @@ async fn main() {
             }
         }
 
+        if tile_properties_open {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / TILE PROPERTIES", 24.0, 40.0, 27.0, GREEN);
+            draw_text(format!("Tile ID {}", tile_properties_id), 24.0, 75.0, 22.0, WHITE);
+            if tile_properties_id < tileset::FIRST_NATIVE {
+                tile(&tex, tile_properties_id as u8, 24.0, 92.0, 96.0);
+            } else if let Some((atlas, atlas_tex)) = extension.as_ref().zip(extension_tex.as_ref()) {
+                extension_tile(atlas, atlas_tex, tile_properties_id, 24.0, 92.0, 96.0);
+            }
+            let p = &mut tile_properties_draft;
+            draw_text("Collision (independent of rendering)", 150.0, 108.0, 19.0, GREEN);
+            for (i, name) in ["Inherit", "Passable", "Solid"].iter().enumerate() {
+                if button(150.0 + i as f32 * 115.0, 120.0, 110.0, name, p.collision == i as u8) {
+                    p.collision = i as u8;
+                }
+            }
+            draw_text("Rendering order", 150.0, 181.0, 19.0, GREEN);
+            for (i, name) in ["Normal", "Below ships", "Above ships"].iter().enumerate() {
+                if button(150.0 + i as f32 * 115.0, 193.0, 110.0, name, p.order == i as u8) {
+                    p.order = i as u8;
+                }
+            }
+            let fine = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            let step = if fine { 1 } else { 16 };
+            if button(24.0, 246.0, 42.0, "-", false) {
+                p.opacity = p.opacity.saturating_sub(step);
+            }
+            if button(72.0, 246.0, 42.0, "+", false) {
+                p.opacity = p.opacity.saturating_add(step);
+            }
+            draw_text(format!("Opacity {}%", u16::from(p.opacity) * 100 / 255), 128.0, 267.0, 19.0, WHITE);
+            if button(24.0, 284.0, 42.0, "-", false) {
+                p.material = p.material.saturating_sub(1);
+            }
+            if button(72.0, 284.0, 42.0, "+", false) {
+                p.material = p.material.saturating_add(1);
+            }
+            draw_text(format!("Material group {}", p.material), 128.0, 305.0, 19.0, WHITE);
+            if button(24.0, 336.0, 150.0, "Reset to default", false) {
+                *p = tileset::Properties::default();
+            }
+            if button(184.0, 336.0, 95.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                tile_properties_open = false;
+            } else if button(289.0, 336.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter) {
+                if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                    status = "Associated tileset is missing; load it before editing properties".into();
+                } else {
+                    let atlas = extension.get_or_insert_with(tileset::Extension::default);
+                    match atlas.set_properties(tile_properties_id, *p) {
+                        Ok(()) => {
+                            tile_properties_open = false;
+                            status = format!("Tile {} properties applied; ETZ required when this override is used", tile_properties_id);
+                        }
+                        Err(e) => status = e.into(),
+                    }
+                }
+            }
+            draw_text("Properties apply to every instance of the tile ID in this arena.", 24.0, 400.0, 17.0, LIGHTGRAY);
+            draw_text("Collision and rendering order are authoring data until engine integration.", 24.0, 425.0, 17.0, LIGHTGRAY);
+            draw_text(status.as_str(), 24.0, 463.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
         if graphics.open {
             graphics.frame();
             next_frame().await;
@@ -563,6 +629,10 @@ async fn main() {
                 can_save,
                 asset_root.clone(),
                 std::mem::take(&mut graphics),
+                extension.take(),
+                extension_tex.take(),
+                loaded_path.take(),
+                extension_override.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -663,6 +733,10 @@ async fn main() {
                 can_save,
                 asset_root.clone(),
                 std::mem::take(&mut graphics),
+                extension.take(),
+                extension_tex.take(),
+                loaded_path.take(),
+                extension_override.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -683,13 +757,17 @@ async fn main() {
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
-                let (other_doc, other_tex, other_save, other_root, other_graphics) = other;
+                let (other_doc, other_tex, other_save, other_root, other_graphics, other_extension, other_extension_tex, other_loaded_path, other_override) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
                     std::mem::replace(&mut can_save, other_save),
                     std::mem::replace(&mut asset_root, other_root),
                     std::mem::replace(&mut graphics, other_graphics),
+                    std::mem::replace(&mut extension, other_extension),
+                    std::mem::replace(&mut extension_tex, other_extension_tex),
+                    std::mem::replace(&mut loaded_path, other_loaded_path),
+                    std::mem::replace(&mut extension_override, other_override),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -736,6 +814,22 @@ async fn main() {
             graphics.open = true;
             next_frame().await;
             continue;
+        }
+        if button(886.0, 56.0, 138.0, "Tile properties", false) && !preview && can_save {
+            let id = if layer == 0 { u16::from(selected) } else { native_id };
+            if (1..=190).contains(&id) || extension.as_ref().is_some_and(|atlas| atlas.rect(id).is_some()) {
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+                graphics.cancel_tools();
+                tile_properties_id = id;
+                tile_properties_draft = extension.as_ref().and_then(|atlas| atlas.properties.get(&id)).copied().unwrap_or_default();
+                tile_properties_open = true;
+                next_frame().await;
+                continue;
+            } else {
+                status = "Select an ordinary or extended artwork tile first".into();
+            }
         }
         for (i, name) in [
             "Pencil",
@@ -1366,6 +1460,10 @@ async fn main() {
                         can_save,
                         asset_root.clone(),
                         std::mem::take(&mut graphics),
+                        extension.take(),
+                        extension_tex.take(),
+                        loaded_path.take(),
+                        extension_override.take(),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
