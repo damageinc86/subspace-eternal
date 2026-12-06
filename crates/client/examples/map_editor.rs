@@ -726,6 +726,7 @@ async fn main() {
     let mut previous_doc: Option<StoredArena> = None;
     let mut close_secondary = false;
     let mut close_active = false;
+    let mut exit_requested = false;
     let mut close_after_save_as = false;
     let mut switch_after_close = false;
     let mut saved_map = doc.encode_native();
@@ -858,7 +859,14 @@ async fn main() {
     let mut previous_saved_assets =
         AssetSnapshot::capture(None, &graphics_browser::Browser::default());
     let mut initial_asset_load = true;
+    prevent_quit();
     loop {
+        if is_quit_requested() {
+            exit_requested = true;
+        }
+        if exit_requested && !file_menu_open && !close_after_save_as && !switch_after_close {
+            close_active = true;
+        }
         if close_active {
             let dirty = doc.encode_native() != saved_map
                 || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
@@ -899,11 +907,16 @@ async fn main() {
                 }
                 if button(300.0, 146.0, 120.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
                     close_active = false;
+                    exit_requested = false;
                 }
             }
             if discard {
                 close_active = false;
+                if exit_requested && previous_doc.is_none() {
+                    break;
+                }
                 switch_after_close = true;
+                preview = false;
             } else {
                 next_frame().await;
                 continue;
@@ -2802,6 +2815,9 @@ async fn main() {
                                 file_menu_open = false;
                                 if close_after_save_as {
                                     close_after_save_as = false;
+                                    if exit_requested && previous_doc.is_none() {
+                                        break;
+                                    }
                                     switch_after_close = true;
                                 }
                             }
@@ -3346,6 +3362,7 @@ async fn main() {
                     "Save / Save As / Convert",
                     "Close other map",
                     "Close current map",
+                    "Exit editor",
                 ],
                 1 => &["Undo", "Redo"],
                 2 => &[
@@ -3379,6 +3396,9 @@ async fn main() {
                         }
                         (0, 2) if !preview && previous_doc.is_some() => {
                             close_active = true;
+                        }
+                        (0, 3) => {
+                            exit_requested = true;
                         }
                         (1, 0) if !preview => {
                             if graphics.editing || graphics.placing {
