@@ -78,7 +78,7 @@ fn heading_glyph(c: char) -> Option<Rect> {
             39.0,
         ));
     }
-    let (left, right) = match c {
+    let (left, right): (u16, u16) = match c {
         '/' => (285, 309),
         '-' => (255, 273),
         _ => return None,
