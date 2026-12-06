@@ -204,9 +204,12 @@ impl Layout {
                 6 => {
                     // Urban blocks with streets and alleys between them.
                     let half = size / 2;
-                    self.block(x, y, half - 1, half - 1);
-                    self.block(x + half + 1, y, size - half - 1, half - 1);
-                    self.block(x, y + half + 1, half - 1, size - half - 1);
+                    // Leave wider streets around the three solid buildings.
+                    let inset = (size / 10).max(1);
+                    let building = (half - 2 * inset).max(1);
+                    self.block(x + inset, y + inset, building, building);
+                    self.block(x + half + inset, y + inset, building, building);
+                    self.block(x + inset, y + half + inset, building, building);
                     self.room_outline(
                         x + half + 1,
                         y + half + 1,
