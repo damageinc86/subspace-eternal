@@ -806,6 +806,9 @@ async fn main() {
     let mut navigator_floating = false;
     let mut navigator_position = vec2(180.0, 230.0);
     let mut navigator_move = None;
+    let mut layers_floating = false;
+    let mut layers_position = vec2(150.0, 240.0);
+    let mut layers_move = None;
     let mut inspector_width = 414.0f32;
     let mut inspector_open = true;
     let mut focus_mode = false;
@@ -3236,7 +3239,39 @@ async fn main() {
         } else {
             Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
         };
-        let navigator_blocks_canvas = show_navigator
+        let show_floating_layers = layers_floating && !preview && !focus_mode;
+        if !is_mouse_button_down(MouseButton::Left)
+            || !show_floating_layers
+            || desktop_menu.is_some()
+        {
+            layers_move = None;
+        }
+        if show_floating_layers {
+            let header = Rect::new(layers_position.x, layers_position.y, 260.0, 28.0);
+            if desktop_menu.is_none()
+                && header.contains(vec2(mouse.0, mouse.1))
+                && is_mouse_button_pressed(MouseButton::Left)
+            {
+                layers_move = Some(layers_position - vec2(mouse.0, mouse.1));
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+            }
+            if let Some(offset) = layers_move {
+                layers_position = vec2(mouse.0, mouse.1) + offset;
+            }
+            layers_position.x = layers_position
+                .x
+                .clamp(left, (panel_x - 400.0).max(left));
+            layers_position.y = layers_position
+                .y
+                .clamp(top, (screen_height() - 164.0).max(top));
+        }
+        let layers_blocks_canvas = show_floating_layers
+            && (layers_move.is_some()
+                || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
+                    .contains(vec2(mouse.0, mouse.1)));
+        let navigator_blocks_canvas = layers_blocks_canvas || show_navigator
             && navigator_floating
             && (navigator_move.is_some()
                 || Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0)
@@ -3557,6 +3592,7 @@ async fn main() {
                     "Toggle focus mode",
                     "Float / dock Navigator",
                     "Reset workspace layout",
+                    "Float / dock Layers",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
@@ -3619,10 +3655,17 @@ async fn main() {
                             navigator_open = false;
                             navigator_width = 200.0;
                             navigator_floating = false;
+                            layers_floating = false;
+                            layers_position = vec2(150.0, 240.0);
                             navigator_position = vec2(180.0, 230.0);
                             inspector_width = 414.0;
                             inspector_open = true;
                             focus_mode = false;
+                        }
+                        (2, 10) => {
+                            layers_floating = !layers_floating;
+                            focus_mode = false;
+                            inspector_open = true;
                         }
                         (3, n) if !preview => {
                             layer = n as u8;
@@ -4044,65 +4087,76 @@ async fn main() {
                 }
             }
         }
-        if !preview {
-            draw_rectangle(panel_x + 4.0, top + 346.0, 398.0, 72.0, CHROME);
-            draw_rectangle_lines(panel_x + 4.0, top + 346.0, 398.0, 72.0, 1.0, EDGE);
-            draw_text("LAYERS", panel_x + 8.0, top + 20.0, 15.0, INK);
-            if button(
-                panel_x + 274.0,
-                top + 2.0,
-                122.0,
-                "Composite",
-                composite_layers,
-            ) {
-                composite_layers = !composite_layers;
-            }
-            for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"]
-                .iter()
-                .enumerate()
-            {
-                let x = panel_x + 8.0 + i as f32 * 96.0;
-                let y = top + 352.0;
-                if button(x, y, 26.0, "", visible_layers[i]) {
-                    visible_layers[i] = !visible_layers[i];
+        macro_rules! draw_layers_panel {
+            ($panel_x:expr, $top:expr, $floating:expr) => {{
+                let panel_x = $panel_x;
+                let top = $top;
+                if $floating {
+                    draw_rectangle(panel_x, top + 306.0, 400.0, 114.0, PANEL);
                 }
-                let ink = if visible_layers[i] { GREEN } else { INK };
-                draw_ellipse_lines(x + 13.0, y + 14.0, 8.0, 4.5, 0.0, 1.0, ink);
-                if visible_layers[i] {
-                    draw_circle(x + 13.0, y + 14.0, 2.0, ink);
-                } else {
-                    draw_line(x + 6.0, y + 21.0, x + 20.0, y + 7.0, 1.5, ink);
+                draw_rectangle(panel_x + 4.0, top + 346.0, 398.0, 72.0, CHROME);
+                draw_rectangle_lines(panel_x + 4.0, top + 346.0, 398.0, 72.0, 1.0, EDGE);
+                let header_y = if $floating { top + 326.0 } else { top + 20.0 };
+                draw_text("LAYERS", panel_x + 8.0, header_y, 15.0, INK);
+                if button(
+                    panel_x + 274.0,
+                    if $floating { top + 306.0 } else { top + 2.0 },
+                    122.0,
+                    "Composite",
+                    composite_layers,
+                ) {
+                    composite_layers = !composite_layers;
                 }
-                if button(x + 28.0, y, 64.0, name, layer == i as u8) {
-                    layer = i as u8;
-                    anchor = None;
-                }
-            }
-            if layer != 0 {
-                if button(panel_x + 8.0, top + 386.0, 50.0, "-", false) {
-                    native_id = native_id.saturating_sub(1).max(1);
-                }
-                if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
-                    native_id = native_id.saturating_add(1);
-                }
-                if button(panel_x + 275.0, top + 386.0, 110.0, "Auto NESW", autotile) {
-                    autotile = !autotile;
-                }
-                draw_text(
-                    if autotile {
-                        extension
-                            .as_ref()
-                            .and_then(|a| a.material_for_tile(native_id))
-                            .map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
+                for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"]
+                    .iter()
+                    .enumerate()
+                {
+                    let x = panel_x + 8.0 + i as f32 * 96.0;
+                    let y = top + 352.0;
+                    if button(x, y, 26.0, "", visible_layers[i]) {
+                        visible_layers[i] = !visible_layers[i];
+                    }
+                    let ink = if visible_layers[i] { GREEN } else { INK };
+                    draw_ellipse_lines(x + 13.0, y + 14.0, 8.0, 4.5, 0.0, 1.0, ink);
+                    if visible_layers[i] {
+                        draw_circle(x + 13.0, y + 14.0, 2.0, ink);
                     } else {
-                        format!("Native ID {native_id}")
-                    },
-                    panel_x + 120.0,
-                    top + 405.0,
-                    18.0,
-                    GREEN,
-                );
-            }
+                        draw_line(x + 6.0, y + 21.0, x + 20.0, y + 7.0, 1.5, ink);
+                    }
+                    if button(x + 28.0, y, 64.0, name, layer == i as u8) {
+                        layer = i as u8;
+                        anchor = None;
+                    }
+                }
+                if layer != 0 {
+                    if button(panel_x + 8.0, top + 386.0, 50.0, "-", false) {
+                        native_id = native_id.saturating_sub(1).max(1);
+                    }
+                    if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
+                        native_id = native_id.saturating_add(1);
+                    }
+                    if button(panel_x + 275.0, top + 386.0, 110.0, "Auto NESW", autotile) {
+                        autotile = !autotile;
+                    }
+                    draw_text(
+                        if autotile {
+                            extension
+                                .as_ref()
+                                .and_then(|a| a.material_for_tile(native_id))
+                                .map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
+                        } else {
+                            format!("Native ID {native_id}")
+                        },
+                        panel_x + 120.0,
+                        top + 405.0,
+                        18.0,
+                        GREEN,
+                    );
+                }
+            }};
+        }
+        if !preview && !layers_floating && show_inspector {
+            draw_layers_panel!(panel_x, top, false);
         }
         if preview {
             if button(
@@ -5516,6 +5570,9 @@ async fn main() {
                 1.5,
                 GREEN,
             );
+        }
+        if show_floating_layers {
+            draw_layers_panel!(layers_position.x, layers_position.y - 306.0, true);
         }
         if show_inspector && !preview {
             let color = if inspector_resize || inspector_hover {
