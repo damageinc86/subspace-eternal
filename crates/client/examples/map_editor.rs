@@ -45,6 +45,35 @@ const INK: Color = Color::new(0.82, 0.86, 0.88, 1.0);
 const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 
 // Preferences are separate from arena files and never modify map contents.
+// Use the Windows common file dialog without adding a GUI dependency.
+#[cfg(target_os = "windows")]
+fn browse_save_path(initial: &str) -> Result<Option<String>, String> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.SaveFileDialog
+$d.Filter = 'Eternal arena (*.elvl)|*.elvl'
+$d.DefaultExt = 'elvl'
+$d.AddExtension = $true
+$d.OverwritePrompt = $true
+$d.FileName = $env:ETERNAL_INITIAL_FILE
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    [Console]::WriteLine($d.FileName)
+}
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .env("ETERNAL_INITIAL_FILE", initial)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let path = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+    let path = path.trim_end_matches(['\r', '\n']);
+    Ok((!path.is_empty()).then(|| path.to_owned()))
+}
+
 fn workspace_preferences_path() -> PathBuf {
     let root = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -2768,6 +2797,14 @@ async fn main() {
                     TEAL,
                 );
                 draw_text(path.as_str(), 30.0, 119.0, 18.0, WHITE);
+                #[cfg(target_os = "windows")]
+                if button(274.0, 146.0, 120.0, "Browse...", false) {
+                    match browse_save_path(path) {
+                        Ok(Some(chosen)) => *path = chosen,
+                        Ok(None) => {}
+                        Err(e) => status = format!("File dialog failed: {e}"),
+                    }
+                }
                 if button(24.0, 146.0, 130.0, "Save As .elvl", false)
                     || is_key_pressed(KeyCode::Enter)
                 {
