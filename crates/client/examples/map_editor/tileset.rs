@@ -376,7 +376,7 @@ impl Extension {
         if !atlas.base_bmp.is_empty() {
             Self::from_bmp(atlas.base_bmp.clone())?;
         }
-        for record in bytes[end + expected..].chunks_exact(7) {
+        for record in bytes[end + expected..].as_chunks::<7>().0 {
             let id = u16::from_le_bytes([record[0], record[1]]);
             let p = Properties {
                 collision: record[2],
