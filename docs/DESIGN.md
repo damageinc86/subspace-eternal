@@ -1669,3 +1669,9 @@ Owner ruling: the official Eternal Level filename extension is `.elvl` (replacin
 Owner ruling (2026-12-05): a map is an arena in Subspace Eternal. Remove `.ear` from the planned file ecosystem; `.elvl` is the arena document. Keep zone organization and gameplay configurations distinct. No separate arena file or duplicate map definition is required.
 
 Owner ruling (2026-12-05): use `.ebot` for Eternal Bot files, replacing the reserved `.ebt` extension. Preserve existing bot configuration compatibility; native migration remains subject to implementation and review.
+
+## Extended asset implementation (map editor prototype, 2026-12-05)
+
+- ETZ v2: optional original 304 x 160 BMP, zero to 128 additional 19-tile rows, and sparse tile-ID properties. Collision (inherit/passable/solid) is independent of rendering order (normal/below/above ships); opacity and material ID are optional overrides. Default properties remove the override. Standard BMP association and native save selection use the arena's actual tile IDs, not merely a loaded extension palette. ETZ v1 remains readable. Properties are authoring data until runtime support is implemented.
+- EGFX v2: embedded PNG bytes, independent placement IDs, pixel coordinates, opacity, collision, rendering relationship, sprite-sheet animation, center rotation, independent scale, and retained legacy LVZ source/records. The browser imports all valid embedded PNGs; reports unresolved legacy semantics. ELVL v6 references the arena's EGFX sidecar. The map editor coordinates required sidecar creation and map save without overwrites, attempting rollback on failure. Existing native format versions remain readable.
+- Separate document slots retain their own graphics and tileset authoring state. Final workspace, legacy conversion, validation, and engine integration still require implementation and verification. Preserve classic physics by default.
