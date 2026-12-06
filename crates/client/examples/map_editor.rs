@@ -670,9 +670,7 @@ impl SubspaceFont {
         }
         let w = f32::from(self.cell.0);
         let h = f32::from(self.cell.1);
-        let scale = (rect.w / (text.len() as f32 * w))
-            .min(rect.h / h)
-            .floor();
+        let scale = (rect.w / (text.len() as f32 * w)).min(rect.h / h).floor();
         if scale < 1.0 {
             return false;
         }
