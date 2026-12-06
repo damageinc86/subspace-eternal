@@ -67,7 +67,6 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 8]> {
         .then_some(values)
 }
 
-
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let r = Rect::new(x, y, w, 28.0);
     let (mx, my) = mouse_position();
