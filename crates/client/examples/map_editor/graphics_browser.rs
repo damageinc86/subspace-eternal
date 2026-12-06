@@ -30,6 +30,7 @@ pub struct Browser {
     selected: Option<usize>,
     thumbnails: Vec<Option<Texture2D>>,
     dirty: bool,
+    missing_association: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     high_water: u32,
@@ -65,6 +66,33 @@ impl Browser {
         self.canvas_textures.clear();
     }
 
+    /// Load the arena's own package, without exposing another document's assets.
+    pub fn open_associated(&mut self, path: &Path) -> Result<(), String> {
+        self.missing_association = true;
+        self.path = path.to_string_lossy().into_owned();
+        self.load()
+    }
+
+    pub fn has_graphics(&self) -> bool {
+        self.missing_association || !self.package.artwork.is_empty()
+            || !self.package.placements.is_empty() || !self.package.source_lvz.is_empty()
+    }
+
+    pub fn arena_payload(&self) -> Result<Option<Vec<u8>>, String> {
+        if self.missing_association {
+            return Err("Associated EGFX is missing or invalid; open a replacement package first".into());
+        }
+        if self.has_graphics() {
+            Ok(Some(self.package.encode().map_err(str::to_owned)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn mark_arena_saved(&mut self) {
+        self.dirty = false;
+    }
+
     fn load(&mut self) -> Result<(), String> {
         let path = Path::new(self.path.trim());
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -87,6 +115,7 @@ impl Browser {
                     )
                 };
                 self.package = package;
+                self.missing_association = false;
                 self.undo.clear();
                 self.redo.clear();
                 self.high_water = self
@@ -128,6 +157,9 @@ impl Browser {
             .is_some_and(|e| e.eq_ignore_ascii_case("egfx"))
         {
             return Err("Enter a new .egfx output filename".into());
+        }
+        if self.missing_association {
+            return Err("Associated EGFX must be recovered before saving".into());
         }
         let bytes = self.package.encode().map_err(str::to_owned)?;
         let mut file = std::fs::OpenOptions::new()
