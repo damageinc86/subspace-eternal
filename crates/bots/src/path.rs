@@ -155,6 +155,35 @@ impl Pathfinder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_pathfinder_resizes_and_routes_around_collision_masks() {
+        use super::*;
+        use sim::map::NativeCollision;
+        let mut map = TileMap::empty();
+        map.set_native_edge(512).unwrap();
+        for y in 0..512 {
+            if !(250..=260).contains(&y) {
+                map.set_native_collision(256, y, NativeCollision::SOLID).unwrap();
+            }
+        }
+        let reach = Reach::build(&map, 14);
+        assert_eq!(reach.edge(), 512);
+        assert!(!reach.fits(512, 100));
+        assert!(!reach.fits(256, 200));
+        let mut path = Pathfinder::new(14);
+        let route = path.find(&map, &reach, (240, 240), (270, 240)).unwrap();
+        assert_eq!(route.first(), Some(&(240, 240)));
+        assert_eq!(route.last(), Some(&(270, 240)));
+        assert!(route.iter().all(|&(x, y)| x < 512 && y < 512));
+        assert!(route.windows(2).all(|w| {
+            let px = |p: (u16, u16)| (i64::from(p.0) * 16, i64::from(p.1) * 16);
+            ship_line_clear(&map, px(w[0]), px(w[1]), 14)
+        }));
+        let legacy = TileMap::empty();
+        let legacy_reach = Reach::build(&legacy, 14);
+        assert!(path.find(&legacy, &legacy_reach, (600, 600), (610, 610)).is_some());
+    }
+
     use super::*;
     use crate::reach::{line_clear, tests::maze, Reach};
     use sim::map::TileMap;
