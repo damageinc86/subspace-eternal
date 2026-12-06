@@ -468,8 +468,9 @@ impl ZeroBrain {
                         continue;
                     };
                     let pos = crate::zero::steering::to_tiles(p.ship.x, p.ship.y);
-                    let mx = (pos.x / (1024.0 / 20.0)).floor() as u32;
-                    let my = (pos.y / (1024.0 / 20.0)).floor() as u32 + 1;
+                    let sector_size = world.map.edge() as f32 / 20.0;
+                    let mx = (pos.x / sector_size).floor() as u32;
+                    let my = (pos.y / sector_size).floor() as u32 + 1;
                     let letter = (b'A' + mx as u8) as char;
                     reply(
                         &mut out,
