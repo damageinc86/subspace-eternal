@@ -103,7 +103,7 @@ impl Editor {
     pub fn frame(&mut self) -> Action {
         clear_background(PANEL);
         draw_text(
-            &format!("TILE {} / PIXEL EDITOR", self.id),
+            format!("TILE {} / PIXEL EDITOR", self.id),
             24.0,
             38.0,
             26.0,
@@ -178,7 +178,7 @@ impl Editor {
                 self.brush[i] = self.brush[i].saturating_add(step);
             }
             draw_text(
-                &format!("{name}: {}", self.brush[i]),
+                format!("{name}: {}", self.brush[i]),
                 panel_x + 95.0,
                 y + 20.0,
                 17.0,
