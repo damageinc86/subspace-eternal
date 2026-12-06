@@ -72,13 +72,14 @@ impl GraphicsModal {
         }
     }
 
-    fn picker(directory: &Path, save: bool, preview_after: bool) -> Self {
+    fn picker(directory: &Path, save: bool, preview_after: bool, tilesets: bool) -> Self {
         let mut picker = GraphicsPicker {
             directory: PathBuf::new(),
             entries: Vec::new(),
             first: 0,
             save,
             preview_after,
+            tilesets,
             filename: "graphics.egfx".into(),
             error: String::new(),
         };
@@ -112,9 +113,10 @@ impl GraphicsModal {
         );
         draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, PANEL);
         draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, TEAL);
-        let title = match self.picker.as_ref().map(|p| p.save) {
-            Some(true) => "Save Extended Graphics",
-            Some(false) => "Import Extended Graphics",
+        let title = match self.picker.as_ref() {
+            Some(p) if p.tilesets => "Import Tileset",
+            Some(p) if p.save => "Save Extended Graphics",
+            Some(_) => "Import Extended Graphics",
             None => "Extended Graphics",
         };
         draw_status_text(
@@ -132,6 +134,7 @@ struct GraphicsPicker {
     first: usize,
     save: bool,
     preview_after: bool,
+    tilesets: bool,
     filename: String,
     error: String,
 }
@@ -155,8 +158,13 @@ impl GraphicsPicker {
                 let folder = path.is_dir();
                 let artwork = !self.save
                     && path.extension().is_some_and(|ext| {
-                        ["lvz", "egfx", "png"]
-                            .into_iter()
+                        let supported: &[&str] = if self.tilesets {
+                            &["bmp", "etz"]
+                        } else {
+                            &["lvz", "egfx", "png"]
+                        };
+                        supported
+                            .iter()
                             .any(|supported| ext.eq_ignore_ascii_case(supported))
                     });
                 (folder || artwork).then_some((path, folder))
@@ -254,7 +262,11 @@ impl GraphicsPicker {
         } else {
             draw_status_text(
                 if self.error.is_empty() {
-                    "Choose an LVZ, EGFX or PNG. Scroll for more files."
+                    if self.tilesets {
+                        "Choose a BMP or ETZ tileset."
+                    } else {
+                        "Choose an LVZ, EGFX or PNG. Scroll for more files."
+                    }
                 } else {
                     &self.error
                 },
@@ -648,7 +660,11 @@ impl Browser {
             let art = &self.package.artwork[i];
             if self.thumbnail.as_ref().is_none_or(|(index, _)| *index != i) {
                 let thumbnail = blueprint::decode(&art.png).ok().map(|image| {
-                    let small = image::imageops::thumbnail(&image, 224, 168);
+                    let small = if image.width() > 1024 || image.height() > 1024 {
+                        image::imageops::thumbnail(&image, 1024, 1024)
+                    } else {
+                        image
+                    };
                     let texture = Texture2D::from_rgba8(
                         small.width() as u16,
                         small.height() as u16,
@@ -665,7 +681,7 @@ impl Browser {
                 draw_texture_ex(
                     texture,
                     bounds.x + (bounds.w - texture.width() * scale) * 0.5,
-                    bounds.y + 3.0,
+                    bounds.y + (bounds.h - 20.0 - texture.height() * scale) * 0.5,
                     WHITE,
                     DrawTextureParams {
                         dest_size: Some(vec2(texture.width() * scale, texture.height() * scale)),
@@ -1331,15 +1347,39 @@ impl Browser {
                 Ok(None) => {}
                 Err(error) => {
                     *status = format!("File dialog unavailable: {error}");
-                    self.modal = Some(GraphicsModal::picker(directory, save, preview_after));
+                    self.modal = Some(GraphicsModal::picker(directory, save, preview_after, false));
                 }
             }
         }
         #[cfg(not(target_os = "windows"))]
         {
             *status = "Choose a graphics file or folder".into();
-            self.modal = Some(GraphicsModal::picker(directory, save, preview_after));
+            self.modal = Some(GraphicsModal::picker(directory, save, preview_after, false));
         }
+    }
+
+    pub(super) fn browse_tileset(
+        &mut self,
+        directory: &Path,
+        status: &mut String,
+    ) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        match super::browse_file(
+            &directory.to_string_lossy(),
+            false,
+            "Tilesets (*.bmp;*.etz)|*.bmp;*.etz",
+            "bmp",
+            "Import Tileset",
+        ) {
+            Ok(path) => return path.map(PathBuf::from),
+            Err(error) => *status = format!("File dialog unavailable: {error}"),
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            *status = "Choose a BMP or ETZ tileset".into();
+        }
+        self.modal = Some(GraphicsModal::picker(directory, false, false, true));
+        None
     }
 
     fn apply_path(&mut self, path: String, save: bool, preview_after: bool, status: &mut String) {
@@ -1371,10 +1411,8 @@ impl Browser {
         self.modal.is_some()
     }
 
-    pub(super) fn modal_frame(&mut self, status: &mut String) {
-        let Some(mut modal) = self.modal.take() else {
-            return;
-        };
+    pub(super) fn modal_frame(&mut self, status: &mut String) -> Option<PathBuf> {
+        let mut modal = self.modal.take()?;
         let bounds = modal.draw_frame();
         if is_key_pressed(KeyCode::Escape)
             || button(
@@ -1385,18 +1423,21 @@ impl Browser {
                 false,
             )
         {
-            return;
+            return None;
         }
 
         if let Some(picker) = &mut modal.picker {
             if let Some(path) = picker.draw(bounds) {
+                if picker.tilesets {
+                    return Some(path);
+                }
                 self.apply_path(
                     path.to_string_lossy().into_owned(),
                     picker.save,
                     picker.preview_after,
                     status,
                 );
-                return;
+                return None;
             }
         } else {
             let preview = Rect::new(
@@ -1414,11 +1455,12 @@ impl Browser {
             self.draw_remove(bounds.x + bounds.w - 156.0, bounds.y + 8.0, true, status);
             if activated {
                 self.start_imprint(status);
-                return;
+                return None;
             }
         }
 
         self.modal = Some(modal);
+        None
     }
 }
 

@@ -539,12 +539,22 @@ fn tool_button(
         && !font.is_some_and(|f| {
             f.draw(
                 name,
-                Rect::new(x + 30.0, y + 6.0, 74.0, 16.0),
+                Rect::new(x + 30.0, cy - 8.0, width - 34.0, 16.0),
                 u16::from(active),
             )
         })
     {
-        draw_text(name, x + 30.0, y + 19.0, 14.0, color);
+        let font_size = [14u16, 13, 12, 11]
+            .into_iter()
+            .find(|&size| measure_text(name, None, size, 1.0).width <= width - 34.0)
+            .unwrap_or(10);
+        draw_text(
+            name,
+            x + 30.0,
+            cy + f32::from(font_size) * 0.32,
+            f32::from(font_size),
+            color,
+        );
     }
     clicked
 }
@@ -1259,6 +1269,7 @@ async fn main() {
     let mut tileset_workspace = false;
     let mut pixel_draft: Option<pixel_editor::Editor> = None;
     let mut tileset_import_path = String::new();
+    let mut tileset_load_request: Option<PathBuf> = None;
     let mut tile_properties_open = false;
     let mut file_menu_open = false;
     let mut desktop_menu: Option<usize> = None;
@@ -1336,7 +1347,6 @@ async fn main() {
     let mut animation_ticks = 10u16;
     let mut animation_loop = true;
     let mut animation_start = get_time();
-    let mut animate_tiles = false;
     let mut tile_properties_id = 1u16;
     let mut tile_properties_draft = tileset::Properties::default();
     let mut grid = true;
@@ -1691,6 +1701,75 @@ async fn main() {
             initial_asset_load = false;
         }
 
+        if let Some(path) = tileset_load_request.take() {
+            let result = (|| -> Result<tileset::Extension, String> {
+                if tileset_history.has_edits()
+                    && extension
+                        .as_ref()
+                        .map(tileset::Extension::encode)
+                        .transpose()
+                        != saved_assets.tileset
+                {
+                    return Err("Save the current arena before replacing its edited tileset".into());
+                }
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let mut atlas = if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
+                {
+                    tileset::Extension::from_bmp(bytes).map_err(str::to_owned)?
+                } else if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("etz"))
+                {
+                    tileset::Extension::parse(&bytes).map_err(str::to_owned)?
+                } else {
+                    return Err("Select a BMP or ETZ library".into());
+                };
+                if doc
+                    .used_tile_ids()
+                    .any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none())
+                {
+                    return Err(
+                        "Replacement library does not contain every used extended tile ID".into(),
+                    );
+                }
+                if atlas.base_bmp.is_empty() {
+                    atlas.base_bmp = match &extension {
+                        Some(current) if !current.base_bmp.is_empty() => current.base_bmp.clone(),
+                        _ => library_base_bmp(&doc)?,
+                    };
+                }
+                Ok(atlas)
+            })();
+            match result {
+                Ok(atlas) => {
+                    tex = texture(&atlas.base_bmp);
+                    extension_tex = if atlas.rows > 0 {
+                        let texture = Texture2D::from_rgba8(
+                            tileset::COLUMNS * tileset::TILE,
+                            atlas.rows * tileset::TILE,
+                            &atlas.pixels,
+                        );
+                        texture.set_filter(FilterMode::Nearest);
+                        Some(texture)
+                    } else {
+                        None
+                    };
+                    cached_tileset_dirty = None;
+                    extension = Some(atlas);
+                    tileset_history = tileset::History::default();
+                    extension_row = 0;
+                    native_id = tileset::FIRST_NATIVE;
+                    layer = 0;
+                    special_palette = false;
+                    status =
+                        "Loaded reusable tileset; native save will associate its artwork".into();
+                }
+                Err(e) => status = format!("Library load failed: {e}"),
+            }
+        }
+
         if let Some(draft) = &mut pixel_draft {
             match draft.frame() {
                 pixel_editor::Action::Continue => {}
@@ -1834,77 +1913,7 @@ async fn main() {
                 };
             }
             if button(500.0, 54.0, 150.0, "Load library", false) {
-                let result = (|| -> Result<tileset::Extension, String> {
-                    if extension.as_ref().is_some_and(|atlas| {
-                        atlas.rows > 0
-                            || !atlas.properties.is_empty()
-                            || !atlas.animations.is_empty()
-                            || !atlas.materials.is_empty()
-                            || !atlas.collision_masks.is_empty()
-                            || !atlas.behaviors.is_empty()
-                    }) {
-                        return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
-                    }
-                    let path = std::path::Path::new(tileset_import_path.trim());
-                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                    let mut atlas = if path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
-                    {
-                        tileset::Extension::from_bmp(bytes).map_err(str::to_owned)?
-                    } else if path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("etz"))
-                    {
-                        tileset::Extension::parse(&bytes).map_err(str::to_owned)?
-                    } else {
-                        return Err("Select a BMP or ETZ library".into());
-                    };
-                    if doc
-                        .used_tile_ids()
-                        .any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none())
-                    {
-                        return Err(
-                            "Replacement library does not contain every used extended tile ID"
-                                .into(),
-                        );
-                    }
-                    if atlas.base_bmp.is_empty() {
-                        atlas.base_bmp = match &extension {
-                            Some(current) if !current.base_bmp.is_empty() => {
-                                current.base_bmp.clone()
-                            }
-                            _ => library_base_bmp(&doc)?,
-                        };
-                    }
-                    Ok(atlas)
-                })();
-                match result {
-                    Ok(atlas) => {
-                        tex = texture(&atlas.base_bmp);
-                        extension_tex = if atlas.rows > 0 {
-                            let texture = Texture2D::from_rgba8(
-                                tileset::COLUMNS * tileset::TILE,
-                                atlas.rows * tileset::TILE,
-                                &atlas.pixels,
-                            );
-                            texture.set_filter(FilterMode::Nearest);
-                            Some(texture)
-                        } else {
-                            None
-                        };
-                        cached_tileset_dirty = None;
-                        extension = Some(atlas);
-                        tileset_history = tileset::History::default();
-                        extension_row = 0;
-                        native_id = tileset::FIRST_NATIVE;
-                        layer = 0;
-                        special_palette = false;
-                        status = "Loaded reusable tileset; native save will associate its artwork"
-                            .into();
-                    }
-                    Err(e) => status = format!("Library load failed: {e}"),
-                }
+                tileset_load_request = Some(PathBuf::from(tileset_import_path.trim()));
             }
             if button(660.0, 54.0, 145.0, "Materials", false) {
                 material_id = extension
@@ -2805,7 +2814,7 @@ async fn main() {
             continue;
         }
         if graphics.modal_open() {
-            graphics.modal_frame(&mut status);
+            tileset_load_request = graphics.modal_frame(&mut status);
             next_frame().await;
             continue;
         }
@@ -3648,11 +3657,10 @@ async fn main() {
                 }
             }
         }
-        let compact_tools = screen_width() >= 480.0;
-        let left = if compact_tools { 38.0 } else { 130.0 };
+        let left = 132.0;
         let top = 180.0;
-        let tool_width = if compact_tools { 28.0 } else { 108.0 };
-        let tool_x = if compact_tools { 3.0 } else { 8.0 };
+        let tool_width = 116.0;
+        let tool_x = 5.0;
         let context_width = screen_width() - left;
         let show_inspector = preview || (inspector_open && !focus_mode);
         let show_navigator = navigator_open && !focus_mode && !preview;
@@ -3688,21 +3696,17 @@ async fn main() {
         };
         let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
         let graphics_dock_top = top + 474.0;
+        let inspector_bottom = screen_height() - 50.0;
+        let graphics_preview_height = inspector_bottom - graphics_dock_top - 56.0;
         let show_graphics_dock = show_inspector
             && !preview
             && !graphics.editing
             && tool != 10
-            && screen_height() >= graphics_dock_top + 178.0;
-        let navigator_dock_top = graphics_dock_top + 130.0;
-        let navigator_dock_extent =
-            (navigator_width - 20.0).min(screen_height() - navigator_dock_top - 92.0);
-        let navigator_in_inspector = show_graphics_dock && navigator_dock_extent >= 84.0;
-        let navigator_dock_x = panel_x + (panel_width - navigator_dock_extent) * 0.5;
+            && graphics_preview_height >= 58.0;
         let graphics_toolbar_space = if show_graphics_dock { 153.0 } else { 0.0 };
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
         let divider_hover = show_navigator
             && !navigator_floating
-            && !navigator_in_inspector
             && !inspector_resize
             && !preview
             && desktop_menu.is_none()
@@ -3764,24 +3768,15 @@ async fn main() {
         {
             let docked_headers = [
                 (show_navigator && !navigator_floating).then(|| {
-                    if navigator_in_inspector {
-                        Rect::new(
-                            navigator_dock_x - 5.0,
-                            navigator_dock_top,
-                            navigator_dock_extent + 10.0,
-                            24.0,
-                        )
-                    } else {
-                        Rect::new(
-                            divider_x + 5.0,
-                            top + 4.0,
-                            (panel_x - divider_x - 10.0).max(0.0),
-                            24.0,
-                        )
-                    }
+                    Rect::new(
+                        divider_x + 5.0,
+                        top + 4.0,
+                        (panel_x - divider_x - 10.0).max(0.0),
+                        24.0,
+                    )
                 }),
                 (show_inspector && palette_open && !palette_floating)
-                    .then(|| Rect::new(panel_x + 4.0, top - 28.0, 392.0, 26.0)),
+                    .then(|| Rect::new(panel_x + 4.0, top - 28.0, 266.0, 26.0)),
                 (show_inspector && layers_open && !layers_floating)
                     .then(|| Rect::new(panel_x + 4.0, top + 346.0, 260.0, 28.0)),
             ];
@@ -3819,7 +3814,7 @@ async fn main() {
             undock_pending = None;
             status = "Panel undocked".into();
         }
-        let reserved = if show_navigator && !navigator_floating && !navigator_in_inspector {
+        let reserved = if show_navigator && !navigator_floating {
             navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
             0.0
@@ -3873,8 +3868,6 @@ async fn main() {
             (navigator_width - 20.0)
                 .min((panel_x - left - 20.0).max(0.0))
                 .min((screen_height() - top - 90.0).max(0.0))
-        } else if navigator_in_inspector {
-            navigator_dock_extent
         } else {
             (reserved - 20.0).max(0.0)
         };
@@ -3980,13 +3973,6 @@ async fn main() {
             Rect::new(
                 navigator_position.x,
                 navigator_position.y,
-                nav_size,
-                nav_size,
-            )
-        } else if navigator_in_inspector {
-            Rect::new(
-                navigator_dock_x,
-                navigator_dock_top + 24.0,
                 nav_size,
                 nav_size,
             )
@@ -4246,14 +4232,12 @@ async fn main() {
         draw_line(0.0, 118.0, screen_width(), 118.0, 1.0, EDGE);
         draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
         draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
-        if !compact_tools {
-            draw_panel_header(
-                &headings,
-                "TOOLS",
-                Rect::new(0.0, 120.0, left - 6.0, 28.0),
-                0.0,
-            );
-        }
+        draw_panel_header(
+            &headings,
+            "TOOLS",
+            Rect::new(0.0, 120.0, left - 6.0, 28.0),
+            0.0,
+        );
         draw_rectangle(left, 150.0, width, 28.0, CHROME);
         draw_line(left, 178.0, left + width, 178.0, 1.0, EDGE);
         let tab_name = native_source
@@ -4407,8 +4391,10 @@ async fn main() {
         }
         macro_rules! draw_map_tiles {
             () => {{
-                let tile_ticks =
-                    animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
+                let tile_ticks = extension
+                    .as_ref()
+                    .filter(|atlas| !atlas.animations.is_empty())
+                    .map(|_| ((get_time() - animation_start) * 100.0) as u64);
                 // Empty cells still need drawing when an editing overlay is active.
                 // Only choose sparse iteration when it visits substantially fewer
                 // cells than the viewport, even before clipping to the view.
@@ -5239,8 +5225,12 @@ async fn main() {
                     &headings,
                     "TILESET / PALETTE",
                     Rect::new(panel_x, top - 28.0, extent, 28.0),
-                    if $floating { 32.0 } else { 0.0 },
+                    if $floating { 122.0 } else { 90.0 },
                 );
+                let import_x = panel_x + extent - if $floating { 122.0 } else { 90.0 };
+                if !preview && button(import_x, top - 28.0, 86.0, "Import...", false) {
+                    tileset_load_request = graphics.browse_tileset(&asset_root, &mut status);
+                }
                 for n in 1..=190u16 {
                     let i = n - 1;
                     let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
@@ -6051,53 +6041,49 @@ async fn main() {
             );
             let load_prefab = button(panel_x + 240.0, top + 438.0, 70.0, "Load", false);
             let save_prefab = button(panel_x + 316.0, top + 438.0, 78.0, "Save", false);
-            if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
-                if let Some(mask) = &wand_selection {
-                    clipboard = mask.copy(&doc, layer);
-                    if let Some(clip) = &clipboard {
-                        if is_key_pressed(KeyCode::X) {
-                            let (min_x, min_y) = mask.origin;
-                            let cells = (0..clip.height).flat_map(|y| {
-                                (0..clip.width).filter_map(move |x| {
-                                    clip.selected(x, y).then_some(((min_x + x, min_y + y), 0))
-                                })
-                            });
-                            doc.paint_layer_many(layer, cells);
-                            status = "Selection cut".into();
-                        } else {
-                            status = "Selection copied".into();
-                        }
-                    }
+            let delete_selection =
+                !ctrl && rename_buffer.is_none() && is_key_pressed(KeyCode::Delete);
+            let cut_selection = ctrl && is_key_pressed(KeyCode::X);
+            if delete_selection || cut_selection || (ctrl && is_key_pressed(KeyCode::C)) {
+                let selection = if let Some(mask) = &wand_selection {
+                    mask.copy(&doc, layer).map(|clip| (mask.origin, clip))
                 } else if polygon_closed {
-                    clipboard = selection::Clipboard::copy_polygon(&doc, layer, &polygon);
-                    if clipboard.is_some() {
-                        if is_key_pressed(KeyCode::X) {
-                            let min_x = polygon.iter().map(|p| p.0).min().unwrap_or(0);
-                            let min_y = polygon.iter().map(|p| p.1).min().unwrap_or(0);
-                            if let Some(clip) = &clipboard {
-                                let cells = (0..clip.height).flat_map(|y| {
-                                    (0..clip.width).filter_map(move |x| {
-                                        clip.selected(x, y).then_some(((min_x + x, min_y + y), 0))
-                                    })
-                                });
-                                doc.paint_layer_many(layer, cells);
-                            }
-                            status = "Polygon cut".into();
-                        } else {
-                            status = "Polygon copied".into();
-                        }
-                    }
+                    let min_x = polygon.iter().map(|p| p.0).min().unwrap_or(0);
+                    let min_y = polygon.iter().map(|p| p.1).min().unwrap_or(0);
+                    selection::Clipboard::copy_polygon(&doc, layer, &polygon)
+                        .map(|clip| ((min_x, min_y), clip))
                 } else if let Some((a, b)) = selected_area {
-                    clipboard = selection::Clipboard::copy(&doc, layer, a, b);
-                    if clipboard.is_some() {
-                        if is_key_pressed(KeyCode::X) {
-                            let cells = tools::rectangle(a, b, true);
-                            doc.paint_layer_many(layer, cells.into_iter().map(|p| (p, 0)));
-                            status = "Selection cut".into();
-                        } else {
-                            status = "Selection copied".into();
-                        }
+                    selection::Clipboard::copy(&doc, layer, a, b)
+                        .map(|clip| ((a.0.min(b.0), a.1.min(b.1)), clip))
+                } else {
+                    None
+                };
+                if let Some(((min_x, min_y), clip)) = selection {
+                    if delete_selection || cut_selection {
+                        doc.end_stroke();
+                        let selection = &clip;
+                        doc.paint_layer_many(
+                            layer,
+                            (0..selection.height).flat_map(|y| {
+                                (0..selection.width).filter_map(move |x| {
+                                    selection
+                                        .selected(x, y)
+                                        .then_some(((min_x + x, min_y + y), 0))
+                                })
+                            }),
+                        );
                     }
+                    if !delete_selection {
+                        clipboard = Some(clip);
+                    }
+                    status = if delete_selection {
+                        "Selection deleted"
+                    } else if cut_selection {
+                        "Selection cut"
+                    } else {
+                        "Selection copied"
+                    }
+                    .into();
                 }
             }
             if load_prefab || (ctrl && is_key_pressed(KeyCode::O)) {
@@ -6144,9 +6130,14 @@ async fn main() {
             }
         }
         let graphics_open_clicked = if show_graphics_dock {
-            let header = Rect::new(panel_x + 4.0, graphics_dock_top, 394.0, 28.0);
+            let header = Rect::new(panel_x + 4.0, graphics_dock_top, panel_width - 8.0, 28.0);
             draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 166.0);
-            let preview_bounds = Rect::new(header.x, header.y + header.h, header.w, 66.0);
+            let preview_bounds = Rect::new(
+                header.x,
+                header.y + header.h,
+                header.w,
+                graphics_preview_height,
+            );
             if graphics.draw_preview(preview_bounds, panel_owner.is_none() && can_save) {
                 doc.end_stroke();
                 brush_active = false;
@@ -6540,20 +6531,6 @@ async fn main() {
             }
         } else {
             last_brush = None;
-        }
-        if !preview
-            && show_inspector
-            && panel_button(
-                panel_x + 130.0,
-                top + 2.0,
-                140.0,
-                "Animate tiles",
-                animate_tiles,
-                panel_owner.is_none() && undock_pending.is_none(),
-            )
-        {
-            animate_tiles = !animate_tiles;
-            animation_start = get_time();
         }
         if !preview
             && toolbar_button(

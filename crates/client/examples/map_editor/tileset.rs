@@ -169,6 +169,10 @@ pub struct History {
 }
 
 impl History {
+    pub(super) fn has_edits(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     fn record(&mut self, edit: Edit) {
         self.undo.push(edit);
         self.redo.clear();

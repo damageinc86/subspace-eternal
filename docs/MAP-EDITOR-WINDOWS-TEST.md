@@ -64,6 +64,8 @@ cargo run --release -p client --example map_editor -- "C:\TestMaps\copy.lvl" "C:
 | Typography | Help > Font status | Short and Huge loaded, Raptor 6/6 |
 | Typography | Inspect menus, headings and coordinate readouts at normal and narrow window sizes | Original functional bitmap lettering; silver panel headings; green active workspace heading; no clipped text |
 | Workspace layout | Inspect at 1440 × 960 and 980 × 720 | Compact tool rail, accessible toolbar actions, selected tile preview and a Navigator that fits the available space |
+| Editor panels | Open Import in the tileset header, select a BMP or ETZ, and resize the window | The tileset loads, tool names appear beside their icons, and the Extended Graphics preview grows to the right panel's bottom above its properties |
+| Delete selection | Select tiles with Marquee, Lasso, or Magic wand, then press Delete and Ctrl+Z | Delete clears only the selection on the active layer. One undo restores it |
 | Selection tools | Drag with Marquee and Lasso, click a tile with Magic wand, and copy/paste each selection | Marquee selects a rectangle, Lasso selects inside the freehand outline, and Magic wand selects four-way connected matching tiles on the active layer |
 | Multiple LVZ imports | Import two LVZ archives successively, cycle both previews, and remove one unplaced graphic | Both imports coexist in the current map pack. After removing a unique graphic, its editable image and retained LVZ image entry are gone from a saved EGFX |
 | Canvas size | Open the Canvas size dropdown on a blank map and select 512 x 512, then 1024 x 1024 | Both choices work and the footer shows the current size |
