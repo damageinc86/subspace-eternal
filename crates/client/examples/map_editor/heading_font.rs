@@ -3,6 +3,32 @@
 use macroquad::prelude::*;
 use std::path::PathBuf;
 
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/editor_fonts.rs"));
+}
+
+// Prefer local overrides during visual tuning, then the build-time art.
+// Validate decoded dimensions before accepting any candidate.
+pub fn load_sheet(stem: &str, dimensions: (u32, u32)) -> Option<image::RgbaImage> {
+    let decode = |bytes: &[u8]| {
+        let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+        (image.dimensions() == dimensions).then_some(image)
+    };
+    let external = roots().iter().find_map(|root| {
+        ["png", "bmp"].into_iter().find_map(|ext| {
+            let bytes = std::fs::read(root.join(format!("{stem}.{ext}"))).ok()?;
+            decode(&bytes)
+        })
+    });
+    external.or_else(|| {
+        let filename = format!("{stem}.png");
+        embedded::FILES
+            .iter()
+            .find(|(name, _)| *name == filename.as_str())
+            .and_then(|(_, bytes)| decode(bytes))
+    })
+}
+
 #[derive(Clone, Copy)]
 pub enum HeadingTone {
     Silver,
@@ -23,14 +49,14 @@ impl HeadingTone {
         Self::Red,
     ];
 
-    fn filename(self) -> &'static str {
+    fn stem(self) -> &'static str {
         match self {
-            Self::Silver => "raptor_hangar_silver.png",
-            Self::Green => "raptor_hangar_green.png",
-            Self::Gold => "raptor_hangar_gold.png",
-            Self::Violet => "raptor_hangar_violet.png",
-            Self::Orange => "raptor_hangar_orange.png",
-            Self::Red => "raptor_hangar_red.png",
+            Self::Silver => "raptor_hangar_silver",
+            Self::Green => "raptor_hangar_green",
+            Self::Gold => "raptor_hangar_gold",
+            Self::Violet => "raptor_hangar_violet",
+            Self::Orange => "raptor_hangar_orange",
+            Self::Red => "raptor_hangar_red",
         }
     }
 }
@@ -123,18 +149,16 @@ pub struct Headings {
 
 impl Headings {
     pub fn load() -> Self {
-        let roots = roots();
         let sheets = HeadingTone::ALL.map(|tone| {
-            roots.iter().find_map(|root| {
-                let bytes = std::fs::read(root.join(tone.filename())).ok()?;
-                let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-                if image.dimensions() != (1257, 78) {
-                    return None;
+            let mut image = load_sheet(tone.stem(), (1257, 78))?;
+            for pixel in image.pixels_mut() {
+                if pixel.0[..3] == [0, 0, 0] {
+                    pixel.0[3] = 0;
                 }
-                let texture = Texture2D::from_rgba8(1257, 78, image.as_raw());
-                texture.set_filter(FilterMode::Nearest);
-                Some(texture)
-            })
+            }
+            let texture = Texture2D::from_rgba8(1257, 78, image.as_raw());
+            texture.set_filter(FilterMode::Nearest);
+            Some(texture)
         });
         Self { sheets }
     }
