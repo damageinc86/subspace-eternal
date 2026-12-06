@@ -143,12 +143,19 @@ impl NativeArena {
         }
         // Native entity kind 1 = explicit spawn marker. Team 0 through
         // 9999 are exact frequencies; u16::MAX means any frequency.
-        map.set_native_spawns(document.entities().filter(|e| e.kind == 1).map(|e| sim::map::NativeSpawn {
-            id: e.id,
-            x: e.position.0,
-            y: e.position.1,
-            frequency: (e.team != u16::MAX).then_some(e.team),
-        }).collect()).map_err(str::to_owned)?;
+        map.set_native_spawns(
+            document
+                .entities()
+                .filter(|e| e.kind == 1)
+                .map(|e| sim::map::NativeSpawn {
+                    id: e.id,
+                    x: e.position.0,
+                    y: e.position.1,
+                    frequency: (e.team != u16::MAX).then_some(e.team),
+                })
+                .collect(),
+        )
+        .map_err(str::to_owned)?;
         map.set_native_sectors(document.sectors().map(|s| sim::map::NativeSector {
             id: s.id,
             min: s.min,
