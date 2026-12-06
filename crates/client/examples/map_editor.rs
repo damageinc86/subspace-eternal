@@ -711,6 +711,8 @@ async fn main() {
     let mut seed_locked = false;
     let mut previous_doc = None;
     let mut close_secondary = false;
+    let mut close_active = false;
+    let mut switch_after_close = false;
     let mut saved_map = doc.encode_native();
     let mut previous_saved_map = Vec::new();
     let mut previous_view = ((0i32, 0i32), 16.0f32);
@@ -842,11 +844,56 @@ async fn main() {
         AssetSnapshot::capture(None, &graphics_browser::Browser::default());
     let mut initial_asset_load = true;
     loop {
+        if close_active {
+            let dirty = doc.encode_native() != saved_map
+                || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+            let mut discard = !dirty;
+            if dirty {
+                clear_background(PANEL);
+                draw_text("Current map has unsaved changes", 40.0, 80.0, 24.0, GREEN);
+                draw_text(&status, 40.0, 115.0, 16.0, INK);
+                if button(40.0, 146.0, 120.0, "Save", false) {
+                    doc.end_stroke();
+                    let result = if let Some(target) = &legacy_source {
+                        save_legacy(&doc, &graphics, extension.as_ref(), target)
+                    } else if let Some(target) = &native_source {
+                        save_arena(
+                            &doc,
+                            &mut graphics,
+                            extension.as_ref(),
+                            target,
+                            &asset_root,
+                            true,
+                        )
+                    } else {
+                        Err("Untitled map: cancel and use Save As first".into())
+                    };
+                    match result {
+                        Ok(()) => discard = true,
+                        Err(e) => status = e,
+                    }
+                }
+                if button(170.0, 146.0, 120.0, "Discard", false) {
+                    discard = true;
+                }
+                if button(300.0, 146.0, 120.0, "Cancel", false)
+                    || is_key_pressed(KeyCode::Escape)
+                {
+                    close_active = false;
+                }
+            }
+            if discard {
+                close_active = false;
+                switch_after_close = true;
+            } else {
+                next_frame().await;
+                continue;
+            }
+        }
         if close_secondary {
             if let Some(other) = &previous_doc {
                 let dirty = other.0.encode_native() != previous_saved_map
-                    || AssetSnapshot::capture(other.5.as_ref(), &other.4)
-                        != previous_saved_assets;
+                    || AssetSnapshot::capture(other.5.as_ref(), &other.4) != previous_saved_assets;
                 if dirty {
                     clear_background(PANEL);
                     draw_rectangle(24.0, 190.0, 460.0, 144.0, PANEL);
@@ -3249,7 +3296,7 @@ async fn main() {
                 }
             }
             let entries: &[&str] = match menu {
-                0 => &["Save / Save As / Convert", "Close other map"],
+                0 => &["Save / Save As / Convert", "Close other map", "Close current map"],
                 1 => &["Undo", "Redo"],
                 2 => &[
                     "Toggle grid",
@@ -3279,6 +3326,9 @@ async fn main() {
                         }
                         (0, 1) if !preview && previous_doc.is_some() => {
                             close_secondary = true;
+                        }
+                        (0, 2) if !preview && previous_doc.is_some() => {
+                            close_active = true;
                         }
                         (1, 0) if !preview => {
                             if graphics.editing || graphics.placing {
@@ -3428,7 +3478,11 @@ async fn main() {
             };
             anchor = None;
         }
-        if (button(193.0, 86.0, 100.0, "Other map", false) || other_tab_clicked) && !preview {
+        if (button(193.0, 86.0, 100.0, "Other map", false)
+            || other_tab_clicked
+            || switch_after_close)
+            && !preview
+        {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
                 let (
@@ -3464,6 +3518,11 @@ async fn main() {
                 std::mem::swap(&mut saved_assets, &mut previous_saved_assets);
                 std::mem::swap(&mut previous_view.0, &mut origin);
                 std::mem::swap(&mut previous_view.1, &mut size);
+                if switch_after_close {
+                    previous_doc = None;
+                    switch_after_close = false;
+                    status = "Map closed".into();
+                }
             }
         }
         if button(298.0, 86.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
