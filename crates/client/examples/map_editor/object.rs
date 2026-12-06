@@ -49,7 +49,10 @@ impl Object {
             return Err("Invalid object dimensions or anchor");
         }
         for (&(layer, (x, y)), &id) in &self.cells {
-            if layer > 3 || x >= self.width || y >= self.height || id == 0
+            if layer > 3
+                || x >= self.width
+                || y >= self.height
+                || id == 0
                 || (layer == 0 && id > 255)
             {
                 return Err("Invalid object tile");
@@ -107,18 +110,26 @@ impl Object {
     /// Placement anchor follows the object when rotated or mirrored.
     pub fn rotate(&mut self) {
         let h = self.height;
-        self.cells = std::mem::take(&mut self.cells).into_iter()
-            .map(|((layer, (x, y)), id)| ((layer, (h - 1 - y, x)), id)).collect();
+        self.cells = std::mem::take(&mut self.cells)
+            .into_iter()
+            .map(|((layer, (x, y)), id)| ((layer, (h - 1 - y, x)), id))
+            .collect();
         self.anchor = (h - 1 - self.anchor.1, self.anchor.0);
         std::mem::swap(&mut self.width, &mut self.height);
     }
 
     pub fn mirror(&mut self, horizontal: bool) {
         let transform = |(x, y): Position| {
-            if horizontal { (self.width - 1 - x, y) } else { (x, self.height - 1 - y) }
+            if horizontal {
+                (self.width - 1 - x, y)
+            } else {
+                (x, self.height - 1 - y)
+            }
         };
-        self.cells = std::mem::take(&mut self.cells).into_iter()
-            .map(|((layer, p), id)| ((layer, transform(p)), id)).collect();
+        self.cells = std::mem::take(&mut self.cells)
+            .into_iter()
+            .map(|((layer, p), id)| ((layer, transform(p)), id))
+            .collect();
         self.anchor = transform(self.anchor);
     }
 
@@ -127,13 +138,19 @@ impl Object {
         let y = target.1.checked_sub(self.anchor.1)?;
         (u32::from(x) + u32::from(self.width) <= u32::from(edge)
             && u32::from(y) + u32::from(self.height) <= u32::from(edge))
-            .then_some((x, y))
+        .then_some((x, y))
     }
 
     /// Reject unsupported native art IDs before any cells are changed.
-    pub fn check_atlas(&self, atlas: Option<&super::tileset::Extension>) -> Result<(), &'static str> {
+    pub fn check_atlas(
+        &self,
+        atlas: Option<&super::tileset::Extension>,
+    ) -> Result<(), &'static str> {
         for (&(layer, _), &id) in &self.cells {
-            if layer != 0 && !(1..=190).contains(&id) && !atlas.is_some_and(|a| a.rect(id).is_some()) {
+            if layer != 0
+                && !(1..=190).contains(&id)
+                && !atlas.is_some_and(|a| a.rect(id).is_some())
+            {
                 return Err("Object requires a compatible extended tileset");
             }
         }
@@ -143,13 +160,18 @@ impl Object {
     /// Nonempty cells stamp onto the corresponding layers; empty cells do not erase.
     pub fn stamp(&self, doc: &mut Document, target: Position) -> Result<(), &'static str> {
         self.validate()?;
-        let (x, y) = self.origin(target, doc.edge()).ok_or("Object exceeds canvas")?;
+        let (x, y) = self
+            .origin(target, doc.edge())
+            .ok_or("Object exceeds canvas")?;
         doc.end_stroke();
         doc.begin_stroke();
         for layer in 0..=3 {
-            doc.paint_layer_many(layer, self.cells.iter().filter_map(|(&(l, (xx, yy)), &id)| {
-                (l == layer).then_some(((x + xx, y + yy), id))
-            }));
+            doc.paint_layer_many(
+                layer,
+                self.cells.iter().filter_map(|(&(l, (xx, yy)), &id)| {
+                    (l == layer).then_some(((x + xx, y + yy), id))
+                }),
+            );
         }
         doc.end_stroke();
         Ok(())
@@ -172,7 +194,9 @@ mod tests {
         obj.rotate();
         assert_eq!((obj.width, obj.height, obj.anchor), (2, 3, (0, 2)));
         assert_eq!(obj.cells[&(2, (0, 2))], 256);
-        for _ in 0..3 { obj.rotate(); }
+        for _ in 0..3 {
+            obj.rotate();
+        }
         assert_eq!(obj, original);
         obj.mirror(true);
         obj.mirror(true);
