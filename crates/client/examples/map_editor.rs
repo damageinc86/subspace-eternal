@@ -332,17 +332,32 @@ fn styled_button(
 }
 
 // Small vector glyphs stay crisp at every window resolution.
+const TOOL_NAMES: [&str; 12] = [
+    "Pencil",
+    "Line",
+    "Rectangle",
+    "Fill",
+    "Erase",
+    "Selection",
+    "Solid rectangle",
+    "Ellipse",
+    "Solid ellipse",
+    "Polygon",
+    "Entity",
+    "Sector",
+];
+
 fn tool_button(
     x: f32,
     y: f32,
-    name: &str,
+    width: f32,
     kind: usize,
     active: bool,
     font: Option<&SubspaceFont>,
 ) -> bool {
-    let clicked = button(x, y, 108.0, "", active);
+    let clicked = button(x, y, width, "", active);
     let color = if active { GREEN } else { INK };
-    let cx = x + 15.0;
+    let cx = x + if width > 30.0 { 15.0 } else { width * 0.5 };
     let cy = y + 14.0;
     match kind {
         0 => {
@@ -376,13 +391,16 @@ fn tool_button(
             draw_line(cx, cy - 7.0, cx, cy + 7.0, 1.0, color);
         }
     }
-    if !font.is_some_and(|f| {
-        f.draw(
-            name,
-            Rect::new(x + 30.0, y + 6.0, 74.0, 16.0),
-            u16::from(active),
-        )
-    }) {
+    let name = TOOL_NAMES[kind];
+    if width > 30.0
+        && !font.is_some_and(|f| {
+            f.draw(
+                name,
+                Rect::new(x + 30.0, y + 6.0, 74.0, 16.0),
+                u16::from(active),
+            )
+        })
+    {
         draw_text(name, x + 30.0, y + 19.0, 14.0, color);
     }
     clicked
@@ -1050,7 +1068,7 @@ async fn main() {
     let mut tile_properties_open = false;
     let mut file_menu_open = false;
     let mut desktop_menu: Option<usize> = None;
-    let mut navigator_open = false;
+    let mut navigator_open = true;
     let mut navigator_texture: Option<Texture2D> = None;
     let mut navigator_refresh = 0.0f64;
     let mut navigator_revision = 0u64;
@@ -3437,8 +3455,12 @@ async fn main() {
                 }
             }
         }
-        let left = 130.0;
+        let compact_tools = screen_width() >= 480.0;
+        let left = if compact_tools { 38.0 } else { 130.0 };
         let top = 180.0;
+        let tool_width = if compact_tools { 28.0 } else { 108.0 };
+        let tool_x = if compact_tools { 3.0 } else { 8.0 };
+        let context_width = screen_width() - left;
         let show_inspector = preview || (inspector_open && !focus_mode);
         let show_navigator = navigator_open && !focus_mode && !preview;
         let mouse = mouse_position();
@@ -3472,9 +3494,20 @@ async fn main() {
             screen_width()
         };
         let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
+        let graphics_dock_top = top + 464.0;
+        let show_graphics_dock = show_inspector
+            && !preview
+            && !graphics.editing
+            && tool < 10
+            && screen_height() >= graphics_dock_top + 150.0;
+        let navigator_dock_top = graphics_dock_top + 100.0;
+        let navigator_dock_extent =
+            (navigator_width - 20.0).min(screen_height() - navigator_dock_top - 92.0);
+        let navigator_in_inspector = show_graphics_dock && navigator_dock_extent >= 100.0;
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
         let divider_hover = show_navigator
             && !navigator_floating
+            && !navigator_in_inspector
             && !inspector_resize
             && !preview
             && desktop_menu.is_none()
@@ -3536,17 +3569,26 @@ async fn main() {
         {
             let docked_headers = [
                 (show_navigator && !navigator_floating).then(|| {
-                    Rect::new(
-                        divider_x + 5.0,
-                        top + 4.0,
-                        (panel_x - divider_x - 10.0).max(0.0),
-                        24.0,
-                    )
+                    if navigator_in_inspector {
+                        Rect::new(
+                            panel_x + 5.0,
+                            navigator_dock_top,
+                            navigator_dock_extent + 10.0,
+                            24.0,
+                        )
+                    } else {
+                        Rect::new(
+                            divider_x + 5.0,
+                            top + 4.0,
+                            (panel_x - divider_x - 10.0).max(0.0),
+                            24.0,
+                        )
+                    }
                 }),
                 (show_inspector && palette_open && !palette_floating)
                     .then(|| Rect::new(panel_x + 4.0, top - 28.0, 392.0, 26.0)),
                 (show_inspector && layers_open && !layers_floating)
-                    .then(|| Rect::new(panel_x + 4.0, top, 260.0, 30.0)),
+                    .then(|| Rect::new(panel_x + 4.0, top, 122.0, 30.0)),
             ];
             if let Some(id) = docked_headers
                 .iter()
@@ -3582,7 +3624,7 @@ async fn main() {
             undock_pending = None;
             status = "Panel undocked".into();
         }
-        let reserved = if show_navigator && !navigator_floating {
+        let reserved = if show_navigator && !navigator_floating && !navigator_in_inspector {
             navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
             0.0
@@ -3636,6 +3678,8 @@ async fn main() {
             (navigator_width - 20.0)
                 .min((panel_x - left - 20.0).max(0.0))
                 .min((screen_height() - top - 90.0).max(0.0))
+        } else if navigator_in_inspector {
+            navigator_dock_extent
         } else {
             (reserved - 20.0).max(0.0)
         };
@@ -3741,6 +3785,13 @@ async fn main() {
             Rect::new(
                 navigator_position.x,
                 navigator_position.y,
+                nav_size,
+                nav_size,
+            )
+        } else if navigator_in_inspector {
+            Rect::new(
+                panel_x + 10.0,
+                navigator_dock_top + 24.0,
                 nav_size,
                 nav_size,
             )
@@ -3979,12 +4030,14 @@ async fn main() {
         draw_line(0.0, 118.0, screen_width(), 118.0, 1.0, EDGE);
         draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
         draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
-        draw_panel_header(
-            &headings,
-            "TOOLS",
-            Rect::new(0.0, 120.0, left - 6.0, 28.0),
-            0.0,
-        );
+        if !compact_tools {
+            draw_panel_header(
+                &headings,
+                "TOOLS",
+                Rect::new(0.0, 120.0, left - 6.0, 28.0),
+                0.0,
+            );
+        }
         draw_rectangle(left, 150.0, width, 28.0, CHROME);
         draw_line(left, 178.0, left + width, 178.0, 1.0, EDGE);
         let tab_name = native_source
@@ -4239,20 +4292,32 @@ async fn main() {
         let menu_font = short_font.as_ref().filter(|_| menu_width >= 104.0);
         let mut menu_clicked = false;
         for (i, name) in menu_names.iter().enumerate() {
-            if styled_button(
-                8.0 + i as f32 * (menu_width + 4.0),
-                47.0,
-                menu_width,
-                name,
-                desktop_menu == Some(i),
-                true,
-                menu_font,
-            ) {
-                desktop_menu = if desktop_menu == Some(i) {
-                    None
+            let bounds = Rect::new(8.0 + i as f32 * (menu_width + 4.0), 47.0, menu_width, 28.0);
+            let hover = bounds.contains(pointer);
+            let active = desktop_menu == Some(i);
+            if active || hover {
+                let fill = if active {
+                    Color::new(0.10, 0.21, 0.13, 1.0)
                 } else {
-                    Some(i)
+                    CHROME
                 };
+                draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, fill);
+                draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, EDGE);
+            }
+            let ink = if active { GREEN } else { INK };
+            if !menu_font.is_some_and(|f| f.draw_centered(name, bounds, u16::from(active))) {
+                let font_size = 16;
+                let text_width = measure_text(name, None, font_size, 1.0).width;
+                draw_text(
+                    name,
+                    bounds.x + (bounds.w - text_width) * 0.5,
+                    bounds.y + 19.0,
+                    f32::from(font_size),
+                    ink,
+                );
+            }
+            if hover && is_mouse_button_pressed(MouseButton::Left) {
+                desktop_menu = if active { None } else { Some(i) };
                 menu_clicked = true;
                 doc.end_stroke();
                 brush_active = false;
@@ -4264,19 +4329,21 @@ async fn main() {
             draw_map_tiles!();
             draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
             draw_rectangle(panel_x, top, panel_width, height, PANEL);
-            draw_panel_header(
-                &headings,
-                "TILESET / PALETTE",
-                Rect::new(panel_x, top - 28.0, panel_width, 28.0),
-                0.0,
-            );
-            for n in 1..=190u16 {
-                let i = n - 1;
-                let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
-                let y = top + 32.0 + f32::from(i / 19) * 20.0;
-                tile(&tex, n as u8, x, y, 19.0);
-                if selected == n as u8 {
-                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+            if show_inspector && (preview || (palette_open && !palette_floating)) {
+                draw_panel_header(
+                    &headings,
+                    "TILESET / PALETTE",
+                    Rect::new(panel_x, top - 28.0, panel_width, 28.0),
+                    0.0,
+                );
+                for n in 1..=190u16 {
+                    let i = n - 1;
+                    let x = panel_x + 8.0 + f32::from(i % 19) * 18.0;
+                    let y = top + 32.0 + f32::from(i / 19) * 18.0;
+                    tile(&tex, n as u8, x, y, 17.0);
+                    if selected == n as u8 {
+                        draw_rectangle_lines(x, y, 17.0, 17.0, 2.0, GREEN);
+                    }
                 }
             }
             let entries: &[&str] = match menu {
@@ -4303,7 +4370,7 @@ async fn main() {
                     "Float / dock Tileset",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
-                4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
+                4 => &TOOL_NAMES,
                 5 => &[
                     "Navigator",
                     "Tileset palette",
@@ -4392,7 +4459,7 @@ async fn main() {
                             focus_mode = false;
                         }
                         (2, 9) => {
-                            navigator_open = false;
+                            navigator_open = true;
                             navigator_width = 200.0;
                             navigator_floating = false;
                             layers_floating = false;
@@ -4679,14 +4746,6 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(733.0, 86.0, 148.0, "Extended Graphics", false) && !preview {
-            doc.end_stroke();
-            brush_active = false;
-            last_brush = None;
-            graphics.open = true;
-            next_frame().await;
-            continue;
-        }
         if button(1029.0, 86.0, 110.0, "Tileset art", false) && !preview && can_save {
             doc.end_stroke();
             brush_active = false;
@@ -4724,27 +4783,16 @@ async fn main() {
                 status = "Select an ordinary or extended artwork tile first".into();
             }
         }
-        for (i, name) in [
-            "Pencil",
-            "Line",
-            "Rect",
-            "Fill",
-            "Erase",
-            "Select",
-            "Solid rect",
-            "Ellipse",
-            "Solid oval",
-            "Polygon",
-            "Entity",
-            "Sector",
-        ]
-        .iter()
-        .enumerate()
-        {
+        let mut hovered_tool = None;
+        for (i, name) in TOOL_NAMES.iter().enumerate() {
+            let y = top + i as f32 * 32.0;
+            if Rect::new(tool_x, y, tool_width, 28.0).contains(pointer) {
+                hovered_tool = Some(*name);
+            }
             if tool_button(
-                8.0,
-                top + i as f32 * 32.0,
-                name,
+                tool_x,
+                y,
+                tool_width,
                 i,
                 tool == i as u8,
                 short_font.as_ref(),
@@ -4756,38 +4804,24 @@ async fn main() {
             }
         }
         if !preview {
-            draw_rectangle(left, 120.0, width, 28.0, CHROME);
-            draw_line(left, 148.0, left + width, 148.0, 1.0, EDGE);
-            let tool_names = [
-                "Pencil",
-                "Line",
-                "Rectangle",
-                "Fill",
-                "Erase",
-                "Selection",
-                "Solid rectangle",
-                "Ellipse",
-                "Solid ellipse",
-                "Polygon",
-                "Entity",
-                "Sector",
-            ];
-            let name = tool_names[usize::from(tool)];
+            draw_rectangle(left, 120.0, context_width, 28.0, CHROME);
+            draw_line(left, 148.0, screen_width(), 148.0, 1.0, EDGE);
+            let name = TOOL_NAMES[usize::from(tool)];
             if !short_font.as_ref().is_some_and(|f| {
                 f.draw(
                     name,
-                    Rect::new(left + 8.0, 126.0, (width - 16.0).min(116.0), 16.0),
+                    Rect::new(left + 8.0, 126.0, (context_width - 16.0).min(116.0), 16.0),
                     0,
                 )
             }) {
                 draw_status_text(
                     name,
-                    Rect::new(left + 8.0, 125.0, (width - 16.0).min(116.0), 20.0),
+                    Rect::new(left + 8.0, 125.0, (context_width - 16.0).min(116.0), 20.0),
                     INK,
                 );
             }
             if matches!(tool, 0 | 4) {
-                let pos = context_control_position(left, top, width, false);
+                let pos = context_control_position(left, top, context_width, false);
                 let (bx, by) = (pos.x, pos.y);
                 if styled_button(bx, by, 28.0, "-", false, true, short_font.as_ref()) {
                     brush_radius = brush_radius.saturating_sub(1);
@@ -4796,7 +4830,7 @@ async fn main() {
                     brush_radius = (brush_radius + 1).min(7);
                 }
                 let brush_label = format!("Brush: {}", brush_radius * 2 + 1);
-                let rect = if width >= 300.0 {
+                let rect = if context_width >= 300.0 {
                     Rect::new(bx + 68.0, by + 4.0, 92.0, 20.0)
                 } else {
                     Rect::new(bx, by + 30.0, 108.0, 20.0)
@@ -4810,7 +4844,7 @@ async fn main() {
             }
             if tool <= 8 && tool != 5 {
                 let name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-                let pos = context_control_position(left, top, width, true);
+                let pos = context_control_position(left, top, context_width, true);
                 if styled_button(
                     pos.x,
                     pos.y,
@@ -4830,8 +4864,12 @@ async fn main() {
             ($x:expr, $y:expr, $floating:expr, $input:expr) => {{
                 let panel_x = $x;
                 let top = $y;
-                let pitch = if $floating { palette_pitch } else { 20.0 };
-                let extra = 10.0 * (pitch - 20.0);
+                let pitch = if $floating { palette_pitch } else { 18.0 };
+                let extra = if $floating {
+                    10.0 * (pitch - 20.0)
+                } else {
+                    0.0
+                };
                 let extent = 20.0 + 19.0 * pitch;
                 let tall = 94.0 + 14.0 * pitch;
                 let button = |x, y, w, name, active| {
@@ -4861,6 +4899,32 @@ async fn main() {
                         layer = 0;
                     }
                 }
+                if !$floating && !preview {
+                    let tile_id = if layer == 0 {
+                        u16::from(selected)
+                    } else {
+                        native_id
+                    };
+                    let swatch = Rect::new(panel_x + 8.0, top + 213.0, 20.0, 20.0);
+                    draw_rectangle(swatch.x, swatch.y, swatch.w, swatch.h, BLACK);
+                    visual_tile(
+                        &tex,
+                        extension.as_ref(),
+                        extension_tex.as_ref(),
+                        tile_id,
+                        swatch,
+                        None,
+                    );
+                    draw_rectangle_lines(swatch.x, swatch.y, swatch.w, swatch.h, 1.0, EDGE);
+                    let caption = format!("Selected tile {tile_id:03}");
+                    let bounds = Rect::new(panel_x + 34.0, top + 215.0, 226.0, 18.0);
+                    if !short_font
+                        .as_ref()
+                        .is_some_and(|font| font.draw(&caption, bounds, 0))
+                    {
+                        draw_status_text(&caption, bounds, INK);
+                    }
+                }
                 if extension.is_some()
                     && button(
                         panel_x + 220.0,
@@ -4876,12 +4940,12 @@ async fn main() {
                     (&extension, &extension_tex, special_palette)
                 {
                     if !headings.draw(
-                        "ETERNAL EXTENSION",
+                        "EXTENDED TILESET",
                         Rect::new(panel_x + 8.0, top + 234.0 + extra, 204.0, 28.0),
                         heading_font::HeadingTone::Silver,
                     ) {
                         draw_status_text(
-                            "ETERNAL EXTENSION",
+                            "EXTENDED TILESET",
                             Rect::new(panel_x + 8.0, top + 238.0 + extra, 204.0, 20.0),
                             INK,
                         );
@@ -4980,7 +5044,7 @@ async fn main() {
                     &headings,
                     "LAYERS",
                     Rect::new(panel_x, header_y, extent, 28.0),
-                    if $floating { 172.0 } else { 130.0 },
+                    if $floating { 172.0 } else { 280.0 },
                 );
                 if button(
                     panel_x + 274.0 + extra,
@@ -5681,6 +5745,30 @@ async fn main() {
                 }
             }
         }
+        let graphics_open_clicked = if show_graphics_dock {
+            let header = Rect::new(panel_x + 4.0, graphics_dock_top, 394.0, 28.0);
+            draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 92.0);
+            graphics.draw_docked_preview(Rect::new(header.x, header.y + header.h, header.w, 66.0));
+            styled_button(
+                header.x + header.w - 86.0,
+                header.y,
+                86.0,
+                "Browse",
+                false,
+                panel_owner.is_none(),
+                short_font.as_ref(),
+            )
+        } else {
+            button(733.0, 86.0, 148.0, "Extended Graphics", false)
+        };
+        if graphics_open_clicked && !preview {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            graphics.open = true;
+            next_frame().await;
+            continue;
+        }
         if !preview {
             graphics.inspector(panel_x + 4.0, top + 432.0, doc.edge(), &mut status);
         }
@@ -5944,12 +6032,14 @@ async fn main() {
             last_brush = None;
         }
         if !preview
-            && button(
-                panel_x + 8.0,
-                top + 234.0,
-                154.0,
+            && show_inspector
+            && panel_button(
+                panel_x + 130.0,
+                top + 2.0,
+                140.0,
                 "Animate tiles",
                 animate_tiles,
+                panel_owner.is_none() && undock_pending.is_none(),
             )
         {
             animate_tiles = !animate_tiles;
@@ -6605,21 +6695,10 @@ async fn main() {
             );
         }
         let bottom = screen_height() - 28.0;
-        let tool_name = [
-            "Pencil",
-            "Line",
-            "Rectangle",
-            "Fill",
-            "Erase",
-            "Select",
-            "Solid rectangle",
-            "Ellipse",
-            "Solid ellipse",
-            "Polygon",
-            "Entity",
-            "Sector",
-        ][usize::from(tool)];
-        let hint = if preview {
+        let tool_name = TOOL_NAMES[usize::from(tool)];
+        let hint = if let Some(name) = hovered_tool.filter(|_| !preview) {
+            name.to_owned()
+        } else if preview {
             format!("GENERATOR seed {seed}: Enter creates second map; Esc cancels")
         } else {
             format!("{tool_name} | layer {layer} | {status}")

@@ -1,5 +1,5 @@
 //! Extended Graphics authoring workspace, independent of the tile palette.
-use super::{blueprint, button, egfx, GREEN, PANEL, TEAL};
+use super::{blueprint, button, draw_status_text, egfx, EDGE, GREEN, INK, PANEL, TEAL};
 use macroquad::prelude::*;
 use std::{cell::OnceCell, io::Write, path::Path, sync::Arc};
 
@@ -301,6 +301,43 @@ impl Browser {
             self.preview_texture = Some((i, tex));
         }
         self.preview_texture.as_ref().map(|(_, tex)| tex)
+    }
+
+    pub(super) fn draw_docked_preview(&self, bounds: Rect) {
+        draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, BLACK);
+        draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, EDGE);
+        let text = if let Some(art) = self.selected.and_then(|i| self.package.artwork.get(i)) {
+            &art.name
+        } else if self.package.artwork.is_empty() {
+            "Import PNG, LVZ or EGFX in Browse"
+        } else {
+            "Select artwork in Browse"
+        };
+        if let Some(texture) = self.selected.and_then(|i| self.thumbnails.get(i)?.as_ref()) {
+            let scale = ((bounds.h - 8.0) / texture.height()).min(1.0);
+            let height = texture.height() * scale;
+            draw_texture_ex(
+                texture,
+                bounds.x + 6.0,
+                bounds.y + (bounds.h - height) * 0.5,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(texture.width() * scale, height)),
+                    ..Default::default()
+                },
+            );
+        }
+        let left = if self.selected.is_some() { 124.0 } else { 8.0 };
+        draw_status_text(
+            text,
+            Rect::new(
+                bounds.x + left,
+                bounds.y + 24.0,
+                bounds.w - left - 8.0,
+                18.0,
+            ),
+            INK,
+        );
     }
 
     pub fn cancel_tools(&mut self) {
