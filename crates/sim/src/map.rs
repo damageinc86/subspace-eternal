@@ -258,12 +258,18 @@ impl TileMap {
 
     /// Resolve the most specific named sector, then lowest stable ID.
     pub fn native_sector_at(&self, x: i64, y: i64) -> Option<&NativeSector> {
-        self.native_sectors.iter().filter(|s| {
-            (i64::from(s.min.0)..=i64::from(s.max.0)).contains(&x)
-                && (i64::from(s.min.1)..=i64::from(s.max.1)).contains(&y)
-        }).min_by_key(|s| {
-            (u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1), s.id)
-        })
+        self.native_sectors
+            .iter()
+            .filter(|s| {
+                (i64::from(s.min.0)..=i64::from(s.max.0)).contains(&x)
+                    && (i64::from(s.min.1)..=i64::from(s.max.1)).contains(&y)
+            })
+            .min_by_key(|s| {
+                (
+                    u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1),
+                    s.id,
+                )
+            })
     }
 
     pub fn native_spawns(&self) -> &[NativeSpawn] {
@@ -272,8 +278,9 @@ impl TileMap {
 
     pub fn set_native_spawns(&mut self, mut spawns: Vec<NativeSpawn>) -> Result<(), &'static str> {
         spawns.sort_by_key(|s| s.id);
-        if spawns.iter().any(|s| s.id == 0 || i64::from(s.x) >= self.native_edge || i64::from(s.y) >= self.native_edge)
-            || spawns.windows(2).any(|w| w[0].id == w[1].id)
+        if spawns.iter().any(|s| {
+            s.id == 0 || i64::from(s.x) >= self.native_edge || i64::from(s.y) >= self.native_edge
+        }) || spawns.windows(2).any(|w| w[0].id == w[1].id)
         {
             return Err("Invalid native spawn marker");
         }
