@@ -54,14 +54,24 @@ impl Package {
         for list in archive.lists {
             for object in list.objects {
                 if object.id_and_kind & 1 == 0 {
-                    warnings.push(format!("Screen object {} retained in original LVZ", object.id_and_kind >> 1));
+                    warnings.push(format!(
+                        "Screen object {} retained in original LVZ",
+                        object.id_and_kind >> 1
+                    ));
                     continue;
                 }
                 let Some(picture) = list.pictures.get(usize::from(object.image)) else {
-                    warnings.push(format!("Missing picture definition for object {}", object.id_and_kind >> 1));
+                    warnings.push(format!(
+                        "Missing picture definition for object {}",
+                        object.id_and_kind >> 1
+                    ));
                     continue;
                 };
-                let mut matches = package.artwork.iter().enumerate().filter(|(_, art)| art.name.eq_ignore_ascii_case(&picture.name));
+                let mut matches = package
+                    .artwork
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, art)| art.name.eq_ignore_ascii_case(&picture.name));
                 let Some((artwork, _)) = matches.next() else {
                     warnings.push(format!("Missing embedded PNG: {}", picture.name));
                     continue;
@@ -118,12 +128,14 @@ impl Package {
         }
         let mut size = self.source_lvz.len();
         for art in &self.artwork {
-            if art.name.is_empty() || art.name.len() > 4096
+            if art.name.is_empty()
+                || art.name.len() > 4096
                 || !art.png.starts_with(b"\x89PNG\r\n\x1a\n")
             {
                 return Err("Invalid EGFX artwork");
             }
-            size = size.checked_add(art.png.len() + art.name.len() + 6)
+            size = size
+                .checked_add(art.png.len() + art.name.len() + 6)
                 .ok_or("EGFX size overflow")?;
         }
         if size > MAX_BYTES {
@@ -131,9 +143,12 @@ impl Package {
         }
         let mut ids = BTreeSet::new();
         for p in &self.placements {
-            if p.id == 0 || !ids.insert(p.id)
+            if p.id == 0
+                || !ids.insert(p.id)
                 || p.artwork as usize >= self.artwork.len()
-                || p.order > 2 || p.frames_x == 0 || p.frames_y == 0
+                || p.order > 2
+                || p.frames_x == 0
+                || p.frames_y == 0
                 || (p.order == 2 && p.legacy.is_none())
             {
                 return Err("Invalid EGFX placement");
@@ -195,7 +210,8 @@ impl Package {
             let name_size = usize::from(read16(&mut r)?);
             let png_size = read32(&mut r)? as usize;
             let name = std::str::from_utf8(take(&mut r, name_size)?)
-                .map_err(|_| "Invalid artwork name")?.to_owned();
+                .map_err(|_| "Invalid artwork name")?
+                .to_owned();
             let png = take(&mut r, png_size)?.to_vec();
             package.artwork.push(Artwork { name, png });
         }
@@ -217,9 +233,17 @@ impl Package {
                 return Err("Invalid collision marker");
             }
             package.placements.push(Placement {
-                id, artwork, x, y,
-                order: properties[0], opacity: properties[1], solid: properties[2] != 0,
-                frames_x, frames_y, frame_time, legacy,
+                id,
+                artwork,
+                x,
+                y,
+                order: properties[0],
+                opacity: properties[1],
+                solid: properties[2] != 0,
+                frames_x,
+                frames_y,
+                frame_time,
+                legacy,
             });
         }
         package.source_lvz = take(&mut r, source_size)?.to_vec();
@@ -256,10 +280,21 @@ mod tests {
     #[test]
     fn roundtrip_and_invalid_reference() {
         let mut p = Package {
-            artwork: vec![Artwork { name: "gate.png".into(), png: b"\x89PNG\r\n\x1a\n".to_vec() }],
+            artwork: vec![Artwork {
+                name: "gate.png".into(),
+                png: b"\x89PNG\r\n\x1a\n".to_vec(),
+            }],
             placements: vec![Placement {
-                id: 1, artwork: 0, x: -20, y: 123, order: 2, opacity: 255,
-                solid: false, frames_x: 2, frames_y: 1, frame_time: 50,
+                id: 1,
+                artwork: 0,
+                x: -20,
+                y: 123,
+                order: 2,
+                opacity: 255,
+                solid: false,
+                frames_x: 2,
+                frames_y: 1,
+                frame_time: 50,
                 legacy: Some([3; 10]),
             }],
             source_lvz: b"CONT".to_vec(),
