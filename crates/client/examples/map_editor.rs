@@ -3824,3 +3824,33 @@ async fn main() {
         next_frame().await;
     }
 }
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn native_save_replaces_map_without_overwriting_existing_assets() {
+        let root = std::env::temp_dir().join(format!("eternal-native-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let map = root.join("arena.elvl");
+        let old = root.join("arena.etz");
+        write_new(&old, b"old atlas").unwrap();
+        write_new(&map, b"old map").unwrap();
+        let next = sidecar_path(&map, "etz", true).unwrap();
+        assert_ne!(next, old);
+        publish_arena(&map, &[(next.clone(), b"new atlas".to_vec())], b"new map", true).unwrap();
+        assert_eq!(std::fs::read(&map).unwrap(), b"new map");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old atlas");
+        assert_eq!(std::fs::read(&next).unwrap(), b"new atlas");
+        assert!(publish_arena(&map, &[(next, b"bad".to_vec())], b"bad map", true).is_err());
+        assert_eq!(std::fs::read(&map).unwrap(), b"new map");
+        let fresh = sidecar_path(&map, "etz", true).unwrap();
+        let missing = root.join("missing").join("asset.egfx");
+        assert!(publish_arena(&map, &[(fresh.clone(), vec![1]), (missing, vec![2])], b"bad map", true).is_err());
+        assert!(!fresh.exists());
+        assert_eq!(std::fs::read(&map).unwrap(), b"new map");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
