@@ -2786,6 +2786,108 @@ async fn main() {
             30.0,
             22,
         );
+        macro_rules! draw_map_tiles {
+            () => {{
+                let tile_ticks = animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
+                for y in 0..rows {
+                    for x in 0..cols {
+                        let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
+                        let sx = left + x as f32 * size;
+                        let sy = top + y as f32 * size;
+        
+                        let rect = Rect::new(sx, sy, size, size);
+                        // The editable layer is independent of visibility. Collision
+                        // is a diagnostic overlay, not an extra artwork layer.
+                        let ids = [
+                            u16::from(doc.get(p)),
+                            doc.layer_tile(1, p),
+                            doc.layer_tile(2, p),
+                        ];
+                        let mut draw_ids = Vec::with_capacity(3);
+                        for (i, id) in ids.into_iter().enumerate() {
+                            if id != 0
+                                && if composite_layers {
+                                    visible_layers[i]
+                                } else {
+                                    i == 0 || i == usize::from(layer)
+                                }
+                            {
+                                let order = extension
+                                    .as_ref()
+                                    .and_then(|a| a.properties.get(&id))
+                                    .map_or(0, |p| p.order);
+                                let priority = match order {
+                                    1 => 0,
+                                    2 => 2,
+                                    _ => 1,
+                                };
+                                draw_ids.push((priority, i, id));
+                            }
+                        }
+                        draw_ids.sort_unstable();
+                        for (_, _, id) in draw_ids {
+                            if !visual_tile(
+                                &tex,
+                                extension.as_ref(),
+                                extension_tex.as_ref(),
+                                id,
+                                rect,
+                                tile_ticks,
+                            ) {
+                                draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
+                                if size >= 16.0 {
+                                    draw_text(id.to_string(), sx, sy + size - 2.0, 10.0, WHITE);
+                                }
+                            }
+                        }
+                        if visible_layers[3] || layer == 3 {
+                            let collision_id = doc.layer_tile(3, p);
+                            if collision_id != 0 {
+                                draw_rectangle(sx, sy, size, size, Color::new(1.0, 0.2, 0.1, 0.35));
+                            }
+                            if let Some(atlas) = &extension {
+                                for id in ids {
+                                    if let Some(mask) = atlas.collision_masks.get(&id) {
+                                        let step = size / 16.0;
+                                        for yy in 0..16 {
+                                            for xx in 0..16 {
+                                                if mask.solid(xx, yy) {
+                                                    draw_rectangle(
+                                                        sx + xx as f32 * step,
+                                                        sy + yy as f32 * step,
+                                                        step,
+                                                        step,
+                                                        Color::new(1.0, 0.1, 0.05, 0.35),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((a, b)) = selected_area {
+                            if p.0 >= a.0.min(b.0)
+                                && p.0 <= a.0.max(b.0)
+                                && p.1 >= a.1.min(b.1)
+                                && p.1 <= a.1.max(b.1)
+                            {
+                                draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                            }
+                        }
+                        if polygon_closed && selection::polygon_contains(&polygon, p) {
+                            draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                        }
+                        if anchor == Some(p) || selection_start == Some(p) {
+                            draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
+                        }
+                        if grid && size >= 16.0 {
+                            draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
+                        }
+                    }
+                }
+            }};
+        }
         // Modal command menus consume the entire frame, so a menu click
         // cannot also paint the canvas or activate a panel underneath.
         let menu_names = ["File", "Edit", "View", "Layer", "Tools", "Window", "Help"];
@@ -2810,6 +2912,21 @@ async fn main() {
             }
         }
         if let Some(menu) = desktop_menu {
+            // Draw the map and palette without running any underlying input handlers.
+            draw_map_tiles!();
+            draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
+            draw_rectangle(panel_x, top, 406.0, height, PANEL);
+            draw_rectangle(panel_x, top - 28.0, 406.0, 26.0, CHROME);
+            draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
+            for n in 1..=190u16 {
+                let i = n - 1;
+                let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
+                let y = top + 32.0 + f32::from(i / 19) * 20.0;
+                tile(&tex, n as u8, x, y, 19.0);
+                if selected == n as u8 {
+                    draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
+                }
+            }
             let entries: &[&str] = match menu {
                 0 => &["Save / Save As / Convert"],
                 1 => &["Undo", "Redo"],
@@ -4177,104 +4294,7 @@ async fn main() {
                 }
             };
         }
-        let tile_ticks = animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
-        for y in 0..rows {
-            for x in 0..cols {
-                let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
-                let sx = left + x as f32 * size;
-                let sy = top + y as f32 * size;
-
-                let rect = Rect::new(sx, sy, size, size);
-                // The editable layer is independent of visibility. Collision
-                // is a diagnostic overlay, not an extra artwork layer.
-                let ids = [
-                    u16::from(doc.get(p)),
-                    doc.layer_tile(1, p),
-                    doc.layer_tile(2, p),
-                ];
-                let mut draw_ids = Vec::with_capacity(3);
-                for (i, id) in ids.into_iter().enumerate() {
-                    if id != 0
-                        && if composite_layers {
-                            visible_layers[i]
-                        } else {
-                            i == 0 || i == usize::from(layer)
-                        }
-                    {
-                        let order = extension
-                            .as_ref()
-                            .and_then(|a| a.properties.get(&id))
-                            .map_or(0, |p| p.order);
-                        let priority = match order {
-                            1 => 0,
-                            2 => 2,
-                            _ => 1,
-                        };
-                        draw_ids.push((priority, i, id));
-                    }
-                }
-                draw_ids.sort_unstable();
-                for (_, _, id) in draw_ids {
-                    if !visual_tile(
-                        &tex,
-                        extension.as_ref(),
-                        extension_tex.as_ref(),
-                        id,
-                        rect,
-                        tile_ticks,
-                    ) {
-                        draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
-                        if size >= 16.0 {
-                            draw_text(id.to_string(), sx, sy + size - 2.0, 10.0, WHITE);
-                        }
-                    }
-                }
-                if visible_layers[3] || layer == 3 {
-                    let collision_id = doc.layer_tile(3, p);
-                    if collision_id != 0 {
-                        draw_rectangle(sx, sy, size, size, Color::new(1.0, 0.2, 0.1, 0.35));
-                    }
-                    if let Some(atlas) = &extension {
-                        for id in ids {
-                            if let Some(mask) = atlas.collision_masks.get(&id) {
-                                let step = size / 16.0;
-                                for yy in 0..16 {
-                                    for xx in 0..16 {
-                                        if mask.solid(xx, yy) {
-                                            draw_rectangle(
-                                                sx + xx as f32 * step,
-                                                sy + yy as f32 * step,
-                                                step,
-                                                step,
-                                                Color::new(1.0, 0.1, 0.05, 0.35),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some((a, b)) = selected_area {
-                    if p.0 >= a.0.min(b.0)
-                        && p.0 <= a.0.max(b.0)
-                        && p.1 >= a.1.min(b.1)
-                        && p.1 <= a.1.max(b.1)
-                    {
-                        draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
-                    }
-                }
-                if polygon_closed && selection::polygon_contains(&polygon, p) {
-                    draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
-                }
-                if anchor == Some(p) || selection_start == Some(p) {
-                    draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
-                }
-                if grid && size >= 16.0 {
-                    draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
-                }
-            }
-        }
+        draw_map_tiles!();
         if object_placing && !preview && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(obj) = &object_draft {
                 let target = (
