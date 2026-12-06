@@ -53,6 +53,25 @@ pub fn spawn_tile(
     player_count: u32,
     seed: i32,
 ) -> (i64, i64) {
+    // Native markers take precedence over the legacy configured spawn
+    // areas, but only for matching frequencies and clear ship footprints.
+    // Stable marker ID order and the existing seeded RNG make selection
+    // deterministic. A missing or obstructed marker falls back normally.
+    if !map.native_spawns().is_empty() {
+        let matching: Vec<_> = map.native_spawns().iter().filter(|s| {
+            s.frequency == Some(frequency) && can_fit(map, s.x, s.y, radius)
+        }).collect();
+        let eligible = if matching.is_empty() {
+            map.native_spawns().iter().filter(|s| s.frequency.is_none() && can_fit(map, s.x, s.y, radius)).collect()
+        } else {
+            matching
+        };
+        if !eligible.is_empty() {
+            let mut rng = VieRng::new(seed);
+            let marker = eligible[rng.next() as usize % eligible.len()];
+            return (i64::from(marker.x), i64::from(marker.y));
+        }
+    }
     if map.edge() != crate::map::MAP_TILES || map.has_native_collision() {
         return native_spawn(arena, map, radius, frequency, player_count, seed);
     }
@@ -218,6 +237,25 @@ fn native_spawn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_markers_prefer_team_then_neutral_and_skip_blocked_points() {
+        use crate::map::NativeSpawn;
+        let mut map = TileMap::empty();
+        map.set_native_edge(512).unwrap();
+        map.set_native_spawns(vec![
+            NativeSpawn { id: 3, x: 100, y: 100, frequency: Some(2) },
+            NativeSpawn { id: 1, x: 200, y: 200, frequency: None },
+            NativeSpawn { id: 2, x: 300, y: 300, frequency: Some(2) },
+        ]).unwrap();
+        map.set(100, 100, 1);
+        let settings = ArenaSettings::default();
+        assert_eq!(spawn_tile(&settings, &map, 14, 2, 1, 42), (300, 300));
+        assert_eq!(spawn_tile(&settings, &map, 14, 7, 1, 42), (200, 200));
+        map.set(300, 300, 1);
+        assert_eq!(spawn_tile(&settings, &map, 14, 2, 1, 42), (200, 200));
+        assert_eq!(map.native_spawns()[0].id, 1);
+    }
+
     use super::*;
     use crate::settings::SpawnArea;
 
