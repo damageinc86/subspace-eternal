@@ -4464,6 +4464,45 @@ mod save_tests {
     use super::*;
 
     #[test]
+    fn legacy_conversion_preserves_source_and_upgrades_unused_wall_art() {
+        let root = std::env::temp_dir().join(format!("eternal-conversion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut palette = image::RgbImage::new(304, 160);
+        for y in 0..16 {
+            for x in 0..=y {
+                palette.put_pixel(x, y, image::Rgb([255, 255, 255]));
+                palette.put_pixel(16 + x, y, image::Rgb([255, 255, 255]));
+            }
+        }
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        palette.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let mut doc = Document::parse(&bmp.into_inner()).unwrap();
+        doc.paint((10, 20), 1);
+        let legacy = doc.encode();
+        let source = root.join("arena.lvl");
+        let target = root.join("arena.elvl");
+        write_new(&source, &legacy).unwrap();
+        let doc = Document::parse(&legacy).unwrap();
+        let mut graphics = graphics_browser::Browser::default();
+        let (_, count) = convert_legacy(&doc, &mut graphics, None, &target, &root).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(std::fs::read(&source).unwrap(), legacy);
+        let reopened = Document::parse_native(&std::fs::read(&target).unwrap()).unwrap();
+        assert_eq!(reopened.local_legacy_bytes(), legacy);
+        assert_eq!(reopened.metadata().tileset, "arena.etz");
+        let atlas = tileset::Extension::parse(&std::fs::read(root.join("arena.etz")).unwrap())
+            .unwrap();
+        for id in [1, 2] {
+            assert!(atlas.collision_masks[&id].solid(0, 15));
+            assert!(!atlas.collision_masks[&id].solid(15, 0));
+        }
+        assert!(convert_legacy(&doc, &mut graphics, None, &target, &root).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), legacy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_save_replaces_map_without_overwriting_existing_assets() {
         let root = std::env::temp_dir().join(format!("eternal-native-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
