@@ -1,5 +1,11 @@
 //! Editable legacy records, deliberately separate from the expanded simulation map.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_geometry_revision() -> u64 {
+    static REVISION: AtomicU64 = AtomicU64::new(1);
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 const EDGE: u16 = 1024;
 pub type Position = (u16, u16);
@@ -97,6 +103,7 @@ fn valid_asset(name: &str, suffix: &str) -> bool {
 
 #[derive(Clone)]
 pub struct Document {
+    geometry_revision: u64,
     edge: u16,
     metadata: Metadata,
     native_layers: BTreeMap<(u8, Position), u16>,
@@ -116,6 +123,7 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            geometry_revision: next_geometry_revision(),
             edge: EDGE,
             metadata: Metadata::default(),
             native_layers: BTreeMap::new(),
@@ -145,6 +153,12 @@ impl Document {
 
     pub fn edge(&self) -> u16 {
         self.edge
+    }
+
+    /// In-memory cache key for tile geometry, never part of the arena format.
+    #[allow(dead_code)] // The shared runtime codec does not need the editor cache.
+    pub fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
     }
 
     // Refuse cropping and opaque legacy metadata rather than silently losing it.
@@ -612,6 +626,7 @@ impl Document {
             }
         }
         if !edits.is_empty() {
+            self.geometry_revision = next_geometry_revision();
             if self.stroke_open {
                 if let Some(History::Tiles(stroke)) = self.undo.last_mut() {
                     stroke.extend(edits);
@@ -693,6 +708,9 @@ impl Document {
     fn apply_history(&mut self, edit: &History, forward: bool) {
         match edit {
             History::Tiles(edits) => {
+                if !edits.is_empty() {
+                    self.geometry_revision = next_geometry_revision();
+                }
                 if forward {
                     for &(layer, p, _, new) in edits {
                         self.apply_layer(layer, p, new);
@@ -815,6 +833,44 @@ fn decode(record: [u8; 4]) -> (Position, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_cache_revision_changes_only_for_tile_edits_or_new_documents() {
+        let mut doc = Document::default();
+        let initial = doc.geometry_revision();
+        assert_ne!(initial, Document::default().geometry_revision());
+        doc.paint((4, 5), 0);
+        assert_eq!(doc.geometry_revision(), initial);
+        doc.begin_stroke();
+        doc.end_stroke();
+        assert_eq!(doc.geometry_revision(), initial);
+        doc.paint((4, 5), 1);
+        let painted = doc.geometry_revision();
+        assert_ne!(initial, painted);
+        let mut clone = doc.clone();
+        assert_eq!(clone.geometry_revision(), painted);
+        clone.paint((4, 5), 2);
+        assert_ne!(clone.geometry_revision(), painted);
+        doc.set_layer_tile(1, (6, 7), 256);
+        let layered = doc.geometry_revision();
+        assert_ne!(layered, painted);
+        doc.undo();
+        let undone = doc.geometry_revision();
+        assert_ne!(undone, layered);
+        doc.redo();
+        assert_ne!(doc.geometry_revision(), undone);
+        let before_metadata = doc.geometry_revision();
+        let mut metadata = doc.metadata().clone();
+        metadata.title = "Test".into();
+        doc.update_metadata(metadata).unwrap();
+        assert_eq!(doc.geometry_revision(), before_metadata);
+        assert_ne!(
+            doc.geometry_revision(),
+            Document::parse_native(&doc.encode_native())
+                .unwrap()
+                .geometry_revision()
+        );
+    }
 
     #[test]
     fn untouched_map_is_identical() {
