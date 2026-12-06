@@ -6689,9 +6689,11 @@ mod save_tests {
 
         const REPEATS: usize = 40;
         let mut doc = Document::default();
-        doc.paint_many((0..1024u16).step_by(16).flat_map(|y| {
-            (0..1024u16).step_by(16).map(move |x| ((x, y), 1))
-        }));
+        doc.paint_many(
+            (0..1024u16)
+                .step_by(16)
+                .flat_map(|y| (0..1024u16).step_by(16).map(move |x| ((x, y), 1))),
+        );
         let mut sparse = SparseCanvas::default();
         let occupied = sparse.positions(&doc).len();
         assert_eq!(occupied, 4096);

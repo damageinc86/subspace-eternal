@@ -49,6 +49,9 @@ jobs:
       - run: cargo test -p client --example map_editor
         env:
           REQUIRE_EDITOR_BITMAP_FONTS: ${{ env.ART_TOKEN != '' }}
+      - name: Editor CPU diagnostic smoke test
+        if: runner.os == 'Linux'
+        run: cargo test -p client --example map_editor benchmark_editor_cpu_paths -- --ignored --nocapture
       # Every push to main also builds the downloadable zips (kept 30 days),
       # so Claude can hand them to the owner directly.
       - name: Build test zip

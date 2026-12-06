@@ -22,6 +22,8 @@ pub struct Browser {
     animate: bool,
     transform_tab: bool,
     canvas_textures: std::collections::BTreeMap<usize, Texture2D>,
+    texture_last_used: std::collections::BTreeMap<usize, u64>,
+    texture_frame: u64,
     selected_placement: Option<u32>,
     preview_texture: Option<(usize, Texture2D)>,
     package: egfx::Package,
@@ -47,6 +49,20 @@ fn transformed_bounds(w: f32, h: f32, degrees: u16) -> Rect {
     let bw = w * cos.abs() + h * sin.abs();
     let bh = w * sin.abs() + h * cos.abs();
     Rect::new((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
+}
+
+const MAX_CANVAS_TEXTURES: usize = 32;
+
+// Never evict a texture referenced by this frame's queued draw commands.
+fn texture_eviction_candidate(
+    last_used: &std::collections::BTreeMap<usize, u64>,
+    frame: u64,
+) -> Option<usize> {
+    last_used
+        .iter()
+        .filter(|&(_, &used)| used != frame)
+        .min_by_key(|&(&index, &used)| (used, index))
+        .map(|(&index, _)| index)
 }
 
 fn ordered_placements(placements: &[egfx::Placement]) -> Vec<usize> {
@@ -91,6 +107,8 @@ impl Browser {
         self.editing = false;
         self.moving = false;
         self.canvas_textures.clear();
+        self.texture_last_used.clear();
+        self.texture_frame = 0;
         self.artwork_dimensions.clear();
         self.draw_order = None;
     }
@@ -309,6 +327,7 @@ impl Browser {
         let mut hit = None;
         let ticks = (get_time() * 100.0) as u64;
         let mut selected_size = None;
+        self.texture_frame = self.texture_frame.wrapping_add(1);
         // Keep stable layer order until placement history changes.
         let indices = self
             .draw_order
@@ -347,14 +366,25 @@ impl Browser {
             }
             // Only visible artwork may consume the bounded GPU texture cache.
             if !self.canvas_textures.contains_key(&index) {
-                if self.canvas_textures.len() >= 32 {
-                    continue;
-                }
+                let eviction = if self.canvas_textures.len() >= MAX_CANVAS_TEXTURES {
+                    let Some(old) =
+                        texture_eviction_candidate(&self.texture_last_used, self.texture_frame)
+                    else {
+                        continue;
+                    };
+                    Some(old)
+                } else {
+                    None
+                };
                 let Ok(image) = blueprint::decode(&art.png) else {
                     continue;
                 };
                 if image.dimensions() != (image_w, image_h) {
                     continue;
+                }
+                if let Some(old) = eviction {
+                    self.canvas_textures.remove(&old);
+                    self.texture_last_used.remove(&old);
                 }
                 let tex = Texture2D::from_rgba8(
                     image.width() as u16,
@@ -367,6 +397,7 @@ impl Browser {
             let Some(tex) = self.canvas_textures.get(&index) else {
                 continue;
             };
+            self.texture_last_used.insert(index, self.texture_frame);
             let count = u64::from(p.frames_x) * u64::from(p.frames_y);
             let frame = if self.animate && p.frame_time > 0 && count > 1 {
                 (ticks % u64::from(p.frame_time)) * count / u64::from(p.frame_time)
@@ -926,6 +957,17 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_eviction_protects_current_frame_and_prefers_oldest() {
+        let mut used = std::collections::BTreeMap::from([(0, 3), (1, 2), (2, 4), (3, 2)]);
+        assert_eq!(texture_eviction_candidate(&used, 4), Some(1));
+        used.remove(&1);
+        assert_eq!(texture_eviction_candidate(&used, 4), Some(3));
+        used.insert(0, 4);
+        used.insert(3, 4);
+        assert_eq!(texture_eviction_candidate(&used, 4), None);
+    }
 
     #[test]
     fn offscreen_culling_respects_rotated_bounds_and_viewport_edges() {
