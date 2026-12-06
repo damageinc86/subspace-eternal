@@ -6,6 +6,13 @@ mod art;
 mod blueprint;
 #[path = "map_editor/document.rs"]
 mod document;
+#[path = "../src/lvz.rs"]
+#[allow(dead_code)]
+mod lvz;
+#[path = "map_editor/egfx.rs"]
+mod egfx;
+#[path = "map_editor/graphics_browser.rs"]
+mod graphics_browser;
 #[path = "map_editor/generator.rs"]
 mod generator;
 #[path = "map_editor/material.rs"]
@@ -229,6 +236,7 @@ async fn main() {
     let mut metadata_draft: Option<document::Metadata> = None;
     let mut metadata_field = 0usize;
     let mut metadata_objects = String::new();
+    let mut graphics = graphics_browser::Browser::default();
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let associated = &doc.metadata().tileset;
@@ -256,6 +264,11 @@ async fn main() {
             }
         }
 
+        if graphics.open {
+            graphics.frame();
+            next_frame().await;
+            continue;
+        }
         if let Some(draft) = &mut metadata_draft {
             clear_background(PANEL);
             draw_text("MAP PROPERTIES", 24.0, 38.0, 28.0, GREEN);
@@ -540,6 +553,14 @@ async fn main() {
             metadata_draft = Some(doc.metadata().clone());
             metadata_field = 0;
             status = "Edit map properties; Enter applies".into();
+            next_frame().await;
+            continue;
+        }
+        if button(733.0, 56.0, 148.0, "Extended Graphics", false) && !preview {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            graphics.open = true;
             next_frame().await;
             continue;
         }
