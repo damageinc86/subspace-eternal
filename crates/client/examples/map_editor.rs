@@ -63,6 +63,69 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Normal legacy Save is allowed to replace its own source, but writes
+/// a complete temporary file first so a failed write cannot truncate it.
+fn save_legacy(
+    doc: &Document,
+    graphics: &graphics_browser::Browser,
+    atlas: Option<&tileset::Extension>,
+    target: &std::path::Path,
+) -> Result<(), String> {
+    if graphics.has_graphics() || atlas.is_some_and(|a| {
+        a.requires_etz(doc.used_tile_ids()) || !a.collision_masks.is_empty()
+    }) {
+        return Err("Legacy Save would discard native features; use Save As .elvl".into());
+    }
+    let mut bytes = doc.legacy_export().map_err(str::to_owned)?;
+    if let Some(a) = atlas.filter(|a| !a.base_bmp.is_empty()) {
+        let old_len = if bytes.starts_with(b"BM") {
+            u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize
+        } else {
+            0
+        };
+        let records = bytes.get(old_len..).ok_or("Invalid embedded bitmap")?;
+        let mut with_bitmap = a.base_bmp.clone();
+        with_bitmap.extend_from_slice(records);
+        bytes = with_bitmap;
+    }
+    let mut temporary = target.as_os_str().to_os_string();
+    temporary.push(format!(".saving-{}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    write_new(&temporary, &bytes).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&temporary, target) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Legacy Save failed; original retained: {e}"));
+    }
+    Ok(())
+}
+
+/// Both native conversion commands use the same upgrade pipeline.
+fn convert_legacy(
+    doc: &Document,
+    graphics: &mut graphics_browser::Browser,
+    atlas: Option<&tileset::Extension>,
+    target: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<(tileset::Extension, usize), String> {
+    if atlas.is_none() && !doc.metadata().tileset.is_empty() {
+        return Err("Load the associated tileset first".into());
+    }
+    let mut staged = atlas.cloned().unwrap_or_default();
+    if staged.base_bmp.is_empty() {
+        staged.base_bmp = library_base_bmp(doc)?;
+    }
+    let art = art::tileset_for(&staged.base_bmp);
+    let palette = image::RgbaImage::from_raw(art.width, art.height, art.pixels)
+        .ok_or("Invalid legacy palette pixels")?;
+    let masks = staged.legacy_collision_candidates(&palette, 1..=161).map_err(str::to_owned)?;
+    let mut staged_history = tileset::History::default();
+    staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
+    let mut map = collision::compile(doc, Some(&staged)).map_err(str::to_owned)?;
+    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package()?).map_err(str::to_owned)?;
+    save_arena(doc, graphics, Some(&staged), target, root)?;
+    Ok((staged, masks.len()))
+}
+
 fn save_arena(
     doc: &Document,
     graphics: &mut graphics_browser::Browser,
@@ -333,7 +396,7 @@ async fn main() {
     let output = std::env::args_os()
         .nth(2)
         .map_or_else(|| PathBuf::from("edited-map.elvl"), PathBuf::from);
-    let mut status = String::from("Ready | Ctrl+S saves ELV; Ctrl+Shift+S exports LVL");
+    let mut status = String::from("Ready | File > Save / Save As .elvl / Update .lvl to .elvl");
     let bytes = match source {
         Some(ref path) => match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -434,6 +497,8 @@ async fn main() {
     let mut pixel_draft: Option<pixel_editor::Editor> = None;
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
+    let mut file_menu_open = false;
+    let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
     let mut collision_open = false;
@@ -1832,33 +1897,99 @@ async fn main() {
             }
         }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
-            let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-            let target = output.with_extension(if legacy { "lvl" } else { "elvl" });
-            let result = if legacy {
-                if graphics.has_graphics() {
-                    Err("Legacy LVL export would lose Extended Graphics; save ELVL instead".into())
-                } else if extension.as_ref().is_some_and(|atlas| {
-                    atlas.requires_etz(doc.used_tile_ids()) || !atlas.base_bmp.is_empty()
-                }) {
-                    Err("Legacy LVL export would lose associated tileset artwork or properties; save ELVL instead".into())
-                } else {
-                    doc.legacy_export()
-                        .map_err(str::to_owned)
-                        .and_then(|bytes| write_new(&target, &bytes).map_err(|e| e.to_string()))
+            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) || legacy_source.is_none() {
+                save_as_path = Some(output.with_extension("elvl").to_string_lossy().into_owned());
+                file_menu_open = true;
+            } else if let Some(target) = legacy_source.as_ref() {
+                doc.end_stroke();
+                status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
+                    Ok(()) => format!("Saved legacy {}", target.display()),
+                    Err(e) => e,
+                };
+            }
+        }
+        if file_menu_open {
+            clear_background(PANEL);
+            draw_text("FILE", 24.0, 40.0, 27.0, GREEN);
+            if let Some(path) = &mut save_as_path {
+                draw_text("Save As .elvl — new arena filename", 24.0, 82.0, 20.0, GREEN);
+                while let Some(ch) = get_char_pressed() {
+                    if !ch.is_control() && !ctrl && path.len() + ch.len_utf8() <= 4096 {
+                        path.push(ch);
+                    }
+                }
+                if is_key_pressed(KeyCode::Backspace) { path.pop(); }
+                if is_key_pressed(KeyCode::Delete) { path.clear(); }
+                draw_rectangle_lines(24.0, 96.0, (screen_width() - 48.0).max(80.0), 34.0, 1.0, TEAL);
+                draw_text(path, 30.0, 119.0, 18.0, WHITE);
+                if button(24.0, 146.0, 130.0, "Save As .elvl", false) || is_key_pressed(KeyCode::Enter) {
+                    if path.trim().is_empty() {
+                        status = "Enter a new filename".into();
+                    } else {
+                        let target = PathBuf::from(path.trim()).with_extension("elvl");
+                        doc.end_stroke();
+                        let result = if legacy_source.is_some() {
+                            convert_legacy(&doc, &mut graphics, extension.as_ref(), &target, &asset_root).map(|(staged, count)| {
+                                extension = Some(staged);
+                                legacy_source = None;
+                                tileset_history = tileset::History::default();
+                                format!("Saved {} with {count} upgraded tile shapes", target.display())
+                            })
+                        } else {
+                            save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root).map(|()| format!("Saved {}", target.display()))
+                        };
+                        match result {
+                            Ok(message) => {
+                                status = message;
+                                save_as_path = None;
+                                file_menu_open = false;
+                            }
+                            Err(e) => status = format!("Save As failed: {e}"),
+                        }
+                    }
+                } else if button(164.0, 146.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                    save_as_path = None;
                 }
             } else {
-                save_arena(
-                    &doc,
-                    &mut graphics,
-                    extension.as_ref(),
-                    &target,
-                    &asset_root,
-                )
-            };
-            status = match result {
-                Ok(()) => format!("Saved {}", target.display()),
-                Err(e) => format!("Export failed: {e} (choose an unused output path)"),
-            };
+                if button(24.0, 66.0, 230.0, "Save", false) {
+                    if let Some(target) = legacy_source.as_ref() {
+                        doc.end_stroke();
+                        status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
+                            Ok(()) => format!("Saved legacy {}", target.display()),
+                            Err(e) => e,
+                        };
+                        file_menu_open = false;
+                    } else {
+                        save_as_path = Some(output.with_extension("elvl").to_string_lossy().into_owned());
+                    }
+                }
+                if button(24.0, 104.0, 230.0, "Save As .elvl", false) {
+                    let target = legacy_source.as_ref().map_or_else(|| output.with_extension("elvl"), |p| p.with_extension("elvl"));
+                    save_as_path = Some(target.to_string_lossy().into_owned());
+                }
+                if let Some(source_path) = legacy_source.as_ref() {
+                    if button(24.0, 142.0, 230.0, "Update .lvl to .elvl", false) {
+                        let target = if std::env::args_os().nth(2).is_some() { output.with_extension("elvl") } else { source_path.with_extension("elvl") };
+                        doc.end_stroke();
+                        match convert_legacy(&doc, &mut graphics, extension.as_ref(), &target, &asset_root) {
+                            Ok((staged, count)) => {
+                                extension = Some(staged);
+                                legacy_source = None;
+                                tileset_history = tileset::History::default();
+                                status = format!("Updated {}: {count} upgraded tile shapes", target.display());
+                                file_menu_open = false;
+                            }
+                            Err(e) => status = format!("Update failed: {e}; source unchanged"),
+                        }
+                    }
+                }
+                if button(24.0, 190.0, 100.0, "Close", false) || is_key_pressed(KeyCode::Escape) {
+                    file_menu_open = false;
+                }
+            }
+            draw_text(&status, 24.0, 250.0, 18.0, WHITE);
+            next_frame().await;
+            continue;
         }
         let left = 90.0;
         let top = 100.0;
@@ -1909,51 +2040,14 @@ async fn main() {
             32.0,
             24,
         );
-        if let Some(source_path) = legacy_source.as_ref() {
-            if !preview && can_save && button((screen_width() - 210.0).max(500.0), 12.0, 202.0, "Update .lvl to .elvl", false) {
-                doc.end_stroke();
-                brush_active = false;
-                last_brush = None;
-                graphics.cancel_tools();
-                let target = if std::env::args_os().nth(2).is_some() {
-                    output.with_extension("elvl")
-                } else {
-                    source_path.with_extension("elvl")
-                };
-                let result = (|| -> Result<(tileset::Extension, usize), String> {
-                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
-                        return Err("Load the associated tileset first".into());
-                    }
-                    let mut staged = extension.clone().unwrap_or_default();
-                    if staged.base_bmp.is_empty() {
-                        staged.base_bmp = library_base_bmp(&doc)?;
-                    }
-                    let art = art::tileset_for(&staged.base_bmp);
-                    let palette = image::RgbaImage::from_raw(art.width, art.height, art.pixels).ok_or("Invalid legacy palette pixels")?;
-                    // Upgrade the entire ordinary wall palette, including
-                    // tiles the designer may choose to place in the future.
-                    let masks = staged.legacy_collision_candidates(&palette, 1..=161).map_err(str::to_owned)?;
-                    let mut staged_history = tileset::History::default();
-                    staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
-                    let mut map = collision::compile(&doc, Some(&staged)).map_err(str::to_owned)?;
-                    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package().map_err(str::to_owned)?).map_err(str::to_owned)?;
-                    save_arena(&doc, &mut graphics, Some(&staged), &target, &asset_root)?;
-                    Ok((staged, masks.len()))
-                })();
-                match result {
-                    Ok((staged, count)) => {
-                        extension = Some(staged);
-                        legacy_source = None;
-                        // Conversion is a saved baseline, not an unsaved
-                        // edit to the legacy document.
-                        tileset_history = tileset::History::default();
-                        status = format!("Updated {}: {count} upgraded tile shapes; all Eternal editing features available", target.display());
-                    }
-                    Err(e) => status = format!("Update failed: {e}; source unchanged"),
-                }
-                next_frame().await;
-                continue;
-            }
+        if !preview && can_save && button((screen_width() - 90.0).max(500.0), 12.0, 82.0, "File", false) {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            graphics.cancel_tools();
+            file_menu_open = true;
+            next_frame().await;
+            continue;
         }
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         let mut workspace_changed = false;
