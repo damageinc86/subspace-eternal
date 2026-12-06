@@ -7,6 +7,9 @@ use std::{io::Write, path::Path};
 pub struct Browser {
     pub open: bool,
     pub placing: bool,
+    pub editing: bool,
+    moving: bool,
+    canvas_textures: std::collections::BTreeMap<usize, Texture2D>,
     selected_placement: Option<u32>,
     preview_texture: Option<(usize, Texture2D)>,
     package: egfx::Package,
@@ -28,6 +31,9 @@ impl Browser {
         self.selected_placement = None;
         self.preview_texture = None;
         self.placing = false;
+        self.editing = false;
+        self.moving = false;
+        self.canvas_textures.clear();
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -86,6 +92,108 @@ impl Browser {
             self.preview_texture = Some((i, tex));
         }
         self.preview_texture.as_ref().map(|(_, tex)| tex)
+    }
+
+    pub fn cancel_tools(&mut self) {
+        self.placing = false;
+        self.editing = false;
+        self.moving = false;
+        self.selected_placement = None;
+    }
+
+    /// Draw placed artwork, clip to the map viewport, and edit by hit testing.
+    pub fn render_canvas(&mut self, canvas: Rect, origin: (i32, i32), tile_size: f32, edge: u16, status: &mut String) {
+        let scale = tile_size / 16.0;
+        let (mx, my) = mouse_position();
+        let inside = canvas.contains(vec2(mx, my));
+        let world_x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
+        let world_y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
+        let mut hit = None;
+        let mut selected_size = None;
+        // Provisional bounded texture cache; reuse the same image for all placements.
+        let mut indices: Vec<usize> = (0..self.package.placements.len()).collect();
+        indices.sort_by_key(|&i| (self.package.placements[i].order, i));
+        for i in indices {
+            let p = &self.package.placements[i];
+            let index = p.artwork as usize;
+            if !self.canvas_textures.contains_key(&index) {
+                if self.canvas_textures.len() >= 32 {
+                    continue;
+                }
+                let Some(art) = self.package.artwork.get(index) else { continue };
+                let Ok(image) = blueprint::decode(&art.png) else { continue };
+                // Bound the full-resolution GPU cache to 32 textures, each <= 2048 square.
+                if image.width() > 2048 || image.height() > 2048 {
+                    continue;
+                }
+                let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+                tex.set_filter(FilterMode::Nearest);
+                self.canvas_textures.insert(index, tex);
+            }
+            let Some(tex) = self.canvas_textures.get(&index) else { continue };
+            let w = tex.width() / f32::from(p.frames_x.max(1));
+            let h = tex.height() / f32::from(p.frames_y.max(1));
+            let x = canvas.x + (p.x as f32 - origin.0 as f32 * 16.0) * scale;
+            let y = canvas.y + (p.y as f32 - origin.1 as f32 * 16.0) * scale;
+            let bounds = Rect::new(x, y, w * scale, h * scale);
+            if self.selected_placement == Some(p.id) {
+                selected_size = Some((w.ceil() as i32, h.ceil() as i32));
+            }
+            let x0 = x.max(canvas.x);
+            let y0 = y.max(canvas.y);
+            let x1 = (x + bounds.w).min(canvas.x + canvas.w);
+            let y1 = (y + bounds.h).min(canvas.y + canvas.h);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            draw_texture_ex(tex, x0, y0, Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0), DrawTextureParams {
+                source: Some(Rect::new((x0 - x) / scale, (y0 - y) / scale, (x1 - x0) / scale, (y1 - y0) / scale)),
+                dest_size: Some(vec2(x1 - x0, y1 - y0)),
+                ..Default::default()
+            });
+            if self.editing && self.selected_placement == Some(p.id) {
+                draw_rectangle_lines(x0, y0, x1 - x0, y1 - y0, 2.0, TEAL);
+            }
+            if inside && bounds.contains(vec2(mx, my)) {
+                hit = Some(p.id);
+            }
+        }
+        if !self.editing || self.placing {
+            return;
+        }
+        if is_key_pressed(KeyCode::Delete) {
+            if let Some(id) = self.selected_placement.take() {
+                self.package.placements.retain(|p| p.id != id);
+                self.dirty = true;
+                self.moving = false;
+                *status = format!("Deleted artwork {id}");
+            }
+        }
+        if is_key_pressed(KeyCode::M) && self.selected_placement.is_some() {
+            self.moving = true;
+            *status = "Click new artwork top-left; Escape cancels".into();
+        }
+        if inside && is_mouse_button_pressed(MouseButton::Left) {
+            if self.moving {
+                if let (Some(id), Some((w, h))) = (self.selected_placement, selected_size) {
+                    let limit = i32::from(edge) * 16;
+                    if world_x >= 0 && world_y >= 0 && world_x + w <= limit && world_y + h <= limit {
+                        if let Some(p) = self.package.placements.iter_mut().find(|p| p.id == id) {
+                            p.x = world_x;
+                            p.y = world_y;
+                            self.dirty = true;
+                            self.moving = false;
+                            *status = format!("Artwork {id} moved to {world_x}, {world_y}");
+                        }
+                    } else {
+                        *status = "Artwork would exceed canvas".into();
+                    }
+                }
+            } else {
+                self.selected_placement = hit;
+                *status = hit.map_or_else(|| "No artwork selected".into(), |id| format!("Artwork {id} selected; M move, Delete remove"));
+            }
+        }
     }
 
     /// Pointer coordinates are converted to native world pixels, not tile indices.
@@ -167,6 +275,13 @@ impl Browser {
         }
         if button(420.0, 48.0, 140.0, "Place selected", false) && self.selected.is_some() {
             self.placing = true;
+            self.editing = false;
+            self.open = false;
+            return;
+        }
+        if button(570.0, 48.0, 140.0, "Edit placements", false) {
+            self.placing = false;
+            self.editing = true;
             self.open = false;
             return;
         }
