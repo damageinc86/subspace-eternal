@@ -3245,8 +3245,11 @@ async fn main() {
             && navigator_floating
             && desktop_menu.is_none()
             && floating_resize_handle.contains(vec2(mouse.0, mouse.1))
-            && !panel_order.iter().rev().take_while(|&&id| id != 0).any(|&id| {
-                match id {
+            && !panel_order
+                .iter()
+                .rev()
+                .take_while(|&&id| id != 0)
+                .any(|&id| match id {
                     1 if palette_floating && !focus_mode => {
                         Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)
                             .contains(vec2(mouse.0, mouse.1))
@@ -3256,8 +3259,7 @@ async fn main() {
                             .contains(vec2(mouse.0, mouse.1))
                     }
                     _ => false,
-                }
-            });
+                });
         if floating_resize_hover && is_mouse_button_pressed(MouseButton::Left) {
             navigator_resize = true;
             navigator_drag = false;
