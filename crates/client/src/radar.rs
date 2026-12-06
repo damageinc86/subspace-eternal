@@ -60,20 +60,29 @@ pub fn map_image(map: &TileMap, dim: u32) -> Rgba {
             img.put(x, y, BACKGROUND);
         }
     }
-    if dim < 1024 {
-        for ty in 0..1024u32 {
-            let dy = ty * dim / 1024;
-            for tx in 0..1024u32 {
-                if let Some(c) = tile_colour(map.get(tx as i64, ty as i64)) {
-                    img.put(tx * dim / 1024, dy, c);
+    let edge = map.edge() as u32;
+    let colour = |x: i64, y: i64| {
+        let id = map.get(x, y);
+        if map.has_native_collision() && map.is_solid(x, y) && id == 0 {
+            Some([90, 90, 90, 255])
+        } else {
+            tile_colour(id)
+        }
+    };
+    if dim < edge {
+        for ty in 0..edge {
+            let dy = ty * dim / edge;
+            for tx in 0..edge {
+                if let Some(c) = colour(i64::from(tx), i64::from(ty)) {
+                    img.put(tx * dim / edge, dy, c);
                 }
             }
         }
     } else {
         for y in 0..dim {
             for x in 0..dim {
-                let (tx, ty) = ((x * 1024 / dim) as i64, (y * 1024 / dim) as i64);
-                if let Some(c) = tile_colour(map.get(tx, ty)) {
+                let (tx, ty) = (i64::from(x * edge / dim), i64::from(y * edge / dim));
+                if let Some(c) = colour(tx, ty) {
                     img.put(x, y, c);
                 }
             }
@@ -104,16 +113,26 @@ pub fn full_dim(width: u32) -> u32 {
 
 /// Top-left corner (in the zoomed picture) of the small radar's window, for
 /// a ship at pixel position `(px, py)`.
+#[cfg(test)]
 pub fn window_origin(px: i64, py: i64, view: u32, zoomed: u32) -> (u32, u32) {
+    window_origin_for(px, py, view, zoomed, 16384)
+}
+
+fn window_origin_for(px: i64, py: i64, view: u32, zoomed: u32, world: i64) -> (u32, u32) {
     let max = zoomed.saturating_sub(view) as i64;
-    let at = |p: i64| (p.max(0) * zoomed as i64 / 16384 - (view / 2) as i64).clamp(0, max) as u32;
+    let at = |p: i64| (p.clamp(0, world - 1) * i64::from(zoomed) / world - (view / 2) as i64).clamp(0, max) as u32;
     (at(px), at(py))
 }
 
 /// Map square name ("A1" to "T20") for a pixel position.
+#[cfg(test)]
 pub fn map_square(px: i64, py: i64) -> String {
-    let col = (px.clamp(0, 16383) * 20 / 16384) as u8;
-    let row = py.clamp(0, 16383) * 20 / 16384 + 1;
+    map_square_for(px, py, 16384)
+}
+
+fn map_square_for(px: i64, py: i64, world: i64) -> String {
+    let col = (px.clamp(0, world - 1) * 20 / world) as u8;
+    let row = py.clamp(0, world - 1) * 20 / world + 1;
     format!("{}{}", (b'A' + col) as char, row)
 }
 
@@ -121,6 +140,7 @@ pub struct Radar {
     /// Window size and the Radar size / Radar zoom settings (percent) the
     /// pictures were built for.
     built_for: (u32, u32, u32, u32),
+    world_pixels: i64,
     small: Option<(Texture2D, u32, u32)>,
     full: Option<(Texture2D, u32)>,
 }
@@ -135,6 +155,7 @@ impl Radar {
     pub fn new() -> Self {
         Self {
             built_for: (0, 0, 0, 0),
+            world_pixels: 16384,
             small: None,
             full: None,
         }
@@ -156,10 +177,12 @@ impl Radar {
     pub fn update(&mut self, map: &TileMap, size_pct: u32, zoom_pct: u32) {
         let size = (crate::view::ui_w() as u32, crate::view::ui_h() as u32);
         let key = (size.0, size.1, size_pct, zoom_pct);
-        if key == self.built_for {
+        let world_pixels = map.edge() * 16;
+        if key == self.built_for && self.world_pixels == world_pixels {
             return;
         }
         self.built_for = key;
+        self.world_pixels = world_pixels;
         if size.0 <= 128 || size.1 <= 128 {
             self.small = None;
             self.full = None;
@@ -204,14 +227,14 @@ impl Radar {
                 x0,
                 y0,
                 *dim as f32,
-                map_square(ship_px.0, ship_px.1),
+                map_square_for(ship_px.0, ship_px.1, self.world_pixels),
             );
-            ((x0, y0), (0.0, 0.0, *dim as f32 / 16384.0))
+            ((x0, y0), (0.0, 0.0, *dim as f32 / self.world_pixels as f32))
         } else {
             let Some((tex, view, zoomed)) = &self.small else {
                 return;
             };
-            let (ox, oy) = window_origin(ship_px.0, ship_px.1, *view, *zoomed);
+            let (ox, oy) = window_origin_for(ship_px.0, ship_px.1, *view, *zoomed, self.world_pixels);
             let (x0, y0) = (bx - *view as f32, by - *view as f32);
             draw_texture_ex(
                 tex,
@@ -223,7 +246,7 @@ impl Radar {
                     ..Default::default()
                 },
             );
-            ((x0, y0), (ox as f32, oy as f32, *zoomed as f32 / 16384.0))
+            ((x0, y0), (ox as f32, oy as f32, *zoomed as f32 / self.world_pixels as f32))
         };
         let place = |px: i64, py: i64| {
             (
@@ -263,7 +286,7 @@ impl Radar {
         }
         draw_rectangle(dx - 1.0, dy - 1.0, 2.0, 2.0, YELLOW);
         // Clock and map square, right-aligned above the radar.
-        let label = format!("{clock}  {}", map_square(ship_px.0, ship_px.1));
+        let label = format!("{clock}  {}", map_square_for(ship_px.0, ship_px.1, self.world_pixels));
         let x = crate::view::ui_w() - 5.0 - label.len() as f32 * BitmapFont::W;
         font.draw(&label, x, top_left.1 - 16.0, TextColour::White);
     }
@@ -349,6 +372,21 @@ mod tests {
         assert_eq!(map_square(0, 0), "A1");
         assert_eq!(map_square(16383, 16383), "T20");
         assert_eq!(map_square(8192, 8192), "K11");
+    }
+
+    #[test]
+    fn small_arena_radar_uses_local_coordinates_and_native_obstacles() {
+        use sim::map::NativeCollision;
+        let mut map = TileMap::empty();
+        map.set_native_edge(512).unwrap();
+        map.set(511, 0, 1);
+        map.set_native_collision(256, 256, NativeCollision::SOLID).unwrap();
+        let image = map_image(&map, 512);
+        assert_eq!(image.get(511, 0), [90, 90, 90, 255]);
+        assert_eq!(image.get(256, 256), [90, 90, 90, 255]);
+        assert_eq!(map_square_for(4096, 4096, 8192), "K11");
+        assert_eq!(map_square_for(8191, 8191, 8192), "T20");
+        assert_eq!(window_origin_for(4096, 4096, 212, 1024, 8192), (406, 406));
     }
 
     #[test]
