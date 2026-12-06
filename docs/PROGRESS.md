@@ -1074,3 +1074,18 @@ Owner-confirmed remaining roadmap, in order:
 - `tools/import_editor_fonts.py` accepts the original PNG/WebP names (including (1) suffix), checks dimensions, removes black/near-black backgrounds, and writes PNGs into the ignored art/fonts directory by default. Use Python with Pillow installed. Keep original artwork and licensing separate from the source branch; the image files have not yet been uploaded. The editor remains usable with fallback typography.
 - Commit f0d6893 adds heading coverage to secondary workspaces after fixing the punctuation-coordinate compilation error in 1bb9ffa. CI and interactive rendering are not yet confirmed for this checkpoint.
 - Continue PR #2 on feature/map-editor-workspace. Do not create a new branch, merge automatically, or mark either font task complete without asset and visual verification.
+
+## 2026-12-06 — Embedded typography and workspace refinement (PR #2)
+
+Current roadmap status (supersedes the earlier typography checkpoint):
+
+1. Original Subspace bitmap fonts — implemented; mandatory embedded artwork tests pass. Original Short and Huge PNGs reside in the private artwork repository; visual verification remains open.
+2. Raptor Hangar header fonts — implemented; all six original PNGs are embedded and pass mandatory image-decoding tests. Silver panel headings and green workspace titles retain the owner-approved scheme. Visual verification remains open.
+3. Visual refinement — in progress. Responsive desktop menus, contextual toolbar and status bar, Unicode-safe filename truncation preserving unsaved indicators, and unified dockable panel header styling. Header chrome changes in caa5d2c await CI and graphical review.
+4. Performance optimization — pending.
+5. Interactive Windows testing — pending, including visual verification of both font families, narrow layouts, docking, resizing, and middle-button canvas pan.
+6. Hangar integration — pending.
+
+- Artwork transfer blocker resolved: the owner uploaded all eight original PNGs to the root of the private artwork repository. Build-time aliases support those originals or prepared PNGs in art/fonts; no artwork was committed to the public code repository. CI requires embedded assets when the private-art token is available. Help > Font status reports actual loaded sheet counts.
+- Confirmed Windows/Linux CI: 436c300 passed mandatory font asset verification; 893aaa2 passed all checks including the document-tab and contextual toolbar regressions (run 47629338747).
+- Keep the existing PR #2 draft and feature/map-editor-workspace branch. Main is not to be merged automatically.
