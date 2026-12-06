@@ -789,6 +789,8 @@ async fn main() {
     type InactiveArena = (StoredArena, Vec<u8>, AssetSnapshot, ((i32, i32), f32));
     let mut previous_doc: Vec<InactiveArena> = Vec::new();
     let mut tab_offset = 0usize;
+    let mut active_tab = 0usize;
+    let mut tab_drag: Option<(usize, f32)> = None;
     let mut secondary_index = 0usize;
     let mut open_request = false;
     let mut close_secondary = false;
@@ -1005,7 +1007,7 @@ async fn main() {
                         match result {
                             Ok((map, native)) => {
                                 doc.end_stroke();
-                                previous_doc.push((
+                                previous_doc.insert(active_tab.min(previous_doc.len()), (
                                     (
                                         doc,
                                         tex.clone(),
@@ -1030,6 +1032,8 @@ async fn main() {
                                     ),
                                     (origin, size),
                                 ));
+                                active_tab = previous_doc.len();
+                                tab_offset = active_tab;
                                 doc = map;
                                 asset_root = path
                                     .parent()
@@ -1155,6 +1159,9 @@ async fn main() {
                     );
                     if button(40.0, 266.0, 130.0, "Discard", false) {
                         previous_doc.remove(secondary_index);
+                        if secondary_index < active_tab {
+                            active_tab -= 1;
+                        }
                         close_secondary = false;
                     } else if button(180.0, 266.0, 130.0, "Cancel", false)
                         || is_key_pressed(KeyCode::Escape)
@@ -1163,6 +1170,9 @@ async fn main() {
                     }
                 } else {
                     previous_doc.remove(secondary_index);
+                    if secondary_index < active_tab {
+                        active_tab -= 1;
+                    }
                     close_secondary = false;
                     status = "Other map closed".into();
                 }
@@ -2530,7 +2540,7 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && !preview {
             preview = false;
             anchor = None;
-            previous_doc.push((
+            previous_doc.insert(active_tab.min(previous_doc.len()), (
                 (
                     doc,
                     tex.clone(),
@@ -2552,6 +2562,8 @@ async fn main() {
                 ),
                 (origin, size),
             ));
+            active_tab = previous_doc.len();
+            tab_offset = active_tab;
             asset_root = output_root.clone();
             doc = Document::default();
             saved_map = doc.encode_native();
@@ -3758,45 +3770,81 @@ async fn main() {
         } else {
             tab_width
         };
-        button(left, 150.0, name_width, &tab_name, true);
-        let active_close_clicked =
-            can_close_tab && button(left + name_width, 150.0, 28.0, "X", false);
-        let slots = ((width - tab_width - 64.0) / (tab_width + 4.0))
-            .floor()
-            .max(0.0) as usize;
-        tab_offset = tab_offset.min(previous_doc.len().saturating_sub(slots.max(1)));
+        let total_tabs = previous_doc.len() + 1;
+        active_tab = active_tab.min(total_tabs - 1);
+        let slots = (((width - 64.0) / (tab_width + 4.0)).floor() as usize).max(1);
+        tab_offset = tab_offset.min(total_tabs.saturating_sub(slots));
+        let mut active_close_clicked = false;
         let mut other_tab_clicked = None;
         let mut secondary_close_clicked = None;
-        for (index, (other, map, assets, _)) in
-            previous_doc.iter().enumerate().skip(tab_offset).take(slots)
-        {
-            let name = other
-                .11
-                .as_ref()
-                .or(other.10.as_ref())
-                .and_then(|p| p.file_name())
-                .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-            let name = if other.0.encode_native() != *map
-                || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets
-            {
-                format!("{name} *")
+        let mut reorder_target = None;
+        for slot in tab_offset..(tab_offset + slots).min(total_tabs) {
+            let active = slot == active_tab;
+            let index = if slot > active_tab { slot - 1 } else { slot };
+            let name = if active {
+                tab_name.clone()
             } else {
-                name.into_owned()
+                let (other, map, assets, _) = &previous_doc[index];
+                let name = other
+                    .11
+                    .as_ref()
+                    .or(other.10.as_ref())
+                    .and_then(|p| p.file_name())
+                    .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
+                if other.0.encode_native() != *map
+                    || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets
+                {
+                    format!("{name} *")
+                } else {
+                    name.into_owned()
+                }
             };
-            let x = left + (index - tab_offset + 1) as f32 * (tab_width + 4.0);
-            if button(x, 150.0, name_width, &name, false) {
-                other_tab_clicked = Some(index);
+            let x = left + (slot - tab_offset) as f32 * (tab_width + 4.0);
+            if button(x, 150.0, name_width, &name, active) && !preview {
+                tab_drag = Some((slot, mouse.0));
             }
             if can_close_tab && button(x + name_width, 150.0, 28.0, "X", false) {
-                secondary_close_clicked = Some(index);
+                if active {
+                    active_close_clicked = true;
+                } else {
+                    secondary_close_clicked = Some(index);
+                }
+            }
+            if Rect::new(x, 150.0, tab_width, 28.0).contains(vec2(mouse.0, mouse.1)) {
+                reorder_target = Some(slot);
             }
         }
-        if previous_doc.len() > slots && width >= tab_width + 64.0 {
+        if is_mouse_button_released(MouseButton::Left) {
+            if let Some((from, start)) = tab_drag.take() {
+                if let Some(to) = reorder_target {
+                    if from < total_tabs && (mouse.0 - start).abs() >= 8.0 && from != to {
+                        if from == active_tab {
+                            active_tab = to;
+                        } else {
+                            let index = if from > active_tab { from - 1 } else { from };
+                            let entry = previous_doc.remove(index);
+                            if from < active_tab {
+                                active_tab -= 1;
+                            }
+                            if to <= active_tab {
+                                previous_doc.insert(to, entry);
+                                active_tab += 1;
+                            } else {
+                                previous_doc.insert(to - 1, entry);
+                            }
+                        }
+                    } else if from == to && from != active_tab && from < total_tabs {
+                        other_tab_clicked = Some(if from > active_tab { from - 1 } else { from });
+                    }
+                }
+            }
+        }
+        if total_tabs > slots && width >= tab_width + 64.0 {
             if button(left + width - 60.0, 150.0, 28.0, "<", false) {
                 tab_offset = tab_offset.saturating_sub(1);
             }
             if button(left + width - 30.0, 150.0, 28.0, ">", false) {
-                tab_offset = (tab_offset + 1).min(previous_doc.len().saturating_sub(slots.max(1)));
+                tab_offset = (tab_offset + 1).min(total_tabs.saturating_sub(slots));
             }
         }
         label(
@@ -4185,7 +4233,7 @@ async fn main() {
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview {
             workspace_changed = true;
-            previous_doc.push((
+            previous_doc.insert(active_tab.min(previous_doc.len()), (
                 (
                     doc,
                     tex.clone(),
@@ -4207,6 +4255,8 @@ async fn main() {
                 ),
                 (origin, size),
             ));
+            active_tab = previous_doc.len();
+            tab_offset = active_tab;
             asset_root = output_root.clone();
             doc = Document::default();
             saved_map = doc.encode_native();
@@ -4232,6 +4282,7 @@ async fn main() {
             && !previous_doc.is_empty()
         {
             let index = other_tab_clicked.unwrap_or(0).min(previous_doc.len() - 1);
+            let next_tab = if index < active_tab { index } else { index + 1 };
             let (other, map, assets, view) = previous_doc.remove(index);
             workspace_changed = true;
             let (
@@ -4248,7 +4299,7 @@ async fn main() {
                 other_legacy_source,
                 other_native_source,
             ) = other;
-            previous_doc.push((
+            let old = (
                 (
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
@@ -4269,12 +4320,24 @@ async fn main() {
                     std::mem::replace(&mut origin, view.0),
                     std::mem::replace(&mut size, view.1),
                 ),
-            ));
+            );
             anchor = None;
             if switch_after_close {
-                previous_doc.pop();
+                active_tab = if next_tab > active_tab {
+                    next_tab - 1
+                } else {
+                    next_tab
+                };
                 switch_after_close = false;
                 status = "Map closed".into();
+            } else {
+                let old_index = if active_tab > next_tab {
+                    active_tab - 1
+                } else {
+                    active_tab
+                };
+                previous_doc.insert(old_index, old);
+                active_tab = next_tab;
             }
         }
         if button(298.0, 86.0, 100.0, "Generate", preview) && can_save {
@@ -5105,7 +5168,7 @@ async fn main() {
             if accept && refinement_original.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_doc.push((
+                    previous_doc.insert(active_tab.min(previous_doc.len()), (
                         (
                             doc,
                             tex.clone(),
@@ -5127,6 +5190,8 @@ async fn main() {
                         ),
                         (origin, size),
                     ));
+                    active_tab = previous_doc.len();
+                    tab_offset = active_tab;
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
                     tex = texture(&[]);
