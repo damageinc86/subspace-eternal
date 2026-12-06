@@ -199,7 +199,14 @@ fn styled_button(
 }
 
 // Small vector glyphs stay crisp at every window resolution.
-fn tool_button(x: f32, y: f32, name: &str, kind: usize, active: bool) -> bool {
+fn tool_button(
+    x: f32,
+    y: f32,
+    name: &str,
+    kind: usize,
+    active: bool,
+    font: Option<&SubspaceFont>,
+) -> bool {
     let clicked = button(x, y, 108.0, "", active);
     let color = if active { GREEN } else { INK };
     let cx = x + 15.0;
@@ -236,7 +243,15 @@ fn tool_button(x: f32, y: f32, name: &str, kind: usize, active: bool) -> bool {
             draw_line(cx, cy - 7.0, cx, cy + 7.0, 1.0, color);
         }
     }
-    draw_text(name, x + 30.0, y + 19.0, 14.0, color);
+    if !font.is_some_and(|f| {
+        f.draw(
+            name,
+            Rect::new(x + 30.0, y + 6.0, 74.0, 16.0),
+            u16::from(active),
+        )
+    }) {
+        draw_text(name, x + 30.0, y + 19.0, 14.0, color);
+    }
     clicked
 }
 
@@ -4525,7 +4540,15 @@ async fn main() {
         .iter()
         .enumerate()
         {
-            if tool_button(8.0, top + i as f32 * 32.0, name, i, tool == i as u8) && !preview {
+            if tool_button(
+                8.0,
+                top + i as f32 * 32.0,
+                name,
+                i,
+                tool == i as u8,
+                short_font.as_ref(),
+            ) && !preview
+            {
                 tool = i as u8;
                 anchor = None;
                 selection_start = None;
@@ -4547,7 +4570,16 @@ async fn main() {
                 "Entity",
                 "Sector",
             ];
-            draw_text(tool_names[usize::from(tool)], left + 8.0, 137.0, 15.0, INK);
+            let name = tool_names[usize::from(tool)];
+            if !short_font.as_ref().is_some_and(|f| {
+                f.draw(
+                    name,
+                    Rect::new(left + 8.0, 124.0, (width - 16.0).min(112.0), 16.0),
+                    0,
+                )
+            }) {
+                draw_text(name, left + 8.0, 137.0, 15.0, INK);
+            }
             if matches!(tool, 0 | 4) {
                 let (bx, by) = if width >= 300.0 {
                     (left + 130.0, 120.0)
@@ -4590,7 +4622,9 @@ async fn main() {
                 let extra = 10.0 * (pitch - 20.0);
                 let extent = 20.0 + 19.0 * pitch;
                 let tall = 94.0 + 14.0 * pitch;
-                let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
+                let button = |x, y, w, name, active| {
+                    styled_button(x, y, w, name, active, $input, short_font.as_ref())
+                };
                 if $floating {
                     draw_rectangle(panel_x, top - 28.0, extent, tall, PANEL);
                     draw_rectangle_lines(panel_x, top - 28.0, extent, tall, 1.0, EDGE);
@@ -4720,7 +4754,9 @@ async fn main() {
                 let extent = if $floating { layers_width } else { 402.0 };
                 let extra = extent - 402.0;
                 let stride = 96.0 + extra / 4.0;
-                let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
+                let button = |x, y, w, name, active| {
+                    styled_button(x, y, w, name, active, $input, short_font.as_ref())
+                };
                 if $floating {
                     draw_rectangle(panel_x, top + 306.0, extent, 114.0, PANEL);
                 }
