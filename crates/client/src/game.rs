@@ -472,7 +472,11 @@ pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
     } else {
         near
     };
-    for ring in 0i64..(if map.has_native_collision() { edge } else { 512 }) {
+    for ring in 0i64..(if map.has_native_collision() {
+        edge
+    } else {
+        512
+    }) {
         for dy in -ring..=ring {
             for dx in -ring..=ring {
                 if dx.abs() != ring && dy.abs() != ring {
