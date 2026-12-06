@@ -90,7 +90,7 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 18]> {
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 19]> {
     let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
@@ -108,7 +108,10 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 18]> {
     if values.len() == 17 {
         values.push(20.0);
     }
-    let values: [f32; 18] = values.try_into().ok()?;
+    if values.len() == 18 {
+        values.push(402.0);
+    }
+    let values: [f32; 19] = values.try_into().ok()?;
     let mut order = [values[14], values[15], values[16]];
     order.sort_by(f32::total_cmp);
     if order != [0.0, 1.0, 2.0] {
@@ -830,6 +833,8 @@ async fn main() {
     let mut layers_floating = false;
     let mut layers_position = vec2(150.0, 240.0);
     let mut layers_move = None;
+    let mut layers_width = 402.0f32;
+    let mut layers_resize = false;
     let mut palette_floating = false;
     let mut palette_position = vec2(150.0, 360.0);
     let mut palette_move = None;
@@ -858,6 +863,7 @@ async fn main() {
         palette_floating = values[11] != 0.0;
         palette_position = vec2(values[12], values[13]);
         palette_pitch = values[17].clamp(20.0, 32.0);
+        layers_width = values[18].clamp(402.0, 640.0);
         panel_order = [
             values[14] as usize,
             values[15] as usize,
@@ -3142,9 +3148,10 @@ async fn main() {
             && layers_move.is_none()
             && palette_move.is_none()
             && !palette_resize
+            && !layers_resize
         {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3163,6 +3170,7 @@ async fn main() {
                 panel_order[1],
                 panel_order[2],
                 palette_pitch,
+                layers_width,
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -3268,7 +3276,7 @@ async fn main() {
                     )
                     .contains(vec2(mouse.0, mouse.1)),
                     2 if layers_floating && !focus_mode => {
-                        Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)
+                        Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
                             .contains(vec2(mouse.0, mouse.1))
                     }
                     _ => false,
@@ -3339,7 +3347,7 @@ async fn main() {
                 )
             }),
             (layers_floating && !preview && !focus_mode)
-                .then(|| Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)),
+                .then(|| Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)),
         ];
         let panel_owner = panel_order.iter().rev().copied().find(|&id| {
             floating_rects[id].is_some_and(|rect| rect.contains(vec2(mouse.0, mouse.1)))
@@ -3471,8 +3479,35 @@ async fn main() {
         {
             layers_move = None;
         }
+        if !is_mouse_button_down(MouseButton::Left)
+            || !show_floating_layers
+            || desktop_menu.is_some()
+        {
+            layers_resize = false;
+        }
+        let layers_handle = Rect::new(
+            layers_position.x + layers_width - 16.0,
+            layers_position.y + 98.0,
+            16.0,
+            16.0,
+        );
+        if show_floating_layers
+            && panel_owner == Some(2)
+            && desktop_menu.is_none()
+            && layers_handle.contains(vec2(mouse.0, mouse.1))
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            layers_resize = true;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+        }
+        if layers_resize {
+            let max_width = (panel_x - layers_position.x).clamp(402.0, 640.0);
+            layers_width = (mouse.0 - layers_position.x).clamp(402.0, max_width);
+        }
         if show_floating_layers {
-            let header = Rect::new(layers_position.x, layers_position.y, 260.0, 28.0);
+            let header = Rect::new(layers_position.x, layers_position.y, layers_width - 142.0, 28.0);
             if desktop_menu.is_none()
                 && panel_owner == Some(2)
                 && header.contains(vec2(mouse.0, mouse.1))
@@ -3486,16 +3521,19 @@ async fn main() {
             if let Some(offset) = layers_move {
                 layers_position = vec2(mouse.0, mouse.1) + offset;
             }
-            layers_position.x = layers_position.x.clamp(left, (panel_x - 400.0).max(left));
+            layers_position.x = layers_position
+                .x
+                .clamp(left, (panel_x - layers_width).max(left));
             layers_position.y = layers_position
                 .y
                 .clamp(top, (screen_height() - 164.0).max(top));
         }
         let layers_blocks_canvas = show_floating_layers
             && (layers_move.is_some()
-                || Rect::new(layers_position.x, layers_position.y, 400.0, 114.0)
+                || Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = palette_resize
+        let navigator_blocks_canvas = layers_resize
+            || palette_resize
             || navigator_resize
             || docking_panel.is_some()
             || palette_blocks_canvas
@@ -3893,6 +3931,7 @@ async fn main() {
                             layers_floating = false;
                             palette_floating = false;
                             palette_pitch = 20.0;
+                            layers_width = 402.0;
                             panel_order = [0, 1, 2];
                             palette_position = vec2(150.0, 360.0);
                             layers_position = vec2(150.0, 240.0);
@@ -4368,16 +4407,19 @@ async fn main() {
             ($panel_x:expr, $top:expr, $floating:expr, $input:expr) => {{
                 let panel_x = $panel_x;
                 let top = $top;
+                let extent = if $floating { layers_width } else { 402.0 };
+                let extra = extent - 402.0;
+                let stride = 96.0 + extra / 4.0;
                 let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
                 if $floating {
-                    draw_rectangle(panel_x, top + 306.0, 400.0, 114.0, PANEL);
+                    draw_rectangle(panel_x, top + 306.0, extent, 114.0, PANEL);
                 }
-                draw_rectangle(panel_x + 4.0, top + 346.0, 398.0, 72.0, CHROME);
-                draw_rectangle_lines(panel_x + 4.0, top + 346.0, 398.0, 72.0, 1.0, EDGE);
+                draw_rectangle(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, CHROME);
+                draw_rectangle_lines(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, 1.0, EDGE);
                 let header_y = if $floating { top + 326.0 } else { top + 20.0 };
                 draw_text("LAYERS", panel_x + 8.0, header_y, 15.0, INK);
                 if button(
-                    panel_x + 274.0,
+                    panel_x + 274.0 + extra,
                     if $floating { top + 306.0 } else { top + 2.0 },
                     122.0,
                     "Composite",
@@ -4389,7 +4431,7 @@ async fn main() {
                     .iter()
                     .enumerate()
                 {
-                    let x = panel_x + 8.0 + i as f32 * 96.0;
+                    let x = panel_x + 8.0 + i as f32 * stride;
                     let y = top + 352.0;
                     if button(x, y, 26.0, "", visible_layers[i]) {
                         visible_layers[i] = !visible_layers[i];
@@ -4401,7 +4443,7 @@ async fn main() {
                     } else {
                         draw_line(x + 6.0, y + 21.0, x + 20.0, y + 7.0, 1.5, ink);
                     }
-                    if button(x + 28.0, y, 64.0, name, layer == i as u8) {
+                    if button(x + 28.0, y, stride - 32.0, name, layer == i as u8) {
                         layer = i as u8;
                         anchor = None;
                     }
@@ -4413,7 +4455,7 @@ async fn main() {
                     if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
                         native_id = native_id.saturating_add(1);
                     }
-                    if button(panel_x + 275.0, top + 386.0, 110.0, "Auto NESW", autotile) {
+                    if button(panel_x + 275.0 + extra, top + 386.0, 110.0, "Auto NESW", autotile) {
                         autotile = !autotile;
                     }
                     draw_text(
@@ -4432,6 +4474,16 @@ async fn main() {
                         top + 405.0,
                         18.0,
                         GREEN,
+                    );
+                }
+                if $floating {
+                    draw_line(
+                        panel_x + extent - 14.0,
+                        top + 418.0,
+                        panel_x + extent - 2.0,
+                        top + 406.0,
+                        2.0,
+                        if layers_resize { GREEN } else { EDGE },
                     );
                 }
             }};
@@ -5891,7 +5943,7 @@ async fn main() {
                         layers_position.x,
                         layers_position.y - 306.0,
                         true,
-                        panel_owner == Some(2)
+                        panel_owner == Some(2) && !layers_resize
                     );
                 }
                 _ => {}
@@ -6007,6 +6059,7 @@ mod save_tests {
         assert_eq!(&full[11..14], &[1.0, 200.0, 260.0]);
         assert_eq!(&full[14..17], &[0.0, 1.0, 2.0]);
         assert_eq!(full[17], 20.0);
+        assert_eq!(full[18], 402.0);
         let stacked =
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 0 1")
                 .unwrap();
