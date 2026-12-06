@@ -233,12 +233,17 @@ fn prepare_scene(
                     kind,
                     None,
                 );
-                game.bot_notices.push(format!("Cannot enter {failed_zone}: {e}; returned to the built-in test arena"));
+                game.bot_notices.push(format!(
+                    "Cannot enter {failed_zone}: {e}; returned to the built-in test arena"
+                ));
                 return (None, texture(&art::tileset_for(MAP_BYTES)));
             }
         }
     }
-    let bytes = game.zone.as_ref().map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
+    let bytes = game
+        .zone
+        .as_ref()
+        .map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
     (None, texture(&art::tileset_for(bytes)))
 }
 
