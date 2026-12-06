@@ -579,7 +579,7 @@ fn save_arena(
             .and_then(|n| n.to_str())
             .ok_or("Invalid EGFX filename")?
             .to_owned();
-        sidecars.push((path, bytes));
+        sidecars.push((path, bytes.to_vec()));
     } else {
         metadata.graphics.clear();
     }
@@ -1040,6 +1040,7 @@ async fn main() {
         .to_path_buf();
     let mut loaded_path: Option<PathBuf> = None;
     let mut extension = None;
+    let mut cached_tileset_dirty: Option<bool> = None;
     let mut tileset_history = tileset::History::default();
     let mut extension_tex = None;
     let mut extension_row = 0u16;
@@ -1187,6 +1188,7 @@ async fn main() {
             doc = Document::default();
             tex = texture(&[]);
             graphics = graphics_browser::Browser::default();
+            cached_tileset_dirty = None;
             extension = None;
             extension_tex = None;
             loaded_path = None;
@@ -1429,6 +1431,7 @@ async fn main() {
         };
         if requested_path != loaded_path {
             tileset_history = tileset::History::default();
+            cached_tileset_dirty = None;
             extension = None;
             extension_tex = None;
             loaded_path = requested_path;
@@ -1460,6 +1463,7 @@ async fn main() {
                             texture.set_filter(FilterMode::Nearest);
                             extension_tex = Some(texture);
                         }
+                        cached_tileset_dirty = None;
                         extension = Some(atlas);
                         status = format!("Loaded tileset {}", path.display());
                     }
@@ -1481,6 +1485,7 @@ async fn main() {
                     status = "Pixel edits cancelled".into();
                 }
                 pixel_editor::Action::Apply => {
+                    cached_tileset_dirty = None;
                     let result = extension
                         .as_mut()
                         .ok_or("Extended tileset unavailable")
@@ -1555,6 +1560,7 @@ async fn main() {
             let redo =
                 button(250.0, 54.0, 80.0, "Redo", false) || (ctrl && is_key_pressed(KeyCode::Y));
             if undo || redo {
+                cached_tileset_dirty = None;
                 if let Some(atlas) = &mut extension {
                     let result = if undo {
                         tileset_history.undo(atlas, doc.used_tile_ids())
@@ -1675,6 +1681,7 @@ async fn main() {
                         } else {
                             None
                         };
+                        cached_tileset_dirty = None;
                         extension = Some(atlas);
                         tileset_history = tileset::History::default();
                         extension_row = 0;
@@ -1728,6 +1735,7 @@ async fn main() {
                         .map_err(|e| e.to_string())
                         .and_then(|bytes| blueprint::decode(&bytes))
                         .and_then(|image| {
+                            cached_tileset_dirty = None;
                             let atlas = extension.get_or_insert_with(tileset::Extension::default);
                             if append {
                                 let (first, count) = tileset_history
@@ -1901,6 +1909,7 @@ async fn main() {
                     if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         return Err("Load associated tileset first");
                     }
+                    cached_tileset_dirty = None;
                     tileset_history.behavior(
                         extension.get_or_insert_with(tileset::Extension::default),
                         tile_properties_id,
@@ -2005,6 +2014,7 @@ async fn main() {
                     let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         Err("Associated tileset is missing")
                     } else {
+                        cached_tileset_dirty = None;
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
                         tileset_history.collision_mask(
                             atlas,
@@ -2223,6 +2233,7 @@ async fn main() {
                     {
                         Err("Invalid active field")
                     } else {
+                        cached_tileset_dirty = None;
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
                         tileset_history.material(
                             atlas,
@@ -2392,6 +2403,7 @@ async fn main() {
                     } else if apply && draft.is_none() && !remove {
                         status = "Invalid animation frame sequence".into();
                     } else {
+                        cached_tileset_dirty = None;
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
                         match tileset_history.animation(
                             atlas,
@@ -2551,6 +2563,7 @@ async fn main() {
                     status =
                         "Associated tileset is missing; load it before editing properties".into();
                 } else {
+                    cached_tileset_dirty = None;
                     let atlas = extension.get_or_insert_with(tileset::Extension::default);
                     match tileset_history.properties(atlas, tile_properties_id, *p) {
                         Ok(()) => {
@@ -3238,6 +3251,7 @@ async fn main() {
                                 &asset_root,
                             )
                             .map(|(staged, count)| {
+                                cached_tileset_dirty = None;
                                 extension = Some(staged);
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
@@ -3351,6 +3365,7 @@ async fn main() {
                             &asset_root,
                         ) {
                             Ok((staged, count)) => {
+                                cached_tileset_dirty = None;
                                 extension = Some(staged);
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
@@ -3983,8 +3998,18 @@ async fn main() {
                 map_dirty = doc.encode_native() != saved_map;
                 checked_content_revision = revision;
             }
+            if tab_refresh == 0.0 {
+                cached_tileset_dirty = None;
+            }
+            let tileset_dirty = *cached_tileset_dirty.get_or_insert_with(|| {
+                extension
+                    .as_ref()
+                    .map(tileset::Extension::encode)
+                    .transpose()
+                    != saved_assets.tileset
+            });
             tab_dirty =
-                map_dirty || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+                map_dirty || tileset_dirty || graphics.arena_payload() != saved_assets.graphics;
             tab_refresh = get_time() + 0.25;
         }
         let tab_name = tab_name.into_owned();
