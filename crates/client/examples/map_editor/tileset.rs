@@ -194,10 +194,12 @@ impl Extension {
         Ok(image)
     }
 
-
     /// Reusable libraries preserve all authored tiles and overrides, even
     /// when none of those tiles are currently placed in an arena.
-    pub fn library_bytes(&self, fallback_bmp: &[u8]) -> Result<(&'static str, Vec<u8>), &'static str> {
+    pub fn library_bytes(
+        &self,
+        fallback_bmp: &[u8],
+    ) -> Result<(&'static str, Vec<u8>), &'static str> {
         let mut atlas = self.clone();
         if atlas.base_bmp.is_empty() {
             atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
@@ -457,7 +459,15 @@ mod tests {
         let (ext, bytes) = atlas.library_bytes(&bmp).unwrap();
         assert_eq!(ext, "bmp");
         assert_eq!(bytes, bmp);
-        atlas.set_properties(1, Properties { collision: 2, ..Properties::default() }).unwrap();
+        atlas
+            .set_properties(
+                1,
+                Properties {
+                    collision: 2,
+                    ..Properties::default()
+                },
+            )
+            .unwrap();
         let (ext, bytes) = atlas.library_bytes(&bmp).unwrap();
         assert_eq!(ext, "etz");
         assert_eq!(Extension::parse(&bytes).unwrap().base_bmp, bmp);
