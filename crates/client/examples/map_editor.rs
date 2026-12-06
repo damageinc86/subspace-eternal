@@ -4162,7 +4162,7 @@ async fn main() {
                                 draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                             }
                             if clicked
-                        && $input
+                                    && $input
                                 && !preview
                                 && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                             {
@@ -5649,7 +5649,8 @@ async fn main() {
                     }
                     let edge = usize::from(doc.edge());
                     for (x, y) in doc.occupied_positions() {
-                        let at = (usize::from(y) * 128 / edge * 128 + usize::from(x) * 128 / edge) * 4;
+                        let at =
+                            (usize::from(y) * 128 / edge * 128 + usize::from(x) * 128 / edge) * 4;
                         pixels[at..at + 4].copy_from_slice(&[112, 170, 125, 255]);
                     }
                     let texture = Texture2D::from_rgba8(128, 128, &pixels);
