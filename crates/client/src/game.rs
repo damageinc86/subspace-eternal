@@ -47,6 +47,8 @@ pub struct Game {
     pub mode_out: Vec<modes::Out>,
     /// The zone crate this game came from and its file name, if any.
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
+    /// Validated native snapshot; moved into the scene before gameplay.
+    pub native_arena: Option<crate::native_arena::NativeArena>,
     /// While spectating: the player we watch (chosen with Tab from the
     /// roster's tick), whose view the screen, radar and sounds use.
     pub watched: Option<u16>,
@@ -83,8 +85,13 @@ impl Game {
         kind: ShipKind,
         near: Option<(i64, i64)>,
     ) -> Result<Self, String> {
-        crate::zonecrate::check(c, lib)?;
-        let map = lib.arena_map(&c.map)?;
+        let native = lib.native_arena(&c.map)?;
+        let map = if let Some(arena) = &native {
+            arena.map.clone()
+        } else {
+            lib.arena_map(&c.map)?
+        };
+        crate::zonecrate::check_with_map(c, lib, &map)?;
         let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
         let mode = lib.mode(&c.mode)?;
         let mut world = World::new(map);
@@ -123,6 +130,7 @@ impl Game {
             .map(|p| format!("Zone crate: {p}"))
             .collect();
         g.zone = Some((file.to_owned(), c.clone()));
+        g.native_arena = native;
         Ok(g)
     }
 
@@ -176,6 +184,7 @@ impl Game {
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
             zone: None,
+            native_arena: None,
             watched: None,
             spawn_override: None,
             roam: None,
