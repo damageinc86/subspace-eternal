@@ -93,7 +93,11 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
 
 /// Reuse the validated snapshot actually entering the world rather than
 /// opening its sidecars again between validation and gameplay.
-pub fn check_with_map(c: &ZoneCrate, lib: &Library, tiles: &sim::map::TileMap) -> Result<(), String> {
+pub fn check_with_map(
+    c: &ZoneCrate,
+    lib: &Library,
+    tiles: &sim::map::TileMap,
+) -> Result<(), String> {
     if !lib.ships.contains_key(&c.ships) {
         return Err(format!("ship settings \"{}\" are missing", c.ships));
     }
