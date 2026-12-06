@@ -625,11 +625,30 @@ struct ShortFont {
 
 impl ShortFont {
     fn load() -> Option<Self> {
-        let bytes = std::fs::read("assets/fonts/shrtfont.png").ok()?;
-        let mut image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-        if image.dimensions() != (384, 128) {
-            return None;
+        let mut roots = Vec::new();
+        if let Some(root) = std::env::var_os("SUBSPACE_EDITOR_FONT_DIR") {
+            roots.push(PathBuf::from(root));
         }
+        roots.push(PathBuf::from("assets/fonts"));
+        roots.push(PathBuf::from("art/fonts"));
+        if let Ok(exe) = std::env::current_exe() {
+            for parent in exe.ancestors().skip(1).take(5) {
+                roots.push(parent.join("assets/fonts"));
+                roots.push(parent.join("art/fonts"));
+            }
+        }
+        let mut image = roots
+            .iter()
+            .flat_map(|root| {
+                ["shrtfont.png", "shrtfont.bmp"]
+                    .into_iter()
+                    .map(move |name| root.join(name))
+            })
+            .find_map(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                (image.dimensions() == (384, 128)).then_some(image)
+            })?;
         for pixel in image.pixels_mut() {
             if pixel.0[..3] == [0, 0, 0] {
                 pixel.0[3] = 0;
