@@ -4034,7 +4034,11 @@ async fn main() {
                     panel_x + 8.0,
                     top + 470.0,
                     180.0,
-                    &if entity_kind == 1 { "Spawn marker".to_owned() } else { format!("Reserved type {entity_kind}") },
+                    &if entity_kind == 1 {
+                        "Spawn marker".to_owned()
+                    } else {
+                        format!("Reserved type {entity_kind}")
+                    },
                     false,
                 ) {
                     entity_kind = entity_kind % 8 + 1;
