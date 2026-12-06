@@ -759,7 +759,8 @@ async fn main() {
         Option<PathBuf>,
         Option<PathBuf>,
     );
-    let mut previous_doc: Option<StoredArena> = None;
+    type InactiveArena = (StoredArena, Vec<u8>, AssetSnapshot, ((i32, i32), f32));
+    let mut previous_doc: Option<InactiveArena> = None;
     let mut open_request = false;
     let mut close_secondary = false;
     let mut close_active = false;
@@ -767,8 +768,6 @@ async fn main() {
     let mut close_after_save_as = false;
     let mut switch_after_close = false;
     let mut saved_map = doc.encode_native();
-    let mut previous_saved_map = Vec::new();
-    let mut previous_view = ((0i32, 0i32), 16.0f32);
     let mut generated = None;
     let mut refinement_original = None;
     let mut clearance_radius = 1usize;
@@ -893,8 +892,6 @@ async fn main() {
         };
     }
     let mut saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
-    let mut previous_saved_assets =
-        AssetSnapshot::capture(None, &graphics_browser::Browser::default());
     let mut initial_asset_load = true;
     prevent_quit();
     loop {
@@ -907,46 +904,46 @@ async fn main() {
                 match browse_map_path("", false) {
                     Ok(Some(path)) => {
                         let path = PathBuf::from(path);
-                        let result = std::fs::read(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|bytes| {
-                                let native = bytes.starts_with(b"ELV\0")
-                                    || path.extension().is_some_and(|e| {
-                                        e.eq_ignore_ascii_case("elvl")
-                                            || e.eq_ignore_ascii_case("elv")
-                                    });
-                                let parsed = if native {
-                                    Document::parse_native(&bytes)
-                                } else {
-                                    Document::parse(&bytes)
-                                };
-                                parsed.map(|map| (map, native)).map_err(|e| e.to_string())
-                            });
+                        let result =
+                            std::fs::read(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|bytes| {
+                                    let native = bytes.starts_with(b"ELV\0")
+                                        || path.extension().is_some_and(|e| {
+                                            e.eq_ignore_ascii_case("elvl")
+                                                || e.eq_ignore_ascii_case("elv")
+                                        });
+                                    let parsed = if native {
+                                        Document::parse_native(&bytes)
+                                    } else {
+                                        Document::parse(&bytes)
+                                    };
+                                    parsed.map(|map| (map, native)).map_err(|e| e.to_string())
+                                });
                         match result {
                             Ok((map, native)) => {
                                 doc.end_stroke();
-                                previous_view = (origin, size);
-                                previous_saved_map = std::mem::take(&mut saved_map);
-                                previous_saved_assets = std::mem::replace(
-                                    &mut saved_assets,
-                                    AssetSnapshot::capture(
-                                        None,
-                                        &graphics_browser::Browser::default(),
-                                    ),
-                                );
                                 previous_doc = Some((
-                                    doc,
-                                    tex.clone(),
-                                    can_save,
-                                    asset_root.clone(),
-                                    std::mem::take(&mut graphics),
-                                    extension.take(),
-                                    extension_tex.take(),
-                                    loaded_path.take(),
-                                    extension_override.take(),
-                                    std::mem::take(&mut tileset_history),
-                                    legacy_source.take(),
-                                    native_source.take(),
+                                    (
+                                        doc,
+                                        tex.clone(),
+                                        can_save,
+                                        asset_root.clone(),
+                                        std::mem::take(&mut graphics),
+                                        extension.take(),
+                                        extension_tex.take(),
+                                        loaded_path.take(),
+                                        extension_override.take(),
+                                        std::mem::take(&mut tileset_history),
+                                        legacy_source.take(),
+                                        native_source.take(),
+                                    ),
+                                    std::mem::take(&mut saved_map),
+                                    std::mem::replace(
+                                        &mut saved_assets,
+                                        AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                                    ),
+                                    (origin, size),
                                 ));
                                 doc = map;
                                 asset_root = path
@@ -1052,9 +1049,9 @@ async fn main() {
             }
         }
         if close_secondary {
-            if let Some(other) = &previous_doc {
-                let dirty = other.0.encode_native() != previous_saved_map
-                    || AssetSnapshot::capture(other.5.as_ref(), &other.4) != previous_saved_assets;
+            if let Some((other, map, assets, _)) = &previous_doc {
+                let dirty = other.0.encode_native() != *map
+                    || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets;
                 if dirty {
                     clear_background(PANEL);
                     draw_rectangle(24.0, 190.0, 460.0, 144.0, PANEL);
@@ -2444,25 +2441,27 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
-            previous_view = (origin, size);
-            previous_saved_map = std::mem::take(&mut saved_map);
-            previous_saved_assets = std::mem::replace(
-                &mut saved_assets,
-                AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-            );
             previous_doc = Some((
-                doc,
-                tex.clone(),
-                can_save,
-                asset_root.clone(),
-                std::mem::take(&mut graphics),
-                extension.take(),
-                extension_tex.take(),
-                loaded_path.take(),
-                extension_override.take(),
-                std::mem::take(&mut tileset_history),
-                legacy_source.take(),
-                native_source.take(),
+                (
+                    doc,
+                    tex.clone(),
+                    can_save,
+                    asset_root.clone(),
+                    std::mem::take(&mut graphics),
+                    extension.take(),
+                    extension_tex.take(),
+                    loaded_path.take(),
+                    extension_override.take(),
+                    std::mem::take(&mut tileset_history),
+                    legacy_source.take(),
+                    native_source.take(),
+                ),
+                std::mem::take(&mut saved_map),
+                std::mem::replace(
+                    &mut saved_assets,
+                    AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                ),
+                (origin, size),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -3317,15 +3316,15 @@ async fn main() {
         let active_close_clicked =
             can_close_tab && button(left + name_width, 150.0, 28.0, "X", false);
         let mut secondary_close_clicked = false;
-        let other_tab_clicked = if let Some(other) = &previous_doc {
+        let other_tab_clicked = if let Some((other, map, assets, _)) = &previous_doc {
             let name = other
                 .11
                 .as_ref()
                 .or(other.10.as_ref())
                 .and_then(|p| p.file_name())
                 .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-            let name = if other.0.encode_native() != previous_saved_map
-                || AssetSnapshot::capture(other.5.as_ref(), &other.4) != previous_saved_assets
+            let name = if other.0.encode_native() != *map
+                || AssetSnapshot::capture(other.5.as_ref(), &other.4) != *assets
             {
                 format!("{name} *")
             } else {
@@ -3665,25 +3664,27 @@ async fn main() {
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
-            previous_view = (origin, size);
-            previous_saved_map = std::mem::take(&mut saved_map);
-            previous_saved_assets = std::mem::replace(
-                &mut saved_assets,
-                AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-            );
             previous_doc = Some((
-                doc,
-                tex.clone(),
-                can_save,
-                asset_root.clone(),
-                std::mem::take(&mut graphics),
-                extension.take(),
-                extension_tex.take(),
-                loaded_path.take(),
-                extension_override.take(),
-                std::mem::take(&mut tileset_history),
-                legacy_source.take(),
-                native_source.take(),
+                (
+                    doc,
+                    tex.clone(),
+                    can_save,
+                    asset_root.clone(),
+                    std::mem::take(&mut graphics),
+                    extension.take(),
+                    extension_tex.take(),
+                    loaded_path.take(),
+                    extension_override.take(),
+                    std::mem::take(&mut tileset_history),
+                    legacy_source.take(),
+                    native_source.take(),
+                ),
+                std::mem::take(&mut saved_map),
+                std::mem::replace(
+                    &mut saved_assets,
+                    AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                ),
+                (origin, size),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -3708,7 +3709,7 @@ async fn main() {
             || switch_after_close)
             && !preview
         {
-            if let Some(other) = previous_doc.take() {
+            if let Some((other, map, assets, view)) = previous_doc.take() {
                 workspace_changed = true;
                 let (
                     other_doc,
@@ -3725,24 +3726,28 @@ async fn main() {
                     other_native_source,
                 ) = other;
                 previous_doc = Some((
-                    std::mem::replace(&mut doc, other_doc),
-                    std::mem::replace(&mut tex, other_tex),
-                    std::mem::replace(&mut can_save, other_save),
-                    std::mem::replace(&mut asset_root, other_root),
-                    std::mem::replace(&mut graphics, other_graphics),
-                    std::mem::replace(&mut extension, other_extension),
-                    std::mem::replace(&mut extension_tex, other_extension_tex),
-                    std::mem::replace(&mut loaded_path, other_loaded_path),
-                    std::mem::replace(&mut extension_override, other_override),
-                    std::mem::replace(&mut tileset_history, other_tileset_history),
-                    std::mem::replace(&mut legacy_source, other_legacy_source),
-                    std::mem::replace(&mut native_source, other_native_source),
+                    (
+                        std::mem::replace(&mut doc, other_doc),
+                        std::mem::replace(&mut tex, other_tex),
+                        std::mem::replace(&mut can_save, other_save),
+                        std::mem::replace(&mut asset_root, other_root),
+                        std::mem::replace(&mut graphics, other_graphics),
+                        std::mem::replace(&mut extension, other_extension),
+                        std::mem::replace(&mut extension_tex, other_extension_tex),
+                        std::mem::replace(&mut loaded_path, other_loaded_path),
+                        std::mem::replace(&mut extension_override, other_override),
+                        std::mem::replace(&mut tileset_history, other_tileset_history),
+                        std::mem::replace(&mut legacy_source, other_legacy_source),
+                        std::mem::replace(&mut native_source, other_native_source),
+                    ),
+                    std::mem::replace(&mut saved_map, map),
+                    std::mem::replace(&mut saved_assets, assets),
+                    (
+                        std::mem::replace(&mut origin, view.0),
+                        std::mem::replace(&mut size, view.1),
+                    ),
                 ));
                 anchor = None;
-                std::mem::swap(&mut saved_map, &mut previous_saved_map);
-                std::mem::swap(&mut saved_assets, &mut previous_saved_assets);
-                std::mem::swap(&mut previous_view.0, &mut origin);
-                std::mem::swap(&mut previous_view.1, &mut size);
                 if switch_after_close {
                     previous_doc = None;
                     switch_after_close = false;
@@ -4511,25 +4516,27 @@ async fn main() {
             if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_view = (origin, size);
-                    previous_saved_map = std::mem::take(&mut saved_map);
-                    previous_saved_assets = std::mem::replace(
-                        &mut saved_assets,
-                        AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
-                    );
                     previous_doc = Some((
-                        doc,
-                        tex.clone(),
-                        can_save,
-                        asset_root.clone(),
-                        std::mem::take(&mut graphics),
-                        extension.take(),
-                        extension_tex.take(),
-                        loaded_path.take(),
-                        extension_override.take(),
-                        std::mem::take(&mut tileset_history),
-                        legacy_source.take(),
-                        native_source.take(),
+                        (
+                            doc,
+                            tex.clone(),
+                            can_save,
+                            asset_root.clone(),
+                            std::mem::take(&mut graphics),
+                            extension.take(),
+                            extension_tex.take(),
+                            loaded_path.take(),
+                            extension_override.take(),
+                            std::mem::take(&mut tileset_history),
+                            legacy_source.take(),
+                            native_source.take(),
+                        ),
+                        std::mem::take(&mut saved_map),
+                        std::mem::replace(
+                            &mut saved_assets,
+                            AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                        ),
+                        (origin, size),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
