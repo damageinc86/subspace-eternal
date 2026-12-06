@@ -90,7 +90,7 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 11]> {
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 14]> {
     let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
@@ -99,7 +99,10 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 11]> {
     if values.len() == 8 {
         values.extend([0.0, 150.0, 240.0]);
     }
-    let values: [f32; 11] = values.try_into().ok()?;
+    if values.len() == 11 {
+        values.extend([0.0, 150.0, 360.0]);
+    }
+    let values: [f32; 14] = values.try_into().ok()?;
     values
         .iter()
         .all(|value| value.is_finite())
@@ -833,6 +836,8 @@ async fn main() {
         focus_mode = values[7] != 0.0;
         layers_floating = values[8] != 0.0;
         layers_position = vec2(values[9], values[10]);
+        palette_floating = values[11] != 0.0;
+        palette_position = vec2(values[12], values[13]);
     }
     let mut saved_preferences = String::new();
     let mut save_as_path: Option<String> = None;
@@ -3110,9 +3115,10 @@ async fn main() {
             && !inspector_resize
             && navigator_move.is_none()
             && layers_move.is_none()
+            && palette_move.is_none()
         {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3124,6 +3130,9 @@ async fn main() {
                 u8::from(layers_floating),
                 layers_position.x,
                 layers_position.y,
+                u8::from(palette_floating),
+                palette_position.x,
+                palette_position.y,
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -4089,7 +4098,8 @@ async fn main() {
                 {
                     special_palette = !special_palette;
                 }
-                if let (Some(atlas), Some(atlas_tex), false) = (&extension, &extension_tex, special_palette)
+                if let (Some(atlas), Some(atlas_tex), false) =
+                    (&extension, &extension_tex, special_palette)
                 {
                     label(
                         font.as_ref(),
@@ -5724,9 +5734,12 @@ mod save_tests {
     #[test]
     fn workspace_preferences_reject_invalid_values() {
         let old = parse_workspace_preferences("1 200 0 180 230 414 1 0").unwrap();
-        assert_eq!(&old[8..], &[0.0, 150.0, 240.0]);
+        assert_eq!(&old[8..], &[0.0, 150.0, 240.0, 0.0, 150.0, 360.0]);
         let new = parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400").unwrap();
-        assert_eq!(&new[8..], &[1.0, 300.0, 400.0]);
+        assert_eq!(&new[8..], &[1.0, 300.0, 400.0, 0.0, 150.0, 360.0]);
+        let full =
+            parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260").unwrap();
+        assert_eq!(&full[11..], &[1.0, 200.0, 260.0]);
         assert!(parse_workspace_preferences("1 200 0 180 230 414 1 0 1 NaN 400").is_none());
         assert!(parse_workspace_preferences("1 200").is_none());
         assert!(parse_workspace_preferences("1 NaN 0 180 230 414 1 0").is_none());
