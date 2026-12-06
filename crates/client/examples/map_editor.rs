@@ -149,6 +149,18 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
 }
 
 fn panel_button(x: f32, y: f32, w: f32, name: &str, active: bool, input: bool) -> bool {
+    styled_button(x, y, w, name, active, input, None)
+}
+
+fn styled_button(
+    x: f32,
+    y: f32,
+    w: f32,
+    name: &str,
+    active: bool,
+    input: bool,
+    font: Option<&SubspaceFont>,
+) -> bool {
     let r = Rect::new(x, y, w, 28.0);
     let (mx, my) = mouse_position();
     let hover = r.contains(vec2(mx, my));
@@ -162,18 +174,27 @@ fn panel_button(x: f32, y: f32, w: f32, name: &str, active: bool, input: bool) -
     draw_rectangle(x, y, w, 28.0, fill);
     draw_rectangle_lines(x, y, w, 28.0, 1.0, if active { GREEN } else { EDGE });
     draw_line(x + 2.0, y + 2.0, x + w - 2.0, y + 2.0, 1.0, EDGE);
-    let mut font_size = 16u16;
-    while font_size > 10 && measure_text(name, None, font_size, 1.0).width > w - 8.0 {
-        font_size -= 1;
+    let bitmap_drawn = font.is_some_and(|f| {
+        f.draw_centered(
+            name,
+            Rect::new(x + 4.0, y + 4.0, w - 8.0, 20.0),
+            u16::from(active),
+        )
+    });
+    if !bitmap_drawn {
+        let mut font_size = 16u16;
+        while font_size > 10 && measure_text(name, None, font_size, 1.0).width > w - 8.0 {
+            font_size -= 1;
+        }
+        let text_width = measure_text(name, None, font_size, 1.0).width;
+        draw_text(
+            name,
+            x + ((w - text_width) * 0.5).max(4.0),
+            y + 14.0 + f32::from(font_size) * 0.32,
+            f32::from(font_size),
+            if active { GREEN } else { INK },
+        );
     }
-    let text_width = measure_text(name, None, font_size, 1.0).width;
-    draw_text(
-        name,
-        x + ((w - text_width) * 0.5).max(4.0),
-        y + 14.0 + f32::from(font_size) * 0.32,
-        f32::from(font_size),
-        if active { GREEN } else { INK },
-    );
     input && is_mouse_button_pressed(MouseButton::Left) && hover
 }
 
@@ -620,6 +641,17 @@ fn visual_tile(
     }
 }
 
+// Integer scaling is deliberate: bitmap glyphs must retain their pixel edges.
+fn bitmap_fit(text: &str, rect: Rect, cell: (u16, u16), band: u16) -> Option<f32> {
+    if text.is_empty() || band >= 8 || !text.bytes().all(|b| (32..=126).contains(&b)) {
+        return None;
+    }
+    let w = f32::from(cell.0);
+    let h = f32::from(cell.1);
+    let scale = (rect.w / (text.len() as f32 * w)).min(rect.h / h).floor();
+    (scale >= 1.0).then_some(scale)
+}
+
 // Original Subspace sheets: 48 columns, two rows per color.
 struct SubspaceFont {
     texture: Texture2D,
@@ -641,16 +673,21 @@ impl SubspaceFont {
         Some(Self { texture, cell })
     }
 
-    fn draw(&self, text: &str, rect: Rect, band: u16) -> bool {
-        if text.is_empty() || band >= 8 || !text.bytes().all(|b| (32..=126).contains(&b)) {
+    fn draw_centered(&self, text: &str, rect: Rect, band: u16) -> bool {
+        let Some(scale) = bitmap_fit(text, rect, self.cell, band) else {
             return false;
-        }
+        };
+        let width = text.len() as f32 * f32::from(self.cell.0) * scale;
+        let centered = Rect::new(rect.x + (rect.w - width) * 0.5, rect.y, width, rect.h);
+        self.draw(text, centered, band)
+    }
+
+    fn draw(&self, text: &str, rect: Rect, band: u16) -> bool {
+        let Some(scale) = bitmap_fit(text, rect, self.cell, band) else {
+            return false;
+        };
         let w = f32::from(self.cell.0);
         let h = f32::from(self.cell.1);
-        let scale = (rect.w / (text.len() as f32 * w)).min(rect.h / h).floor();
-        if scale < 1.0 {
-            return false;
-        }
         let y = (rect.y + (rect.h - h * scale) * 0.5).round();
         for (i, byte) in text.bytes().enumerate() {
             if byte == b' ' {
@@ -3989,12 +4026,14 @@ async fn main() {
         let menu_names = ["File", "Edit", "View", "Layer", "Tools", "Window", "Help"];
         let mut menu_clicked = false;
         for (i, name) in menu_names.iter().enumerate() {
-            if button(
+            if styled_button(
                 8.0 + i as f32 * 76.0,
                 47.0,
                 72.0,
                 name,
                 desktop_menu == Some(i),
+                true,
+                short_font.as_ref(),
             ) {
                 desktop_menu = if desktop_menu == Some(i) {
                     None
@@ -4081,7 +4120,15 @@ async fn main() {
                         3 => inspector_open,
                         _ => false,
                     };
-                if button(mx + 4.0, 81.0 + i as f32 * 32.0, 236.0, entry, checked) {
+                if styled_button(
+                    mx + 4.0,
+                    81.0 + i as f32 * 32.0,
+                    236.0,
+                    entry,
+                    checked,
+                    true,
+                    short_font.as_ref(),
+                ) {
                     match (menu, i) {
                         (0, 0) if can_save && !preview => {
                             graphics.cancel_tools();
@@ -6372,6 +6419,17 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn bitmap_text_fits_only_at_whole_pixel_scales() {
+        let rect = Rect::new(0.0, 0.0, 72.0, 20.0);
+        assert_eq!(bitmap_fit("File", rect, (8, 8), 0), Some(2.0));
+        assert_eq!(bitmap_fit("Window", rect, (8, 8), 1), Some(1.0));
+        assert_eq!(bitmap_fit("Window", rect, (16, 24), 1), None);
+        assert_eq!(bitmap_fit("too much text", rect, (8, 8), 0), None);
+        assert_eq!(bitmap_fit("non-ASCII: é", rect, (8, 8), 0), None);
+        assert_eq!(bitmap_fit("File", rect, (8, 8), 8), None);
+    }
 
     #[test]
     fn workspace_preferences_reject_invalid_values() {
