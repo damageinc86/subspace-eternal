@@ -158,6 +158,29 @@ fn save_arena(
     Ok(())
 }
 
+/// Preserve the original embedded bitmap when possible. Otherwise encode
+/// the effective legacy palette from the same artwork loader as the editor.
+fn library_base_bmp(doc: &Document) -> Result<Vec<u8>, String> {
+    let bytes = doc.encode();
+    if bytes.starts_with(b"BM") {
+        let length = u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize;
+        let bmp = bytes.get(..length).ok_or("Invalid embedded BMP")?.to_vec();
+        return Ok(tileset::Extension::from_bmp(bmp).map_err(str::to_owned)?.base_bmp);
+    }
+    let art = art::tileset_for(&bytes);
+    if (art.width, art.height) != (304, 160) {
+        return Err("Effective legacy palette is not 304 x 160 pixels".into());
+    }
+    let pixels = image::RgbaImage::from_raw(304, 160, art.pixels).ok_or("Invalid legacy palette pixels")?;
+    let rgb = image::RgbImage::from_fn(304, 160, |x, y| {
+        let [r, g, b, a] = pixels.get_pixel(x, y).0;
+        image::Rgb(if a == 0 { [0; 3] } else { [r, g, b] })
+    });
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    rgb.write_to(&mut cursor, image::ImageFormat::Bmp).map_err(|e| e.to_string())?;
+    Ok(cursor.into_inner())
+}
+
 fn conf() -> Conf {
     Conf {
         window_title: "Subspace Eternal | Map Engineering".into(),
@@ -466,7 +489,7 @@ async fn main() {
                 next_frame().await;
                 continue;
             }
-            draw_text("PNG path (16 x 16 tiles; sheet dimensions divisible by 16)", 24.0, 110.0, 18.0, GREEN);
+            draw_text("File path: PNG artwork, BMP / ETZ library, or new export filename", 24.0, 110.0, 18.0, GREEN);
             while let Some(ch) = get_char_pressed() {
                 if !ch.is_control() && !ctrl && tileset_import_path.len() + ch.len_utf8() <= 4096 {
                     tileset_import_path.push(ch);
@@ -511,6 +534,71 @@ async fn main() {
                         Ok(false) => status = "No tileset history in that direction".into(),
                         Err(e) => status = e.into(),
                     }
+                }
+            }
+            if button(340.0, 54.0, 150.0, "Save library", false) {
+                let result = (|| -> Result<PathBuf, String> {
+                    if tileset_import_path.trim().is_empty() {
+                        return Err("Enter a new library filename".into());
+                    }
+                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        return Err("Associated tileset is unavailable".into());
+                    }
+                    let empty = tileset::Extension::default();
+                    let atlas = extension.as_ref().unwrap_or(&empty);
+                    let fallback = if atlas.base_bmp.is_empty() { library_base_bmp(&doc)? } else { Vec::new() };
+                    let (format, bytes) = atlas.library_bytes(&fallback).map_err(str::to_owned)?;
+                    let target = PathBuf::from(tileset_import_path.trim()).with_extension(format);
+                    write_new(&target, &bytes).map_err(|e| e.to_string())?;
+                    Ok(target)
+                })();
+                status = match result {
+                    Ok(path) => format!("Saved reusable tileset {}", path.display()),
+                    Err(e) => format!("Library save failed: {e}"),
+                };
+            }
+            if button(500.0, 54.0, 150.0, "Load library", false) {
+                let result = (|| -> Result<tileset::Extension, String> {
+                    if extension.as_ref().is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty()) {
+                        return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
+                    }
+                    let path = std::path::Path::new(tileset_import_path.trim());
+                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                    let mut atlas = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
+                        tileset::Extension::from_bmp(bytes).map_err(str::to_owned)?
+                    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("etz")) {
+                        tileset::Extension::parse(&bytes).map_err(str::to_owned)?
+                    } else {
+                        return Err("Select a BMP or ETZ library".into());
+                    };
+                    if doc.used_tile_ids().any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none()) {
+                        return Err("Replacement library does not contain every used extended tile ID".into());
+                    }
+                    if atlas.base_bmp.is_empty() {
+                        atlas.base_bmp = match &extension {
+                            Some(current) if !current.base_bmp.is_empty() => current.base_bmp.clone(),
+                            _ => library_base_bmp(&doc)?,
+                        };
+                    }
+                    Ok(atlas)
+                })();
+                match result {
+                    Ok(atlas) => {
+                        tex = texture(&atlas.base_bmp);
+                        extension_tex = if atlas.rows > 0 {
+                            let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                            texture.set_filter(FilterMode::Nearest);
+                            Some(texture)
+                        } else { None };
+                        extension = Some(atlas);
+                        tileset_history = tileset::History::default();
+                        extension_row = 0;
+                        native_id = tileset::FIRST_NATIVE;
+                        layer = 0;
+                        special_palette = false;
+                        status = "Loaded reusable tileset; native save will associate its artwork".into();
+                    }
+                    Err(e) => status = format!("Library load failed: {e}"),
                 }
             }
             let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
