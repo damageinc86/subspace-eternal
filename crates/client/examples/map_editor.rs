@@ -3797,7 +3797,12 @@ async fn main() {
         if !preview {
             graphics.inspector(panel_x + 4.0, top + 432.0, doc.edge(), &mut status);
         }
-        if object_placing && !preview && can_save && !navigator_drag && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if object_placing
+            && !preview
+            && can_save
+            && !navigator_drag
+            && canvas.contains(vec2(mouse.0, mouse.1))
+        {
             if let Some(obj) = &object_draft {
                 let target = (
                     (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
