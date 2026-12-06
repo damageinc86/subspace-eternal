@@ -650,6 +650,8 @@ async fn main() {
     let mut desktop_menu: Option<usize> = None;
     let mut navigator_open = false;
     let mut navigator_texture: Option<Texture2D> = None;
+    let mut navigator_refresh = 0.0f64;
+    let mut navigator_drag = false;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2643,6 +2645,7 @@ async fn main() {
             0.0
         };
         let width = (panel_x - left - 8.0 - reserved).max(0.0);
+        let nav = Rect::new(panel_x - 190.0, top + 4.0, 180.0, 180.0);
         let height = (screen_height() - top - 50.0).max(0.0);
         let mouse = mouse_position();
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
@@ -2676,6 +2679,20 @@ async fn main() {
         }
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
+        if navigator_open && !preview && desktop_menu.is_none() {
+            if is_mouse_button_pressed(MouseButton::Left) {
+                navigator_drag = nav.contains(vec2(mouse.0, mouse.1));
+            }
+            if navigator_drag && is_mouse_button_down(MouseButton::Left) {
+                let edge = f32::from(doc.edge());
+                origin.0 = (((mouse.0 - nav.x) / nav.w) * edge) as i32 - cols / 2;
+                origin.1 = (((mouse.1 - nav.y) / nav.h) * edge) as i32 - rows / 2;
+            } else {
+                navigator_drag = false;
+            }
+        } else {
+            navigator_drag = false;
+        }
         origin.0 = origin.0.clamp(0, (i32::from(doc.edge()) - cols).max(0));
         origin.1 = origin.1.clamp(0, (i32::from(doc.edge()) - rows).max(0));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
@@ -3780,7 +3797,7 @@ async fn main() {
         if !preview {
             graphics.inspector(panel_x + 4.0, top + 432.0, doc.edge(), &mut status);
         }
-        if object_placing && !preview && can_save && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if object_placing && !preview && can_save && !navigator_drag && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(obj) = &object_draft {
                 let target = (
                     (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
@@ -3800,7 +3817,8 @@ async fn main() {
                 }
             }
         }
-        if !object_placing
+        if !navigator_drag
+            && !object_placing
             && !graphics.editing
             && !graphics.placing
             && canvas.contains(vec2(mouse.0, mouse.1))
@@ -4605,9 +4623,9 @@ async fn main() {
             EDGE,
         );
         if navigator_open && !preview {
-            let nav = Rect::new(panel_x - 190.0, 150.0, 180.0, 180.0);
-            // Refresh on opening and on a completed input stroke, not every frame.
-            if navigator_texture.is_none() || is_mouse_button_released(MouseButton::Left) {
+            // Periodic refresh also captures keyboard edits, undo and document swaps.
+            if navigator_texture.is_none() || get_time() >= navigator_refresh {
+                navigator_refresh = get_time() + 0.35;
                 let mut pixels = vec![0u8; 128 * 128 * 4];
                 for pixel in pixels.chunks_exact_mut(4) {
                     pixel.copy_from_slice(&[12, 17, 21, 255]);
@@ -4623,6 +4641,7 @@ async fn main() {
             }
             draw_rectangle(nav.x - 5.0, nav.y - 24.0, 190.0, 210.0, PANEL);
             draw_text("NAVIGATOR", nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+            draw_text("Click or drag to pan", nav.x, nav.y + 198.0, 13.0, INK);
             if let Some(texture) = &navigator_texture {
                 draw_texture_ex(
                     texture,
