@@ -240,8 +240,15 @@ impl TileMap {
         mut sectors: Vec<NativeSector>,
     ) -> Result<(), &'static str> {
         sectors.sort_by_key(|s| s.id);
-        if sectors.iter().any(|s| s.id == 0 || s.min.0 > s.max.0 || s.min.1 > s.max.1 || i64::from(s.max.0) >= self.native_edge || i64::from(s.max.1) >= self.native_edge || s.name.is_empty() || s.name.len() > 255)
-            || sectors.windows(2).any(|w| w[0].id == w[1].id)
+        if sectors.iter().any(|s| {
+            s.id == 0
+                || s.min.0 > s.max.0
+                || s.min.1 > s.max.1
+                || i64::from(s.max.0) >= self.native_edge
+                || i64::from(s.max.1) >= self.native_edge
+                || s.name.is_empty()
+                || s.name.len() > 255
+        }) || sectors.windows(2).any(|w| w[0].id == w[1].id)
         {
             return Err("Invalid native sector");
         }
