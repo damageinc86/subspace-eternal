@@ -2805,7 +2805,12 @@ async fn main() {
             }
         }
         let nav = if navigator_floating {
-            Rect::new(navigator_position.x, navigator_position.y, nav_size, nav_size)
+            Rect::new(
+                navigator_position.x,
+                navigator_position.y,
+                nav_size,
+                nav_size,
+            )
         } else {
             Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
         };
