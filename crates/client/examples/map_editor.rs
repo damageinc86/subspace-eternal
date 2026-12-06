@@ -876,9 +876,7 @@ async fn main() {
                 if button(170.0, 146.0, 120.0, "Discard", false) {
                     discard = true;
                 }
-                if button(300.0, 146.0, 120.0, "Cancel", false)
-                    || is_key_pressed(KeyCode::Escape)
-                {
+                if button(300.0, 146.0, 120.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
                     close_active = false;
                 }
             }
@@ -3121,7 +3119,16 @@ async fn main() {
         } else {
             width.clamp(70.0, 240.0)
         };
-        button(left, 150.0, active_tab_width, &tab_name, true);
+        let can_close_tab = previous_doc.is_some() && !preview && width >= 148.0;
+        let name_width = if can_close_tab {
+            active_tab_width - 28.0
+        } else {
+            active_tab_width
+        };
+        button(left, 150.0, name_width, &tab_name, true);
+        let active_close_clicked =
+            can_close_tab && button(left + name_width, 150.0, 28.0, "X", false);
+        let mut secondary_close_clicked = false;
         let other_tab_clicked = if let Some(other) = &previous_doc {
             let name = other
                 .11
@@ -3136,7 +3143,16 @@ async fn main() {
             } else {
                 name.into_owned()
             };
-            button(left + tab_width + 4.0, 150.0, tab_width, &name, false)
+            let x = left + tab_width + 4.0;
+            let name_width = if can_close_tab {
+                tab_width - 28.0
+            } else {
+                tab_width
+            };
+            let clicked = button(x, 150.0, name_width, &name, false);
+            secondary_close_clicked =
+                can_close_tab && button(x + name_width, 150.0, 28.0, "X", false);
+            clicked
         } else {
             false
         };
@@ -3296,7 +3312,11 @@ async fn main() {
                 }
             }
             let entries: &[&str] = match menu {
-                0 => &["Save / Save As / Convert", "Close other map", "Close current map"],
+                0 => &[
+                    "Save / Save As / Convert",
+                    "Close other map",
+                    "Close current map",
+                ],
                 1 => &["Undo", "Redo"],
                 2 => &[
                     "Toggle grid",
@@ -3410,6 +3430,15 @@ async fn main() {
             continue;
         }
         if menu_clicked {
+            next_frame().await;
+            continue;
+        }
+        if !switch_after_close && (active_close_clicked || secondary_close_clicked) {
+            close_active = active_close_clicked;
+            close_secondary = secondary_close_clicked;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
             next_frame().await;
             continue;
         }
