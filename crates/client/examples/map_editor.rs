@@ -183,6 +183,22 @@ fn draw_status_text(text: &str, rect: Rect, color: Color) {
     draw_text(&text, rect.x, rect.y + 15.0, 15.0, color);
 }
 
+// Context controls share the 28-pixel toolbar row with the tool label.
+// When the canvas is narrow, preserve the existing sidebar controls.
+fn context_control_position(left: f32, top: f32, width: f32, symmetry: bool) -> Vec2 {
+    if symmetry {
+        if width >= 432.0 {
+            vec2(left + 312.0, 120.0)
+        } else {
+            vec2(8.0, top + 390.0)
+        }
+    } else if width >= 300.0 {
+        vec2(left + 132.0, 120.0)
+    } else {
+        vec2(8.0, top + 424.0)
+    }
+}
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     panel_button(x, y, w, name, active, true)
 }
@@ -4620,7 +4636,8 @@ async fn main() {
             }
         }
         if !preview {
-            draw_rectangle(left, 120.0, width, 24.0, CHROME);
+            draw_rectangle(left, 120.0, width, 28.0, CHROME);
+            draw_line(left, 148.0, left + width, 148.0, 1.0, EDGE);
             let tool_names = [
                 "Pencil",
                 "Line",
@@ -4639,40 +4656,58 @@ async fn main() {
             if !short_font.as_ref().is_some_and(|f| {
                 f.draw(
                     name,
-                    Rect::new(left + 8.0, 124.0, (width - 16.0).min(112.0), 16.0),
+                    Rect::new(left + 8.0, 126.0, (width - 16.0).min(116.0), 16.0),
                     0,
                 )
             }) {
-                draw_text(name, left + 8.0, 137.0, 15.0, INK);
-            }
-            if matches!(tool, 0 | 4) {
-                let (bx, by) = if width >= 300.0 {
-                    (left + 130.0, 120.0)
-                } else {
-                    (8.0, top + 424.0)
-                };
-                if button(bx, by, 28.0, "-", false) {
-                    brush_radius = brush_radius.saturating_sub(1);
-                }
-                if button(bx + 32.0, by, 28.0, "+", false) {
-                    brush_radius = (brush_radius + 1).min(7);
-                }
-                draw_text(
-                    format!("Brush: {}", brush_radius * 2 + 1),
-                    if width >= 300.0 { bx + 68.0 } else { bx },
-                    if width >= 300.0 { by + 17.0 } else { by + 45.0 },
-                    15.0,
+                draw_status_text(
+                    name,
+                    Rect::new(left + 8.0, 125.0, (width - 16.0).min(116.0), 20.0),
                     INK,
                 );
             }
+            if matches!(tool, 0 | 4) {
+                let pos = context_control_position(left, top, width, false);
+                let (bx, by) = (pos.x, pos.y);
+                if styled_button(bx, by, 28.0, "-", false, true, short_font.as_ref()) {
+                    brush_radius = brush_radius.saturating_sub(1);
+                }
+                if styled_button(
+                    bx + 32.0,
+                    by,
+                    28.0,
+                    "+",
+                    false,
+                    true,
+                    short_font.as_ref(),
+                ) {
+                    brush_radius = (brush_radius + 1).min(7);
+                }
+                let brush_label = format!("Brush: {}", brush_radius * 2 + 1);
+                let rect = if width >= 300.0 {
+                    Rect::new(bx + 68.0, by + 4.0, 92.0, 20.0)
+                } else {
+                    Rect::new(bx, by + 30.0, 108.0, 20.0)
+                };
+                if !short_font
+                    .as_ref()
+                    .is_some_and(|f| f.draw(&brush_label, rect, 0))
+                {
+                    draw_status_text(&brush_label, rect, INK);
+                }
+            }
             if tool <= 8 && tool != 5 {
                 let name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-                let (sx, sy) = if width >= 450.0 {
-                    (left + 300.0, 120.0)
-                } else {
-                    (8.0, top + 390.0)
-                };
-                if button(sx, sy, 108.0, name, symmetry != 0) {
+                let pos = context_control_position(left, top, width, true);
+                if styled_button(
+                    pos.x,
+                    pos.y,
+                    108.0,
+                    name,
+                    symmetry != 0,
+                    true,
+                    short_font.as_ref(),
+                ) {
                     symmetry = (symmetry + 1) % 4;
                 }
             }
@@ -6533,6 +6568,27 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn contextual_controls_fit_toolbar_or_fall_back_to_sidebar() {
+        let left = 130.0;
+        let top = 180.0;
+        for width in [120.0, 299.0, 300.0, 431.0, 432.0, 800.0] {
+            let brush = context_control_position(left, top, width, false);
+            let symmetry = context_control_position(left, top, width, true);
+            if brush.y == 120.0 {
+                assert!(brush.x + 160.0 <= left + width);
+            } else {
+                assert_eq!(brush, vec2(8.0, top + 424.0));
+            }
+            if symmetry.y == 120.0 {
+                assert!(symmetry.x + 108.0 <= left + width);
+                assert!(brush.x + 160.0 <= symmetry.x);
+            } else {
+                assert_eq!(symmetry, vec2(8.0, top + 390.0));
+            }
+        }
+    }
 
     #[test]
     fn status_text_stays_inside_its_segment() {
