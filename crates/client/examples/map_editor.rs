@@ -388,6 +388,8 @@ async fn main() {
     let mut tile_properties_open = false;
     let mut animation_open = false;
     let mut material_open = false;
+    let mut collision_open = false;
+    let mut collision_draft = tileset::CollisionMask::default();
     let mut material_id = 1u16;
     let mut material_name = String::new();
     let mut material_variants = [1u16; 16];
@@ -640,7 +642,7 @@ async fn main() {
                 let result = (|| -> Result<tileset::Extension, String> {
                     if extension
                         .as_ref()
-                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty())
+                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() || !atlas.collision_masks.is_empty())
                     {
                         return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
                     }
@@ -834,6 +836,85 @@ async fn main() {
                 WHITE,
             );
             draw_text(status.as_str(), 24.0, screen_height() - 34.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
+        if collision_open {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / COLLISION GEOMETRY", 24.0, 40.0, 27.0, GREEN);
+            draw_text(format!("Tile {} | red = solid, clear = passable", tile_properties_id), 24.0, 76.0, 19.0, WHITE);
+            let pixel = ((screen_height() - 170.0) / 16.0).floor().clamp(8.0, 27.0);
+            let bounds = Rect::new(24.0, 100.0, pixel * 16.0, pixel * 16.0);
+            draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, DARKGRAY);
+            visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), tile_properties_id, bounds, None);
+            let (mx, my) = mouse_position();
+            if bounds.contains(vec2(mx, my)) {
+                let x = ((mx - bounds.x) / pixel) as usize;
+                let y = ((my - bounds.y) / pixel) as usize;
+                if is_mouse_button_down(MouseButton::Left) {
+                    collision_draft.set(x, y, true);
+                }
+                if is_mouse_button_down(MouseButton::Right) {
+                    collision_draft.set(x, y, false);
+                }
+            }
+            for y in 0..16 {
+                for x in 0..16 {
+                    let px = bounds.x + x as f32 * pixel;
+                    let py = bounds.y + y as f32 * pixel;
+                    if collision_draft.solid(x, y) {
+                        draw_rectangle(px, py, pixel, pixel, Color::new(1.0, 0.12, 0.05, 0.65));
+                    }
+                    draw_rectangle_lines(px, py, pixel, pixel, 1.0, Color::new(0.8, 0.8, 0.8, 0.3));
+                }
+            }
+            let x = bounds.x + bounds.w + 18.0;
+            if button(x, 100.0, 160.0, "Fill solid", false) {
+                collision_draft = tileset::CollisionMask([u16::MAX; 16]);
+            }
+            if button(x, 140.0, 160.0, "Clear mask", false) {
+                collision_draft = tileset::CollisionMask::default();
+            }
+            if button(x, 180.0, 160.0, "Mirror horizontal", false) {
+                for row in &mut collision_draft.0 {
+                    *row = row.reverse_bits();
+                }
+            }
+            if button(x, 220.0, 160.0, "Mirror vertical", false) {
+                collision_draft.0.reverse();
+            }
+            if button(x, 260.0, 160.0, "Rotate clockwise", false) {
+                let before = collision_draft;
+                collision_draft = tileset::CollisionMask::default();
+                for y in 0..16 {
+                    for x in 0..16 {
+                        collision_draft.set(15 - y, x, before.solid(x, y));
+                    }
+                }
+            }
+            if button(x, 300.0, 160.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                collision_open = false;
+            } else {
+                let remove = button(x, 340.0, 160.0, "Inherit collision", false);
+                let apply = button(x, 380.0, 160.0, "Apply mask", false) || is_key_pressed(KeyCode::Enter);
+                if remove || apply {
+                    let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        Err("Associated tileset is missing")
+                    } else {
+                        let atlas = extension.get_or_insert_with(tileset::Extension::default);
+                        tileset_history.collision_mask(atlas, tile_properties_id, if remove { None } else { Some(collision_draft) })
+                    };
+                    match result {
+                        Ok(()) => {
+                            collision_open = false;
+                            status = if remove { "Custom collision removed".into() } else { "Custom collision mask applied".into() };
+                        }
+                        Err(e) => status = e.into(),
+                    }
+                }
+            }
+            draw_text("Left: solid / right: passable. Mask overrides ordinary tile collision.", 24.0, screen_height() - 48.0, 17.0, GREEN);
+            draw_text("Editor authoring only; simulation support pending.", 24.0, screen_height() - 23.0, 17.0, WHITE);
             next_frame().await;
             continue;
         }
@@ -1110,6 +1191,15 @@ async fn main() {
                 19.0,
                 WHITE,
             );
+            if button(565.0, 336.0, 156.0, "Collision shape", false) {
+                collision_draft = extension.as_ref().and_then(|a| a.collision_masks.get(&tile_properties_id)).copied().unwrap_or_else(|| {
+                    let solid = p.collision == 2 || (p.collision == 0 && (1..=160).contains(&tile_properties_id));
+                    tileset::CollisionMask([if solid { u16::MAX } else { 0 }; 16])
+                });
+                collision_open = true;
+                next_frame().await;
+                continue;
+            }
             if button(399.0, 336.0, 156.0, "Edit animation", false) {
                 if let Some(a) = extension.as_ref().and_then(|a| a.animations.get(&tile_properties_id)) {
                     animation_frames = a.frames.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
