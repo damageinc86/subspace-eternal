@@ -215,6 +215,14 @@ fn new_game(
     game
 }
 
+// The extended-entry gate remains active until the new renderer is verified.
+// A failed native scene may fall back only to the currently permitted
+// legacy-compatible geometry, never to an extended arena with invisible walls.
+fn native_scene_for(game: &Game, library: &library::Library) -> Option<native_arena::Scene> {
+    let (_, c) = game.zone.as_ref()?;
+    library.native_arena(&c.map).ok().flatten().and_then(|arena| native_arena::Scene::new(arena).ok())
+}
+
 /// Which screen is showing: the hangar, the join screen, or the game.
 enum Screen {
     Hangar(Box<hangar::Hangar>),
@@ -328,6 +336,7 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
+    let mut native_scene = native_scene_for(&game, &library);
     if let Some((_, c)) = &game.zone {
         tiles_tex = texture(&art::tileset_for(&library.base_tileset_bytes(&c.map).unwrap_or_else(|_| library.maps[&c.map].clone())));
     }
@@ -735,6 +744,7 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         game = new_game(&zones, zone_index, &library, j.ship(), None);
+                        native_scene = native_scene_for(&game, &library);
                         // The zone's own tileset and radar picture.
                         let bytes = game.zone.as_ref().map_or_else(
                             || MAP_BYTES.to_vec(),
@@ -937,7 +947,11 @@ async fn main() {
         if show_graphics {
             draw_stars(cam);
         }
-        draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        if let Some(scene) = &native_scene {
+            scene.draw(game.map(), &tiles_tex, cam, game.tick, false);
+        } else {
+            draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        }
         // Settings > Video > Light effects: walls lit by weapons and effects.
         let light_strength = if show_graphics {
             options.lighting as f32 / 100.0
@@ -964,7 +978,13 @@ async fn main() {
             &lights,
             light_strength,
             |x, y| to_screen(cam, x, y),
-            || draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips),
+            || {
+                if let Some(scene) = &native_scene {
+                    scene.draw(game.map(), &tiles_tex, cam, game.tick, false);
+                } else {
+                    draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+                }
+            },
         );
         draw_objects(&game, &art, &object_tex, cam);
         draw_flags(&game, &art, &object_tex, cam);
@@ -985,7 +1005,11 @@ async fn main() {
             options.names,
         );
         effects.draw(&game, &art, &effect_tex, cam, true);
-        draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
+        if let Some(scene) = &native_scene {
+            scene.draw(game.map(), &tiles_tex, cam, game.tick, true);
+        } else {
+            draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
+        }
         view::ui_layer();
         // The developer read-out (speed, tile, keys) only on request
         // (owner, 2026-11-29: not for players).
