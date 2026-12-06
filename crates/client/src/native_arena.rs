@@ -141,6 +141,20 @@ impl NativeArena {
         if let Some(package) = &graphics {
             collision::add_graphics(&mut map, document.edge(), package).map_err(str::to_owned)?;
         }
+        // Native entity kind 1 = explicit spawn marker. Team 0 through
+        // 9999 are exact frequencies; u16::MAX means any frequency.
+        map.set_native_spawns(document.entities().filter(|e| e.kind == 1).map(|e| sim::map::NativeSpawn {
+            id: e.id,
+            x: e.position.0,
+            y: e.position.1,
+            frequency: (e.team != u16::MAX).then_some(e.team),
+        }).collect()).map_err(str::to_owned)?;
+        map.set_native_sectors(document.sectors().map(|s| sim::map::NativeSector {
+            id: s.id,
+            min: s.min,
+            max: s.max,
+            name: s.name.clone(),
+        }).collect()).map_err(str::to_owned)?;
         Ok(Self {
             document,
             atlas,
@@ -181,11 +195,11 @@ impl NativeArena {
         }) {
             return Err("Advanced tile behaviors require game-mode runtime support".into());
         }
-        if self.document.entities().next().is_some() {
-            return Err("Native entity gameplay is not yet supported".into());
+        if let Some(e) = self.document.entities().find(|e| e.kind != 1 || (e.team > 9999 && e.team != u16::MAX)) {
+            return Err(format!("Native entity #{} has an unsupported type or frequency", e.id));
         }
-        if self.document.sectors().next().is_some() {
-            return Err("Native sector gameplay is not yet supported".into());
+        if self.document.sectors().any(|s| s.environment != document::Environment::default()) {
+            return Err("Native sector environment behavior is not yet supported".into());
         }
         if !self.document.metadata().objects.is_empty() {
             return Err("Referenced Eternal Objects are not yet supported in gameplay".into());
@@ -465,6 +479,15 @@ mod tests {
         assert!(loaded.map.is_solid(20, 21));
         assert!(loaded.check_playable().is_ok());
         doc.place_entity(1, (30, 30), 0).unwrap();
+        let outer = doc.create_sector((20, 20), (50, 50)).unwrap();
+        let inner = doc.create_sector((25, 25), (35, 35)).unwrap();
+        let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
+        assert!(loaded.check_playable().is_ok());
+        assert_eq!(loaded.map.native_spawns()[0].frequency, Some(0));
+        assert_eq!(loaded.map.native_sector_at(30, 30).unwrap().id, inner);
+        assert_eq!(loaded.map.native_sector_at(40, 40).unwrap().id, outer);
+        assert!(loaded.map.native_sector_at(10, 10).is_none());
+        doc.place_entity(2, (40, 40), 0).unwrap();
         let loaded = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
         assert!(loaded.check_playable().is_err());
         let mut metadata = doc.metadata().clone();
