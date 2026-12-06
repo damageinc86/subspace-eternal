@@ -1015,6 +1015,7 @@ async fn main() {
     let mut navigator_open = false;
     let mut navigator_texture: Option<Texture2D> = None;
     let mut navigator_refresh = 0.0f64;
+    let mut navigator_revision = 0u64;
     let mut navigator_drag = false;
     let mut navigator_width = 200.0f32;
     let mut navigator_resize = false;
@@ -6345,9 +6346,14 @@ async fn main() {
         );
         macro_rules! draw_navigator_panel {
             () => {{
-                // Periodic refresh also captures keyboard edits, undo and document swaps.
-                if navigator_texture.is_none() || get_time() >= navigator_refresh {
+                // Rebuild only for changed geometry, throttled during active edits.
+                // Unique document revisions also invalidate the cache on tab swaps.
+                let revision = doc.geometry_revision();
+                if navigator_texture.is_none()
+                    || (navigator_revision != revision && get_time() >= navigator_refresh)
+                {
                     navigator_refresh = get_time() + 0.35;
+                    navigator_revision = revision;
                     let mut pixels = vec![0u8; 128 * 128 * 4];
                     for pixel in pixels.as_chunks_mut::<4>().0 {
                         pixel.copy_from_slice(&[12, 17, 21, 255]);
