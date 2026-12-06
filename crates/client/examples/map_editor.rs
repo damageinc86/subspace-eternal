@@ -516,56 +516,50 @@ fn visual_tile(
     }
 }
 
-// Numeric glyphs sampled from the supplied green shrtfont.png (8 x 8 cells).
-// Embedded masks keep clone-and-build independent of external font installation.
-fn short_readout(text: &str, x: f32, y: f32) {
-    const GLYPHS: [[u8; 8]; 14] = [
-        [0x7c, 0xc6, 0xce, 0xd6, 0xe6, 0xc6, 0x7c, 0],
-        [0x30, 0xf0, 0x30, 0x30, 0x30, 0x30, 0xfc, 0],
-        [0x7c, 0xc6, 0x06, 0x3c, 0x60, 0xc0, 0xfe, 0],
-        [0x7c, 0xc6, 0x06, 0x3c, 0x06, 0xc6, 0x7c, 0],
-        [0x1c, 0x3c, 0x6c, 0xcc, 0xfe, 0x0c, 0x0c, 0],
-        [0xfe, 0xc0, 0xfc, 0x06, 0x06, 0xc6, 0x7c, 0],
-        [0x3c, 0x60, 0xc0, 0xfc, 0xc6, 0xc6, 0x7c, 0],
-        [0xfe, 0x06, 0x0c, 0x18, 0x30, 0x60, 0x60, 0],
-        [0x7c, 0xc6, 0xc6, 0x7c, 0xc6, 0xc6, 0x7c, 0],
-        [0x7c, 0xc6, 0xc6, 0x7e, 0x06, 0x0c, 0x78, 0],
-        [0, 0x30, 0x30, 0, 0x30, 0x30, 0, 0],
-        [0xc6, 0xc6, 0x6c, 0x38, 0x6c, 0xc6, 0xc6, 0],
-        [0xcc, 0xcc, 0xcc, 0x78, 0x30, 0x30, 0x30, 0],
-        [0, 0xc6, 0xcc, 0x18, 0x30, 0x66, 0xc6, 0],
-    ];
-    let colors = [
-        Color::from_rgba(156, 247, 123, 255),
-        Color::from_rgba(156, 247, 123, 255),
-        Color::from_rgba(115, 255, 99, 255),
-        Color::from_rgba(115, 255, 99, 255),
-        Color::from_rgba(107, 222, 90, 255),
-        Color::from_rgba(107, 206, 99, 255),
-        Color::from_rgba(107, 206, 99, 255),
-        GREEN,
-    ];
-    for (index, byte) in text.bytes().enumerate() {
-        let glyph = match byte {
-            b'0'..=b'9' => usize::from(byte - b'0'),
-            b':' => 10,
-            b'X' => 11,
-            b'Y' => 12,
-            b'%' => 13,
-            _ => continue,
-        };
-        for (row, mask) in GLYPHS[glyph].iter().enumerate() {
-            for col in 0..8 {
-                if mask & (0x80 >> col) != 0 {
-                    draw_rectangle(
-                        x.round() + index as f32 * 16.0 + col as f32 * 2.0,
-                        y.round() + row as f32 * 2.0,
-                        2.0,
-                        2.0,
-                        colors[row],
-                    );
-                }
+// Optional original Subspace sheet: 48 columns, two rows per color.
+struct ShortFont {
+    texture: Texture2D,
+}
+
+impl ShortFont {
+    fn load() -> Option<Self> {
+        let bytes = std::fs::read("assets/fonts/shrtfont.png").ok()?;
+        let mut image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        if image.dimensions() != (384, 128) {
+            return None;
+        }
+        for pixel in image.pixels_mut() {
+            if pixel.0[..3] == [0, 0, 0] {
+                pixel.0[3] = 0;
             }
+        }
+        let texture = Texture2D::from_rgba8(384, 128, image.as_raw());
+        texture.set_filter(FilterMode::Nearest);
+        Some(Self { texture })
+    }
+
+    fn draw(&self, text: &str, x: f32, y: f32) {
+        for (i, byte) in text.bytes().enumerate() {
+            if !(33..=126).contains(&byte) {
+                continue;
+            }
+            let index = u16::from(byte - 32);
+            draw_texture_ex(
+                &self.texture,
+                x.round() + i as f32 * 16.0,
+                y.round(),
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(16.0, 16.0)),
+                    source: Some(Rect::new(
+                        f32::from(index % 48) * 8.0,
+                        f32::from(index / 48 + 2) * 8.0,
+                        8.0,
+                        8.0,
+                    )),
+                    ..Default::default()
+                },
+            );
         }
     }
 }
@@ -651,6 +645,7 @@ async fn main() {
         .cloned();
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
+    let short_font = ShortFont::load();
     let mut origin = (0i32, 0i32);
     let mut size = 16.0f32;
     let mut selected = 1u8;
@@ -4764,14 +4759,18 @@ async fn main() {
             origin.1,
             (size / 16.0 * 100.0) as u32
         );
-        short_readout(&readout, 12.0, bottom - 13.0);
+        if let Some(short_font) = &short_font {
+            short_font.draw(&readout, 12.0, bottom - 13.0);
+        } else {
+            label(font.as_ref(), &readout, 12.0, bottom, 15);
+        }
         let tile_id = if layer == 0 {
             u16::from(selected)
         } else {
             native_id
         };
         draw_text(
-            &format!("Tile {tile_id:03} | {hint}"),
+            format!("Tile {tile_id:03} | {hint}"),
             344.0,
             bottom,
             15.0,
