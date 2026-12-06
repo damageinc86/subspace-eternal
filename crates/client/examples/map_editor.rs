@@ -3286,9 +3286,9 @@ async fn main() {
         let panel_owner = panel_order.iter().rev().copied().find(|&id| {
             floating_rects[id].is_some_and(|rect| rect.contains(vec2(mouse.0, mouse.1)))
         });
-        if let Some(id) = panel_owner.filter(|_| {
-            desktop_menu.is_none() && is_mouse_button_pressed(MouseButton::Left)
-        }) {
+        if let Some(id) = panel_owner
+            .filter(|_| desktop_menu.is_none() && is_mouse_button_pressed(MouseButton::Left))
+        {
             let index = panel_order.iter().position(|&entry| entry == id).unwrap();
             panel_order[index..].rotate_left(1);
         }
@@ -5803,7 +5803,13 @@ async fn main() {
                 2.0,
                 GREEN,
             );
-            draw_text("DOCK", dock_target.x + 8.0, dock_target.y + 20.0, 16.0, GREEN);
+            draw_text(
+                "DOCK",
+                dock_target.x + 8.0,
+                dock_target.y + 20.0,
+                16.0,
+                GREEN,
+            );
         }
         let bottom = screen_height() - 28.0;
         let tool_name = [
