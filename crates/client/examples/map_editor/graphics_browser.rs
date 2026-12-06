@@ -74,13 +74,17 @@ impl Browser {
     }
 
     pub fn has_graphics(&self) -> bool {
-        self.missing_association || !self.package.artwork.is_empty()
-            || !self.package.placements.is_empty() || !self.package.source_lvz.is_empty()
+        self.missing_association
+            || !self.package.artwork.is_empty()
+            || !self.package.placements.is_empty()
+            || !self.package.source_lvz.is_empty()
     }
 
     pub fn arena_payload(&self) -> Result<Option<Vec<u8>>, String> {
         if self.missing_association {
-            return Err("Associated EGFX is missing or invalid; open a replacement package first".into());
+            return Err(
+                "Associated EGFX is missing or invalid; open a replacement package first".into(),
+            );
         }
         if self.has_graphics() {
             Ok(Some(self.package.encode().map_err(str::to_owned)?))
@@ -297,9 +301,16 @@ impl Browser {
             if self.selected_placement == Some(p.id) {
                 selected_size = Some(local);
             }
-            let bounds = Rect::new(x + local.x * scale, y + local.y * scale, local.w * scale, local.h * scale);
-            if bounds.x + bounds.w <= canvas.x || bounds.y + bounds.h <= canvas.y
-                || bounds.x >= canvas.x + canvas.w || bounds.y >= canvas.y + canvas.h
+            let bounds = Rect::new(
+                x + local.x * scale,
+                y + local.y * scale,
+                local.w * scale,
+                local.h * scale,
+            );
+            if bounds.x + bounds.w <= canvas.x
+                || bounds.y + bounds.h <= canvas.y
+                || bounds.x >= canvas.x + canvas.w
+                || bounds.y >= canvas.y + canvas.h
             {
                 continue;
             }
@@ -314,10 +325,17 @@ impl Browser {
             // Scissor rather than crop the source rectangle: clipping must not
             // change the pivot or distort rotated sprites.
             unsafe {
-                get_internal_gl().quad_gl.scissor(Some((canvas.x as i32, canvas.y as i32, canvas.w as i32, canvas.h as i32)));
+                get_internal_gl().quad_gl.scissor(Some((
+                    canvas.x as i32,
+                    canvas.y as i32,
+                    canvas.w as i32,
+                    canvas.h as i32,
+                )));
             }
             draw_texture_ex(
-                tex, x, y,
+                tex,
+                x,
+                y,
                 Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0),
                 DrawTextureParams {
                     source: Some(Rect::new(sx, sy, fw, fh)),
@@ -509,7 +527,17 @@ impl Browser {
         };
         let old = self.package.placements[index].clone();
         let mut p = old.clone();
-        if button(x + 245.0, y + 32.0, 145.0, if self.transform_tab { "Animation / layer" } else { "Transform" }, self.transform_tab) {
+        if button(
+            x + 245.0,
+            y + 32.0,
+            145.0,
+            if self.transform_tab {
+                "Animation / layer"
+            } else {
+                "Transform"
+            },
+            self.transform_tab,
+        ) {
             self.transform_tab = !self.transform_tab;
         }
         draw_text(
@@ -527,83 +555,114 @@ impl Browser {
                     _ => &mut p.rotation,
                 };
                 let fine = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-                let step = if fine { 1 } else if axis == 2 { 15 } else { 10 };
+                let step = if fine {
+                    1
+                } else if axis == 2 {
+                    15
+                } else {
+                    10
+                };
                 if button(x + 8.0, py, 42.0, "-", false) {
-                    *value = if axis == 2 { (*value + 360 - step) % 360 } else { value.saturating_sub(step).max(1) };
+                    *value = if axis == 2 {
+                        (*value + 360 - step) % 360
+                    } else {
+                        value.saturating_sub(step).max(1)
+                    };
                 }
                 if button(x + 54.0, py, 42.0, "+", false) {
-                    *value = if axis == 2 { (*value + step) % 360 } else { value.saturating_add(step).min(800) };
+                    *value = if axis == 2 {
+                        (*value + step) % 360
+                    } else {
+                        value.saturating_add(step).min(800)
+                    };
                 }
-                draw_text(format!("{}: {}{}", ["Scale X", "Scale Y", "Rotation"][axis], value, if axis == 2 { " deg" } else { "%" }), x + 108.0, py + 20.0, 16.0, WHITE);
+                draw_text(
+                    format!(
+                        "{}: {}{}",
+                        ["Scale X", "Scale Y", "Rotation"][axis],
+                        value,
+                        if axis == 2 { " deg" } else { "%" }
+                    ),
+                    x + 108.0,
+                    py + 20.0,
+                    16.0,
+                    WHITE,
+                );
             }
             if button(x + 8.0, y + 168.0, 150.0, "Reset transform", false) {
                 p.scale_x = 100;
                 p.scale_y = 100;
                 p.rotation = 0;
             }
-            draw_text("Shift: fine 1% / 1 degree steps", x + 8.0, y + 214.0, 15.0, GRAY);
+            draw_text(
+                "Shift: fine 1% / 1 degree steps",
+                x + 8.0,
+                y + 214.0,
+                15.0,
+                GRAY,
+            );
         } else {
-        if button(x + 8.0, y + 58.0, 124.0, "Fly over", p.order == 0) {
-            p.order = 0;
-        }
-        if button(x + 138.0, y + 58.0, 124.0, "Fly under", p.order == 1) {
-            p.order = 1;
-        }
-        if button(
-            x + 268.0,
-            y + 58.0,
-            122.0,
-            if p.solid { "Solid" } else { "Non-solid" },
-            p.solid,
-        ) {
-            p.solid = !p.solid;
-        }
-        if button(x + 8.0, y + 92.0, 42.0, "-", false) {
-            p.opacity = p.opacity.saturating_sub(16);
-        }
-        if button(x + 54.0, y + 92.0, 42.0, "+", false) {
-            p.opacity = p.opacity.saturating_add(16);
-        }
-        draw_text(
-            format!("Opacity {}%", u16::from(p.opacity) * 100 / 255),
-            x + 105.0,
-            y + 114.0,
-            16.0,
-            WHITE,
-        );
-        for (axis, pos) in [(0, x + 8.0), (1, x + 202.0)] {
-            let value = if axis == 0 {
-                &mut p.frames_x
-            } else {
-                &mut p.frames_y
-            };
-            if button(pos, y + 126.0, 36.0, "-", false) {
-                *value = value.saturating_sub(1).max(1);
+            if button(x + 8.0, y + 58.0, 124.0, "Fly over", p.order == 0) {
+                p.order = 0;
             }
-            if button(pos + 40.0, y + 126.0, 36.0, "+", false) {
-                *value = value.saturating_add(1).min(256);
+            if button(x + 138.0, y + 58.0, 124.0, "Fly under", p.order == 1) {
+                p.order = 1;
+            }
+            if button(
+                x + 268.0,
+                y + 58.0,
+                122.0,
+                if p.solid { "Solid" } else { "Non-solid" },
+                p.solid,
+            ) {
+                p.solid = !p.solid;
+            }
+            if button(x + 8.0, y + 92.0, 42.0, "-", false) {
+                p.opacity = p.opacity.saturating_sub(16);
+            }
+            if button(x + 54.0, y + 92.0, 42.0, "+", false) {
+                p.opacity = p.opacity.saturating_add(16);
             }
             draw_text(
-                format!("{} frames {}", if axis == 0 { "X" } else { "Y" }, value),
-                pos + 80.0,
-                y + 147.0,
-                15.0,
+                format!("Opacity {}%", u16::from(p.opacity) * 100 / 255),
+                x + 105.0,
+                y + 114.0,
+                16.0,
                 WHITE,
             );
-        }
-        if button(x + 8.0, y + 160.0, 42.0, "-", false) {
-            p.frame_time = p.frame_time.saturating_sub(10);
-        }
-        if button(x + 54.0, y + 160.0, 42.0, "+", false) {
-            p.frame_time = p.frame_time.saturating_add(10);
-        }
-        draw_text(
-            format!("Cycle: {} ms", u32::from(p.frame_time) * 10),
-            x + 105.0,
-            y + 181.0,
-            16.0,
-            WHITE,
-        );
+            for (axis, pos) in [(0, x + 8.0), (1, x + 202.0)] {
+                let value = if axis == 0 {
+                    &mut p.frames_x
+                } else {
+                    &mut p.frames_y
+                };
+                if button(pos, y + 126.0, 36.0, "-", false) {
+                    *value = value.saturating_sub(1).max(1);
+                }
+                if button(pos + 40.0, y + 126.0, 36.0, "+", false) {
+                    *value = value.saturating_add(1).min(256);
+                }
+                draw_text(
+                    format!("{} frames {}", if axis == 0 { "X" } else { "Y" }, value),
+                    pos + 80.0,
+                    y + 147.0,
+                    15.0,
+                    WHITE,
+                );
+            }
+            if button(x + 8.0, y + 160.0, 42.0, "-", false) {
+                p.frame_time = p.frame_time.saturating_sub(10);
+            }
+            if button(x + 54.0, y + 160.0, 42.0, "+", false) {
+                p.frame_time = p.frame_time.saturating_add(10);
+            }
+            draw_text(
+                format!("Cycle: {} ms", u32::from(p.frame_time) * 10),
+                x + 105.0,
+                y + 181.0,
+                16.0,
+                WHITE,
+            );
         }
         let dimensions = self
             .canvas_textures
