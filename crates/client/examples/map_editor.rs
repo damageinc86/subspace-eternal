@@ -17,12 +17,12 @@ mod graphics_browser;
 mod lvz;
 #[path = "map_editor/material.rs"]
 mod material;
+#[path = "map_editor/pixel_editor.rs"]
+mod pixel_editor;
 #[path = "map_editor/selection.rs"]
 mod selection;
 #[path = "map_editor/tileset.rs"]
 mod tileset;
-#[path = "map_editor/pixel_editor.rs"]
-mod pixel_editor;
 #[path = "map_editor/tools.rs"]
 mod tools;
 #[path = "map_editor/validation.rs"]
@@ -462,13 +462,20 @@ async fn main() {
                     status = "Pixel edits cancelled".into();
                 }
                 pixel_editor::Action::Apply => {
-                    let result = extension.as_mut().ok_or("Extended tileset unavailable").and_then(|atlas| {
-                        tileset_history.replace(atlas, draft.id, &draft.image)?;
-                        let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
-                        texture.set_filter(FilterMode::Nearest);
-                        extension_tex = Some(texture);
-                        Ok(())
-                    });
+                    let result = extension
+                        .as_mut()
+                        .ok_or("Extended tileset unavailable")
+                        .and_then(|atlas| {
+                            tileset_history.replace(atlas, draft.id, &draft.image)?;
+                            let texture = Texture2D::from_rgba8(
+                                tileset::COLUMNS * tileset::TILE,
+                                atlas.rows * tileset::TILE,
+                                &atlas.pixels,
+                            );
+                            texture.set_filter(FilterMode::Nearest);
+                            extension_tex = Some(texture);
+                            Ok(())
+                        });
                     match result {
                         Ok(()) => {
                             pixel_draft = None;
@@ -483,7 +490,13 @@ async fn main() {
         }
         if tileset_workspace {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / ARTWORK WORKSPACE", 24.0, 40.0, 27.0, GREEN);
+            draw_text(
+                "EXTENDED TILESET / ARTWORK WORKSPACE",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
             if button(24.0, 54.0, 126.0, "Back to map", false) || is_key_pressed(KeyCode::Escape) {
                 tileset_workspace = false;
                 next_frame().await;
@@ -501,13 +514,27 @@ async fn main() {
             if is_key_pressed(KeyCode::Delete) {
                 tileset_import_path.clear();
             }
-            draw_rectangle_lines(24.0, 120.0, (screen_width() - 48.0).max(80.0), 32.0, 1.0, TEAL);
-            let tail: String = tileset_import_path.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect();
+            draw_rectangle_lines(
+                24.0,
+                120.0,
+                (screen_width() - 48.0).max(80.0),
+                32.0,
+                1.0,
+                TEAL,
+            );
+            let tail: String = tileset_import_path
+                .chars()
+                .rev()
+                .take(100)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             draw_text(tail, 32.0, 142.0, 17.0, WHITE);
-            let undo = button(160.0, 54.0, 80.0, "Undo", false)
-                || (ctrl && is_key_pressed(KeyCode::Z));
-            let redo = button(250.0, 54.0, 80.0, "Redo", false)
-                || (ctrl && is_key_pressed(KeyCode::Y));
+            let undo =
+                button(160.0, 54.0, 80.0, "Undo", false) || (ctrl && is_key_pressed(KeyCode::Z));
+            let redo =
+                button(250.0, 54.0, 80.0, "Redo", false) || (ctrl && is_key_pressed(KeyCode::Y));
             if undo || redo {
                 if let Some(atlas) = &mut extension {
                     let result = if undo {
@@ -518,7 +545,11 @@ async fn main() {
                     match result {
                         Ok(true) => {
                             extension_tex = if atlas.rows > 0 {
-                                let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                                let texture = Texture2D::from_rgba8(
+                                    tileset::COLUMNS * tileset::TILE,
+                                    atlas.rows * tileset::TILE,
+                                    &atlas.pixels,
+                                );
                                 texture.set_filter(FilterMode::Nearest);
                                 Some(texture)
                             } else {
@@ -529,7 +560,11 @@ async fn main() {
                                 native_id = tileset::FIRST_NATIVE;
                                 layer = 0;
                             }
-                            status = if undo { "Tileset edit undone".into() } else { "Tileset edit restored".into() };
+                            status = if undo {
+                                "Tileset edit undone".into()
+                            } else {
+                                "Tileset edit restored".into()
+                            };
                         }
                         Ok(false) => status = "No tileset history in that direction".into(),
                         Err(e) => status = e.into(),
@@ -604,7 +639,11 @@ async fn main() {
             let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
             let replace = button(184.0, 170.0, 170.0, "Replace selected tile", false);
             if button(364.0, 170.0, 150.0, "Edit tile pixels", false) {
-                match extension.as_ref().ok_or("Select an extended tile").and_then(|atlas| atlas.tile_image(native_id)) {
+                match extension
+                    .as_ref()
+                    .ok_or("Select an extended tile")
+                    .and_then(|atlas| atlas.tile_image(native_id))
+                {
                     Ok(image) => {
                         pixel_draft = Some(pixel_editor::Editor::new(native_id, image));
                         next_frame().await;
@@ -617,18 +656,23 @@ async fn main() {
                 let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                     Err("Associated tileset is missing; load it before importing".into())
                 } else {
-                    std::fs::read(tileset_import_path.trim()).map_err(|e| e.to_string())
+                    std::fs::read(tileset_import_path.trim())
+                        .map_err(|e| e.to_string())
                         .and_then(|bytes| blueprint::decode(&bytes))
                         .and_then(|image| {
                             let atlas = extension.get_or_insert_with(tileset::Extension::default);
                             if append {
-                                let (first, count) = tileset_history.append(atlas, &image).map_err(str::to_owned)?;
+                                let (first, count) = tileset_history
+                                    .append(atlas, &image)
+                                    .map_err(str::to_owned)?;
                                 native_id = first;
                                 layer = 1;
                                 extension_row = (first - tileset::FIRST_NATIVE) / tileset::COLUMNS;
                                 Ok(format!("Appended {count} tiles starting at ID {first}"))
                             } else {
-                                tileset_history.replace(atlas, native_id, &image).map_err(str::to_owned)?;
+                                tileset_history
+                                    .replace(atlas, native_id, &image)
+                                    .map_err(str::to_owned)?;
                                 Ok(format!("Replaced artwork for tile {native_id}"))
                             }
                         })
@@ -636,7 +680,11 @@ async fn main() {
                 match result {
                     Ok(message) => {
                         if let Some(atlas) = &extension {
-                            let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                            let texture = Texture2D::from_rgba8(
+                                tileset::COLUMNS * tileset::TILE,
+                                atlas.rows * tileset::TILE,
+                                &atlas.pixels,
+                            );
                             texture.set_filter(FilterMode::Nearest);
                             extension_tex = Some(texture);
                         }
@@ -646,21 +694,40 @@ async fn main() {
                     Err(e) => status = e,
                 }
             }
-            draw_text("Original BMP palette remains unchanged", 24.0, 235.0, 19.0, GREEN);
+            draw_text(
+                "Original BMP palette remains unchanged",
+                24.0,
+                235.0,
+                19.0,
+                GREEN,
+            );
             for id in 1..=190u16 {
                 let i = id - 1;
-                tile(&tex, id as u8, 24.0 + f32::from(i % 19) * 16.0, 245.0 + f32::from(i / 19) * 16.0, 16.0);
+                tile(
+                    &tex,
+                    id as u8,
+                    24.0 + f32::from(i % 19) * 16.0,
+                    245.0 + f32::from(i / 19) * 16.0,
+                    16.0,
+                );
             }
             if let Some((atlas, atlas_tex)) = extension.as_ref().zip(extension_tex.as_ref()) {
                 let x0 = 350.0;
-                draw_text(format!("Extended palette: {} rows", atlas.rows), x0, 235.0, 18.0, GREEN);
+                draw_text(
+                    format!("Extended palette: {} rows", atlas.rows),
+                    x0,
+                    235.0,
+                    18.0,
+                    GREEN,
+                );
                 if button(x0, 245.0, 60.0, "Up", false) {
                     extension_row = extension_row.saturating_sub(1);
                 }
                 if button(x0 + 70.0, 245.0, 60.0, "Down", false) {
                     extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(1));
                 }
-                let visible_rows = ((screen_height() - 350.0) / 20.0).floor().clamp(1.0, 16.0) as u16;
+                let visible_rows =
+                    ((screen_height() - 350.0) / 20.0).floor().clamp(1.0, 16.0) as u16;
                 let (mx, my) = mouse_position();
                 for row in extension_row..(extension_row + visible_rows).min(atlas.rows) {
                     for col in 0..tileset::COLUMNS {
@@ -671,37 +738,76 @@ async fn main() {
                         if native_id == id {
                             draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
                         }
-                        if is_mouse_button_pressed(MouseButton::Left) && Rect::new(x, y, 19.0, 19.0).contains(vec2(mx, my)) {
+                        if is_mouse_button_pressed(MouseButton::Left)
+                            && Rect::new(x, y, 19.0, 19.0).contains(vec2(mx, my))
+                        {
                             native_id = id;
                             layer = 1;
                         }
                     }
                 }
             }
-            draw_text(format!("Selected extended ID: {native_id}"), 24.0, screen_height() - 65.0, 17.0, WHITE);
+            draw_text(
+                format!("Selected extended ID: {native_id}"),
+                24.0,
+                screen_height() - 65.0,
+                17.0,
+                WHITE,
+            );
             draw_text(status.as_str(), 24.0, screen_height() - 34.0, 17.0, GREEN);
             next_frame().await;
             continue;
         }
         if tile_properties_open {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / TILE PROPERTIES", 24.0, 40.0, 27.0, GREEN);
-            draw_text(format!("Tile ID {}", tile_properties_id), 24.0, 75.0, 22.0, WHITE);
+            draw_text(
+                "EXTENDED TILESET / TILE PROPERTIES",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
+            draw_text(
+                format!("Tile ID {}", tile_properties_id),
+                24.0,
+                75.0,
+                22.0,
+                WHITE,
+            );
             if tile_properties_id < tileset::FIRST_NATIVE {
                 tile(&tex, tile_properties_id as u8, 24.0, 92.0, 96.0);
-            } else if let Some((atlas, atlas_tex)) = extension.as_ref().zip(extension_tex.as_ref()) {
+            } else if let Some((atlas, atlas_tex)) = extension.as_ref().zip(extension_tex.as_ref())
+            {
                 extension_tile(atlas, atlas_tex, tile_properties_id, 24.0, 92.0, 96.0);
             }
             let p = &mut tile_properties_draft;
-            draw_text("Collision (independent of rendering)", 150.0, 108.0, 19.0, GREEN);
+            draw_text(
+                "Collision (independent of rendering)",
+                150.0,
+                108.0,
+                19.0,
+                GREEN,
+            );
             for (i, name) in ["Inherit", "Passable", "Solid"].iter().enumerate() {
-                if button(150.0 + i as f32 * 115.0, 120.0, 110.0, name, p.collision == i as u8) {
+                if button(
+                    150.0 + i as f32 * 115.0,
+                    120.0,
+                    110.0,
+                    name,
+                    p.collision == i as u8,
+                ) {
                     p.collision = i as u8;
                 }
             }
             draw_text("Rendering order", 150.0, 181.0, 19.0, GREEN);
             for (i, name) in ["Normal", "Below ships", "Above ships"].iter().enumerate() {
-                if button(150.0 + i as f32 * 115.0, 193.0, 110.0, name, p.order == i as u8) {
+                if button(
+                    150.0 + i as f32 * 115.0,
+                    193.0,
+                    110.0,
+                    name,
+                    p.order == i as u8,
+                ) {
                     p.order = i as u8;
                 }
             }
@@ -713,22 +819,36 @@ async fn main() {
             if button(72.0, 246.0, 42.0, "+", false) {
                 p.opacity = p.opacity.saturating_add(step);
             }
-            draw_text(format!("Opacity {}%", u16::from(p.opacity) * 100 / 255), 128.0, 267.0, 19.0, WHITE);
+            draw_text(
+                format!("Opacity {}%", u16::from(p.opacity) * 100 / 255),
+                128.0,
+                267.0,
+                19.0,
+                WHITE,
+            );
             if button(24.0, 284.0, 42.0, "-", false) {
                 p.material = p.material.saturating_sub(1);
             }
             if button(72.0, 284.0, 42.0, "+", false) {
                 p.material = p.material.saturating_add(1);
             }
-            draw_text(format!("Material group {}", p.material), 128.0, 305.0, 19.0, WHITE);
+            draw_text(
+                format!("Material group {}", p.material),
+                128.0,
+                305.0,
+                19.0,
+                WHITE,
+            );
             if button(24.0, 336.0, 150.0, "Reset to default", false) {
                 *p = tileset::Properties::default();
             }
             if button(184.0, 336.0, 95.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
                 tile_properties_open = false;
-            } else if button(289.0, 336.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter) {
+            } else if button(289.0, 336.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter)
+            {
                 if extension.is_none() && !doc.metadata().tileset.is_empty() {
-                    status = "Associated tileset is missing; load it before editing properties".into();
+                    status =
+                        "Associated tileset is missing; load it before editing properties".into();
                 } else {
                     let atlas = extension.get_or_insert_with(tileset::Extension::default);
                     match tileset_history.properties(atlas, tile_properties_id, *p) {
@@ -740,8 +860,20 @@ async fn main() {
                     }
                 }
             }
-            draw_text("Properties apply to every instance of the tile ID in this arena.", 24.0, 400.0, 17.0, LIGHTGRAY);
-            draw_text("Collision and rendering order are authoring data until engine integration.", 24.0, 425.0, 17.0, LIGHTGRAY);
+            draw_text(
+                "Properties apply to every instance of the tile ID in this arena.",
+                24.0,
+                400.0,
+                17.0,
+                LIGHTGRAY,
+            );
+            draw_text(
+                "Collision and rendering order are authoring data until engine integration.",
+                24.0,
+                425.0,
+                17.0,
+                LIGHTGRAY,
+            );
             draw_text(status.as_str(), 24.0, 463.0, 17.0, GREEN);
             next_frame().await;
             continue;
@@ -1061,7 +1193,18 @@ async fn main() {
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
-                let (other_doc, other_tex, other_save, other_root, other_graphics, other_extension, other_extension_tex, other_loaded_path, other_override, other_tileset_history) = other;
+                let (
+                    other_doc,
+                    other_tex,
+                    other_save,
+                    other_root,
+                    other_graphics,
+                    other_extension,
+                    other_extension_tex,
+                    other_loaded_path,
+                    other_override,
+                    other_tileset_history,
+                ) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
@@ -1130,14 +1273,26 @@ async fn main() {
             continue;
         }
         if button(886.0, 56.0, 138.0, "Tile properties", false) && !preview && can_save {
-            let id = if layer == 0 { u16::from(selected) } else { native_id };
-            if (1..=190).contains(&id) || extension.as_ref().is_some_and(|atlas| atlas.rect(id).is_some()) {
+            let id = if layer == 0 {
+                u16::from(selected)
+            } else {
+                native_id
+            };
+            if (1..=190).contains(&id)
+                || extension
+                    .as_ref()
+                    .is_some_and(|atlas| atlas.rect(id).is_some())
+            {
                 doc.end_stroke();
                 brush_active = false;
                 last_brush = None;
                 graphics.cancel_tools();
                 tile_properties_id = id;
-                tile_properties_draft = extension.as_ref().and_then(|atlas| atlas.properties.get(&id)).copied().unwrap_or_default();
+                tile_properties_draft = extension
+                    .as_ref()
+                    .and_then(|atlas| atlas.properties.get(&id))
+                    .copied()
+                    .unwrap_or_default();
                 tile_properties_open = true;
                 next_frame().await;
                 continue;
