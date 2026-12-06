@@ -989,6 +989,7 @@ mod tests {
             description: "A station".into(),
             revision: "1.0".into(),
             tileset: "tiles/station.etz".into(),
+            graphics: "graphics/station.egfx".into(),
             objects: vec!["objects/gate.eob".into()],
         };
         doc.update_metadata(metadata.clone()).unwrap();
