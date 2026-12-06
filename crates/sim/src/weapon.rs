@@ -912,7 +912,8 @@ mod tests {
         let mut map = TileMap::empty();
         let mut rows = [0; 16];
         rows[8] = 1 << 8;
-        map.set_native_collision(10, 10, NativeCollision(rows)).unwrap();
+        map.set_native_collision(10, 10, NativeCollision(rows))
+            .unwrap();
         let mut weapon = Weapon {
             kind: bullet(0),
             x: 164 * UNITS_PER_PIXEL,
@@ -924,7 +925,10 @@ mod tests {
             remaining_ticks: 100,
             age: 1,
         };
-        assert!(matches!(integrate(&map, &mut weapon, 0), Outcome::WallExplosion));
+        assert!(matches!(
+            integrate(&map, &mut weapon, 0),
+            Outcome::WallExplosion
+        ));
         assert_eq!(weapon.x, 164 * UNITS_PER_PIXEL);
         weapon.y = 164 * UNITS_PER_PIXEL;
         weapon.vx = 10 * UNITS_PER_PIXEL;
