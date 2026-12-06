@@ -235,6 +235,32 @@ impl TileMap {
         Ok(())
     }
 
+    /// Add a solid native contribution without discarding an existing
+    /// explicit passable override or freezing dynamic legacy objects.
+    pub fn add_native_collision(
+        &mut self,
+        x: i64,
+        y: i64,
+        mask: NativeCollision,
+    ) -> Result<(), &'static str> {
+        if !(0..self.native_edge).contains(&x) || !(0..self.native_edge).contains(&y) {
+            return Err("Native collision outside arena");
+        }
+        let i = Self::index(x, y).ok_or("Native collision outside map")?;
+        if matches!(self.tiles[i], 162..=169 | 191..=255) {
+            return Err("Native collision overlaps a legacy door or special tile");
+        }
+        let base = self.native_collision.get(&i).copied().unwrap_or_else(|| {
+            if tile_is_solid(self.tiles[i]) {
+                NativeCollision::SOLID
+            } else {
+                NativeCollision::PASSABLE
+            }
+        });
+        self.native_collision.insert(i, base.union(mask));
+        Ok(())
+    }
+
     pub fn has_native_collision(&self) -> bool {
         !self.native_collision.is_empty() || self.native_edge != MAP_TILES
     }
