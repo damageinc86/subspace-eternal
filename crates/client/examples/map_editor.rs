@@ -67,6 +67,22 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 8]> {
         .then_some(values)
 }
 
+// Compare the serialized assets, including edits that do not touch map tiles.
+#[derive(PartialEq, Eq)]
+struct AssetSnapshot {
+    tileset: Result<Option<Vec<u8>>, &'static str>,
+    graphics: Result<Option<Vec<u8>>, String>,
+}
+
+impl AssetSnapshot {
+    fn capture(atlas: Option<&tileset::Extension>, graphics: &graphics_browser::Browser) -> Self {
+        Self {
+            tileset: atlas.map(tileset::Extension::encode).transpose(),
+            graphics: graphics.arena_payload(),
+        }
+    }
+}
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let r = Rect::new(x, y, w, 28.0);
     let (mx, my) = mouse_position();
@@ -820,6 +836,10 @@ async fn main() {
             Err(e) => format!("EGFX unavailable: {e}; recover package before saving"),
         };
     }
+    let mut saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
+    let mut previous_saved_assets =
+        AssetSnapshot::capture(None, &graphics_browser::Browser::default());
+    let mut initial_asset_load = true;
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let associated = &doc.metadata().tileset;
@@ -867,6 +887,11 @@ async fn main() {
                     Err(e) => status = format!("Tileset {} unavailable: {e}", path.display()),
                 }
             }
+        }
+
+        if initial_asset_load {
+            saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
+            initial_asset_load = false;
         }
 
         if let Some(draft) = &mut pixel_draft {
@@ -2176,6 +2201,10 @@ async fn main() {
             anchor = None;
             previous_view = (origin, size);
             previous_saved_map = std::mem::take(&mut saved_map);
+            previous_saved_assets = std::mem::replace(
+                &mut saved_assets,
+                AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+            );
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -2225,6 +2254,7 @@ async fn main() {
                 status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                     Ok(()) => {
                         saved_map = doc.encode_native();
+                        saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
                         format!("Saved legacy {}", target.display())
                     }
                     Err(e) => e,
@@ -2241,6 +2271,7 @@ async fn main() {
                 ) {
                     Ok(()) => {
                         saved_map = doc.encode_native();
+                        saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
                         format!("Saved {}", target.display())
                     }
                     Err(e) => e,
@@ -2661,6 +2692,8 @@ async fn main() {
                             Ok(message) => {
                                 status = message;
                                 saved_map = doc.encode_native();
+                                saved_assets =
+                                    AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 native_source = Some(target);
                                 save_as_path = None;
                                 file_menu_open = false;
@@ -2680,6 +2713,8 @@ async fn main() {
                         status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                             Ok(()) => {
                                 saved_map = doc.encode_native();
+                                saved_assets =
+                                    AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 format!("Saved legacy {}", target.display())
                             }
                             Err(e) => e,
@@ -2697,6 +2732,8 @@ async fn main() {
                         ) {
                             Ok(()) => {
                                 saved_map = doc.encode_native();
+                                saved_assets =
+                                    AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 format!("Saved {}", target.display())
                             }
                             Err(e) => e,
@@ -2737,6 +2774,9 @@ async fn main() {
                                     "Updated {}: {count} upgraded tile shapes",
                                     target.display()
                                 );
+                                saved_map = doc.encode_native();
+                                saved_assets =
+                                    AssetSnapshot::capture(extension.as_ref(), &graphics);
                                 native_source = Some(target);
                                 file_menu_open = false;
                             }
@@ -2984,7 +3024,9 @@ async fn main() {
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-        let tab_name = if doc.encode_native() != saved_map {
+        let tab_name = if doc.encode_native() != saved_map
+            || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets
+        {
             format!("{tab_name} *")
         } else {
             tab_name.into_owned()
@@ -3003,7 +3045,9 @@ async fn main() {
                 .or(other.10.as_ref())
                 .and_then(|p| p.file_name())
                 .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-            let name = if other.0.encode_native() != previous_saved_map {
+            let name = if other.0.encode_native() != previous_saved_map
+                || AssetSnapshot::capture(other.5.as_ref(), &other.4) != previous_saved_assets
+            {
                 format!("{name} *")
             } else {
                 name.into_owned()
@@ -3308,6 +3352,10 @@ async fn main() {
             workspace_changed = true;
             previous_view = (origin, size);
             previous_saved_map = std::mem::take(&mut saved_map);
+            previous_saved_assets = std::mem::replace(
+                &mut saved_assets,
+                AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+            );
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -3373,6 +3421,7 @@ async fn main() {
                 ));
                 anchor = None;
                 std::mem::swap(&mut saved_map, &mut previous_saved_map);
+                std::mem::swap(&mut saved_assets, &mut previous_saved_assets);
                 std::mem::swap(&mut previous_view.0, &mut origin);
                 std::mem::swap(&mut previous_view.1, &mut size);
             }
@@ -4140,6 +4189,10 @@ async fn main() {
                     workspace_changed = true;
                     previous_view = (origin, size);
                     previous_saved_map = std::mem::take(&mut saved_map);
+                    previous_saved_assets = std::mem::replace(
+                        &mut saved_assets,
+                        AssetSnapshot::capture(None, &graphics_browser::Browser::default()),
+                    );
                     previous_doc = Some((
                         doc,
                         tex.clone(),
