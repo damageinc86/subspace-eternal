@@ -268,7 +268,7 @@ impl Game {
         if dx != 0 || dy != 0 {
             self.watched = None;
             let step = (Self::ROAM_SPEED * dt * if fast { 2.5 } else { 1.0 }) as i64;
-            let edge = (sim::map::MAP_TILES * 16 - 1) * 1000;
+            let edge = (self.world.map.edge() * 16 - 1) * 1000;
             view.x = (view.x + i64::from(dx) * step).clamp(0, edge);
             view.y = (view.y + i64::from(dy) * step).clamp(0, edge);
         }
@@ -466,7 +466,13 @@ fn merge_pressed(a: Input, b: Input) -> Input {
 /// original rules in `sim::spawn`.)
 pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
     let r = (settings.radius_pixels() + 16) * UNITS_PER_PIXEL;
-    for ring in 0i64..512 {
+    let edge = map.edge();
+    let near = if map.has_native_collision() {
+        (near.0.clamp(0, edge - 1), near.1.clamp(0, edge - 1))
+    } else {
+        near
+    };
+    for ring in 0i64..(if map.has_native_collision() { edge } else { 512 }) {
         for dy in -ring..=ring {
             for dx in -ring..=ring {
                 if dx.abs() != ring && dy.abs() != ring {
@@ -481,7 +487,7 @@ pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
             }
         }
     }
-    Ship::spawn(settings, 512 * 16, 512 * 16)
+    Ship::spawn(settings, map.edge() * 8, map.edge() * 8)
 }
 
 #[cfg(test)]
