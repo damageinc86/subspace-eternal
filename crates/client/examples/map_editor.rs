@@ -122,8 +122,62 @@ fn convert_legacy(
     staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
     let mut map = collision::compile(doc, Some(&staged)).map_err(str::to_owned)?;
     collision::add_graphics(&mut map, doc.edge(), graphics.collision_package()?).map_err(str::to_owned)?;
-    save_arena(doc, graphics, Some(&staged), target, root)?;
+    save_arena(doc, graphics, Some(&staged), target, root, false)?;
     Ok((staged, masks.len()))
+}
+
+// Publish new, immutable sidecars before replacing the map. The old
+// map always points at its old sidecars, even if the process stops mid-save.
+fn publish_arena(
+    target: &std::path::Path,
+    sidecars: &[(PathBuf, Vec<u8>)],
+    map_bytes: &[u8],
+    replace: bool,
+) -> Result<(), String> {
+    if (replace && !target.is_file()) || (!replace && target.exists()) {
+        return Err("Arena output is missing or already exists; use Save As".into());
+    }
+    if sidecars.iter().any(|(path, _)| path.exists()) {
+        return Err("Sidecar output exists; choose an unused filename".into());
+    }
+    let mut temporary = target.as_os_str().to_os_string();
+    temporary.push(format!(".saving-{}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    let map_path = if replace { &temporary } else { target };
+    let mut written = Vec::new();
+    let result = (|| -> std::io::Result<()> {
+        for (path, bytes) in sidecars {
+            write_new(path, bytes)?;
+            written.push(path.as_path());
+        }
+        write_new(map_path, map_bytes)?;
+        written.push(map_path);
+        if replace {
+            std::fs::rename(map_path, target)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let failures: Vec<_> = written.into_iter().filter_map(|p| std::fs::remove_file(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
+        return Err(format!("Save failed: {e}; cleanup errors: {}", failures.join("; ")));
+    }
+    Ok(())
+}
+
+/// Allocate a new sidecar revision without overwriting any previous asset.
+/// Old revisions may be shared with other arenas and are never deleted.
+fn sidecar_path(target: &std::path::Path, extension: &str, replace: bool) -> Result<PathBuf, String> {
+    if !replace {
+        return Ok(target.with_extension(extension));
+    }
+    let stem = target.file_stem().and_then(|s| s.to_str()).ok_or("Invalid arena filename")?;
+    for revision in 1..=100_000 {
+        let path = target.with_file_name(format!("{stem}-r{revision}.{extension}"));
+        if !path.exists() {
+            return Ok(path);
+        }
+    }
+    Err("No free asset revision; use Save As".into())
 }
 
 fn save_arena(
@@ -132,6 +186,7 @@ fn save_arena(
     atlas: Option<&tileset::Extension>,
     target: &std::path::Path,
     root: &std::path::Path,
+    replace: bool,
 ) -> Result<(), String> {
     let mut snapshot = doc.clone();
     let mut metadata = doc.metadata().clone();
@@ -155,7 +210,7 @@ fn save_arena(
     }
     let mut sidecars = Vec::new();
     if let Some(bytes) = graphics.arena_payload()? {
-        let path = target.with_extension("egfx");
+        let path = sidecar_path(target, "egfx", replace)?;
         metadata.graphics = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -174,7 +229,7 @@ fn save_arena(
             return Err("Map uses extended tile IDs missing from the loaded tileset".into());
         }
         if atlas.requires_etz(doc.used_tile_ids()) || !atlas.collision_masks.is_empty() {
-            let path = target.with_extension("etz");
+            let path = sidecar_path(target, "etz", replace)?;
             metadata.tileset = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -182,7 +237,7 @@ fn save_arena(
                 .to_owned();
             sidecars.push((path, atlas.encode().map_err(str::to_owned)?));
         } else if !atlas.base_bmp.is_empty() {
-            let path = target.with_extension("bmp");
+            let path = sidecar_path(target, "bmp", replace)?;
             metadata.tileset = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -198,27 +253,7 @@ fn save_arena(
         );
     }
     snapshot.update_metadata(metadata).map_err(str::to_owned)?;
-    sidecars.push((target.to_path_buf(), snapshot.encode_native()));
-    if sidecars.iter().any(|(path, _)| path.exists()) {
-        return Err("Arena or sidecar output exists; choose an unused filename".into());
-    }
-    let mut written = Vec::new();
-    for (path, bytes) in &sidecars {
-        if let Err(e) = write_new(path, bytes) {
-            let mut failures = Vec::new();
-            for prior in written {
-                if let Err(cleanup) = std::fs::remove_file(prior) {
-                    failures.push(cleanup.to_string());
-                }
-            }
-            return Err(format!(
-                "Save failed at {}: {e}; cleanup errors: {}",
-                path.display(),
-                failures.join("; ")
-            ));
-        }
-        written.push(path);
-    }
+    publish_arena(target, &sidecars, &snapshot.encode_native(), replace)?;
     graphics.mark_arena_saved();
     Ok(())
 }
@@ -446,6 +481,7 @@ async fn main() {
         can_save && !native_input && !blueprint_input
             && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lvl"))
     }).cloned();
+    let mut native_source = source.as_ref().filter(|_| can_save && native_input).cloned();
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
     let mut origin = (0i32, 0i32);
@@ -1874,6 +1910,7 @@ async fn main() {
                 extension_override.take(),
                 std::mem::take(&mut tileset_history),
                 legacy_source.take(),
+                native_source.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -1896,14 +1933,20 @@ async fn main() {
                 doc.redo();
             }
         }
-        if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
-            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) || legacy_source.is_none() {
+        if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview && !file_menu_open {
+            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) || (legacy_source.is_none() && native_source.is_none()) {
                 save_as_path = Some(output.with_extension("elvl").to_string_lossy().into_owned());
                 file_menu_open = true;
             } else if let Some(target) = legacy_source.as_ref() {
                 doc.end_stroke();
                 status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                     Ok(()) => format!("Saved legacy {}", target.display()),
+                    Err(e) => e,
+                };
+            } else if let Some(target) = native_source.as_ref() {
+                doc.end_stroke();
+                status = match save_arena(&doc, &mut graphics, extension.as_ref(), target, &asset_root, true) {
+                    Ok(()) => format!("Saved {}", target.display()),
                     Err(e) => e,
                 };
             }
@@ -1936,11 +1979,12 @@ async fn main() {
                                 format!("Saved {} with {count} upgraded tile shapes", target.display())
                             })
                         } else {
-                            save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root).map(|()| format!("Saved {}", target.display()))
+                            save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root, false).map(|()| format!("Saved {}", target.display()))
                         };
                         match result {
                             Ok(message) => {
                                 status = message;
+                                native_source = Some(target);
                                 save_as_path = None;
                                 file_menu_open = false;
                             }
@@ -1956,6 +2000,13 @@ async fn main() {
                         doc.end_stroke();
                         status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
                             Ok(()) => format!("Saved legacy {}", target.display()),
+                            Err(e) => e,
+                        };
+                        file_menu_open = false;
+                    } else if let Some(target) = native_source.as_ref() {
+                        doc.end_stroke();
+                        status = match save_arena(&doc, &mut graphics, extension.as_ref(), target, &asset_root, true) {
+                            Ok(()) => format!("Saved {}", target.display()),
                             Err(e) => e,
                         };
                         file_menu_open = false;
@@ -1977,6 +2028,7 @@ async fn main() {
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
                                 status = format!("Updated {}: {count} upgraded tile shapes", target.display());
+                                native_source = Some(target);
                                 file_menu_open = false;
                             }
                             Err(e) => status = format!("Update failed: {e}; source unchanged"),
@@ -2065,6 +2117,7 @@ async fn main() {
                 extension_override.take(),
                 std::mem::take(&mut tileset_history),
                 legacy_source.take(),
+                native_source.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -2097,6 +2150,7 @@ async fn main() {
                     other_override,
                     other_tileset_history,
                     other_legacy_source,
+                    other_native_source,
                 ) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
@@ -2110,6 +2164,7 @@ async fn main() {
                     std::mem::replace(&mut extension_override, other_override),
                     std::mem::replace(&mut tileset_history, other_tileset_history),
                     std::mem::replace(&mut legacy_source, other_legacy_source),
+                    std::mem::replace(&mut native_source, other_native_source),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -2850,6 +2905,7 @@ async fn main() {
                         extension_override.take(),
                         std::mem::take(&mut tileset_history),
                 legacy_source.take(),
+                native_source.take(),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
