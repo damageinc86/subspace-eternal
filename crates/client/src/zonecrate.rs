@@ -88,6 +88,12 @@ pub fn write(c: &ZoneCrate) -> String {
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
     let tiles = lib.arena_map(&c.map)?;
+    check_with_map(c, lib, &tiles)
+}
+
+/// Reuse the validated snapshot actually entering the world rather than
+/// opening its sidecars again between validation and gameplay.
+pub fn check_with_map(c: &ZoneCrate, lib: &Library, tiles: &sim::map::TileMap) -> Result<(), String> {
     if !lib.ships.contains_key(&c.ships) {
         return Err(format!("ship settings \"{}\" are missing", c.ships));
     }
@@ -98,7 +104,7 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
             .map(sim::settings::ShipSettings::radius_pixels)
             .max()
             .unwrap_or(14);
-        crate::native_arena::NativeArena::check_spawn(&tiles, radius)?;
+        crate::native_arena::NativeArena::check_spawn(tiles, radius)?;
     }
     let mode = lib.mode(&c.mode)?;
     if let Some(g) = &mode.graphics {
