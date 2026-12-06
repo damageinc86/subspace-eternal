@@ -2051,72 +2051,169 @@ async fn main() {
         }
         if object_workspace {
             clear_background(PANEL);
-            draw_text("ETERNAL OBJECTS / CONSTRUCTION LIBRARY", 24.0, 40.0, 27.0, GREEN);
-            draw_text("Capture all four tile layers, load a reusable EOB, or place it on the map.", 24.0, 72.0, 18.0, WHITE);
+            draw_text(
+                "ETERNAL OBJECTS / CONSTRUCTION LIBRARY",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
+            draw_text(
+                "Capture all four tile layers, load a reusable EOB, or place it on the map.",
+                24.0,
+                72.0,
+                18.0,
+                WHITE,
+            );
             while let Some(ch) = get_char_pressed() {
                 if !ch.is_control() && !ctrl && object_path.len() + ch.len_utf8() <= 4096 {
                     object_path.push(ch);
                 }
             }
-            if is_key_pressed(KeyCode::Backspace) { object_path.pop(); }
-            if is_key_pressed(KeyCode::Delete) { object_path.clear(); }
-            draw_rectangle_lines(24.0, 90.0, (screen_width() - 48.0).max(80.0), 32.0, 1.0, TEAL);
+            if is_key_pressed(KeyCode::Backspace) {
+                object_path.pop();
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                object_path.clear();
+            }
+            draw_rectangle_lines(
+                24.0,
+                90.0,
+                (screen_width() - 48.0).max(80.0),
+                32.0,
+                1.0,
+                TEAL,
+            );
             draw_text(&object_path, 30.0, 112.0, 18.0, WHITE);
             if button(24.0, 134.0, 156.0, "Capture selection", false) {
-                match selected_area.ok_or("Select a rectangle on the map first").and_then(|(a, b)| object::Object::capture(&doc, a, b)) {
-                    Ok(value) if !value.cells.is_empty() => { object_draft = Some(value); status = "Captured all four tile layers".into(); }
+                match selected_area
+                    .ok_or("Select a rectangle on the map first")
+                    .and_then(|(a, b)| object::Object::capture(&doc, a, b))
+                {
+                    Ok(value) if !value.cells.is_empty() => {
+                        object_draft = Some(value);
+                        status = "Captured all four tile layers".into();
+                    }
                     Ok(_) => status = "Selection contains no tiles".into(),
                     Err(e) => status = e.into(),
                 }
             }
             if button(190.0, 134.0, 100.0, "Load EOB", false) {
                 let result = (|| -> Result<object::Object, String> {
-                    let file = std::fs::File::open(PathBuf::from(object_path.trim())).map_err(|e| e.to_string())?;
+                    let file = std::fs::File::open(PathBuf::from(object_path.trim()))
+                        .map_err(|e| e.to_string())?;
                     use std::io::Read;
                     let mut bytes = Vec::new();
-                    file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                    if bytes.len() > 32 * 1024 * 1024 { return Err("Object exceeds size limit".into()); }
+                    file.take(32 * 1024 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    if bytes.len() > 32 * 1024 * 1024 {
+                        return Err("Object exceeds size limit".into());
+                    }
                     object::Object::parse(&bytes).map_err(str::to_owned)
                 })();
                 match result {
-                    Ok(value) => { object_draft = Some(value); status = "Loaded object".into(); }
+                    Ok(value) => {
+                        object_draft = Some(value);
+                        status = "Loaded object".into();
+                    }
                     Err(e) => status = format!("Load failed: {e}"),
                 }
             }
             if let Some(obj) = &mut object_draft {
                 if button(300.0, 134.0, 100.0, "Save EOB", false) {
                     status = match obj.encode().map_err(str::to_owned).and_then(|bytes| {
-                        if object_path.trim().is_empty() { return Err("Enter an object filename".into()); }
-                        write_new(&PathBuf::from(object_path.trim()).with_extension("eob"), &bytes).map_err(|e| e.to_string())
+                        if object_path.trim().is_empty() {
+                            return Err("Enter an object filename".into());
+                        }
+                        write_new(
+                            &PathBuf::from(object_path.trim()).with_extension("eob"),
+                            &bytes,
+                        )
+                        .map_err(|e| e.to_string())
                     }) {
                         Ok(()) => "Object saved; original files preserved".into(),
                         Err(e) => format!("Save failed: {e}"),
                     };
                 }
-                if button(24.0, 174.0, 100.0, "Rotate", false) { obj.rotate(); }
-                if button(134.0, 174.0, 100.0, "Mirror X", false) { obj.mirror(true); }
-                if button(244.0, 174.0, 100.0, "Mirror Y", false) { obj.mirror(false); }
-                if button(354.0, 174.0, 130.0, "Center anchor", false) { obj.anchor = (obj.width / 2, obj.height / 2); }
-                if button(494.0, 174.0, 130.0, "Corner anchor", false) { obj.anchor = (0, 0); }
+                if button(24.0, 174.0, 100.0, "Rotate", false) {
+                    obj.rotate();
+                }
+                if button(134.0, 174.0, 100.0, "Mirror X", false) {
+                    obj.mirror(true);
+                }
+                if button(244.0, 174.0, 100.0, "Mirror Y", false) {
+                    obj.mirror(false);
+                }
+                if button(354.0, 174.0, 130.0, "Center anchor", false) {
+                    obj.anchor = (obj.width / 2, obj.height / 2);
+                }
+                if button(494.0, 174.0, 130.0, "Corner anchor", false) {
+                    obj.anchor = (0, 0);
+                }
                 let scale = (360.0 / f32::from(obj.width.max(obj.height))).min(24.0);
-                let bounds = Rect::new(24.0, 250.0, f32::from(obj.width) * scale, f32::from(obj.height) * scale);
-                draw_text(format!("{} x {} tiles | {} layer records | click preview to set anchor", obj.width, obj.height, obj.cells.len()), 24.0, 231.0, 18.0, WHITE);
+                let bounds = Rect::new(
+                    24.0,
+                    250.0,
+                    f32::from(obj.width) * scale,
+                    f32::from(obj.height) * scale,
+                );
+                draw_text(
+                    format!(
+                        "{} x {} tiles | {} layer records | click preview to set anchor",
+                        obj.width,
+                        obj.height,
+                        obj.cells.len()
+                    ),
+                    24.0,
+                    231.0,
+                    18.0,
+                    WHITE,
+                );
                 draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, DARKGRAY);
                 for (&(layer, (x, y)), &id) in &obj.cells {
-                    let rect = Rect::new(bounds.x + f32::from(x) * scale, bounds.y + f32::from(y) * scale, scale, scale);
+                    let rect = Rect::new(
+                        bounds.x + f32::from(x) * scale,
+                        bounds.y + f32::from(y) * scale,
+                        scale,
+                        scale,
+                    );
                     if layer == 3 {
-                        draw_rectangle(rect.x, rect.y, scale, scale, Color::new(1.0, 0.2, 0.1, 0.5));
+                        draw_rectangle(
+                            rect.x,
+                            rect.y,
+                            scale,
+                            scale,
+                            Color::new(1.0, 0.2, 0.1, 0.5),
+                        );
                     } else {
-                        visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, rect, None);
+                        visual_tile(
+                            &tex,
+                            extension.as_ref(),
+                            extension_tex.as_ref(),
+                            id,
+                            rect,
+                            None,
+                        );
                     }
                 }
                 let (mx, my) = mouse_position();
                 if is_mouse_button_pressed(MouseButton::Left) && bounds.contains(vec2(mx, my)) {
-                    obj.anchor = (((mx - bounds.x) / scale) as u16, ((my - bounds.y) / scale) as u16);
+                    obj.anchor = (
+                        ((mx - bounds.x) / scale) as u16,
+                        ((my - bounds.y) / scale) as u16,
+                    );
                     obj.anchor.0 = obj.anchor.0.min(obj.width - 1);
                     obj.anchor.1 = obj.anchor.1.min(obj.height - 1);
                 }
-                draw_rectangle_lines(bounds.x + f32::from(obj.anchor.0) * scale, bounds.y + f32::from(obj.anchor.1) * scale, scale, scale, 2.0, YELLOW);
+                draw_rectangle_lines(
+                    bounds.x + f32::from(obj.anchor.0) * scale,
+                    bounds.y + f32::from(obj.anchor.1) * scale,
+                    scale,
+                    scale,
+                    2.0,
+                    YELLOW,
+                );
                 if button(634.0, 174.0, 130.0, "Place object", false) {
                     match obj.check_atlas(extension.as_ref()) {
                         Ok(()) => {
@@ -2132,7 +2229,13 @@ async fn main() {
             if button(410.0, 134.0, 100.0, "Close", false) || is_key_pressed(KeyCode::Escape) {
                 object_workspace = false;
             }
-            draw_text(&status, 24.0, (screen_height() - 24.0).max(630.0), 18.0, GREEN);
+            draw_text(
+                &status,
+                24.0,
+                (screen_height() - 24.0).max(630.0),
+                18.0,
+                GREEN,
+            );
             next_frame().await;
             continue;
         }
@@ -2358,7 +2461,16 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if !preview && can_save && button((screen_width() - 250.0).max(500.0), 12.0, 150.0, "Eternal Objects", object_placing) {
+        if !preview
+            && can_save
+            && button(
+                (screen_width() - 250.0).max(500.0),
+                12.0,
+                150.0,
+                "Eternal Objects",
+                object_placing,
+            )
+        {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -3313,16 +3425,23 @@ async fn main() {
         }
         if object_placing && !preview && can_save && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(obj) = &object_draft {
-                let target = ((origin.0 + ((mouse.0 - left) / size) as i32) as u16, (origin.1 + ((mouse.1 - top) / size) as i32) as u16);
+                let target = (
+                    (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
+                    (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
+                );
                 if clicked && !ctrl {
-                    status = match obj.check_atlas(extension.as_ref()).and_then(|()| obj.stamp(&mut doc, target)) {
+                    status = match obj
+                        .check_atlas(extension.as_ref())
+                        .and_then(|()| obj.stamp(&mut doc, target))
+                    {
                         Ok(()) => "Object stamped on all layers; Ctrl+Z undoes the stamp".into(),
                         Err(e) => e.into(),
                     };
                 }
             }
         }
-        if !object_placing && !graphics.editing
+        if !object_placing
+            && !graphics.editing
             && !graphics.placing
             && canvas.contains(vec2(mouse.0, mouse.1))
             && can_save
@@ -3685,13 +3804,41 @@ async fn main() {
         }
         if object_placing && !preview && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(obj) = &object_draft {
-                let target = ((origin.0 + ((mouse.0 - left) / size) as i32) as u16, (origin.1 + ((mouse.1 - top) / size) as i32) as u16);
+                let target = (
+                    (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
+                    (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
+                );
                 if let Some((ox, oy)) = obj.origin(target, doc.edge()) {
                     for (&(layer, (x, y)), &id) in &obj.cells {
-                        let rect = Rect::new(left + (i32::from(ox + x) - origin.0) as f32 * size, top + (i32::from(oy + y) - origin.1) as f32 * size, size, size);
-                        if rect.x >= canvas.x && rect.y >= canvas.y && rect.x + size <= canvas.x + canvas.w && rect.y + size <= canvas.y + canvas.h {
-                            if layer == 3 { draw_rectangle(rect.x, rect.y, size, size, Color::new(1.0, 0.2, 0.1, 0.5)); }
-                            else { visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, rect, None); }
+                        let rect = Rect::new(
+                            left + (i32::from(ox + x) - origin.0) as f32 * size,
+                            top + (i32::from(oy + y) - origin.1) as f32 * size,
+                            size,
+                            size,
+                        );
+                        if rect.x >= canvas.x
+                            && rect.y >= canvas.y
+                            && rect.x + size <= canvas.x + canvas.w
+                            && rect.y + size <= canvas.y + canvas.h
+                        {
+                            if layer == 3 {
+                                draw_rectangle(
+                                    rect.x,
+                                    rect.y,
+                                    size,
+                                    size,
+                                    Color::new(1.0, 0.2, 0.1, 0.5),
+                                );
+                            } else {
+                                visual_tile(
+                                    &tex,
+                                    extension.as_ref(),
+                                    extension_tex.as_ref(),
+                                    id,
+                                    rect,
+                                    None,
+                                );
+                            }
                             draw_rectangle_lines(rect.x, rect.y, size, size, 1.0, TEAL);
                         }
                     }
