@@ -56,42 +56,70 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn save_arena(doc: &Document, graphics: &mut graphics_browser::Browser, target: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+fn save_arena(
+    doc: &Document,
+    graphics: &mut graphics_browser::Browser,
+    atlas: Option<&tileset::Extension>,
+    target: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<(), String> {
     let mut snapshot = doc.clone();
     let mut metadata = doc.metadata().clone();
-    // Other asset types are not yet packaged automatically; refuse to create
-    // a broken relative reference when exporting to another directory.
-    if !metadata.tileset.is_empty() || !metadata.objects.is_empty() {
-        let source_root = std::fs::canonicalize(if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root }).map_err(|e| e.to_string())?;
+    if !metadata.objects.is_empty() {
+        let source_root = std::fs::canonicalize(if root.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            root
+        }).map_err(|e| e.to_string())?;
         let dest_root = std::fs::canonicalize(target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."))).map_err(|e| e.to_string())?;
         if source_root != dest_root {
-            return Err("Tileset/object dependencies must remain in the same directory until asset packaging is implemented".into());
+            return Err("Object dependencies must remain in the same directory until asset packaging is implemented".into());
         }
     }
-    let payload = graphics.arena_payload()?;
-    let sidecar = if payload.is_some() {
+    let mut sidecars = Vec::new();
+    if let Some(bytes) = graphics.arena_payload()? {
         let path = target.with_extension("egfx");
         metadata.graphics = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid EGFX filename")?.to_owned();
-        Some(path)
+        sidecars.push((path, bytes));
     } else {
         metadata.graphics.clear();
-        None
-    };
-    snapshot.update_metadata(metadata).map_err(str::to_owned)?;
-    let map = snapshot.encode_native();
-    if target.exists() {
-        return Err("Map output already exists; choose an unused filename".into());
     }
-    if let (Some(path), Some(bytes)) = (&sidecar, &payload) {
-        write_new(path, bytes).map_err(|e| format!("EGFX save failed: {e}"))?;
-    }
-    if let Err(e) = write_new(target, &map) {
-        if let Some(path) = &sidecar {
-            if let Err(cleanup) = std::fs::remove_file(path) {
-                return Err(format!("Map save failed: {e}; new sidecar cleanup failed: {cleanup}"));
-            }
+    let has_extended_ids = doc.used_tile_ids().any(|id| id >= tileset::FIRST_NATIVE);
+    if let Some(atlas) = atlas {
+        if doc.used_tile_ids().any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none()) {
+            return Err("Map uses extended tile IDs missing from the loaded tileset".into());
         }
-        return Err(format!("Map save failed: {e}"));
+        if atlas.requires_etz(doc.used_tile_ids()) {
+            let path = target.with_extension("etz");
+            metadata.tileset = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid ETZ filename")?.to_owned();
+            sidecars.push((path, atlas.encode().map_err(str::to_owned)?));
+        } else if !atlas.base_bmp.is_empty() {
+            let path = target.with_extension("bmp");
+            metadata.tileset = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid BMP filename")?.to_owned();
+            sidecars.push((path, atlas.base_bmp.clone()));
+        } else {
+            metadata.tileset.clear();
+        }
+    } else if has_extended_ids || !metadata.tileset.is_empty() {
+        return Err("Required tileset unavailable; load the correct BMP or ETZ before saving".into());
+    }
+    snapshot.update_metadata(metadata).map_err(str::to_owned)?;
+    sidecars.push((target.to_path_buf(), snapshot.encode_native()));
+    if sidecars.iter().any(|(path, _)| path.exists()) {
+        return Err("Arena or sidecar output exists; choose an unused filename".into());
+    }
+    let mut written = Vec::new();
+    for (path, bytes) in &sidecars {
+        if let Err(e) = write_new(path, bytes) {
+            let mut failures = Vec::new();
+            for prior in written {
+                if let Err(cleanup) = std::fs::remove_file(prior) {
+                    failures.push(cleanup.to_string());
+                }
+            }
+            return Err(format!("Save failed at {}: {e}; cleanup errors: {}", path.display(), failures.join("; ")));
+        }
+        written.push(path);
     }
     graphics.mark_arena_saved();
     Ok(())
@@ -327,23 +355,35 @@ async fn main() {
             extension_tex = None;
             loaded_path = requested_path;
             extension_row = 0;
+            tex = texture(&doc.encode());
             if let Some(path) = &loaded_path {
                 match std::fs::read(path)
                     .map_err(|e| e.to_string())
-                    .and_then(|bytes| tileset::Extension::parse(&bytes).map_err(str::to_owned))
+                    .and_then(|bytes| {
+                        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
+                            tileset::Extension::from_bmp(bytes).map_err(str::to_owned)
+                        } else {
+                            tileset::Extension::parse(&bytes).map_err(str::to_owned)
+                        }
+                    })
                 {
                     Ok(atlas) => {
-                        let texture = Texture2D::from_rgba8(
-                            tileset::COLUMNS * tileset::TILE,
-                            atlas.rows * tileset::TILE,
-                            &atlas.pixels,
-                        );
-                        texture.set_filter(FilterMode::Nearest);
-                        extension_tex = Some(texture);
+                        if !atlas.base_bmp.is_empty() {
+                            tex = texture(&atlas.base_bmp);
+                        }
+                        if atlas.rows > 0 {
+                            let texture = Texture2D::from_rgba8(
+                                tileset::COLUMNS * tileset::TILE,
+                                atlas.rows * tileset::TILE,
+                                &atlas.pixels,
+                            );
+                            texture.set_filter(FilterMode::Nearest);
+                            extension_tex = Some(texture);
+                        }
                         extension = Some(atlas);
-                        status = format!("Loaded ETZ {}", path.display());
+                        status = format!("Loaded tileset {}", path.display());
                     }
-                    Err(e) => status = format!("ETZ {} unavailable: {e}", path.display()),
+                    Err(e) => status = format!("Tileset {} unavailable: {e}", path.display()),
                 }
             }
         }
@@ -368,7 +408,7 @@ async fn main() {
                 ("Author", &mut draft.author, 255),
                 ("Description", &mut draft.description, 4096),
                 ("Revision", &mut draft.revision, 255),
-                ("Tileset (.etz)", &mut draft.tileset, 255),
+                ("Tileset (.bmp / .etz)", &mut draft.tileset, 255),
                 (
                     "Objects (.eob; comma separated)",
                     &mut metadata_objects,
@@ -431,7 +471,6 @@ async fn main() {
                     Ok(()) => {
                         metadata_draft = None;
                         status = "Map properties applied".into();
-                        loaded_path = None;
                     }
                     Err(e) => status = e.into(),
                 }
@@ -552,11 +591,13 @@ async fn main() {
             let result = if legacy {
                 if graphics.has_graphics() {
                     Err("Legacy LVL export would lose Extended Graphics; save ELVL instead".into())
+                } else if extension.as_ref().is_some_and(|atlas| atlas.requires_etz(doc.used_tile_ids()) || !atlas.base_bmp.is_empty()) {
+                    Err("Legacy LVL export would lose associated tileset artwork or properties; save ELVL instead".into())
                 } else {
                     doc.legacy_export().map_err(str::to_owned).and_then(|bytes| write_new(&target, &bytes).map_err(|e| e.to_string()))
                 }
             } else {
-                save_arena(&doc, &mut graphics, &target, &asset_root)
+                save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root)
             };
             status = match result {
                 Ok(()) => format!("Saved {}", target.display()),
