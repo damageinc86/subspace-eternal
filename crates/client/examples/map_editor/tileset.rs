@@ -57,6 +57,28 @@ pub struct Material {
     pub variants: [u16; 16],
 }
 
+/// Optional pixel-resolution collision shape. Each row stores 16 bits,
+/// bit zero is the leftmost pixel. An empty mask is explicitly passable;
+/// absence inherits the tile's ordinary collision rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CollisionMask(pub [u16; 16]);
+
+impl CollisionMask {
+    pub fn solid(&self, x: usize, y: usize) -> bool {
+        x < 16 && y < 16 && self.0[y] & (1 << x) != 0
+    }
+
+    pub fn set(&mut self, x: usize, y: usize, solid: bool) {
+        if x < 16 && y < 16 {
+            if solid {
+                self.0[y] |= 1 << x;
+            } else {
+                self.0[y] &= !(1 << x);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Extension {
     pub rows: u16,
@@ -66,6 +88,7 @@ pub struct Extension {
     pub properties: BTreeMap<u16, Properties>,
     pub animations: BTreeMap<u16, Animation>,
     pub materials: BTreeMap<u16, Material>,
+    pub collision_masks: BTreeMap<u16, CollisionMask>,
 }
 
 /// Reversible atlas edits. Only appended rows or a single changed tile are
@@ -76,6 +99,11 @@ enum Edit {
         id: u16,
         before: Properties,
         after: Properties,
+    },
+    Collision {
+        id: u16,
+        before: Option<CollisionMask>,
+        after: Option<CollisionMask>,
     },
     Material {
         id: u16,
@@ -121,6 +149,20 @@ impl History {
         atlas.set_properties(id, after)?;
         if before != after {
             self.record(Edit::Properties { id, before, after });
+        }
+        Ok(())
+    }
+
+    pub fn collision_mask(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: Option<CollisionMask>,
+    ) -> Result<(), &'static str> {
+        let before = atlas.collision_masks.get(&id).copied();
+        atlas.set_collision_mask(id, after)?;
+        if before != after {
+            self.record(Edit::Collision { id, before, after });
         }
         Ok(())
     }
@@ -199,6 +241,7 @@ impl History {
             let cutoff = FIRST_NATIVE + before_rows * COLUMNS;
             if used.into_iter().any(|id| id >= cutoff)
                 || atlas.properties.keys().any(|&id| id >= cutoff)
+                || atlas.collision_masks.keys().any(|&id| id >= cutoff)
                 || atlas.animations.iter().any(|(&id, a)| id >= cutoff || a.frames.iter().any(|&frame| frame >= cutoff))
                 || atlas.materials.values().any(|m| m.variants.iter().any(|&id| id >= cutoff))
             {
@@ -223,6 +266,9 @@ impl History {
         match edit {
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
+            }
+            Edit::Collision { id, before, after } => {
+                atlas.set_collision_mask(*id, if forward { *after } else { *before })
             }
             Edit::Material { id, before, after } => {
                 atlas.set_material(*id, if forward { after.clone() } else { before.clone() })
@@ -280,7 +326,7 @@ impl Extension {
         if atlas.base_bmp.is_empty() {
             atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
         }
-        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() {
+        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() || !atlas.collision_masks.is_empty() {
             Ok(("etz", atlas.encode()?))
         } else {
             Ok(("bmp", atlas.base_bmp))
@@ -378,6 +424,18 @@ impl Extension {
         Ok(())
     }
 
+    pub fn set_collision_mask(&mut self, id: u16, value: Option<CollisionMask>) -> Result<(), &'static str> {
+        if !self.valid_tile(id) {
+            return Err("Invalid collision mask tile ID");
+        }
+        if let Some(mask) = value {
+            self.collision_masks.insert(id, mask);
+        } else {
+            self.collision_masks.remove(&id);
+        }
+        Ok(())
+    }
+
     pub fn set_material(&mut self, id: u16, value: Option<Material>) -> Result<(), &'static str> {
         if id == 0 {
             return Err("Material ID zero is reserved");
@@ -428,7 +486,7 @@ impl Extension {
 
     pub fn requires_etz(&self, used: impl IntoIterator<Item = u16>) -> bool {
         used.into_iter()
-            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id) || self.material_for_tile(id).is_some())
+            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id) || self.material_for_tile(id).is_some() || self.collision_masks.contains_key(&id))
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -439,11 +497,12 @@ impl Extension {
             || self.properties.len() > 4096
             || self.animations.len() > 4096
             || self.materials.len() > 4096
+            || self.collision_masks.len() > 4096
         {
             return Err("Invalid ETZ atlas");
         }
         let mut out = b"ETZ\0".to_vec();
-        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&5u16.to_le_bytes());
         out.extend_from_slice(&self.rows.to_le_bytes());
         out.extend_from_slice(&(self.base_bmp.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.properties.len() as u16).to_le_bytes());
@@ -483,6 +542,16 @@ impl Extension {
                 out.extend_from_slice(&tile.to_le_bytes());
             }
         }
+        out.extend_from_slice(&(self.collision_masks.len() as u16).to_le_bytes());
+        for (&id, mask) in &self.collision_masks {
+            if !self.valid_tile(id) {
+                return Err("Invalid ETZ collision mask");
+            }
+            out.extend_from_slice(&id.to_le_bytes());
+            for row in mask.0 {
+                out.extend_from_slice(&row.to_le_bytes());
+            }
+        }
         Ok(out)
     }
 
@@ -506,7 +575,7 @@ impl Extension {
                 ..Self::default()
             });
         }
-        if !matches!(version, 2..=4) || bytes.len() < 14 {
+        if !matches!(version, 2..=5) || bytes.len() < 14 {
             return Err("Unsupported ETZ version");
         }
         let bmp_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
@@ -526,6 +595,7 @@ impl Extension {
             properties: BTreeMap::new(),
             animations: BTreeMap::new(),
             materials: BTreeMap::new(),
+            collision_masks: BTreeMap::new(),
         };
         if !atlas.base_bmp.is_empty() {
             Self::from_bmp(atlas.base_bmp.clone())?;
@@ -589,6 +659,23 @@ impl Extension {
                     atlas.set_material(id, Some(Material { name, variants }))?;
                 }
             }
+            if version >= 5 {
+                let count = usize::from(read_u16(&mut rest)?);
+                if count > 4096 {
+                    return Err("Too many ETZ collision masks");
+                }
+                for _ in 0..count {
+                    let id = read_u16(&mut rest)?;
+                    if atlas.collision_masks.contains_key(&id) {
+                        return Err("Duplicate ETZ collision mask");
+                    }
+                    let mut rows = [0; 16];
+                    for row in &mut rows {
+                        *row = read_u16(&mut rest)?;
+                    }
+                    atlas.set_collision_mask(id, Some(CollisionMask(rows)))?;
+                }
+            }
             if !rest.is_empty() {
                 return Err("Unexpected ETZ trailing data");
             }
@@ -606,7 +693,7 @@ impl Extension {
 }
 
 fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
-    let data = rest.get(..2).ok_or("Truncated ETZ animation")?;
+    let data = rest.get(..2).ok_or("Truncated ETZ record")?;
     *rest = &rest[2..];
     Ok(u16::from_le_bytes(data.try_into().unwrap()))
 }
@@ -614,6 +701,31 @@ fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_masks_preserve_shape_empty_override_and_history() {
+        let mut atlas = Extension::default();
+        let mut history = History::default();
+        let mut mask = CollisionMask::default();
+        mask.set(0, 0, true);
+        mask.set(15, 15, true);
+        mask.set(16, 0, true);
+        assert!(mask.solid(0, 0));
+        assert!(mask.solid(15, 15));
+        assert!(!mask.solid(16, 0));
+        history.collision_mask(&mut atlas, 42, Some(mask)).unwrap();
+        assert!(atlas.requires_etz([42]));
+        let parsed = Extension::parse(&atlas.encode().unwrap()).unwrap();
+        assert_eq!(parsed.collision_masks[&42], mask);
+        history.collision_mask(&mut atlas, 42, Some(CollisionMask::default())).unwrap();
+        assert!(atlas.requires_etz([42]));
+        assert!(history.undo(&mut atlas, [42]).unwrap());
+        assert_eq!(atlas.collision_masks[&42], mask);
+        assert!(history.undo(&mut atlas, [42]).unwrap());
+        assert!(!atlas.requires_etz([42]));
+        assert!(history.redo(&mut atlas).unwrap());
+        assert_eq!(atlas.collision_masks[&42], mask);
+    }
 
     #[test]
     fn explicit_material_roundtrip_and_history() {
