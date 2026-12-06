@@ -4038,7 +4038,12 @@ async fn main() {
             draw_rectangle(panel_x, top - 28.0, panel_width, 26.0, CHROME);
             if !headings.draw(
                 "TILESET / PALETTE",
-                Rect::new(panel_x + 10.0, top - 28.0, (panel_width - 20.0).max(0.0), 26.0),
+                Rect::new(
+                    panel_x + 10.0,
+                    top - 28.0,
+                    (panel_width - 20.0).max(0.0),
+                    26.0,
+                ),
                 heading_font::HeadingTone::Silver,
             ) {
                 draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
