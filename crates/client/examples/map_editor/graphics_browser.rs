@@ -896,6 +896,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arena_payload_cache_reuses_bytes_and_invalidates_on_history() {
+        let mut browser = Browser::default();
+        assert!(browser.arena_payload().unwrap().is_none());
+        browser.package.artwork.push(egfx::Artwork {
+            name: "test.png".into(),
+            png: b"\x89PNG\r\n\x1a\n".to_vec(),
+        });
+        browser.cached_payload.take();
+        let first = browser.arena_payload().unwrap().unwrap();
+        let repeated = browser.arena_payload().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let placement = egfx::Placement {
+            id: 1,
+            artwork: 0,
+            x: 10,
+            y: 20,
+            order: 0,
+            opacity: 255,
+            solid: false,
+            frames_x: 1,
+            frames_y: 1,
+            frame_time: 0,
+            legacy: None,
+            scale_x: 100,
+            scale_y: 100,
+            rotation: 0,
+        };
+        browser.package.placements.push(placement.clone());
+        browser.record(Edit {
+            index: 0,
+            before: None,
+            after: Some(placement),
+        });
+        let edited = browser.arena_payload().unwrap().unwrap();
+        assert_ne!(first, edited);
+        browser.undo();
+        assert_eq!(first, browser.arena_payload().unwrap().unwrap());
+        browser.redo();
+        assert_eq!(edited, browser.arena_payload().unwrap().unwrap());
+        browser.mark_arena_saved();
+        assert_eq!(edited, browser.arena_payload().unwrap().unwrap());
+    }
+
+    #[test]
     fn placement_history_preserves_order_and_properties() {
         let mut browser = Browser::default();
         let first = egfx::Placement {
