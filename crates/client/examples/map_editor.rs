@@ -49,7 +49,7 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let (mx, my) = mouse_position();
     let hover = r.contains(vec2(mx, my));
     let fill = if active {
-Color::new(0.10, 0.21, 0.13, 1.0)
+        Color::new(0.10, 0.21, 0.13, 1.0)
     } else if hover {
         Color::new(0.18, 0.21, 0.23, 1.0)
     } else {
@@ -703,6 +703,7 @@ async fn main() {
     let mut navigator_texture: Option<Texture2D> = None;
     let mut navigator_refresh = 0.0f64;
     let mut navigator_drag = false;
+    let mut navigator_width = 200.0f32;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2692,15 +2693,16 @@ async fn main() {
         let left = 130.0;
         let top = 180.0;
         let panel_x = (screen_width() - 414.0).max(left);
+        let mouse = mouse_position();
         let reserved = if navigator_open && !preview {
-            200.0
+            navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
             0.0
         };
         let width = (panel_x - left - 8.0 - reserved).max(0.0);
-        let nav = Rect::new(panel_x - 190.0, top + 4.0, 180.0, 180.0);
+        let nav_size = (reserved - 20.0).max(0.0);
+        let nav = Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size);
         let height = (screen_height() - top - 50.0).max(0.0);
-        let mouse = mouse_position();
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
@@ -2750,7 +2752,7 @@ async fn main() {
         }
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
-        if navigator_open && !preview && desktop_menu.is_none() {
+        if navigator_open && !preview && desktop_menu.is_none() && nav.w > 0.0 {
             if is_mouse_button_pressed(MouseButton::Left) {
                 navigator_drag = nav.contains(vec2(mouse.0, mouse.1));
             }
@@ -2815,7 +2817,7 @@ async fn main() {
                         let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
                         let sx = left + x as f32 * size;
                         let sy = top + y as f32 * size;
-        
+
                         let rect = Rect::new(sx, sy, size, size);
                         // The editable layer is independent of visibility. Collision
                         // is a diagnostic overlay, not an extra artwork layer.
@@ -2957,7 +2959,14 @@ async fn main() {
             let entries: &[&str] = match menu {
                 0 => &["Save / Save As / Convert"],
                 1 => &["Undo", "Redo"],
-                2 => &["Toggle grid", "Zoom in", "Zoom out", "Navigator"],
+                2 => &[
+                    "Toggle grid",
+                    "Zoom in",
+                    "Zoom out",
+                    "Navigator",
+                    "Larger Navigator",
+                    "Smaller Navigator",
+                ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
                 5 => &["Extended Graphics", "Tileset art", "Eternal Objects"],
@@ -2993,6 +3002,8 @@ async fn main() {
                             navigator_open = !navigator_open;
                             navigator_texture = None;
                         }
+                        (2, 4) => navigator_width = (navigator_width + 40.0).min(360.0),
+                        (2, 5) => navigator_width = (navigator_width - 40.0).max(120.0),
                         (3, n) if !preview => {
                             layer = n as u8;
                             anchor = None;
@@ -4796,9 +4807,9 @@ async fn main() {
                 texture.set_filter(FilterMode::Nearest);
                 navigator_texture = Some(texture);
             }
-            draw_rectangle(nav.x - 5.0, nav.y - 24.0, 190.0, 210.0, PANEL);
+            draw_rectangle(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0, PANEL);
             draw_text("NAVIGATOR", nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
-            draw_text("Click or drag to pan", nav.x, nav.y + 198.0, 13.0, INK);
+            draw_text("Click or drag to pan", nav.x, nav.y + nav.h + 18.0, 13.0, INK);
             if let Some(texture) = &navigator_texture {
                 draw_texture_ex(
                     texture,
