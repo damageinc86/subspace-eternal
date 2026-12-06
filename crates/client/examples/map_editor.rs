@@ -1024,6 +1024,15 @@ async fn main() {
                                             legacy_source.take(),
                                             native_source.take(),
                                         ),
+                                        std::mem::take(&mut saved_map),
+                                        std::mem::replace(
+                                            &mut saved_assets,
+                                            AssetSnapshot::capture(
+                                                None,
+                                                &graphics_browser::Browser::default(),
+                                            ),
+                                        ),
+                                        (origin, size),
                                     ),
                                 );
                                 active_tab = previous_doc.len();
