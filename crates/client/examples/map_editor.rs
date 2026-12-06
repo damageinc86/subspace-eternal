@@ -388,6 +388,7 @@ async fn main() {
             refinement_original = None;
         }
         if is_key_pressed(KeyCode::Escape) {
+            graphics.placing = false;
             preview = false;
             anchor = None;
             sector_start = None;
@@ -1316,7 +1317,10 @@ async fn main() {
                 }
             }
         }
-        if canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
+        if !preview && can_save && graphics.placing {
+            graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
+        }
+        if !graphics.placing && canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
@@ -1807,7 +1811,7 @@ async fn main() {
                 }
             }
         }
-        if !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if !graphics.placing && !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(clip) = &clipboard {
                 let x = ((mouse.0 - left) / size) as u16;
                 let y = ((mouse.1 - top) / size) as u16;
