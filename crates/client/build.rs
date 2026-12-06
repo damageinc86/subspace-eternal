@@ -34,6 +34,37 @@ fn main() {
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("licensed_art.rs");
     std::fs::write(dest, out).unwrap();
+
+    // Editor fonts use the same private artwork checkout as the hangar.
+    // Restrict embedding to the eight known sheet names.
+    let fonts = art.join("fonts");
+    println!("cargo:rerun-if-changed={}", fonts.display());
+    let mut out = String::from("pub const FILES: &[(&str, &[u8])] = &[\n");
+    for name in [
+        "shrtfont.png",
+        "hugefont.png",
+        "raptor_hangar_silver.png",
+        "raptor_hangar_green.png",
+        "raptor_hangar_gold.png",
+        "raptor_hangar_violet.png",
+        "raptor_hangar_orange.png",
+        "raptor_hangar_red.png",
+    ] {
+        let path = fonts.join(name);
+        if let Ok(path) = path.canonicalize()
+            && path.is_file()
+        {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let _ = writeln!(
+                out,
+                "    ({name:?}, include_bytes!({:?})),",
+                path.display().to_string()
+            );
+        }
+    }
+    out.push_str("];\n");
+    let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("editor_fonts.rs");
+    std::fs::write(dest, out).unwrap();
 }
 
 fn find_hangar(art: &Path) -> Option<PathBuf> {
