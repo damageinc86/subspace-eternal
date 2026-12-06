@@ -847,6 +847,7 @@ async fn main() {
     let mut palette_resize = false;
     // Back to front: Navigator, Tileset, Layers.
     let mut panel_order = [0usize, 1, 2];
+    let mut undock_pending: Option<(usize, Vec2)> = None;
     let mut inspector_width = 414.0f32;
     let mut inspector_open = true;
     let mut focus_mode = false;
@@ -3250,6 +3251,93 @@ async fn main() {
         if navigator_resize && !navigator_floating {
             navigator_width = (panel_x - mouse.0).clamp(120.0, 360.0);
         }
+        let pointer = vec2(mouse.0, mouse.1);
+        // Docked title bars become floating panels only after a deliberate drag.
+        let obscured = (show_navigator
+            && navigator_floating
+            && Rect::new(
+                navigator_position.x - 5.0,
+                navigator_position.y - 24.0,
+                navigator_width - 10.0,
+                navigator_width + 22.0,
+            )
+            .contains(pointer))
+            || (palette_open
+                && palette_floating
+                && !focus_mode
+                && Rect::new(
+                    palette_position.x,
+                    palette_position.y,
+                    20.0 + 19.0 * palette_pitch,
+                    94.0 + 14.0 * palette_pitch,
+                )
+                .contains(pointer))
+            || (layers_open
+                && layers_floating
+                && !focus_mode
+                && Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
+                    .contains(pointer));
+        if preview || focus_mode || desktop_menu.is_some()
+            || !is_mouse_button_down(MouseButton::Left)
+        {
+            undock_pending = None;
+        }
+        if !preview
+            && !focus_mode
+            && desktop_menu.is_none()
+            && !obscured
+            && !navigator_resize
+            && !inspector_resize
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            let docked_headers = [
+                (show_navigator && !navigator_floating).then(|| {
+                    Rect::new(
+                        divider_x + 5.0,
+                        top + 4.0,
+                        (panel_x - divider_x - 10.0).max(0.0),
+                        24.0,
+                    )
+                }),
+                (show_inspector && palette_open && !palette_floating)
+                    .then(|| Rect::new(panel_x + 4.0, top - 28.0, 392.0, 26.0)),
+                (show_inspector && layers_open && !layers_floating)
+                    .then(|| Rect::new(panel_x + 4.0, top, 260.0, 30.0)),
+            ];
+            if let Some(id) = docked_headers.iter().position(|rect| {
+                rect.is_some_and(|header| header.contains(pointer))
+            }) {
+                undock_pending = Some((id, pointer));
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+            }
+        }
+        if let Some((id, _)) = undock_pending.filter(|(_, start)| pointer.distance(*start) >= 8.0)
+        {
+            match id {
+                0 => {
+                    navigator_floating = true;
+                    navigator_position = pointer + vec2(-35.0, 12.0);
+                    navigator_move = Some(vec2(-35.0, 12.0));
+                }
+                1 => {
+                    palette_floating = true;
+                    palette_position = pointer + vec2(-60.0, -12.0);
+                    palette_move = Some(vec2(-60.0, -12.0));
+                }
+                2 => {
+                    layers_floating = true;
+                    layers_position = pointer + vec2(-60.0, -12.0);
+                    layers_move = Some(vec2(-60.0, -12.0));
+                }
+                _ => {}
+            }
+            let index = panel_order.iter().position(|&entry| entry == id).unwrap();
+            panel_order[index..].rotate_left(1);
+            undock_pending = None;
+            status = "Panel undocked".into();
+        }
         let reserved = if show_navigator && !navigator_floating {
             navigator_width.min((panel_x - left - 120.0).max(0.0))
         } else {
@@ -3413,7 +3501,7 @@ async fn main() {
                 nav_size,
             )
         } else {
-            Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
+            Rect::new(panel_x - reserved + 10.0, top + 28.0, nav_size, nav_size)
         };
         let show_floating_palette = palette_open && palette_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
@@ -3551,7 +3639,8 @@ async fn main() {
             && (layers_move.is_some()
                 || Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
                     .contains(vec2(mouse.0, mouse.1)));
-        let navigator_blocks_canvas = layers_resize
+        let navigator_blocks_canvas = undock_pending.is_some()
+            || layers_resize
             || palette_resize
             || navigator_resize
             || docking_panel.is_some()
