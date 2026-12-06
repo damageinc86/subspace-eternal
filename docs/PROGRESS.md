@@ -1053,3 +1053,5 @@ Owner ruling (2026-12-05): use `.ebot` for Eternal Bot files, replacing the rese
 ## Legacy collision upgrade — 2026-12-05
 
 Owner requested native collision benefits for existing LVLs without changing map structure. Added silhouette candidate scan, batch undo/redo, preview with tile-by-tile inclusion and direct non-overwriting ELVL conversion. Existing collision overrides and special legacy semantics are preserved. Custom masks trigger ETZ; no-mask conversion retains the existing BMP rules. CI and graphical verification pending.
+
+- Owner refinement: replaced the collision-specific review wizard with a single **Update .lvl to .elvl** main-toolbar action. Automatically upgrade the full ordinary wall palette, including unused angled tiles; save an ELVL and associated ETZ when custom masks exist, otherwise BMP. Preserve original files and enable all native editing capabilities without requiring further edits. CI verification pending.
