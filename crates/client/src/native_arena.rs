@@ -175,7 +175,9 @@ impl NativeArena {
     /// without runtime semantics remain explicitly gated.
     pub fn check_playable(&self) -> Result<(), String> {
         if self.atlas.as_ref().is_some_and(|atlas| {
-            self.document.used_tile_ids().any(|id| atlas.behaviors.contains_key(&id))
+            self.document
+                .used_tile_ids()
+                .any(|id| atlas.behaviors.contains_key(&id))
         }) {
             return Err("Advanced tile behaviors require game-mode runtime support".into());
         }
