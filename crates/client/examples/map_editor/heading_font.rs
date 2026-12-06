@@ -143,6 +143,17 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
+// The uploaded Raptor PNGs originated as WebP sheets. Their black backing
+// includes near-black compression noise. Remove only that low-intensity
+// range, leaving the original visible RGB shading and existing alpha intact.
+fn clear_heading_background(image: &mut image::RgbaImage) {
+    for pixel in image.pixels_mut() {
+        if pixel.0[..3].iter().all(|&channel| channel <= 12) {
+            pixel.0[3] = 0;
+        }
+    }
+}
+
 pub struct Headings {
     sheets: [Option<Texture2D>; 6],
 }
@@ -151,11 +162,7 @@ impl Headings {
     pub fn load() -> Self {
         let sheets = HeadingTone::ALL.map(|tone| {
             let mut image = load_sheet(tone.stem(), (1257, 78))?;
-            for pixel in image.pixels_mut() {
-                if pixel.0[..3] == [0, 0, 0] {
-                    pixel.0[3] = 0;
-                }
-            }
+            clear_heading_background(&mut image);
             let texture = Texture2D::from_rgba8(1257, 78, image.as_raw());
             texture.set_filter(FilterMode::Nearest);
             Some(texture)
@@ -243,6 +250,21 @@ mod tests {
                 "{filename} contains no visible ink"
             );
         }
+    }
+
+    #[test]
+    fn heading_background_removal_preserves_visible_shading() {
+        let mut image = image::RgbaImage::from_raw(
+            4,
+            1,
+            vec![0, 0, 0, 255, 5, 12, 4, 255, 13, 6, 3, 255, 90, 70, 20, 128],
+        )
+        .unwrap();
+        clear_heading_background(&mut image);
+        assert_eq!(image.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(image.get_pixel(1, 0).0, [5, 12, 4, 0]);
+        assert_eq!(image.get_pixel(2, 0).0, [13, 6, 3, 255]);
+        assert_eq!(image.get_pixel(3, 0).0, [90, 70, 20, 128]);
     }
 
     #[test]
