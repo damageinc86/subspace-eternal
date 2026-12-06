@@ -69,7 +69,13 @@ cargo run --release -p client --example map_editor -- "C:\TestMaps\copy.lvl" "C:
 | Typography | Help > Font status | Short and Huge loaded, Raptor 6/6 |
 | Typography | Inspect menus, headings and coordinate readouts at normal and narrow window sizes | Original functional bitmap lettering; silver panel headings; green active workspace heading; no clipped text |
 | Workspace layout | Inspect at 1440 × 960 and 980 × 720 | Compact tool rail, accessible toolbar actions, selected tile preview and a Navigator that fits the available space |
-| Artwork | Open Extended Graphics, import a PNG and select its thumbnail | Selected artwork appears in the dock preview at normal window height |
+| Artwork | Click Import in Extended Graphics and select an LVZ with several embedded images | Windows opens its file picker above the editor. The first image appears in the dock. The left and right arrows cycle images and wrap around |
+| Artwork | Import PNG and EGFX using the file filter. Use Window to place the selected graphic, edit placements, or save an EGFX package | Existing graphics workflows remain accessible. At shorter window heights the compact preview is available under Window |
+| Tile properties | Select a legacy wall, fly-over tile, and a tile with an ETZ override | The read-only Properties label reports the tile type and applicable overrides |
+| Graphics imprint | Choose Fly under and SET, then Solid and SET. Drag the preview to the map and release | A single imprint appears at the drop location with the applied flight order and collision settings |
+| Map overlays | Add an entity spawn and a sector, then toggle View > View overlays | Spawn markers, sector outlines and labels show or hide together. Painted overlay-layer tiles remain visible according to their own layer control |
+| History | Paint a tile and press Ctrl+Z / Ctrl+Y. Repeat after dropping an imprint | Each shortcut undoes or redoes the edit. Ctrl+R rotates the clipboard |
+| Coordinates | Move the cursor across the map before and after panning and zooming | X and Y track the tile under the cursor and show dashes off the map |
 | Canvas | Middle-button drag, wheel zoom, Ctrl+middle tile pick | Pan, zoom and tile pick work without painting |
 | Panels | Float, overlap, drag, resize, dock and reopen Navigator, Tileset and Layers | No unintended canvas edits; correct topmost panel interaction |
 | Workspace | Restart editor after adjusting layout | Preferences restore correctly |

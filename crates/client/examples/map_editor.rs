@@ -50,20 +50,42 @@ const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 // Use the Windows common file dialog without adding a GUI dependency.
 #[cfg(target_os = "windows")]
 fn browse_map_path(initial: &str, save: bool) -> Result<Option<String>, String> {
+    let filter = if save {
+        "Eternal arena (*.elvl)|*.elvl"
+    } else {
+        "Arena maps (*.lvl;*.elvl;*.elv)|*.lvl;*.elvl;*.elv"
+    };
+    browse_file(initial, save, filter, "elvl", "Arena map")
+}
+
+#[cfg(target_os = "windows")]
+fn browse_file(
+    initial: &str,
+    save: bool,
+    filter: &str,
+    extension: &str,
+    title: &str,
+) -> Result<Option<String>, String> {
+    use std::os::windows::process::CommandExt as _;
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
 if ($env:ETERNAL_DIALOG_SAVE -eq '1') {
     $d = New-Object System.Windows.Forms.SaveFileDialog
-    $d.Filter = 'Eternal arena (*.elvl)|*.elvl'
-    $d.DefaultExt = 'elvl'
+    $d.DefaultExt = $env:ETERNAL_DIALOG_EXTENSION
     $d.AddExtension = $true
     $d.OverwritePrompt = $true
 } else {
     $d = New-Object System.Windows.Forms.OpenFileDialog
-    $d.Filter = 'Arena maps (*.lvl;*.elvl;*.elv)|*.lvl;*.elvl;*.elv'
     $d.CheckFileExists = $true
 }
-$d.FileName = $env:ETERNAL_INITIAL_FILE
+$d.Filter = $env:ETERNAL_DIALOG_FILTER
+$d.Title = $env:ETERNAL_DIALOG_TITLE
+$d.RestoreDirectory = $true
+if ([System.IO.Directory]::Exists($env:ETERNAL_INITIAL_FILE)) {
+    $d.InitialDirectory = $env:ETERNAL_INITIAL_FILE
+} else {
+    $d.FileName = $env:ETERNAL_INITIAL_FILE
+}
 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     [Console]::WriteLine($d.FileName)
@@ -71,7 +93,11 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 "#;
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .env("ETERNAL_INITIAL_FILE", initial)
+        .env("ETERNAL_DIALOG_FILTER", filter)
+        .env("ETERNAL_DIALOG_EXTENSION", extension)
+        .env("ETERNAL_DIALOG_TITLE", title)
         .env("ETERNAL_DIALOG_SAVE", if save { "1" } else { "0" })
         .output()
         .map_err(|e| e.to_string())?;
@@ -155,6 +181,22 @@ fn desktop_menu_width(window_width: f32) -> f32 {
 fn desktop_dropdown(window_width: f32, menu_x: f32) -> (f32, f32) {
     let width = (window_width - 16.0).clamp(40.0, 400.0);
     (menu_x.min((window_width - width - 8.0).max(8.0)), width)
+}
+
+fn cursor_tile(
+    pointer: Vec2,
+    canvas: Rect,
+    origin: (i32, i32),
+    tile_size: f32,
+) -> Option<document::Position> {
+    let offset = pointer - vec2(canvas.x, canvas.y);
+    if offset.x < 0.0 || offset.y < 0.0 || offset.x >= canvas.w || offset.y >= canvas.h {
+        return None;
+    }
+    Some((
+        (origin.0 + (offset.x / tile_size) as i32) as u16,
+        (origin.1 + (offset.y / tile_size) as i32) as u16,
+    ))
 }
 
 // Keep status text inside its allocated segment, including non-ASCII paths.
@@ -846,6 +888,57 @@ fn visual_tile(
 }
 
 // Integer scaling is deliberate: bitmap glyphs must retain their pixel edges.
+fn selected_tile_type(id: u16, layer: u8, atlas: Option<&tileset::Extension>) -> String {
+    let legacy_type = match id {
+        0 => "Empty",
+        162..=169 => "Door",
+        170 => "Flag",
+        171 => "Safe zone",
+        172 => "Goal",
+        173..=175 => "Fly over",
+        176..=190 => "Fly under",
+        191 => "Invisible",
+        216 | 218 => "Small asteroid",
+        217 => "Large asteroid",
+        219 => "Space station",
+        220 => "Wormhole",
+        241 => "Weapon blocker",
+        250 => "Brick",
+        _ => "",
+    };
+    if layer == 0 && !legacy_type.is_empty() {
+        return legacy_type.into();
+    }
+    if id >= tileset::FIRST_NATIVE && !atlas.is_some_and(|atlas| atlas.rect(id).is_some()) {
+        return "Unassigned tile".into();
+    }
+    let properties = atlas
+        .and_then(|a| a.properties.get(&id))
+        .copied()
+        .unwrap_or_default();
+    let collision = match atlas.and_then(|a| a.collision_masks.get(&id)) {
+        Some(mask) if mask.0 == [0; 16] => "Passable",
+        Some(mask) if mask.0 == [u16::MAX; 16] => "Solid",
+        Some(_) => "Shaped collision",
+        None => match properties.collision {
+            1 => "Passable",
+            2 => "Solid",
+            _ if layer == 3 || (layer == 0 && sim::map::tile_is_solid(id as u8)) => "Solid",
+            _ => "Passable",
+        },
+    };
+    let order = match properties.order {
+        1 => "Fly over",
+        2 => "Fly under",
+        _ => "",
+    };
+    if order.is_empty() {
+        collision.into()
+    } else {
+        format!("{order} / {collision}")
+    }
+}
+
 fn bitmap_fit(text: &str, rect: Rect, cell: (u16, u16), band: u16) -> Option<f32> {
     if text.is_empty() || band >= 8 || !text.bytes().all(|b| (32..=126).contains(&b)) {
         return None;
@@ -1192,6 +1285,7 @@ async fn main() {
     let mut sector_start: Option<(u16, u16)> = None;
     let mut sector_resize = false;
     let mut environment_view = false;
+    let mut view_overlays = false;
     let mut selected_entity: Option<u32> = None;
     let mut selected_sector: Option<u32> = None;
     let mut rename_buffer: Option<String> = None;
@@ -1479,6 +1573,8 @@ async fn main() {
             continue;
         }
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let undo_shortcut = ctrl && is_key_pressed(KeyCode::Z);
+        let redo_shortcut = ctrl && is_key_pressed(KeyCode::Y);
         let associated = &doc.metadata().tileset;
         let requested_path = if associated.is_empty() {
             extension_override.clone()
@@ -1611,10 +1707,8 @@ async fn main() {
                 .rev()
                 .collect();
             draw_text(tail, 32.0, 142.0, 17.0, WHITE);
-            let undo =
-                button(160.0, 54.0, 80.0, "Undo", false) || (ctrl && is_key_pressed(KeyCode::Z));
-            let redo =
-                button(250.0, 54.0, 80.0, "Redo", false) || (ctrl && is_key_pressed(KeyCode::Y));
+            let undo = button(160.0, 54.0, 80.0, "Undo", false) || undo_shortcut;
+            let redo = button(250.0, 54.0, 80.0, "Redo", false) || redo_shortcut;
             if undo || redo {
                 cached_tileset_dirty = None;
                 if let Some(atlas) = &mut extension {
@@ -2648,8 +2742,8 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if graphics.open {
-            graphics.frame();
+        if graphics.modal_open() {
+            graphics.modal_frame(&mut status);
             next_frame().await;
             continue;
         }
@@ -2767,6 +2861,7 @@ async fn main() {
                 && is_key_pressed(key)
             {
                 tool = mode;
+                view_overlays |= matches!(tool, 10 | 11);
                 sector_resize = false;
                 sector_start = None;
                 anchor = None;
@@ -2857,15 +2952,15 @@ async fn main() {
             can_save = true;
             status = "New blank map | use a new output filename".into();
         }
-        if !preview && ctrl && is_key_pressed(KeyCode::Z) {
-            if graphics.editing || graphics.placing {
+        if !preview && undo_shortcut {
+            if graphics.history_active(doc.content_revision()) {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
-        if !preview && ctrl && is_key_pressed(KeyCode::Y) {
-            if graphics.editing || graphics.placing {
+        if !preview && redo_shortcut {
+            if graphics.history_active(doc.content_revision()) {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -3537,11 +3632,11 @@ async fn main() {
             && !preview
             && !graphics.editing
             && tool < 10
-            && screen_height() >= graphics_dock_top + 150.0;
-        let navigator_dock_top = graphics_dock_top + 100.0;
+            && screen_height() >= graphics_dock_top + 178.0;
+        let navigator_dock_top = graphics_dock_top + 130.0;
         let navigator_dock_extent =
             (navigator_width - 20.0).min(screen_height() - navigator_dock_top - 92.0);
-        let navigator_in_inspector = show_graphics_dock && navigator_dock_extent >= 100.0;
+        let navigator_in_inspector = show_graphics_dock && navigator_dock_extent >= 84.0;
         let navigator_dock_x = panel_x + (panel_width - navigator_dock_extent) * 0.5;
         let graphics_toolbar_space = if show_graphics_dock { 153.0 } else { 0.0 };
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
@@ -4408,6 +4503,7 @@ async fn main() {
                     "Reset workspace layout",
                     "Float / dock Layers",
                     "Float / dock Tileset",
+                    "View overlays",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &TOOL_NAMES,
@@ -4416,9 +4512,13 @@ async fn main() {
                     "Tileset palette",
                     "Layers",
                     "Inspector",
-                    "Extended Graphics",
+                    "Import extended graphics...",
                     "Tileset art",
                     "Eternal Objects",
+                    "Graphics preview",
+                    "Place selected graphic",
+                    "Edit graphic placements",
+                    "Save EGFX...",
                 ],
                 _ => &["Keyboard shortcuts", "Font status"],
             };
@@ -4433,14 +4533,14 @@ async fn main() {
                 PANEL,
             );
             for (i, entry) in entries.iter().enumerate() {
-                let checked = menu == 5
-                    && match i {
-                        0 => navigator_open,
-                        1 => palette_open,
-                        2 => layers_open,
-                        3 => inspector_open,
-                        _ => false,
-                    };
+                let checked = match (menu, i) {
+                    (2, 12) => view_overlays,
+                    (5, 0) => navigator_open,
+                    (5, 1) => palette_open,
+                    (5, 2) => layers_open,
+                    (5, 3) => inspector_open,
+                    _ => false,
+                };
                 if styled_button(
                     mx + 4.0,
                     81.0 + i as f32 * 32.0,
@@ -4469,14 +4569,14 @@ async fn main() {
                             open_request = true;
                         }
                         (1, 0) if !preview => {
-                            if graphics.editing || graphics.placing {
+                            if graphics.history_active(doc.content_revision()) {
                                 graphics.undo();
                             } else {
                                 doc.undo();
                             }
                         }
                         (1, 1) if !preview => {
-                            if graphics.editing || graphics.placing {
+                            if graphics.history_active(doc.content_revision()) {
                                 graphics.redo();
                             } else {
                                 doc.redo();
@@ -4528,12 +4628,14 @@ async fn main() {
                             inspector_open = true;
                             focus_mode = false;
                         }
+                        (2, 12) => view_overlays = !view_overlays,
                         (3, n) if !preview => {
                             layer = n as u8;
                             anchor = None;
                         }
                         (4, n) if !preview => {
                             tool = n as u8;
+                            view_overlays |= matches!(tool, 10 | 11);
                             anchor = None;
                             selection_start = None;
                         }
@@ -4559,7 +4661,9 @@ async fn main() {
                             inspector_open = !inspector_open;
                             focus_mode = false;
                         }
-                        (5, 4) if !preview => graphics.open = true,
+                        (5, 4) if !preview => {
+                            graphics.browse(&asset_root, false, !show_graphics_dock, &mut status);
+                        }
                         (5, 5) if !preview && can_save => {
                             graphics.cancel_tools();
                             tileset_workspace = true;
@@ -4569,9 +4673,15 @@ async fn main() {
                             object_placing = false;
                             object_workspace = true;
                         }
+                        (5, 7) if !preview => graphics.open_preview(),
+                        (5, 8) if !preview && can_save => graphics.start_placement(&mut status),
+                        (5, 9) if !preview => graphics.start_editing(),
+                        (5, 10) if !preview => {
+                            graphics.browse(&asset_root, true, false, &mut status)
+                        }
                         (6, 0) => {
                             status =
-                                "Ctrl+S save | Ctrl+Z/Y undo/redo | G generate | mouse wheel zoom"
+                                "Ctrl+S save | Ctrl+Z undo | Ctrl+Y redo | Ctrl+R rotate clipboard"
                                     .into();
                         }
                         (6, 1) => status.clone_from(&font_status),
@@ -4766,14 +4876,14 @@ async fn main() {
             grid = !grid;
         }
         if toolbar_button(473.0, 65.0, "Undo", false) && !preview {
-            if graphics.editing || graphics.placing {
+            if graphics.history_active(doc.content_revision()) {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
         if toolbar_button(543.0, 65.0, "Redo", false) && !preview {
-            if graphics.editing || graphics.placing {
+            if graphics.history_active(doc.content_revision()) {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -4853,6 +4963,7 @@ async fn main() {
             ) && !preview
             {
                 tool = i as u8;
+                view_overlays |= matches!(tool, 10 | 11);
                 anchor = None;
                 selection_start = None;
             }
@@ -4971,13 +5082,23 @@ async fn main() {
                     );
                     draw_rectangle_lines(swatch.x, swatch.y, swatch.w, swatch.h, 1.0, EDGE);
                     let caption = format!("Selected tile {tile_id:03}");
-                    let bounds = Rect::new(panel_x + 34.0, top + 215.0, 226.0, 18.0);
+                    let bounds = Rect::new(panel_x + 34.0, top + 215.0, 143.0, 18.0);
                     if !short_font
                         .as_ref()
                         .is_some_and(|font| font.draw(&caption, bounds, 0))
                     {
                         draw_status_text(&caption, bounds, INK);
                     }
+                    let x = panel_x + 182.0;
+                    draw_line(x - 5.0, top + 216.0, x - 5.0, top + 231.0, 1.0, EDGE);
+                    draw_status_text(
+                        &format!(
+                            "Properties: {}",
+                            selected_tile_type(tile_id, layer, extension.as_ref())
+                        ),
+                        Rect::new(x, top + 215.0, 212.0, 18.0),
+                        INK,
+                    );
                 }
                 if extension.is_some()
                     && button(
@@ -5799,12 +5920,29 @@ async fn main() {
         let graphics_open_clicked = if show_graphics_dock {
             let header = Rect::new(panel_x + 4.0, graphics_dock_top, 394.0, 28.0);
             draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 92.0);
-            graphics.draw_docked_preview(Rect::new(header.x, header.y + header.h, header.w, 66.0));
+            let preview_bounds = Rect::new(header.x, header.y + header.h, header.w, 66.0);
+            if graphics.draw_preview(preview_bounds, panel_owner.is_none() && can_save) {
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+                object_placing = false;
+                graphics.start_imprint(&mut status);
+            }
+            graphics.draw_properties(
+                Rect::new(
+                    header.x,
+                    preview_bounds.y + preview_bounds.h,
+                    header.w,
+                    28.0,
+                ),
+                panel_owner.is_none(),
+                &mut status,
+            );
             styled_button(
                 header.x + header.w - 86.0,
                 header.y,
                 86.0,
-                "Browse",
+                "Import...",
                 false,
                 panel_owner.is_none(),
                 short_font.as_ref(),
@@ -5816,7 +5954,7 @@ async fn main() {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
-            graphics.open = true;
+            graphics.browse(&asset_root, false, !show_graphics_dock, &mut status);
             next_frame().await;
             continue;
         }
@@ -6170,13 +6308,12 @@ async fn main() {
         }
         if !preview {
             graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
-            if can_save
-                && graphics.placing
-                && pan_start.is_none()
-                && !navigator_resize
-                && !navigator_blocks_canvas
-            {
-                graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
+            if can_save && graphics.placing {
+                let input = pan_start.is_none() && !navigator_resize && !navigator_blocks_canvas;
+                graphics.canvas_frame(canvas, origin, size, doc.edge(), input, &mut status);
+                if !graphics.placing {
+                    graphics.retain_history_at(doc.content_revision());
+                }
             }
         }
         if !preview {
@@ -6371,6 +6508,8 @@ async fn main() {
                     }
                 }
             }
+        }
+        if !preview && view_overlays {
             for sector in doc.sectors() {
                 let x0 = (i32::from(sector.min.0) - origin.0).max(0);
                 let y0 = (i32::from(sector.min.1) - origin.1).max(0);
@@ -6761,12 +6900,15 @@ async fn main() {
         } else {
             format!("{tool_name} | layer {layer} | {status}")
         };
-        let readout = format!(
-            "X:{:04} Y:{:04} {:03}%",
-            origin.0,
-            origin.1,
-            (size / 16.0 * 100.0) as u32
-        );
+        let coordinates = (!navigator_blocks_canvas)
+            .then(|| cursor_tile(pointer, canvas, origin, size))
+            .flatten()
+            .map_or_else(
+                || "X:---- Y:----".into(),
+                |(x, y)| format!("X:{x:04} Y:{y:04}"),
+            );
+        let zoom = (size / 16.0 * 100.0) as u32;
+        let readout = format!("{coordinates} {zoom:03}%");
         let readout_width = (screen_width() * 0.42).clamp(0.0, 320.0);
         let readout_rect = Rect::new(12.0, bottom - 18.0, readout_width, 24.0);
         if !huge_font
@@ -6952,6 +7094,56 @@ mod save_tests {
         assert_eq!(fit_status_text("éabcde", 5.0, measure), "éa...");
         assert_eq!(fit_status_text("Ready", 3.0, measure), "...");
         assert_eq!(fit_status_text("Ready", 2.0, measure), "");
+    }
+
+    #[test]
+    fn cursor_coordinates_follow_pan_zoom_and_canvas_bounds() {
+        let canvas = Rect::new(38.0, 180.0, 80.0, 64.0);
+        assert_eq!(
+            cursor_tile(vec2(38.0, 180.0), canvas, (35, 4), 8.0),
+            Some((35, 4))
+        );
+        assert_eq!(
+            cursor_tile(vec2(55.0, 205.0), canvas, (35, 4), 8.0),
+            Some((37, 7))
+        );
+        assert_eq!(
+            cursor_tile(vec2(55.0, 205.0), canvas, (35, 4), 16.0),
+            Some((36, 5))
+        );
+        assert_eq!(cursor_tile(vec2(37.0, 180.0), canvas, (35, 4), 8.0), None);
+        assert_eq!(cursor_tile(vec2(118.0, 244.0), canvas, (35, 4), 8.0), None);
+    }
+
+    #[test]
+    fn selected_tile_type_respects_legacy_ids_and_native_collision() {
+        assert_eq!(selected_tile_type(164, 0, None), "Door");
+        assert_eq!(selected_tile_type(175, 0, None), "Fly over");
+        assert_eq!(selected_tile_type(177, 0, None), "Fly under");
+        assert_eq!(selected_tile_type(220, 0, None), "Wormhole");
+        assert_eq!(selected_tile_type(1, 0, None), "Solid");
+        assert_eq!(selected_tile_type(1, 1, None), "Passable");
+        assert_eq!(selected_tile_type(1, 3, None), "Solid");
+        let mut atlas = tileset::Extension::default();
+        atlas.properties.insert(
+            1,
+            tileset::Properties {
+                collision: 1,
+                order: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            selected_tile_type(1, 0, Some(&atlas)),
+            "Fly over / Passable"
+        );
+        atlas
+            .collision_masks
+            .insert(1, tileset::CollisionMask([0x00ff; 16]));
+        assert_eq!(
+            selected_tile_type(1, 0, Some(&atlas)),
+            "Fly over / Shaped collision"
+        );
     }
 
     #[test]

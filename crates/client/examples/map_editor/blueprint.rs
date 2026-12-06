@@ -4,7 +4,11 @@ use image::{ImageFormat, ImageReader, RgbaImage};
 use std::io::Cursor;
 
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    decode_format(bytes, ImageFormat::Png)
+}
+
+pub(super) fn decode_format(bytes: &[u8], format: ImageFormat) -> Result<RgbaImage, String> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);

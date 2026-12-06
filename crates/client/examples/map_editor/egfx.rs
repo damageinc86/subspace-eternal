@@ -47,11 +47,30 @@ impl Package {
             ..Self::default()
         };
         let mut warnings = Vec::new();
-        for (name, png) in archive.files {
-            if name.to_ascii_lowercase().ends_with(".png") {
-                package.add_png(name, png).map_err(str::to_owned)?;
+        for (name, bytes) in archive.files {
+            let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+            if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                package.add_png(name, bytes).map_err(str::to_owned)?;
+            } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bmp")) {
+                match super::blueprint::decode_format(&bytes, image::ImageFormat::Bmp) {
+                    Ok(bitmap) => {
+                        let mut png = std::io::Cursor::new(Vec::new());
+                        image::DynamicImage::ImageRgba8(bitmap)
+                            .write_to(&mut png, image::ImageFormat::Png)
+                            .map_err(|error| error.to_string())?;
+                        // Keep the legacy filename so placement records still resolve.
+                        package
+                            .add_png(name, png.into_inner())
+                            .map_err(str::to_owned)?;
+                    }
+                    Err(error) => {
+                        warnings.push(format!("BMP retained in original LVZ: {name}: {error}"))
+                    }
+                }
             } else {
-                warnings.push(format!("Non-PNG asset retained in original LVZ: {name}"));
+                warnings.push(format!(
+                    "Unsupported asset retained in original LVZ: {name}"
+                ));
             }
         }
         for list in archive.lists {

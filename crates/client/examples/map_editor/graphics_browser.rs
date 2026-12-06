@@ -1,7 +1,12 @@
 //! Extended Graphics authoring workspace, independent of the tile palette.
 use super::{blueprint, button, draw_status_text, egfx, EDGE, GREEN, INK, PANEL, TEAL};
 use macroquad::prelude::*;
-use std::{cell::OnceCell, io::Write, path::Path, sync::Arc};
+use std::{
+    cell::OnceCell,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(super) type ArenaPayload = Result<Option<Arc<[u8]>>, String>;
 
@@ -15,9 +20,13 @@ struct Edit {
 
 #[derive(Default)]
 pub struct Browser {
-    pub open: bool,
+    modal: Option<GraphicsModal>,
     pub placing: bool,
     pub editing: bool,
+    imprint_drag: bool,
+    history_doc_revision: Option<u64>,
+    property_cursor: usize,
+    artwork_properties: std::collections::BTreeMap<usize, ArtworkProperties>,
     moving: bool,
     animate: bool,
     transform_tab: bool,
@@ -33,14 +42,228 @@ pub struct Browser {
     path: String,
     status: String,
     warnings: Vec<String>,
-    page: usize,
     selected: Option<usize>,
-    thumbnails: Vec<Option<Texture2D>>,
+    thumbnail: Option<(usize, Option<Texture2D>)>,
     dirty: bool,
     missing_association: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     high_water: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ArtworkProperties {
+    order: u8,
+    solid: bool,
+}
+
+const ARTWORK_PROPERTIES: [&str; 3] = ["Fly over", "Fly under", "Solid"];
+
+struct GraphicsModal {
+    background: Texture2D,
+    picker: Option<GraphicsPicker>,
+}
+
+impl GraphicsModal {
+    fn new(picker: Option<GraphicsPicker>) -> Self {
+        Self {
+            background: Texture2D::from_image(&get_screen_data()),
+            picker,
+        }
+    }
+
+    fn picker(directory: &Path, save: bool, preview_after: bool) -> Self {
+        let mut picker = GraphicsPicker {
+            directory: PathBuf::new(),
+            entries: Vec::new(),
+            first: 0,
+            save,
+            preview_after,
+            filename: "graphics.egfx".into(),
+            error: String::new(),
+        };
+        let directory = directory
+            .canonicalize()
+            .or_else(|_| std::env::current_dir())
+            .unwrap_or_else(|_| PathBuf::from("."));
+        picker.scan(directory);
+        Self::new(Some(picker))
+    }
+
+    fn draw_frame(&self) -> Rect {
+        draw_texture_ex(
+            &self.background,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(screen_width(), screen_height())),
+                ..Default::default()
+            },
+        );
+        let w = (screen_width() - 16.0).clamp(240.0, 520.0);
+        let max_height = if self.picker.is_some() { 350.0 } else { 250.0 };
+        let h = (screen_height() - 16.0).clamp(180.0, max_height);
+        let bounds = Rect::new(
+            (screen_width() - w) * 0.5,
+            (screen_height() - h) * 0.5,
+            w,
+            h,
+        );
+        draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, PANEL);
+        draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, TEAL);
+        let title = match self.picker.as_ref().map(|p| p.save) {
+            Some(true) => "Save Extended Graphics",
+            Some(false) => "Import Extended Graphics",
+            None => "Extended Graphics",
+        };
+        draw_status_text(
+            title,
+            Rect::new(bounds.x + 10.0, bounds.y + 11.0, bounds.w - 98.0, 20.0),
+            GREEN,
+        );
+        bounds
+    }
+}
+
+struct GraphicsPicker {
+    directory: PathBuf,
+    entries: Vec<(PathBuf, bool)>,
+    first: usize,
+    save: bool,
+    preview_after: bool,
+    filename: String,
+    error: String,
+}
+
+impl GraphicsPicker {
+    fn scan(&mut self, directory: PathBuf) {
+        let listing = match std::fs::read_dir(&directory) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.error = error.to_string();
+                return;
+            }
+        };
+        self.directory = directory;
+        self.first = 0;
+        self.error.clear();
+        self.entries = listing
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let folder = path.is_dir();
+                let artwork = !self.save
+                    && path.extension().is_some_and(|ext| {
+                        ["lvz", "egfx", "png"]
+                            .into_iter()
+                            .any(|supported| ext.eq_ignore_ascii_case(supported))
+                    });
+                (folder || artwork).then_some((path, folder))
+            })
+            .collect();
+        self.entries
+            .sort_unstable_by(|(left, left_dir), (right, right_dir)| {
+                right_dir.cmp(left_dir).then_with(|| left.cmp(right))
+            });
+    }
+
+    fn draw(&mut self, bounds: Rect) -> Option<PathBuf> {
+        let x = bounds.x + 8.0;
+        let y = bounds.y;
+        let w = bounds.w - 16.0;
+        if button(x, y + 41.0, 48.0, "Up", false) {
+            if let Some(parent) = self.directory.parent() {
+                self.scan(parent.to_path_buf());
+            }
+        }
+        draw_status_text(
+            &self.directory.to_string_lossy(),
+            Rect::new(x + 54.0, y + 45.0, w - 54.0, 18.0),
+            INK,
+        );
+        let total = ((bounds.h - 123.0) / 26.0).floor().max(1.0) as usize;
+        let max_first = self.entries.len().saturating_sub(total);
+        self.first = self.first.min(max_first);
+        let wheel = mouse_wheel().1;
+        let list = Rect::new(x, y + 75.0, w, total as f32 * 26.0);
+        if list.contains(mouse_position().into()) {
+            if wheel > 0.0 {
+                self.first = self.first.saturating_sub(1);
+            }
+            if wheel < 0.0 {
+                self.first = (self.first + 1).min(max_first);
+            }
+        }
+        let mut chosen = None;
+        for (i, (path, folder)) in self.entries.iter().skip(self.first).take(total).enumerate() {
+            let label = path.file_name().unwrap_or_default().to_string_lossy();
+            let row = Rect::new(x, list.y + i as f32 * 26.0, w, 24.0);
+            let hover = row.contains(mouse_position().into());
+            if hover {
+                draw_rectangle(row.x, row.y, row.w, row.h, super::CHROME);
+            }
+            let label = if *folder {
+                format!("[Folder] {label}")
+            } else {
+                label.into_owned()
+            };
+            draw_status_text(
+                &label,
+                Rect::new(row.x + 4.0, row.y + 2.0, row.w - 8.0, 20.0),
+                INK,
+            );
+            if hover && is_mouse_button_pressed(MouseButton::Left) {
+                chosen = Some((path.clone(), *folder));
+            }
+        }
+        if let Some((path, folder)) = chosen {
+            if folder {
+                self.scan(path);
+            } else {
+                return Some(path);
+            }
+        }
+        let footer = y + bounds.h - 38.0;
+        if self.save {
+            while let Some(ch) = get_char_pressed() {
+                if !ch.is_control()
+                    && !matches!(ch, '/' | '\\')
+                    && self.filename.len() + ch.len_utf8() < 255
+                {
+                    self.filename.push(ch);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                self.filename.pop();
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                self.filename.clear();
+            }
+            draw_rectangle_lines(x, footer, w - 74.0, 28.0, 1.0, EDGE);
+            draw_status_text(
+                &self.filename,
+                Rect::new(x + 4.0, footer + 4.0, w - 82.0, 20.0),
+                INK,
+            );
+            if (button(x + w - 68.0, footer, 68.0, "Save", false) || is_key_pressed(KeyCode::Enter))
+                && !self.filename.trim().is_empty()
+            {
+                return Some(self.directory.join(&self.filename).with_extension("egfx"));
+            }
+        } else {
+            draw_status_text(
+                if self.error.is_empty() {
+                    "Choose an LVZ, EGFX or PNG. Scroll for more files."
+                } else {
+                    &self.error
+                },
+                Rect::new(x, footer + 3.0, w, 20.0),
+                INK,
+            );
+        }
+        None
+    }
 }
 
 // Bounds of a center-rotated rectangle relative to its unrotated top-left.
@@ -96,14 +319,12 @@ fn fits_canvas(x: i32, y: i32, bounds: Rect, edge: u16) -> bool {
 
 impl Browser {
     fn rebuild(&mut self) {
-        self.thumbnails.clear();
-        self.thumbnails
-            .resize_with(self.package.artwork.len(), || None);
-        self.page = 0;
-        self.selected = None;
+        self.thumbnail = None;
+        self.selected = (!self.package.artwork.is_empty()).then_some(0);
         self.selected_placement = None;
         self.preview_texture = None;
         self.placing = false;
+        self.imprint_drag = false;
         self.editing = false;
         self.moving = false;
         self.canvas_textures.clear();
@@ -181,9 +402,21 @@ impl Browser {
                     )
                 };
                 self.package = package;
+                self.artwork_properties.clear();
+                for placement in &self.package.placements {
+                    let properties = self
+                        .artwork_properties
+                        .entry(placement.artwork as usize)
+                        .or_default();
+                    if placement.order <= 1 {
+                        properties.order = placement.order;
+                    }
+                    properties.solid = placement.solid;
+                }
                 self.missing_association = false;
                 self.undo.clear();
                 self.redo.clear();
+                self.history_doc_revision = None;
                 self.high_water = self
                     .package
                     .placements
@@ -208,6 +441,9 @@ impl Browser {
         }
         self.cached_payload.take();
         self.rebuild();
+        if ext == "png" {
+            self.selected = self.package.artwork.len().checked_sub(1);
+        }
         self.status = format!(
             "{} images; {} placements; {} conversion warnings",
             self.package.artwork.len(),
@@ -273,6 +509,14 @@ impl Browser {
         self.dirty = true;
     }
 
+    pub(super) fn retain_history_at(&mut self, revision: u64) {
+        self.history_doc_revision = Some(revision);
+    }
+
+    pub(super) fn history_active(&self, revision: u64) -> bool {
+        self.editing || self.placing || self.history_doc_revision == Some(revision)
+    }
+
     pub fn undo(&mut self) {
         if let Some(edit) = self.undo.pop() {
             self.apply_edit(&edit, false);
@@ -303,45 +547,183 @@ impl Browser {
         self.preview_texture.as_ref().map(|(_, tex)| tex)
     }
 
-    pub(super) fn draw_docked_preview(&self, bounds: Rect) {
+    pub(super) fn draw_preview(&mut self, bounds: Rect, input: bool) -> bool {
         draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, BLACK);
         draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, EDGE);
-        let text = if let Some(art) = self.selected.and_then(|i| self.package.artwork.get(i)) {
-            &art.name
-        } else if self.package.artwork.is_empty() {
-            "Import PNG, LVZ or EGFX in Browse"
+        let count = self.package.artwork.len();
+        let arrow_y = bounds.y + (bounds.h - 28.0) * 0.5;
+        let previous = super::panel_button(
+            bounds.x + 4.0,
+            arrow_y,
+            28.0,
+            "<",
+            false,
+            input && count > 1,
+        );
+        let next = super::panel_button(
+            bounds.x + bounds.w - 32.0,
+            arrow_y,
+            28.0,
+            ">",
+            false,
+            input && count > 1,
+        );
+        if let Some(mut i) = self.selected {
+            if previous {
+                i = (i + count - 1) % count;
+            }
+            if next {
+                i = (i + 1) % count;
+            }
+            self.selected = Some(i);
+            let art = &self.package.artwork[i];
+            if self.thumbnail.as_ref().is_none_or(|(index, _)| *index != i) {
+                let thumbnail = blueprint::decode(&art.png).ok().map(|image| {
+                    let small = image::imageops::thumbnail(&image, 224, 168);
+                    let texture = Texture2D::from_rgba8(
+                        small.width() as u16,
+                        small.height() as u16,
+                        small.as_raw(),
+                    );
+                    texture.set_filter(FilterMode::Nearest);
+                    texture
+                });
+                self.thumbnail = Some((i, thumbnail));
+            }
+            if let Some((_, Some(texture))) = &self.thumbnail {
+                let scale =
+                    ((bounds.h - 24.0) / texture.height()).min((bounds.w - 72.0) / texture.width());
+                draw_texture_ex(
+                    texture,
+                    bounds.x + (bounds.w - texture.width() * scale) * 0.5,
+                    bounds.y + 3.0,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(texture.width() * scale, texture.height() * scale)),
+                        ..Default::default()
+                    },
+                );
+            }
+            draw_status_text(
+                &format!("{}/{}  {}", i + 1, count, art.name),
+                Rect::new(
+                    bounds.x + 38.0,
+                    bounds.y + bounds.h - 19.0,
+                    bounds.w - 76.0,
+                    18.0,
+                ),
+                INK,
+            );
         } else {
-            "Select artwork in Browse"
-        };
-        if let Some(texture) = self.selected.and_then(|i| self.thumbnails.get(i)?.as_ref()) {
-            let scale = ((bounds.h - 8.0) / texture.height()).min(1.0);
-            let height = texture.height() * scale;
-            draw_texture_ex(
-                texture,
-                bounds.x + 6.0,
-                bounds.y + (bounds.h - height) * 0.5,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(texture.width() * scale, height)),
-                    ..Default::default()
+            draw_status_text(
+                if self.package.source_lvz.is_empty() {
+                    "Import an LVZ, EGFX or PNG"
+                } else {
+                    "This LVZ contains no supported preview images"
                 },
+                Rect::new(bounds.x + 38.0, arrow_y + 5.0, bounds.w - 76.0, 18.0),
+                INK,
             );
         }
-        let left = if self.selected.is_some() { 124.0 } else { 8.0 };
+        let image_area = Rect::new(bounds.x + 36.0, bounds.y, bounds.w - 72.0, bounds.h - 20.0);
+        let hover =
+            input && self.selected.is_some() && image_area.contains(mouse_position().into());
+        if hover {
+            draw_rectangle_lines(
+                image_area.x,
+                image_area.y,
+                image_area.w,
+                image_area.h,
+                1.0,
+                TEAL,
+            );
+        }
+        hover && is_mouse_button_pressed(MouseButton::Left)
+    }
+
+    pub(super) fn draw_properties(&mut self, bounds: Rect, input: bool, status: &mut String) {
+        draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, PANEL);
         draw_status_text(
-            text,
-            Rect::new(
-                bounds.x + left,
-                bounds.y + 24.0,
-                bounds.w - left - 8.0,
-                18.0,
-            ),
+            "Properties:",
+            Rect::new(bounds.x + 6.0, bounds.y + 4.0, 78.0, 20.0),
             INK,
         );
+        let input = input && self.selected.is_some();
+        let x = bounds.x + 82.0;
+        let y = bounds.y;
+        let value_width = (bounds.w - 210.0).clamp(63.0, 128.0);
+        let previous = super::panel_button(x, y, 24.0, "<", false, input);
+        let next = super::panel_button(x + 26.0 + value_width, y, 24.0, ">", false, input);
+        if previous {
+            self.property_cursor =
+                (self.property_cursor + ARTWORK_PROPERTIES.len() - 1) % ARTWORK_PROPERTIES.len();
+        }
+        if next {
+            self.property_cursor = (self.property_cursor + 1) % ARTWORK_PROPERTIES.len();
+        }
+        let properties = self
+            .selected
+            .and_then(|id| self.artwork_properties.get(&id))
+            .copied()
+            .unwrap_or_default();
+        let applied = self.selected.is_some()
+            && match self.property_cursor {
+                0 => properties.order == 0,
+                1 => properties.order == 1,
+                _ => properties.solid,
+            };
+        draw_status_text(
+            ARTWORK_PROPERTIES[self.property_cursor],
+            Rect::new(x + 30.0, y + 4.0, value_width - 7.0, 20.0),
+            if applied { GREEN } else { INK },
+        );
+        if super::panel_button(x + 54.0 + value_width, y, 48.0, "SET", applied, input) {
+            if let Some(index) = self.selected {
+                let properties = self.artwork_properties.entry(index).or_default();
+                match self.property_cursor {
+                    0 => properties.order = 0,
+                    1 => properties.order = 1,
+                    _ => properties.solid = !properties.solid,
+                }
+                *status = format!(
+                    "{} | {} | drag preview to place",
+                    ARTWORK_PROPERTIES[usize::from(properties.order)],
+                    if properties.solid {
+                        "Solid"
+                    } else {
+                        "Non-solid"
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn start_imprint(&mut self, status: &mut String) {
+        self.start_placement(status);
+        self.imprint_drag = self.placing;
+        *status = "Drag the artwork onto the map and release to place it".into();
+    }
+
+    pub(super) fn start_placement(&mut self, status: &mut String) {
+        if self.selected.is_some() {
+            self.placing = true;
+            self.imprint_drag = false;
+            self.editing = false;
+            *status = "Click the map to place the selected graphic".into();
+        } else {
+            *status = "Import extended graphics first".into();
+        }
+    }
+
+    pub(super) fn start_editing(&mut self) {
+        self.placing = false;
+        self.imprint_drag = false;
+        self.editing = true;
     }
 
     pub fn cancel_tools(&mut self) {
         self.placing = false;
+        self.imprint_drag = false;
         self.editing = false;
         self.moving = false;
         self.selected_placement = None;
@@ -543,6 +925,7 @@ impl Browser {
         origin: (i32, i32),
         tile_size: f32,
         edge: u16,
+        input: bool,
         status: &mut String,
     ) {
         if !self.placing {
@@ -550,14 +933,19 @@ impl Browser {
         }
         if is_key_pressed(KeyCode::Escape) {
             self.placing = false;
+            self.imprint_drag = false;
             return;
+        }
+        let dropping = self.imprint_drag && is_mouse_button_released(MouseButton::Left);
+        if dropping || !is_mouse_button_down(MouseButton::Left) {
+            self.imprint_drag = false;
         }
         let Some(index) = self.selected else {
             self.placing = false;
             return;
         };
         let (mx, my) = mouse_position();
-        if !canvas.contains(vec2(mx, my)) {
+        if !input || !canvas.contains(vec2(mx, my)) {
             return;
         }
         let scale = tile_size / 16.0;
@@ -584,7 +972,7 @@ impl Browser {
             );
             draw_rectangle_lines(mx, my, dw, dh, 1.0, TEAL);
         }
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if dropping || (!self.imprint_drag && is_mouse_button_pressed(MouseButton::Left)) {
             let limit = i32::from(edge) * 16;
             if x < 0 || y < 0 || x + w as i32 > limit || y + h as i32 > limit {
                 *status = "Artwork would exceed canvas".into();
@@ -594,14 +982,19 @@ impl Browser {
                 *status = "Placement identity exhausted".into();
                 return;
             };
+            let properties = self
+                .artwork_properties
+                .get(&index)
+                .copied()
+                .unwrap_or_default();
             self.package.placements.push(egfx::Placement {
                 id,
                 artwork: index as u32,
                 x,
                 y,
-                order: 0,
+                order: properties.order,
                 opacity: 255,
-                solid: false,
+                solid: properties.solid,
                 frames_x: 1,
                 frames_y: 1,
                 frame_time: 0,
@@ -623,6 +1016,9 @@ impl Browser {
                 before: None,
                 after: Some(self.package.placements[index].clone()),
             });
+            if dropping {
+                self.placing = false;
+            }
             *status = format!("Artwork {id} placed at pixel {x}, {y}");
         }
     }
@@ -838,156 +1234,121 @@ impl Browser {
         }
     }
 
-    pub fn frame(&mut self) {
-        clear_background(PANEL);
-        draw_text("EXTENDED GRAPHICS", 20.0, 35.0, 28.0, GREEN);
-        if button(20.0, 48.0, 110.0, "Back to map", false) || is_key_pressed(KeyCode::Escape) {
-            self.open = false;
-            return;
-        }
-        if button(140.0, 48.0, 130.0, "Import / Open", false) {
-            if let Err(e) = self.load() {
-                self.status = e;
-            }
-        }
-        if button(280.0, 48.0, 130.0, "Save EGFX", false) {
-            if let Err(e) = self.save() {
-                self.status = e;
-            }
-        }
-        if button(420.0, 48.0, 140.0, "Place selected", false) && self.selected.is_some() {
-            self.placing = true;
-            self.editing = false;
-            self.open = false;
-            return;
-        }
-        if button(570.0, 48.0, 140.0, "Edit placements", false) {
-            self.placing = false;
-            self.editing = true;
-            self.open = false;
-            return;
-        }
-        draw_text("File path (LVZ / PNG / EGFX):", 20.0, 105.0, 18.0, GREEN);
-        while let Some(ch) = get_char_pressed() {
-            if !ch.is_control() && self.path.len() + ch.len_utf8() <= 4096 {
-                self.path.push(ch);
-            }
-        }
-        if is_key_pressed(KeyCode::Backspace) {
-            self.path.pop();
-        }
-        if is_key_pressed(KeyCode::Delete) {
-            self.path.clear();
-        }
-        let width = (screen_width() - 40.0).max(80.0);
-        draw_rectangle_lines(20.0, 115.0, width, 32.0, 1.0, TEAL);
-        let tail: String = self
-            .path
-            .chars()
-            .rev()
-            .take(100)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        draw_text(tail, 26.0, 137.0, 17.0, WHITE);
-        let cols = ((screen_width() - 40.0) / 130.0).floor().max(1.0) as usize;
-        let rows = ((screen_height() - 280.0) / 112.0).floor().max(1.0) as usize;
-        let per_page = (cols * rows).min(48);
-        let pages = self.package.artwork.len().div_ceil(per_page).max(1);
-        self.page = self.page.min(pages - 1);
-        if button(20.0, 157.0, 70.0, "Prev", false) {
-            self.page = self.page.saturating_sub(1);
-        }
-        if button(100.0, 157.0, 70.0, "Next", false) {
-            self.page = (self.page + 1).min(pages - 1);
-        }
-        draw_text(
-            format!(
-                "Page {}/{} | {} images{}",
-                self.page + 1,
-                pages,
-                self.package.artwork.len(),
-                if self.dirty { " | UNSAVED" } else { "" }
-            ),
-            185.0,
-            178.0,
-            17.0,
-            GREEN,
-        );
-        let start = self.page * per_page;
-        let end = (start + per_page).min(self.package.artwork.len());
-        // Keep GPU thumbnail memory bounded to the currently visible page.
-        for (i, thumbnail) in self.thumbnails.iter_mut().enumerate() {
-            if i < start || i >= end {
-                *thumbnail = None;
-            }
-        }
-        for i in start..end {
-            let art = &self.package.artwork[i];
-            if self.thumbnails[i].is_none() {
-                if let Ok(image) = blueprint::decode(&art.png) {
-                    let small = image::imageops::thumbnail(&image, 112, 78);
-                    let tex = Texture2D::from_rgba8(
-                        small.width() as u16,
-                        small.height() as u16,
-                        small.as_raw(),
-                    );
-                    tex.set_filter(FilterMode::Nearest);
-                    self.thumbnails[i] = Some(tex);
+    pub(super) fn browse(
+        &mut self,
+        asset_root: &Path,
+        save: bool,
+        preview_after: bool,
+        status: &mut String,
+    ) {
+        let directory = Path::new(&self.path)
+            .parent()
+            .filter(|p| p.is_dir())
+            .unwrap_or(asset_root);
+        #[cfg(target_os = "windows")]
+        {
+            let filter = if save {
+                "Extended Graphics (*.egfx)|*.egfx"
+            } else {
+                "Legacy LVZ (*.lvz)|*.lvz|Extended graphics and PNG (*.egfx;*.png)|*.egfx;*.png|All supported files (*.lvz;*.egfx;*.png)|*.lvz;*.egfx;*.png"
+            };
+            let title = if save {
+                "Save Extended Graphics"
+            } else {
+                "Import Extended Graphics"
+            };
+            match super::browse_file(&directory.to_string_lossy(), save, filter, "egfx", title) {
+                Ok(Some(path)) => self.apply_path(path, save, preview_after, status),
+                Ok(None) => {}
+                Err(error) => {
+                    *status = format!("File dialog unavailable: {error}");
+                    self.modal = Some(GraphicsModal::picker(directory, save, preview_after));
                 }
             }
-            let slot = i - start;
-            let x = 20.0 + (slot % cols) as f32 * 130.0;
-            let y = 200.0 + (slot / cols) as f32 * 112.0;
-            for yy in 0..8 {
-                for xx in 0..12 {
-                    draw_rectangle(
-                        x + xx as f32 * 10.0,
-                        y + yy as f32 * 10.0,
-                        10.0,
-                        10.0,
-                        if (xx + yy) % 2 == 0 { DARKGRAY } else { GRAY },
-                    );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            *status = "Choose a graphics file or folder".into();
+            self.modal = Some(GraphicsModal::picker(directory, save, preview_after));
+        }
+    }
+
+    fn apply_path(&mut self, path: String, save: bool, preview_after: bool, status: &mut String) {
+        let previous = std::mem::replace(&mut self.path, path);
+        let result = if save { self.save() } else { self.load() };
+        match result {
+            Ok(()) => {
+                status.clone_from(&self.status);
+                if let Some(warning) = self.warnings.first().filter(|_| !save) {
+                    status.push_str(" | ");
+                    status.push_str(warning);
+                }
+                if !save && preview_after {
+                    self.open_preview();
                 }
             }
-            if let Some(tex) = &self.thumbnails[i] {
-                draw_texture(
-                    tex,
-                    x + (120.0 - tex.width()) * 0.5,
-                    y + (80.0 - tex.height()) * 0.5,
-                    WHITE,
+            Err(error) => {
+                self.path = previous;
+                *status = error;
+            }
+        }
+    }
+
+    pub(super) fn open_preview(&mut self) {
+        self.modal = Some(GraphicsModal::new(None));
+    }
+
+    pub(super) fn modal_open(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub(super) fn modal_frame(&mut self, status: &mut String) {
+        let Some(mut modal) = self.modal.take() else {
+            return;
+        };
+        let bounds = modal.draw_frame();
+        if is_key_pressed(KeyCode::Escape)
+            || button(
+                bounds.x + bounds.w - 80.0,
+                bounds.y + 8.0,
+                72.0,
+                "Close",
+                false,
+            )
+        {
+            return;
+        }
+
+        if let Some(picker) = &mut modal.picker {
+            if let Some(path) = picker.draw(bounds) {
+                self.apply_path(
+                    path.to_string_lossy().into_owned(),
+                    picker.save,
+                    picker.preview_after,
+                    status,
                 );
+                return;
             }
-            let short: String = art.name.chars().take(17).collect();
-            draw_text(short, x, y + 98.0, 14.0, WHITE);
-            draw_rectangle_lines(
-                x,
-                y,
-                120.0,
-                104.0,
-                if self.selected == Some(i) { 3.0 } else { 1.0 },
-                if self.selected == Some(i) { TEAL } else { GRAY },
+        } else {
+            let preview = Rect::new(
+                bounds.x + 10.0,
+                bounds.y + 43.0,
+                bounds.w - 20.0,
+                bounds.h - 83.0,
             );
-            let (mx, my) = mouse_position();
-            if is_mouse_button_pressed(MouseButton::Left)
-                && Rect::new(x, y, 120.0, 104.0).contains(vec2(mx, my))
-            {
-                self.selected = Some(i);
-                self.status = art.name.clone();
+            let activated = self.draw_preview(preview, true);
+            self.draw_properties(
+                Rect::new(preview.x, preview.y + preview.h + 2.0, preview.w, 28.0),
+                true,
+                status,
+            );
+            if activated {
+                self.start_imprint(status);
+                return;
             }
         }
-        let y = screen_height() - 48.0;
-        draw_text(self.status.as_str(), 20.0, y, 16.0, GREEN);
-        if let Some(warning) = self.warnings.first() {
-            draw_text(
-                format!("{} warnings; first: {}", self.warnings.len(), warning),
-                20.0,
-                y + 22.0,
-                15.0,
-                ORANGE,
-            );
-        }
+
+        self.modal = Some(modal);
     }
 }
 
