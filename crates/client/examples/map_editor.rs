@@ -671,6 +671,7 @@ async fn main() {
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
     let mut previous_doc = None;
+    let mut previous_view = ((0i32, 0i32), 16.0f32);
     let mut generated = None;
     let mut refinement_original = None;
     let mut clearance_radius = 1usize;
@@ -2125,6 +2126,7 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
+            previous_view = (origin, size);
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -2142,6 +2144,7 @@ async fn main() {
             asset_root = output_root.clone();
             doc = Document::default();
             origin = (0, 0);
+            size = 16.0;
             tex = texture(&[]);
             can_save = true;
             status = "New blank map | use a new output filename".into();
@@ -3061,6 +3064,7 @@ async fn main() {
         let mut workspace_changed = false;
         if button(8.0, 86.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
+            previous_view = (origin, size);
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -3080,6 +3084,7 @@ async fn main() {
             tex = texture(&[]);
             can_save = true;
             origin = (0, 0);
+            size = 16.0;
             anchor = None;
         }
         if button(78.0, 86.0, 110.0, "Canvas size", false) && !preview {
@@ -3123,7 +3128,8 @@ async fn main() {
                     std::mem::replace(&mut native_source, other_native_source),
                 ));
                 anchor = None;
-                origin = (0, 0);
+                std::mem::swap(&mut previous_view.0, &mut origin);
+                std::mem::swap(&mut previous_view.1, &mut size);
             }
         }
         if button(298.0, 86.0, 100.0, "Generate", preview) && can_save && previous_doc.is_none() {
@@ -3887,6 +3893,7 @@ async fn main() {
             if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
+                    previous_view = (origin, size);
                     previous_doc = Some((
                         doc,
                         tex.clone(),
@@ -3908,11 +3915,14 @@ async fn main() {
                     doc.paint_many(cells);
                     preview = false;
                     origin = (0, 0);
+                    size = 16.0;
                     status = format!("Generated seed {seed}; Other map returns to prior document");
                 }
             }
         }
         if workspace_changed {
+            pan_start = None;
+            navigator_texture = None;
             object_placing = false;
             graphics.cancel_tools();
             doc.end_stroke();
