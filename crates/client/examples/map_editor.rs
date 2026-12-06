@@ -4491,8 +4491,8 @@ mod save_tests {
         let reopened = Document::parse_native(&std::fs::read(&target).unwrap()).unwrap();
         assert_eq!(reopened.local_legacy_bytes(), legacy);
         assert_eq!(reopened.metadata().tileset, "arena.etz");
-        let atlas = tileset::Extension::parse(&std::fs::read(root.join("arena.etz")).unwrap())
-            .unwrap();
+        let atlas =
+            tileset::Extension::parse(&std::fs::read(root.join("arena.etz")).unwrap()).unwrap();
         for id in [1, 2] {
             assert!(atlas.collision_masks[&id].solid(0, 15));
             assert!(!atlas.collision_masks[&id].solid(15, 0));
