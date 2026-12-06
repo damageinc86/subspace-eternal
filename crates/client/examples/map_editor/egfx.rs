@@ -4,6 +4,28 @@ use std::collections::BTreeSet;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ITEMS: usize = 65_536;
 
+fn preview_png(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use image::ImageFormat;
+
+    let format = image::guess_format(&bytes)
+        .ok()
+        .or_else(|| ImageFormat::from_path(name).ok());
+    let format = match format {
+        Some(format) if format.reading_enabled() => format,
+        Some(format) => return Err(format!("unsupported {format:?} image format")),
+        None => return Err("unrecognized image format".into()),
+    };
+    let artwork = super::blueprint::decode_format(&bytes, format)?;
+    if format == ImageFormat::Png {
+        return Ok(bytes);
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(artwork)
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(png.into_inner())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Artwork {
     pub name: String,
@@ -48,29 +70,12 @@ impl Package {
         };
         let mut warnings = Vec::new();
         for (name, bytes) in archive.files {
-            let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-            if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                package.add_png(name, bytes).map_err(str::to_owned)?;
-            } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bmp")) {
-                match super::blueprint::decode_format(&bytes, image::ImageFormat::Bmp) {
-                    Ok(bitmap) => {
-                        let mut png = std::io::Cursor::new(Vec::new());
-                        image::DynamicImage::ImageRgba8(bitmap)
-                            .write_to(&mut png, image::ImageFormat::Png)
-                            .map_err(|error| error.to_string())?;
-                        // Keep the legacy filename so placement records still resolve.
-                        package
-                            .add_png(name, png.into_inner())
-                            .map_err(str::to_owned)?;
-                    }
-                    Err(error) => {
-                        warnings.push(format!("BMP retained in original LVZ: {name}: {error}"))
-                    }
+            match preview_png(&name, bytes) {
+                Ok(png) => {
+                    // Keep the legacy filename so placement records still resolve.
+                    package.add_png(name, png).map_err(str::to_owned)?;
                 }
-            } else {
-                warnings.push(format!(
-                    "Unsupported asset retained in original LVZ: {name}"
-                ));
+                Err(error) => warnings.push(format!("{name} retained in original LVZ: {error}")),
             }
         }
         for list in archive.lists {
@@ -316,6 +321,51 @@ fn read32(r: &mut &[u8]) -> Result<u32, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lvz_import_identifies_images_by_content_and_retains_other_entries() {
+        use image::{DynamicImage, ImageFormat, RgbaImage};
+        let image =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(3, 2, image::Rgba([7, 8, 9, 255])));
+        let mut archive = b"CONT".to_vec();
+        put32(&mut archive, 5);
+        for (name, format) in [
+            ("damaged.png", None),
+            ("preview.dat", Some(ImageFormat::Gif)),
+            ("different.bmp", Some(ImageFormat::Jpeg)),
+            ("sprite.tga", Some(ImageFormat::Tga)),
+            ("readme.txt", None),
+        ] {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            if let Some(format) = format {
+                image.write_to(&mut encoded, format).unwrap();
+            } else {
+                encoded.get_mut().extend_from_slice(b"notes");
+            }
+            let data = encoded.into_inner();
+            archive.extend_from_slice(b"CONT");
+            put32(&mut archive, data.len() as u32);
+            put32(&mut archive, 0);
+            put32(&mut archive, data.len() as u32);
+            archive.extend_from_slice(name.as_bytes());
+            archive.push(0);
+            archive.extend_from_slice(&data);
+        }
+        let (package, warnings) = Package::import_lvz(&archive).unwrap();
+        assert_eq!(package.source_lvz, archive);
+        assert_eq!(package.artwork.len(), 3);
+        assert_eq!(package.artwork[0].name, "preview.dat");
+        assert!(package
+            .artwork
+            .iter()
+            .all(|art| super::super::blueprint::decode(&art.png)
+                .unwrap()
+                .dimensions()
+                == (3, 2)));
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("damaged.png"));
+        assert!(warnings[1].contains("readme.txt"));
+    }
 
     #[test]
     fn roundtrip_and_invalid_reference() {

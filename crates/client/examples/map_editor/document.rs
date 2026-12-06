@@ -36,12 +36,56 @@ pub struct Environment {
     pub flags: u16,
 }
 
+/// Role assigned to the entire rectangular sector by the editor.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SectorKind {
+    #[default]
+    General,
+    SpawnArea,
+    Base,
+    Objective,
+    Checkpoint,
+}
+
+impl SectorKind {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::SpawnArea,
+        Self::Base,
+        Self::Objective,
+        Self::Checkpoint,
+    ];
+
+    fn from_byte(byte: u8) -> Result<Self, &'static str> {
+        Self::ALL
+            .get(usize::from(byte))
+            .copied()
+            .ok_or("Invalid sector type")
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::SpawnArea => "Spawn area",
+            Self::Base => "Base",
+            Self::Objective => "Objective",
+            Self::Checkpoint => "Checkpoint",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sector {
     pub id: u32,
     pub min: Position,
     pub max: Position,
     pub name: String,
+    pub kind: SectorKind,
     pub environment: Environment,
 }
 
@@ -244,6 +288,11 @@ impl Document {
     /// Native v2 adds sparse independent layers to the legacy payload.
     /// Small canvases store local coordinates, not centered export coordinates.
     pub fn encode_native(&self) -> Vec<u8> {
+        let typed_sectors = self
+            .sectors
+            .values()
+            .any(|sector| sector.kind != SectorKind::General);
+        let version = if typed_sectors { 7u16 } else { 6u16 };
         let legacy = self.local_legacy_bytes();
         let mut payload = (legacy.len() as u64).to_le_bytes().to_vec();
         payload.extend_from_slice(&legacy);
@@ -273,6 +322,9 @@ impl Document {
             payload.push(sector.environment.ambient);
             payload.push(sector.environment.hazard);
             payload.extend_from_slice(&sector.environment.flags.to_le_bytes());
+            if typed_sectors {
+                payload.push(sector.kind as u8);
+            }
         }
         for field in [
             &self.metadata.title,
@@ -289,7 +341,7 @@ impl Document {
         }
         write_string(&mut payload, &self.metadata.graphics);
         let mut bytes = b"ELV\0".to_vec();
-        bytes.extend_from_slice(&6u16.to_le_bytes());
+        bytes.extend_from_slice(&version.to_le_bytes());
         bytes.extend_from_slice(&self.edge.to_le_bytes());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
@@ -302,7 +354,7 @@ impl Document {
             return Err("Invalid ELV header");
         }
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if !matches!(version, 1..=6) {
+        if !matches!(version, 1..=7) {
             return Err("Unsupported ELV version");
         }
         let edge = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
@@ -405,11 +457,17 @@ impl Document {
                 } else {
                     Environment::default()
                 };
+                let kind = if version >= 7 {
+                    SectorKind::from_byte(take(&mut rest, 1)?[0])?
+                } else {
+                    SectorKind::General
+                };
                 doc.add_sector(Sector {
                     id,
                     min,
                     max,
                     name,
+                    kind,
                     environment,
                 })?;
             }
@@ -492,6 +550,7 @@ impl Document {
         Ok(())
     }
 
+    #[allow(dead_code)] // The runtime still consumes point entities from older arenas.
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()
     }
@@ -500,6 +559,7 @@ impl Document {
         self.sectors.values()
     }
 
+    #[cfg(test)]
     pub fn place_entity(
         &mut self,
         kind: u16,
@@ -529,11 +589,13 @@ impl Document {
             min: (a.0.min(b.0), a.1.min(b.1)),
             max: (a.0.max(b.0), a.1.max(b.1)),
             name: format!("Sector {id}"),
+            kind: SectorKind::General,
             environment: Environment::default(),
         })?;
         Ok(id)
     }
 
+    #[cfg(test)]
     pub fn update_entity(&mut self, entity: Entity) -> Result<(), &'static str> {
         if !self.entities.contains_key(&entity.id)
             || entity.kind == 0
@@ -567,6 +629,7 @@ impl Document {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn remove_entity(&mut self, id: u32) -> Option<Entity> {
         let old = self.entities.remove(&id)?;
         self.record(History::Entity(id, Some(old.clone()), None));
@@ -1028,6 +1091,7 @@ mod tests {
             min: (8, 8),
             max: (40, 50),
             name: "Hangar".into(),
+            kind: SectorKind::Base,
             environment: Environment::default(),
         };
         doc.add_entity(entity.clone()).unwrap();
@@ -1090,6 +1154,29 @@ mod tests {
         let mut restored = Document::parse_native(&doc.encode_native()).unwrap();
         restored.undo();
         assert_eq!(restored.entities().count(), 1);
+    }
+
+    #[test]
+    fn sector_roles_roundtrip_and_undo_with_legacy_general_default() {
+        let mut doc = Document::blank(512);
+        let id = doc.create_sector((1, 2), (5, 8)).unwrap();
+        let legacy = doc.encode_native();
+        assert_eq!(&legacy[4..6], &6u16.to_le_bytes());
+        let general = &Document::parse_native(&legacy).unwrap().sectors[&id];
+        assert_eq!(general.kind, SectorKind::General);
+        let mut sector = general.clone();
+        sector.kind = SectorKind::SpawnArea;
+        doc.update_sector(sector).unwrap();
+        let typed = doc.encode_native();
+        assert_eq!(&typed[4..6], &7u16.to_le_bytes());
+        assert_eq!(
+            Document::parse_native(&typed).unwrap().sectors[&id].kind,
+            SectorKind::SpawnArea
+        );
+        doc.undo();
+        assert_eq!(doc.sectors[&id].kind, SectorKind::General);
+        doc.redo();
+        assert_eq!(doc.sectors[&id].kind, SectorKind::SpawnArea);
     }
 
     #[test]

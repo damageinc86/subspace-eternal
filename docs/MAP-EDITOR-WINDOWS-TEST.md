@@ -20,10 +20,10 @@ art directory. Download the map-engineering-windows-test-no-private-art
 artifact from that commit's Actions run and extract it to a local directory.
 The package contains the executable, licenses and this checklist, not the
 private art files. To use your original font sheets, point the editor to the
-root of your existing local private artwork checkout (or prepared fonts folder):
+folder that contains the font sheets:
 
 ```powershell
-$env:SUBSPACE_EDITOR_FONT_DIR = 'C:\Path\To\subspace-eternal-artwork-assets'
+$env:SUBSPACE_EDITOR_FONT_DIR = 'C:\EditorFonts'
 .\map_editor.exe
 ```
 
@@ -33,18 +33,13 @@ test executable uses fallback lettering. Do not publish your private assets.
 
 ## Build locally
 
-Prerequisites: Git, authenticated access to the private artwork repository,
-stable Rust and the Windows MSVC build tools. In PowerShell, from a clean
+Prerequisites: Git, stable Rust and the Windows MSVC build tools. In PowerShell, from a clean
 existing source checkout:
 
 ```powershell
 git fetch origin
 git switch feature/map-editor-workspace
 git pull --ff-only origin feature/map-editor-workspace
-# Only if art does not already exist:
-if (-not (Test-Path art)) {
-    git clone https://github.com/damageinc86/subspace-eternal-artwork-assets.git art
-}
 cargo build --release -p client --example map_editor
 cargo run --release -p client --example map_editor
 ```
@@ -69,11 +64,12 @@ cargo run --release -p client --example map_editor -- "C:\TestMaps\copy.lvl" "C:
 | Typography | Help > Font status | Short and Huge loaded, Raptor 6/6 |
 | Typography | Inspect menus, headings and coordinate readouts at normal and narrow window sizes | Original functional bitmap lettering; silver panel headings; green active workspace heading; no clipped text |
 | Workspace layout | Inspect at 1440 × 960 and 980 × 720 | Compact tool rail, accessible toolbar actions, selected tile preview and a Navigator that fits the available space |
-| Artwork | Click Import in Extended Graphics and select an LVZ with several embedded images | Windows opens its file picker above the editor. The first image appears in the dock. The left and right arrows cycle images and wrap around |
+| Canvas size | Open the Canvas size dropdown on a blank map and select 512 x 512, then 1024 x 1024 | Both choices work and the footer shows the current size |
+| Artwork | Click Import in Extended Graphics and select an LVZ with several embedded images, including GIF or JPEG | Windows opens its file picker above the editor. The first image appears in the dock. The left and right arrows cycle images and wrap around |
 | Artwork | Import PNG and EGFX using the file filter. Use Window to place the selected graphic, edit placements, or save an EGFX package | Existing graphics workflows remain accessible. At shorter window heights the compact preview is available under Window |
 | Tile properties | Select a legacy wall, fly-over tile, and a tile with an ETZ override | The read-only Properties label reports the tile type and applicable overrides |
 | Graphics imprint | Choose Fly under and SET, then Solid and SET. Drag the preview to the map and release | A single imprint appears at the drop location with the applied flight order and collision settings |
-| Map overlays | Add an entity spawn and a sector, then toggle View > View overlays | Spawn markers, sector outlines and labels show or hide together. Painted overlay-layer tiles remain visible according to their own layer control |
+| Sectors | Use the Sector tool to place a rectangle, then change Type to Spawn area or Base | The Sectors eye switches on after placement. Turn it off to hide the outline and label. Save and reopen to verify the type persists |
 | History | Paint a tile and press Ctrl+Z / Ctrl+Y. Repeat after dropping an imprint | Each shortcut undoes or redoes the edit. Ctrl+R rotates the clipboard |
 | Coordinates | Move the cursor across the map before and after panning and zooming | X and Y track the tile under the cursor and show dashes off the map |
 | Canvas | Middle-button drag, wheel zoom, Ctrl+middle tile pick | Pan, zoom and tile pick work without painting |

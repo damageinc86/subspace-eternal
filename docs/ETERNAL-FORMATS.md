@@ -20,3 +20,13 @@ Native level files now use `.elvl`. Earlier prototype `.elv` files remain readab
 The ELVL document is the arena itself. No separate EAR file is planned. Zone configuration may organize and reference ELVL arenas; gameplay configuration remains independent of map geometry. Exact runtime associations are pending implementation.
 
 Owner ruling (2026-12-05): use `.ebot` for Eternal Bot files, replacing the reserved `.ebt` extension. Preserve existing bot configuration compatibility; native migration remains subject to implementation and review.
+
+
+## ELVL sector types
+
+ELVL v7 adds one byte to each sector record after its environment flags.
+Values are 0 General, 1 Spawn area, 2 Base, 3 Objective, and 4 Checkpoint.
+Earlier versions load as General. Arenas containing only General sectors
+continue to save as v6. Sector types are map authoring data for future game
+modes. Existing point entity records retain their original representation
+and runtime behavior.

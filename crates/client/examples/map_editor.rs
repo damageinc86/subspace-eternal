@@ -34,7 +34,7 @@ mod tools;
 #[path = "map_editor/validation.rs"]
 mod validation;
 
-use document::Document;
+use document::{Document, SectorKind};
 use macroquad::prelude::*;
 use std::path::PathBuf;
 
@@ -181,6 +181,14 @@ fn desktop_menu_width(window_width: f32) -> f32 {
 fn desktop_dropdown(window_width: f32, menu_x: f32) -> (f32, f32) {
     let width = (window_width - 16.0).clamp(40.0, 400.0);
     (menu_x.min((window_width - width - 8.0).max(8.0)), width)
+}
+
+fn draw_canvas_size(edge: u16) {
+    draw_status_text(
+        &format!("Canvas size: {edge} x {edge}"),
+        Rect::new(12.0, screen_height() - 24.0, 162.0, 20.0),
+        GREEN,
+    );
 }
 
 fn cursor_tile(
@@ -374,7 +382,7 @@ fn styled_button(
 }
 
 // Small vector glyphs stay crisp at every window resolution.
-const TOOL_NAMES: [&str; 12] = [
+const TOOL_NAMES: [&str; 11] = [
     "Pencil",
     "Line",
     "Rectangle",
@@ -385,7 +393,6 @@ const TOOL_NAMES: [&str; 12] = [
     "Ellipse",
     "Solid ellipse",
     "Polygon",
-    "Entity",
     "Sector",
 ];
 
@@ -461,10 +468,6 @@ fn tool_button(
         7 => draw_ellipse_lines(cx, cy, 8.0, 5.0, 0.0, 1.5, color),
         8 => draw_ellipse(cx, cy, 8.0, 5.0, 0.0, color),
         9 => draw_poly_lines(cx, cy, 5, 8.0, -90.0, 1.5, color),
-        10 => {
-            draw_circle_lines(cx, cy, 6.0, 1.5, color);
-            draw_circle(cx, cy, 2.0, color);
-        }
         _ => {
             draw_rectangle_lines(cx - 7.0, cy - 7.0, 14.0, 14.0, 1.5, color);
             draw_line(cx - 7.0, cy, cx + 7.0, cy, 1.0, color);
@@ -1280,16 +1283,12 @@ async fn main() {
     let mut layer = 0u8;
     let mut composite_layers = true;
     let mut visible_layers = [true, true, true, false];
-    let mut entity_kind = 1u16;
-    let mut entity_team = 0u16;
     let mut sector_start: Option<(u16, u16)> = None;
     let mut sector_resize = false;
     let mut environment_view = false;
-    let mut view_overlays = false;
-    let mut selected_entity: Option<u32> = None;
+    let mut sectors_visible = false;
     let mut selected_sector: Option<u32> = None;
     let mut rename_buffer: Option<String> = None;
-    let mut relocate = false;
     let mut native_id = 256u16;
     let mut autotile = false;
     let mut special_palette = false;
@@ -2851,8 +2850,7 @@ async fn main() {
             (KeyCode::E, 7),
             (KeyCode::Q, 8),
             (KeyCode::K, 9),
-            (KeyCode::J, 10),
-            (KeyCode::U, 11),
+            (KeyCode::U, 10),
         ] {
             if !graphics.editing
                 && !graphics.placing
@@ -2861,7 +2859,6 @@ async fn main() {
                 && is_key_pressed(key)
             {
                 tool = mode;
-                view_overlays |= matches!(tool, 10 | 11);
                 sector_resize = false;
                 sector_start = None;
                 anchor = None;
@@ -2900,10 +2897,8 @@ async fn main() {
             anchor = None;
             sector_start = None;
             sector_resize = false;
-            selected_entity = None;
             selected_sector = None;
             rename_buffer = None;
-            relocate = false;
             selection_start = None;
             selected_area = None;
             polygon.clear();
@@ -4239,10 +4234,26 @@ async fn main() {
                 measure_text(s, None, 14, 1.0).width
             });
             let x = left + (slot - tab_offset) as f32 * (tab_width + 4.0);
-            if button(x, 150.0, name_width, &name, active) && !preview {
+            if panel_button(
+                x,
+                150.0,
+                name_width,
+                &name,
+                active,
+                !preview && desktop_menu.is_none(),
+            ) {
                 tab_drag = Some((slot, mouse.0));
             }
-            if can_close_tab && button(x + name_width, 150.0, 28.0, "X", false) {
+            if can_close_tab
+                && panel_button(
+                    x + name_width,
+                    150.0,
+                    28.0,
+                    "X",
+                    false,
+                    desktop_menu.is_none(),
+                )
+            {
                 if active {
                     active_close_clicked = true;
                 } else {
@@ -4279,10 +4290,24 @@ async fn main() {
             }
         }
         if total_tabs > slots && width >= tab_width + 64.0 {
-            if button(left + width - 60.0, 150.0, 28.0, "<", false) {
+            if panel_button(
+                left + width - 60.0,
+                150.0,
+                28.0,
+                "<",
+                false,
+                desktop_menu.is_none(),
+            ) {
                 tab_offset = tab_offset.saturating_sub(1);
             }
-            if button(left + width - 30.0, 150.0, 28.0, ">", false) {
+            if panel_button(
+                left + width - 30.0,
+                150.0,
+                28.0,
+                ">",
+                false,
+                desktop_menu.is_none(),
+            ) {
                 tab_offset = (tab_offset + 1).min(total_tabs.saturating_sub(slots));
             }
         }
@@ -4453,11 +4478,37 @@ async fn main() {
             }
             if hover && is_mouse_button_pressed(MouseButton::Left) {
                 desktop_menu = if active { None } else { Some(i) };
+                tab_drag = None;
                 menu_clicked = true;
                 doc.end_stroke();
                 brush_active = false;
                 last_brush = None;
             }
+        }
+        let toolbar_scale =
+            ((screen_width() - 8.0) / (1274.0 - graphics_toolbar_space)).clamp(0.3, 1.0);
+        let toolbar_button =
+            |x, w, label, active| button(x * toolbar_scale, 86.0, w * toolbar_scale, label, active);
+        const CANVAS_SIZE_MENU: usize = 7;
+        const CANVAS_EDGES: [u16; 2] = [512, 1024];
+        let canvas_size_x = 78.0 * toolbar_scale;
+        if toolbar_button(
+            78.0,
+            110.0,
+            "Canvas size v",
+            desktop_menu == Some(CANVAS_SIZE_MENU),
+        ) && !preview
+        {
+            desktop_menu = if desktop_menu == Some(CANVAS_SIZE_MENU) {
+                None
+            } else {
+                Some(CANVAS_SIZE_MENU)
+            };
+            tab_drag = None;
+            menu_clicked = true;
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
         }
         if let Some(menu) = desktop_menu {
             // Draw the map and palette without running any underlying input handlers.
@@ -4503,9 +4554,16 @@ async fn main() {
                     "Reset workspace layout",
                     "Float / dock Layers",
                     "Float / dock Tileset",
-                    "View overlays",
+                    "Show sectors",
                 ],
-                3 => &["Legacy", "Art", "Overlay", "Collision"],
+                3 => &[
+                    "Legacy",
+                    "Art",
+                    "Sectors",
+                    "Collision",
+                    "Secondary artwork",
+                    "Show secondary artwork",
+                ],
                 4 => &TOOL_NAMES,
                 5 => &[
                     "Navigator",
@@ -4520,21 +4578,30 @@ async fn main() {
                     "Edit graphic placements",
                     "Save EGFX...",
                 ],
+                CANVAS_SIZE_MENU => &["512 x 512", "1024 x 1024"],
                 _ => &["Keyboard shortcuts", "Font status"],
             };
             let menu_x = 8.0 + menu as f32 * (menu_width + 4.0);
-            let (mx, dropdown_width) = desktop_dropdown(screen_width(), menu_x);
+            let (mx, dropdown_width, menu_y) = if menu == CANVAS_SIZE_MENU {
+                (canvas_size_x, 154.0, 115.0)
+            } else {
+                let (x, width) = desktop_dropdown(screen_width(), menu_x);
+                (x, width, 77.0)
+            };
             let dropdown_font = short_font.as_ref().filter(|_| dropdown_width >= 400.0);
             draw_rectangle(
                 mx,
-                77.0,
+                menu_y,
                 dropdown_width,
                 entries.len() as f32 * 32.0 + 8.0,
                 PANEL,
             );
             for (i, entry) in entries.iter().enumerate() {
                 let checked = match (menu, i) {
-                    (2, 12) => view_overlays,
+                    (CANVAS_SIZE_MENU, i) => doc.edge() == CANVAS_EDGES[i],
+                    (2, 12) => sectors_visible,
+                    (3, 2) => tool == 10,
+                    (3, 5) => visible_layers[2],
                     (5, 0) => navigator_open,
                     (5, 1) => palette_open,
                     (5, 2) => layers_open,
@@ -4543,7 +4610,7 @@ async fn main() {
                 };
                 if styled_button(
                     mx + 4.0,
-                    81.0 + i as f32 * 32.0,
+                    menu_y + 4.0 + i as f32 * 32.0,
                     dropdown_width - 8.0,
                     entry,
                     checked,
@@ -4628,14 +4695,22 @@ async fn main() {
                             inspector_open = true;
                             focus_mode = false;
                         }
-                        (2, 12) => view_overlays = !view_overlays,
+                        (2, 12) => sectors_visible = !sectors_visible,
+                        (3, 2) if !preview => {
+                            tool = 10;
+                            anchor = None;
+                            selection_start = None;
+                        }
+                        (3, 5) if !preview => visible_layers[2] = !visible_layers[2],
                         (3, n) if !preview => {
-                            layer = n as u8;
+                            layer = if n == 4 { 2 } else { n as u8 };
+                            if tool == 10 {
+                                tool = 0;
+                            }
                             anchor = None;
                         }
                         (4, n) if !preview => {
                             tool = n as u8;
-                            view_overlays |= matches!(tool, 10 | 11);
                             anchor = None;
                             selection_start = None;
                         }
@@ -4685,12 +4760,44 @@ async fn main() {
                                     .into();
                         }
                         (6, 1) => status.clone_from(&font_status),
+                        (CANVAS_SIZE_MENU, i) if !preview => {
+                            let edge = CANVAS_EDGES[i];
+                            if edge != doc.edge() {
+                                let result = if graphics.has_placements() {
+                                    Err("Resize would affect extended graphics placements")
+                                } else {
+                                    doc.resize(edge)
+                                };
+                                status = match result {
+                                    Ok(()) => {
+                                        anchor = None;
+                                        pan_start = None;
+                                        navigator_texture = None;
+                                        selection_start = None;
+                                        selected_area = None;
+                                        polygon.clear();
+                                        polygon_closed = false;
+                                        object_placing = false;
+                                        graphics.cancel_tools();
+                                        tab_refresh = 0.0;
+                                        format!("Canvas resized to {edge} x {edge}; resize clears history")
+                                    }
+                                    Err(error) => error.into(),
+                                };
+                            }
+                        }
                         _ => {}
                     }
                     desktop_menu = None;
                 }
             }
-            let menu_rect = Rect::new(mx, 77.0, dropdown_width, entries.len() as f32 * 32.0 + 8.0);
+            let menu_rect = Rect::new(
+                mx,
+                menu_y,
+                dropdown_width,
+                entries.len() as f32 * 32.0 + 8.0,
+            );
+            draw_canvas_size(doc.edge());
             if is_key_pressed(KeyCode::Escape)
                 || (!menu_clicked
                     && is_mouse_button_pressed(MouseButton::Left)
@@ -4742,10 +4849,6 @@ async fn main() {
         }
         let clicked = is_mouse_button_pressed(MouseButton::Left) && !inspector_resize;
         let mut workspace_changed = false;
-        let toolbar_scale =
-            ((screen_width() - 8.0) / (1274.0 - graphics_toolbar_space)).clamp(0.3, 1.0);
-        let toolbar_button =
-            |x, w, label, active| button(x * toolbar_scale, 86.0, w * toolbar_scale, label, active);
         if toolbar_button(8.0, 65.0, "New", false) && !preview {
             workspace_changed = true;
             let dirty = doc.encode_native() != saved_map
@@ -4786,15 +4889,6 @@ async fn main() {
             can_save = true;
             origin = (0, 0);
             size = 16.0;
-            anchor = None;
-        }
-        if toolbar_button(78.0, 110.0, "Canvas size", false) && !preview {
-            workspace_changed = true;
-            let edge = if doc.edge() == 512 { 1024 } else { 512 };
-            status = match doc.resize(edge) {
-                Ok(()) => format!("Canvas {edge}; resize clears history"),
-                Err(e) => e.into(),
-            };
             anchor = None;
         }
         if (toolbar_button(193.0, 100.0, "Other map", false)
@@ -4963,7 +5057,6 @@ async fn main() {
             ) && !preview
             {
                 tool = i as u8;
-                view_overlays |= matches!(tool, 10 | 11);
                 anchor = None;
                 selection_start = None;
             }
@@ -5232,24 +5325,42 @@ async fn main() {
                 ) {
                     composite_layers = !composite_layers;
                 }
-                for (i, name) in ["Legacy", "Artwork", "Overlay", "Collision"]
+                for (i, name) in ["Legacy", "Artwork", "Sectors", "Collision"]
                     .iter()
                     .enumerate()
                 {
                     let x = panel_x + 8.0 + i as f32 * stride;
                     let y = rows_y + if $floating { 6.0 } else { 2.0 };
-                    if button(x, y, 26.0, "", visible_layers[i]) {
-                        visible_layers[i] = !visible_layers[i];
+                    let visible = if i == 2 {
+                        &mut sectors_visible
+                    } else {
+                        &mut visible_layers[i]
+                    };
+                    if button(x, y, 26.0, "", *visible) {
+                        *visible = !*visible;
                     }
-                    let ink = if visible_layers[i] { GREEN } else { INK };
+                    let ink = if *visible { GREEN } else { INK };
                     draw_ellipse_lines(x + 13.0, y + 14.0, 8.0, 4.5, 0.0, 1.0, ink);
-                    if visible_layers[i] {
+                    if *visible {
                         draw_circle(x + 13.0, y + 14.0, 2.0, ink);
                     } else {
                         draw_line(x + 6.0, y + 21.0, x + 20.0, y + 7.0, 1.5, ink);
                     }
-                    if button(x + 28.0, y, stride - 32.0, name, layer == i as u8) {
-                        layer = i as u8;
+                    let active = if i == 2 {
+                        tool == 10
+                    } else {
+                        tool != 10 && layer == i as u8
+                    };
+                    if button(x + 28.0, y, stride - 32.0, name, active) {
+                        if i == 2 {
+                            tool = 10;
+                            selection_start = None;
+                        } else {
+                            layer = i as u8;
+                            if tool == 10 {
+                                tool = 0;
+                            }
+                        }
                         anchor = None;
                     }
                 }
@@ -5804,10 +5915,8 @@ async fn main() {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
-            selected_entity = None;
             selected_sector = None;
             rename_buffer = None;
-            relocate = false;
             sector_start = None;
             sector_resize = false;
             selection_start = None;
@@ -6036,35 +6145,6 @@ async fn main() {
                 }
             } else if tool == 10 && !ctrl {
                 if clicked {
-                    let existing = doc.entities().find(|e| e.position == p).cloned();
-                    let moving = doc
-                        .entities()
-                        .find(|e| Some(e.id) == selected_entity)
-                        .cloned();
-                    if relocate {
-                        if let Some(mut entity) = moving {
-                            entity.position = p;
-                            status = doc
-                                .update_entity(entity)
-                                .map_or_else(|e| e.into(), |_| "Entity moved".into());
-                        }
-                        relocate = false;
-                    } else if let Some(entity) = existing {
-                        selected_entity = Some(entity.id);
-                        entity_kind = entity.kind;
-                        entity_team = entity.team;
-                    } else {
-                        status = match doc.place_entity(entity_kind, p, entity_team) {
-                            Ok(id) => {
-                                selected_entity = Some(id);
-                                format!("Entity {id} placed")
-                            }
-                            Err(e) => e.into(),
-                        };
-                    }
-                }
-            } else if tool == 11 && !ctrl {
-                if clicked {
                     if rename_buffer.is_some() {
                         // Finish or cancel the name edit before modifying geometry.
                     } else if let Some(a) = sector_start.take() {
@@ -6086,6 +6166,7 @@ async fn main() {
                             status = match doc.create_sector(a, p) {
                                 Ok(id) => {
                                     selected_sector = Some(id);
+                                    sectors_visible = true;
                                     format!("Sector {id} created")
                                 }
                                 Err(e) => e.into(),
@@ -6316,200 +6397,146 @@ async fn main() {
                 }
             }
         }
-        if !preview {
-            if tool == 10 {
+        if !preview && tool == 10 {
+            let sector = doc
+                .sectors()
+                .find(|s| Some(s.id) == selected_sector)
+                .cloned();
+            if let Some(mut sector) = sector {
                 if button(
                     panel_x + 8.0,
-                    top + 470.0,
+                    top + 482.0,
                     180.0,
-                    &if entity_kind == 1 {
-                        "Spawn marker".to_owned()
-                    } else {
-                        format!("Reserved type {entity_kind}")
-                    },
+                    &format!("Type: {}", sector.kind.label()),
                     false,
                 ) {
-                    entity_kind = entity_kind % 8 + 1;
+                    sector.kind = sector.kind.next();
+                    status = doc.update_sector(sector.clone()).map_or_else(
+                        |error| error.into(),
+                        |_| format!("Sector type: {}", sector.kind.label()),
+                    );
+                }
+                draw_text(
+                    format!(
+                        "#{} {}",
+                        sector.id,
+                        rename_buffer.as_deref().unwrap_or(&sector.name)
+                    ),
+                    panel_x + 8.0,
+                    top + 520.0,
+                    17.0,
+                    GREEN,
+                );
+                if button(
+                    panel_x + 8.0,
+                    top + 530.0,
+                    180.0,
+                    "Rename",
+                    rename_buffer.is_some(),
+                ) {
+                    sector_resize = false;
+                    sector_start = None;
+                    rename_buffer = Some(sector.name.clone());
+                }
+                if button(
+                    panel_x + 8.0,
+                    top + 566.0,
+                    180.0,
+                    "Redraw bounds",
+                    sector_resize,
+                ) {
+                    sector_resize = !sector_resize;
+                    sector_start = None;
+                    rename_buffer = None;
+                    status = if sector_resize {
+                        "Select two new corners; Escape cancels".into()
+                    } else {
+                        "Boundary editing cancelled".into()
+                    };
+                }
+                if button(panel_x + 194.0, top + 530.0, 180.0, "Delete", false) {
+                    sector_resize = false;
+                    sector_start = None;
+                    doc.remove_sector(sector.id);
+                    selected_sector = None;
+                    rename_buffer = None;
                 }
                 if button(
                     panel_x + 194.0,
-                    top + 470.0,
+                    top + 566.0,
                     180.0,
-                    &if entity_team == u16::MAX {
-                        "Any frequency".to_owned()
-                    } else {
-                        format!("Team {entity_team}")
-                    },
+                    "Environment view",
+                    environment_view,
+                ) {
+                    environment_view = !environment_view;
+                }
+                let mut environment = sector.environment;
+                if button(
+                    panel_x + 8.0,
+                    top + 602.0,
+                    180.0,
+                    &format!("Ambient {}", environment.ambient),
                     false,
                 ) {
-                    entity_team = match entity_team {
-                        u16::MAX => 0,
-                        0..=7 => entity_team + 1,
-                        _ => u16::MAX,
+                    environment.ambient = match environment.ambient {
+                        0 => 25,
+                        25 => 50,
+                        50 => 75,
+                        75 => 100,
+                        _ => 0,
                     };
                 }
-            }
-            if tool == 10 {
-                let entity = doc
-                    .entities()
-                    .find(|e| Some(e.id) == selected_entity)
-                    .cloned();
-                if let Some(mut entity) = entity {
-                    draw_text(
-                        format!(
-                            "Entity #{} at {}, {}",
-                            entity.id, entity.position.0, entity.position.1
-                        ),
-                        panel_x + 8.0,
-                        top + 520.0,
-                        17.0,
-                        GREEN,
-                    );
-                    if button(panel_x + 8.0, top + 530.0, 120.0, "Apply type/team", false) {
-                        entity.kind = entity_kind;
-                        entity.team = entity_team;
-                        status = doc
-                            .update_entity(entity.clone())
-                            .map_or_else(|e| e.into(), |_| "Entity updated".into());
-                    }
-                    if button(panel_x + 134.0, top + 530.0, 120.0, "Move", relocate) {
-                        relocate = !relocate;
-                    }
-                    if button(panel_x + 260.0, top + 530.0, 120.0, "Delete", false) {
-                        doc.remove_entity(entity.id);
-                        selected_entity = None;
-                        relocate = false;
+                if button(
+                    panel_x + 194.0,
+                    top + 602.0,
+                    180.0,
+                    &format!("Hazard {}", environment.hazard),
+                    false,
+                ) {
+                    environment.hazard = match environment.hazard {
+                        0..=2 => environment.hazard + 1,
+                        _ => 0,
+                    };
+                }
+                for bit in 0..4 {
+                    let flag = 1u16 << bit;
+                    if button(
+                        panel_x + 8.0 + bit as f32 * 94.0,
+                        top + 638.0,
+                        88.0,
+                        &format!("Flag {}", bit + 1),
+                        environment.flags & flag != 0,
+                    ) {
+                        environment.flags ^= flag;
                     }
                 }
-            }
-            if tool == 11 {
-                let sector = doc
-                    .sectors()
-                    .find(|s| Some(s.id) == selected_sector)
-                    .cloned();
-                if let Some(mut sector) = sector {
-                    draw_text(
-                        format!(
-                            "#{} {}",
-                            sector.id,
-                            rename_buffer.as_deref().unwrap_or(&sector.name)
-                        ),
-                        panel_x + 8.0,
-                        top + 520.0,
-                        17.0,
-                        GREEN,
+                if environment != sector.environment && selected_sector == Some(sector.id) {
+                    sector.environment = environment;
+                    status = doc.update_sector(sector.clone()).map_or_else(
+                        |e| e.into(),
+                        |_| "Environment authoring properties updated".into(),
                     );
-                    if button(
-                        panel_x + 8.0,
-                        top + 530.0,
-                        180.0,
-                        "Rename",
-                        rename_buffer.is_some(),
-                    ) {
-                        sector_resize = false;
-                        sector_start = None;
-                        rename_buffer = Some(sector.name.clone());
+                }
+                if let Some(name) = &mut rename_buffer {
+                    while let Some(ch) = get_char_pressed() {
+                        if !ch.is_control() && name.len() + ch.len_utf8() <= 255 {
+                            name.push(ch);
+                        }
                     }
-                    if button(
-                        panel_x + 8.0,
-                        top + 566.0,
-                        180.0,
-                        "Redraw bounds",
-                        sector_resize,
-                    ) {
-                        sector_resize = !sector_resize;
-                        sector_start = None;
+                    if is_key_pressed(KeyCode::Backspace) {
+                        name.pop();
+                    }
+                    if is_key_pressed(KeyCode::Enter) && !name.is_empty() {
+                        sector.name = name.clone();
+                        status = doc
+                            .update_sector(sector)
+                            .map_or_else(|e| e.into(), |_| "Sector renamed".into());
                         rename_buffer = None;
-                        status = if sector_resize {
-                            "Select two new corners; Escape cancels".into()
-                        } else {
-                            "Boundary editing cancelled".into()
-                        };
-                    }
-                    if button(panel_x + 194.0, top + 530.0, 180.0, "Delete", false) {
-                        sector_resize = false;
-                        sector_start = None;
-                        doc.remove_sector(sector.id);
-                        selected_sector = None;
-                        rename_buffer = None;
-                    }
-                    if button(
-                        panel_x + 194.0,
-                        top + 566.0,
-                        180.0,
-                        "Environment view",
-                        environment_view,
-                    ) {
-                        environment_view = !environment_view;
-                    }
-                    let mut environment = sector.environment;
-                    if button(
-                        panel_x + 8.0,
-                        top + 602.0,
-                        180.0,
-                        &format!("Ambient {}", environment.ambient),
-                        false,
-                    ) {
-                        environment.ambient = match environment.ambient {
-                            0 => 25,
-                            25 => 50,
-                            50 => 75,
-                            75 => 100,
-                            _ => 0,
-                        };
-                    }
-                    if button(
-                        panel_x + 194.0,
-                        top + 602.0,
-                        180.0,
-                        &format!("Hazard {}", environment.hazard),
-                        false,
-                    ) {
-                        environment.hazard = match environment.hazard {
-                            0..=2 => environment.hazard + 1,
-                            _ => 0,
-                        };
-                    }
-                    for bit in 0..4 {
-                        let flag = 1u16 << bit;
-                        if button(
-                            panel_x + 8.0 + bit as f32 * 94.0,
-                            top + 638.0,
-                            88.0,
-                            &format!("Flag {}", bit + 1),
-                            environment.flags & flag != 0,
-                        ) {
-                            environment.flags ^= flag;
-                        }
-                    }
-                    if environment != sector.environment && selected_sector == Some(sector.id) {
-                        sector.environment = environment;
-                        status = doc.update_sector(sector.clone()).map_or_else(
-                            |e| e.into(),
-                            |_| "Environment authoring properties updated".into(),
-                        );
-                    }
-                    if let Some(name) = &mut rename_buffer {
-                        while let Some(ch) = get_char_pressed() {
-                            if !ch.is_control() && name.len() + ch.len_utf8() <= 255 {
-                                name.push(ch);
-                            }
-                        }
-                        if is_key_pressed(KeyCode::Backspace) {
-                            name.pop();
-                        }
-                        if is_key_pressed(KeyCode::Enter) && !name.is_empty() {
-                            sector.name = name.clone();
-                            status = doc
-                                .update_sector(sector)
-                                .map_or_else(|e| e.into(), |_| "Sector renamed".into());
-                            rename_buffer = None;
-                        }
                     }
                 }
             }
         }
-        if !preview && view_overlays {
+        if !preview && sectors_visible {
             for sector in doc.sectors() {
                 let x0 = (i32::from(sector.min.0) - origin.0).max(0);
                 let y0 = (i32::from(sector.min.1) - origin.1).max(0);
@@ -6531,6 +6558,13 @@ async fn main() {
                     } else {
                         Color::new(0.15, 0.5, 0.9, 0.13)
                     };
+                    let accent = match sector.kind {
+                        SectorKind::General => SKYBLUE,
+                        SectorKind::SpawnArea => GREEN,
+                        SectorKind::Base => GOLD,
+                        SectorKind::Objective => ORANGE,
+                        SectorKind::Checkpoint => VIOLET,
+                    };
                     draw_rectangle(x, y, w, h, tint);
                     draw_rectangle_lines(
                         x,
@@ -6542,9 +6576,17 @@ async fn main() {
                         } else {
                             1.0
                         },
-                        SKYBLUE,
+                        accent,
                     );
-                    draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
+                    let label_rect = Rect::new(x + 3.0, y + 1.0, (w - 6.0).max(0.0), h);
+                    if h >= 16.0 {
+                        let name = if sector.kind == SectorKind::General {
+                            sector.name.clone()
+                        } else {
+                            format!("{} | {}", sector.name, sector.kind.label())
+                        };
+                        draw_status_text(&name, label_rect, accent);
+                    }
                     if environment_view && h >= 34.0 && w >= 90.0 {
                         draw_text(
                             format!(
@@ -6559,35 +6601,20 @@ async fn main() {
                     }
                 }
             }
-            for entity in doc.entities() {
-                let x = i32::from(entity.position.0) - origin.0;
-                let y = i32::from(entity.position.1) - origin.1;
+        }
+        if !preview && tool == 10 {
+            if let Some(a) = sector_start {
+                let x = i32::from(a.0) - origin.0;
+                let y = i32::from(a.1) - origin.1;
                 if x >= 0 && y >= 0 && x < cols && y < rows {
-                    let sx = left + (x as f32 + 0.5) * size;
-                    let sy = top + (y as f32 + 0.5) * size;
-                    draw_circle(sx, sy, (size * 0.35).max(2.0), GOLD);
-                    if selected_entity == Some(entity.id) {
-                        draw_circle_lines(sx, sy, (size * 0.48).max(3.0), 2.0, WHITE);
-                    }
-                    if size >= 16.0 {
-                        draw_text(entity.kind.to_string(), sx - 3.0, sy + 4.0, 12.0, BLACK);
-                    }
-                }
-            }
-            if tool == 11 {
-                if let Some(a) = sector_start {
-                    let x = i32::from(a.0) - origin.0;
-                    let y = i32::from(a.1) - origin.1;
-                    if x >= 0 && y >= 0 && x < cols && y < rows {
-                        draw_rectangle_lines(
-                            left + x as f32 * size,
-                            top + y as f32 * size,
-                            size,
-                            size,
-                            2.0,
-                            SKYBLUE,
-                        );
-                    }
+                    draw_rectangle_lines(
+                        left + x as f32 * size,
+                        top + y as f32 * size,
+                        size,
+                        size,
+                        2.0,
+                        SKYBLUE,
+                    );
                 }
             }
         }
@@ -6944,11 +6971,12 @@ async fn main() {
             ),
             INK,
         );
+        draw_canvas_size(if preview { generation_edge } else { doc.edge() });
         let shortcuts =
             "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | View: panels / focus";
         draw_status_text(
             shortcuts,
-            Rect::new(12.0, screen_height() - 24.0, screen_width() - 24.0, 20.0),
+            Rect::new(184.0, screen_height() - 24.0, screen_width() - 196.0, 20.0),
             GREEN,
         );
         next_frame().await;

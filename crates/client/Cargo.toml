@@ -15,7 +15,7 @@ bots = { path = "../bots" }
 modes = { path = "../modes" }
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 miniz_oxide = "0.8"
-image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "dds", "gif", "ico", "jpeg", "png", "tga", "webp"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gilrs = "0.11"
 

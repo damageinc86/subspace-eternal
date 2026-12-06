@@ -342,6 +342,10 @@ impl Browser {
         self.load()
     }
 
+    pub(super) fn has_placements(&self) -> bool {
+        !self.package.placements.is_empty() || self.missing_association
+    }
+
     pub fn has_graphics(&self) -> bool {
         self.missing_association
             || !self.package.artwork.is_empty()
@@ -619,7 +623,7 @@ impl Browser {
                 if self.package.source_lvz.is_empty() {
                     "Import an LVZ, EGFX or PNG"
                 } else {
-                    "This LVZ contains no supported preview images"
+                    "No images decoded. See import details below."
                 },
                 Rect::new(bounds.x + 38.0, arrow_y + 5.0, bounds.w - 76.0, 18.0),
                 INK,
