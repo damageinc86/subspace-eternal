@@ -87,12 +87,7 @@ pub fn write(c: &ZoneCrate) -> String {
 /// Whether the crate can be entered with this library: every piece there
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
-    let map = lib
-        .maps
-        .get(&c.map)
-        .ok_or_else(|| format!("map \"{}\" is missing", c.map))?;
-    let tiles =
-        sim::map::TileMap::from_lvl(map).map_err(|_| format!("map \"{}\" can't be read", c.map))?;
+    let tiles = lib.arena_map(&c.map)?;
     if !lib.ships.contains_key(&c.ships) {
         return Err(format!("ship settings \"{}\" are missing", c.ships));
     }
