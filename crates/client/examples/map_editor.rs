@@ -215,6 +215,31 @@ fn context_control_position(left: f32, top: f32, width: f32, symmetry: bool) -> 
     }
 }
 
+// All dockable panels use the same silver title treatment and reserve
+// space for their existing close and composite controls.
+fn draw_panel_header(
+    headings: &heading_font::Headings,
+    title: &str,
+    rect: Rect,
+    reserved_right: f32,
+) {
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, CHROME);
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, EDGE);
+    let text = Rect::new(
+        rect.x + 10.0,
+        rect.y,
+        (rect.w - reserved_right - 16.0).max(0.0),
+        rect.h,
+    );
+    if !headings.draw(title, text, heading_font::HeadingTone::Silver) {
+        draw_status_text(
+            title,
+            Rect::new(text.x, text.y + (text.h - 20.0) * 0.5, text.w, 20.0),
+            INK,
+        );
+    }
+}
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     panel_button(x, y, w, name, active, true)
 }
@@ -4153,19 +4178,12 @@ async fn main() {
             draw_map_tiles!();
             draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
             draw_rectangle(panel_x, top, panel_width, height, PANEL);
-            draw_rectangle(panel_x, top - 28.0, panel_width, 26.0, CHROME);
-            if !headings.draw(
+            draw_panel_header(
+                &headings,
                 "TILESET / PALETTE",
-                Rect::new(
-                    panel_x + 10.0,
-                    top - 28.0,
-                    (panel_width - 20.0).max(0.0),
-                    26.0,
-                ),
-                heading_font::HeadingTone::Silver,
-            ) {
-                draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
-            }
+                Rect::new(panel_x, top - 28.0, panel_width, 28.0),
+                0.0,
+            );
             for n in 1..=190u16 {
                 let i = n - 1;
                 let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -4736,20 +4754,12 @@ async fn main() {
                     draw_rectangle(panel_x, top - 28.0, extent, tall, PANEL);
                     draw_rectangle_lines(panel_x, top - 28.0, extent, tall, 1.0, EDGE);
                 }
-                draw_rectangle(panel_x, top - 28.0, extent, 26.0, CHROME);
-                if !headings.draw(
+                draw_panel_header(
+                    &headings,
                     "TILESET / PALETTE",
-                    Rect::new(panel_x + 10.0, top - 28.0, extent - 48.0, 26.0),
-                    heading_font::HeadingTone::Silver,
-                ) {
-                    label(
-                        font.as_ref(),
-                        "TILESET / PALETTE",
-                        panel_x + 10.0,
-                        top - 11.0,
-                        16,
-                    );
-                }
+                    Rect::new(panel_x, top - 28.0, extent, 28.0),
+                    if $floating { 32.0 } else { 0.0 },
+                );
                 for n in 1..=190u16 {
                     let i = n - 1;
                     let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
@@ -4866,17 +4876,17 @@ async fn main() {
                 };
                 if $floating {
                     draw_rectangle(panel_x, top + 306.0, extent, 114.0, PANEL);
+                    draw_rectangle_lines(panel_x, top + 306.0, extent, 114.0, 1.0, EDGE);
                 }
                 draw_rectangle(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, CHROME);
                 draw_rectangle_lines(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, 1.0, EDGE);
-                let header_y = if $floating { top + 326.0 } else { top + 20.0 };
-                if !headings.draw(
+                let header_y = if $floating { top + 306.0 } else { top };
+                draw_panel_header(
+                    &headings,
                     "LAYERS",
-                    Rect::new(panel_x + 8.0, header_y - 20.0, extent - 200.0, 26.0),
-                    heading_font::HeadingTone::Silver,
-                ) {
-                    draw_text("LAYERS", panel_x + 8.0, header_y, 15.0, INK);
-                }
+                    Rect::new(panel_x, header_y, extent, 28.0),
+                    if $floating { 172.0 } else { 130.0 },
+                );
                 if button(
                     panel_x + 274.0 + extra,
                     if $floating { top + 306.0 } else { top + 2.0 },
@@ -6344,24 +6354,19 @@ async fn main() {
                     texture.set_filter(FilterMode::Nearest);
                     navigator_texture = Some(texture);
                 }
-                draw_rectangle(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0, PANEL);
-                let heading = if navigator_floating {
-                    "NAVIGATOR / DRAG"
-                } else {
-                    "NAVIGATOR"
-                };
-                if !headings.draw(
-                    heading,
-                    Rect::new(nav.x + 4.0, nav.y - 24.0, (nav.w - 32.0).max(0.0), 24.0),
-                    heading_font::HeadingTone::Silver,
-                ) {
-                    draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
-                }
-                draw_text(
+                let frame =
+                    Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0);
+                draw_rectangle(frame.x, frame.y, frame.w, frame.h, PANEL);
+                draw_rectangle_lines(frame.x, frame.y, frame.w, frame.h, 1.0, EDGE);
+                draw_panel_header(
+                    &headings,
+                    "NAVIGATOR",
+                    Rect::new(frame.x, frame.y, frame.w, 24.0),
+                    if navigator_floating { 30.0 } else { 0.0 },
+                );
+                draw_status_text(
                     "Click or drag to pan",
-                    nav.x,
-                    nav.y + nav.h + 18.0,
-                    13.0,
+                    Rect::new(nav.x, nav.y + nav.h + 2.0, nav.w, 16.0),
                     INK,
                 );
                 if let Some(texture) = &navigator_texture {
