@@ -129,21 +129,29 @@ pub fn fill(doc: &Document, start: Position, replacement: u8) -> Vec<Position> {
 }
 
 pub fn fill_layer(doc: &Document, layer: u8, start: Position, replacement: u16) -> Vec<Position> {
-    let get = |p| {
-        if layer == 0 {
-            u16::from(doc.get(p))
-        } else {
-            doc.layer_tile(layer, p)
-        }
-    };
+    if start.0 >= doc.edge()
+        || start.1 >= doc.edge()
+        || layer_value(doc, layer, start) == replacement
+    {
+        return Vec::new();
+    }
+    matching_region(doc, layer, start)
+}
+
+pub(super) fn layer_value(doc: &Document, layer: u8, cell: Position) -> u16 {
+    if layer == 0 {
+        u16::from(doc.get(cell))
+    } else {
+        doc.layer_tile(layer, cell)
+    }
+}
+
+pub(super) fn matching_region(doc: &Document, layer: u8, start: Position) -> Vec<Position> {
     let edge = usize::from(doc.edge());
     if usize::from(start.0) >= edge || usize::from(start.1) >= edge {
         return Vec::new();
     }
-    let target = get(start);
-    if target == replacement {
-        return Vec::new();
-    }
+    let target = layer_value(doc, layer, start);
     let mut seen = vec![false; edge * edge];
     let mut queue = VecDeque::from([start]);
     let mut result = Vec::new();
@@ -153,7 +161,7 @@ pub fn fill_layer(doc: &Document, layer: u8, start: Position, replacement: u16) 
             continue;
         }
         seen[index] = true;
-        if get((x, y)) != target {
+        if layer_value(doc, layer, (x, y)) != target {
             continue;
         }
         result.push((x, y));

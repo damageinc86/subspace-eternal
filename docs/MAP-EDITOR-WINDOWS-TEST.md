@@ -64,6 +64,8 @@ cargo run --release -p client --example map_editor -- "C:\TestMaps\copy.lvl" "C:
 | Typography | Help > Font status | Short and Huge loaded, Raptor 6/6 |
 | Typography | Inspect menus, headings and coordinate readouts at normal and narrow window sizes | Original functional bitmap lettering; silver panel headings; green active workspace heading; no clipped text |
 | Workspace layout | Inspect at 1440 × 960 and 980 × 720 | Compact tool rail, accessible toolbar actions, selected tile preview and a Navigator that fits the available space |
+| Selection tools | Drag with Marquee and Lasso, click a tile with Magic wand, and copy/paste each selection | Marquee selects a rectangle, Lasso selects inside the freehand outline, and Magic wand selects four-way connected matching tiles on the active layer |
+| Multiple LVZ imports | Import two LVZ archives successively, cycle both previews, and remove one unplaced graphic | Both imports coexist in the current map pack. After removing a unique graphic, its editable image and retained LVZ image entry are gone from a saved EGFX |
 | Canvas size | Open the Canvas size dropdown on a blank map and select 512 x 512, then 1024 x 1024 | Both choices work and the footer shows the current size |
 | Artwork | Click Import in Extended Graphics and select an LVZ with several embedded images, including GIF or JPEG | Windows opens its file picker above the editor. The first image appears in the dock. The left and right arrows cycle images and wrap around |
 | Artwork | Import PNG and EGFX using the file filter. Use Window to place the selected graphic, edit placements, or save an EGFX package | Existing graphics workflows remain accessible. At shorter window heights the compact preview is available under Window |

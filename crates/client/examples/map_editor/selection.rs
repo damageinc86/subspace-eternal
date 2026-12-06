@@ -1,6 +1,66 @@
 //! Rectangular layer clipboard. Empty cells are preserved for exact pasting.
 use super::document::{Document, Position};
 
+pub(super) struct TileMask {
+    pub origin: Position,
+    end: Position,
+    cells: Vec<bool>,
+}
+
+impl TileMask {
+    pub fn from_positions(positions: &[Position]) -> Option<Self> {
+        let min = (
+            positions.iter().map(|p| p.0).min()?,
+            positions.iter().map(|p| p.1).min()?,
+        );
+        let max = (
+            positions.iter().map(|p| p.0).max()?,
+            positions.iter().map(|p| p.1).max()?,
+        );
+        let width = usize::from(max.0 - min.0 + 1);
+        let mut cells = vec![false; width * usize::from(max.1 - min.1 + 1)];
+        for &(x, y) in positions {
+            cells[usize::from(y - min.1) * width + usize::from(x - min.0)] = true;
+        }
+        Some(Self {
+            origin: min,
+            end: max,
+            cells,
+        })
+    }
+
+    pub fn contains(&self, (x, y): Position) -> bool {
+        let (a, b) = (self.origin, self.end);
+        x >= a.0
+            && y >= a.1
+            && x <= b.0
+            && y <= b.1
+            && self.cells[usize::from(y - a.1) * usize::from(b.0 - a.0 + 1) + usize::from(x - a.0)]
+    }
+
+    pub fn copy(&self, doc: &Document, layer: u8) -> Option<Clipboard> {
+        let mut clip = Clipboard::copy(doc, layer, self.origin, self.end)?;
+        clip.mask.clone_from(&self.cells);
+        Some(clip)
+    }
+
+    pub fn move_to(
+        &mut self,
+        doc: &mut Document,
+        layer: u8,
+        target: Position,
+    ) -> Result<(), &'static str> {
+        let clip = self.copy(doc, layer).ok_or("Invalid selection")?;
+        clip.move_from(doc, layer, self.origin, target)?;
+        self.end = (
+            target.0 + self.end.0 - self.origin.0,
+            target.1 + self.end.1 - self.origin.1,
+        );
+        self.origin = target;
+        Ok(())
+    }
+}
+
 pub struct Clipboard {
     pub width: u16,
     pub height: u16,
@@ -254,6 +314,27 @@ pub fn polygon_contains(points: &[Position], p: Position) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wand_copies_only_the_contiguous_tile_region() {
+        let mut doc = Document::blank(512);
+        doc.paint_many([
+            ((4, 4), 2),
+            ((4, 5), 2),
+            ((5, 5), 2),
+            ((5, 4), 3),
+            ((7, 4), 2),
+        ]);
+        let mask = TileMask::from_positions(&super::super::tools::matching_region(&doc, 0, (4, 4)))
+            .unwrap();
+        assert!(mask.contains((5, 5)));
+        assert!(!mask.contains((5, 4)) && !mask.contains((7, 4)));
+        let clip = mask.copy(&doc, 0).unwrap();
+        doc.paint((21, 21), 8);
+        clip.paste(&mut doc, 0, (20, 21)).unwrap();
+        assert_eq!(doc.get((21, 21)), 8);
+        assert_eq!(doc.get((21, 22)), 2);
+    }
 
     #[test]
     fn polygon_mask_preserves_unselected_destination() {

@@ -382,32 +382,52 @@ fn styled_button(
 }
 
 // Small vector glyphs stay crisp at every window resolution.
-const TOOL_NAMES: [&str; 11] = [
+const TOOL_NAMES: [&str; 18] = [
     "Pencil",
     "Line",
     "Rectangle",
     "Fill",
     "Erase",
-    "Selection",
+    "Marquee",
     "Solid rectangle",
     "Ellipse",
     "Solid ellipse",
     "Polygon",
     "Sector",
+    "Lasso",
+    "Magic wand",
+    "Hand",
+    "Zoom",
+    "Eyedropper",
+    "Replace brush",
+    "Airbrush",
 ];
+const TOOL_RAIL: [usize; 18] = [14, 5, 11, 12, 9, 13, 0, 15, 4, 3, 17, 16, 1, 2, 7, 6, 8, 10];
 
 fn tool_button(
     x: f32,
     y: f32,
     width: f32,
+    height: f32,
     kind: usize,
     active: bool,
     font: Option<&SubspaceFont>,
 ) -> bool {
-    let clicked = button(x, y, width, "", active);
+    let bounds = Rect::new(x, y, width, height);
+    let hovered = bounds.contains(mouse_position().into());
+    let fill = if active {
+        Color::new(0.10, 0.21, 0.13, 1.0)
+    } else if hovered {
+        PANEL
+    } else {
+        CHROME
+    };
+    draw_rectangle(x, y, width, height, fill);
+    draw_rectangle_lines(x, y, width, height, 1.0, if active { GREEN } else { EDGE });
+    let clicked = hovered && is_mouse_button_pressed(MouseButton::Left);
     let color = if active { GREEN } else { INK };
     let cx = x + if width > 30.0 { 15.0 } else { width * 0.5 };
-    let cy = y + 14.0;
+    let cy = y + height * 0.5;
     match kind {
         0 => {
             draw_line(cx - 6.0, cy + 6.0, cx + 5.0, cy - 5.0, 3.0, color);
@@ -468,6 +488,46 @@ fn tool_button(
         7 => draw_ellipse_lines(cx, cy, 8.0, 5.0, 0.0, 1.5, color),
         8 => draw_ellipse(cx, cy, 8.0, 5.0, 0.0, color),
         9 => draw_poly_lines(cx, cy, 5, 8.0, -90.0, 1.5, color),
+        11 => {
+            draw_ellipse_lines(cx, cy - 1.0, 7.0, 5.0, -0.2, 1.4, color);
+            draw_line(cx + 1.0, cy + 4.0, cx + 6.0, cy + 8.0, 1.5, color);
+        }
+        12 => {
+            draw_line(cx - 6.0, cy + 6.0, cx + 4.0, cy - 4.0, 2.0, color);
+            draw_line(cx + 1.0, cy - 6.0, cx + 7.0, cy - 6.0, 1.0, color);
+            draw_line(cx + 4.0, cy - 9.0, cx + 4.0, cy - 3.0, 1.0, color);
+        }
+        13 => {
+            draw_rectangle_lines(cx - 5.0, cy - 2.0, 10.0, 8.0, 1.5, color);
+            for finger in [-4.0, 0.0, 4.0] {
+                draw_line(cx + finger, cy - 3.0, cx + finger, cy - 7.0, 1.4, color);
+            }
+        }
+        14 => {
+            draw_circle_lines(cx - 2.0, cy - 2.0, 5.0, 1.6, color);
+            draw_line(cx + 2.0, cy + 2.0, cx + 7.0, cy + 7.0, 2.0, color);
+        }
+        15 => {
+            draw_line(cx - 6.0, cy + 6.0, cx + 3.0, cy - 3.0, 2.0, color);
+            draw_line(cx + 2.0, cy - 2.0, cx + 6.0, cy - 6.0, 5.0, color);
+        }
+        16 => {
+            draw_rectangle_lines(cx - 7.0, cy - 6.0, 8.0, 8.0, 1.3, color);
+            draw_rectangle(cx, cy - 1.0, 7.0, 7.0, color);
+        }
+        17 => {
+            for (x, y) in [
+                (-6.0, -4.0),
+                (0.0, -6.0),
+                (5.0, -2.0),
+                (-3.0, 0.0),
+                (2.0, 3.0),
+                (-5.0, 6.0),
+                (6.0, 6.0),
+            ] {
+                draw_circle(cx + x, cy + y, 1.2, color);
+            }
+        }
         _ => {
             draw_rectangle_lines(cx - 7.0, cy - 7.0, 14.0, 14.0, 1.5, color);
             draw_line(cx - 7.0, cy, cx + 7.0, cy, 1.0, color);
@@ -1300,6 +1360,9 @@ async fn main() {
     let mut selection_start: Option<document::Position> = None;
     let mut polygon: Vec<document::Position> = Vec::new();
     let mut polygon_closed = false;
+    let mut lasso_drag = false;
+    let mut wand_selection: Option<selection::TileMask> = None;
+    let mut replace_source = None;
     let mut prefab_slot = 1u16;
     let prefab_dir = output
         .parent()
@@ -2903,6 +2966,8 @@ async fn main() {
             selected_area = None;
             polygon.clear();
             polygon_closed = false;
+            lasso_drag = false;
+            wand_selection = None;
         }
         if ctrl && is_key_pressed(KeyCode::N) && !preview {
             preview = false;
@@ -3626,7 +3691,7 @@ async fn main() {
         let show_graphics_dock = show_inspector
             && !preview
             && !graphics.editing
-            && tool < 10
+            && tool != 10
             && screen_height() >= graphics_dock_top + 178.0;
         let navigator_dock_top = graphics_dock_top + 130.0;
         let navigator_dock_extent =
@@ -4081,14 +4146,19 @@ async fn main() {
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         let inside = canvas.contains(vec2(mouse.0, mouse.1)) && !navigator_blocks_canvas;
-        if !is_mouse_button_down(MouseButton::Middle) || preview || desktop_menu.is_some() {
+        let pan_button = if tool == 13 && !is_mouse_button_down(MouseButton::Middle) {
+            MouseButton::Left
+        } else {
+            MouseButton::Middle
+        };
+        if !is_mouse_button_down(pan_button) || preview || desktop_menu.is_some() {
             pan_start = None;
         }
         if inside
             && !preview
             && !ctrl
             && desktop_menu.is_none()
-            && is_mouse_button_pressed(MouseButton::Middle)
+            && is_mouse_button_pressed(pan_button)
         {
             doc.end_stroke();
             brush_active = false;
@@ -4101,6 +4171,22 @@ async fn main() {
         }
         if inside && pan_start.is_none() {
             let wheel = mouse_wheel().1;
+            let wheel = if !preview
+                && tool == 14
+                && desktop_menu.is_none()
+                && !graphics.placing
+                && !graphics.editing
+            {
+                if is_mouse_button_pressed(MouseButton::Left) {
+                    1.0
+                } else if is_mouse_button_pressed(MouseButton::Right) {
+                    -1.0
+                } else {
+                    wheel
+                }
+            } else {
+                wheel
+            };
             if wheel != 0.0 {
                 let next = (size * if wheel > 0.0 { 2.0 } else { 0.5 }).clamp(4.0, 64.0);
                 origin.0 += ((mouse.0 - left) / size) as i32 - ((mouse.0 - left) / next) as i32;
@@ -4328,6 +4414,7 @@ async fn main() {
                 // cells than the viewport, even before clipping to the view.
                 let sparse = size < 16.0
                     && selected_area.is_none()
+                    && wand_selection.is_none()
                     && !polygon_closed
                     && anchor.is_none()
                     && selection_start.is_none()
@@ -4433,7 +4520,9 @@ async fn main() {
                             draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
                         }
                     }
-                    if polygon_closed && selection::polygon_contains(&polygon, p) {
+                    if (polygon_closed && selection::polygon_contains(&polygon, p))
+                        || wand_selection.as_ref().is_some_and(|mask| mask.contains(p))
+                    {
                         draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
                     }
                     if anchor == Some(p) || selection_start == Some(p) {
@@ -4777,6 +4866,8 @@ async fn main() {
                                         selected_area = None;
                                         polygon.clear();
                                         polygon_closed = false;
+                                        lasso_drag = false;
+                                        wand_selection = None;
                                         object_placing = false;
                                         graphics.cancel_tools();
                                         tab_refresh = 0.0;
@@ -5042,15 +5133,21 @@ async fn main() {
             }
         }
         let mut hovered_tool = None;
-        for (i, name) in TOOL_NAMES.iter().enumerate() {
-            let y = top + i as f32 * 32.0;
-            if Rect::new(tool_x, y, tool_width, 28.0).contains(pointer) {
-                hovered_tool = Some(*name);
+        let pitch = ((screen_height() - top - 60.0) / TOOL_RAIL.len() as f32).clamp(20.0, 32.0);
+        for (row, i) in TOOL_RAIL.into_iter().enumerate() {
+            let y = top + row as f32 * pitch + if row >= 5 { 6.0 } else { 0.0 };
+            if row == 5 {
+                draw_line(tool_x, y - 3.0, tool_x + tool_width, y - 3.0, 1.0, EDGE);
+            }
+            let height = pitch.min(28.0) - 1.0;
+            if Rect::new(tool_x, y, tool_width, height).contains(pointer) {
+                hovered_tool = Some(TOOL_NAMES[i]);
             }
             if tool_button(
                 tool_x,
                 y,
                 tool_width,
+                height,
                 i,
                 tool == i as u8,
                 short_font.as_ref(),
@@ -5059,6 +5156,7 @@ async fn main() {
                 tool = i as u8;
                 anchor = None;
                 selection_start = None;
+                lasso_drag = false;
             }
         }
         if !preview {
@@ -5078,7 +5176,7 @@ async fn main() {
                     INK,
                 );
             }
-            if matches!(tool, 0 | 4) {
+            if matches!(tool, 0 | 4 | 16 | 17) {
                 let pos = context_control_position(left, top, context_width, false);
                 let (bx, by) = (pos.x, pos.y);
                 if styled_button(bx, by, 28.0, "-", false, true, short_font.as_ref()) {
@@ -5923,6 +6021,9 @@ async fn main() {
             selected_area = None;
             polygon.clear();
             polygon_closed = false;
+            lasso_drag = false;
+            wand_selection = None;
+            replace_source = None;
             next_frame().await;
             continue;
         }
@@ -5951,7 +6052,23 @@ async fn main() {
             let load_prefab = button(panel_x + 240.0, top + 438.0, 70.0, "Load", false);
             let save_prefab = button(panel_x + 316.0, top + 438.0, 78.0, "Save", false);
             if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
-                if polygon_closed {
+                if let Some(mask) = &wand_selection {
+                    clipboard = mask.copy(&doc, layer);
+                    if let Some(clip) = &clipboard {
+                        if is_key_pressed(KeyCode::X) {
+                            let (min_x, min_y) = mask.origin;
+                            let cells = (0..clip.height).flat_map(|y| {
+                                (0..clip.width).filter_map(move |x| {
+                                    clip.selected(x, y).then_some(((min_x + x, min_y + y), 0))
+                                })
+                            });
+                            doc.paint_layer_many(layer, cells);
+                            status = "Selection cut".into();
+                        } else {
+                            status = "Selection copied".into();
+                        }
+                    }
+                } else if polygon_closed {
                     clipboard = selection::Clipboard::copy_polygon(&doc, layer, &polygon);
                     if clipboard.is_some() {
                         if is_key_pressed(KeyCode::X) {
@@ -6028,7 +6145,7 @@ async fn main() {
         }
         let graphics_open_clicked = if show_graphics_dock {
             let header = Rect::new(panel_x + 4.0, graphics_dock_top, 394.0, 28.0);
-            draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 92.0);
+            draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 166.0);
             let preview_bounds = Rect::new(header.x, header.y + header.h, header.w, 66.0);
             if graphics.draw_preview(preview_bounds, panel_owner.is_none() && can_save) {
                 doc.end_stroke();
@@ -6044,6 +6161,12 @@ async fn main() {
                     header.w,
                     28.0,
                 ),
+                panel_owner.is_none(),
+                &mut status,
+            );
+            graphics.draw_remove(
+                header.x + header.w - 162.0,
+                header.y,
                 panel_owner.is_none(),
                 &mut status,
             );
@@ -6099,6 +6222,69 @@ async fn main() {
                 }
             }
         }
+        if !preview
+            && can_save
+            && !graphics.editing
+            && !graphics.placing
+            && !object_placing
+            && !ctrl
+            && matches!(tool, 5 | 11)
+            && canvas.w > 0.0
+            && canvas.h > 0.0
+        {
+            let point = cursor_tile(
+                vec2(
+                    pointer.x.clamp(canvas.x, canvas.x + canvas.w - 0.01),
+                    pointer.y.clamp(canvas.y, canvas.y + canvas.h - 0.01),
+                ),
+                canvas,
+                origin,
+                size,
+            );
+            if let Some(point) = point {
+                if clicked
+                    && canvas.contains(pointer)
+                    && !navigator_blocks_canvas
+                    && pan_start.is_none()
+                {
+                    selected_area = None;
+                    wand_selection = None;
+                    polygon.clear();
+                    polygon_closed = false;
+                    if tool == 5 {
+                        selection_start = Some(point);
+                    } else {
+                        lasso_drag = true;
+                        polygon.push(point);
+                    }
+                }
+                if let Some(start) = selection_start.filter(|_| tool == 5) {
+                    selected_area = Some((start, point));
+                    if !is_mouse_button_down(MouseButton::Left) {
+                        selection_start = None;
+                        status = "Marquee selected | Ctrl+C/X/V".into();
+                    }
+                }
+                if lasso_drag && tool == 11 {
+                    if polygon.last() != Some(&point) {
+                        if polygon.len() == 256 {
+                            polygon = polygon.into_iter().step_by(2).collect();
+                        }
+                        polygon.push(point);
+                    }
+                    if !is_mouse_button_down(MouseButton::Left) {
+                        lasso_drag = false;
+                        polygon_closed = polygon.len() >= 3;
+                        status = if polygon_closed {
+                            "Lasso selected | Ctrl+C/X/V"
+                        } else {
+                            "Drag a loop to select tiles"
+                        }
+                        .into();
+                    }
+                }
+            }
+        }
         if pan_start.is_none()
             && !navigator_drag
             && !navigator_blocks_canvas
@@ -6116,7 +6302,11 @@ async fn main() {
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
             );
             if ctrl && is_key_pressed(KeyCode::U) {
-                if polygon_closed {
+                if let Some(mask) = &mut wand_selection {
+                    status = mask
+                        .move_to(&mut doc, layer, p)
+                        .map_or_else(|error| error.into(), |_| "Selection moved".into());
+                } else if polygon_closed {
                     status = match selection::Clipboard::move_polygon(
                         &mut doc,
                         layer,
@@ -6204,6 +6394,7 @@ async fn main() {
                         polygon_closed = false;
                     }
                     selected_area = None;
+                    wand_selection = None;
                     if polygon.len() < 256 && polygon.last() != Some(&p) {
                         polygon.push(p);
                     }
@@ -6213,25 +6404,74 @@ async fn main() {
                     polygon_closed = true;
                     status = "Polygon selected | Ctrl+C/X/V".into();
                 }
-            } else if tool == 5 {
+            } else if !ctrl && tool == 12 {
                 if clicked {
-                    if let Some(a) = selection_start.take() {
-                        selected_area = Some((a, p));
-                        status = "Selected | Ctrl+C/X/V/R/H".into();
-                    } else {
-                        selection_start = Some(p);
-                        selected_area = None;
-                        polygon.clear();
-                        polygon_closed = false;
-                    }
+                    let connected = tools::matching_region(&doc, layer, p);
+                    wand_selection = selection::TileMask::from_positions(&connected);
+                    selected_area = None;
+                    polygon.clear();
+                    polygon_closed = false;
+                    status = format!("Magic wand selected {} connected tiles", connected.len());
                 }
-            } else if ctrl && is_mouse_button_pressed(MouseButton::Middle) {
+            } else if (tool == 15 && clicked)
+                || (ctrl && is_mouse_button_pressed(MouseButton::Middle))
+            {
                 if layer == 0 {
                     selected = doc.get(p);
                 } else {
                     native_id = doc.layer_tile(layer, p).max(1);
                 }
-            } else if !ctrl {
+            } else if !ctrl && tool == 16 {
+                if is_mouse_button_pressed(MouseButton::Right) {
+                    replace_source = Some(tools::layer_value(&doc, layer, p));
+                    status = "Source tile sampled; drag to replace matching tiles".into();
+                }
+                if clicked && replace_source.is_none() {
+                    replace_source = Some(tools::layer_value(&doc, layer, p));
+                }
+                if let Some(source) =
+                    replace_source.filter(|_| is_mouse_button_down(MouseButton::Left))
+                {
+                    let target = if layer == 0 {
+                        u16::from(selected)
+                    } else {
+                        native_id
+                    };
+                    doc.begin_stroke();
+                    brush_active = true;
+                    let cells = tools::rectangle(
+                        (
+                            p.0.saturating_sub(brush_radius),
+                            p.1.saturating_sub(brush_radius),
+                        ),
+                        (
+                            (p.0 + brush_radius).min(doc.edge() - 1),
+                            (p.1 + brush_radius).min(doc.edge() - 1),
+                        ),
+                        true,
+                    )
+                    .into_iter()
+                    .filter(|&cell| tools::layer_value(&doc, layer, cell) == source)
+                    .collect::<Vec<_>>();
+                    doc.paint_layer_many(layer, cells.into_iter().map(|cell| (cell, target)));
+                }
+            } else if !ctrl && tool == 17 {
+                if is_mouse_button_down(MouseButton::Left) {
+                    doc.begin_stroke();
+                    brush_active = true;
+                    let radius = i32::from(brush_radius.max(2));
+                    let x = i32::from(p.0) + rand::gen_range(-radius, radius + 1);
+                    let y = i32::from(p.1) + rand::gen_range(-radius, radius + 1);
+                    if x >= 0 && y >= 0 && x < i32::from(doc.edge()) && y < i32::from(doc.edge()) {
+                        let id = if layer == 0 {
+                            u16::from(selected)
+                        } else {
+                            native_id
+                        };
+                        doc.paint_layer_many(layer, [((x as u16, y as u16), id)]);
+                    }
+                }
+            } else if !ctrl && !matches!(tool, 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17) {
                 let erase = is_mouse_button_down(MouseButton::Right)
                     || (tool == 4 && is_mouse_button_down(MouseButton::Left));
                 let paint = tool == 0 && is_mouse_button_down(MouseButton::Left);
@@ -6384,6 +6624,21 @@ async fn main() {
                     }
                 } else {
                     draw_text("Object exceeds canvas", mouse.0 + 12.0, mouse.1, 18.0, RED);
+                }
+            }
+        }
+        if lasso_drag && tool == 11 {
+            for pair in polygon.windows(2) {
+                let screen = |p: document::Position| {
+                    vec2(
+                        canvas.x + (i32::from(p.0) - origin.0) as f32 * size + size * 0.5,
+                        canvas.y + (i32::from(p.1) - origin.1) as f32 * size + size * 0.5,
+                    )
+                };
+                let a = screen(pair[0]);
+                let b = screen(pair[1]);
+                if canvas.contains(a) && canvas.contains(b) {
+                    draw_line(a.x, a.y, b.x, b.y, 1.5, TEAL);
                 }
             }
         }

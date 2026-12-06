@@ -137,6 +137,89 @@ impl Package {
         Ok((package, warnings))
     }
 
+    pub fn append(&mut self, mut incoming: Self, high_water: u32) -> Result<u32, String> {
+        let images = self.artwork.len();
+        let placements = self.placements.len();
+        let mut last_id = self
+            .placements
+            .iter()
+            .map(|p| p.id)
+            .max()
+            .unwrap_or(0)
+            .max(high_water);
+        for placement in &mut incoming.placements {
+            last_id = last_id
+                .checked_add(1)
+                .ok_or("Placement identity exhausted")?;
+            placement.id = last_id;
+            placement.artwork = placement
+                .artwork
+                .checked_add(images as u32)
+                .ok_or("Artwork identity exhausted")?;
+        }
+        let combined_source = match (self.source_lvz.is_empty(), incoming.source_lvz.is_empty()) {
+            (_, true) => None,
+            (true, false) => Some(incoming.source_lvz),
+            (false, false) => {
+                let (left, left_count) = crate::lvz::section_data(&self.source_lvz)?;
+                let (right, right_count) = crate::lvz::section_data(&incoming.source_lvz)?;
+                let count = left_count
+                    .checked_add(right_count)
+                    .filter(|count| *count <= 65_536)
+                    .ok_or("Too many LVZ sections")?;
+                let mut source = b"CONT".to_vec();
+                source.extend_from_slice(&count.to_le_bytes());
+                source.extend_from_slice(left);
+                source.extend_from_slice(right);
+                Some(source)
+            }
+        };
+        let previous_source =
+            combined_source.map(|source| std::mem::replace(&mut self.source_lvz, source));
+        self.artwork.extend(incoming.artwork);
+        self.placements.extend(incoming.placements);
+        if let Err(error) = self.validate() {
+            self.artwork.truncate(images);
+            self.placements.truncate(placements);
+            if let Some(previous_source) = previous_source {
+                self.source_lvz = previous_source;
+            }
+            return Err(error.into());
+        }
+        Ok(last_id)
+    }
+
+    pub fn remove_unused_artwork(&mut self, index: usize) -> Result<(), &'static str> {
+        if index >= self.artwork.len() {
+            return Err("Select artwork first");
+        }
+        if self
+            .placements
+            .iter()
+            .any(|placement| placement.artwork as usize == index)
+        {
+            return Err("Remove this graphic's map placements first");
+        }
+        let name = &self.artwork[index].name;
+        if !self.source_lvz.is_empty()
+            && !self
+                .artwork
+                .iter()
+                .enumerate()
+                .any(|(i, art)| i != index && art.name.eq_ignore_ascii_case(name))
+        {
+            self.source_lvz = crate::lvz::without_file(&self.source_lvz, name)
+                .map_err(|_| "Cannot update the retained source archive")?;
+        }
+        self.artwork.remove(index);
+        for placement in &mut self.placements {
+            if placement.artwork as usize > index {
+                placement.artwork -= 1;
+            }
+        }
+        Ok(())
+    }
+
     pub fn add_png(&mut self, name: String, png: Vec<u8>) -> Result<u32, &'static str> {
         if self.artwork.len() >= MAX_ITEMS {
             return Err("Too many artwork assets");
@@ -321,6 +404,47 @@ fn read32(r: &mut &[u8]) -> Result<u32, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_lvz_and_remove_unused_artwork_preserves_remaining_archives() {
+        fn fixture(name: &str) -> Package {
+            use image::{ImageFormat, RgbaImage};
+            let mut image = std::io::Cursor::new(Vec::new());
+            RgbaImage::new(2, 2)
+                .write_to(&mut image, ImageFormat::Png)
+                .unwrap();
+            let png = image.into_inner();
+            let mut lvz = b"CONT".to_vec();
+            put32(&mut lvz, 1);
+            lvz.extend(b"CONT");
+            put32(&mut lvz, png.len() as u32);
+            put32(&mut lvz, 0);
+            put32(&mut lvz, png.len() as u32);
+            lvz.extend(name.as_bytes());
+            lvz.push(0);
+            lvz.extend(png);
+            Package::import_lvz(&lvz).unwrap().0
+        }
+
+        let mut package = fixture("first.png");
+        package.append(fixture("second.png"), 0).unwrap();
+        assert_eq!(package.artwork.len(), 2);
+        assert_eq!(
+            crate::lvz::archive(&package.source_lvz)
+                .unwrap()
+                .files
+                .len(),
+            2
+        );
+        package.remove_unused_artwork(0).unwrap();
+        assert_eq!(package.artwork[0].name, "second.png");
+        let files = crate::lvz::archive(&package.source_lvz).unwrap().files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "second.png");
+        assert_eq!(Package::parse(&package.encode().unwrap()).unwrap(), package);
+        package.remove_unused_artwork(0).unwrap();
+        assert!(package.artwork.is_empty() && package.source_lvz.is_empty());
+    }
 
     #[test]
     fn lvz_import_identifies_images_by_content_and_retains_other_entries() {

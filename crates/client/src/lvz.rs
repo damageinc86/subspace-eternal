@@ -94,6 +94,54 @@ pub struct Picture {
     pub name: String,
 }
 
+/// Visit complete encoded sections without touching their compressed contents.
+fn encoded_sections(
+    bytes: &[u8],
+    mut visit: impl FnMut(&str, &[u8]),
+) -> Result<(usize, u32), String> {
+    let mut reader = Reader { b: bytes, at: 0 };
+    if reader.take(4)? != b"CONT" {
+        return Err("Invalid retained LVZ archive".into());
+    }
+    let count = reader.u32()?;
+    if count > 65_536 {
+        return Err("Too many LVZ sections".into());
+    }
+    for _ in 0..count {
+        let start = reader.at;
+        if reader.take(4)? != b"CONT" {
+            return Err("Invalid retained LVZ section".into());
+        }
+        reader.take(8)?;
+        let packed = reader.u32()? as usize;
+        let name = reader.name()?;
+        reader.take(packed)?;
+        visit(&name, &bytes[start..reader.at]);
+    }
+    Ok((reader.at, count))
+}
+
+pub(crate) fn section_data(bytes: &[u8]) -> Result<(&[u8], u32), String> {
+    let (end, count) = encoded_sections(bytes, |_, _| {})?;
+    Ok((&bytes[8..end], count))
+}
+
+pub(crate) fn without_file(bytes: &[u8], filename: &str) -> Result<Vec<u8>, String> {
+    let mut remainder = b"CONT\0\0\0\0".to_vec();
+    let mut count = 0u32;
+    encoded_sections(bytes, |name, section| {
+        if !name.eq_ignore_ascii_case(filename) {
+            remainder.extend_from_slice(section);
+            count += 1;
+        }
+    })?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    remainder[4..8].copy_from_slice(&count.to_le_bytes());
+    Ok(remainder)
+}
+
 /// Read all archive sections, including unreferenced artwork and map objects.
 pub fn archive(bytes: &[u8]) -> Result<Archive, String> {
     let mut r = Reader { b: bytes, at: 0 };

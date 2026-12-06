@@ -394,9 +394,6 @@ impl Browser {
             .to_ascii_lowercase();
         match ext.as_str() {
             "lvz" | "egfx" => {
-                if self.dirty {
-                    return Err("Save current package before replacing it".into());
-                }
                 let (package, warnings) = if ext == "lvz" {
                     egfx::Package::import_lvz(&bytes)?
                 } else {
@@ -405,31 +402,43 @@ impl Browser {
                         Vec::new(),
                     )
                 };
-                self.package = package;
-                self.artwork_properties.clear();
+                let first_new = self.package.artwork.len();
+                if self.missing_association || !self.has_graphics() {
+                    self.package = package;
+                    self.artwork_properties.clear();
+                    self.undo.clear();
+                    self.redo.clear();
+                    self.history_doc_revision = None;
+                    self.high_water = self
+                        .package
+                        .placements
+                        .iter()
+                        .map(|p| p.id)
+                        .max()
+                        .unwrap_or(0);
+                    self.dirty = ext == "lvz";
+                } else {
+                    self.high_water = self.package.append(package, self.high_water)?;
+                    self.dirty = true;
+                }
                 for placement in &self.package.placements {
-                    let properties = self
-                        .artwork_properties
+                    self.artwork_properties
                         .entry(placement.artwork as usize)
-                        .or_default();
-                    if placement.order <= 1 {
-                        properties.order = placement.order;
-                    }
-                    properties.solid = placement.solid;
+                        .or_insert(ArtworkProperties {
+                            order: if placement.order <= 1 {
+                                placement.order
+                            } else {
+                                0
+                            },
+                            solid: placement.solid,
+                        });
                 }
                 self.missing_association = false;
-                self.undo.clear();
-                self.redo.clear();
-                self.history_doc_revision = None;
-                self.high_water = self
-                    .package
-                    .placements
-                    .iter()
-                    .map(|p| p.id)
-                    .max()
-                    .unwrap_or(0);
                 self.warnings = warnings;
-                self.dirty = ext == "lvz";
+                self.rebuild();
+                if first_new < self.package.artwork.len() {
+                    self.selected = Some(first_new);
+                }
             }
             "png" => {
                 let name = path
@@ -444,8 +453,8 @@ impl Browser {
             _ => return Err("Enter an LVZ, PNG or EGFX filename".into()),
         }
         self.cached_payload.take();
-        self.rebuild();
         if ext == "png" {
+            self.rebuild();
             self.selected = self.package.artwork.len().checked_sub(1);
         }
         self.status = format!(
@@ -549,6 +558,62 @@ impl Browser {
             self.preview_texture = Some((i, tex));
         }
         self.preview_texture.as_ref().map(|(_, tex)| tex)
+    }
+
+    pub(super) fn remove_selected(&mut self, status: &mut String) {
+        let Some(index) = self.selected else { return };
+        match self.package.remove_unused_artwork(index) {
+            Ok(()) => {
+                self.artwork_properties = std::mem::take(&mut self.artwork_properties)
+                    .into_iter()
+                    .filter(|(i, _)| *i != index)
+                    .map(|(i, props)| (if i > index { i - 1 } else { i }, props))
+                    .collect();
+                let references_removed = self.undo.iter().chain(&self.redo).any(|edit| {
+                    edit.before
+                        .iter()
+                        .chain(&edit.after)
+                        .any(|p| p.artwork as usize == index)
+                });
+                if references_removed {
+                    self.undo.clear();
+                    self.redo.clear();
+                    self.history_doc_revision = None;
+                } else {
+                    for edit in self.undo.iter_mut().chain(&mut self.redo) {
+                        for p in edit.before.iter_mut().chain(&mut edit.after) {
+                            if p.artwork as usize > index {
+                                p.artwork -= 1;
+                            }
+                        }
+                    }
+                }
+                self.cached_payload.take();
+                self.dirty = true;
+                self.rebuild();
+                self.selected = self
+                    .package
+                    .artwork
+                    .len()
+                    .checked_sub(1)
+                    .map(|last| index.min(last));
+                *status = "Artwork removed from this arena's graphics list".into();
+            }
+            Err(error) => *status = error.into(),
+        }
+    }
+
+    pub(super) fn draw_remove(&mut self, x: f32, y: f32, input: bool, status: &mut String) {
+        if super::panel_button(
+            x,
+            y,
+            72.0,
+            "Remove",
+            false,
+            input && self.selected.is_some(),
+        ) {
+            self.remove_selected(status);
+        }
     }
 
     pub(super) fn draw_preview(&mut self, bounds: Rect, input: bool) -> bool {
@@ -1346,6 +1411,7 @@ impl Browser {
                 true,
                 status,
             );
+            self.draw_remove(bounds.x + bounds.w - 156.0, bounds.y + 8.0, true, status);
             if activated {
                 self.start_imprint(status);
                 return;
