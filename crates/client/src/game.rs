@@ -84,8 +84,7 @@ impl Game {
         near: Option<(i64, i64)>,
     ) -> Result<Self, String> {
         crate::zonecrate::check(c, lib)?;
-        let map = TileMap::from_lvl(&lib.maps[&c.map])
-            .map_err(|_| format!("map \"{}\" can't be read", c.map))?;
+        let map = lib.arena_map(&c.map)?;
         let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
         let mode = lib.mode(&c.mode)?;
         let mut world = World::new(map);
