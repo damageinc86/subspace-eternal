@@ -1030,7 +1030,8 @@ async fn main() {
                             Ok((map, native)) => {
                                 doc.end_stroke();
                                 let dirty = doc.encode_native() != saved_map
-                                    || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
+                                    || AssetSnapshot::capture(extension.as_ref(), &graphics)
+                                        != saved_assets;
                                 previous_doc.insert(
                                     active_tab.min(previous_doc.len()),
                                     (
