@@ -387,6 +387,12 @@ async fn main() {
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
     let mut animation_open = false;
+    let mut material_open = false;
+    let mut material_id = 1u16;
+    let mut material_name = String::new();
+    let mut material_variants = [1u16; 16];
+    let mut material_focus = 0usize;
+    let mut material_input = String::new();
     let mut animation_frames = String::new();
     let mut animation_ticks = 10u16;
     let mut animation_loop = true;
@@ -634,7 +640,7 @@ async fn main() {
                 let result = (|| -> Result<tileset::Extension, String> {
                     if extension
                         .as_ref()
-                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty())
+                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty())
                     {
                         return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
                     }
@@ -697,6 +703,17 @@ async fn main() {
                     }
                     Err(e) => status = format!("Library load failed: {e}"),
                 }
+            }
+            if button(660.0, 54.0, 145.0, "Materials", false) {
+                material_id = extension.as_ref().and_then(|a| a.materials.keys().next().copied()).unwrap_or(1);
+                let existing = extension.as_ref().and_then(|a| a.materials.get(&material_id));
+                material_name = existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
+                material_variants = existing.map_or([native_id; 16], |m| m.variants);
+                material_focus = 0;
+                material_input = material_name.clone();
+                material_open = true;
+                next_frame().await;
+                continue;
             }
             let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
             let replace = button(184.0, 170.0, 170.0, "Replace selected tile", false);
@@ -817,6 +834,120 @@ async fn main() {
                 WHITE,
             );
             draw_text(status.as_str(), 24.0, screen_height() - 34.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
+        if material_open {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / MATERIAL DESIGNER", 24.0, 40.0, 27.0, GREEN);
+            let mut next_id = material_id;
+            if button(24.0, 56.0, 42.0, "-", false) {
+                next_id = material_id.saturating_sub(1).max(1);
+            }
+            if button(72.0, 56.0, 42.0, "+", false) {
+                next_id = material_id.saturating_add(1);
+            }
+            if next_id != material_id {
+                material_id = next_id;
+                let existing = extension.as_ref().and_then(|a| a.materials.get(&material_id));
+                material_name = existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
+                material_variants = existing.map_or([1; 16], |m| m.variants);
+                material_focus = 0;
+                material_input = material_name.clone();
+            }
+            draw_text(format!("Material ID {material_id}"), 128.0, 77.0, 19.0, WHITE);
+            draw_text("Select a name or variant, type its value, then press Enter", 24.0, 112.0, 18.0, GREEN);
+            let name_rect = Rect::new(24.0, 124.0, 340.0, 32.0);
+            draw_rectangle_lines(name_rect.x, name_rect.y, name_rect.w, name_rect.h, 1.0, if material_focus == 0 { TEAL } else { GRAY });
+            draw_text(if material_focus == 0 { &material_input } else { &material_name }, 30.0, 146.0, 18.0, WHITE);
+            let (mx, my) = mouse_position();
+            let click = is_mouse_button_pressed(MouseButton::Left);
+            if click && name_rect.contains(vec2(mx, my)) {
+                material_focus = 0;
+                material_input = material_name.clone();
+            }
+            let labels = ["None", "N", "E", "N E", "S", "N S", "E S", "N E S", "W", "N W", "E W", "N E W", "S W", "N S W", "E S W", "N E S W"];
+            for (mask, label) in labels.iter().enumerate() {
+                let x = 24.0 + (mask % 4) as f32 * 170.0;
+                let y = 176.0 + (mask / 4) as f32 * 98.0;
+                let r = Rect::new(x, y, 160.0, 88.0);
+                draw_rectangle_lines(x, y, r.w, r.h, 1.0, if material_focus == mask + 1 { TEAL } else { GRAY });
+                draw_text(label, x + 5.0, y + 18.0, 16.0, GREEN);
+                let cx = x + 26.0;
+                let cy = y + 54.0;
+                draw_rectangle(cx - 8.0, cy - 8.0, 16.0, 16.0, GREEN);
+                for (bit, (dx, dy)) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)].into_iter().enumerate() {
+                    if mask & (1 << bit) != 0 {
+                        draw_line(cx, cy, cx + dx * 21.0, cy + dy * 21.0, 9.0, GREEN);
+                    }
+                }
+                let id = material_variants[mask];
+                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, Rect::new(x + 57.0, y + 28.0, 48.0, 48.0), None);
+                let value = if material_focus == mask + 1 { material_input.clone() } else { id.to_string() };
+                draw_text(value, x + 108.0, y + 55.0, 15.0, WHITE);
+                if click && r.contains(vec2(mx, my)) {
+                    material_focus = mask + 1;
+                    material_input = id.to_string();
+                }
+            }
+            while let Some(ch) = get_char_pressed() {
+                if !ctrl && !ch.is_control() && (material_focus == 0 || ch.is_ascii_digit()) && material_input.len() + ch.len_utf8() <= if material_focus == 0 { 255 } else { 5 } {
+                    material_input.push(ch);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                material_input.pop();
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                material_input.clear();
+            }
+            let commit_field = |focus: usize, input: &str, name: &mut String, variants: &mut [u16; 16]| -> Result<(), &'static str> {
+                if focus == 0 {
+                    *name = input.to_owned();
+                } else {
+                    variants[focus - 1] = input.parse::<u16>().map_err(|_| "Enter a valid tile ID")?;
+                }
+                Ok(())
+            };
+            if is_key_pressed(KeyCode::Enter) {
+                status = match commit_field(material_focus, &material_input, &mut material_name, &mut material_variants) {
+                    Ok(()) => "Material draft field updated".into(),
+                    Err(e) => e.into(),
+                };
+            }
+            if button(24.0, 576.0, 165.0, "Use sequential IDs", false) {
+                if let Some(last) = material_variants[0].checked_add(15) {
+                    if last > 0 {
+                        material_variants = std::array::from_fn(|i| last - 15 + i as u16);
+                        material_focus = 0;
+                        material_input = material_name.clone();
+                    }
+                }
+            }
+            if button(199.0, 576.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                material_open = false;
+            } else {
+                let remove = button(309.0, 576.0, 100.0, "Remove", false);
+                let apply = button(419.0, 576.0, 100.0, "Apply", false);
+                if remove || apply {
+                    let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        Err("Associated tileset is missing")
+                    } else if apply && commit_field(material_focus, &material_input, &mut material_name, &mut material_variants).is_err() {
+                        Err("Invalid active field")
+                    } else {
+                        let atlas = extension.get_or_insert_with(tileset::Extension::default);
+                        tileset_history.material(atlas, material_id, if remove { None } else { Some(tileset::Material { name: material_name.clone(), variants: material_variants }) })
+                    };
+                    match result {
+                        Ok(()) => {
+                            material_open = false;
+                            status = "Material definition updated".into();
+                        }
+                        Err(e) => status = e.into(),
+                    }
+                }
+            }
+            draw_text(status.as_str(), 24.0, 642.0, 17.0, GREEN);
             next_frame().await;
             continue;
         }
@@ -1614,7 +1745,9 @@ async fn main() {
                     autotile = !autotile;
                 }
                 draw_text(
-                    format!("Native ID {native_id}"),
+                    if autotile {
+                        extension.as_ref().and_then(|a| a.material_for_tile(native_id)).map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
+                    } else { format!("Native ID {native_id}") },
                     panel_x + 120.0,
                     top + 405.0,
                     18.0,
@@ -2410,7 +2543,14 @@ async fn main() {
                                 .as_ref()
                                 .is_some_and(|atlas| atlas.rect(base + 15).is_some())
                     });
-                    if let Some(base) = auto_base {
+                    let explicit = if autotile && (1..=2).contains(&layer) {
+                        extension.as_ref().and_then(|atlas| atlas.material_for_tile(native_id))
+                    } else { None };
+                    if let Some(group) = explicit {
+                        for cell in cells {
+                            material::brush_variants(&mut doc, layer, cell, &group.variants, erase);
+                        }
+                    } else if let Some(base) = auto_base {
                         for cell in cells {
                             material::brush(&mut doc, layer, cell, base, erase);
                         }
