@@ -648,6 +648,8 @@ async fn main() {
     let mut tile_properties_open = false;
     let mut file_menu_open = false;
     let mut desktop_menu: Option<usize> = None;
+    let mut navigator_open = false;
+    let mut navigator_texture: Option<Texture2D> = None;
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2635,7 +2637,8 @@ async fn main() {
         let left = 130.0;
         let top = 146.0;
         let panel_x = (screen_width() - 414.0).max(left);
-        let width = (panel_x - left - 8.0).max(0.0);
+        let reserved = if navigator_open && !preview { 200.0 } else { 0.0 };
+        let width = (panel_x - left - 8.0 - reserved).max(0.0);
         let height = (screen_height() - top - 50.0).max(0.0);
         let mouse = mouse_position();
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
@@ -2721,7 +2724,7 @@ async fn main() {
             let entries: &[&str] = match menu {
                 0 => &["Save / Save As / Convert"],
                 1 => &["Undo", "Redo"],
-                2 => &["Toggle grid", "Zoom in", "Zoom out"],
+                2 => &["Toggle grid", "Zoom in", "Zoom out", "Navigator"],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
                 5 => &["Extended Graphics", "Tileset art", "Eternal Objects"],
@@ -2753,6 +2756,10 @@ async fn main() {
                         (2, 0) => grid = !grid,
                         (2, 1) => size = (size * 2.0).min(64.0),
                         (2, 2) => size = (size * 0.5).max(4.0),
+                        (2, 3) => {
+                            navigator_open = !navigator_open;
+                            navigator_texture = None;
+                        }
                         (3, n) if !preview => {
                             layer = n as u8;
                             anchor = None;
@@ -3105,6 +3112,9 @@ async fn main() {
             }
         }
         if !preview {
+            draw_rectangle(panel_x + 4.0, top + 346.0, 398.0, 72.0, CHROME);
+            draw_rectangle_lines(panel_x + 4.0, top + 346.0, 398.0, 72.0, 1.0, EDGE);
+            draw_text("LAYER VISIBILITY", panel_x + 282.0, top + 20.0, 12.0, INK);
             if button(
                 panel_x + 8.0,
                 top + 2.0,
@@ -4590,6 +4600,49 @@ async fn main() {
             1.0,
             EDGE,
         );
+        if navigator_open && !preview {
+            let nav = Rect::new(panel_x - 190.0, 150.0, 180.0, 180.0);
+            // Refresh on opening and on a completed input stroke, not every frame.
+            if navigator_texture.is_none() || is_mouse_button_released(MouseButton::Left) {
+                let mut pixels = vec![0u8; 128 * 128 * 4];
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[12, 17, 21, 255]);
+                }
+                let edge = usize::from(doc.edge());
+                for (x, y) in doc.occupied_positions() {
+                    let at = (usize::from(y) * 128 / edge * 128
+                        + usize::from(x) * 128 / edge)
+                        * 4;
+                    pixels[at..at + 4].copy_from_slice(&[112, 170, 125, 255]);
+                }
+                let texture = Texture2D::from_rgba8(128, 128, &pixels);
+                texture.set_filter(FilterMode::Nearest);
+                navigator_texture = Some(texture);
+            }
+            draw_rectangle(nav.x - 5.0, nav.y - 24.0, 190.0, 210.0, PANEL);
+            draw_text("NAVIGATOR", nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+            if let Some(texture) = &navigator_texture {
+                draw_texture_ex(
+                    texture,
+                    nav.x,
+                    nav.y,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(nav.w, nav.h)),
+                        ..Default::default()
+                    },
+                );
+            }
+            let scale = nav.w / f32::from(doc.edge());
+            draw_rectangle_lines(
+                nav.x + origin.0 as f32 * scale,
+                nav.y + origin.1 as f32 * scale,
+                cols as f32 * scale,
+                rows as f32 * scale,
+                1.5,
+                GREEN,
+            );
+        }
         let bottom = screen_height() - 28.0;
         let tool_name = [
             "Pencil",
