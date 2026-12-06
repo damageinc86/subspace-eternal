@@ -50,6 +50,13 @@ impl Animation {
     }
 }
 
+/// Explicit NESW mask-to-artwork mapping, independent of atlas order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Material {
+    pub name: String,
+    pub variants: [u16; 16],
+}
+
 #[derive(Clone, Default)]
 pub struct Extension {
     pub rows: u16,
@@ -58,6 +65,7 @@ pub struct Extension {
     pub base_bmp: Vec<u8>,
     pub properties: BTreeMap<u16, Properties>,
     pub animations: BTreeMap<u16, Animation>,
+    pub materials: BTreeMap<u16, Material>,
 }
 
 /// Reversible atlas edits. Only appended rows or a single changed tile are
@@ -68,6 +76,11 @@ enum Edit {
         id: u16,
         before: Properties,
         after: Properties,
+    },
+    Material {
+        id: u16,
+        before: Option<Material>,
+        after: Option<Material>,
     },
     Animation {
         id: u16,
@@ -108,6 +121,20 @@ impl History {
         atlas.set_properties(id, after)?;
         if before != after {
             self.record(Edit::Properties { id, before, after });
+        }
+        Ok(())
+    }
+
+    pub fn material(
+        &mut self,
+        atlas: &mut Extension,
+        id: u16,
+        after: Option<Material>,
+    ) -> Result<(), &'static str> {
+        let before = atlas.materials.get(&id).cloned();
+        atlas.set_material(id, after.clone())?;
+        if before != after {
+            self.record(Edit::Material { id, before, after });
         }
         Ok(())
     }
@@ -173,6 +200,7 @@ impl History {
             if used.into_iter().any(|id| id >= cutoff)
                 || atlas.properties.keys().any(|&id| id >= cutoff)
                 || atlas.animations.iter().any(|(&id, a)| id >= cutoff || a.frames.iter().any(|&frame| frame >= cutoff))
+                || atlas.materials.values().any(|m| m.variants.iter().any(|&id| id >= cutoff))
             {
                 return Err("Remove map tiles using the appended rows before undoing their import");
             }
@@ -195,6 +223,9 @@ impl History {
         match edit {
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
+            }
+            Edit::Material { id, before, after } => {
+                atlas.set_material(*id, if forward { after.clone() } else { before.clone() })
             }
             Edit::Animation { id, before, after } => {
                 atlas.set_animation(*id, if forward { after.clone() } else { before.clone() })
@@ -249,7 +280,7 @@ impl Extension {
         if atlas.base_bmp.is_empty() {
             atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
         }
-        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() {
+        if atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() {
             Ok(("etz", atlas.encode()?))
         } else {
             Ok(("bmp", atlas.base_bmp))
@@ -347,6 +378,28 @@ impl Extension {
         Ok(())
     }
 
+    pub fn set_material(&mut self, id: u16, value: Option<Material>) -> Result<(), &'static str> {
+        if id == 0 {
+            return Err("Material ID zero is reserved");
+        }
+        if let Some(m) = value {
+            if m.name.trim().is_empty() || m.name.len() > 255 || !m.variants.iter().all(|&tile| self.valid_tile(tile)) {
+                return Err("Material requires a name and sixteen valid artwork IDs");
+            }
+            if self.materials.iter().any(|(&other, group)| other != id && group.variants.iter().any(|tile| m.variants.contains(tile))) {
+                return Err("Artwork tile already belongs to another explicit material");
+            }
+            self.materials.insert(id, m);
+        } else {
+            self.materials.remove(&id);
+        }
+        Ok(())
+    }
+
+    pub fn material_for_tile(&self, tile: u16) -> Option<&Material> {
+        self.materials.values().find(|m| m.variants.contains(&tile))
+    }
+
     pub fn set_animation(&mut self, id: u16, animation: Option<Animation>) -> Result<(), &'static str> {
         if !self.valid_tile(id) {
             return Err("Invalid animation owner tile");
@@ -375,7 +428,7 @@ impl Extension {
 
     pub fn requires_etz(&self, used: impl IntoIterator<Item = u16>) -> bool {
         used.into_iter()
-            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id))
+            .any(|id| id >= FIRST_NATIVE || self.properties.contains_key(&id) || self.animations.contains_key(&id) || self.material_for_tile(id).is_some())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
@@ -385,11 +438,12 @@ impl Extension {
             || (!self.base_bmp.is_empty() && !self.base_bmp.starts_with(b"BM"))
             || self.properties.len() > 4096
             || self.animations.len() > 4096
+            || self.materials.len() > 4096
         {
             return Err("Invalid ETZ atlas");
         }
         let mut out = b"ETZ\0".to_vec();
-        out.extend_from_slice(&3u16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
         out.extend_from_slice(&self.rows.to_le_bytes());
         out.extend_from_slice(&(self.base_bmp.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.properties.len() as u16).to_le_bytes());
@@ -417,6 +471,18 @@ impl Extension {
                 out.extend_from_slice(&frame.to_le_bytes());
             }
         }
+        out.extend_from_slice(&(self.materials.len() as u16).to_le_bytes());
+        for (&id, m) in &self.materials {
+            if id == 0 || m.name.trim().is_empty() || m.name.len() > 255 || !m.variants.iter().all(|&tile| self.valid_tile(tile)) {
+                return Err("Invalid ETZ material");
+            }
+            out.extend_from_slice(&id.to_le_bytes());
+            out.push(m.name.len() as u8);
+            out.extend_from_slice(m.name.as_bytes());
+            for tile in m.variants {
+                out.extend_from_slice(&tile.to_le_bytes());
+            }
+        }
         Ok(out)
     }
 
@@ -440,7 +506,7 @@ impl Extension {
                 ..Self::default()
             });
         }
-        if !matches!(version, 2 | 3) || bytes.len() < 14 {
+        if !matches!(version, 2..=4) || bytes.len() < 14 {
             return Err("Unsupported ETZ version");
         }
         let bmp_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
@@ -459,6 +525,7 @@ impl Extension {
             pixels: bytes[end..end + expected].to_vec(),
             properties: BTreeMap::new(),
             animations: BTreeMap::new(),
+            materials: BTreeMap::new(),
         };
         if !atlas.base_bmp.is_empty() {
             Self::from_bmp(atlas.base_bmp.clone())?;
@@ -477,7 +544,7 @@ impl Extension {
             }
             atlas.set_properties(id, p)?;
         }
-        if version == 3 {
+        if version >= 3 {
             let mut rest = &bytes[properties_end..];
             let count = usize::from(read_u16(&mut rest)?);
             if count > 4096 {
@@ -500,6 +567,27 @@ impl Extension {
                     frames.push(read_u16(&mut rest)?);
                 }
                 atlas.set_animation(id, Some(Animation { frames, frame_ticks, looping }))?;
+            }
+            if version >= 4 {
+                let count = usize::from(read_u16(&mut rest)?);
+                if count > 4096 {
+                    return Err("Too many ETZ materials");
+                }
+                for _ in 0..count {
+                    let id = read_u16(&mut rest)?;
+                    let (&length, tail) = rest.split_first().ok_or("Truncated material name")?;
+                    let length = usize::from(length);
+                    let name = std::str::from_utf8(tail.get(..length).ok_or("Truncated material name")?).map_err(|_| "Invalid material name")?.to_owned();
+                    rest = &tail[length..];
+                    let mut variants = [0; 16];
+                    for tile in &mut variants {
+                        *tile = read_u16(&mut rest)?;
+                    }
+                    if atlas.materials.contains_key(&id) {
+                        return Err("Duplicate ETZ material");
+                    }
+                    atlas.set_material(id, Some(Material { name, variants }))?;
+                }
             }
             if !rest.is_empty() {
                 return Err("Unexpected ETZ trailing data");
@@ -526,6 +614,22 @@ fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_material_roundtrip_and_history() {
+        let mut atlas = Extension::default();
+        let mut history = History::default();
+        let material = Material { name: "Steel".into(), variants: std::array::from_fn(|i| 20 + i as u16 * 2) };
+        history.material(&mut atlas, 1, Some(material.clone())).unwrap();
+        assert!(atlas.requires_etz([20]));
+        assert_eq!(atlas.material_for_tile(22), Some(&material));
+        assert!(atlas.set_material(2, Some(material.clone())).is_err());
+        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().materials[&1], material);
+        assert!(history.undo(&mut atlas, [20]).unwrap());
+        assert!(!atlas.requires_etz([20]));
+        assert!(history.redo(&mut atlas).unwrap());
+        assert!(atlas.requires_etz([20]));
+    }
 
     #[test]
     fn animation_roundtrip_timing_and_history() {
