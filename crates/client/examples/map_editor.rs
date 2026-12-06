@@ -647,6 +647,7 @@ async fn main() {
     let font = load_ttf_font_from_bytes(FONT).ok();
     let short_font = ShortFont::load();
     let mut origin = (0i32, 0i32);
+    let mut pan_start: Option<((f32, f32), (i32, i32))> = None;
     let mut size = 16.0f32;
     let mut selected = 1u8;
     let mut anchor = None;
@@ -2701,7 +2702,25 @@ async fn main() {
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         let inside = canvas.contains(vec2(mouse.0, mouse.1));
-        if inside {
+        if !is_mouse_button_down(MouseButton::Middle) || preview || desktop_menu.is_some() {
+            pan_start = None;
+        }
+        if inside
+            && !preview
+            && !ctrl
+            && desktop_menu.is_none()
+            && is_mouse_button_pressed(MouseButton::Middle)
+        {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            pan_start = Some((mouse, origin));
+        }
+        if let Some((start, initial)) = pan_start {
+            origin.0 = initial.0 - ((mouse.0 - start.0) / size).round() as i32;
+            origin.1 = initial.1 - ((mouse.1 - start.1) / size).round() as i32;
+        }
+        if inside && pan_start.is_none() {
             let wheel = mouse_wheel().1;
             if wheel != 0.0 {
                 let next = (size * if wheel > 0.0 { 2.0 } else { 0.5 }).clamp(4.0, 64.0);
@@ -3868,6 +3887,7 @@ async fn main() {
             && !preview
             && can_save
             && !navigator_drag
+            && pan_start.is_none()
             && canvas.contains(vec2(mouse.0, mouse.1))
         {
             if let Some(obj) = &object_draft {
@@ -3889,7 +3909,8 @@ async fn main() {
                 }
             }
         }
-        if !navigator_drag
+        if pan_start.is_none()
+            && !navigator_drag
             && !object_placing
             && !graphics.editing
             && !graphics.placing
@@ -4039,7 +4060,7 @@ async fn main() {
                         polygon_closed = false;
                     }
                 }
-            } else if is_mouse_button_pressed(MouseButton::Middle) {
+            } else if ctrl && is_mouse_button_pressed(MouseButton::Middle) {
                 if layer == 0 {
                     selected = doc.get(p);
                 } else {
@@ -4291,7 +4312,7 @@ async fn main() {
         }
         if !preview {
             graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
-            if can_save && graphics.placing {
+            if can_save && graphics.placing && pan_start.is_none() {
                 graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
             }
         }
@@ -4780,7 +4801,7 @@ async fn main() {
             INK,
         );
         draw_text(
-            "M rectangle | K polygon | Enter closes | Ctrl+C/X/V clipboard | Ctrl+B/O EPF",
+            "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | Ctrl+C/X/V: clipboard",
             12.0,
             screen_height() - 9.0,
             16.0,
