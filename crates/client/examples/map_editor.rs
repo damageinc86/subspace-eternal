@@ -126,6 +126,10 @@ impl AssetSnapshot {
 }
 
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
+    panel_button(x, y, w, name, active, true)
+}
+
+fn panel_button(x: f32, y: f32, w: f32, name: &str, active: bool, input: bool) -> bool {
     let r = Rect::new(x, y, w, 28.0);
     let (mx, my) = mouse_position();
     let hover = r.contains(vec2(mx, my));
@@ -151,7 +155,7 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
         f32::from(font_size),
         if active { GREEN } else { INK },
     );
-    is_mouse_button_pressed(MouseButton::Left) && hover
+    input && is_mouse_button_pressed(MouseButton::Left) && hover
 }
 
 // Small vector glyphs stay crisp at every window resolution.
@@ -818,6 +822,8 @@ async fn main() {
     let mut palette_floating = false;
     let mut palette_position = vec2(150.0, 360.0);
     let mut palette_move = None;
+    // Back to front: Navigator, Tileset, Layers.
+    let mut panel_order = [0usize, 1, 2];
     let mut inspector_width = 414.0f32;
     let mut inspector_open = true;
     let mut focus_mode = false;
@@ -3216,6 +3222,29 @@ async fn main() {
         } else {
             (reserved - 20.0).max(0.0)
         };
+        let floating_rects = [
+            (show_navigator && navigator_floating).then(|| {
+                Rect::new(
+                    navigator_position.x - 5.0,
+                    navigator_position.y - 24.0,
+                    nav_size + 10.0,
+                    nav_size + 42.0,
+                )
+            }),
+            (palette_floating && !preview && !focus_mode)
+                .then(|| Rect::new(palette_position.x, palette_position.y, 400.0, 374.0)),
+            (layers_floating && !preview && !focus_mode)
+                .then(|| Rect::new(layers_position.x, layers_position.y, 402.0, 114.0)),
+        ];
+        let panel_owner = panel_order.iter().rev().copied().find(|&id| {
+            floating_rects[id].is_some_and(|rect| rect.contains(vec2(mouse.0, mouse.1)))
+        });
+        if desktop_menu.is_none() && is_mouse_button_pressed(MouseButton::Left) {
+            if let Some(id) = panel_owner {
+                let index = panel_order.iter().position(|&entry| entry == id).unwrap();
+                panel_order[index..].rotate_left(1);
+            }
+        }
         if !is_mouse_button_down(MouseButton::Left) || !show_navigator || desktop_menu.is_some() {
             navigator_move = None;
         }
@@ -3234,6 +3263,7 @@ async fn main() {
                 24.0,
             );
             if desktop_menu.is_none()
+                && panel_owner == Some(0)
                 && header.contains(vec2(mouse.0, mouse.1))
                 && is_mouse_button_pressed(MouseButton::Left)
             {
@@ -3273,6 +3303,7 @@ async fn main() {
         if show_floating_palette {
             let header = Rect::new(palette_position.x, palette_position.y, 400.0, 26.0);
             if desktop_menu.is_none()
+                && panel_owner == Some(1)
                 && header.contains(vec2(mouse.0, mouse.1))
                 && is_mouse_button_pressed(MouseButton::Left)
             {
@@ -3303,6 +3334,7 @@ async fn main() {
         if show_floating_layers {
             let header = Rect::new(layers_position.x, layers_position.y, 260.0, 28.0);
             if desktop_menu.is_none()
+                && panel_owner == Some(2)
                 && header.contains(vec2(mouse.0, mouse.1))
                 && is_mouse_button_pressed(MouseButton::Left)
             {
@@ -3387,7 +3419,12 @@ async fn main() {
             && !inspector_resize
         {
             if is_mouse_button_pressed(MouseButton::Left) {
-                navigator_drag = nav.contains(vec2(mouse.0, mouse.1));
+                navigator_drag = nav.contains(vec2(mouse.0, mouse.1))
+                    && if navigator_floating {
+                        panel_owner == Some(0)
+                    } else {
+                        panel_owner.is_none()
+                    };
             }
             if navigator_drag && is_mouse_button_down(MouseButton::Left) {
                 let edge = f32::from(doc.edge());
@@ -4058,9 +4095,10 @@ async fn main() {
         draw_rectangle(panel_x, top, panel_width, height, PANEL);
         draw_rectangle_lines(panel_x, top, panel_width, height, 1.0, EDGE);
         macro_rules! draw_tileset_palette {
-            ($x:expr, $y:expr, $floating:expr) => {{
+            ($x:expr, $y:expr, $floating:expr, $input:expr) => {{
                 let panel_x = $x;
                 let top = $y;
+                let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
                 if $floating {
                     draw_rectangle(panel_x, top - 28.0, 400.0, 374.0, PANEL);
                     draw_rectangle_lines(panel_x, top - 28.0, 400.0, 374.0, 1.0, EDGE);
@@ -4082,7 +4120,7 @@ async fn main() {
                     if selected == n as u8 {
                         draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                     }
-                    if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview {
+                    if r.contains(vec2(mouse.0, mouse.1)) && clicked && !preview && $input {
                         selected = n as u8;
                         layer = 0;
                     }
@@ -4124,6 +4162,7 @@ async fn main() {
                                 draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, GREEN);
                             }
                             if clicked
+                        && $input
                                 && !preview
                                 && Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                             {
@@ -4151,6 +4190,7 @@ async fn main() {
                         }
                         if Rect::new(x, y, 19.0, 19.0).contains(vec2(mouse.0, mouse.1))
                             && clicked
+                        && $input
                             && !preview
                         {
                             selected = n as u8;
@@ -4161,12 +4201,13 @@ async fn main() {
             }};
         }
         if show_inspector && (!palette_floating || preview) {
-            draw_tileset_palette!(panel_x, top, false);
+            draw_tileset_palette!(panel_x, top, false, panel_owner.is_none());
         }
         macro_rules! draw_layers_panel {
-            ($panel_x:expr, $top:expr, $floating:expr) => {{
+            ($panel_x:expr, $top:expr, $floating:expr, $input:expr) => {{
                 let panel_x = $panel_x;
                 let top = $top;
+                let button = |x, y, w, name, active| panel_button(x, y, w, name, active, $input);
                 if $floating {
                     draw_rectangle(panel_x, top + 306.0, 400.0, 114.0, PANEL);
                 }
@@ -4235,7 +4276,7 @@ async fn main() {
             }};
         }
         if !preview && !layers_floating && show_inspector {
-            draw_layers_panel!(panel_x, top, false);
+            draw_layers_panel!(panel_x, top, false, panel_owner.is_none());
         }
         if preview {
             if button(
@@ -5597,64 +5638,87 @@ async fn main() {
             1.0,
             EDGE,
         );
-        if show_navigator && nav.w > 0.0 {
-            // Periodic refresh also captures keyboard edits, undo and document swaps.
-            if navigator_texture.is_none() || get_time() >= navigator_refresh {
-                navigator_refresh = get_time() + 0.35;
-                let mut pixels = vec![0u8; 128 * 128 * 4];
-                for pixel in pixels.as_chunks_mut::<4>().0 {
-                    pixel.copy_from_slice(&[12, 17, 21, 255]);
+        macro_rules! draw_navigator_panel {
+            () => {{
+                // Periodic refresh also captures keyboard edits, undo and document swaps.
+                if navigator_texture.is_none() || get_time() >= navigator_refresh {
+                    navigator_refresh = get_time() + 0.35;
+                    let mut pixels = vec![0u8; 128 * 128 * 4];
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
+                        pixel.copy_from_slice(&[12, 17, 21, 255]);
+                    }
+                    let edge = usize::from(doc.edge());
+                    for (x, y) in doc.occupied_positions() {
+                        let at = (usize::from(y) * 128 / edge * 128 + usize::from(x) * 128 / edge) * 4;
+                        pixels[at..at + 4].copy_from_slice(&[112, 170, 125, 255]);
+                    }
+                    let texture = Texture2D::from_rgba8(128, 128, &pixels);
+                    texture.set_filter(FilterMode::Nearest);
+                    navigator_texture = Some(texture);
                 }
-                let edge = usize::from(doc.edge());
-                for (x, y) in doc.occupied_positions() {
-                    let at = (usize::from(y) * 128 / edge * 128 + usize::from(x) * 128 / edge) * 4;
-                    pixels[at..at + 4].copy_from_slice(&[112, 170, 125, 255]);
-                }
-                let texture = Texture2D::from_rgba8(128, 128, &pixels);
-                texture.set_filter(FilterMode::Nearest);
-                navigator_texture = Some(texture);
-            }
-            draw_rectangle(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0, PANEL);
-            let heading = if navigator_floating {
-                "NAVIGATOR / DRAG"
-            } else {
-                "NAVIGATOR"
-            };
-            draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
-            draw_text(
-                "Click or drag to pan",
-                nav.x,
-                nav.y + nav.h + 18.0,
-                13.0,
-                INK,
-            );
-            if let Some(texture) = &navigator_texture {
-                draw_texture_ex(
-                    texture,
+                draw_rectangle(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0, PANEL);
+                let heading = if navigator_floating {
+                    "NAVIGATOR / DRAG"
+                } else {
+                    "NAVIGATOR"
+                };
+                draw_text(heading, nav.x + 4.0, nav.y - 8.0, 14.0, GREEN);
+                draw_text(
+                    "Click or drag to pan",
                     nav.x,
-                    nav.y,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(nav.w, nav.h)),
-                        ..Default::default()
-                    },
+                    nav.y + nav.h + 18.0,
+                    13.0,
+                    INK,
                 );
+                if let Some(texture) = &navigator_texture {
+                    draw_texture_ex(
+                        texture,
+                        nav.x,
+                        nav.y,
+                        WHITE,
+                        DrawTextureParams {
+                            dest_size: Some(vec2(nav.w, nav.h)),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let scale = nav.w / f32::from(doc.edge());
+                draw_rectangle_lines(
+                    nav.x + origin.0 as f32 * scale,
+                    nav.y + origin.1 as f32 * scale,
+                    cols as f32 * scale,
+                    rows as f32 * scale,
+                    1.5,
+                    GREEN,
+                );
+            }};
+        }
+        if show_navigator && !navigator_floating && nav.w > 0.0 {
+            draw_navigator_panel!();
+        }
+        for id in panel_order {
+            match id {
+                0 if show_navigator && navigator_floating && nav.w > 0.0 => {
+                    draw_navigator_panel!();
+                }
+                1 if show_floating_palette => {
+                    draw_tileset_palette!(
+                        palette_position.x,
+                        palette_position.y + 28.0,
+                        true,
+                        panel_owner == Some(1)
+                    );
+                }
+                2 if show_floating_layers => {
+                    draw_layers_panel!(
+                        layers_position.x,
+                        layers_position.y - 306.0,
+                        true,
+                        panel_owner == Some(2)
+                    );
+                }
+                _ => {}
             }
-            let scale = nav.w / f32::from(doc.edge());
-            draw_rectangle_lines(
-                nav.x + origin.0 as f32 * scale,
-                nav.y + origin.1 as f32 * scale,
-                cols as f32 * scale,
-                rows as f32 * scale,
-                1.5,
-                GREEN,
-            );
-        }
-        if show_floating_palette {
-            draw_tileset_palette!(palette_position.x, palette_position.y + 28.0, true);
-        }
-        if show_floating_layers {
-            draw_layers_panel!(layers_position.x, layers_position.y - 306.0, true);
         }
         if show_inspector && !preview {
             let color = if inspector_resize || inspector_hover {
