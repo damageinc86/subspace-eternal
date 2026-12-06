@@ -269,28 +269,44 @@ fn visual_tile(
     if visual == 0 {
         return true;
     }
-    let alpha = atlas.and_then(|a| a.properties.get(&id)).map_or(255, |p| p.opacity);
+    let alpha = atlas
+        .and_then(|a| a.properties.get(&id))
+        .map_or(255, |p| p.opacity);
     let tint = Color::from_rgba(255, 255, 255, alpha);
     if visual <= 255 {
         if let Some((sx, sy, sw, sh)) = art::tile_rect(visual as u8) {
             if (sx + sw) as f32 <= base.width() && (sy + sh) as f32 <= base.height() {
-                draw_texture_ex(base, rect.x, rect.y, tint, DrawTextureParams {
-                    dest_size: Some(vec2(rect.w, rect.h)),
-                    source: Some(Rect::new(sx as f32, sy as f32, sw as f32, sh as f32)),
-                    ..Default::default()
-                });
+                draw_texture_ex(
+                    base,
+                    rect.x,
+                    rect.y,
+                    tint,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(rect.w, rect.h)),
+                        source: Some(Rect::new(sx as f32, sy as f32, sw as f32, sh as f32)),
+                        ..Default::default()
+                    },
+                );
                 return true;
             }
         }
         tile(base, visual as u8, rect.x, rect.y, rect.w);
         true
     } else if let Some((a, tex)) = atlas.zip(extra) {
-        let Some((sx, sy)) = a.rect(visual) else { return false };
-        draw_texture_ex(tex, rect.x, rect.y, tint, DrawTextureParams {
-            dest_size: Some(vec2(rect.w, rect.h)),
-            source: Some(Rect::new(f32::from(sx), f32::from(sy), 16.0, 16.0)),
-            ..Default::default()
-        });
+        let Some((sx, sy)) = a.rect(visual) else {
+            return false;
+        };
+        draw_texture_ex(
+            tex,
+            rect.x,
+            rect.y,
+            tint,
+            DrawTextureParams {
+                dest_size: Some(vec2(rect.w, rect.h)),
+                source: Some(Rect::new(f32::from(sx), f32::from(sy), 16.0, 16.0)),
+                ..Default::default()
+            },
+        );
         true
     } else {
         false
@@ -1997,13 +2013,7 @@ async fn main() {
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
         draw_rectangle_lines(panel_x, top, 406.0, height, 2.0, GRAY);
-        label(
-            font.as_ref(),
-            "TILESET",
-            panel_x + 292.0,
-            top + 20.0,
-            16,
-        );
+        label(font.as_ref(), "TILESET", panel_x + 292.0, top + 20.0, 16);
         for n in 1..=190u16 {
             let i = n - 1;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -2089,11 +2099,23 @@ async fn main() {
             }
         }
         if !preview {
-            if button(panel_x + 8.0, top + 2.0, 130.0, "Composite", composite_layers) {
+            if button(
+                panel_x + 8.0,
+                top + 2.0,
+                130.0,
+                "Composite",
+                composite_layers,
+            ) {
                 composite_layers = !composite_layers;
             }
             for (i, name) in ["L", "A", "O", "C"].iter().enumerate() {
-                if button(panel_x + 144.0 + i as f32 * 34.0, top + 2.0, 30.0, name, visible_layers[i]) {
+                if button(
+                    panel_x + 144.0 + i as f32 * 34.0,
+                    top + 2.0,
+                    30.0,
+                    name,
+                    visible_layers[i],
+                ) {
                     visible_layers[i] = !visible_layers[i];
                 }
             }
@@ -2971,7 +2993,15 @@ async fn main() {
             animate_tiles = !animate_tiles;
             animation_start = get_time();
         }
-        if !preview && button(panel_x + 168.0, top + 234.0, 110.0, "Check collision", false) {
+        if !preview
+            && button(
+                panel_x + 168.0,
+                top + 234.0,
+                110.0,
+                "Check collision",
+                false,
+            )
+        {
             status = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                 "Collision check requires the associated tileset".into()
             } else {
@@ -2981,7 +3011,9 @@ async fn main() {
                 }) {
                     Ok(map) => {
                         let edge = i64::from(doc.edge());
-                        let blocked = (0..edge).map(|y| (0..edge).filter(|&x| map.is_solid(x, y)).count()).sum::<usize>();
+                        let blocked = (0..edge)
+                            .map(|y| (0..edge).filter(|&x| map.is_solid(x, y)).count())
+                            .sum::<usize>();
                         format!("Collision check: {blocked} potentially blocked cells; conservative tile-level count")
                     }
                     Err(e) => format!("Collision check failed: {e}"),
@@ -2998,18 +3030,42 @@ async fn main() {
                 let rect = Rect::new(sx, sy, size, size);
                 // The editable layer is independent of visibility. Collision
                 // is a diagnostic overlay, not an extra artwork layer.
-                let ids = [u16::from(doc.get(p)), doc.layer_tile(1, p), doc.layer_tile(2, p)];
+                let ids = [
+                    u16::from(doc.get(p)),
+                    doc.layer_tile(1, p),
+                    doc.layer_tile(2, p),
+                ];
                 let mut draw_ids = Vec::with_capacity(3);
                 for (i, id) in ids.into_iter().enumerate() {
-                    if id != 0 && if composite_layers { visible_layers[i] } else { i == 0 || i == usize::from(layer) } {
-                        let order = extension.as_ref().and_then(|a| a.properties.get(&id)).map_or(0, |p| p.order);
-                        let priority = match order { 1 => 0, 2 => 2, _ => 1 };
+                    if id != 0
+                        && if composite_layers {
+                            visible_layers[i]
+                        } else {
+                            i == 0 || i == usize::from(layer)
+                        }
+                    {
+                        let order = extension
+                            .as_ref()
+                            .and_then(|a| a.properties.get(&id))
+                            .map_or(0, |p| p.order);
+                        let priority = match order {
+                            1 => 0,
+                            2 => 2,
+                            _ => 1,
+                        };
                         draw_ids.push((priority, i, id));
                     }
                 }
                 draw_ids.sort_unstable();
                 for (_, _, id) in draw_ids {
-                    if !visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, rect, tile_ticks) {
+                    if !visual_tile(
+                        &tex,
+                        extension.as_ref(),
+                        extension_tex.as_ref(),
+                        id,
+                        rect,
+                        tile_ticks,
+                    ) {
                         draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                         if size >= 16.0 {
                             draw_text(id.to_string(), sx, sy + size - 2.0, 10.0, WHITE);
@@ -3028,7 +3084,13 @@ async fn main() {
                                 for yy in 0..16 {
                                     for xx in 0..16 {
                                         if mask.solid(xx, yy) {
-                                            draw_rectangle(sx + xx as f32 * step, sy + yy as f32 * step, step, step, Color::new(1.0, 0.1, 0.05, 0.35));
+                                            draw_rectangle(
+                                                sx + xx as f32 * step,
+                                                sy + yy as f32 * step,
+                                                step,
+                                                step,
+                                                Color::new(1.0, 0.1, 0.05, 0.35),
+                                            );
                                         }
                                     }
                                 }
