@@ -80,6 +80,14 @@ impl Browser {
             || !self.package.source_lvz.is_empty()
     }
 
+    pub fn collision_package(&self) -> Result<&egfx::Package, &'static str> {
+        if self.missing_association {
+            Err("Associated EGFX package unavailable")
+        } else {
+            Ok(&self.package)
+        }
+    }
+
     pub fn arena_payload(&self) -> Result<Option<Vec<u8>>, String> {
         if self.missing_association {
             return Err(
