@@ -2657,8 +2657,18 @@ async fn main() {
         let menu_names = ["File", "Edit", "View", "Layer", "Tools", "Window", "Help"];
         let mut menu_clicked = false;
         for (i, name) in menu_names.iter().enumerate() {
-            if button(8.0 + i as f32 * 76.0, 47.0, 72.0, name, desktop_menu == Some(i)) {
-                desktop_menu = if desktop_menu == Some(i) { None } else { Some(i) };
+            if button(
+                8.0 + i as f32 * 76.0,
+                47.0,
+                72.0,
+                name,
+                desktop_menu == Some(i),
+            ) {
+                desktop_menu = if desktop_menu == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
                 menu_clicked = true;
                 doc.end_stroke();
                 brush_active = false;
@@ -2721,7 +2731,9 @@ async fn main() {
                             object_workspace = true;
                         }
                         (6, 0) => {
-                            status = "Ctrl+S save | Ctrl+Z/Y undo/redo | G generate | mouse wheel zoom".into();
+                            status =
+                                "Ctrl+S save | Ctrl+Z/Y undo/redo | G generate | mouse wheel zoom"
+                                    .into();
                         }
                         _ => {}
                     }
@@ -2959,7 +2971,13 @@ async fn main() {
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
         draw_rectangle_lines(panel_x, top, 406.0, height, 1.0, EDGE);
         draw_rectangle(panel_x, 120.0, 406.0, 24.0, CHROME);
-        label(font.as_ref(), "TILESET / PALETTE", panel_x + 10.0, 137.0, 16);
+        label(
+            font.as_ref(),
+            "TILESET / PALETTE",
+            panel_x + 10.0,
+            137.0,
+            16,
+        );
         for n in 1..=190u16 {
             let i = n - 1;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -3963,15 +3981,7 @@ async fn main() {
             animate_tiles = !animate_tiles;
             animation_start = get_time();
         }
-        if !preview
-            && button(
-                1144.0,
-                86.0,
-                130.0,
-                "Check collision",
-                false,
-            )
-        {
+        if !preview && button(1144.0, 86.0, 130.0, "Check collision", false) {
             status = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                 "Collision check requires the associated tileset".into()
             } else {
@@ -4530,7 +4540,14 @@ async fn main() {
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
         draw_rectangle(0.0, screen_height() - 46.0, screen_width(), 46.0, CHROME);
-        draw_line(0.0, screen_height() - 46.0, screen_width(), screen_height() - 46.0, 1.0, EDGE);
+        draw_line(
+            0.0,
+            screen_height() - 46.0,
+            screen_width(),
+            screen_height() - 46.0,
+            1.0,
+            EDGE,
+        );
         let bottom = screen_height() - 28.0;
         let tool_name = [
             "Pencil",
