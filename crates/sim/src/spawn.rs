@@ -148,22 +148,39 @@ fn native_spawn(
     let areas: Vec<_> = arena.spawns.iter().filter(|a| a.is_set()).collect();
     let (cx, cy, rx, ry) = if !areas.is_empty() {
         let area = areas[frequency as usize % areas.len()];
-        let coord = |v: i16| match v {
-            0 => centre,
-            v if v < 0 => edge + i64::from(v),
-            v => i64::from(v),
-        }.clamp(0, edge - 1);
+        let coord = |v: i16| {
+            match v {
+                0 => centre,
+                v if v < 0 => edge + i64::from(v),
+                v => i64::from(v),
+            }
+            .clamp(0, edge - 1)
+        };
         let r = i64::from(area.radius).clamp(0, edge - 1);
         (coord(area.x), coord(area.y), r, r)
     } else {
         let quarter = edge / 4;
         let eighth = edge / 8;
         match arena.radar_mode {
-            1 | 3 => (eighth + i64::from(frequency & 1) * 3 * quarter, 3 * eighth, eighth - 1, eighth - 1),
-            2 | 4 => (eighth + i64::from(frequency & 1) * 3 * quarter, eighth + i64::from((frequency / 2) & 1) * 3 * quarter, eighth - 1, eighth - 1),
+            1 | 3 => (
+                eighth + i64::from(frequency & 1) * 3 * quarter,
+                3 * eighth,
+                eighth - 1,
+                eighth - 1,
+            ),
+            2 | 4 => (
+                eighth + i64::from(frequency & 1) * 3 * quarter,
+                eighth + i64::from((frequency / 2) & 1) * 3 * quarter,
+                eighth - 1,
+                eighth - 1,
+            ),
             _ => {
                 let span = ((i64::from(player_count / 8) * 512 + 1024) / 96 + 256) * edge / 1024;
-                let limit = if arena.warp_radius_limit < 0 { edge } else { i64::from(arena.warp_radius_limit).max(3) };
+                let limit = if arena.warp_radius_limit < 0 {
+                    edge
+                } else {
+                    i64::from(arena.warp_radius_limit).max(3)
+                };
                 let r = (span.min(limit).clamp(3, edge) / 2).max(1);
                 (centre, centre, r, r)
             }
@@ -183,7 +200,12 @@ fn native_spawn(
     // No out-of-bounds fallback on a 512-square arena.
     for r in 0..edge {
         for d in -r..=r {
-            for (x, y) in [(cx + d, cy - r), (cx + d, cy + r), (cx - r, cy + d), (cx + r, cy + d)] {
+            for (x, y) in [
+                (cx + d, cy - r),
+                (cx + d, cy + r),
+                (cx - r, cy + d),
+                (cx + r, cy + d),
+            ] {
                 if fits(x, y) {
                     return (x, y);
                 }
@@ -219,7 +241,11 @@ mod tests {
                 }
             }
         }
-        arena.spawns[0] = SpawnArea { x: -100, y: 0, radius: 0 };
+        arena.spawns[0] = SpawnArea {
+            x: -100,
+            y: 0,
+            radius: 0,
+        };
         assert_eq!(spawn_tile(&arena, &map, 14, 0, 1, 3), (412, 256));
         map.set(412, 256, 1);
         let (x, y) = spawn_tile(&arena, &map, 14, 0, 1, 3);
