@@ -25,6 +25,7 @@ mod library;
 mod lighting;
 mod lvz;
 mod mode_details;
+mod native_arena;
 mod options;
 mod radar;
 mod settings_screen;
@@ -328,7 +329,7 @@ async fn main() {
     let _ = map;
     let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
     if let Some((_, c)) = &game.zone {
-        tiles_tex = texture(&art::tileset_for(&library.maps[&c.map]));
+        tiles_tex = texture(&art::tileset_for(&library.base_tileset_bytes(&c.map).unwrap_or_else(|_| library.maps[&c.map].clone())));
     }
     game.bot_notices
         .extend(library_notes.into_iter().map(|n| format!("Library: {n}")));
@@ -735,11 +736,11 @@ async fn main() {
                         zone_index = j.zone();
                         game = new_game(&zones, zone_index, &library, j.ship(), None);
                         // The zone's own tileset and radar picture.
-                        let bytes = game
-                            .zone
-                            .as_ref()
-                            .map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
-                        tiles_tex = texture(&art::tileset_for(bytes));
+                        let bytes = game.zone.as_ref().map_or_else(
+                            || MAP_BYTES.to_vec(),
+                            |(_, c)| library.base_tileset_bytes(&c.map).unwrap_or_else(|_| library.maps[&c.map].clone()),
+                        );
+                        tiles_tex = texture(&art::tileset_for(&bytes));
                         radar.forget();
                         effects = combat::Effects::default();
                         menu.set_mode(ui::BarMode::Game);
