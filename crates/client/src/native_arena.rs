@@ -208,8 +208,15 @@ impl NativeArena {
         }) {
             return Err("Advanced tile behaviors require game-mode runtime support".into());
         }
-        if let Some(e) = self.document.entities().find(|e| e.kind != 1 || (e.team > 9999 && e.team != u16::MAX)) {
-            return Err(format!("Native entity #{} has an unsupported type or frequency", e.id));
+        if let Some(e) = self
+            .document
+            .entities()
+            .find(|e| e.kind != 1 || (e.team > 9999 && e.team != u16::MAX))
+        {
+            return Err(format!(
+                "Native entity #{} has an unsupported type or frequency",
+                e.id
+            ));
         }
         if self.document.sectors().any(|s| s.environment != document::Environment::default()) {
             return Err("Native sector environment behavior is not yet supported".into());
