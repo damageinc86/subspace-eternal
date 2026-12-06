@@ -334,6 +334,8 @@ async fn main() {
     let mut extension = None;
     let mut extension_tex = None;
     let mut extension_row = 0u16;
+    let mut tileset_workspace = false;
+    let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
     let mut tile_properties_id = 1u16;
     let mut tile_properties_draft = tileset::Properties::default();
@@ -424,6 +426,101 @@ async fn main() {
             }
         }
 
+        if tileset_workspace {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / ARTWORK WORKSPACE", 24.0, 40.0, 27.0, GREEN);
+            if button(24.0, 54.0, 126.0, "Back to map", false) || is_key_pressed(KeyCode::Escape) {
+                tileset_workspace = false;
+                next_frame().await;
+                continue;
+            }
+            draw_text("PNG path (16 x 16 tiles; sheet dimensions divisible by 16)", 24.0, 110.0, 18.0, GREEN);
+            while let Some(ch) = get_char_pressed() {
+                if !ch.is_control() && !ctrl && tileset_import_path.len() + ch.len_utf8() <= 4096 {
+                    tileset_import_path.push(ch);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                tileset_import_path.pop();
+            }
+            if is_key_pressed(KeyCode::Delete) {
+                tileset_import_path.clear();
+            }
+            draw_rectangle_lines(24.0, 120.0, (screen_width() - 48.0).max(80.0), 32.0, 1.0, TEAL);
+            let tail: String = tileset_import_path.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect();
+            draw_text(tail, 32.0, 142.0, 17.0, WHITE);
+            let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
+            let replace = button(184.0, 170.0, 170.0, "Replace selected tile", false);
+            if append || replace {
+                let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                    Err("Associated tileset is missing; load it before importing".into())
+                } else {
+                    std::fs::read(tileset_import_path.trim()).map_err(|e| e.to_string())
+                        .and_then(|bytes| blueprint::decode(&bytes))
+                        .and_then(|image| {
+                            let atlas = extension.get_or_insert_with(tileset::Extension::default);
+                            if append {
+                                let (first, count) = atlas.append_sheet(&image).map_err(str::to_owned)?;
+                                native_id = first;
+                                layer = 1;
+                                extension_row = (first - tileset::FIRST_NATIVE) / tileset::COLUMNS;
+                                Ok(format!("Appended {count} tiles starting at ID {first}"))
+                            } else {
+                                atlas.replace_tile(native_id, &image).map_err(str::to_owned)?;
+                                Ok(format!("Replaced artwork for tile {native_id}"))
+                            }
+                        })
+                };
+                match result {
+                    Ok(message) => {
+                        if let Some(atlas) = &extension {
+                            let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                            texture.set_filter(FilterMode::Nearest);
+                            extension_tex = Some(texture);
+                        }
+                        special_palette = false;
+                        status = message;
+                    }
+                    Err(e) => status = e,
+                }
+            }
+            draw_text("Original BMP palette remains unchanged", 24.0, 235.0, 19.0, GREEN);
+            for id in 1..=190u16 {
+                let i = id - 1;
+                tile(&tex, id as u8, 24.0 + f32::from(i % 19) * 16.0, 245.0 + f32::from(i / 19) * 16.0, 16.0);
+            }
+            if let Some((atlas, atlas_tex)) = extension.as_ref().zip(extension_tex.as_ref()) {
+                let x0 = 350.0;
+                draw_text(format!("Extended palette: {} rows", atlas.rows), x0, 235.0, 18.0, GREEN);
+                if button(x0, 245.0, 60.0, "Up", false) {
+                    extension_row = extension_row.saturating_sub(1);
+                }
+                if button(x0 + 70.0, 245.0, 60.0, "Down", false) {
+                    extension_row = (extension_row + 1).min(atlas.rows.saturating_sub(1));
+                }
+                let visible_rows = ((screen_height() - 350.0) / 20.0).floor().clamp(1.0, 16.0) as u16;
+                let (mx, my) = mouse_position();
+                for row in extension_row..(extension_row + visible_rows).min(atlas.rows) {
+                    for col in 0..tileset::COLUMNS {
+                        let id = tileset::FIRST_NATIVE + row * tileset::COLUMNS + col;
+                        let x = x0 + f32::from(col) * 20.0;
+                        let y = 282.0 + f32::from(row - extension_row) * 20.0;
+                        extension_tile(atlas, atlas_tex, id, x, y, 19.0);
+                        if native_id == id {
+                            draw_rectangle_lines(x, y, 19.0, 19.0, 2.0, TEAL);
+                        }
+                        if is_mouse_button_pressed(MouseButton::Left) && Rect::new(x, y, 19.0, 19.0).contains(vec2(mx, my)) {
+                            native_id = id;
+                            layer = 1;
+                        }
+                    }
+                }
+            }
+            draw_text(format!("Selected extended ID: {native_id}"), 24.0, screen_height() - 65.0, 17.0, WHITE);
+            draw_text(status.as_str(), 24.0, screen_height() - 34.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
         if tile_properties_open {
             clear_background(PANEL);
             draw_text("EXTENDED TILESET / TILE PROPERTIES", 24.0, 40.0, 27.0, GREEN);
@@ -855,6 +952,15 @@ async fn main() {
             brush_active = false;
             last_brush = None;
             graphics.open = true;
+            next_frame().await;
+            continue;
+        }
+        if button(1029.0, 56.0, 110.0, "Tileset art", false) && !preview && can_save {
+            doc.end_stroke();
+            brush_active = false;
+            last_brush = None;
+            graphics.cancel_tools();
+            tileset_workspace = true;
             next_frame().await;
             continue;
         }
