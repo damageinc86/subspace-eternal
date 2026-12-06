@@ -52,8 +52,10 @@ pub struct Metadata {
 
 impl Metadata {
     fn validate(&self) -> Result<(), &'static str> {
-        if self.title.len() > 255 || self.author.len() > 255
-            || self.description.len() > 4096 || self.revision.len() > 255
+        if self.title.len() > 255
+            || self.author.len() > 255
+            || self.description.len() > 4096
+            || self.revision.len() > 255
             || self.objects.len() > 256
         {
             return Err("Metadata exceeds format limits");
@@ -77,8 +79,12 @@ fn valid_asset(name: &str, suffix: &str) -> bool {
         && !name.starts_with('/')
         && name.ends_with(suffix)
         && name.split('/').all(|part| {
-            !part.is_empty() && part != "." && part != ".."
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
 }
 
@@ -240,7 +246,13 @@ impl Document {
             payload.push(sector.environment.hazard);
             payload.extend_from_slice(&sector.environment.flags.to_le_bytes());
         }
-        for field in [&self.metadata.title, &self.metadata.author, &self.metadata.description, &self.metadata.revision, &self.metadata.tileset] {
+        for field in [
+            &self.metadata.title,
+            &self.metadata.author,
+            &self.metadata.description,
+            &self.metadata.revision,
+            &self.metadata.tileset,
+        ] {
             write_string(&mut payload, field);
         }
         payload.extend_from_slice(&(self.metadata.objects.len() as u16).to_le_bytes());
@@ -364,7 +376,13 @@ impl Document {
                 } else {
                     Environment::default()
                 };
-                doc.add_sector(Sector { id, min, max, name, environment })?;
+                doc.add_sector(Sector {
+                    id,
+                    min,
+                    max,
+                    name,
+                    environment,
+                })?;
             }
             if version >= 5 {
                 let mut metadata = Metadata {
@@ -939,7 +957,11 @@ mod tests {
         let mut doc = Document::blank(512);
         let id = doc.create_sector((1, 1), (9, 9)).unwrap();
         let mut sector = doc.sectors[&id].clone();
-        sector.environment = Environment { ambient: 75, hazard: 2, flags: 3 };
+        sector.environment = Environment {
+            ambient: 75,
+            hazard: 2,
+            flags: 3,
+        };
         doc.update_sector(sector.clone()).unwrap();
         let restored = Document::parse_native(&doc.encode_native()).unwrap();
         assert_eq!(restored.sectors[&id], sector);
@@ -962,7 +984,12 @@ mod tests {
         };
         doc.update_metadata(metadata.clone()).unwrap();
         assert!(doc.legacy_export().is_err());
-        assert_eq!(Document::parse_native(&doc.encode_native()).unwrap().metadata(), &metadata);
+        assert_eq!(
+            Document::parse_native(&doc.encode_native())
+                .unwrap()
+                .metadata(),
+            &metadata
+        );
         doc.undo();
         assert_eq!(doc.metadata(), &Metadata::default());
         doc.redo();
