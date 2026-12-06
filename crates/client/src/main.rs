@@ -215,16 +215,31 @@ fn new_game(
     game
 }
 
-// The extended-entry gate remains active until the new renderer is verified.
-// A failed native scene may fall back only to the currently permitted
-// legacy-compatible geometry, never to an extended arena with invisible walls.
-fn native_scene_for(game: &Game, library: &library::Library) -> Option<native_arena::Scene> {
-    let (_, c) = game.zone.as_ref()?;
-    library
-        .native_arena(&c.map)
-        .ok()
-        .flatten()
-        .and_then(|arena| native_arena::Scene::new(arena).ok())
+// The scene and base palette come from the same validated snapshot as
+// simulation geometry. If scene preparation fails, never fly invisible walls.
+fn prepare_scene(
+    game: &mut Game,
+    library: &library::Library,
+) -> (Option<native_arena::Scene>, Texture2D) {
+    if let Some(arena) = game.native_arena.take() {
+        let bytes = arena.base_tileset_bytes();
+        match native_arena::Scene::new(arena) {
+            Ok(scene) => return (Some(scene), texture(&art::tileset_for(&bytes))),
+            Err(e) => {
+                let kind = game.kind();
+                let failed_zone = game.zone_name().to_owned();
+                *game = Game::with(
+                    TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid"),
+                    kind,
+                    None,
+                );
+                game.bot_notices.push(format!("Cannot enter {failed_zone}: {e}; returned to the built-in test arena"));
+                return (None, texture(&art::tileset_for(MAP_BYTES)));
+            }
+        }
+    }
+    let bytes = game.zone.as_ref().map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
+    (None, texture(&art::tileset_for(bytes)))
 }
 
 /// Which screen is showing: the hangar, the join screen, or the game.
@@ -275,7 +290,6 @@ async fn main() {
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
     let art = Art::load(MAP_BYTES);
-    let mut tiles_tex = texture(&art.tiles);
     let ships_tex = texture(&art.ships);
     let nightwasp_tex = texture(&art.nightwasp);
     let object_tex: Vec<Texture2D> = art.objects.iter().map(|s| texture(&s.image)).collect();
@@ -340,14 +354,7 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
-    let mut native_scene = native_scene_for(&game, &library);
-    if let Some((_, c)) = &game.zone {
-        tiles_tex = texture(&art::tileset_for(
-            &library
-                .base_tileset_bytes(&c.map)
-                .unwrap_or_else(|_| library.maps[&c.map].clone()),
-        ));
-    }
+    let (mut native_scene, mut tiles_tex) = prepare_scene(&mut game, &library);
     game.bot_notices
         .extend(library_notes.into_iter().map(|n| format!("Library: {n}")));
     let mut menu = ui::MenuBar::new(
@@ -752,17 +759,7 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         game = new_game(&zones, zone_index, &library, j.ship(), None);
-                        native_scene = native_scene_for(&game, &library);
-                        // The zone's own tileset and radar picture.
-                        let bytes = game.zone.as_ref().map_or_else(
-                            || MAP_BYTES.to_vec(),
-                            |(_, c)| {
-                                library
-                                    .base_tileset_bytes(&c.map)
-                                    .unwrap_or_else(|_| library.maps[&c.map].clone())
-                            },
-                        );
-                        tiles_tex = texture(&art::tileset_for(&bytes));
+                        (native_scene, tiles_tex) = prepare_scene(&mut game, &library);
                         radar.forget();
                         effects = combat::Effects::default();
                         menu.set_mode(ui::BarMode::Game);
