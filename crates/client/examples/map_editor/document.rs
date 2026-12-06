@@ -61,7 +61,10 @@ impl Metadata {
         {
             return Err("Metadata exceeds format limits");
         }
-        if !self.tileset.is_empty() && !valid_asset(&self.tileset, ".etz") {
+        if !self.tileset.is_empty()
+            && !valid_asset(&self.tileset, ".etz")
+            && !valid_asset(&self.tileset, ".bmp")
+        {
             return Err("Invalid tileset asset name");
         }
         if !self.graphics.is_empty() && !valid_asset(&self.graphics, ".egfx") {
@@ -553,6 +556,12 @@ impl Document {
         let old = self.sectors.remove(&id)?;
         self.record(History::Sector(id, Some(old.clone()), None));
         Some(old)
+    }
+
+    /// IDs actually present in the arena, independent of the loaded palette.
+    pub fn used_tile_ids(&self) -> impl Iterator<Item = u16> + '_ {
+        self.tiles.values().copied().map(u16::from)
+            .chain(self.native_layers.values().copied())
     }
 
     pub fn layer_tile(&self, layer: u8, p: Position) -> u16 {
