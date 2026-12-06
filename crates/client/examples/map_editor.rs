@@ -3923,14 +3923,14 @@ async fn main() {
         draw_line(0.0, 118.0, screen_width(), 118.0, 1.0, EDGE);
         draw_rectangle(0.0, 120.0, left - 6.0, screen_height() - 170.0, PANEL);
         draw_rectangle_lines(0.0, 120.0, left - 6.0, screen_height() - 170.0, 1.0, EDGE);
-        if !headings.draw(
+        draw_panel_header(
+            &headings,
             "TOOLS",
-            Rect::new(12.0, 120.0, left - 24.0, 26.0),
-            heading_font::HeadingTone::Silver,
-        ) {
-            draw_text("TOOLS", 12.0, 138.0, 16.0, GREEN);
-        }
-        draw_rectangle(left, 152.0, width, 26.0, CHROME);
+            Rect::new(0.0, 120.0, left - 6.0, 28.0),
+            0.0,
+        );
+        draw_rectangle(left, 150.0, width, 28.0, CHROME);
+        draw_line(left, 178.0, left + width, 178.0, 1.0, EDGE);
         let tab_name = native_source
             .as_ref()
             .or(legacy_source.as_ref())
@@ -4788,13 +4788,17 @@ async fn main() {
                 if let (Some(atlas), Some(atlas_tex), false) =
                     (&extension, &extension_tex, special_palette)
                 {
-                    label(
-                        font.as_ref(),
+                    if !headings.draw(
                         "ETERNAL EXTENSION",
-                        panel_x + 8.0,
-                        top + 252.0 + extra,
-                        14,
-                    );
+                        Rect::new(panel_x + 8.0, top + 234.0 + extra, 204.0, 28.0),
+                        heading_font::HeadingTone::Silver,
+                    ) {
+                        draw_status_text(
+                            "ETERNAL EXTENSION",
+                            Rect::new(panel_x + 8.0, top + 238.0 + extra, 204.0, 20.0),
+                            INK,
+                        );
+                    }
                     if button(panel_x + 300.0, top + 234.0 + extra, 42.0, "Up", false) {
                         extension_row = extension_row.saturating_sub(1);
                     }
@@ -4823,13 +4827,17 @@ async fn main() {
                         }
                     }
                 } else {
-                    label(
-                        font.as_ref(),
+                    if !headings.draw(
                         "LEGACY SPECIAL IDS",
-                        panel_x + 8.0,
-                        top + 252.0 + extra,
-                        14,
-                    );
+                        Rect::new(panel_x + 8.0, top + 234.0 + extra, 204.0, 26.0),
+                        heading_font::HeadingTone::Silver,
+                    ) {
+                        draw_status_text(
+                            "LEGACY SPECIAL IDS",
+                            Rect::new(panel_x + 8.0, top + 238.0 + extra, 204.0, 20.0),
+                            INK,
+                        );
+                    }
                     for n in 191..=255u16 {
                         let i = n - 191;
                         let x = panel_x + 8.0 + f32::from(i % 19) * pitch;
@@ -6354,8 +6362,7 @@ async fn main() {
                     texture.set_filter(FilterMode::Nearest);
                     navigator_texture = Some(texture);
                 }
-                let frame =
-                    Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0);
+                let frame = Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0);
                 draw_rectangle(frame.x, frame.y, frame.w, frame.h, PANEL);
                 draw_rectangle_lines(frame.x, frame.y, frame.w, frame.h, 1.0, EDGE);
                 draw_panel_header(
