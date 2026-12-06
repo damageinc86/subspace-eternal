@@ -250,14 +250,22 @@ impl Library {
         (l, msgs)
     }
 
-    pub fn arena_map(&self, name: &str) -> Result<sim::map::TileMap, String> {
+    pub fn native_arena(&self, name: &str) -> Result<Option<crate::native_arena::NativeArena>, String> {
         let bytes = self.maps.get(name).ok_or_else(|| format!("Map {name} is missing"))?;
         if self.native_maps.contains(name) || crate::native_arena::is_native(bytes) {
             let arena = crate::native_arena::NativeArena::load(bytes, &self.map_root)?;
             arena.check_playable()?;
+            Ok(Some(arena))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn arena_map(&self, name: &str) -> Result<sim::map::TileMap, String> {
+        if let Some(arena) = self.native_arena(name)? {
             Ok(arena.map)
         } else {
-            sim::map::TileMap::from_lvl(bytes).map_err(|_| format!("Map {name} can't be read"))
+            sim::map::TileMap::from_lvl(&self.maps[name]).map_err(|_| format!("Map {name} can't be read"))
         }
     }
 
