@@ -414,10 +414,18 @@ async fn main() {
             status = "New blank map | use a new output filename".into();
         }
         if !preview && ctrl && is_key_pressed(KeyCode::Z) {
-            doc.undo();
+            if graphics.editing || graphics.placing {
+                graphics.undo();
+            } else {
+                doc.undo();
+            }
         }
         if !preview && ctrl && is_key_pressed(KeyCode::Y) {
-            doc.redo();
+            if graphics.editing || graphics.placing {
+                graphics.redo();
+            } else {
+                doc.redo();
+            }
         }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
             use std::io::Write;
@@ -542,10 +550,18 @@ async fn main() {
             grid = !grid;
         }
         if button(473.0, 56.0, 65.0, "Undo", false) && !preview {
-            doc.undo();
+            if graphics.editing || graphics.placing {
+                graphics.undo();
+            } else {
+                doc.undo();
+            }
         }
         if button(543.0, 56.0, 65.0, "Redo", false) && !preview {
-            doc.redo();
+            if graphics.editing || graphics.placing {
+                graphics.redo();
+            } else {
+                doc.redo();
+            }
         }
         if button(613.0, 56.0, 115.0, "Properties", false) && !preview && can_save {
             doc.end_stroke();
