@@ -122,6 +122,7 @@ impl GraphicsModal {
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(screen_width(), screen_height())),
+                flip_y: true,
                 ..Default::default()
             },
         );
@@ -1578,6 +1579,7 @@ impl Browser {
             WHITE,
             DrawTextureParams {
                 dest_size: Some(vec2(screen_width(), screen_height())),
+                flip_y: true,
                 ..Default::default()
             },
         );
@@ -1711,6 +1713,24 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_artwork_presets_is_idempotent() {
+        let mut properties = ArtworkProperties::default();
+        properties.apply(1);
+        properties.apply(2);
+        properties.apply(2);
+        assert_eq!(
+            (properties.preset(), properties.order, properties.solid),
+            (2, 1, true)
+        );
+
+        properties.apply(0);
+        assert_eq!(
+            (properties.preset(), properties.order, properties.solid),
+            (0, 0, false)
+        );
+    }
 
     #[test]
     fn grid_snap_uses_the_containing_tile_and_can_be_disabled() {
