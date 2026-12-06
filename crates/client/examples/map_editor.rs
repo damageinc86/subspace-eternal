@@ -2778,7 +2778,24 @@ async fn main() {
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
-        draw_text(&tab_name, left + 10.0, 169.0, 16.0, INK);
+        let tab_width = (width / 2.0 - 4.0).clamp(70.0, 240.0);
+        let active_tab_width = if previous_doc.is_some() {
+            tab_width
+        } else {
+            width.clamp(70.0, 240.0)
+        };
+        button(left, 150.0, active_tab_width, &tab_name, true);
+        let other_tab_clicked = if let Some(other) = &previous_doc {
+            let name = other
+                .11
+                .as_ref()
+                .or(other.10.as_ref())
+                .and_then(|p| p.file_name())
+                .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
+            button(left + tab_width + 4.0, 150.0, tab_width, &name, false)
+        } else {
+            false
+        };
         label(
             font.as_ref(),
             "SUBSPACE ETERNAL   /   MAP ENGINEERING",
@@ -3074,7 +3091,7 @@ async fn main() {
             };
             anchor = None;
         }
-        if button(193.0, 86.0, 100.0, "Other map", false) && !preview {
+        if (button(193.0, 86.0, 100.0, "Other map", false) || other_tab_clicked) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
                 let (
