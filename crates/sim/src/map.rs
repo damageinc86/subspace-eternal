@@ -107,8 +107,18 @@ pub struct NativeSpawn {
     pub frequency: Option<u16>,
 }
 
+/// Named native region, available to mode and bot logic. Bounds are inclusive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSector {
+    pub id: u32,
+    pub min: (u16, u16),
+    pub max: (u16, u16),
+    pub name: String,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
+    native_sectors: Vec<NativeSector>,
     native_spawns: Vec<NativeSpawn>,
     tiles: Vec<u8>,
     native_edge: i64,
@@ -142,6 +152,7 @@ impl TileMap {
             tiles: vec![0; (MAP_TILES * MAP_TILES) as usize],
             native_edge: MAP_TILES,
             native_spawns: Vec::new(),
+            native_sectors: Vec::new(),
             native_collision: std::collections::BTreeMap::new(),
             objects: Vec::new(),
             bricks: Vec::new(),
@@ -224,6 +235,27 @@ impl TileMap {
 
     /// Limit a native arena to its local 512 or 1024 tile coordinates.
     /// This is not used when loading ordinary LVL maps.
+    pub fn set_native_sectors(&mut self, mut sectors: Vec<NativeSector>) -> Result<(), &'static str> {
+        sectors.sort_by_key(|s| s.id);
+        if sectors.iter().any(|s| s.id == 0 || s.min.0 > s.max.0 || s.min.1 > s.max.1 || i64::from(s.max.0) >= self.native_edge || i64::from(s.max.1) >= self.native_edge || s.name.is_empty() || s.name.len() > 255)
+            || sectors.windows(2).any(|w| w[0].id == w[1].id)
+        {
+            return Err("Invalid native sector");
+        }
+        self.native_sectors = sectors;
+        Ok(())
+    }
+
+    /// Resolve the most specific named sector, then lowest stable ID.
+    pub fn native_sector_at(&self, x: i64, y: i64) -> Option<&NativeSector> {
+        self.native_sectors.iter().filter(|s| {
+            (i64::from(s.min.0)..=i64::from(s.max.0)).contains(&x)
+                && (i64::from(s.min.1)..=i64::from(s.max.1)).contains(&y)
+        }).min_by_key(|s| {
+            (u32::from(s.max.0 - s.min.0 + 1) * u32::from(s.max.1 - s.min.1 + 1), s.id)
+        })
+    }
+
     pub fn native_spawns(&self) -> &[NativeSpawn] {
         &self.native_spawns
     }
