@@ -7,6 +7,8 @@ pub struct Object {
     pub width: u16,
     pub height: u16,
     pub anchor: Position,
+    /// Stable palette identity (v1 files have no identity).
+    pub palette: Option<u64>,
     pub cells: BTreeMap<(u8, Position), u16>,
 }
 
@@ -36,6 +38,7 @@ impl Object {
             width: max.0 - min.0 + 1,
             height: max.1 - min.1 + 1,
             anchor: (0, 0),
+            palette: None,
             cells,
         })
     }
@@ -64,7 +67,7 @@ impl Object {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let mut bytes = b"EOB\0".to_vec();
-        for value in [1, self.width, self.height, self.anchor.0, self.anchor.1] {
+        for value in [if self.palette.is_some() { 2 } else { 1 }, self.width, self.height, self.anchor.0, self.anchor.1] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
@@ -74,6 +77,9 @@ impl Object {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
+        if let Some(identity) = self.palette {
+            bytes.extend_from_slice(&identity.to_le_bytes());
+        }
         Ok(bytes)
     }
 
@@ -82,20 +88,23 @@ impl Object {
             return Err("Invalid EOB header");
         }
         let read = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
-        if read(4) != 1 {
+        let version = read(4);
+        if !matches!(version, 1 | 2) {
             return Err("Unsupported EOB version");
         }
         let count = u32::from_le_bytes(bytes[14..18].try_into().unwrap()) as usize;
-        if count > 4 * 1024 * 1024 || bytes.len() != 18 + count * 7 {
+        let end = 18 + count * 7;
+        if count > 4 * 1024 * 1024 || bytes.len() != end + if version == 2 { 8 } else { 0 } {
             return Err("Invalid EOB payload length");
         }
         let mut object = Self {
             width: read(6),
             height: read(8),
             anchor: (read(10), read(12)),
+            palette: (version == 2).then(|| u64::from_le_bytes(bytes[end..].try_into().unwrap())),
             cells: BTreeMap::new(),
         };
-        for record in bytes[18..].as_chunks::<7>().0 {
+        for record in bytes[18..end].as_chunks::<7>().0 {
             let x = u16::from_le_bytes([record[1], record[2]]);
             let y = u16::from_le_bytes([record[3], record[4]]);
             let id = u16::from_le_bytes([record[5], record[6]]);
@@ -141,6 +150,26 @@ impl Object {
         .then_some((x, y))
     }
 
+    /// Fingerprint the complete effective atlas, including original bitmap,
+    /// animation, collision, materials and behavior. Conservative equality
+    /// check, not a cryptographic signature or automatic tile remapping.
+    pub fn palette_identity(atlas: Option<&super::tileset::Extension>, base_bmp: &[u8]) -> Result<u64, &'static str> {
+        let mut effective = atlas.cloned().unwrap_or_default();
+        if effective.base_bmp.is_empty() {
+            effective.base_bmp = super::tileset::Extension::from_bmp(base_bmp.to_vec())?.base_bmp;
+        }
+        let bytes = effective.encode()?;
+        Ok(bytes.iter().fold(0xcbf29ce484222325u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)))
+    }
+
+    pub fn check_palette(&self, identity: u64) -> Result<(), &'static str> {
+        match self.palette {
+            Some(value) if value == identity => Ok(()),
+            Some(_) => Err("Object was created with a different tileset; load its original library"),
+            None => Err("Unbound v1 object; explicitly bind to the current palette after checking its preview"),
+        }
+    }
+
     /// Reject unsupported native art IDs before any cells are changed.
     pub fn check_atlas(
         &self,
@@ -178,9 +207,75 @@ impl Object {
     }
 }
 
+/// Bounded, read-only directory browser. Thumbnails represent occupancy
+/// per layer rather than guessing the source artwork from tile IDs.
+pub struct Entry {
+    pub path: std::path::PathBuf,
+    pub width: u16,
+    pub height: u16,
+    pub palette: Option<u64>,
+    pub thumbnail: [u8; 32 * 32],
+}
+
+pub fn load(path: &std::path::Path) -> Result<Object, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("Object exceeds size limit".into());
+    }
+    Object::parse(&bytes).map_err(str::to_owned)
+}
+
+pub fn browse(root: &std::path::Path) -> Result<(Vec<Entry>, usize), String> {
+    let mut paths = Vec::new();
+    let mut skipped = 0;
+    for item in std::fs::read_dir(root).map_err(|e| e.to_string())?.take(4096) {
+        let Ok(item) = item else { skipped += 1; continue; };
+        let path = item.path();
+        if item.file_type().is_ok_and(|t| t.is_file()) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("eob")) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut entries = Vec::new();
+    let mut budget = 64 * 1024 * 1024u64;
+    for path in paths {
+        let len = std::fs::metadata(&path).map_or(u64::MAX, |m| m.len());
+        if entries.len() >= 256 || len > budget || len > 32 * 1024 * 1024 {
+            skipped += 1;
+            continue;
+        }
+        budget -= len;
+        let Ok(obj) = load(&path) else { skipped += 1; continue; };
+        let mut thumbnail = [0; 32 * 32];
+        for &(layer, (x, y)) in obj.cells.keys() {
+            let tx = usize::from(x) * 32 / usize::from(obj.width);
+            let ty = usize::from(y) * 32 / usize::from(obj.height);
+            thumbnail[ty * 32 + tx] |= 1 << layer;
+        }
+        entries.push(Entry { path, width: obj.width, height: obj.height, palette: obj.palette, thumbnail });
+    }
+    Ok((entries, skipped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_binding_roundtrips_and_rejects_other_palettes() {
+        let mut doc = Document::blank(512);
+        doc.paint((10, 10), 1);
+        let mut obj = Object::capture(&doc, (10, 10), (10, 10)).unwrap();
+        assert!(obj.check_palette(1).is_err());
+        obj.palette = Some(1);
+        let restored = Object::parse(&obj.encode().unwrap()).unwrap();
+        assert_eq!(obj, restored);
+        assert!(restored.check_palette(1).is_ok());
+        assert!(restored.check_palette(2).is_err());
+    }
 
     #[test]
     fn object_transforms_preserve_anchor_and_layers() {
