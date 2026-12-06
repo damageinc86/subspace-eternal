@@ -86,7 +86,10 @@ impl NativeArena {
                     && !(1..=190).contains(&id)
                     && !atlas.as_ref().is_some_and(|a| a.rect(id).is_some())
                 {
-                    return Err(format!("Invalid native tile {id} on layer {layer} at {},{}", p.0, p.1));
+                    return Err(format!(
+                        "Invalid native tile {id} on layer {layer} at {},{}",
+                        p.0, p.1
+                    ));
                 }
             }
         }
@@ -100,7 +103,8 @@ impl NativeArena {
         if let Some(package) = &graphics {
             let mut dimensions = Vec::with_capacity(package.artwork.len());
             for art in &package.artwork {
-                let image = blueprint::decode(&art.png).map_err(|e| format!("{}: {e}", art.name))?;
+                let image =
+                    blueprint::decode(&art.png).map_err(|e| format!("{}: {e}", art.name))?;
                 dimensions.push(image.dimensions());
             }
             let mut used = std::collections::BTreeSet::new();
@@ -128,7 +132,10 @@ impl NativeArena {
         for object in &map.objects {
             let size = sim::map::object_size(object.id);
             if object.x < 0 || object.y < 0 || object.x + size > edge || object.y + size > edge {
-                return Err(format!("Legacy object {} at {},{} crosses the arena boundary", object.id, object.x, object.y));
+                return Err(format!(
+                    "Legacy object {} at {},{} crosses the arena boundary",
+                    object.id, object.x, object.y
+                ));
             }
         }
         if let Some(package) = &graphics {
@@ -148,7 +155,9 @@ impl NativeArena {
         let edge = map.edge() as u16;
         let centre = edge / 2;
         if radius < 0 || radius * 2 >= i64::from(edge) * 16 {
-            return Err(format!("No clear spawn for a ship with a {radius}-pixel radius"));
+            return Err(format!(
+                "No clear spawn for a ship with a {radius}-pixel radius"
+            ));
         }
         if sim::spawn::can_fit(map, centre, centre, radius) {
             return Ok(());
@@ -156,7 +165,9 @@ impl NativeArena {
         if (0..edge).any(|y| (0..edge).any(|x| sim::spawn::can_fit(map, x, y, radius))) {
             Ok(())
         } else {
-            Err(format!("No clear spawn for a ship with a {radius}-pixel radius"))
+            Err(format!(
+                "No clear spawn for a ship with a {radius}-pixel radius"
+            ))
         }
     }
 
@@ -177,10 +188,14 @@ impl NativeArena {
         if !self.document.metadata().objects.is_empty() {
             return Err("Referenced Eternal Objects are not yet supported in gameplay".into());
         }
-        if self.graphics.as_ref().is_some_and(|g| {
-            !g.source_lvz.is_empty() || g.placements.iter().any(|p| p.order == 2)
-        }) {
-            return Err("Legacy LVZ conversion requires explicit resolution before gameplay".into());
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|g| !g.source_lvz.is_empty() || g.placements.iter().any(|p| p.order == 2))
+        {
+            return Err(
+                "Legacy LVZ conversion requires explicit resolution before gameplay".into(),
+            );
         }
         Ok(())
     }
@@ -432,8 +447,8 @@ mod tests {
     fn spawn_validation_requires_ship_clearance() {
         let doc = document::Document::blank(512);
         let arena = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
-        assert!(NativeArena::check_spawn(&arena.map,14).is_ok());
-        assert!(NativeArena::check_spawn(&arena.map,8192).is_err());
+        assert!(NativeArena::check_spawn(&arena.map, 14).is_ok());
+        assert!(NativeArena::check_spawn(&arena.map, 8192).is_err());
     }
 
     #[test]
