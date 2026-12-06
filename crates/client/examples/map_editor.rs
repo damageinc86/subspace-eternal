@@ -14,11 +14,11 @@ mod egfx;
 mod generator;
 #[path = "map_editor/graphics_browser.rs"]
 mod graphics_browser;
+#[path = "map_editor/heading_font.rs"]
+mod heading_font;
 #[path = "../src/lvz.rs"]
 #[allow(dead_code)]
 mod lvz;
-#[path = "map_editor/heading_font.rs"]
-mod heading_font;
 #[path = "map_editor/material.rs"]
 mod material;
 #[path = "map_editor/object.rs"]
@@ -620,13 +620,14 @@ fn visual_tile(
     }
 }
 
-// Optional original Subspace sheet: 48 columns, two rows per color.
-struct ShortFont {
+// Original Subspace sheets: 48 columns, two rows per color.
+struct SubspaceFont {
     texture: Texture2D,
+    cell: (u16, u16),
 }
 
-impl ShortFont {
-    fn load() -> Option<Self> {
+impl SubspaceFont {
+    fn load(stem: &str, cell: (u16, u16)) -> Option<Self> {
         let mut roots = Vec::new();
         if let Some(root) = std::env::var_os("SUBSPACE_EDITOR_FONT_DIR") {
             roots.push(PathBuf::from(root));
@@ -639,51 +640,66 @@ impl ShortFont {
                 roots.push(parent.join("art/fonts"));
             }
         }
+        let dimensions = (u32::from(cell.0) * 48, u32::from(cell.1) * 16);
         let mut image = roots
             .iter()
             .flat_map(|root| {
-                ["shrtfont.png", "shrtfont.bmp"]
+                ["png", "bmp"]
                     .into_iter()
-                    .map(move |name| root.join(name))
+                    .map(move |ext| root.join(format!("{stem}.{ext}")))
             })
             .find_map(|path| {
                 let bytes = std::fs::read(path).ok()?;
                 let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-                (image.dimensions() == (384, 128)).then_some(image)
+                (image.dimensions() == dimensions).then_some(image)
             })?;
         for pixel in image.pixels_mut() {
             if pixel.0[..3] == [0, 0, 0] {
                 pixel.0[3] = 0;
             }
         }
-        let texture = Texture2D::from_rgba8(384, 128, image.as_raw());
+        let texture =
+            Texture2D::from_rgba8(dimensions.0 as u16, dimensions.1 as u16, image.as_raw());
         texture.set_filter(FilterMode::Nearest);
-        Some(Self { texture })
+        Some(Self { texture, cell })
     }
 
-    fn draw(&self, text: &str, x: f32, y: f32) {
+    fn draw(&self, text: &str, rect: Rect, band: u16) -> bool {
+        if text.is_empty() || band >= 8 || !text.bytes().all(|b| (32..=126).contains(&b)) {
+            return false;
+        }
+        let w = f32::from(self.cell.0);
+        let h = f32::from(self.cell.1);
+        let scale = (rect.w / (text.len() as f32 * w))
+            .min(rect.h / h)
+            .floor();
+        if scale < 1.0 {
+            return false;
+        }
+        let y = (rect.y + (rect.h - h * scale) * 0.5).round();
         for (i, byte) in text.bytes().enumerate() {
-            if !(33..=126).contains(&byte) {
+            if byte == b' ' {
                 continue;
             }
             let index = u16::from(byte - 32);
             draw_texture_ex(
                 &self.texture,
-                x.round() + i as f32 * 16.0,
-                y.round(),
+                rect.x.round() + i as f32 * w * scale,
+                y,
                 WHITE,
                 DrawTextureParams {
-                    dest_size: Some(vec2(16.0, 16.0)),
+                    dest_size: Some(vec2(w * scale, h * scale)),
                     source: Some(Rect::new(
-                        f32::from(index % 48) * 8.0,
-                        f32::from(index / 48 + 2) * 8.0,
-                        8.0,
-                        8.0,
+                        f32::from(index % 48) * w,
+                        f32::from(index / 48 + band * 2) * h,
+                        w,
+                        h,
                     )),
                     ..Default::default()
                 },
             );
         }
+        true
     }
 }
 
@@ -768,7 +784,8 @@ async fn main() {
         .cloned();
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
-    let short_font = ShortFont::load();
+    let short_font = SubspaceFont::load("shrtfont", (8, 8));
+    let huge_font = SubspaceFont::load("hugefont", (16, 24));
     let headings = heading_font::Headings::load();
     let mut origin = (0i32, 0i32);
     let mut pan_start: Option<((f32, f32), (i32, i32))> = None;
@@ -6360,9 +6377,14 @@ async fn main() {
             origin.1,
             (size / 16.0 * 100.0) as u32
         );
-        if let Some(short_font) = &short_font {
-            short_font.draw(&readout, 12.0, bottom - 13.0);
-        } else {
+        let readout_rect = Rect::new(12.0, bottom - 18.0, 320.0, 24.0);
+        if !huge_font
+            .as_ref()
+            .is_some_and(|f| f.draw(&readout, readout_rect, 1))
+            && !short_font
+                .as_ref()
+                .is_some_and(|f| f.draw(&readout, readout_rect, 1))
+        {
             label(font.as_ref(), &readout, 12.0, bottom, 15);
         }
         let tile_id = if layer == 0 {
