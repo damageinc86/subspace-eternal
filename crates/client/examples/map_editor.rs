@@ -4758,9 +4758,18 @@ async fn main() {
         } else {
             format!("{tool_name} | layer {layer} | {status}")
         };
-        let readout = format!("X:{:04} Y:{:04} {:03}%", origin.0, origin.1, (size / 16.0 * 100.0) as u32);
+        let readout = format!(
+            "X:{:04} Y:{:04} {:03}%",
+            origin.0,
+            origin.1,
+            (size / 16.0 * 100.0) as u32
+        );
         short_readout(&readout, 12.0, bottom - 13.0);
-        let tile_id = if layer == 0 { u16::from(selected) } else { native_id };
+        let tile_id = if layer == 0 {
+            u16::from(selected)
+        } else {
+            native_id
+        };
         draw_text(
             &format!("Tile {tile_id:03} | {hint}"),
             344.0,
