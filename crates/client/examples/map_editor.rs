@@ -6,15 +6,15 @@ mod art;
 mod blueprint;
 #[path = "map_editor/document.rs"]
 mod document;
+#[path = "map_editor/egfx.rs"]
+mod egfx;
+#[path = "map_editor/generator.rs"]
+mod generator;
+#[path = "map_editor/graphics_browser.rs"]
+mod graphics_browser;
 #[path = "../src/lvz.rs"]
 #[allow(dead_code)]
 mod lvz;
-#[path = "map_editor/egfx.rs"]
-mod egfx;
-#[path = "map_editor/graphics_browser.rs"]
-mod graphics_browser;
-#[path = "map_editor/generator.rs"]
-mod generator;
 #[path = "map_editor/material.rs"]
 mod material;
 #[path = "map_editor/selection.rs"]
@@ -148,9 +148,10 @@ async fn main() {
         None
     };
     let native_input = bytes.starts_with(b"ELV\0")
-        || source
-            .as_ref()
-            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elvl") || e.eq_ignore_ascii_case("elv")));
+        || source.as_ref().is_some_and(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("elvl") || e.eq_ignore_ascii_case("elv"))
+        });
     let parsed = if blueprint_input {
         Ok(Document::default())
     } else if native_input {
@@ -199,8 +200,15 @@ async fn main() {
     let mut navigation_texture: Option<Texture2D> = None;
     let mut show_navigation = false;
     let extension_override = std::env::args_os().nth(3).map(PathBuf::from);
-    let mut asset_root = source.as_ref().and_then(|p| p.parent()).unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
-    let output_root = output.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let mut asset_root = source
+        .as_ref()
+        .and_then(|p| p.parent())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let output_root = output
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
     let mut loaded_path: Option<PathBuf> = None;
     let mut extension = None;
     let mut extension_tex = None;
@@ -251,9 +259,16 @@ async fn main() {
             loaded_path = requested_path;
             extension_row = 0;
             if let Some(path) = &loaded_path {
-                match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| tileset::Extension::parse(&bytes).map_err(str::to_owned)) {
+                match std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| tileset::Extension::parse(&bytes).map_err(str::to_owned))
+                {
                     Ok(atlas) => {
-                        let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                        let texture = Texture2D::from_rgba8(
+                            tileset::COLUMNS * tileset::TILE,
+                            atlas.rows * tileset::TILE,
+                            &atlas.pixels,
+                        );
                         texture.set_filter(FilterMode::Nearest);
                         extension_tex = Some(texture);
                         extension = Some(atlas);
@@ -272,14 +287,24 @@ async fn main() {
         if let Some(draft) = &mut metadata_draft {
             clear_background(PANEL);
             draw_text("MAP PROPERTIES", 24.0, 38.0, 28.0, GREEN);
-            draw_text("Tab: next field | Enter: apply | Escape: cancel | Backspace: erase", 24.0, 65.0, 18.0, LIGHTGRAY);
+            draw_text(
+                "Tab: next field | Enter: apply | Escape: cancel | Backspace: erase",
+                24.0,
+                65.0,
+                18.0,
+                LIGHTGRAY,
+            );
             let fields = [
                 ("Title", &mut draft.title, 255),
                 ("Author", &mut draft.author, 255),
                 ("Description", &mut draft.description, 4096),
                 ("Revision", &mut draft.revision, 255),
                 ("Tileset (.etz)", &mut draft.tileset, 255),
-                ("Objects (.eob; comma separated)", &mut metadata_objects, 65535),
+                (
+                    "Objects (.eob; comma separated)",
+                    &mut metadata_objects,
+                    65535,
+                ),
             ];
             if is_key_pressed(KeyCode::Tab) {
                 metadata_field = (metadata_field + 1) % fields.len();
@@ -303,10 +328,19 @@ async fn main() {
                     }
                 }
                 draw_text(name, 24.0, y + 15.0, 18.0, GREEN);
-                draw_rectangle_lines(r.x, r.y, r.w, r.h, if metadata_field == i { 2.0 } else { 1.0 }, if metadata_field == i { TEAL } else { GRAY });
+                draw_rectangle_lines(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    if metadata_field == i { 2.0 } else { 1.0 },
+                    if metadata_field == i { TEAL } else { GRAY },
+                );
                 let mut visible = String::new();
                 for ch in value.chars().rev() {
-                    if visible.len() >= 1024 || measure_text(&visible, None, 18, 1.0).width >= r.w - 32.0 {
+                    if visible.len() >= 1024
+                        || measure_text(&visible, None, 18, 1.0).width >= r.w - 32.0
+                    {
                         break;
                     }
                     visible.insert(0, ch);
@@ -318,7 +352,12 @@ async fn main() {
                 metadata_draft = None;
                 status = "Map properties cancelled".into();
             } else if is_key_pressed(KeyCode::Enter) {
-                draft.objects = metadata_objects.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                draft.objects = metadata_objects
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
                 match doc.update_metadata(draft.clone()) {
                     Ok(()) => {
                         metadata_draft = None;
@@ -353,7 +392,12 @@ async fn main() {
             (KeyCode::J, 10),
             (KeyCode::U, 11),
         ] {
-            if !graphics.editing && !graphics.placing && rename_buffer.is_none() && !ctrl && is_key_pressed(key) {
+            if !graphics.editing
+                && !graphics.placing
+                && rename_buffer.is_none()
+                && !ctrl
+                && is_key_pressed(key)
+            {
                 tool = mode;
                 sector_resize = false;
                 sector_start = None;
@@ -405,7 +449,13 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
-            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
+            previous_doc = Some((
+                doc,
+                tex.clone(),
+                can_save,
+                asset_root.clone(),
+                std::mem::take(&mut graphics),
+            ));
             asset_root = output_root.clone();
             doc = Document::default();
             origin = (0, 0);
@@ -508,7 +558,13 @@ async fn main() {
         };
         if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
-            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
+            previous_doc = Some((
+                doc,
+                tex.clone(),
+                can_save,
+                asset_root.clone(),
+                std::mem::take(&mut graphics),
+            ));
             asset_root = output_root.clone();
             doc = Document::default();
             tex = texture(&[]);
@@ -1205,8 +1261,14 @@ async fn main() {
             if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
-            asset_root = output_root.clone();
+                    previous_doc = Some((
+                        doc,
+                        tex.clone(),
+                        can_save,
+                        asset_root.clone(),
+                        std::mem::take(&mut graphics),
+                    ));
+                    asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
                     tex = texture(&[]);
                     can_save = true;
@@ -1342,7 +1404,12 @@ async fn main() {
         if !preview && can_save && graphics.placing {
             graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
         }
-        if !graphics.editing && !graphics.placing && canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
+        if !graphics.editing
+            && !graphics.placing
+            && canvas.contains(vec2(mouse.0, mouse.1))
+            && can_save
+            && !preview
+        {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
@@ -1410,21 +1477,27 @@ async fn main() {
                         // Finish or cancel the name edit before modifying geometry.
                     } else if let Some(a) = sector_start.take() {
                         if sector_resize {
-                            let current = doc.sectors().find(|s| Some(s.id) == selected_sector).cloned();
+                            let current = doc
+                                .sectors()
+                                .find(|s| Some(s.id) == selected_sector)
+                                .cloned();
                             if let Some(mut sector) = current {
                                 sector.min = (a.0.min(p.0), a.1.min(p.1));
                                 sector.max = (a.0.max(p.0), a.1.max(p.1));
-                                status = doc.update_sector(sector).map_or_else(|e| e.into(), |_| "Sector boundaries updated".into());
+                                status = doc.update_sector(sector).map_or_else(
+                                    |e| e.into(),
+                                    |_| "Sector boundaries updated".into(),
+                                );
                             }
                             sector_resize = false;
                         } else {
-                        status = match doc.create_sector(a, p) {
-                            Ok(id) => {
-                                selected_sector = Some(id);
-                                format!("Sector {id} created")
-                            }
-                            Err(e) => e.into(),
-                        };
+                            status = match doc.create_sector(a, p) {
+                                Ok(id) => {
+                                    selected_sector = Some(id);
+                                    format!("Sector {id} created")
+                                }
+                                Err(e) => e.into(),
+                            };
                         }
                     } else if sector_resize {
                         sector_start = Some(p);
@@ -1671,7 +1744,13 @@ async fn main() {
                         sector_start = None;
                         rename_buffer = Some(sector.name.clone());
                     }
-                    if button(panel_x + 8.0, top + 566.0, 180.0, "Redraw bounds", sector_resize) {
+                    if button(
+                        panel_x + 8.0,
+                        top + 566.0,
+                        180.0,
+                        "Redraw bounds",
+                        sector_resize,
+                    ) {
                         sector_resize = !sector_resize;
                         sector_start = None;
                         rename_buffer = None;
@@ -1688,11 +1767,23 @@ async fn main() {
                         selected_sector = None;
                         rename_buffer = None;
                     }
-                    if button(panel_x + 194.0, top + 566.0, 180.0, "Environment view", environment_view) {
+                    if button(
+                        panel_x + 194.0,
+                        top + 566.0,
+                        180.0,
+                        "Environment view",
+                        environment_view,
+                    ) {
                         environment_view = !environment_view;
                     }
                     let mut environment = sector.environment;
-                    if button(panel_x + 8.0, top + 602.0, 180.0, &format!("Ambient {}", environment.ambient), false) {
+                    if button(
+                        panel_x + 8.0,
+                        top + 602.0,
+                        180.0,
+                        &format!("Ambient {}", environment.ambient),
+                        false,
+                    ) {
                         environment.ambient = match environment.ambient {
                             0 => 25,
                             25 => 50,
@@ -1701,7 +1792,13 @@ async fn main() {
                             _ => 0,
                         };
                     }
-                    if button(panel_x + 194.0, top + 602.0, 180.0, &format!("Hazard {}", environment.hazard), false) {
+                    if button(
+                        panel_x + 194.0,
+                        top + 602.0,
+                        180.0,
+                        &format!("Hazard {}", environment.hazard),
+                        false,
+                    ) {
                         environment.hazard = match environment.hazard {
                             0..=2 => environment.hazard + 1,
                             _ => 0,
@@ -1709,13 +1806,22 @@ async fn main() {
                     }
                     for bit in 0..4 {
                         let flag = 1u16 << bit;
-                        if button(panel_x + 8.0 + bit as f32 * 94.0, top + 638.0, 88.0, &format!("Flag {}", bit + 1), environment.flags & flag != 0) {
+                        if button(
+                            panel_x + 8.0 + bit as f32 * 94.0,
+                            top + 638.0,
+                            88.0,
+                            &format!("Flag {}", bit + 1),
+                            environment.flags & flag != 0,
+                        ) {
                             environment.flags ^= flag;
                         }
                     }
                     if environment != sector.environment && selected_sector == Some(sector.id) {
                         sector.environment = environment;
-                        status = doc.update_sector(sector.clone()).map_or_else(|e| e.into(), |_| "Environment authoring properties updated".into());
+                        status = doc.update_sector(sector.clone()).map_or_else(
+                            |e| e.into(),
+                            |_| "Environment authoring properties updated".into(),
+                        );
                     }
                     if let Some(name) = &mut rename_buffer {
                         while let Some(ch) = get_char_pressed() {
@@ -1772,7 +1878,16 @@ async fn main() {
                     );
                     draw_text(&sector.name, x + 3.0, y + 15.0, 14.0, SKYBLUE);
                     if environment_view && h >= 34.0 && w >= 90.0 {
-                        draw_text(format!("A:{} H:{}", sector.environment.ambient, sector.environment.hazard), x + 3.0, y + 30.0, 13.0, WHITE);
+                        draw_text(
+                            format!(
+                                "A:{} H:{}",
+                                sector.environment.ambient, sector.environment.hazard
+                            ),
+                            x + 3.0,
+                            y + 30.0,
+                            13.0,
+                            WHITE,
+                        );
                     }
                 }
             }
@@ -1833,7 +1948,13 @@ async fn main() {
                 }
             }
         }
-        if !graphics.editing && !graphics.placing && !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if !graphics.editing
+            && !graphics.placing
+            && !preview
+            && matches!(tool, 5 | 9)
+            && ctrl
+            && canvas.contains(vec2(mouse.0, mouse.1))
+        {
             if let Some(clip) = &clipboard {
                 let x = ((mouse.0 - left) / size) as u16;
                 let y = ((mouse.1 - top) / size) as u16;
