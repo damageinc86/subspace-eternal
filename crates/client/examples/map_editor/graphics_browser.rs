@@ -413,6 +413,9 @@ impl Browser {
                 frames_y: 1,
                 frame_time: 0,
                 legacy: None,
+                scale_x: 100,
+                scale_y: 100,
+                rotation: 0,
             });
             if let Err(e) = self.package.validate() {
                 self.package.placements.pop();
@@ -742,6 +745,9 @@ mod tests {
             frames_y: 1,
             frame_time: 0,
             legacy: None,
+            scale_x: 100,
+            scale_y: 100,
+            rotation: 0,
         };
         browser.package.placements.push(first.clone());
         browser.record(Edit {
