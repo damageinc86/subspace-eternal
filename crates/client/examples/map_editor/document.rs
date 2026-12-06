@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn next_geometry_revision() -> u64 {
+fn next_revision() -> u64 {
     static REVISION: AtomicU64 = AtomicU64::new(1);
     REVISION.fetch_add(1, Ordering::Relaxed)
 }
@@ -104,6 +104,7 @@ fn valid_asset(name: &str, suffix: &str) -> bool {
 #[derive(Clone)]
 pub struct Document {
     geometry_revision: u64,
+    content_revision: u64,
     edge: u16,
     metadata: Metadata,
     native_layers: BTreeMap<(u8, Position), u16>,
@@ -123,7 +124,8 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
-            geometry_revision: next_geometry_revision(),
+            geometry_revision: next_revision(),
+            content_revision: next_revision(),
             edge: EDGE,
             metadata: Metadata::default(),
             native_layers: BTreeMap::new(),
@@ -159,6 +161,17 @@ impl Document {
     #[allow(dead_code)] // The shared runtime codec does not need the editor cache.
     pub fn geometry_revision(&self) -> u64 {
         self.geometry_revision
+    }
+
+    /// In-memory identity of all serialized map content, excluding external assets.
+    #[allow(dead_code)] // Shared with the runtime codec.
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
+    fn mark_geometry_changed(&mut self) {
+        self.geometry_revision = next_revision();
+        self.content_revision = self.geometry_revision;
     }
 
     // Refuse cropping and opaque legacy metadata rather than silently losing it.
@@ -626,7 +639,7 @@ impl Document {
             }
         }
         if !edits.is_empty() {
-            self.geometry_revision = next_geometry_revision();
+            self.mark_geometry_changed();
             if self.stroke_open {
                 if let Some(History::Tiles(stroke)) = self.undo.last_mut() {
                     stroke.extend(edits);
@@ -700,16 +713,20 @@ impl Document {
     }
 
     fn record(&mut self, edit: History) {
+        self.content_revision = next_revision();
         self.end_stroke();
         self.undo.push(edit);
         self.redo.clear();
     }
 
     fn apply_history(&mut self, edit: &History, forward: bool) {
+        if !matches!(edit, History::Tiles(_)) {
+            self.content_revision = next_revision();
+        }
         match edit {
             History::Tiles(edits) => {
                 if !edits.is_empty() {
-                    self.geometry_revision = next_geometry_revision();
+                    self.mark_geometry_changed();
                 }
                 if forward {
                     for &(layer, p, _, new) in edits {
@@ -833,6 +850,40 @@ fn decode(record: [u8; 4]) -> (Position, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_revision_covers_metadata_entities_sectors_and_history() {
+        let mut doc = Document::default();
+        let initial = doc.content_revision();
+        let original_bytes = doc.encode_native();
+        doc.paint((2, 3), 0);
+        assert_eq!(initial, doc.content_revision());
+        let mut metadata = doc.metadata().clone();
+        metadata.title = "Arena".into();
+        doc.update_metadata(metadata.clone()).unwrap();
+        let edited = doc.content_revision();
+        assert_ne!(initial, edited);
+        doc.update_metadata(metadata).unwrap();
+        assert_eq!(edited, doc.content_revision());
+        doc.undo();
+        assert_ne!(edited, doc.content_revision());
+        assert_eq!(original_bytes, doc.encode_native());
+        let undone = doc.content_revision();
+        doc.redo();
+        assert_ne!(undone, doc.content_revision());
+        let before_entity = doc.content_revision();
+        let entity = doc.place_entity(1, (4, 5), 0).unwrap();
+        assert_ne!(before_entity, doc.content_revision());
+        let before_sector = doc.content_revision();
+        doc.create_sector((1, 1), (5, 5)).unwrap();
+        assert_ne!(before_sector, doc.content_revision());
+        let before_removal = doc.content_revision();
+        doc.remove_entity(entity).unwrap();
+        assert_ne!(before_removal, doc.content_revision());
+        let before_tile = doc.content_revision();
+        doc.paint((2, 3), 1);
+        assert_ne!(before_tile, doc.content_revision());
+    }
 
     #[test]
     fn geometry_cache_revision_changes_only_for_tile_edits_or_new_documents() {
