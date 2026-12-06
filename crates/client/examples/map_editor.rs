@@ -897,6 +897,33 @@ async fn main() {
     let mut initial_asset_load = true;
     prevent_quit();
     loop {
+        if switch_after_close && previous_doc.is_empty() {
+            doc = Document::default();
+            tex = texture(&[]);
+            graphics = graphics_browser::Browser::default();
+            extension = None;
+            extension_tex = None;
+            loaded_path = None;
+            extension_override = None;
+            tileset_history = tileset::History::default();
+            legacy_source = None;
+            native_source = None;
+            asset_root = output_root.clone();
+            saved_map = doc.encode_native();
+            saved_assets = AssetSnapshot::capture(None, &graphics);
+            can_save = true;
+            origin = (0, 0);
+            size = 16.0;
+            anchor = None;
+            pan_start = None;
+            navigator_texture = None;
+            navigation_texture = None;
+            validation_report = None;
+            brush_active = false;
+            last_brush = None;
+            switch_after_close = false;
+            status = "Map closed; blank arena ready".into();
+        }
         if open_request {
             open_request = false;
             {
@@ -1046,6 +1073,10 @@ async fn main() {
                 }
                 switch_after_close = true;
                 preview = false;
+                if previous_doc.is_empty() {
+                    next_frame().await;
+                    continue;
+                }
             } else {
                 next_frame().await;
                 continue;
@@ -3304,7 +3335,7 @@ async fn main() {
             tab_name.into_owned()
         };
         let tab_width = (width / 2.0 - 4.0).clamp(70.0, 160.0);
-        let can_close_tab = !previous_doc.is_empty() && !preview && width >= 148.0;
+        let can_close_tab = !preview && width >= 148.0;
         let name_width = if can_close_tab {
             tab_width - 28.0
         } else {
@@ -3545,7 +3576,7 @@ async fn main() {
                             secondary_index = 0;
                             close_secondary = true;
                         }
-                        (0, 2) if !preview && !previous_doc.is_empty() => {
+                        (0, 2) if !preview => {
                             close_active = true;
                         }
                         (0, 3) => {
