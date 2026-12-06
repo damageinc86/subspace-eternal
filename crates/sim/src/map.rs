@@ -98,8 +98,18 @@ impl NativeCollision {
 }
 
 /// A full-size map. Coordinates outside the map count as solid walls.
+/// Authored native spawn, using a specific frequency or any frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeSpawn {
+    pub id: u32,
+    pub x: u16,
+    pub y: u16,
+    pub frequency: Option<u16>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
+    native_spawns: Vec<NativeSpawn>,
     tiles: Vec<u8>,
     native_edge: i64,
     native_collision: std::collections::BTreeMap<usize, NativeCollision>,
@@ -131,6 +141,7 @@ impl TileMap {
         Self {
             tiles: vec![0; (MAP_TILES * MAP_TILES) as usize],
             native_edge: MAP_TILES,
+            native_spawns: Vec::new(),
             native_collision: std::collections::BTreeMap::new(),
             objects: Vec::new(),
             bricks: Vec::new(),
@@ -213,6 +224,21 @@ impl TileMap {
 
     /// Limit a native arena to its local 512 or 1024 tile coordinates.
     /// This is not used when loading ordinary LVL maps.
+    pub fn native_spawns(&self) -> &[NativeSpawn] {
+        &self.native_spawns
+    }
+
+    pub fn set_native_spawns(&mut self, mut spawns: Vec<NativeSpawn>) -> Result<(), &'static str> {
+        spawns.sort_by_key(|s| s.id);
+        if spawns.iter().any(|s| s.id == 0 || i64::from(s.x) >= self.native_edge || i64::from(s.y) >= self.native_edge)
+            || spawns.windows(2).any(|w| w[0].id == w[1].id)
+        {
+            return Err("Invalid native spawn marker");
+        }
+        self.native_spawns = spawns;
+        Ok(())
+    }
+
     pub fn set_native_edge(&mut self, edge: i64) -> Result<(), &'static str> {
         if !matches!(edge, 512 | 1024) {
             return Err("Unsupported native arena size");
