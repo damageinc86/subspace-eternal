@@ -49,7 +49,7 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let (mx, my) = mouse_position();
     let hover = r.contains(vec2(mx, my));
     let fill = if active {
-        Color::new(0.10, 0.21, 0.13, 1.0)
+Color::new(0.10, 0.21, 0.13, 1.0)
     } else if hover {
         Color::new(0.18, 0.21, 0.23, 1.0)
     } else {
@@ -2788,7 +2788,8 @@ async fn main() {
         );
         macro_rules! draw_map_tiles {
             () => {{
-                let tile_ticks = animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
+                let tile_ticks =
+                    animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
                 for y in 0..rows {
                     for x in 0..cols {
                         let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
@@ -2872,7 +2873,13 @@ async fn main() {
                                 && p.1 >= a.1.min(b.1)
                                 && p.1 <= a.1.max(b.1)
                             {
-                                draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                                draw_rectangle(
+                                    sx,
+                                    sy,
+                                    size,
+                                    size,
+                                    Color::new(0.0, 1.0, 0.85, 0.18),
+                                );
                             }
                         }
                         if polygon_closed && selection::polygon_contains(&polygon, p) {
