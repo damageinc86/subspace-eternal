@@ -4647,7 +4647,7 @@ async fn main() {
             if navigator_texture.is_none() || get_time() >= navigator_refresh {
                 navigator_refresh = get_time() + 0.35;
                 let mut pixels = vec![0u8; 128 * 128 * 4];
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel.copy_from_slice(&[12, 17, 21, 255]);
                 }
                 let edge = usize::from(doc.edge());
