@@ -71,9 +71,10 @@ fn save_legacy(
     atlas: Option<&tileset::Extension>,
     target: &std::path::Path,
 ) -> Result<(), String> {
-    if graphics.has_graphics() || atlas.is_some_and(|a| {
-        a.requires_etz(doc.used_tile_ids()) || !a.collision_masks.is_empty()
-    }) {
+    if graphics.has_graphics()
+        || atlas
+            .is_some_and(|a| a.requires_etz(doc.used_tile_ids()) || !a.collision_masks.is_empty())
+    {
         return Err("Legacy Save would discard native features; use Save As .elvl".into());
     }
     let mut bytes = doc.legacy_export().map_err(str::to_owned)?;
@@ -1005,9 +1006,26 @@ async fn main() {
         }
         if behavior_open {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / ADVANCED BEHAVIOR", 24.0, 40.0, 27.0, GREEN);
-            draw_text(format!("Tile {} | future game-mode properties", tile_properties_id), 24.0, 75.0, 20.0, WHITE);
-            let names = ["Damage (energy points/second)", "Velocity retention (0-1000; 1000 = unchanged)", "Team restriction (blank = none; 0-9999)", "Destructible HP (0 = indestructible)"];
+            draw_text(
+                "EXTENDED TILESET / ADVANCED BEHAVIOR",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
+            draw_text(
+                format!("Tile {} | future game-mode properties", tile_properties_id),
+                24.0,
+                75.0,
+                20.0,
+                WHITE,
+            );
+            let names = [
+                "Damage (energy points/second)",
+                "Velocity retention (0-1000; 1000 = unchanged)",
+                "Team restriction (blank = none; 0-9999)",
+                "Destructible HP (0 = indestructible)",
+            ];
             if is_key_pressed(KeyCode::Tab) {
                 behavior_focus = (behavior_focus + 1) % behavior_fields.len();
             }
@@ -1020,12 +1038,23 @@ async fn main() {
                 }
                 if behavior_focus == i {
                     while let Some(ch) = get_char_pressed() {
-                        if ch.is_ascii_digit() && value.len() < 5 { value.push(ch); }
+                        if ch.is_ascii_digit() && value.len() < 5 {
+                            value.push(ch);
+                        }
                     }
-                    if is_key_pressed(KeyCode::Backspace) { value.pop(); }
+                    if is_key_pressed(KeyCode::Backspace) {
+                        value.pop();
+                    }
                 }
                 draw_text(names[i], 24.0, y + 15.0, 18.0, GREEN);
-                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if behavior_focus == i { 2.0 } else { 1.0 }, GRAY);
+                draw_rectangle_lines(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if behavior_focus == i { 2.0 } else { 1.0 },
+                    GRAY,
+                );
                 draw_text(value, rect.x + 5.0, rect.y + 20.0, 20.0, WHITE);
             }
             if button(24.0, 352.0, 110.0, "Reset", false) {
@@ -1033,13 +1062,22 @@ async fn main() {
             }
             if button(144.0, 352.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
                 behavior_open = false;
-            } else if button(254.0, 352.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter) {
+            } else if button(254.0, 352.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter)
+            {
                 let parsed = (|| -> Result<tileset::Behavior, &'static str> {
-                    let number = |i: usize| behavior_fields[i].parse::<u16>().map_err(|_| "Enter whole numbers from 0 to 65535");
+                    let number = |i: usize| {
+                        behavior_fields[i]
+                            .parse::<u16>()
+                            .map_err(|_| "Enter whole numbers from 0 to 65535")
+                    };
                     Ok(tileset::Behavior {
                         damage_per_second: number(0)?,
                         drag_per_mille: number(1)?,
-                        team: if behavior_fields[2].is_empty() { None } else { Some(number(2)?) },
+                        team: if behavior_fields[2].is_empty() {
+                            None
+                        } else {
+                            Some(number(2)?)
+                        },
                         destructible_hp: number(3)?,
                     })
                 })();
@@ -1047,7 +1085,11 @@ async fn main() {
                     if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         return Err("Load associated tileset first");
                     }
-                    tileset_history.behavior(extension.get_or_insert_with(tileset::Extension::default), tile_properties_id, draft)
+                    tileset_history.behavior(
+                        extension.get_or_insert_with(tileset::Extension::default),
+                        tile_properties_id,
+                        draft,
+                    )
                 });
                 match result {
                     Ok(()) => {
@@ -1057,7 +1099,13 @@ async fn main() {
                     Err(e) => status = e.into(),
                 }
             }
-            draw_text("Authoring only. Arenas using these overrides cannot enter gameplay yet.", 24.0, 408.0, 17.0, LIGHTGRAY);
+            draw_text(
+                "Authoring only. Arenas using these overrides cannot enter gameplay yet.",
+                24.0,
+                408.0,
+                17.0,
+                LIGHTGRAY,
+            );
             draw_text(&status, 24.0, 435.0, 17.0, GREEN);
             next_frame().await;
             continue;
@@ -1641,7 +1689,11 @@ async fn main() {
                 WHITE,
             );
             if button(24.0, 370.0, 210.0, "Advanced behavior", false) {
-                let b = extension.as_ref().and_then(|a| a.behaviors.get(&tile_properties_id)).copied().unwrap_or_default();
+                let b = extension
+                    .as_ref()
+                    .and_then(|a| a.behaviors.get(&tile_properties_id))
+                    .copied()
+                    .unwrap_or_default();
                 behavior_fields = [
                     b.damage_per_second.to_string(),
                     b.drag_per_mille.to_string(),
@@ -1955,24 +2007,50 @@ async fn main() {
             clear_background(PANEL);
             draw_text("FILE", 24.0, 40.0, 27.0, GREEN);
             if let Some(path) = &mut save_as_path {
-                draw_text("Save As .elvl — new arena filename", 24.0, 82.0, 20.0, GREEN);
+                draw_text(
+                    "Save As .elvl — new arena filename",
+                    24.0,
+                    82.0,
+                    20.0,
+                    GREEN,
+                );
                 while let Some(ch) = get_char_pressed() {
                     if !ch.is_control() && !ctrl && path.len() + ch.len_utf8() <= 4096 {
                         path.push(ch);
                     }
                 }
-                if is_key_pressed(KeyCode::Backspace) { path.pop(); }
-                if is_key_pressed(KeyCode::Delete) { path.clear(); }
-                draw_rectangle_lines(24.0, 96.0, (screen_width() - 48.0).max(80.0), 34.0, 1.0, TEAL);
+                if is_key_pressed(KeyCode::Backspace) {
+                    path.pop();
+                }
+                if is_key_pressed(KeyCode::Delete) {
+                    path.clear();
+                }
+                draw_rectangle_lines(
+                    24.0,
+                    96.0,
+                    (screen_width() - 48.0).max(80.0),
+                    34.0,
+                    1.0,
+                    TEAL,
+                );
                 draw_text(path, 30.0, 119.0, 18.0, WHITE);
-                if button(24.0, 146.0, 130.0, "Save As .elvl", false) || is_key_pressed(KeyCode::Enter) {
+                if button(24.0, 146.0, 130.0, "Save As .elvl", false)
+                    || is_key_pressed(KeyCode::Enter)
+                {
                     if path.trim().is_empty() {
                         status = "Enter a new filename".into();
                     } else {
                         let target = PathBuf::from(path.trim()).with_extension("elvl");
                         doc.end_stroke();
                         let result = if legacy_source.is_some() {
-                            convert_legacy(&doc, &mut graphics, extension.as_ref(), &target, &asset_root).map(|(staged, count)| {
+                            convert_legacy(
+                                &doc,
+                                &mut graphics,
+                                extension.as_ref(),
+                                &target,
+                                &asset_root,
+                            )
+                            .map(|(staged, count)| {
                                 extension = Some(staged);
                                 legacy_source = None;
                                 tileset_history = tileset::History::default();
@@ -1991,7 +2069,9 @@ async fn main() {
                             Err(e) => status = format!("Save As failed: {e}"),
                         }
                     }
-                } else if button(164.0, 146.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                } else if button(164.0, 146.0, 100.0, "Cancel", false)
+                    || is_key_pressed(KeyCode::Escape)
+                {
                     save_as_path = None;
                 }
             } else {
@@ -2011,18 +2091,32 @@ async fn main() {
                         };
                         file_menu_open = false;
                     } else {
-                        save_as_path = Some(output.with_extension("elvl").to_string_lossy().into_owned());
+                        save_as_path =
+                            Some(output.with_extension("elvl").to_string_lossy().into_owned());
                     }
                 }
                 if button(24.0, 104.0, 230.0, "Save As .elvl", false) {
-                    let target = legacy_source.as_ref().map_or_else(|| output.with_extension("elvl"), |p| p.with_extension("elvl"));
+                    let target = legacy_source.as_ref().map_or_else(
+                        || output.with_extension("elvl"),
+                        |p| p.with_extension("elvl"),
+                    );
                     save_as_path = Some(target.to_string_lossy().into_owned());
                 }
                 if let Some(source_path) = legacy_source.as_ref() {
                     if button(24.0, 142.0, 230.0, "Update .lvl to .elvl", false) {
-                        let target = if std::env::args_os().nth(2).is_some() { output.with_extension("elvl") } else { source_path.with_extension("elvl") };
+                        let target = if std::env::args_os().nth(2).is_some() {
+                            output.with_extension("elvl")
+                        } else {
+                            source_path.with_extension("elvl")
+                        };
                         doc.end_stroke();
-                        match convert_legacy(&doc, &mut graphics, extension.as_ref(), &target, &asset_root) {
+                        match convert_legacy(
+                            &doc,
+                            &mut graphics,
+                            extension.as_ref(),
+                            &target,
+                            &asset_root,
+                        ) {
                             Ok((staged, count)) => {
                                 extension = Some(staged);
                                 legacy_source = None;
@@ -2092,7 +2186,16 @@ async fn main() {
             32.0,
             24,
         );
-        if !preview && can_save && button((screen_width() - 90.0).max(500.0), 12.0, 82.0, "File", false) {
+        if !preview
+            && can_save
+            && button(
+                (screen_width() - 90.0).max(500.0),
+                12.0,
+                82.0,
+                "File",
+                false,
+            )
+        {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
