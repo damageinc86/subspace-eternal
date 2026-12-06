@@ -90,7 +90,7 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 14]> {
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 17]> {
     let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
@@ -102,7 +102,15 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 14]> {
     if values.len() == 11 {
         values.extend([0.0, 150.0, 360.0]);
     }
-    let values: [f32; 14] = values.try_into().ok()?;
+    if values.len() == 14 {
+        values.extend([0.0, 1.0, 2.0]);
+    }
+    let values: [f32; 17] = values.try_into().ok()?;
+    let mut order = [values[14], values[15], values[16]];
+    order.sort_by(f32::total_cmp);
+    if order != [0.0, 1.0, 2.0] {
+        return None;
+    }
     values
         .iter()
         .all(|value| value.is_finite())
@@ -844,6 +852,7 @@ async fn main() {
         layers_position = vec2(values[9], values[10]);
         palette_floating = values[11] != 0.0;
         palette_position = vec2(values[12], values[13]);
+        panel_order = [values[14] as usize, values[15] as usize, values[16] as usize];
     }
     let mut saved_preferences = String::new();
     let mut save_as_path: Option<String> = None;
@@ -3124,7 +3133,7 @@ async fn main() {
             && palette_move.is_none()
         {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3139,6 +3148,9 @@ async fn main() {
                 u8::from(palette_floating),
                 palette_position.x,
                 palette_position.y,
+                panel_order[0],
+                panel_order[1],
+                panel_order[2],
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -3749,6 +3761,7 @@ async fn main() {
                             navigator_floating = false;
                             layers_floating = false;
                             palette_floating = false;
+                            panel_order = [0, 1, 2];
                             palette_position = vec2(150.0, 360.0);
                             layers_position = vec2(150.0, 240.0);
                             navigator_position = vec2(180.0, 230.0);
@@ -5799,12 +5812,21 @@ mod save_tests {
     #[test]
     fn workspace_preferences_reject_invalid_values() {
         let old = parse_workspace_preferences("1 200 0 180 230 414 1 0").unwrap();
-        assert_eq!(&old[8..], &[0.0, 150.0, 240.0, 0.0, 150.0, 360.0]);
+        assert_eq!(&old[8..14], &[0.0, 150.0, 240.0, 0.0, 150.0, 360.0]);
         let new = parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400").unwrap();
-        assert_eq!(&new[8..], &[1.0, 300.0, 400.0, 0.0, 150.0, 360.0]);
+        assert_eq!(&new[8..14], &[1.0, 300.0, 400.0, 0.0, 150.0, 360.0]);
         let full =
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260").unwrap();
-        assert_eq!(&full[11..], &[1.0, 200.0, 260.0]);
+        assert_eq!(&full[11..14], &[1.0, 200.0, 260.0]);
+        assert_eq!(&full[14..], &[0.0, 1.0, 2.0]);
+        let stacked =
+            parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 0 1")
+                .unwrap();
+        assert_eq!(&stacked[14..], &[2.0, 0.0, 1.0]);
+        assert!(
+            parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 2 1")
+                .is_none()
+        );
         assert!(parse_workspace_preferences("1 200 0 180 230 414 1 0 1 NaN 400").is_none());
         assert!(parse_workspace_preferences("1 200").is_none());
         assert!(parse_workspace_preferences("1 NaN 0 180 230 414 1 0").is_none());
