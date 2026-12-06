@@ -216,6 +216,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_font_artwork_decodes_with_expected_dimensions() {
+        let mut expected = vec![
+            ("shrtfont".to_owned(), (384, 128)),
+            ("hugefont".to_owned(), (768, 384)),
+        ];
+        expected.extend(
+            HeadingTone::ALL
+                .iter()
+                .map(|tone| (tone.stem().to_owned(), (1257, 78))),
+        );
+        let required = std::env::var("REQUIRE_EDITOR_BITMAP_FONTS").as_deref() == Ok("true");
+        for (stem, dimensions) in expected {
+            let filename = format!("{stem}.png");
+            let bytes = embedded::FILES.iter().find(|(name, _)| *name == filename);
+            let Some((_, bytes)) = bytes else {
+                assert!(!required, "Missing embedded editor font: {filename}");
+                continue;
+            };
+            let image = image::load_from_memory(bytes)
+                .unwrap_or_else(|error| panic!("{filename}: {error}"))
+                .to_rgba8();
+            assert_eq!(image.dimensions(), dimensions, "{filename}");
+            assert!(
+                image.pixels().any(|pixel| pixel.0[..3] != [0, 0, 0]),
+                "{filename} contains no visible ink"
+            );
+        }
+    }
+
+    #[test]
     fn uppercase_bounds_are_variable_and_stay_in_the_sheet() {
         for c in 'A'..='Z' {
             let r = heading_glyph(c).unwrap();
