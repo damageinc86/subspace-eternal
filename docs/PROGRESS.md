@@ -1089,3 +1089,12 @@ Current roadmap status (supersedes the earlier typography checkpoint):
 - Artwork transfer blocker resolved: the owner uploaded all eight original PNGs to the root of the private artwork repository. Build-time aliases support those originals or prepared PNGs in art/fonts; no artwork was committed to the public code repository. CI requires embedded assets when the private-art token is available. Help > Font status reports actual loaded sheet counts.
 - Confirmed Windows/Linux CI: 436c300 passed mandatory font asset verification; 893aaa2 passed all checks including the document-tab and contextual toolbar regressions (run 47629338747).
 - Keep the existing PR #2 draft and feature/map-editor-workspace branch. Main is not to be merged automatically.
+
+## 2026-12-06 — Performance implementation checkpoint (PR #2)
+
+- Implemented change-driven Navigator caching; exact document dirty comparisons keyed by content revision; collision mask row-span batching; sparse low-zoom rendering with dense fallback; tileset dirty-state caching; shared EGFX serialization; cached placement order and pre-decode offscreen culling.
+- Last confirmed full Windows/Linux baseline at this checkpoint: 0af7439 (Navigator caching, run 47629990889). Linux passed asset caching and EGFX regression tests at 47dcd8f; Windows and newer code remain under verification. Formatting corrections applied to offscreen culling. Do not infer frame-rate improvements from operation counts.
+- Opt-in CPU diagnostic (synthetic 1024-square arena, no licensed assets or GPU needed):
+  `cargo test --release -p client --example map_editor benchmark_editor_cpu_paths -- --ignored --nocapture`
+  Reports dense vs cached sparse occupancy iteration and serialization vs content revision checks, with exact result assertions. It is not a GPU benchmark or an end-to-end rendering comparison.
+- Remaining: bounded texture cache management, final CI, interactive Windows review (including middle mouse pan, font rendering, docking, low zoom, native/legacy saves), then Hangar integration. Keep PR #2 draft and main untouched.

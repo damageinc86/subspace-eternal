@@ -6680,6 +6680,68 @@ async fn main() {
 mod save_tests {
     use super::*;
 
+    // Diagnostic only: no timing threshold, GPU context, or private artwork.
+    // Run in release mode for meaningful comparisons on the same machine.
+    #[test]
+    #[ignore = "opt-in CPU performance diagnostic"]
+    fn benchmark_editor_cpu_paths() {
+        use std::{hint::black_box, time::Instant};
+
+        const REPEATS: usize = 40;
+        let mut doc = Document::default();
+        doc.paint_many((0..1024u16).step_by(16).flat_map(|y| {
+            (0..1024u16).step_by(16).map(move |x| ((x, y), 1))
+        }));
+        let mut sparse = SparseCanvas::default();
+        let occupied = sparse.positions(&doc).len();
+        assert_eq!(occupied, 4096);
+
+        let start = Instant::now();
+        let mut dense_count = 0;
+        for _ in 0..REPEATS {
+            dense_count = 0;
+            for y in 0..256u16 {
+                for x in 0..320u16 {
+                    if black_box(&doc).get((x, y)) != 0 {
+                        dense_count += 1;
+                    }
+                }
+            }
+            black_box(dense_count);
+        }
+        let dense_time = start.elapsed();
+        let start = Instant::now();
+        let mut sparse_count = 0;
+        for _ in 0..REPEATS {
+            sparse_count = black_box(sparse.positions(&doc))
+                .iter()
+                .filter(|&&(x, y)| x < 320 && y < 256)
+                .count();
+            black_box(sparse_count);
+        }
+        let sparse_time = start.elapsed();
+        assert_eq!(dense_count, sparse_count);
+        assert_eq!(dense_count, 320);
+
+        let saved = doc.encode_native();
+        let revision = doc.content_revision();
+        let start = Instant::now();
+        for _ in 0..REPEATS {
+            assert_eq!(black_box(&doc).encode_native(), saved);
+        }
+        let serialize_time = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..REPEATS {
+            assert_eq!(black_box(&doc).content_revision(), revision);
+        }
+        let cached_time = start.elapsed();
+
+        eprintln!("CPU diagnostic: {REPEATS} iterations, {occupied} occupied cells");
+        eprintln!("Viewport occupancy: dense {dense_time:?}; sparse {sparse_time:?}");
+        eprintln!("Unchanged map: serialize {serialize_time:?}; revision {cached_time:?}");
+        eprintln!("GPU frame rate is not measured by this diagnostic.");
+    }
+
     #[test]
     fn sparse_canvas_preserves_layer_coverage_order_and_revision_changes() {
         let mut doc = Document::default();

@@ -57,12 +57,10 @@ fn ordered_placements(placements: &[egfx::Placement]) -> Vec<usize> {
 
 fn artwork_dimensions(png: &[u8]) -> Option<(u32, u32)> {
     // Read the PNG header through the image decoder; no pixel allocation.
-    let (w, h) = image::ImageReader::with_format(
-        std::io::Cursor::new(png),
-        image::ImageFormat::Png,
-    )
-    .into_dimensions()
-    .ok()?;
+    let (w, h) =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
+            .into_dimensions()
+            .ok()?;
     (w > 0 && h > 0 && w <= 2048 && h <= 2048).then_some((w, h))
 }
 
@@ -936,10 +934,7 @@ mod tests {
             Rect::new(100.0, 20.0, 10.0, 10.0),
             canvas
         ));
-        assert!(intersects_canvas(
-            Rect::new(99.0, 20.0, 10.0, 10.0),
-            canvas
-        ));
+        assert!(intersects_canvas(Rect::new(99.0, 20.0, 10.0, 10.0), canvas));
         assert!(!intersects_canvas(
             Rect::new(-20.0, 20.0, 20.0, 10.0),
             canvas
