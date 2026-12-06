@@ -18,6 +18,7 @@ pub struct Browser {
     pub editing: bool,
     moving: bool,
     animate: bool,
+    transform_tab: bool,
     canvas_textures: std::collections::BTreeMap<usize, Texture2D>,
     selected_placement: Option<u32>,
     preview_texture: Option<(usize, Texture2D)>,
@@ -476,6 +477,9 @@ impl Browser {
         };
         let old = self.package.placements[index].clone();
         let mut p = old.clone();
+        if button(x + 245.0, y + 32.0, 145.0, if self.transform_tab { "Animation / layer" } else { "Transform" }, self.transform_tab) {
+            self.transform_tab = !self.transform_tab;
+        }
         draw_text(
             format!("#{}  X:{} Y:{}", p.id, p.x, p.y),
             x + 8.0,
@@ -483,6 +487,30 @@ impl Browser {
             16.0,
             WHITE,
         );
+        if self.transform_tab {
+            for (axis, py) in [(0, y + 66.0), (1, y + 100.0), (2, y + 134.0)] {
+                let value = match axis {
+                    0 => &mut p.scale_x,
+                    1 => &mut p.scale_y,
+                    _ => &mut p.rotation,
+                };
+                let fine = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+                let step = if fine { 1 } else if axis == 2 { 15 } else { 10 };
+                if button(x + 8.0, py, 42.0, "-", false) {
+                    *value = if axis == 2 { (*value + 360 - step) % 360 } else { value.saturating_sub(step).max(1) };
+                }
+                if button(x + 54.0, py, 42.0, "+", false) {
+                    *value = if axis == 2 { (*value + step) % 360 } else { value.saturating_add(step).min(800) };
+                }
+                draw_text(format!("{}: {}{}", ["Scale X", "Scale Y", "Rotation"][axis], value, if axis == 2 { " deg" } else { "%" }), x + 108.0, py + 20.0, 16.0, WHITE);
+            }
+            if button(x + 8.0, y + 168.0, 150.0, "Reset transform", false) {
+                p.scale_x = 100;
+                p.scale_y = 100;
+                p.rotation = 0;
+            }
+            draw_text("Shift: fine 1% / 1 degree steps", x + 8.0, y + 214.0, 15.0, GRAY);
+        } else {
         if button(x + 8.0, y + 58.0, 124.0, "Fly over", p.order == 0) {
             p.order = 0;
         }
@@ -511,10 +539,6 @@ impl Browser {
             16.0,
             WHITE,
         );
-        let dimensions = self
-            .canvas_textures
-            .get(&(p.artwork as usize))
-            .map(|t| (t.width() as u16, t.height() as u16));
         for (axis, pos) in [(0, x + 8.0), (1, x + 202.0)] {
             let value = if axis == 0 {
                 &mut p.frames_x
@@ -548,6 +572,11 @@ impl Browser {
             16.0,
             WHITE,
         );
+        }
+        let dimensions = self
+            .canvas_textures
+            .get(&(p.artwork as usize))
+            .map(|t| (t.width() as u16, t.height() as u16));
         if p != old {
             if let Some((w, h)) = dimensions {
                 if !w.is_multiple_of(p.frames_x) || !h.is_multiple_of(p.frames_y) {
@@ -574,6 +603,9 @@ impl Browser {
                 after: Some(p),
             });
             *status = "Artwork properties updated".into();
+        }
+        if self.transform_tab {
+            return;
         }
         if old.order == 2 {
             draw_text(
