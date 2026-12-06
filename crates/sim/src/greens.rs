@@ -118,7 +118,9 @@ impl Greens {
             let range = (a.prize_max_exist as i32 - a.prize_min_exist as i32).max(0) as u32;
             let duration = rng.next() % (range + 1) + a.prize_min_exist as u32;
             // Prize 0 (all weights zero) places nothing, as in the reference.
-            if prize_id != 0 && self.list.len() < max && map.get(x, y) == 0
+            if prize_id != 0
+                && self.list.len() < max
+                && map.get(x, y) == 0
                 && (!map.has_native_collision() || !map.is_solid(x, y))
             {
                 self.list.push(Green {
