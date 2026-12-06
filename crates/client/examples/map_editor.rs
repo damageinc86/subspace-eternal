@@ -3020,22 +3020,39 @@ async fn main() {
             }
         }
         if !preview {
-            if button(8.0, top + 390.0, 52.0, "-", false) {
-                brush_radius = brush_radius.saturating_sub(1);
+            let tool_options_y = top + 390.0;
+            draw_rectangle(4.0, tool_options_y, 116.0, 120.0, CHROME);
+            draw_text("TOOL OPTIONS", 10.0, tool_options_y + 17.0, 13.0, INK);
+            if matches!(tool, 0 | 4) {
+                if button(8.0, tool_options_y + 24.0, 52.0, "-", false) {
+                    brush_radius = brush_radius.saturating_sub(1);
+                }
+                if button(64.0, tool_options_y + 24.0, 52.0, "+", false) {
+                    brush_radius = (brush_radius + 1).min(7);
+                }
+                draw_text(
+                    format!("Brush: {}", brush_radius * 2 + 1),
+                    12.0,
+                    tool_options_y + 68.0,
+                    15.0,
+                    INK,
+                );
+            } else {
+                let hint = match tool {
+                    5 => "Drag selection",
+                    9 => "Enter to close",
+                    10 => "Place entity",
+                    11 => "Drag sector",
+                    3 => "Click to fill",
+                    _ => "Drag to draw",
+                };
+                draw_text(hint, 10.0, tool_options_y + 43.0, 14.0, INK);
             }
-            if button(64.0, top + 390.0, 52.0, "+", false) {
-                brush_radius = (brush_radius + 1).min(7);
-            }
-            draw_text(
-                format!("Brush {}", brush_radius * 2 + 1),
-                8.0,
-                top + 438.0,
-                15.0,
-                GREEN,
-            );
-            let symmetry_name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-            if button(8.0, top + 446.0, 108.0, symmetry_name, symmetry != 0) {
-                symmetry = (symmetry + 1) % 4;
+            if tool <= 8 && tool != 5 {
+                let name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
+                if button(8.0, tool_options_y + 82.0, 108.0, name, symmetry != 0) {
+                    symmetry = (symmetry + 1) % 4;
+                }
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
