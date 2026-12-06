@@ -2975,7 +2975,10 @@ async fn main() {
             status = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                 "Collision check requires the associated tileset".into()
             } else {
-                match collision::compile(&doc, extension.as_ref()) {
+                match collision::compile(&doc, extension.as_ref()).and_then(|mut map| {
+                    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package()?)?;
+                    Ok(map)
+                }) {
                     Ok(map) => {
                         let edge = i64::from(doc.edge());
                         let blocked = (0..edge).map(|y| (0..edge).filter(|&x| map.is_solid(x, y)).count()).sum::<usize>();
