@@ -110,7 +110,7 @@ fn save_arena(
         {
             return Err("Map uses extended tile IDs missing from the loaded tileset".into());
         }
-        if atlas.requires_etz(doc.used_tile_ids()) {
+        if atlas.requires_etz(doc.used_tile_ids()) || !atlas.collision_masks.is_empty() {
             let path = target.with_extension("etz");
             metadata.tileset = path
                 .file_name()
@@ -378,6 +378,11 @@ async fn main() {
         }
     };
     let mut can_save = !status.starts_with("Open failed");
+    // Track the imported legacy document independently of generated/new tabs.
+    let mut legacy_source = source.as_ref().filter(|p| {
+        can_save && !native_input && !blueprint_input
+            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lvl"))
+    }).cloned();
     let mut tex = texture(&doc.encode());
     let font = load_ttf_font_from_bytes(FONT).ok();
     let mut origin = (0i32, 0i32);
@@ -429,10 +434,6 @@ async fn main() {
     let mut pixel_draft: Option<pixel_editor::Editor> = None;
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
-    let mut legacy_upgrade_open = false;
-    let mut legacy_upgrade_candidates: Vec<(u16, tileset::CollisionMask, bool)> = Vec::new();
-    let mut legacy_upgrade_page = 0usize;
-    let mut legacy_upgrade_path = String::new();
     let mut animation_open = false;
     let mut material_open = false;
     let mut collision_open = false;
@@ -576,102 +577,6 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if legacy_upgrade_open {
-            clear_background(PANEL);
-            draw_text("LEGACY MAP / ENHANCED COLLISION UPGRADE", 24.0, 40.0, 27.0, GREEN);
-            draw_text("Red = solid pixels. Click a tile to include or exclude its proposed shape.", 24.0, 69.0, 18.0, WHITE);
-            draw_text("Original artwork and map tile positions are not modified.", 24.0, 94.0, 18.0, LIGHTGRAY);
-            let selected_count = legacy_upgrade_candidates.iter().filter(|c| c.2).count();
-            draw_text(format!("{selected_count} of {} candidate tile IDs selected", legacy_upgrade_candidates.len()), 24.0, 122.0, 20.0, GREEN);
-            if button(24.0, 132.0, 100.0, "Select all", false) {
-                for candidate in &mut legacy_upgrade_candidates { candidate.2 = true; }
-            }
-            if button(134.0, 132.0, 100.0, "Select none", false) {
-                for candidate in &mut legacy_upgrade_candidates { candidate.2 = false; }
-            }
-            let columns = ((screen_width() - 48.0) / 112.0).floor().clamp(1.0, 10.0) as usize;
-            let page_size = columns * 2;
-            let pages = legacy_upgrade_candidates.len().div_ceil(page_size).max(1);
-            legacy_upgrade_page = legacy_upgrade_page.min(pages - 1);
-            if button(244.0, 132.0, 76.0, "Prev", false) {
-                legacy_upgrade_page = legacy_upgrade_page.saturating_sub(1);
-            }
-            if button(330.0, 132.0, 76.0, "Next", false) {
-                legacy_upgrade_page = (legacy_upgrade_page + 1).min(pages - 1);
-            }
-            draw_text(format!("Page {}/{}", legacy_upgrade_page + 1, pages), 420.0, 152.0, 18.0, WHITE);
-            let (mx, my) = mouse_position();
-            for (i, (id, mask, included)) in legacy_upgrade_candidates.iter_mut().skip(legacy_upgrade_page * page_size).take(page_size).enumerate() {
-                let x = 24.0 + (i % columns) as f32 * 112.0;
-                let y = 174.0 + (i / columns) as f32 * 122.0;
-                let rect = Rect::new(x, y, 96.0, 96.0);
-                draw_rectangle(x, y, 96.0, 96.0, DARKGRAY);
-                tile(&tex, *id as u8, x, y, 96.0);
-                for py in 0..16 {
-                    for px in 0..16 {
-                        if mask.solid(px, py) {
-                            draw_rectangle(x + px as f32 * 6.0, y + py as f32 * 6.0, 6.0, 6.0, Color::new(1.0, 0.12, 0.05, 0.48));
-                        }
-                    }
-                }
-                if is_mouse_button_pressed(MouseButton::Left) && rect.contains(vec2(mx, my)) { *included = !*included; }
-                draw_rectangle_lines(x, y, 96.0, 96.0, 2.0, if *included { GREEN } else { GRAY });
-                draw_text(format!("ID {id} {}", if *included { "ON" } else { "OFF" }), x, y + 113.0, 16.0, WHITE);
-            }
-            if legacy_upgrade_candidates.is_empty() {
-                draw_text("No new partial silhouettes detected. Save as ELVL to retain classic collision.", 24.0, 210.0, 18.0, WHITE);
-            }
-            draw_text("New arena filename (ELVL):", 24.0, 432.0, 18.0, GREEN);
-            while let Some(ch) = get_char_pressed() {
-                if !ch.is_control() && !ctrl && legacy_upgrade_path.len() + ch.len_utf8() <= 4096 {
-                    legacy_upgrade_path.push(ch);
-                }
-            }
-            if is_key_pressed(KeyCode::Backspace) { legacy_upgrade_path.pop(); }
-            if is_key_pressed(KeyCode::Delete) { legacy_upgrade_path.clear(); }
-            draw_rectangle_lines(24.0, 440.0, (screen_width() - 48.0).max(80.0), 30.0, 1.0, TEAL);
-            draw_text(&legacy_upgrade_path, 30.0, 461.0, 18.0, WHITE);
-            let apply = button(24.0, 482.0, 160.0, "Apply masks", false);
-            let save = button(194.0, 482.0, 208.0, "Upgrade and save ELVL", false);
-            if button(412.0, 482.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
-                legacy_upgrade_open = false;
-            } else if apply || save {
-                let masks: Vec<_> = legacy_upgrade_candidates.iter().filter(|c| c.2).map(|&(id, mask, _)| (id, mask)).collect();
-                let result = (|| -> Result<String, String> {
-                    // Stage the conversion before saving; leave the working
-                    // atlas untouched on a failed save or validation.
-                    let mut staged = extension.clone().unwrap_or_default();
-                    let mut staged_history = tileset::History::default();
-                    staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
-                    if !masks.is_empty() && staged.base_bmp.is_empty() {
-                        staged.base_bmp = library_base_bmp(&doc)?;
-                    }
-                    collision::compile(&doc, Some(&staged)).map_err(str::to_owned)?;
-                    let message = if save {
-                        if legacy_upgrade_path.trim().is_empty() { return Err("Enter a new arena filename".into()); }
-                        let target = PathBuf::from(legacy_upgrade_path.trim()).with_extension("elvl");
-                        save_arena(&doc, &mut graphics, Some(&staged), &target, &asset_root)?;
-                        format!("Saved {} with {} enhanced tile masks", target.display(), masks.len())
-                    } else {
-                        format!("Applied {} enhanced tile masks; Ctrl+S saves ELVL", masks.len())
-                    };
-                    if !masks.is_empty() {
-                        let atlas = extension.get_or_insert_with(tileset::Extension::default);
-                        tileset_history.collision_upgrade(atlas, &masks).map_err(str::to_owned)?;
-                        if atlas.base_bmp.is_empty() { atlas.base_bmp = staged.base_bmp; }
-                    }
-                    Ok(message)
-                })();
-                match result {
-                    Ok(message) => { status = message; legacy_upgrade_open = false; }
-                    Err(e) => status = format!("Upgrade failed: {e}"),
-                }
-            }
-            draw_text(&status, 24.0, 545.0, 17.0, GREEN);
-            draw_text("Doors, special objects, fully blank walls and existing masks are preserved.", 24.0, 572.0, 17.0, LIGHTGRAY);
-            next_frame().await;
-            continue;
-        }
         if tileset_workspace {
             clear_background(PANEL);
             draw_text(
@@ -681,31 +586,6 @@ async fn main() {
                 27.0,
                 GREEN,
             );
-            if button(815.0, 54.0, 205.0, "Upgrade legacy collision", false) {
-                let result = (|| -> Result<Vec<(u16, tileset::CollisionMask)>, String> {
-                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
-                        return Err("Load the associated tileset first".into());
-                    }
-                    let empty = tileset::Extension::default();
-                    let atlas = extension.as_ref().unwrap_or(&empty);
-                    let bytes = if atlas.base_bmp.is_empty() { library_base_bmp(&doc)? } else { atlas.base_bmp.clone() };
-                    let art = art::tileset_for(&bytes);
-                    let palette = image::RgbaImage::from_raw(art.width, art.height, art.pixels).ok_or("Invalid legacy palette pixels")?;
-                    atlas.legacy_collision_candidates(&palette, doc.occupied_positions().map(|p| u16::from(doc.get(p)))).map_err(str::to_owned)
-                })();
-                match result {
-                    Ok(candidates) => {
-                        legacy_upgrade_candidates = candidates.into_iter().map(|(id, mask)| (id, mask, true)).collect();
-                        legacy_upgrade_page = 0;
-                        legacy_upgrade_path = output.with_extension("elvl").to_string_lossy().into_owned();
-                        legacy_upgrade_open = true;
-                        status = "Review proposed shapes, then upgrade and save a new arena".into();
-                    }
-                    Err(e) => status = format!("Legacy collision scan failed: {e}"),
-                }
-                next_frame().await;
-                continue;
-            }
             if button(24.0, 54.0, 126.0, "Back to map", false) || is_key_pressed(KeyCode::Escape) {
                 tileset_workspace = false;
                 next_frame().await;
@@ -1928,6 +1808,7 @@ async fn main() {
                 loaded_path.take(),
                 extension_override.take(),
                 std::mem::take(&mut tileset_history),
+                legacy_source.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -2028,6 +1909,52 @@ async fn main() {
             32.0,
             24,
         );
+        if let Some(source_path) = legacy_source.as_ref() {
+            if !preview && can_save && button((screen_width() - 210.0).max(500.0), 12.0, 202.0, "Update .lvl to .elvl", false) {
+                doc.end_stroke();
+                brush_active = false;
+                last_brush = None;
+                graphics.cancel_tools();
+                let target = if std::env::args_os().nth(2).is_some() {
+                    output.with_extension("elvl")
+                } else {
+                    source_path.with_extension("elvl")
+                };
+                let result = (|| -> Result<(tileset::Extension, usize), String> {
+                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        return Err("Load the associated tileset first".into());
+                    }
+                    let mut staged = extension.clone().unwrap_or_default();
+                    if staged.base_bmp.is_empty() {
+                        staged.base_bmp = library_base_bmp(&doc)?;
+                    }
+                    let art = art::tileset_for(&staged.base_bmp);
+                    let palette = image::RgbaImage::from_raw(art.width, art.height, art.pixels).ok_or("Invalid legacy palette pixels")?;
+                    // Upgrade the entire ordinary wall palette, including
+                    // tiles the designer may choose to place in the future.
+                    let masks = staged.legacy_collision_candidates(&palette, 1..=161).map_err(str::to_owned)?;
+                    let mut staged_history = tileset::History::default();
+                    staged_history.collision_upgrade(&mut staged, &masks).map_err(str::to_owned)?;
+                    let mut map = collision::compile(&doc, Some(&staged)).map_err(str::to_owned)?;
+                    collision::add_graphics(&mut map, doc.edge(), graphics.collision_package().map_err(str::to_owned)?).map_err(str::to_owned)?;
+                    save_arena(&doc, &mut graphics, Some(&staged), &target, &asset_root)?;
+                    Ok((staged, masks.len()))
+                })();
+                match result {
+                    Ok((staged, count)) => {
+                        extension = Some(staged);
+                        legacy_source = None;
+                        // Conversion is a saved baseline, not an unsaved
+                        // edit to the legacy document.
+                        tileset_history = tileset::History::default();
+                        status = format!("Updated {}: {count} upgraded tile shapes; all Eternal editing features available", target.display());
+                    }
+                    Err(e) => status = format!("Update failed: {e}; source unchanged"),
+                }
+                next_frame().await;
+                continue;
+            }
+        }
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         let mut workspace_changed = false;
         if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
@@ -2043,6 +1970,7 @@ async fn main() {
                 loaded_path.take(),
                 extension_override.take(),
                 std::mem::take(&mut tileset_history),
+                legacy_source.take(),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -2074,6 +2002,7 @@ async fn main() {
                     other_loaded_path,
                     other_override,
                     other_tileset_history,
+                    other_legacy_source,
                 ) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
@@ -2086,6 +2015,7 @@ async fn main() {
                     std::mem::replace(&mut loaded_path, other_loaded_path),
                     std::mem::replace(&mut extension_override, other_override),
                     std::mem::replace(&mut tileset_history, other_tileset_history),
+                    std::mem::replace(&mut legacy_source, other_legacy_source),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -2825,6 +2755,7 @@ async fn main() {
                         loaded_path.take(),
                         extension_override.take(),
                         std::mem::take(&mut tileset_history),
+                legacy_source.take(),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
