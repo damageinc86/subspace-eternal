@@ -564,7 +564,10 @@ impl Document {
     }
 
     pub fn occupied_positions(&self) -> impl Iterator<Item = Position> + '_ {
-        self.tiles.keys().copied().chain(self.native_layers.keys().map(|&(_, p)| p))
+        self.tiles
+            .keys()
+            .copied()
+            .chain(self.native_layers.keys().map(|&(_, p)| p))
     }
 
     /// IDs actually present in the arena, independent of the loaded palette.
