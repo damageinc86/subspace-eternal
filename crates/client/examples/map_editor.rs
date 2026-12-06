@@ -192,6 +192,28 @@ fn fit_tab_name(name: &str, dirty: bool, width: f32, measure: impl Fn(&str) -> f
     }
 }
 
+// Sparse rendering preserves the old row-major drawing order and includes
+// collision-only tiles. Geometry revisions invalidate the cache on edits.
+#[derive(Default)]
+struct SparseCanvas {
+    revision: u64,
+    positions: Vec<document::Position>,
+}
+
+impl SparseCanvas {
+    fn positions(&mut self, doc: &Document) -> &[document::Position] {
+        let revision = doc.geometry_revision();
+        if self.revision != revision {
+            self.positions.clear();
+            self.positions.extend(doc.occupied_positions());
+            self.positions.sort_unstable_by_key(|&(x, y)| (y, x));
+            self.positions.dedup();
+            self.revision = revision;
+        }
+        &self.positions
+    }
+}
+
 // Emit contiguous solid spans instead of one rectangle per mask pixel.
 // A wider integer permits a run of all sixteen bits without overflow.
 fn mask_row_spans(row: u16) -> impl Iterator<Item = (u32, u32)> {
@@ -1031,6 +1053,7 @@ async fn main() {
     let mut navigator_texture: Option<Texture2D> = None;
     let mut navigator_refresh = 0.0f64;
     let mut navigator_revision = 0u64;
+    let mut sparse_canvas = SparseCanvas::default();
     let mut navigator_drag = false;
     let mut navigator_width = 200.0f32;
     let mut navigator_resize = false;
@@ -4062,107 +4085,130 @@ async fn main() {
             () => {{
                 let tile_ticks =
                     animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
-                for y in 0..rows {
-                    for x in 0..cols {
-                        let p = ((origin.0 + x) as u16, (origin.1 + y) as u16);
-                        let sx = left + x as f32 * size;
-                        let sy = top + y as f32 * size;
+                // Empty cells still need drawing when an editing overlay is active.
+                // Only choose sparse iteration when it visits substantially fewer
+                // cells than the viewport, even before clipping to the view.
+                let sparse = size < 16.0
+                    && selected_area.is_none()
+                    && !polygon_closed
+                    && anchor.is_none()
+                    && selection_start.is_none()
+                    && doc.occupied_positions().size_hint().0 < (rows * cols) as usize / 2
+                    && extension
+                        .as_ref()
+                        .is_none_or(|atlas| !atlas.collision_masks.contains_key(&0));
+                let occupied = if sparse {
+                    sparse_canvas.positions(&doc)
+                } else {
+                    &[]
+                };
+                let visible = occupied.iter().copied().filter(|&(x, y)| {
+                    let x = i32::from(x) - origin.0;
+                    let y = i32::from(y) - origin.1;
+                    x >= 0 && x < cols && y >= 0 && y < rows
+                });
+                let dense_rows = if sparse { 0 } else { rows };
+                let dense = (0..dense_rows).flat_map(|y| {
+                    (0..cols).map(move |x| ((origin.0 + x) as u16, (origin.1 + y) as u16))
+                });
+                for p in visible.chain(dense) {
+                    let sx = left + (i32::from(p.0) - origin.0) as f32 * size;
+                    let sy = top + (i32::from(p.1) - origin.1) as f32 * size;
 
-                        let rect = Rect::new(sx, sy, size, size);
-                        // The editable layer is independent of visibility. Collision
-                        // is a diagnostic overlay, not an extra artwork layer.
-                        let ids = [
-                            u16::from(doc.get(p)),
-                            doc.layer_tile(1, p),
-                            doc.layer_tile(2, p),
-                        ];
-                        let mut draw_ids = [(0, 0, 0u16); 3];
-                        let mut draw_count = 0;
-                        for (i, id) in ids.into_iter().enumerate() {
-                            if id != 0
-                                && if composite_layers {
-                                    visible_layers[i]
-                                } else {
-                                    i == 0 || i == usize::from(layer)
-                                }
-                            {
-                                let order = extension
-                                    .as_ref()
-                                    .and_then(|a| a.properties.get(&id))
-                                    .map_or(0, |p| p.order);
-                                let priority = match order {
-                                    1 => 0,
-                                    2 => 2,
-                                    _ => 1,
-                                };
-                                draw_ids[draw_count] = (priority, i, id);
-                                draw_count += 1;
+                    let rect = Rect::new(sx, sy, size, size);
+                    // The editable layer is independent of visibility. Collision
+                    // is a diagnostic overlay, not an extra artwork layer.
+                    let ids = [
+                        u16::from(doc.get(p)),
+                        doc.layer_tile(1, p),
+                        doc.layer_tile(2, p),
+                    ];
+                    let mut draw_ids = [(0, 0, 0u16); 3];
+                    let mut draw_count = 0;
+                    for (i, id) in ids.into_iter().enumerate() {
+                        if id != 0
+                            && if composite_layers {
+                                visible_layers[i]
+                            } else {
+                                i == 0 || i == usize::from(layer)
+                            }
+                        {
+                            let order = extension
+                                .as_ref()
+                                .and_then(|a| a.properties.get(&id))
+                                .map_or(0, |p| p.order);
+                            let priority = match order {
+                                1 => 0,
+                                2 => 2,
+                                _ => 1,
+                            };
+                            draw_ids[draw_count] = (priority, i, id);
+                            draw_count += 1;
+                        }
+                    }
+                    draw_ids[..draw_count].sort_unstable();
+                    for &(_, _, id) in &draw_ids[..draw_count] {
+                        if !visual_tile(
+                            &tex,
+                            extension.as_ref(),
+                            extension_tex.as_ref(),
+                            id,
+                            rect,
+                            tile_ticks,
+                        ) {
+                            draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
+                            if size >= 16.0 {
+                                draw_text(id.to_string(), sx, sy + size - 2.0, 10.0, WHITE);
                             }
                         }
-                        draw_ids[..draw_count].sort_unstable();
-                        for &(_, _, id) in &draw_ids[..draw_count] {
-                            if !visual_tile(
-                                &tex,
-                                extension.as_ref(),
-                                extension_tex.as_ref(),
-                                id,
-                                rect,
-                                tile_ticks,
-                            ) {
-                                draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
-                                if size >= 16.0 {
-                                    draw_text(id.to_string(), sx, sy + size - 2.0, 10.0, WHITE);
-                                }
-                            }
+                    }
+                    if visible_layers[3] || layer == 3 {
+                        let collision_id = doc.layer_tile(3, p);
+                        if collision_id != 0 {
+                            draw_rectangle(sx, sy, size, size, Color::new(1.0, 0.2, 0.1, 0.35));
                         }
-                        if visible_layers[3] || layer == 3 {
-                            let collision_id = doc.layer_tile(3, p);
-                            if collision_id != 0 {
-                                draw_rectangle(sx, sy, size, size, Color::new(1.0, 0.2, 0.1, 0.35));
-                            }
-                            if let Some(atlas) = &extension {
-                                for id in ids {
-                                    if let Some(mask) = atlas.collision_masks.get(&id) {
-                                        let step = size / 16.0;
-                                        for (yy, &row) in mask.0.iter().enumerate() {
-                                            for (xx, length) in mask_row_spans(row) {
-                                                draw_rectangle(
-                                                    sx + xx as f32 * step,
-                                                    sy + yy as f32 * step,
-                                                    length as f32 * step,
-                                                    step,
-                                                    Color::new(1.0, 0.1, 0.05, 0.35),
-                                                );
-                                            }
+                        if let Some(atlas) = &extension {
+                            for id in ids {
+                                if let Some(mask) = atlas.collision_masks.get(&id) {
+                                    let step = size / 16.0;
+                                    for (yy, &row) in mask.0.iter().enumerate() {
+                                        for (xx, length) in mask_row_spans(row) {
+                                            draw_rectangle(
+                                                sx + xx as f32 * step,
+                                                sy + yy as f32 * step,
+                                                length as f32 * step,
+                                                step,
+                                                Color::new(1.0, 0.1, 0.05, 0.35),
+                                            );
                                         }
                                     }
                                 }
                             }
                         }
-                        if let Some((a, b)) = selected_area {
-                            if p.0 >= a.0.min(b.0)
-                                && p.0 <= a.0.max(b.0)
-                                && p.1 >= a.1.min(b.1)
-                                && p.1 <= a.1.max(b.1)
-                            {
-                                draw_rectangle(
-                                    sx,
-                                    sy,
-                                    size,
-                                    size,
-                                    Color::new(0.0, 1.0, 0.85, 0.18),
-                                );
-                            }
+                    }
+                    if let Some((a, b)) = selected_area {
+                        if p.0 >= a.0.min(b.0)
+                            && p.0 <= a.0.max(b.0)
+                            && p.1 >= a.1.min(b.1)
+                            && p.1 <= a.1.max(b.1)
+                        {
+                            draw_rectangle(
+                                sx,
+                                sy,
+                                size,
+                                size,
+                                Color::new(0.0, 1.0, 0.85, 0.18),
+                            );
                         }
-                        if polygon_closed && selection::polygon_contains(&polygon, p) {
-                            draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
-                        }
-                        if anchor == Some(p) || selection_start == Some(p) {
-                            draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
-                        }
-                        if grid && size >= 16.0 {
-                            draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
-                        }
+                    }
+                    if polygon_closed && selection::polygon_contains(&polygon, p) {
+                        draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                    }
+                    if anchor == Some(p) || selection_start == Some(p) {
+                        draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
+                    }
+                    if grid && size >= 16.0 {
+                        draw_rectangle_lines(sx, sy, size, size, 0.5, PANEL);
                     }
                 }
             }};
@@ -6614,6 +6660,23 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn sparse_canvas_preserves_layer_coverage_order_and_revision_changes() {
+        let mut doc = Document::default();
+        let mut cache = SparseCanvas::default();
+        assert!(cache.positions(&doc).is_empty());
+        doc.paint((5, 2), 1);
+        doc.paint((1, 4), 2);
+        doc.set_layer_tile(1, (5, 2), 256);
+        doc.set_layer_tile(3, (2, 2), 1);
+        assert_eq!(cache.positions(&doc), &[(2, 2), (5, 2), (1, 4)]);
+        doc.undo();
+        assert_eq!(cache.positions(&doc), &[(5, 2), (1, 4)]);
+        doc.redo();
+        assert_eq!(cache.positions(&doc), &[(2, 2), (5, 2), (1, 4)]);
+        assert!(cache.positions(&Document::default()).is_empty());
+    }
 
     #[test]
     fn collision_row_spans_preserve_every_mask_pattern() {
