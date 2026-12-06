@@ -1,6 +1,6 @@
 //! Bridge authored native tiles to the simulation's integer collision map.
 use super::{document::Document, tileset::Extension};
-use sim::map::{NativeCollision, TileMap, tile_is_solid};
+use sim::map::{tile_is_solid, NativeCollision, TileMap};
 use std::collections::BTreeSet;
 
 fn override_mask(atlas: Option<&Extension>, id: u16) -> Option<NativeCollision> {
@@ -19,7 +19,8 @@ fn override_mask(atlas: Option<&Extension>, id: u16) -> Option<NativeCollision> 
 /// Native artwork layers inherit passability, and the explicit collision
 /// layer inherits full solidity. Contributions combine by union.
 pub fn compile(doc: &Document, atlas: Option<&Extension>) -> Result<TileMap, &'static str> {
-    let mut map = TileMap::from_lvl(&doc.local_legacy_bytes()).map_err(|_| "Invalid legacy geometry")?;
+    let mut map =
+        TileMap::from_lvl(&doc.local_legacy_bytes()).map_err(|_| "Invalid legacy geometry")?;
     map.set_native_edge(i64::from(doc.edge()))?;
     let positions: BTreeSet<_> = doc.occupied_positions().collect();
     for p in positions {
@@ -79,7 +80,9 @@ pub fn add_graphics(
     let mut contributions = std::collections::BTreeMap::<(i64, i64), NativeCollision>::new();
     for p in package.placements.iter().filter(|p| p.solid) {
         if p.order == 2 {
-            return Err("Resolve imported artwork rendering and placement before enabling collision");
+            return Err(
+                "Resolve imported artwork rendering and placement before enabling collision",
+            );
         }
         let (w, h) = if let Some(&size) = dimensions.get(&p.artwork) {
             size
@@ -99,10 +102,8 @@ pub fn add_graphics(
         let height = h / fy * i64::from(p.scale_y);
         let cx = i64::from(p.x) * 2 * SUB + width;
         let cy = i64::from(p.y) * 2 * SUB + height;
-        let (sin, neg_cos) = sim::trig::scaled_angle(
-            i64::from(p.rotation) * sim::trig::ANGLE_PER_DEGREE,
-            SCALE,
-        );
+        let (sin, neg_cos) =
+            sim::trig::scaled_angle(i64::from(p.rotation) * sim::trig::ANGLE_PER_DEGREE, SCALE);
         let cos = -neg_cos;
         let bx = (width * cos.abs() + height * sin.abs() + SCALE - 1) / SCALE;
         let by = (width * sin.abs() + height * cos.abs() + SCALE - 1) / SCALE;
@@ -124,10 +125,14 @@ pub fn add_graphics(
                 let dx = x * unit + SUB - cx;
                 let lx = dx * cos + dy * sin;
                 let ly = -dx * sin + dy * cos;
-                if lx >= -width * SCALE && lx < width * SCALE
-                    && ly >= -height * SCALE && ly < height * SCALE
+                if lx >= -width * SCALE
+                    && lx < width * SCALE
+                    && ly >= -height * SCALE
+                    && ly < height * SCALE
                 {
-                    let mask = contributions.entry((x / 16, y / 16)).or_insert(NativeCollision::PASSABLE);
+                    let mask = contributions
+                        .entry((x / 16, y / 16))
+                        .or_insert(NativeCollision::PASSABLE);
                     mask.0[(y % 16) as usize] |= 1 << (x % 16);
                 }
             }
@@ -147,20 +152,35 @@ pub fn add_graphics(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tileset::{CollisionMask, Properties};
+    use super::*;
 
     #[test]
     fn solid_graphics_respects_rotation_scale_and_decoration() {
         use super::super::egfx::{Package, Placement};
         let mut package = Package::default();
         let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(4, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        package.add_png("test.png".into(), png.into_inner()).unwrap();
+        image::RgbaImage::new(4, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        package
+            .add_png("test.png".into(), png.into_inner())
+            .unwrap();
         package.placements.push(Placement {
-            id: 1, artwork: 0, x: 32, y: 32, order: 0, opacity: 0,
-            solid: true, frames_x: 1, frames_y: 1, frame_time: 0,
-            legacy: None, scale_x: 200, scale_y: 100, rotation: 90,
+            id: 1,
+            artwork: 0,
+            x: 32,
+            y: 32,
+            order: 0,
+            opacity: 0,
+            solid: true,
+            frames_x: 1,
+            frames_y: 1,
+            frame_time: 0,
+            legacy: None,
+            scale_x: 200,
+            scale_y: 100,
+            rotation: 90,
         });
         let mut decorative = package.placements[0].clone();
         decorative.id = 2;
@@ -182,7 +202,15 @@ mod tests {
         doc.paint_layer_many(1, [((3, 4), 2), ((5, 6), 2)]);
         doc.paint_layer_many(3, [((7, 8), 3)]);
         let mut atlas = Extension::default();
-        atlas.set_properties(1, Properties { collision: 1, ..Properties::default() }).unwrap();
+        atlas
+            .set_properties(
+                1,
+                Properties {
+                    collision: 1,
+                    ..Properties::default()
+                },
+            )
+            .unwrap();
         let mut mask = CollisionMask::default();
         mask.set(0, 0, true);
         atlas.set_collision_mask(2, Some(mask)).unwrap();
