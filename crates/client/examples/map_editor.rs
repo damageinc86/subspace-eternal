@@ -21,6 +21,8 @@ mod material;
 mod selection;
 #[path = "map_editor/tileset.rs"]
 mod tileset;
+#[path = "map_editor/pixel_editor.rs"]
+mod pixel_editor;
 #[path = "map_editor/tools.rs"]
 mod tools;
 #[path = "map_editor/validation.rs"]
@@ -336,6 +338,7 @@ async fn main() {
     let mut extension_tex = None;
     let mut extension_row = 0u16;
     let mut tileset_workspace = false;
+    let mut pixel_draft: Option<pixel_editor::Editor> = None;
     let mut tileset_import_path = String::new();
     let mut tile_properties_open = false;
     let mut tile_properties_id = 1u16;
@@ -428,6 +431,33 @@ async fn main() {
             }
         }
 
+        if let Some(draft) = &mut pixel_draft {
+            match draft.frame() {
+                pixel_editor::Action::Continue => {}
+                pixel_editor::Action::Cancel => {
+                    pixel_draft = None;
+                    status = "Pixel edits cancelled".into();
+                }
+                pixel_editor::Action::Apply => {
+                    let result = extension.as_mut().ok_or("Extended tileset unavailable").and_then(|atlas| {
+                        tileset_history.replace(atlas, draft.id, &draft.image)?;
+                        let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                        texture.set_filter(FilterMode::Nearest);
+                        extension_tex = Some(texture);
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => {
+                            pixel_draft = None;
+                            status = "Pixel edits applied to extended tile".into();
+                        }
+                        Err(e) => status = e.into(),
+                    }
+                }
+            }
+            next_frame().await;
+            continue;
+        }
         if tileset_workspace {
             clear_background(PANEL);
             draw_text("EXTENDED TILESET / ARTWORK WORKSPACE", 24.0, 40.0, 27.0, GREEN);
@@ -485,6 +515,16 @@ async fn main() {
             }
             let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
             let replace = button(184.0, 170.0, 170.0, "Replace selected tile", false);
+            if button(364.0, 170.0, 150.0, "Edit tile pixels", false) {
+                match extension.as_ref().ok_or("Select an extended tile").and_then(|atlas| atlas.tile_image(native_id)) {
+                    Ok(image) => {
+                        pixel_draft = Some(pixel_editor::Editor::new(native_id, image));
+                        next_frame().await;
+                        continue;
+                    }
+                    Err(e) => status = e.into(),
+                }
+            }
             if append || replace {
                 let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                     Err("Associated tileset is missing; load it before importing".into())
