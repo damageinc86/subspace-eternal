@@ -1139,6 +1139,8 @@ async fn main() {
     }
     let mut saved_assets = AssetSnapshot::capture(extension.as_ref(), &graphics);
     let mut tab_dirty = false;
+    let mut map_dirty = false;
+    let mut checked_content_revision = 0u64;
     let mut tab_refresh = 0.0f64;
     let mut initial_asset_load = true;
     prevent_quit();
@@ -3938,7 +3940,12 @@ async fn main() {
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
         if get_time() >= tab_refresh {
-            tab_dirty = doc.encode_native() != saved_map
+            let revision = doc.content_revision();
+            if tab_refresh == 0.0 || checked_content_revision != revision {
+                map_dirty = doc.encode_native() != saved_map;
+                checked_content_revision = revision;
+            }
+            tab_dirty = map_dirty
                 || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
             tab_refresh = get_time() + 0.25;
         }
@@ -4541,6 +4548,7 @@ async fn main() {
                 dirty,
             );
             anchor = None;
+            tab_refresh = 0.0;
             if switch_after_close {
                 active_tab = if next_tab > active_tab {
                     next_tab - 1
