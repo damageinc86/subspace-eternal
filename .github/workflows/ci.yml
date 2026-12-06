@@ -78,3 +78,34 @@ jobs:
           name: ${{ env.ZIP }}
           path: ${{ env.ZIP }}.zip
           retention-days: 30
+
+  # Standalone test executable for the editor branch. Never check out licensed
+  # artwork in this job; the owner can load their original sheets locally.
+  editor-windows-test-package:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/map-editor-workspace'
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build without licensed artwork
+        shell: pwsh
+        run: |
+          $env:SSR_ART_DIR = Join-Path $env:RUNNER_TEMP 'empty-editor-art'
+          New-Item -ItemType Directory -Path $env:SSR_ART_DIR -Force | Out-Null
+          if (Get-ChildItem -Force $env:SSR_ART_DIR) { throw 'Artwork directory must be empty' }
+          cargo build --release -p client --example map_editor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path editor-test-package | Out-Null
+          Copy-Item target/release/examples/map_editor.exe editor-test-package/
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, docs/MAP-EDITOR-WINDOWS-TEST.md editor-test-package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: map-engineering-windows-test-no-private-art
+          path: editor-test-package/
+          retention-days: 14
+          if-no-files-found: error

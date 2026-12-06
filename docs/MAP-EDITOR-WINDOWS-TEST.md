@@ -4,6 +4,25 @@ PR #2 / feature/map-editor-workspace. Do not merge into main until owner review.
 Use copies of existing arenas and a disposable output directory. Do not publish
 executables containing privately licensed artwork.
 
+## Downloadable Windows test package (no private artwork)
+
+After the branch CI checks pass, the separate editor-windows-test-package
+job builds a standalone Windows executable with an explicitly empty licensed
+art directory. Download the map-engineering-windows-test-no-private-art
+artifact from that commit's Actions run and extract it to a local directory.
+The package contains the executable, licenses and this checklist, not the
+private art files. To use your original font sheets, point the editor to the
+root of your existing local private artwork checkout (or prepared fonts folder):
+
+```powershell
+$env:SUBSPACE_EDITOR_FONT_DIR = 'C:\Path\To\subspace-eternal-artwork-assets'
+.\map_editor.exe
+```
+
+The original six Raptor PNG filenames and original Subspace PNG filenames
+are accepted directly. Verify Help > Font status. Without local sheets the
+test executable uses fallback lettering. Do not publish your private assets.
+
 ## Build locally
 
 Prerequisites: Git, authenticated access to the private artwork repository,

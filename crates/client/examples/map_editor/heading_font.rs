@@ -15,10 +15,16 @@ pub fn load_sheet(stem: &str, dimensions: (u32, u32)) -> Option<image::RgbaImage
         (image.dimensions() == dimensions).then_some(image)
     };
     let external = roots().iter().find_map(|root| {
-        ["png", "bmp"].into_iter().find_map(|ext| {
-            let bytes = std::fs::read(root.join(format!("{stem}.{ext}"))).ok()?;
-            decode(&bytes)
-        })
+        ["png", "bmp"]
+            .into_iter()
+            .find_map(|ext| {
+                let bytes = std::fs::read(root.join(format!("{stem}.{ext}"))).ok()?;
+                decode(&bytes)
+            })
+            .or_else(|| {
+                let bytes = std::fs::read(root.join(original_sheet_name(stem)?)).ok()?;
+                decode(&bytes)
+            })
     });
     external.or_else(|| {
         let filename = format!("{stem}.png");
@@ -127,6 +133,19 @@ fn heading_width(text: &str) -> Option<f32> {
     })
 }
 
+// Original filenames also work at runtime in a private local art checkout.
+fn original_sheet_name(stem: &str) -> Option<&'static str> {
+    match stem {
+        "raptor_hangar_silver" => Some("Raptor_Hangar_Silver_Large.png"),
+        "raptor_hangar_green" => Some("Raptor_Hangar_Neon_Green_Large.png"),
+        "raptor_hangar_gold" => Some("Raptor_Hangar_Gold_Large_Sheet.png"),
+        "raptor_hangar_violet" => Some("Raptor_Hangar_Violet_Large.png"),
+        "raptor_hangar_orange" => Some("Raptor_Hangar_Original_Orange_Large.png"),
+        "raptor_hangar_red" => Some("Raptor_Hangar_Red_Large.png"),
+        _ => None,
+    }
+}
+
 fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(root) = std::env::var_os("SUBSPACE_EDITOR_FONT_DIR") {
@@ -134,10 +153,12 @@ fn roots() -> Vec<PathBuf> {
     }
     roots.push(PathBuf::from("assets/fonts"));
     roots.push(PathBuf::from("art/fonts"));
+    roots.push(PathBuf::from("art"));
     if let Ok(exe) = std::env::current_exe() {
         for parent in exe.ancestors().skip(1).take(5) {
             roots.push(parent.join("assets/fonts"));
             roots.push(parent.join("art/fonts"));
+            roots.push(parent.join("art"));
         }
     }
     roots
