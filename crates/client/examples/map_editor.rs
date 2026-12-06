@@ -814,6 +814,21 @@ async fn main() {
     let short_font = SubspaceFont::load("shrtfont", (8, 8));
     let huge_font = SubspaceFont::load("hugefont", (16, 24));
     let headings = heading_font::Headings::load();
+    let font_status = format!(
+        "Bitmap fonts: Short {} | Huge {} | Raptor {}/6",
+        if short_font.is_some() {
+            "loaded"
+        } else {
+            "fallback"
+        },
+        if huge_font.is_some() {
+            "loaded"
+        } else {
+            "fallback"
+        },
+        headings.loaded_count()
+    );
+    eprintln!("{font_status}");
     let workspace_heading = |title: &str| {
         if !headings.draw(
             title,
@@ -4122,7 +4137,7 @@ async fn main() {
                     "Tileset art",
                     "Eternal Objects",
                 ],
-                _ => &["Keyboard shortcuts"],
+                _ => &["Keyboard shortcuts", "Font status"],
             };
             let mx = 8.0 + menu as f32 * 76.0;
             draw_rectangle(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0, PANEL);
@@ -4268,6 +4283,7 @@ async fn main() {
                                 "Ctrl+S save | Ctrl+Z/Y undo/redo | G generate | mouse wheel zoom"
                                     .into();
                         }
+                        (6, 1) => status.clone_from(&font_status),
                         _ => {}
                     }
                     desktop_menu = None;
