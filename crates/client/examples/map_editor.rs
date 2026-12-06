@@ -785,6 +785,15 @@ async fn main() {
     let short_font = SubspaceFont::load("shrtfont", (8, 8));
     let huge_font = SubspaceFont::load("hugefont", (16, 24));
     let headings = heading_font::Headings::load();
+    let workspace_heading = |title: &str| {
+        if !headings.draw(
+            title,
+            Rect::new(24.0, 4.0, (screen_width() - 48.0).max(0.0), 42.0),
+            heading_font::HeadingTone::Green,
+        ) {
+            draw_text(title, 24.0, 40.0, 27.0, GREEN);
+        }
+    };
     let mut origin = (0i32, 0i32);
     let mut pan_start: Option<((f32, f32), (i32, i32))> = None;
     let mut size = 16.0f32;
@@ -1319,13 +1328,7 @@ async fn main() {
         }
         if tileset_workspace {
             clear_background(PANEL);
-            draw_text(
-                "EXTENDED TILESET / ARTWORK WORKSPACE",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("EXTENDED TILESET / ARTWORK WORKSPACE");
             if button(24.0, 54.0, 126.0, "Back to map", false) || is_key_pressed(KeyCode::Escape) {
                 tileset_workspace = false;
                 next_frame().await;
@@ -1644,13 +1647,7 @@ async fn main() {
         }
         if behavior_open {
             clear_background(PANEL);
-            draw_text(
-                "EXTENDED TILESET / ADVANCED BEHAVIOR",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("EXTENDED TILESET / ADVANCED BEHAVIOR");
             draw_text(
                 format!("Tile {} | future game-mode properties", tile_properties_id),
                 24.0,
@@ -1750,13 +1747,7 @@ async fn main() {
         }
         if collision_open {
             clear_background(PANEL);
-            draw_text(
-                "EXTENDED TILESET / COLLISION GEOMETRY",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("EXTENDED TILESET / COLLISION GEOMETRY");
             draw_text(
                 format!(
                     "Tile {} | red = solid, clear = passable",
@@ -1872,13 +1863,7 @@ async fn main() {
         }
         if material_open {
             clear_background(PANEL);
-            draw_text(
-                "EXTENDED TILESET / MATERIAL DESIGNER",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("EXTENDED TILESET / MATERIAL DESIGNER");
             let mut next_id = material_id;
             if button(24.0, 56.0, 42.0, "-", false) {
                 next_id = material_id.saturating_sub(1).max(1);
@@ -2086,7 +2071,7 @@ async fn main() {
         }
         if animation_open {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / TILE ANIMATION", 24.0, 40.0, 27.0, GREEN);
+            workspace_heading("EXTENDED TILESET / TILE ANIMATION");
             draw_text(
                 format!("Owner tile {}", tile_properties_id),
                 24.0,
@@ -2247,13 +2232,7 @@ async fn main() {
         }
         if tile_properties_open {
             clear_background(PANEL);
-            draw_text(
-                "EXTENDED TILESET / TILE PROPERTIES",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("EXTENDED TILESET / TILE PROPERTIES");
             draw_text(
                 format!("Tile ID {}", tile_properties_id),
                 24.0,
@@ -2426,7 +2405,7 @@ async fn main() {
         }
         if let Some(draft) = &mut metadata_draft {
             clear_background(PANEL);
-            draw_text("MAP PROPERTIES", 24.0, 38.0, 28.0, GREEN);
+            workspace_heading("MAP PROPERTIES");
             draw_text(
                 "Tab: next field | Enter: apply | Escape: cancel | Backspace: erase",
                 24.0,
@@ -2687,7 +2666,7 @@ async fn main() {
         }
         if object_browser {
             clear_background(PANEL);
-            draw_text("ETERNAL OBJECTS / BROWSE LIBRARY", 24.0, 40.0, 27.0, GREEN);
+            workspace_heading("ETERNAL OBJECTS / BROWSE LIBRARY");
             draw_text(
                 "Structural thumbnails: green geometry, blue artwork, gold overlay, red collision.",
                 24.0,
@@ -2794,13 +2773,7 @@ async fn main() {
         }
         if object_workspace {
             clear_background(PANEL);
-            draw_text(
-                "ETERNAL OBJECTS / CONSTRUCTION LIBRARY",
-                24.0,
-                40.0,
-                27.0,
-                GREEN,
-            );
+            workspace_heading("ETERNAL OBJECTS / CONSTRUCTION LIBRARY");
             draw_text(
                 "Capture all four tile layers, load a reusable EOB, or place it on the map.",
                 24.0,
@@ -3030,7 +3003,7 @@ async fn main() {
         }
         if file_menu_open {
             clear_background(PANEL);
-            draw_text("FILE", 24.0, 40.0, 27.0, GREEN);
+            workspace_heading("FILE");
             if let Some(path) = &mut save_as_path {
                 draw_text(
                     "Save As .elvl — new arena filename",
@@ -4063,7 +4036,13 @@ async fn main() {
             draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, EDGE);
             draw_rectangle(panel_x, top, panel_width, height, PANEL);
             draw_rectangle(panel_x, top - 28.0, panel_width, 26.0, CHROME);
-            draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
+            if !headings.draw(
+                "TILESET / PALETTE",
+                Rect::new(panel_x + 10.0, top - 28.0, (panel_width - 20.0).max(0.0), 26.0),
+                heading_font::HeadingTone::Silver,
+            ) {
+                draw_text("TILESET / PALETTE", panel_x + 10.0, top - 10.0, 16.0, INK);
+            }
             for n in 1..=190u16 {
                 let i = n - 1;
                 let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
