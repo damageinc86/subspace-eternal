@@ -35,6 +35,15 @@ const GREEN: Color = Color::new(0.40, 0.93, 0.35, 1.0);
 const PANEL: Color = Color::new(0.025, 0.055, 0.045, 1.0);
 const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 
+fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
+    let r = Rect::new(x, y, w, 28.0);
+    draw_rectangle(x, y, w, 28.0, if active { DARKGREEN } else { PANEL });
+    draw_rectangle_lines(x, y, w, 28.0, 1.0, GRAY);
+    draw_text(name, x + 5.0, y + 19.0, 17.0, GREEN);
+    let (mx, my) = mouse_position();
+    is_mouse_button_pressed(MouseButton::Left) && r.contains(vec2(mx, my))
+}
+
 fn conf() -> Conf {
     Conf {
         window_title: "Subspace Eternal | Map Engineering".into(),
@@ -217,7 +226,7 @@ async fn main() {
     let mut layer = 0u8;
     let mut entity_kind = 1u16;
     let mut entity_team = 0u16;
-    let mut sector_start = None;
+    let mut sector_start: Option<(u16, u16)> = None;
     let mut sector_resize = false;
     let mut environment_view = false;
     let mut selected_entity: Option<u32> = None;
@@ -549,13 +558,6 @@ async fn main() {
         );
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         let mut workspace_changed = false;
-        let button = |x: f32, y: f32, w: f32, name: &str, active: bool| {
-            let r = Rect::new(x, y, w, 28.0);
-            draw_rectangle(x, y, w, 28.0, if active { DARKGREEN } else { PANEL });
-            draw_rectangle_lines(x, y, w, 28.0, 1.0, GRAY);
-            draw_text(name, x + 5.0, y + 19.0, 17.0, GREEN);
-            clicked && r.contains(vec2(mouse.0, mouse.1))
-        };
         if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
             previous_doc = Some((
