@@ -516,6 +516,60 @@ fn visual_tile(
     }
 }
 
+// Numeric glyphs sampled from the supplied green shrtfont.png (8 x 8 cells).
+// Embedded masks keep clone-and-build independent of external font installation.
+fn short_readout(text: &str, x: f32, y: f32) {
+    const GLYPHS: [[u8; 8]; 14] = [
+        [0x7c, 0xc6, 0xce, 0xd6, 0xe6, 0xc6, 0x7c, 0],
+        [0x30, 0xf0, 0x30, 0x30, 0x30, 0x30, 0xfc, 0],
+        [0x7c, 0xc6, 0x06, 0x3c, 0x60, 0xc0, 0xfe, 0],
+        [0x7c, 0xc6, 0x06, 0x3c, 0x06, 0xc6, 0x7c, 0],
+        [0x1c, 0x3c, 0x6c, 0xcc, 0xfe, 0x0c, 0x0c, 0],
+        [0xfe, 0xc0, 0xfc, 0x06, 0x06, 0xc6, 0x7c, 0],
+        [0x3c, 0x60, 0xc0, 0xfc, 0xc6, 0xc6, 0x7c, 0],
+        [0xfe, 0x06, 0x0c, 0x18, 0x30, 0x60, 0x60, 0],
+        [0x7c, 0xc6, 0xc6, 0x7c, 0xc6, 0xc6, 0x7c, 0],
+        [0x7c, 0xc6, 0xc6, 0x7e, 0x06, 0x0c, 0x78, 0],
+        [0, 0x30, 0x30, 0, 0x30, 0x30, 0, 0],
+        [0xc6, 0xc6, 0x6c, 0x38, 0x6c, 0xc6, 0xc6, 0],
+        [0xcc, 0xcc, 0xcc, 0x78, 0x30, 0x30, 0x30, 0],
+        [0, 0xc6, 0xcc, 0x18, 0x30, 0x66, 0xc6, 0],
+    ];
+    let colors = [
+        Color::from_rgba(156, 247, 123, 255),
+        Color::from_rgba(156, 247, 123, 255),
+        Color::from_rgba(115, 255, 99, 255),
+        Color::from_rgba(115, 255, 99, 255),
+        Color::from_rgba(107, 222, 90, 255),
+        Color::from_rgba(107, 206, 99, 255),
+        Color::from_rgba(107, 206, 99, 255),
+        GREEN,
+    ];
+    for (index, byte) in text.bytes().enumerate() {
+        let glyph = match byte {
+            b'0'..=b'9' => usize::from(byte - b'0'),
+            b':' => 10,
+            b'X' => 11,
+            b'Y' => 12,
+            b'%' => 13,
+            _ => continue,
+        };
+        for (row, mask) in GLYPHS[glyph].iter().enumerate() {
+            for col in 0..8 {
+                if mask & (0x80 >> col) != 0 {
+                    draw_rectangle(
+                        x.round() + index as f32 * 16.0 + col as f32 * 2.0,
+                        y.round() + row as f32 * 2.0,
+                        2.0,
+                        2.0,
+                        colors[row],
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn label(font: Option<&Font>, text: &str, x: f32, y: f32, size: u16) {
     draw_text_ex(
         text,
@@ -4704,15 +4758,15 @@ async fn main() {
         } else {
             format!("{tool_name} | layer {layer} | {status}")
         };
-        label(
-            font.as_ref(),
-            &format!(
-                "TILE {selected:03} | X {} Y {} | {size:.0} PX | {hint}",
-                origin.0, origin.1
-            ),
-            12.0,
+        let readout = format!("X:{:04} Y:{:04} {:03}%", origin.0, origin.1, (size / 16.0 * 100.0) as u32);
+        short_readout(&readout, 12.0, bottom - 13.0);
+        let tile_id = if layer == 0 { u16::from(selected) } else { native_id };
+        draw_text(
+            &format!("Tile {tile_id:03} | {hint}"),
+            344.0,
             bottom,
-            15,
+            15.0,
+            INK,
         );
         draw_text(
             "M rectangle | K polygon | Enter closes | Ctrl+C/X/V clipboard | Ctrl+B/O EPF",
