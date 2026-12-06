@@ -29,7 +29,7 @@ impl Default for Properties {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Extension {
     pub rows: u16,
     pub pixels: Vec<u8>,
@@ -139,6 +139,20 @@ impl Extension {
         Ok(image)
     }
 
+
+    /// Reusable libraries preserve all authored tiles and overrides, even
+    /// when none of those tiles are currently placed in an arena.
+    pub fn library_bytes(&self, fallback_bmp: &[u8]) -> Result<(&'static str, Vec<u8>), &'static str> {
+        let mut atlas = self.clone();
+        if atlas.base_bmp.is_empty() {
+            atlas.base_bmp = Self::from_bmp(fallback_bmp.to_vec())?.base_bmp;
+        }
+        if atlas.rows > 0 || !atlas.properties.is_empty() {
+            Ok(("etz", atlas.encode()?))
+        } else {
+            Ok(("bmp", atlas.base_bmp))
+        }
+    }
 
     pub fn from_bmp(bytes: Vec<u8>) -> Result<Self, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 || !bytes.starts_with(b"BM") {
@@ -372,6 +386,26 @@ mod tests {
         assert!(history.redo(&mut atlas).unwrap());
         assert_eq!(atlas.tile_image(256).unwrap(), blue);
         assert_eq!(atlas.properties.get(&256), Some(&custom));
+    }
+
+    #[test]
+    fn library_format_preserves_unused_artwork_and_overrides() {
+        let image = image::RgbImage::new(304, 160);
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let bmp = bmp.into_inner();
+        let mut atlas = Extension::default();
+        let (ext, bytes) = atlas.library_bytes(&bmp).unwrap();
+        assert_eq!(ext, "bmp");
+        assert_eq!(bytes, bmp);
+        atlas.set_properties(1, Properties { collision: 2, ..Properties::default() }).unwrap();
+        let (ext, bytes) = atlas.library_bytes(&bmp).unwrap();
+        assert_eq!(ext, "etz");
+        assert_eq!(Extension::parse(&bytes).unwrap().base_bmp, bmp);
+        atlas.set_properties(1, Properties::default()).unwrap();
+        atlas.append_sheet(&image::RgbaImage::new(16, 16)).unwrap();
+        assert_eq!(atlas.library_bytes(&bmp).unwrap().0, "etz");
+        assert!(!atlas.requires_etz([1, 2]));
     }
 
     #[test]
