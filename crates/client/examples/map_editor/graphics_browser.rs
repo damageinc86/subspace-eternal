@@ -9,6 +9,7 @@ pub struct Browser {
     pub placing: bool,
     pub editing: bool,
     moving: bool,
+    animate: bool,
     canvas_textures: std::collections::BTreeMap<usize, Texture2D>,
     selected_placement: Option<u32>,
     preview_texture: Option<(usize, Texture2D)>,
@@ -109,6 +110,7 @@ impl Browser {
         let world_x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
         let world_y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
         let mut hit = None;
+        let ticks = (get_time() * 100.0) as u64;
         let mut selected_size = None;
         // Provisional bounded texture cache; reuse the same image for all placements.
         let mut indices: Vec<usize> = (0..self.package.placements.len()).collect();
@@ -146,8 +148,16 @@ impl Browser {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
+            let count = u64::from(p.frames_x) * u64::from(p.frames_y);
+            let frame = if self.animate && p.frame_time > 0 && count > 1 {
+                (ticks % u64::from(p.frame_time)) * count / u64::from(p.frame_time)
+            } else {
+                0
+            };
+            let sx = (frame % u64::from(p.frames_x)) as f32 * w;
+            let sy = (frame / u64::from(p.frames_x)) as f32 * h;
             draw_texture_ex(tex, x0, y0, Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0), DrawTextureParams {
-                source: Some(Rect::new((x0 - x) / scale, (y0 - y) / scale, (x1 - x0) / scale, (y1 - y0) / scale)),
+                source: Some(Rect::new(sx + (x0 - x) / scale, sy + (y0 - y) / scale, (x1 - x0) / scale, (y1 - y0) / scale)),
                 dest_size: Some(vec2(x1 - x0, y1 - y0)),
                 ..Default::default()
             });
@@ -253,6 +263,83 @@ impl Browser {
             self.selected_placement = Some(id);
             self.dirty = true;
             *status = format!("Artwork {id} placed at pixel {x}, {y}");
+        }
+    }
+
+    /// Independent rendering and collision properties; all edits persist in EGFX.
+    pub fn inspector(&mut self, x: f32, y: f32, edge: u16, status: &mut String) {
+        if !self.editing {
+            return;
+        }
+        draw_rectangle(x, y, 398.0, 226.0, PANEL);
+        draw_text("ARTWORK PROPERTIES", x + 8.0, y + 20.0, 18.0, GREEN);
+        if button(x + 240.0, y + 2.0, 150.0, "Animate preview", self.animate) {
+            self.animate = !self.animate;
+        }
+        let Some(index) = self.package.placements.iter().position(|p| Some(p.id) == self.selected_placement) else {
+            draw_text("Click artwork to select", x + 8.0, y + 54.0, 17.0, WHITE);
+            return;
+        };
+        let old = self.package.placements[index].clone();
+        let mut p = old.clone();
+        draw_text(format!("#{}  X:{} Y:{}", p.id, p.x, p.y), x + 8.0, y + 48.0, 16.0, WHITE);
+        if button(x + 8.0, y + 58.0, 124.0, "Fly over", p.order == 0) {
+            p.order = 0;
+        }
+        if button(x + 138.0, y + 58.0, 124.0, "Fly under", p.order == 1) {
+            p.order = 1;
+        }
+        if button(x + 268.0, y + 58.0, 122.0, if p.solid { "Solid" } else { "Non-solid" }, p.solid) {
+            p.solid = !p.solid;
+        }
+        if button(x + 8.0, y + 92.0, 42.0, "-", false) {
+            p.opacity = p.opacity.saturating_sub(16);
+        }
+        if button(x + 54.0, y + 92.0, 42.0, "+", false) {
+            p.opacity = p.opacity.saturating_add(16);
+        }
+        draw_text(format!("Opacity {}%", u16::from(p.opacity) * 100 / 255), x + 105.0, y + 114.0, 16.0, WHITE);
+        let dimensions = self.canvas_textures.get(&(p.artwork as usize)).map(|t| (t.width() as u16, t.height() as u16));
+        for (axis, pos) in [(0, x + 8.0), (1, x + 202.0)] {
+            let value = if axis == 0 { &mut p.frames_x } else { &mut p.frames_y };
+            if button(pos, y + 126.0, 36.0, "-", false) {
+                *value = value.saturating_sub(1).max(1);
+            }
+            if button(pos + 40.0, y + 126.0, 36.0, "+", false) {
+                *value = value.saturating_add(1).min(256);
+            }
+            draw_text(format!("{} frames {}", if axis == 0 { "X" } else { "Y" }, value), pos + 80.0, y + 147.0, 15.0, WHITE);
+        }
+        if button(x + 8.0, y + 160.0, 42.0, "-", false) {
+            p.frame_time = p.frame_time.saturating_sub(10);
+        }
+        if button(x + 54.0, y + 160.0, 42.0, "+", false) {
+            p.frame_time = p.frame_time.saturating_add(10);
+        }
+        draw_text(format!("Cycle: {} ms", u32::from(p.frame_time) * 10), x + 105.0, y + 181.0, 16.0, WHITE);
+        if p != old {
+            if let Some((w, h)) = dimensions {
+                if !w.is_multiple_of(p.frames_x) || !h.is_multiple_of(p.frames_y) {
+                    *status = "Frame grid must divide image dimensions exactly".into();
+                    return;
+                }
+                let limit = i32::from(edge) * 16;
+                if p.x < 0 || p.y < 0 || p.x.saturating_add(i32::from(w / p.frames_x)) > limit || p.y.saturating_add(i32::from(h / p.frames_y)) > limit {
+                    *status = "Artwork bounds require correction before changing properties".into();
+                    return;
+                }
+            } else if p.frames_x != old.frames_x || p.frames_y != old.frames_y {
+                *status = "Artwork dimensions unavailable".into();
+                return;
+            }
+            self.package.placements[index] = p;
+            self.dirty = true;
+            *status = "Artwork properties updated".into();
+        }
+        if old.order == 2 {
+            draw_text("Legacy order unresolved: choose fly over or under", x + 8.0, y + 214.0, 15.0, ORANGE);
+        } else {
+            draw_text("Collision is authoring data; engine support pending", x + 8.0, y + 214.0, 15.0, GRAY);
         }
     }
 
