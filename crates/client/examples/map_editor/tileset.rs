@@ -130,6 +130,7 @@ enum Edit {
         before: Properties,
         after: Properties,
     },
+    CollisionUpgrade(Vec<(u16, CollisionMask)>),
     Collision {
         id: u16,
         before: Option<CollisionMask>,
@@ -188,6 +189,33 @@ impl History {
         atlas.set_behavior(id, after)?;
         if before != after {
             self.record(Edit::Behavior { id, before, after });
+        }
+        Ok(())
+    }
+
+    /// Apply a reviewed legacy upgrade as one undoable transaction.
+    pub fn collision_upgrade(
+        &mut self,
+        atlas: &mut Extension,
+        masks: &[(u16, CollisionMask)],
+    ) -> Result<(), &'static str> {
+        let mut ids = std::collections::BTreeSet::new();
+        for &(id, mask) in masks {
+            if !(1..=161).contains(&id)
+                || !ids.insert(id)
+                || atlas.collision_masks.contains_key(&id)
+                || atlas.properties.get(&id).is_some_and(|p| p.collision != 0)
+                || mask == CollisionMask::default()
+                || mask == CollisionMask([u16::MAX; 16])
+            {
+                return Err("Invalid or conflicting legacy collision upgrade");
+            }
+        }
+        if !masks.is_empty() {
+            for &(id, mask) in masks {
+                atlas.set_collision_mask(id, Some(mask))?;
+            }
+            self.record(Edit::CollisionUpgrade(masks.to_vec()));
         }
         Ok(())
     }
@@ -313,6 +341,12 @@ impl History {
             Edit::Behavior { id, before, after } => atlas.set_behavior(*id, if forward { *after } else { *before }),
             Edit::Properties { id, before, after } => {
                 atlas.set_properties(*id, if forward { *after } else { *before })
+            }
+            Edit::CollisionUpgrade(masks) => {
+                for &(id, mask) in masks {
+                    atlas.set_collision_mask(id, forward.then_some(mask))?;
+                }
+                Ok(())
             }
             Edit::Collision { id, before, after } => {
                 atlas.set_collision_mask(*id, if forward { *after } else { *before })
@@ -485,6 +519,42 @@ impl Extension {
             self.properties.insert(id, value);
         }
         Ok(())
+    }
+
+    /// Derive candidate masks from the renderer's transparency-keyed
+    /// legacy artwork. Fully invisible walls remain solid, as do doors,
+    /// special objects, and any tile with an authored collision override.
+    pub fn legacy_collision_candidates(
+        &self,
+        palette: &image::RgbaImage,
+        used: impl IntoIterator<Item = u16>,
+    ) -> Result<Vec<(u16, CollisionMask)>, &'static str> {
+        if palette.dimensions() != (304, 160) {
+            return Err("Legacy palette must be 304 x 160 pixels");
+        }
+        let ids: std::collections::BTreeSet<_> = used.into_iter().collect();
+        let mut result = Vec::new();
+        for id in ids {
+            if !(1..=161).contains(&id)
+                || self.collision_masks.contains_key(&id)
+                || self.properties.get(&id).is_some_and(|p| p.collision != 0)
+            {
+                continue;
+            }
+            let n = u32::from(id - 1);
+            let (sx, sy) = (n % 19 * 16, n / 19 * 16);
+            let mut mask = CollisionMask::default();
+            for y in 0..16 {
+                for x in 0..16 {
+                    let [r, g, b, a] = palette.get_pixel(sx + x, sy + y).0;
+                    mask.set(x as usize, y as usize, a != 0 && [r, g, b] != [0; 3]);
+                }
+            }
+            if mask != CollisionMask::default() && mask != CollisionMask([u16::MAX; 16]) {
+                result.push((id, mask));
+            }
+        }
+        Ok(result)
     }
 
     pub fn set_behavior(&mut self, id: u16, value: Behavior) -> Result<(), &'static str> {
@@ -849,6 +919,34 @@ fn read_u16(rest: &mut &[u8]) -> Result<u16, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_upgrade_detects_diagonal_and_preserves_special_and_invisible_walls() {
+        let mut palette = image::RgbaImage::new(304, 160);
+        for y in 0..16 {
+            for x in 0..16 {
+                if x <= y {
+                    palette.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+                    palette.put_pixel(16 + x, y, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+        let mut atlas = Extension::default();
+        atlas.set_collision_mask(2, Some(CollisionMask([u16::MAX; 16]))).unwrap();
+        let candidates = atlas.legacy_collision_candidates(&palette, [1, 1, 2, 3, 162, 173, 219]).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, 1);
+        assert!(candidates[0].1.solid(0, 15));
+        assert!(!candidates[0].1.solid(15, 0));
+        let mut history = History::default();
+        history.collision_upgrade(&mut atlas, &candidates).unwrap();
+        assert!(atlas.requires_etz([1]));
+        assert!(history.undo(&mut atlas, [1, 2]).unwrap());
+        assert!(!atlas.requires_etz([1]));
+        assert!(atlas.collision_masks.contains_key(&2));
+        assert!(history.redo(&mut atlas).unwrap());
+        assert_eq!(Extension::parse(&atlas.encode().unwrap()).unwrap().collision_masks[&1], candidates[0].1);
+    }
 
     #[test]
     fn behavior_roundtrip_history_and_legacy_default() {
