@@ -332,6 +332,7 @@ async fn main() {
         .to_path_buf();
     let mut loaded_path: Option<PathBuf> = None;
     let mut extension = None;
+    let mut tileset_history = tileset::History::default();
     let mut extension_tex = None;
     let mut extension_row = 0u16;
     let mut tileset_workspace = false;
@@ -387,6 +388,7 @@ async fn main() {
             Some(asset_root.join(associated))
         };
         if requested_path != loaded_path {
+            tileset_history = tileset::History::default();
             extension = None;
             extension_tex = None;
             loaded_path = requested_path;
@@ -449,6 +451,38 @@ async fn main() {
             draw_rectangle_lines(24.0, 120.0, (screen_width() - 48.0).max(80.0), 32.0, 1.0, TEAL);
             let tail: String = tileset_import_path.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect();
             draw_text(tail, 32.0, 142.0, 17.0, WHITE);
+            let undo = button(160.0, 54.0, 80.0, "Undo", false)
+                || (ctrl && is_key_pressed(KeyCode::Z));
+            let redo = button(250.0, 54.0, 80.0, "Redo", false)
+                || (ctrl && is_key_pressed(KeyCode::Y));
+            if undo || redo {
+                if let Some(atlas) = &mut extension {
+                    let result = if undo {
+                        tileset_history.undo(atlas, doc.used_tile_ids())
+                    } else {
+                        tileset_history.redo(atlas)
+                    };
+                    match result {
+                        Ok(true) => {
+                            extension_tex = if atlas.rows > 0 {
+                                let texture = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, atlas.rows * tileset::TILE, &atlas.pixels);
+                                texture.set_filter(FilterMode::Nearest);
+                                Some(texture)
+                            } else {
+                                None
+                            };
+                            extension_row = extension_row.min(atlas.rows.saturating_sub(1));
+                            if atlas.rect(native_id).is_none() {
+                                native_id = tileset::FIRST_NATIVE;
+                                layer = 0;
+                            }
+                            status = if undo { "Tileset edit undone".into() } else { "Tileset edit restored".into() };
+                        }
+                        Ok(false) => status = "No tileset history in that direction".into(),
+                        Err(e) => status = e.into(),
+                    }
+                }
+            }
             let append = button(24.0, 170.0, 150.0, "Append PNG sheet", false);
             let replace = button(184.0, 170.0, 170.0, "Replace selected tile", false);
             if append || replace {
@@ -460,13 +494,13 @@ async fn main() {
                         .and_then(|image| {
                             let atlas = extension.get_or_insert_with(tileset::Extension::default);
                             if append {
-                                let (first, count) = atlas.append_sheet(&image).map_err(str::to_owned)?;
+                                let (first, count) = tileset_history.append(atlas, &image).map_err(str::to_owned)?;
                                 native_id = first;
                                 layer = 1;
                                 extension_row = (first - tileset::FIRST_NATIVE) / tileset::COLUMNS;
                                 Ok(format!("Appended {count} tiles starting at ID {first}"))
                             } else {
-                                atlas.replace_tile(native_id, &image).map_err(str::to_owned)?;
+                                tileset_history.replace(atlas, native_id, &image).map_err(str::to_owned)?;
                                 Ok(format!("Replaced artwork for tile {native_id}"))
                             }
                         })
@@ -569,7 +603,7 @@ async fn main() {
                     status = "Associated tileset is missing; load it before editing properties".into();
                 } else {
                     let atlas = extension.get_or_insert_with(tileset::Extension::default);
-                    match atlas.set_properties(tile_properties_id, *p) {
+                    match tileset_history.properties(atlas, tile_properties_id, *p) {
                         Ok(()) => {
                             tile_properties_open = false;
                             status = format!("Tile {} properties applied; ETZ required when this override is used", tile_properties_id);
@@ -763,6 +797,7 @@ async fn main() {
                 extension_tex.take(),
                 loaded_path.take(),
                 extension_override.take(),
+                std::mem::take(&mut tileset_history),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -877,6 +912,7 @@ async fn main() {
                 extension_tex.take(),
                 loaded_path.take(),
                 extension_override.take(),
+                std::mem::take(&mut tileset_history),
             ));
             asset_root = output_root.clone();
             doc = Document::default();
@@ -897,7 +933,7 @@ async fn main() {
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
-                let (other_doc, other_tex, other_save, other_root, other_graphics, other_extension, other_extension_tex, other_loaded_path, other_override) = other;
+                let (other_doc, other_tex, other_save, other_root, other_graphics, other_extension, other_extension_tex, other_loaded_path, other_override, other_tileset_history) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
@@ -908,6 +944,7 @@ async fn main() {
                     std::mem::replace(&mut extension_tex, other_extension_tex),
                     std::mem::replace(&mut loaded_path, other_loaded_path),
                     std::mem::replace(&mut extension_override, other_override),
+                    std::mem::replace(&mut tileset_history, other_tileset_history),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -1613,6 +1650,7 @@ async fn main() {
                         extension_tex.take(),
                         loaded_path.take(),
                         extension_override.take(),
+                        std::mem::take(&mut tileset_history),
                     ));
                     asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
