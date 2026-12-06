@@ -6,6 +6,9 @@ use std::{io::Write, path::Path};
 #[derive(Default)]
 pub struct Browser {
     pub open: bool,
+    pub placing: bool,
+    selected_placement: Option<u32>,
+    preview_texture: Option<(usize, Texture2D)>,
     package: egfx::Package,
     path: String,
     status: String,
@@ -22,6 +25,9 @@ impl Browser {
         self.thumbnails.resize_with(self.package.artwork.len(), || None);
         self.page = 0;
         self.selected = None;
+        self.selected_placement = None;
+        self.preview_texture = None;
+        self.placing = false;
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -71,6 +77,77 @@ impl Browser {
         Ok(())
     }
 
+    fn texture_for_selected(&mut self) -> Option<&Texture2D> {
+        let i = self.selected?;
+        if self.preview_texture.as_ref().is_none_or(|(index, _)| *index != i) {
+            let image = blueprint::decode(&self.package.artwork.get(i)?.png).ok()?;
+            let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+            tex.set_filter(FilterMode::Nearest);
+            self.preview_texture = Some((i, tex));
+        }
+        self.preview_texture.as_ref().map(|(_, tex)| tex)
+    }
+
+    /// Pointer coordinates are converted to native world pixels, not tile indices.
+    pub fn canvas_frame(&mut self, canvas: Rect, origin: (i32, i32), tile_size: f32, edge: u16, status: &mut String) {
+        if !self.placing {
+            return;
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            self.placing = false;
+            return;
+        }
+        let Some(index) = self.selected else {
+            self.placing = false;
+            return;
+        };
+        let (mx, my) = mouse_position();
+        if !canvas.contains(vec2(mx, my)) {
+            return;
+        }
+        let scale = tile_size / 16.0;
+        let x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
+        let y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
+        let Some(tex) = self.texture_for_selected() else {
+            *status = "Artwork preview unavailable".into();
+            return;
+        };
+        let (w, h) = (tex.width(), tex.height());
+        let dw = (w * scale).min(canvas.x + canvas.w - mx);
+        let dh = (h * scale).min(canvas.y + canvas.h - my);
+        if dw > 0.0 && dh > 0.0 {
+            draw_texture_ex(tex, mx, my, Color::new(1.0, 1.0, 1.0, 0.65), DrawTextureParams {
+                dest_size: Some(vec2(dw, dh)),
+                source: Some(Rect::new(0.0, 0.0, dw / scale, dh / scale)),
+                ..Default::default()
+            });
+            draw_rectangle_lines(mx, my, dw, dh, 1.0, TEAL);
+        }
+        if is_mouse_button_pressed(MouseButton::Left) {
+            let limit = i32::from(edge) * 16;
+            if x < 0 || y < 0 || x + w as i32 > limit || y + h as i32 > limit {
+                *status = "Artwork would exceed canvas".into();
+                return;
+            }
+            let Some(id) = self.package.placements.iter().map(|p| p.id).max().unwrap_or(0).checked_add(1) else {
+                *status = "Placement identity exhausted".into();
+                return;
+            };
+            self.package.placements.push(egfx::Placement {
+                id, artwork: index as u32, x, y, order: 0, opacity: 255,
+                solid: false, frames_x: 1, frames_y: 1, frame_time: 0, legacy: None,
+            });
+            if let Err(e) = self.package.validate() {
+                self.package.placements.pop();
+                *status = e.into();
+                return;
+            }
+            self.selected_placement = Some(id);
+            self.dirty = true;
+            *status = format!("Artwork {id} placed at pixel {x}, {y}");
+        }
+    }
+
     pub fn frame(&mut self) {
         clear_background(PANEL);
         draw_text("EXTENDED GRAPHICS", 20.0, 35.0, 28.0, GREEN);
@@ -87,6 +164,11 @@ impl Browser {
             if let Err(e) = self.save() {
                 self.status = e;
             }
+        }
+        if button(420.0, 48.0, 140.0, "Place selected", false) && self.selected.is_some() {
+            self.placing = true;
+            self.open = false;
+            return;
         }
         draw_text("File path (LVZ / PNG / EGFX):", 20.0, 105.0, 18.0, GREEN);
         while let Some(ch) = get_char_pressed() {
