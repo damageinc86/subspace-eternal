@@ -109,9 +109,121 @@ impl NativeArena {
     }
 }
 
+/// GPU resources for one immutable, validated arena snapshot.
+pub struct Scene {
+    arena: NativeArena,
+    extra: Option<macroquad::prelude::Texture2D>,
+    artwork: std::collections::BTreeMap<u32, macroquad::prelude::Texture2D>,
+}
+
+fn tile_over(id: u16, properties: tileset::Properties, layer: u8) -> bool {
+    match properties.order {
+        1 => false,
+        2 => true,
+        _ => layer == 2 || (173..=175).contains(&id),
+    }
+}
+
+impl Scene {
+    pub fn new(arena: NativeArena) -> Result<Self, String> {
+        use macroquad::prelude::*;
+        let extra = arena.atlas.as_ref().filter(|a| a.rows > 0).map(|a| {
+            let tex = Texture2D::from_rgba8(tileset::COLUMNS * tileset::TILE, a.rows * tileset::TILE, &a.pixels);
+            tex.set_filter(FilterMode::Nearest);
+            tex
+        });
+        let mut artwork = std::collections::BTreeMap::new();
+        if let Some(g) = &arena.graphics {
+            for p in &g.placements {
+                if artwork.contains_key(&p.artwork) {
+                    continue;
+                }
+                let a = &g.artwork[p.artwork as usize];
+                let img = blueprint::decode(&a.png)?;
+                let tex = Texture2D::from_rgba8(img.width() as u16, img.height() as u16, img.as_raw());
+                tex.set_filter(FilterMode::Nearest);
+                artwork.insert(p.artwork, tex);
+            }
+        }
+        Ok(Self { arena, extra, artwork })
+    }
+
+    /// Draw ordinary map tiles and native art, then pixel-positioned
+    /// graphics. Collision geometry is never rendered as artwork.
+    pub fn draw(&self, map: &TileMap, base: &macroquad::prelude::Texture2D, cam: (f32, f32), tick: u64, over: bool) {
+        use macroquad::prelude::*;
+        let (xs, ys) = super::visible_tiles(cam, 0);
+        let edge = i64::from(self.arena.document.edge());
+        let brightness = crate::view::map_brightness();
+        let atlas = self.arena.atlas.as_ref();
+        for ty in ys {
+            for tx in xs.clone() {
+                let outside = !(0..edge).contains(&tx) || !(0..edge).contains(&ty);
+                let id = if outside { 20 } else { map.get(tx, ty) };
+                let open = (162..=169).contains(&id) && map.doors_closed >> (id - 162) & 1 == 0;
+                let base_id = if id != 170 && id != 172 && id <= 190 && !open { u16::from(id) } else { 0 };
+                let p = (tx as u16, ty as u16);
+                let ids = if outside { [base_id, 0, 0] } else {
+                    [base_id, self.arena.document.layer_tile(1, p), self.arena.document.layer_tile(2, p)]
+                };
+                let (x, y) = super::to_screen(cam, (tx * 16) as f32, (ty * 16) as f32);
+                for (layer, id) in ids.into_iter().enumerate() {
+                    if id == 0 { continue; }
+                    let properties = atlas.and_then(|a| a.properties.get(&id)).copied().unwrap_or_default();
+                    if tile_over(id, properties, layer as u8) != over { continue; }
+                    let visual = atlas.map_or(id, |a| a.visual_id(id, tick));
+                    let source = if visual < tileset::FIRST_NATIVE {
+                        crate::art::tile_rect(visual as u8).map(|(sx, sy, w, h)| (base, Rect::new(sx as f32, sy as f32, w as f32, h as f32)))
+                    } else {
+                        atlas.zip(self.extra.as_ref()).and_then(|(a, tex)| a.rect(visual).map(|(sx, sy)| (tex, Rect::new(f32::from(sx), f32::from(sy), 16.0, 16.0))))
+                    };
+                    if let Some((tex, rect)) = source {
+                        draw_texture_ex(tex, x, y, Color::new(brightness, brightness, brightness, f32::from(properties.opacity) / 255.0), DrawTextureParams {
+                            source: Some(rect), dest_size: Some(vec2(16.0, 16.0)), ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(g) = &self.arena.graphics {
+            for p in &g.placements {
+                if p.order != u8::from(over) { continue; }
+                let Some(tex) = self.artwork.get(&p.artwork) else { continue; };
+                let fw = tex.width() / f32::from(p.frames_x);
+                let fh = tex.height() / f32::from(p.frames_y);
+                let w = fw * f32::from(p.scale_x) / 100.0;
+                let h = fh * f32::from(p.scale_y) / 100.0;
+                let (x, y) = super::to_screen(cam, p.x as f32, p.y as f32);
+                // Conservative bounding radius for rotated frames.
+                let radius = w.hypot(h) * 0.5;
+                let cx = x + w * 0.5;
+                let cy = y + h * 0.5;
+                if cx + radius < 0.0 || cy + radius < 0.0 || cx - radius > crate::view::world_w() || cy - radius > crate::view::world_h() { continue; }
+                let count = u64::from(p.frames_x) * u64::from(p.frames_y);
+                let frame = if p.frame_time > 0 { (tick % u64::from(p.frame_time)) * count / u64::from(p.frame_time) } else { 0 };
+                let sx = (frame % u64::from(p.frames_x)) as f32 * fw;
+                let sy = (frame / u64::from(p.frames_x)) as f32 * fh;
+                draw_texture_ex(tex, x, y, Color::new(brightness, brightness, brightness, f32::from(p.opacity) / 255.0), DrawTextureParams {
+                    source: Some(Rect::new(sx, sy, fw, fh)), dest_size: Some(vec2(w, h)), rotation: f32::from(p.rotation).to_radians(), ..Default::default()
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_render_order_preserves_legacy_and_explicit_overrides() {
+        let default = tileset::Properties::default();
+        assert!(!tile_over(1, default, 0));
+        assert!(tile_over(173, default, 0));
+        assert!(tile_over(256, default, 2));
+        assert!(!tile_over(173, tileset::Properties { order: 1, ..default }, 2));
+        assert!(tile_over(1, tileset::Properties { order: 2, ..default }, 1));
+    }
 
     #[test]
     fn native_loader_compiles_geometry_and_gates_unrendered_features() {
