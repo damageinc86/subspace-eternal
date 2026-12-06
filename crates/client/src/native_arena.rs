@@ -218,7 +218,11 @@ impl NativeArena {
                 e.id
             ));
         }
-        if self.document.sectors().any(|s| s.environment != document::Environment::default()) {
+        if self
+            .document
+            .sectors()
+            .any(|s| s.environment != document::Environment::default())
+        {
             return Err("Native sector environment behavior is not yet supported".into());
         }
         if !self.document.metadata().objects.is_empty() {
