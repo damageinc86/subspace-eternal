@@ -2772,11 +2772,7 @@ async fn main() {
         }
         let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
         let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
-        if navigator_open
-            && !preview
-            && desktop_menu.is_none()
-            && nav.w > 0.0
-            && !navigator_resize
+        if navigator_open && !preview && desktop_menu.is_none() && nav.w > 0.0 && !navigator_resize
         {
             if is_mouse_button_pressed(MouseButton::Left) {
                 navigator_drag = nav.contains(vec2(mouse.0, mouse.1));
