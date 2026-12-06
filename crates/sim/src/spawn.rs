@@ -248,10 +248,26 @@ mod tests {
         let mut map = TileMap::empty();
         map.set_native_edge(512).unwrap();
         map.set_native_spawns(vec![
-            NativeSpawn { id: 3, x: 100, y: 100, frequency: Some(2) },
-            NativeSpawn { id: 1, x: 200, y: 200, frequency: None },
-            NativeSpawn { id: 2, x: 300, y: 300, frequency: Some(2) },
-        ]).unwrap();
+            NativeSpawn {
+                id: 3,
+                x: 100,
+                y: 100,
+                frequency: Some(2),
+            },
+            NativeSpawn {
+                id: 1,
+                x: 200,
+                y: 200,
+                frequency: None,
+            },
+            NativeSpawn {
+                id: 2,
+                x: 300,
+                y: 300,
+                frequency: Some(2),
+            },
+        ])
+        .unwrap();
         map.set(100, 100, 1);
         let settings = ArenaSettings::default();
         assert_eq!(spawn_tile(&settings, &map, 14, 2, 1, 42), (300, 300));
