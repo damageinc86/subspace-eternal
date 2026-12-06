@@ -261,12 +261,16 @@ fn visual_tile(
     rect: Rect,
     ticks: Option<u64>,
 ) -> bool {
-    let visual = ticks.and_then(|t| atlas.map(|a| a.visual_id(id, t))).unwrap_or(id);
+    let visual = ticks
+        .and_then(|t| atlas.map(|a| a.visual_id(id, t)))
+        .unwrap_or(id);
     if visual <= 255 {
         tile(base, visual as u8, rect.x, rect.y, rect.w);
         true
     } else {
-        atlas.zip(extra).is_some_and(|(a, tex)| extension_tile(a, tex, visual, rect.x, rect.y, rect.w))
+        atlas
+            .zip(extra)
+            .is_some_and(|(a, tex)| extension_tile(a, tex, visual, rect.x, rect.y, rect.w))
     }
 }
 
@@ -640,10 +644,13 @@ async fn main() {
             }
             if button(500.0, 54.0, 150.0, "Load library", false) {
                 let result = (|| -> Result<tileset::Extension, String> {
-                    if extension
-                        .as_ref()
-                        .is_some_and(|atlas| atlas.rows > 0 || !atlas.properties.is_empty() || !atlas.animations.is_empty() || !atlas.materials.is_empty() || !atlas.collision_masks.is_empty())
-                    {
+                    if extension.as_ref().is_some_and(|atlas| {
+                        atlas.rows > 0
+                            || !atlas.properties.is_empty()
+                            || !atlas.animations.is_empty()
+                            || !atlas.materials.is_empty()
+                            || !atlas.collision_masks.is_empty()
+                    }) {
                         return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
                     }
                     let path = std::path::Path::new(tileset_import_path.trim());
@@ -707,9 +714,15 @@ async fn main() {
                 }
             }
             if button(660.0, 54.0, 145.0, "Materials", false) {
-                material_id = extension.as_ref().and_then(|a| a.materials.keys().next().copied()).unwrap_or(1);
-                let existing = extension.as_ref().and_then(|a| a.materials.get(&material_id));
-                material_name = existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
+                material_id = extension
+                    .as_ref()
+                    .and_then(|a| a.materials.keys().next().copied())
+                    .unwrap_or(1);
+                let existing = extension
+                    .as_ref()
+                    .and_then(|a| a.materials.get(&material_id));
+                material_name =
+                    existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
                 material_variants = existing.map_or([native_id; 16], |m| m.variants);
                 material_focus = 0;
                 material_input = material_name.clone();
@@ -841,12 +854,34 @@ async fn main() {
         }
         if collision_open {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / COLLISION GEOMETRY", 24.0, 40.0, 27.0, GREEN);
-            draw_text(format!("Tile {} | red = solid, clear = passable", tile_properties_id), 24.0, 76.0, 19.0, WHITE);
+            draw_text(
+                "EXTENDED TILESET / COLLISION GEOMETRY",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
+            draw_text(
+                format!(
+                    "Tile {} | red = solid, clear = passable",
+                    tile_properties_id
+                ),
+                24.0,
+                76.0,
+                19.0,
+                WHITE,
+            );
             let pixel = ((screen_height() - 170.0) / 16.0).floor().clamp(8.0, 27.0);
             let bounds = Rect::new(24.0, 100.0, pixel * 16.0, pixel * 16.0);
             draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, DARKGRAY);
-            visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), tile_properties_id, bounds, None);
+            visual_tile(
+                &tex,
+                extension.as_ref(),
+                extension_tex.as_ref(),
+                tile_properties_id,
+                bounds,
+                None,
+            );
             let (mx, my) = mouse_position();
             if bounds.contains(vec2(mx, my)) {
                 let x = ((mx - bounds.x) / pixel) as usize;
@@ -896,31 +931,58 @@ async fn main() {
                 collision_open = false;
             } else {
                 let remove = button(x, 340.0, 160.0, "Inherit collision", false);
-                let apply = button(x, 380.0, 160.0, "Apply mask", false) || is_key_pressed(KeyCode::Enter);
+                let apply =
+                    button(x, 380.0, 160.0, "Apply mask", false) || is_key_pressed(KeyCode::Enter);
                 if remove || apply {
                     let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         Err("Associated tileset is missing")
                     } else {
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
-                        tileset_history.collision_mask(atlas, tile_properties_id, if remove { None } else { Some(collision_draft) })
+                        tileset_history.collision_mask(
+                            atlas,
+                            tile_properties_id,
+                            if remove { None } else { Some(collision_draft) },
+                        )
                     };
                     match result {
                         Ok(()) => {
                             collision_open = false;
-                            status = if remove { "Custom collision removed".into() } else { "Custom collision mask applied".into() };
+                            status = if remove {
+                                "Custom collision removed".into()
+                            } else {
+                                "Custom collision mask applied".into()
+                            };
                         }
                         Err(e) => status = e.into(),
                     }
                 }
             }
-            draw_text("Left: solid / right: passable. Mask overrides ordinary tile collision.", 24.0, screen_height() - 48.0, 17.0, GREEN);
-            draw_text("Editor authoring only; simulation support pending.", 24.0, screen_height() - 23.0, 17.0, WHITE);
+            draw_text(
+                "Left: solid / right: passable. Mask overrides ordinary tile collision.",
+                24.0,
+                screen_height() - 48.0,
+                17.0,
+                GREEN,
+            );
+            draw_text(
+                "Editor authoring only; simulation support pending.",
+                24.0,
+                screen_height() - 23.0,
+                17.0,
+                WHITE,
+            );
             next_frame().await;
             continue;
         }
         if material_open {
             clear_background(PANEL);
-            draw_text("EXTENDED TILESET / MATERIAL DESIGNER", 24.0, 40.0, 27.0, GREEN);
+            draw_text(
+                "EXTENDED TILESET / MATERIAL DESIGNER",
+                24.0,
+                40.0,
+                27.0,
+                GREEN,
+            );
             let mut next_id = material_id;
             if button(24.0, 56.0, 42.0, "-", false) {
                 next_id = material_id.saturating_sub(1).max(1);
@@ -930,41 +992,101 @@ async fn main() {
             }
             if next_id != material_id {
                 material_id = next_id;
-                let existing = extension.as_ref().and_then(|a| a.materials.get(&material_id));
-                material_name = existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
+                let existing = extension
+                    .as_ref()
+                    .and_then(|a| a.materials.get(&material_id));
+                material_name =
+                    existing.map_or_else(|| format!("Material {material_id}"), |m| m.name.clone());
                 material_variants = existing.map_or([1; 16], |m| m.variants);
                 material_focus = 0;
                 material_input = material_name.clone();
             }
-            draw_text(format!("Material ID {material_id}"), 128.0, 77.0, 19.0, WHITE);
-            draw_text("Select a name or variant, type its value, then press Enter", 24.0, 112.0, 18.0, GREEN);
+            draw_text(
+                format!("Material ID {material_id}"),
+                128.0,
+                77.0,
+                19.0,
+                WHITE,
+            );
+            draw_text(
+                "Select a name or variant, type its value, then press Enter",
+                24.0,
+                112.0,
+                18.0,
+                GREEN,
+            );
             let name_rect = Rect::new(24.0, 124.0, 340.0, 32.0);
-            draw_rectangle_lines(name_rect.x, name_rect.y, name_rect.w, name_rect.h, 1.0, if material_focus == 0 { TEAL } else { GRAY });
-            draw_text(if material_focus == 0 { &material_input } else { &material_name }, 30.0, 146.0, 18.0, WHITE);
+            draw_rectangle_lines(
+                name_rect.x,
+                name_rect.y,
+                name_rect.w,
+                name_rect.h,
+                1.0,
+                if material_focus == 0 { TEAL } else { GRAY },
+            );
+            draw_text(
+                if material_focus == 0 {
+                    &material_input
+                } else {
+                    &material_name
+                },
+                30.0,
+                146.0,
+                18.0,
+                WHITE,
+            );
             let (mx, my) = mouse_position();
             let click = is_mouse_button_pressed(MouseButton::Left);
             if click && name_rect.contains(vec2(mx, my)) {
                 material_focus = 0;
                 material_input = material_name.clone();
             }
-            let labels = ["None", "N", "E", "N E", "S", "N S", "E S", "N E S", "W", "N W", "E W", "N E W", "S W", "N S W", "E S W", "N E S W"];
+            let labels = [
+                "None", "N", "E", "N E", "S", "N S", "E S", "N E S", "W", "N W", "E W", "N E W",
+                "S W", "N S W", "E S W", "N E S W",
+            ];
             for (mask, label) in labels.iter().enumerate() {
                 let x = 24.0 + (mask % 4) as f32 * 170.0;
                 let y = 176.0 + (mask / 4) as f32 * 98.0;
                 let r = Rect::new(x, y, 160.0, 88.0);
-                draw_rectangle_lines(x, y, r.w, r.h, 1.0, if material_focus == mask + 1 { TEAL } else { GRAY });
+                draw_rectangle_lines(
+                    x,
+                    y,
+                    r.w,
+                    r.h,
+                    1.0,
+                    if material_focus == mask + 1 {
+                        TEAL
+                    } else {
+                        GRAY
+                    },
+                );
                 draw_text(label, x + 5.0, y + 18.0, 16.0, GREEN);
                 let cx = x + 26.0;
                 let cy = y + 54.0;
                 draw_rectangle(cx - 8.0, cy - 8.0, 16.0, 16.0, GREEN);
-                for (bit, (dx, dy)) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)].into_iter().enumerate() {
+                for (bit, (dx, dy)) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+                    .into_iter()
+                    .enumerate()
+                {
                     if mask & (1 << bit) != 0 {
                         draw_line(cx, cy, cx + dx * 21.0, cy + dy * 21.0, 9.0, GREEN);
                     }
                 }
                 let id = material_variants[mask];
-                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, Rect::new(x + 57.0, y + 28.0, 48.0, 48.0), None);
-                let value = if material_focus == mask + 1 { material_input.clone() } else { id.to_string() };
+                visual_tile(
+                    &tex,
+                    extension.as_ref(),
+                    extension_tex.as_ref(),
+                    id,
+                    Rect::new(x + 57.0, y + 28.0, 48.0, 48.0),
+                    None,
+                );
+                let value = if material_focus == mask + 1 {
+                    material_input.clone()
+                } else {
+                    id.to_string()
+                };
                 draw_text(value, x + 108.0, y + 55.0, 15.0, WHITE);
                 if click && r.contains(vec2(mx, my)) {
                     material_focus = mask + 1;
@@ -972,7 +1094,12 @@ async fn main() {
                 }
             }
             while let Some(ch) = get_char_pressed() {
-                if !ctrl && !ch.is_control() && (material_focus == 0 || ch.is_ascii_digit()) && material_input.len() + ch.len_utf8() <= if material_focus == 0 { 255 } else { 5 } {
+                if !ctrl
+                    && !ch.is_control()
+                    && (material_focus == 0 || ch.is_ascii_digit())
+                    && material_input.len() + ch.len_utf8()
+                        <= if material_focus == 0 { 255 } else { 5 }
+                {
                     material_input.push(ch);
                 }
             }
@@ -982,16 +1109,26 @@ async fn main() {
             if is_key_pressed(KeyCode::Delete) {
                 material_input.clear();
             }
-            let commit_field = |focus: usize, input: &str, name: &mut String, variants: &mut [u16; 16]| -> Result<(), &'static str> {
+            let commit_field = |focus: usize,
+                                input: &str,
+                                name: &mut String,
+                                variants: &mut [u16; 16]|
+             -> Result<(), &'static str> {
                 if focus == 0 {
                     *name = input.to_owned();
                 } else {
-                    variants[focus - 1] = input.parse::<u16>().map_err(|_| "Enter a valid tile ID")?;
+                    variants[focus - 1] =
+                        input.parse::<u16>().map_err(|_| "Enter a valid tile ID")?;
                 }
                 Ok(())
             };
             if is_key_pressed(KeyCode::Enter) {
-                status = match commit_field(material_focus, &material_input, &mut material_name, &mut material_variants) {
+                status = match commit_field(
+                    material_focus,
+                    &material_input,
+                    &mut material_name,
+                    &mut material_variants,
+                ) {
                     Ok(()) => "Material draft field updated".into(),
                     Err(e) => e.into(),
                 };
@@ -1013,11 +1150,30 @@ async fn main() {
                 if remove || apply {
                     let result = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         Err("Associated tileset is missing")
-                    } else if apply && commit_field(material_focus, &material_input, &mut material_name, &mut material_variants).is_err() {
+                    } else if apply
+                        && commit_field(
+                            material_focus,
+                            &material_input,
+                            &mut material_name,
+                            &mut material_variants,
+                        )
+                        .is_err()
+                    {
                         Err("Invalid active field")
                     } else {
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
-                        tileset_history.material(atlas, material_id, if remove { None } else { Some(tileset::Material { name: material_name.clone(), variants: material_variants }) })
+                        tileset_history.material(
+                            atlas,
+                            material_id,
+                            if remove {
+                                None
+                            } else {
+                                Some(tileset::Material {
+                                    name: material_name.clone(),
+                                    variants: material_variants,
+                                })
+                            },
+                        )
                     };
                     match result {
                         Ok(()) => {
@@ -1035,10 +1191,25 @@ async fn main() {
         if animation_open {
             clear_background(PANEL);
             draw_text("EXTENDED TILESET / TILE ANIMATION", 24.0, 40.0, 27.0, GREEN);
-            draw_text(format!("Owner tile {}", tile_properties_id), 24.0, 75.0, 20.0, WHITE);
-            draw_text("Frame IDs, comma separated, in playback order", 24.0, 114.0, 19.0, GREEN);
+            draw_text(
+                format!("Owner tile {}", tile_properties_id),
+                24.0,
+                75.0,
+                20.0,
+                WHITE,
+            );
+            draw_text(
+                "Frame IDs, comma separated, in playback order",
+                24.0,
+                114.0,
+                19.0,
+                GREEN,
+            );
             while let Some(ch) = get_char_pressed() {
-                if (ch.is_ascii_digit() || ch == ',' || ch == ' ') && !ctrl && animation_frames.len() < 2048 {
+                if (ch.is_ascii_digit() || ch == ',' || ch == ' ')
+                    && !ctrl
+                    && animation_frames.len() < 2048
+                {
                     animation_frames.push(ch);
                 }
             }
@@ -1048,16 +1219,37 @@ async fn main() {
             if is_key_pressed(KeyCode::Delete) {
                 animation_frames.clear();
             }
-            draw_rectangle_lines(24.0, 126.0, (screen_width() - 48.0).max(80.0), 36.0, 1.0, TEAL);
-            let tail: String = animation_frames.chars().rev().take(90).collect::<Vec<_>>().into_iter().rev().collect();
+            draw_rectangle_lines(
+                24.0,
+                126.0,
+                (screen_width() - 48.0).max(80.0),
+                36.0,
+                1.0,
+                TEAL,
+            );
+            let tail: String = animation_frames
+                .chars()
+                .rev()
+                .take(90)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             draw_text(tail, 32.0, 150.0, 18.0, WHITE);
-            let frames: Result<Vec<u16>, _> = animation_frames.split(',').map(|v| v.trim().parse()).collect();
+            let frames: Result<Vec<u16>, _> = animation_frames
+                .split(',')
+                .map(|v| v.trim().parse())
+                .collect();
             if button(24.0, 177.0, 145.0, "Sequential + 1", false) {
                 if let Ok(mut ids) = frames.clone() {
                     if ids.len() < 256 {
                         if let Some(next) = ids.last().and_then(|v| v.checked_add(1)) {
                             ids.push(next);
-                            animation_frames = ids.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                            animation_frames = ids
+                                .iter()
+                                .map(u16::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ");
                         }
                     }
                 }
@@ -1068,27 +1260,70 @@ async fn main() {
             if button(72.0, 220.0, 42.0, "+", false) {
                 animation_ticks = animation_ticks.saturating_add(1);
             }
-            draw_text(format!("{} ms per frame", u32::from(animation_ticks) * 10), 128.0, 241.0, 19.0, WHITE);
-            if button(24.0, 260.0, 150.0, if animation_loop { "Looping" } else { "Play once" }, animation_loop) {
+            draw_text(
+                format!("{} ms per frame", u32::from(animation_ticks) * 10),
+                128.0,
+                241.0,
+                19.0,
+                WHITE,
+            );
+            if button(
+                24.0,
+                260.0,
+                150.0,
+                if animation_loop {
+                    "Looping"
+                } else {
+                    "Play once"
+                },
+                animation_loop,
+            ) {
                 animation_loop = !animation_loop;
                 animation_start = get_time();
             }
             if button(184.0, 260.0, 145.0, "Restart preview", false) {
                 animation_start = get_time();
             }
-            let draft = frames.ok().filter(|ids| (2..=256).contains(&ids.len()) && ids.iter().all(|&id| (1..=190).contains(&id) || extension.as_ref().is_some_and(|a| a.rect(id).is_some()))).map(|frames| tileset::Animation { frames, frame_ticks: animation_ticks, looping: animation_loop });
+            let draft = frames
+                .ok()
+                .filter(|ids| {
+                    (2..=256).contains(&ids.len())
+                        && ids.iter().all(|&id| {
+                            (1..=190).contains(&id)
+                                || extension.as_ref().is_some_and(|a| a.rect(id).is_some())
+                        })
+                })
+                .map(|frames| tileset::Animation {
+                    frames,
+                    frame_ticks: animation_ticks,
+                    looping: animation_loop,
+                });
             if let Some(a) = &draft {
                 let id = a.frame_at(((get_time() - animation_start) * 100.0) as u64);
-                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, Rect::new(24.0, 310.0, 112.0, 112.0), None);
+                visual_tile(
+                    &tex,
+                    extension.as_ref(),
+                    extension_tex.as_ref(),
+                    id,
+                    Rect::new(24.0, 310.0, 112.0, 112.0),
+                    None,
+                );
                 draw_text(format!("Preview frame ID {id}"), 150.0, 350.0, 19.0, WHITE);
             } else {
-                draw_text("Enter 2-256 valid artwork tile IDs", 24.0, 350.0, 19.0, ORANGE);
+                draw_text(
+                    "Enter 2-256 valid artwork tile IDs",
+                    24.0,
+                    350.0,
+                    19.0,
+                    ORANGE,
+                );
             }
             if button(24.0, 450.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
                 animation_open = false;
             } else {
                 let remove = button(134.0, 450.0, 145.0, "Remove animation", false);
-                let apply = button(289.0, 450.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter);
+                let apply =
+                    button(289.0, 450.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter);
                 if remove || apply {
                     if extension.is_none() && !doc.metadata().tileset.is_empty() {
                         status = "Associated tileset is missing".into();
@@ -1096,7 +1331,11 @@ async fn main() {
                         status = "Invalid animation frame sequence".into();
                     } else {
                         let atlas = extension.get_or_insert_with(tileset::Extension::default);
-                        match tileset_history.animation(atlas, tile_properties_id, if remove { None } else { draft }) {
+                        match tileset_history.animation(
+                            atlas,
+                            tile_properties_id,
+                            if remove { None } else { draft },
+                        ) {
                             Ok(()) => {
                                 animation_open = false;
                                 status = "Tile animation updated".into();
@@ -1192,17 +1431,30 @@ async fn main() {
                 WHITE,
             );
             if button(565.0, 336.0, 156.0, "Collision shape", false) {
-                collision_draft = extension.as_ref().and_then(|a| a.collision_masks.get(&tile_properties_id)).copied().unwrap_or_else(|| {
-                    let solid = p.collision == 2 || (p.collision == 0 && (1..=160).contains(&tile_properties_id));
-                    tileset::CollisionMask([if solid { u16::MAX } else { 0 }; 16])
-                });
+                collision_draft = extension
+                    .as_ref()
+                    .and_then(|a| a.collision_masks.get(&tile_properties_id))
+                    .copied()
+                    .unwrap_or_else(|| {
+                        let solid = p.collision == 2
+                            || (p.collision == 0 && (1..=160).contains(&tile_properties_id));
+                        tileset::CollisionMask([if solid { u16::MAX } else { 0 }; 16])
+                    });
                 collision_open = true;
                 next_frame().await;
                 continue;
             }
             if button(399.0, 336.0, 156.0, "Edit animation", false) {
-                if let Some(a) = extension.as_ref().and_then(|a| a.animations.get(&tile_properties_id)) {
-                    animation_frames = a.frames.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                if let Some(a) = extension
+                    .as_ref()
+                    .and_then(|a| a.animations.get(&tile_properties_id))
+                {
+                    animation_frames = a
+                        .frames
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     animation_ticks = a.frame_ticks;
                     animation_loop = a.looping;
                 } else {
@@ -1836,8 +2088,13 @@ async fn main() {
                 }
                 draw_text(
                     if autotile {
-                        extension.as_ref().and_then(|a| a.material_for_tile(native_id)).map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
-                    } else { format!("Native ID {native_id}") },
+                        extension
+                            .as_ref()
+                            .and_then(|a| a.material_for_tile(native_id))
+                            .map_or_else(|| format!("Native ID {native_id}"), |m| m.name.clone())
+                    } else {
+                        format!("Native ID {native_id}")
+                    },
                     panel_x + 120.0,
                     top + 405.0,
                     18.0,
@@ -2634,8 +2891,12 @@ async fn main() {
                                 .is_some_and(|atlas| atlas.rect(base + 15).is_some())
                     });
                     let explicit = if autotile && (1..=2).contains(&layer) {
-                        extension.as_ref().and_then(|atlas| atlas.material_for_tile(native_id))
-                    } else { None };
+                        extension
+                            .as_ref()
+                            .and_then(|atlas| atlas.material_for_tile(native_id))
+                    } else {
+                        None
+                    };
                     if let Some(group) = explicit {
                         for cell in cells {
                             material::brush_variants(&mut doc, layer, cell, &group.variants, erase);
@@ -2669,7 +2930,15 @@ async fn main() {
         } else {
             last_brush = None;
         }
-        if !preview && button(panel_x + 8.0, top + 234.0, 154.0, "Animate tiles", animate_tiles) {
+        if !preview
+            && button(
+                panel_x + 8.0,
+                top + 234.0,
+                154.0,
+                "Animate tiles",
+                animate_tiles,
+            )
+        {
             animate_tiles = !animate_tiles;
             animation_start = get_time();
         }
@@ -2681,9 +2950,24 @@ async fn main() {
                 let sy = top + y as f32 * size;
 
                 let rect = Rect::new(sx, sy, size, size);
-                visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), u16::from(doc.get(p)), rect, tile_ticks);
+                visual_tile(
+                    &tex,
+                    extension.as_ref(),
+                    extension_tex.as_ref(),
+                    u16::from(doc.get(p)),
+                    rect,
+                    tile_ticks,
+                );
                 let id = doc.layer_tile(layer, p);
-                let drawn = layer != 0 && visual_tile(&tex, extension.as_ref(), extension_tex.as_ref(), id, rect, tile_ticks);
+                let drawn = layer != 0
+                    && visual_tile(
+                        &tex,
+                        extension.as_ref(),
+                        extension_tex.as_ref(),
+                        id,
+                        rect,
+                        tile_ticks,
+                    );
                 if layer != 0 && id != 0 && !drawn {
                     draw_rectangle(sx, sy, size, size, Color::new(0.1, 0.5, 0.5, 0.75));
                     if size >= 16.0 {
