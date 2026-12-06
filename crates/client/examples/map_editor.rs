@@ -90,7 +90,7 @@ fn workspace_preferences_path() -> PathBuf {
     root.join("subspace-eternal").join("map-editor-layout.txt")
 }
 
-fn parse_workspace_preferences(text: &str) -> Option<[f32; 19]> {
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 21]> {
     let mut values: Vec<f32> = text
         .split_whitespace()
         .map(str::parse)
@@ -111,7 +111,10 @@ fn parse_workspace_preferences(text: &str) -> Option<[f32; 19]> {
     if values.len() == 18 {
         values.push(402.0);
     }
-    let values: [f32; 19] = values.try_into().ok()?;
+    if values.len() == 19 {
+        values.extend([1.0, 1.0]);
+    }
+    let values: [f32; 21] = values.try_into().ok()?;
     let mut order = [values[14], values[15], values[16]];
     order.sort_by(f32::total_cmp);
     if order != [0.0, 1.0, 2.0] {
@@ -830,11 +833,13 @@ async fn main() {
     let mut navigator_floating = false;
     let mut navigator_position = vec2(180.0, 230.0);
     let mut navigator_move = None;
+    let mut layers_open = true;
     let mut layers_floating = false;
     let mut layers_position = vec2(150.0, 240.0);
     let mut layers_move = None;
     let mut layers_width = 402.0f32;
     let mut layers_resize = false;
+    let mut palette_open = true;
     let mut palette_floating = false;
     let mut palette_position = vec2(150.0, 360.0);
     let mut palette_move = None;
@@ -864,6 +869,8 @@ async fn main() {
         palette_position = vec2(values[12], values[13]);
         palette_pitch = values[17].clamp(20.0, 32.0);
         layers_width = values[18].clamp(402.0, 640.0);
+        palette_open = values[19] != 0.0;
+        layers_open = values[20] != 0.0;
         panel_order = [
             values[14] as usize,
             values[15] as usize,
@@ -3151,7 +3158,7 @@ async fn main() {
             && !layers_resize
         {
             let preferences = format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 u8::from(navigator_open),
                 navigator_width,
                 u8::from(navigator_floating),
@@ -3171,6 +3178,8 @@ async fn main() {
                 panel_order[2],
                 palette_pitch,
                 layers_width,
+                u8::from(palette_open),
+                u8::from(layers_open),
             );
             if preferences != saved_preferences {
                 if let Some(parent) = preferences_path.parent() {
@@ -3268,14 +3277,14 @@ async fn main() {
                 .rev()
                 .take_while(|&&id| id != 0)
                 .any(|&id| match id {
-                    1 if palette_floating && !focus_mode => Rect::new(
+                    1 if palette_open && palette_floating && !focus_mode => Rect::new(
                         palette_position.x,
                         palette_position.y,
                         palette_width,
                         palette_height,
                     )
                     .contains(vec2(mouse.0, mouse.1)),
-                    2 if layers_floating && !focus_mode => {
+                    2 if layers_open && layers_floating && !focus_mode => {
                         Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)
                             .contains(vec2(mouse.0, mouse.1))
                     }
@@ -3338,7 +3347,7 @@ async fn main() {
                     nav_size + 42.0,
                 )
             }),
-            (palette_floating && !preview && !focus_mode).then(|| {
+            (palette_open && palette_floating && !preview && !focus_mode).then(|| {
                 Rect::new(
                     palette_position.x,
                     palette_position.y,
@@ -3346,7 +3355,7 @@ async fn main() {
                     palette_height,
                 )
             }),
-            (layers_floating && !preview && !focus_mode)
+            (layers_open && layers_floating && !preview && !focus_mode)
                 .then(|| Rect::new(layers_position.x, layers_position.y, layers_width, 114.0)),
         ];
         let panel_owner = panel_order.iter().rev().copied().find(|&id| {
@@ -3372,7 +3381,7 @@ async fn main() {
             let header = Rect::new(
                 navigator_position.x - 5.0,
                 navigator_position.y - 24.0,
-                nav_size + 10.0,
+                (nav_size - 18.0).max(0.0),
                 24.0,
             );
             if desktop_menu.is_none()
@@ -3406,7 +3415,7 @@ async fn main() {
         } else {
             Rect::new(panel_x - reserved + 10.0, top + 4.0, nav_size, nav_size)
         };
-        let show_floating_palette = palette_floating && !preview && !focus_mode;
+        let show_floating_palette = palette_open && palette_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
             || !show_floating_palette
             || desktop_menu.is_some()
@@ -3442,7 +3451,12 @@ async fn main() {
                 .clamp(20.0, 32.0);
         }
         if show_floating_palette {
-            let header = Rect::new(palette_position.x, palette_position.y, palette_width, 26.0);
+            let header = Rect::new(
+                palette_position.x,
+                palette_position.y,
+                palette_width - 30.0,
+                26.0,
+            );
             if desktop_menu.is_none()
                 && panel_owner == Some(1)
                 && header.contains(vec2(mouse.0, mouse.1))
@@ -3472,7 +3486,7 @@ async fn main() {
                     palette_height,
                 )
                 .contains(vec2(mouse.0, mouse.1)));
-        let show_floating_layers = layers_floating && !preview && !focus_mode;
+        let show_floating_layers = layers_open && layers_floating && !preview && !focus_mode;
         if !is_mouse_button_down(MouseButton::Left)
             || !show_floating_layers
             || desktop_menu.is_some()
@@ -3510,7 +3524,7 @@ async fn main() {
             let header = Rect::new(
                 layers_position.x,
                 layers_position.y,
-                layers_width - 142.0,
+                layers_width - 172.0,
                 28.0,
             );
             if desktop_menu.is_none()
@@ -3874,13 +3888,29 @@ async fn main() {
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
-                5 => &["Extended Graphics", "Tileset art", "Eternal Objects"],
+                5 => &[
+                    "Navigator",
+                    "Tileset palette",
+                    "Layers",
+                    "Inspector",
+                    "Extended Graphics",
+                    "Tileset art",
+                    "Eternal Objects",
+                ],
                 _ => &["Keyboard shortcuts"],
             };
             let mx = 8.0 + menu as f32 * 76.0;
             draw_rectangle(mx, 77.0, 244.0, entries.len() as f32 * 32.0 + 8.0, PANEL);
             for (i, entry) in entries.iter().enumerate() {
-                if button(mx + 4.0, 81.0 + i as f32 * 32.0, 236.0, entry, false) {
+                let checked = menu == 5
+                    && match i {
+                        0 => navigator_open,
+                        1 => palette_open,
+                        2 => layers_open,
+                        3 => inspector_open,
+                        _ => false,
+                    };
+                if button(mx + 4.0, 81.0 + i as f32 * 32.0, 236.0, entry, checked) {
                     match (menu, i) {
                         (0, 0) if can_save && !preview => {
                             graphics.cancel_tools();
@@ -3936,6 +3966,8 @@ async fn main() {
                             layers_floating = false;
                             palette_floating = false;
                             palette_pitch = 20.0;
+                            palette_open = true;
+                            layers_open = true;
                             layers_width = 402.0;
                             panel_order = [0, 1, 2];
                             palette_position = vec2(150.0, 360.0);
@@ -3947,11 +3979,13 @@ async fn main() {
                         }
                         (2, 10) => {
                             layers_floating = !layers_floating;
+                            layers_open = true;
                             focus_mode = false;
                             inspector_open = true;
                         }
                         (2, 11) => {
                             palette_floating = !palette_floating;
+                            palette_open = true;
                             inspector_open = true;
                             focus_mode = false;
                         }
@@ -3964,12 +3998,34 @@ async fn main() {
                             anchor = None;
                             selection_start = None;
                         }
-                        (5, 0) if !preview => graphics.open = true,
-                        (5, 1) if !preview && can_save => {
+                        (5, 0) => {
+                            navigator_open = !navigator_open;
+                            focus_mode = false;
+                        }
+                        (5, 1) => {
+                            palette_open = !palette_open;
+                            focus_mode = false;
+                            if palette_open && !palette_floating {
+                                inspector_open = true;
+                            }
+                        }
+                        (5, 2) => {
+                            layers_open = !layers_open;
+                            focus_mode = false;
+                            if layers_open && !layers_floating {
+                                inspector_open = true;
+                            }
+                        }
+                        (5, 3) => {
+                            inspector_open = !inspector_open;
+                            focus_mode = false;
+                        }
+                        (5, 4) if !preview => graphics.open = true,
+                        (5, 5) if !preview && can_save => {
                             graphics.cancel_tools();
                             tileset_workspace = true;
                         }
-                        (5, 2) if !preview && can_save => {
+                        (5, 6) if !preview && can_save => {
                             graphics.cancel_tools();
                             object_placing = false;
                             object_workspace = true;
@@ -4405,7 +4461,7 @@ async fn main() {
                 }
             }};
         }
-        if show_inspector && (!palette_floating || preview) {
+        if show_inspector && (preview || (palette_open && !palette_floating)) {
             draw_tileset_palette!(panel_x, top, false, panel_owner.is_none());
         }
         macro_rules! draw_layers_panel {
@@ -4499,7 +4555,7 @@ async fn main() {
                 }
             }};
         }
-        if !preview && !layers_floating && show_inspector {
+        if !preview && layers_open && !layers_floating && show_inspector {
             draw_layers_panel!(panel_x, top, false, panel_owner.is_none());
         }
         if preview {
@@ -5925,6 +5981,16 @@ async fn main() {
             match id {
                 0 if show_navigator && navigator_floating && nav.w > 0.0 => {
                     draw_navigator_panel!();
+                    if panel_button(
+                        nav.x + nav.w - 24.0,
+                        nav.y - 24.0,
+                        28.0,
+                        "X",
+                        false,
+                        panel_owner == Some(0),
+                    ) {
+                        navigator_open = false;
+                    }
                     let color = if floating_resize_hover || navigator_resize {
                         GREEN
                     } else {
@@ -5946,8 +6012,18 @@ async fn main() {
                         palette_position.x,
                         palette_position.y + 28.0,
                         true,
-                        panel_owner == Some(1)
+                        panel_owner == Some(1) && !palette_resize
                     );
+                    if panel_button(
+                        palette_position.x + palette_width - 30.0,
+                        palette_position.y,
+                        28.0,
+                        "X",
+                        false,
+                        panel_owner == Some(1),
+                    ) {
+                        palette_open = false;
+                    }
                 }
                 2 if show_floating_layers => {
                     draw_layers_panel!(
@@ -5956,6 +6032,16 @@ async fn main() {
                         true,
                         panel_owner == Some(2) && !layers_resize
                     );
+                    if panel_button(
+                        layers_position.x + layers_width - 168.0,
+                        layers_position.y,
+                        28.0,
+                        "X",
+                        false,
+                        panel_owner == Some(2),
+                    ) {
+                        layers_open = false;
+                    }
                 }
                 _ => {}
             }
@@ -6071,6 +6157,7 @@ mod save_tests {
         assert_eq!(&full[14..17], &[0.0, 1.0, 2.0]);
         assert_eq!(full[17], 20.0);
         assert_eq!(full[18], 402.0);
+        assert_eq!(&full[19..], &[1.0, 1.0]);
         let stacked =
             parse_workspace_preferences("1 200 0 180 230 414 1 0 1 300 400 1 200 260 2 0 1")
                 .unwrap();
