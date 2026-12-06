@@ -44,6 +44,59 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     is_mouse_button_pressed(MouseButton::Left) && r.contains(vec2(mx, my))
 }
 
+// New-file saves only: never overwrite an existing arena or its artwork.
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn save_arena(doc: &Document, graphics: &mut graphics_browser::Browser, target: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    let mut snapshot = doc.clone();
+    let mut metadata = doc.metadata().clone();
+    // Other asset types are not yet packaged automatically; refuse to create
+    // a broken relative reference when exporting to another directory.
+    if !metadata.tileset.is_empty() || !metadata.objects.is_empty() {
+        let source_root = std::fs::canonicalize(if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root }).map_err(|e| e.to_string())?;
+        let dest_root = std::fs::canonicalize(target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."))).map_err(|e| e.to_string())?;
+        if source_root != dest_root {
+            return Err("Tileset/object dependencies must remain in the same directory until asset packaging is implemented".into());
+        }
+    }
+    let payload = graphics.arena_payload()?;
+    let sidecar = if payload.is_some() {
+        let path = target.with_extension("egfx");
+        metadata.graphics = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid EGFX filename")?.to_owned();
+        Some(path)
+    } else {
+        metadata.graphics.clear();
+        None
+    };
+    snapshot.update_metadata(metadata).map_err(str::to_owned)?;
+    let map = snapshot.encode_native();
+    if target.exists() {
+        return Err("Map output already exists; choose an unused filename".into());
+    }
+    if let (Some(path), Some(bytes)) = (&sidecar, &payload) {
+        write_new(path, bytes).map_err(|e| format!("EGFX save failed: {e}"))?;
+    }
+    if let Err(e) = write_new(target, &map) {
+        if let Some(path) = &sidecar {
+            if let Err(cleanup) = std::fs::remove_file(path) {
+                return Err(format!("Map save failed: {e}; new sidecar cleanup failed: {cleanup}"));
+            }
+        }
+        return Err(format!("Map save failed: {e}"));
+    }
+    graphics.mark_arena_saved();
+    Ok(())
+}
+
 fn conf() -> Conf {
     Conf {
         window_title: "Subspace Eternal | Map Engineering".into(),
@@ -254,6 +307,13 @@ async fn main() {
     let mut metadata_field = 0usize;
     let mut metadata_objects = String::new();
     let mut graphics = graphics_browser::Browser::default();
+    if !doc.metadata().graphics.is_empty() {
+        let path = asset_root.join(&doc.metadata().graphics);
+        status = match graphics.open_associated(&path) {
+            Ok(()) => format!("Loaded EGFX {}", path.display()),
+            Err(e) => format!("EGFX unavailable: {e}; recover package before saving"),
+        };
+    }
     loop {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let associated = &doc.metadata().tileset;
@@ -487,21 +547,17 @@ async fn main() {
             }
         }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview {
-            use std::io::Write;
             let legacy = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             let target = output.with_extension(if legacy { "lvl" } else { "elvl" });
-            let payload = if legacy {
-                doc.legacy_export()
+            let result = if legacy {
+                if graphics.has_graphics() {
+                    Err("Legacy LVL export would lose Extended Graphics; save ELVL instead".into())
+                } else {
+                    doc.legacy_export().map_err(str::to_owned).and_then(|bytes| write_new(&target, &bytes).map_err(|e| e.to_string()))
+                }
             } else {
-                Ok(doc.encode_native())
+                save_arena(&doc, &mut graphics, &target, &asset_root)
             };
-            let result = payload.map_err(std::io::Error::other).and_then(|payload| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)
-                    .and_then(|mut file| file.write_all(&payload))
-            });
             status = match result {
                 Ok(()) => format!("Saved {}", target.display()),
                 Err(e) => format!("Export failed: {e} (choose an unused output path)"),
