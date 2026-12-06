@@ -5,7 +5,6 @@ use sim::map::TileMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-
 /// A* over tiles, reusing its buffers between searches.
 pub struct Pathfinder {
     radius_px: i64,
@@ -163,7 +162,8 @@ mod tests {
         map.set_native_edge(512).unwrap();
         for y in 0..512 {
             if !(250..=260).contains(&y) {
-                map.set_native_collision(256, y, NativeCollision::SOLID).unwrap();
+                map.set_native_collision(256, y, NativeCollision::SOLID)
+                    .unwrap();
             }
         }
         let reach = Reach::build(&map, 14);
@@ -181,7 +181,9 @@ mod tests {
         }));
         let legacy = TileMap::empty();
         let legacy_reach = Reach::build(&legacy, 14);
-        assert!(path.find(&legacy, &legacy_reach, (600, 600), (610, 610)).is_some());
+        assert!(path
+            .find(&legacy, &legacy_reach, (600, 600), (610, 610))
+            .is_some());
     }
 
     use super::*;
