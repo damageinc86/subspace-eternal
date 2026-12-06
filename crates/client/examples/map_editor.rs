@@ -2166,7 +2166,7 @@ async fn main() {
                     1.0,
                     TEAL,
                 );
-                draw_text(path, 30.0, 119.0, 18.0, WHITE);
+                draw_text(path.as_str(), 30.0, 119.0, 18.0, WHITE);
                 if button(24.0, 146.0, 130.0, "Save As .elvl", false)
                     || is_key_pressed(KeyCode::Enter)
                 {
