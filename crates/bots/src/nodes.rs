@@ -73,8 +73,8 @@ pub(crate) fn fitting_tile(reach: &Reach, p: (i64, i64)) -> Option<(u16, u16)> {
     );
     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1), (-1, 0), (0, -1)] {
         let (x, y) = (tx + dx, ty + dy);
-        if (0..1024).contains(&x)
-            && (0..1024).contains(&y)
+        if (0..reach.edge() as i64).contains(&x)
+            && (0..reach.edge() as i64).contains(&y)
             && reach.area(x as u16, y as u16).is_some()
         {
             return Some((x as u16, y as u16));
@@ -449,7 +449,7 @@ pub fn roam(c: &mut Ctx) -> Status {
         for _ in 0..20 {
             let x = tx + (c.rng.next() % (2 * ROAM_TILES as u32 + 1)) as i64 - ROAM_TILES;
             let y = ty + (c.rng.next() % (2 * ROAM_TILES as u32 + 1)) as i64 - ROAM_TILES;
-            if !(0..1024).contains(&x) || !(0..1024).contains(&y) {
+            if !(0..c.world.map.edge()).contains(&x) || !(0..c.world.map.edge()).contains(&y) {
                 continue;
             }
             let g = (x * UNITS_PER_TILE, y * UNITS_PER_TILE);
