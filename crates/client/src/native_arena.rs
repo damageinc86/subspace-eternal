@@ -163,6 +163,11 @@ impl NativeArena {
     /// Supported native geometry and artwork may enter gameplay. Features
     /// without runtime semantics remain explicitly gated.
     pub fn check_playable(&self) -> Result<(), String> {
+        if self.atlas.as_ref().is_some_and(|atlas| {
+            self.document.used_tile_ids().any(|id| atlas.behaviors.contains_key(&id))
+        }) {
+            return Err("Advanced tile behaviors require game-mode runtime support".into());
+        }
         if self.document.entities().next().is_some() {
             return Err("Native entity gameplay is not yet supported".into());
         }
