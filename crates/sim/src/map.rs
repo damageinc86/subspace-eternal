@@ -282,7 +282,11 @@ impl TileMap {
             || self.is_solid(tx, ty),
             |mask| mask.pixel(x.rem_euclid(16) as usize, y.rem_euclid(16) as usize),
         );
-        solid || self.bricks.iter().any(|b| b.x == tx && b.y == ty && b.frequency != frequency)
+        solid
+            || self
+                .bricks
+                .iter()
+                .any(|b| b.x == tx && b.y == ty && b.frequency != frequency)
     }
 
     /// Whether the tile blocks ships. Outside the map is always solid.
@@ -338,18 +342,25 @@ mod tests {
         assert!(map.is_pixel_solid_for(64, 80, 0));
         let mut rows = [0; 16];
         rows[0] = 1;
-        map.set_native_collision(4, 5, NativeCollision(rows)).unwrap();
+        map.set_native_collision(4, 5, NativeCollision(rows))
+            .unwrap();
         assert!(map.has_native_collision());
         assert!(map.is_solid(4, 5));
         assert!(map.is_pixel_solid_for(64, 80, 0));
         assert!(!map.is_pixel_solid_for(65, 80, 0));
-        map.set_native_collision(4, 5, NativeCollision::PASSABLE).unwrap();
+        map.set_native_collision(4, 5, NativeCollision::PASSABLE)
+            .unwrap();
         assert!(!map.is_solid(4, 5));
         map.set_native_edge(512).unwrap();
         assert!(map.is_solid(512, 0));
         assert!(map.is_pixel_solid_for(8192, 0, 0));
-        assert!(map.set_native_collision(512, 0, NativeCollision::SOLID).is_err());
-        assert_eq!(NativeCollision(rows).union(NativeCollision::SOLID), NativeCollision::SOLID);
+        assert!(map
+            .set_native_collision(512, 0, NativeCollision::SOLID)
+            .is_err());
+        assert_eq!(
+            NativeCollision(rows).union(NativeCollision::SOLID),
+            NativeCollision::SOLID
+        );
     }
 
     #[test]
