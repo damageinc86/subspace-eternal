@@ -45,8 +45,14 @@ fn main() {
         ("shrtfont.png", "shrtfont.png"),
         ("hugefont.png", "hugefont.png"),
         ("raptor_hangar_silver.png", "Raptor_Hangar_Silver_Large.png"),
-        ("raptor_hangar_green.png", "Raptor_Hangar_Neon_Green_Large.png"),
-        ("raptor_hangar_gold.png", "Raptor_Hangar_Gold_Large_Sheet.png"),
+        (
+            "raptor_hangar_green.png",
+            "Raptor_Hangar_Neon_Green_Large.png",
+        ),
+        (
+            "raptor_hangar_gold.png",
+            "Raptor_Hangar_Gold_Large_Sheet.png",
+        ),
         ("raptor_hangar_violet.png", "Raptor_Hangar_Violet_Large.png"),
         (
             "raptor_hangar_orange.png",
