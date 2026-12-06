@@ -4047,7 +4047,11 @@ async fn main() {
                     panel_x + 194.0,
                     top + 470.0,
                     180.0,
-                    &if entity_team == u16::MAX { "Any frequency".to_owned() } else { format!("Team {entity_team}") },
+                    &if entity_team == u16::MAX {
+                        "Any frequency".to_owned()
+                    } else {
+                        format!("Team {entity_team}")
+                    },
                     false,
                 ) {
                     entity_team = match entity_team { u16::MAX => 0, 0..=7 => entity_team + 1, _ => u16::MAX };
