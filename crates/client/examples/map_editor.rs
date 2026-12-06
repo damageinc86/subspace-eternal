@@ -47,14 +47,20 @@ const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 // Preferences are separate from arena files and never modify map contents.
 // Use the Windows common file dialog without adding a GUI dependency.
 #[cfg(target_os = "windows")]
-fn browse_save_path(initial: &str) -> Result<Option<String>, String> {
+fn browse_map_path(initial: &str, save: bool) -> Result<Option<String>, String> {
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.SaveFileDialog
-$d.Filter = 'Eternal arena (*.elvl)|*.elvl'
-$d.DefaultExt = 'elvl'
-$d.AddExtension = $true
-$d.OverwritePrompt = $true
+if ($env:ETERNAL_DIALOG_SAVE -eq '1') {
+    $d = New-Object System.Windows.Forms.SaveFileDialog
+    $d.Filter = 'Eternal arena (*.elvl)|*.elvl'
+    $d.DefaultExt = 'elvl'
+    $d.AddExtension = $true
+    $d.OverwritePrompt = $true
+} else {
+    $d = New-Object System.Windows.Forms.OpenFileDialog
+    $d.Filter = 'Arena maps (*.lvl;*.elvl;*.elv)|*.lvl;*.elvl;*.elv'
+    $d.CheckFileExists = $true
+}
 $d.FileName = $env:ETERNAL_INITIAL_FILE
 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -64,6 +70,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
         .env("ETERNAL_INITIAL_FILE", initial)
+        .env("ETERNAL_DIALOG_SAVE", if save { "1" } else { "0" })
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
@@ -753,6 +760,7 @@ async fn main() {
         Option<PathBuf>,
     );
     let mut previous_doc: Option<StoredArena> = None;
+    let mut open_request = false;
     let mut close_secondary = false;
     let mut close_active = false;
     let mut exit_requested = false;
@@ -890,6 +898,98 @@ async fn main() {
     let mut initial_asset_load = true;
     prevent_quit();
     loop {
+        if open_request {
+            open_request = false;
+            if previous_doc.is_some() {
+                status = "Close one map before opening another".into();
+            } else {
+                #[cfg(target_os = "windows")]
+                match browse_map_path("", false) {
+                    Ok(Some(path)) => {
+                        let path = PathBuf::from(path);
+                        let result = std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                let native = bytes.starts_with(b"ELV\0")
+                                    || path.extension().is_some_and(|e| {
+                                        e.eq_ignore_ascii_case("elvl")
+                                            || e.eq_ignore_ascii_case("elv")
+                                    });
+                                let parsed = if native {
+                                    Document::parse_native(&bytes)
+                                } else {
+                                    Document::parse(&bytes)
+                                };
+                                parsed.map(|map| (map, native)).map_err(|e| e.to_string())
+                            });
+                        match result {
+                            Ok((map, native)) => {
+                                doc.end_stroke();
+                                previous_view = (origin, size);
+                                previous_saved_map = std::mem::take(&mut saved_map);
+                                previous_saved_assets = std::mem::replace(
+                                    &mut saved_assets,
+                                    AssetSnapshot::capture(
+                                        None,
+                                        &graphics_browser::Browser::default(),
+                                    ),
+                                );
+                                previous_doc = Some((
+                                    doc,
+                                    tex.clone(),
+                                    can_save,
+                                    asset_root.clone(),
+                                    std::mem::take(&mut graphics),
+                                    extension.take(),
+                                    extension_tex.take(),
+                                    loaded_path.take(),
+                                    extension_override.take(),
+                                    std::mem::take(&mut tileset_history),
+                                    legacy_source.take(),
+                                    native_source.take(),
+                                ));
+                                doc = map;
+                                asset_root = path
+                                    .parent()
+                                    .unwrap_or_else(|| std::path::Path::new("."))
+                                    .to_path_buf();
+                                if native {
+                                    native_source = Some(path.clone());
+                                } else {
+                                    legacy_source = Some(path.clone());
+                                }
+                                saved_map = doc.encode_native();
+                                tex = texture(&doc.encode());
+                                can_save = true;
+                                origin = (0, 0);
+                                size = 16.0;
+                                navigator_texture = None;
+                                navigation_texture = None;
+                                validation_report = None;
+                                anchor = None;
+                                brush_active = false;
+                                last_brush = None;
+                                initial_asset_load = true;
+                                status = format!("Opened {}", path.display());
+                                if !doc.metadata().graphics.is_empty() {
+                                    let associated = asset_root.join(&doc.metadata().graphics);
+                                    if let Err(e) = graphics.open_associated(&associated) {
+                                        status = format!("EGFX unavailable: {e}");
+                                    }
+                                }
+                            }
+                            Err(e) => status = format!("Open failed: {e}"),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => status = format!("File dialog failed: {e}"),
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    status = "Native Open is currently Windows-only".into();
+                }
+            }
+        }
         if is_quit_requested() {
             exit_requested = true;
         }
@@ -2387,6 +2487,11 @@ async fn main() {
                 doc.redo();
             }
         }
+        if ctrl && is_key_pressed(KeyCode::O) && !preview && !file_menu_open {
+            open_request = true;
+            next_frame().await;
+            continue;
+        }
         if ctrl && is_key_pressed(KeyCode::S) && can_save && !preview && !file_menu_open {
             if is_key_down(KeyCode::LeftShift)
                 || is_key_down(KeyCode::RightShift)
@@ -2799,7 +2904,7 @@ async fn main() {
                 draw_text(path.as_str(), 30.0, 119.0, 18.0, WHITE);
                 #[cfg(target_os = "windows")]
                 if button(274.0, 146.0, 120.0, "Browse...", false) {
-                    match browse_save_path(path) {
+                    match browse_map_path(path, true) {
                         Ok(Some(chosen)) => *path = chosen,
                         Ok(None) => {}
                         Err(e) => status = format!("File dialog failed: {e}"),
@@ -3400,6 +3505,7 @@ async fn main() {
                     "Close other map",
                     "Close current map",
                     "Exit editor",
+                    "Open map...",
                 ],
                 1 => &["Undo", "Redo"],
                 2 => &[
@@ -3436,6 +3542,9 @@ async fn main() {
                         }
                         (0, 3) => {
                             exit_requested = true;
+                        }
+                        (0, 4) if !preview => {
+                            open_request = true;
                         }
                         (1, 0) if !preview => {
                             if graphics.editing || graphics.placing {
