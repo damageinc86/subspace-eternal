@@ -3720,53 +3720,52 @@ async fn main() {
             || other_tab_clicked.is_some()
             || switch_after_close)
             && !preview
+            && !previous_doc.is_empty()
         {
-            if !previous_doc.is_empty() {
-                let index = other_tab_clicked.unwrap_or(0).min(previous_doc.len() - 1);
-                let (other, map, assets, view) = previous_doc.remove(index);
-                workspace_changed = true;
-                let (
-                    other_doc,
-                    other_tex,
-                    other_save,
-                    other_root,
-                    other_graphics,
-                    other_extension,
-                    other_extension_tex,
-                    other_loaded_path,
-                    other_override,
-                    other_tileset_history,
-                    other_legacy_source,
-                    other_native_source,
-                ) = other;
-                previous_doc.push((
-                    (
-                        std::mem::replace(&mut doc, other_doc),
-                        std::mem::replace(&mut tex, other_tex),
-                        std::mem::replace(&mut can_save, other_save),
-                        std::mem::replace(&mut asset_root, other_root),
-                        std::mem::replace(&mut graphics, other_graphics),
-                        std::mem::replace(&mut extension, other_extension),
-                        std::mem::replace(&mut extension_tex, other_extension_tex),
-                        std::mem::replace(&mut loaded_path, other_loaded_path),
-                        std::mem::replace(&mut extension_override, other_override),
-                        std::mem::replace(&mut tileset_history, other_tileset_history),
-                        std::mem::replace(&mut legacy_source, other_legacy_source),
-                        std::mem::replace(&mut native_source, other_native_source),
-                    ),
-                    std::mem::replace(&mut saved_map, map),
-                    std::mem::replace(&mut saved_assets, assets),
-                    (
-                        std::mem::replace(&mut origin, view.0),
-                        std::mem::replace(&mut size, view.1),
-                    ),
-                ));
-                anchor = None;
-                if switch_after_close {
-                    previous_doc.pop();
-                    switch_after_close = false;
-                    status = "Map closed".into();
-                }
+            let index = other_tab_clicked.unwrap_or(0).min(previous_doc.len() - 1);
+            let (other, map, assets, view) = previous_doc.remove(index);
+            workspace_changed = true;
+            let (
+                other_doc,
+                other_tex,
+                other_save,
+                other_root,
+                other_graphics,
+                other_extension,
+                other_extension_tex,
+                other_loaded_path,
+                other_override,
+                other_tileset_history,
+                other_legacy_source,
+                other_native_source,
+            ) = other;
+            previous_doc.push((
+                (
+                    std::mem::replace(&mut doc, other_doc),
+                    std::mem::replace(&mut tex, other_tex),
+                    std::mem::replace(&mut can_save, other_save),
+                    std::mem::replace(&mut asset_root, other_root),
+                    std::mem::replace(&mut graphics, other_graphics),
+                    std::mem::replace(&mut extension, other_extension),
+                    std::mem::replace(&mut extension_tex, other_extension_tex),
+                    std::mem::replace(&mut loaded_path, other_loaded_path),
+                    std::mem::replace(&mut extension_override, other_override),
+                    std::mem::replace(&mut tileset_history, other_tileset_history),
+                    std::mem::replace(&mut legacy_source, other_legacy_source),
+                    std::mem::replace(&mut native_source, other_native_source),
+                ),
+                std::mem::replace(&mut saved_map, map),
+                std::mem::replace(&mut saved_assets, assets),
+                (
+                    std::mem::replace(&mut origin, view.0),
+                    std::mem::replace(&mut size, view.1),
+                ),
+            ));
+            anchor = None;
+            if switch_after_close {
+                previous_doc.pop();
+                switch_after_close = false;
+                status = "Map closed".into();
             }
         }
         if button(298.0, 86.0, 100.0, "Generate", preview) && can_save {
