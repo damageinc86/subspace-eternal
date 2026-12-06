@@ -47,6 +47,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
       - run: cargo test -p client --example map_editor
+        env:
+          REQUIRE_EDITOR_BITMAP_FONTS: ${{ env.ART_TOKEN != '' }}
       # Every push to main also builds the downloadable zips (kept 30 days),
       # so Claude can hand them to the owner directly.
       - name: Build test zip
