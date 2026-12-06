@@ -47,7 +47,10 @@ fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
 // New-file saves only: never overwrite an existing arena or its artwork.
 fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
     if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(path);
@@ -70,8 +73,15 @@ fn save_arena(
             std::path::Path::new(".")
         } else {
             root
-        }).map_err(|e| e.to_string())?;
-        let dest_root = std::fs::canonicalize(target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."))).map_err(|e| e.to_string())?;
+        })
+        .map_err(|e| e.to_string())?;
+        let dest_root = std::fs::canonicalize(
+            target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new(".")),
+        )
+        .map_err(|e| e.to_string())?;
         if source_root != dest_root {
             return Err("Object dependencies must remain in the same directory until asset packaging is implemented".into());
         }
@@ -79,29 +89,46 @@ fn save_arena(
     let mut sidecars = Vec::new();
     if let Some(bytes) = graphics.arena_payload()? {
         let path = target.with_extension("egfx");
-        metadata.graphics = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid EGFX filename")?.to_owned();
+        metadata.graphics = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid EGFX filename")?
+            .to_owned();
         sidecars.push((path, bytes));
     } else {
         metadata.graphics.clear();
     }
     let has_extended_ids = doc.used_tile_ids().any(|id| id >= tileset::FIRST_NATIVE);
     if let Some(atlas) = atlas {
-        if doc.used_tile_ids().any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none()) {
+        if doc
+            .used_tile_ids()
+            .any(|id| id >= tileset::FIRST_NATIVE && atlas.rect(id).is_none())
+        {
             return Err("Map uses extended tile IDs missing from the loaded tileset".into());
         }
         if atlas.requires_etz(doc.used_tile_ids()) {
             let path = target.with_extension("etz");
-            metadata.tileset = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid ETZ filename")?.to_owned();
+            metadata.tileset = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid ETZ filename")?
+                .to_owned();
             sidecars.push((path, atlas.encode().map_err(str::to_owned)?));
         } else if !atlas.base_bmp.is_empty() {
             let path = target.with_extension("bmp");
-            metadata.tileset = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid BMP filename")?.to_owned();
+            metadata.tileset = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid BMP filename")?
+                .to_owned();
             sidecars.push((path, atlas.base_bmp.clone()));
         } else {
             metadata.tileset.clear();
         }
     } else if has_extended_ids || !metadata.tileset.is_empty() {
-        return Err("Required tileset unavailable; load the correct BMP or ETZ before saving".into());
+        return Err(
+            "Required tileset unavailable; load the correct BMP or ETZ before saving".into(),
+        );
     }
     snapshot.update_metadata(metadata).map_err(str::to_owned)?;
     sidecars.push((target.to_path_buf(), snapshot.encode_native()));
@@ -117,7 +144,11 @@ fn save_arena(
                     failures.push(cleanup.to_string());
                 }
             }
-            return Err(format!("Save failed at {}: {e}; cleanup errors: {}", path.display(), failures.join("; ")));
+            return Err(format!(
+                "Save failed at {}: {e}; cleanup errors: {}",
+                path.display(),
+                failures.join("; ")
+            ));
         }
         written.push(path);
     }
@@ -363,13 +394,15 @@ async fn main() {
                 match std::fs::read(path)
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| {
-                        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
+                        if path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("bmp"))
+                        {
                             tileset::Extension::from_bmp(bytes).map_err(str::to_owned)
                         } else {
                             tileset::Extension::parse(&bytes).map_err(str::to_owned)
                         }
-                    })
-                {
+                    }) {
                     Ok(atlas) => {
                         if !atlas.base_bmp.is_empty() {
                             tex = texture(&atlas.base_bmp);
@@ -661,13 +694,23 @@ async fn main() {
             let result = if legacy {
                 if graphics.has_graphics() {
                     Err("Legacy LVL export would lose Extended Graphics; save ELVL instead".into())
-                } else if extension.as_ref().is_some_and(|atlas| atlas.requires_etz(doc.used_tile_ids()) || !atlas.base_bmp.is_empty()) {
+                } else if extension.as_ref().is_some_and(|atlas| {
+                    atlas.requires_etz(doc.used_tile_ids()) || !atlas.base_bmp.is_empty()
+                }) {
                     Err("Legacy LVL export would lose associated tileset artwork or properties; save ELVL instead".into())
                 } else {
-                    doc.legacy_export().map_err(str::to_owned).and_then(|bytes| write_new(&target, &bytes).map_err(|e| e.to_string()))
+                    doc.legacy_export()
+                        .map_err(str::to_owned)
+                        .and_then(|bytes| write_new(&target, &bytes).map_err(|e| e.to_string()))
                 }
             } else {
-                save_arena(&doc, &mut graphics, extension.as_ref(), &target, &asset_root)
+                save_arena(
+                    &doc,
+                    &mut graphics,
+                    extension.as_ref(),
+                    &target,
+                    &asset_root,
+                )
             };
             status = match result {
                 Ok(()) => format!("Saved {}", target.display()),
