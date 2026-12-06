@@ -4,6 +4,8 @@
 mod art;
 #[path = "map_editor/blueprint.rs"]
 mod blueprint;
+#[path = "map_editor/collision.rs"]
+mod collision;
 #[path = "map_editor/document.rs"]
 mod document;
 #[path = "map_editor/egfx.rs"]
@@ -2968,6 +2970,20 @@ async fn main() {
         {
             animate_tiles = !animate_tiles;
             animation_start = get_time();
+        }
+        if !preview && button(panel_x + 168.0, top + 234.0, 110.0, "Check collision", false) {
+            status = if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                "Collision check requires the associated tileset".into()
+            } else {
+                match collision::compile(&doc, extension.as_ref()) {
+                    Ok(map) => {
+                        let edge = i64::from(doc.edge());
+                        let blocked = (0..edge).map(|y| (0..edge).filter(|&x| map.is_solid(x, y)).count()).sum::<usize>();
+                        format!("Collision check: {blocked} potentially blocked cells; conservative tile-level count")
+                    }
+                    Err(e) => format!("Collision check failed: {e}"),
+                }
+            };
         }
         let tile_ticks = animate_tiles.then(|| ((get_time() - animation_start) * 100.0) as u64);
         for y in 0..rows {
