@@ -432,6 +432,9 @@ async fn main() {
     let mut animation_open = false;
     let mut material_open = false;
     let mut collision_open = false;
+    let mut behavior_open = false;
+    let mut behavior_fields = [String::new(), String::new(), String::new(), String::new()];
+    let mut behavior_focus = 0usize;
     let mut collision_draft = tileset::CollisionMask::default();
     let mut material_id = 1u16;
     let mut material_name = String::new();
@@ -691,6 +694,7 @@ async fn main() {
                             || !atlas.animations.is_empty()
                             || !atlas.materials.is_empty()
                             || !atlas.collision_masks.is_empty()
+                            || !atlas.behaviors.is_empty()
                     }) {
                         return Err("Save the current library and open a new arena to load a replacement extended atlas".into());
                     }
@@ -890,6 +894,65 @@ async fn main() {
                 WHITE,
             );
             draw_text(status.as_str(), 24.0, screen_height() - 34.0, 17.0, GREEN);
+            next_frame().await;
+            continue;
+        }
+        if behavior_open {
+            clear_background(PANEL);
+            draw_text("EXTENDED TILESET / ADVANCED BEHAVIOR", 24.0, 40.0, 27.0, GREEN);
+            draw_text(format!("Tile {} | future game-mode properties", tile_properties_id), 24.0, 75.0, 20.0, WHITE);
+            let names = ["Damage (energy points/second)", "Velocity retention (0-1000; 1000 = unchanged)", "Team restriction (blank = none; 0-9999)", "Destructible HP (0 = indestructible)"];
+            if is_key_pressed(KeyCode::Tab) {
+                behavior_focus = (behavior_focus + 1) % behavior_fields.len();
+            }
+            let (mx, my) = mouse_position();
+            for (i, value) in behavior_fields.iter_mut().enumerate() {
+                let y = 102.0 + i as f32 * 60.0;
+                let rect = Rect::new(24.0, y + 21.0, 300.0, 28.0);
+                if is_mouse_button_pressed(MouseButton::Left) && rect.contains(vec2(mx, my)) {
+                    behavior_focus = i;
+                }
+                if behavior_focus == i {
+                    while let Some(ch) = get_char_pressed() {
+                        if ch.is_ascii_digit() && value.len() < 5 { value.push(ch); }
+                    }
+                    if is_key_pressed(KeyCode::Backspace) { value.pop(); }
+                }
+                draw_text(names[i], 24.0, y + 15.0, 18.0, GREEN);
+                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, if behavior_focus == i { 2.0 } else { 1.0 }, GRAY);
+                draw_text(value, rect.x + 5.0, rect.y + 20.0, 20.0, WHITE);
+            }
+            if button(24.0, 352.0, 110.0, "Reset", false) {
+                behavior_fields = ["0".into(), "1000".into(), String::new(), "0".into()];
+            }
+            if button(144.0, 352.0, 100.0, "Cancel", false) || is_key_pressed(KeyCode::Escape) {
+                behavior_open = false;
+            } else if button(254.0, 352.0, 100.0, "Apply", false) || is_key_pressed(KeyCode::Enter) {
+                let parsed = (|| -> Result<tileset::Behavior, &'static str> {
+                    let number = |i: usize| behavior_fields[i].parse::<u16>().map_err(|_| "Enter whole numbers from 0 to 65535");
+                    Ok(tileset::Behavior {
+                        damage_per_second: number(0)?,
+                        drag_per_mille: number(1)?,
+                        team: if behavior_fields[2].is_empty() { None } else { Some(number(2)?) },
+                        destructible_hp: number(3)?,
+                    })
+                })();
+                let result = parsed.and_then(|draft| {
+                    if extension.is_none() && !doc.metadata().tileset.is_empty() {
+                        return Err("Load associated tileset first");
+                    }
+                    tileset_history.behavior(extension.get_or_insert_with(tileset::Extension::default), tile_properties_id, draft)
+                });
+                match result {
+                    Ok(()) => {
+                        status = "Advanced behavior saved; runtime support pending".into();
+                        behavior_open = false;
+                    }
+                    Err(e) => status = e.into(),
+                }
+            }
+            draw_text("Authoring only. Arenas using these overrides cannot enter gameplay yet.", 24.0, 408.0, 17.0, LIGHTGRAY);
+            draw_text(&status, 24.0, 435.0, 17.0, GREEN);
             next_frame().await;
             continue;
         }
@@ -1471,6 +1534,19 @@ async fn main() {
                 19.0,
                 WHITE,
             );
+            if button(24.0, 370.0, 210.0, "Advanced behavior", false) {
+                let b = extension.as_ref().and_then(|a| a.behaviors.get(&tile_properties_id)).copied().unwrap_or_default();
+                behavior_fields = [
+                    b.damage_per_second.to_string(),
+                    b.drag_per_mille.to_string(),
+                    b.team.map_or_else(String::new, |t| t.to_string()),
+                    b.destructible_hp.to_string(),
+                ];
+                behavior_focus = 0;
+                behavior_open = true;
+                next_frame().await;
+                continue;
+            }
             if button(565.0, 336.0, 156.0, "Collision shape", false) {
                 collision_draft = extension
                     .as_ref()
@@ -1532,18 +1608,18 @@ async fn main() {
             draw_text(
                 "Properties apply to every instance of the tile ID in this arena.",
                 24.0,
-                400.0,
-                17.0,
-                LIGHTGRAY,
-            );
-            draw_text(
-                "Collision and rendering order are authoring data until engine integration.",
-                24.0,
                 425.0,
                 17.0,
                 LIGHTGRAY,
             );
-            draw_text(status.as_str(), 24.0, 463.0, 17.0, GREEN);
+            draw_text(
+                "Advanced behaviors are authoring data until game-mode integration.",
+                24.0,
+                450.0,
+                17.0,
+                LIGHTGRAY,
+            );
+            draw_text(status.as_str(), 24.0, 480.0, 17.0, GREEN);
             next_frame().await;
             continue;
         }
