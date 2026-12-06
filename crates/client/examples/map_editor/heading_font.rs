@@ -163,6 +163,10 @@ impl Headings {
         Self { sheets }
     }
 
+    pub fn loaded_count(&self) -> usize {
+        self.sheets.iter().flatten().count()
+    }
+
     /// The sheets were enlarged by 3x. Use whole native-pixel scales only.
     /// The caller supplies a bounded rectangle so headings cannot overlap controls.
     pub fn draw(&self, text: &str, rect: Rect, tone: HeadingTone) -> bool {
