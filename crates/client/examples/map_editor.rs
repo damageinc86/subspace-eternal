@@ -365,7 +365,45 @@ fn tool_button(
             draw_line(cx - 7.0, cy + 7.0, cx - 3.0, cy + 6.0, 1.0, color);
         }
         1 => draw_line(cx - 7.0, cy + 6.0, cx + 7.0, cy - 6.0, 2.0, color),
-        2 | 5 => draw_rectangle_lines(cx - 7.0, cy - 6.0, 14.0, 12.0, 1.5, color),
+        2 => draw_rectangle_lines(cx - 7.0, cy - 6.0, 14.0, 12.0, 1.5, color),
+        5 => {
+            for offset in [-7.0, -2.0, 3.0] {
+                draw_line(
+                    cx + offset,
+                    cy - 6.0,
+                    cx + offset + 3.0,
+                    cy - 6.0,
+                    1.5,
+                    color,
+                );
+                draw_line(
+                    cx + offset,
+                    cy + 6.0,
+                    cx + offset + 3.0,
+                    cy + 6.0,
+                    1.5,
+                    color,
+                );
+            }
+            for offset in [-6.0, -1.5, 3.0] {
+                draw_line(
+                    cx - 7.0,
+                    cy + offset,
+                    cx - 7.0,
+                    cy + offset + 3.0,
+                    1.5,
+                    color,
+                );
+                draw_line(
+                    cx + 6.0,
+                    cy + offset,
+                    cx + 6.0,
+                    cy + offset + 3.0,
+                    1.5,
+                    color,
+                );
+            }
+        }
         3 => {
             draw_line(cx, cy - 7.0, cx - 7.0, cy, 2.0, color);
             draw_line(cx - 7.0, cy, cx, cy + 6.0, 2.0, color);
@@ -3494,7 +3532,7 @@ async fn main() {
             screen_width()
         };
         let panel_width = (screen_width() - panel_x - 8.0).max(0.0);
-        let graphics_dock_top = top + 464.0;
+        let graphics_dock_top = top + 474.0;
         let show_graphics_dock = show_inspector
             && !preview
             && !graphics.editing
@@ -3504,6 +3542,8 @@ async fn main() {
         let navigator_dock_extent =
             (navigator_width - 20.0).min(screen_height() - navigator_dock_top - 92.0);
         let navigator_in_inspector = show_graphics_dock && navigator_dock_extent >= 100.0;
+        let navigator_dock_x = panel_x + (panel_width - navigator_dock_extent) * 0.5;
+        let graphics_toolbar_space = if show_graphics_dock { 153.0 } else { 0.0 };
         let divider_x = panel_x - navigator_width.min((panel_x - left - 120.0).max(0.0));
         let divider_hover = show_navigator
             && !navigator_floating
@@ -3571,7 +3611,7 @@ async fn main() {
                 (show_navigator && !navigator_floating).then(|| {
                     if navigator_in_inspector {
                         Rect::new(
-                            panel_x + 5.0,
+                            navigator_dock_x - 5.0,
                             navigator_dock_top,
                             navigator_dock_extent + 10.0,
                             24.0,
@@ -3588,7 +3628,7 @@ async fn main() {
                 (show_inspector && palette_open && !palette_floating)
                     .then(|| Rect::new(panel_x + 4.0, top - 28.0, 392.0, 26.0)),
                 (show_inspector && layers_open && !layers_floating)
-                    .then(|| Rect::new(panel_x + 4.0, top, 122.0, 30.0)),
+                    .then(|| Rect::new(panel_x + 4.0, top + 346.0, 260.0, 28.0)),
             ];
             if let Some(id) = docked_headers
                 .iter()
@@ -3790,7 +3830,7 @@ async fn main() {
             )
         } else if navigator_in_inspector {
             Rect::new(
-                panel_x + 10.0,
+                navigator_dock_x,
                 navigator_dock_top + 24.0,
                 nav_size,
                 nav_size,
@@ -4592,7 +4632,11 @@ async fn main() {
         }
         let clicked = is_mouse_button_pressed(MouseButton::Left) && !inspector_resize;
         let mut workspace_changed = false;
-        if button(8.0, 86.0, 65.0, "New", false) && !preview {
+        let toolbar_scale =
+            ((screen_width() - 8.0) / (1274.0 - graphics_toolbar_space)).clamp(0.3, 1.0);
+        let toolbar_button =
+            |x, w, label, active| button(x * toolbar_scale, 86.0, w * toolbar_scale, label, active);
+        if toolbar_button(8.0, 65.0, "New", false) && !preview {
             workspace_changed = true;
             let dirty = doc.encode_native() != saved_map
                 || AssetSnapshot::capture(extension.as_ref(), &graphics) != saved_assets;
@@ -4634,7 +4678,7 @@ async fn main() {
             size = 16.0;
             anchor = None;
         }
-        if button(78.0, 86.0, 110.0, "Canvas size", false) && !preview {
+        if toolbar_button(78.0, 110.0, "Canvas size", false) && !preview {
             workspace_changed = true;
             let edge = if doc.edge() == 512 { 1024 } else { 512 };
             status = match doc.resize(edge) {
@@ -4643,7 +4687,7 @@ async fn main() {
             };
             anchor = None;
         }
-        if (button(193.0, 86.0, 100.0, "Other map", false)
+        if (toolbar_button(193.0, 100.0, "Other map", false)
             || other_tab_clicked.is_some()
             || switch_after_close)
             && !preview
@@ -4712,30 +4756,30 @@ async fn main() {
                 active_tab = next_tab;
             }
         }
-        if button(298.0, 86.0, 100.0, "Generate", preview) && can_save {
+        if toolbar_button(298.0, 100.0, "Generate", preview) && can_save {
             preview = true;
             generated = None;
             refinement_original = None;
             anchor = None;
         }
-        if button(403.0, 86.0, 65.0, "Grid", grid) {
+        if toolbar_button(403.0, 65.0, "Grid", grid) {
             grid = !grid;
         }
-        if button(473.0, 86.0, 65.0, "Undo", false) && !preview {
+        if toolbar_button(473.0, 65.0, "Undo", false) && !preview {
             if graphics.editing || graphics.placing {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
-        if button(543.0, 86.0, 65.0, "Redo", false) && !preview {
+        if toolbar_button(543.0, 65.0, "Redo", false) && !preview {
             if graphics.editing || graphics.placing {
                 graphics.redo();
             } else {
                 doc.redo();
             }
         }
-        if button(613.0, 86.0, 115.0, "Properties", false) && !preview && can_save {
+        if toolbar_button(613.0, 115.0, "Properties", false) && !preview && can_save {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -4746,7 +4790,10 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(1029.0, 86.0, 110.0, "Tileset art", false) && !preview && can_save {
+        if toolbar_button(1029.0 - graphics_toolbar_space, 110.0, "Tileset art", false)
+            && !preview
+            && can_save
+        {
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -4755,7 +4802,14 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if button(886.0, 86.0, 138.0, "Tile properties", false) && !preview && can_save {
+        if toolbar_button(
+            886.0 - graphics_toolbar_space,
+            138.0,
+            "Tile properties",
+            false,
+        ) && !preview
+            && can_save
+        {
             let id = if layer == 0 {
                 u16::from(selected)
             } else {
@@ -5037,18 +5091,20 @@ async fn main() {
                     draw_rectangle(panel_x, top + 306.0, extent, 114.0, PANEL);
                     draw_rectangle_lines(panel_x, top + 306.0, extent, 114.0, 1.0, EDGE);
                 }
-                draw_rectangle(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, CHROME);
-                draw_rectangle_lines(panel_x + 4.0, top + 346.0, extent - 4.0, 72.0, 1.0, EDGE);
-                let header_y = if $floating { top + 306.0 } else { top };
+                let rows_y = top + if $floating { 346.0 } else { 374.0 };
+                let rows_h = if $floating { 72.0 } else { 60.0 };
+                draw_rectangle(panel_x + 4.0, rows_y, extent - 4.0, rows_h, CHROME);
+                draw_rectangle_lines(panel_x + 4.0, rows_y, extent - 4.0, rows_h, 1.0, EDGE);
+                let header_y = top + if $floating { 306.0 } else { 346.0 };
                 draw_panel_header(
                     &headings,
                     "LAYERS",
                     Rect::new(panel_x, header_y, extent, 28.0),
-                    if $floating { 172.0 } else { 280.0 },
+                    if $floating { 172.0 } else { 130.0 },
                 );
                 if button(
                     panel_x + 274.0 + extra,
-                    if $floating { top + 306.0 } else { top + 2.0 },
+                    header_y,
                     122.0,
                     "Composite",
                     composite_layers,
@@ -5060,7 +5116,7 @@ async fn main() {
                     .enumerate()
                 {
                     let x = panel_x + 8.0 + i as f32 * stride;
-                    let y = top + 352.0;
+                    let y = rows_y + if $floating { 6.0 } else { 2.0 };
                     if button(x, y, 26.0, "", visible_layers[i]) {
                         visible_layers[i] = !visible_layers[i];
                     }
@@ -5077,19 +5133,14 @@ async fn main() {
                     }
                 }
                 if layer != 0 {
-                    if button(panel_x + 8.0, top + 386.0, 50.0, "-", false) {
+                    let y = rows_y + if $floating { 40.0 } else { 32.0 };
+                    if button(panel_x + 8.0, y, 50.0, "-", false) {
                         native_id = native_id.saturating_sub(1).max(1);
                     }
-                    if button(panel_x + 62.0, top + 386.0, 50.0, "+", false) {
+                    if button(panel_x + 62.0, y, 50.0, "+", false) {
                         native_id = native_id.saturating_add(1);
                     }
-                    if button(
-                        panel_x + 275.0 + extra,
-                        top + 386.0,
-                        110.0,
-                        "Auto NESW",
-                        autotile,
-                    ) {
+                    if button(panel_x + 275.0 + extra, y, 110.0, "Auto NESW", autotile) {
                         autotile = !autotile;
                     }
                     draw_text(
@@ -5105,7 +5156,7 @@ async fn main() {
                             format!("Native ID {native_id}")
                         },
                         panel_x + 120.0,
-                        top + 405.0,
+                        y + 19.0,
                         18.0,
                         GREEN,
                     );
@@ -5645,11 +5696,11 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        if !preview && can_save {
-            if button(panel_x + 8.0, top + 430.0, 42.0, "-", false) {
+        if !preview && can_save && !graphics.editing {
+            if button(panel_x + 8.0, top + 438.0, 42.0, "-", false) {
                 prefab_slot = prefab_slot.saturating_sub(1).max(1);
             }
-            if button(panel_x + 54.0, top + 430.0, 42.0, "+", false) {
+            if button(panel_x + 54.0, top + 438.0, 42.0, "+", false) {
                 prefab_slot = prefab_slot.saturating_add(1).min(999);
             }
             let prefab_path = prefab_dir.join(format!("prefab-{prefab_slot:03}.epf"));
@@ -5663,12 +5714,12 @@ async fn main() {
                     }
                 ),
                 panel_x + 102.0,
-                top + 449.0,
+                top + 457.0,
                 16.0,
                 GREEN,
             );
-            let load_prefab = button(panel_x + 240.0, top + 430.0, 70.0, "Load", false);
-            let save_prefab = button(panel_x + 316.0, top + 430.0, 78.0, "Save", false);
+            let load_prefab = button(panel_x + 240.0, top + 438.0, 70.0, "Load", false);
+            let save_prefab = button(panel_x + 316.0, top + 438.0, 78.0, "Save", false);
             if ctrl && (is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::X)) {
                 if polygon_closed {
                     clipboard = selection::Clipboard::copy_polygon(&doc, layer, &polygon);
@@ -5759,7 +5810,7 @@ async fn main() {
                 short_font.as_ref(),
             )
         } else {
-            button(733.0, 86.0, 148.0, "Extended Graphics", false)
+            toolbar_button(733.0, 148.0, "Extended Graphics", false)
         };
         if graphics_open_clicked && !preview {
             doc.end_stroke();
@@ -5770,7 +5821,7 @@ async fn main() {
             continue;
         }
         if !preview {
-            graphics.inspector(panel_x + 4.0, top + 432.0, doc.edge(), &mut status);
+            graphics.inspector(panel_x + 4.0, top + 438.0, doc.edge(), &mut status);
         }
         if object_placing
             && !preview
@@ -6045,7 +6096,14 @@ async fn main() {
             animate_tiles = !animate_tiles;
             animation_start = get_time();
         }
-        if !preview && button(1144.0, 86.0, 130.0, "Check collision", false) {
+        if !preview
+            && toolbar_button(
+                1144.0 - graphics_toolbar_space,
+                130.0,
+                "Check collision",
+                false,
+            )
+        {
             status = if extension.is_none() && !doc.metadata().tileset.is_empty() {
                 "Collision check requires the associated tileset".into()
             } else {
@@ -6554,7 +6612,7 @@ async fn main() {
                     if navigator_floating { 30.0 } else { 0.0 },
                 );
                 draw_status_text(
-                    "Click or drag to pan",
+                    "Drag to pan",
                     Rect::new(nav.x, nav.y + nav.h + 2.0, nav.w, 16.0),
                     INK,
                 );

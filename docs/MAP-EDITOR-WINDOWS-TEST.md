@@ -4,7 +4,15 @@ PR #2 / feature/map-editor-workspace. Do not merge into main until owner review.
 Use copies of existing arenas and a disposable output directory. Do not publish
 executables containing privately licensed artwork.
 
-## Downloadable Windows test package (no private artwork)
+## Private Windows review ZIP
+
+Extract the whole ZIP and launch `map_editor.exe`. The eight original bitmap
+sheets are in the adjacent `art/fonts` directory and are discovered
+automatically, even when the executable is started from another directory.
+Open Help > Font status to confirm Short, Huge and Raptor 6/6. Keep the ZIP
+and its artwork private.
+
+## Public CI Windows test package
 
 After the branch CI checks pass, the separate editor-windows-test-package
 job builds a standalone Windows executable with an explicitly empty licensed
@@ -60,6 +68,8 @@ cargo run --release -p client --example map_editor -- "C:\TestMaps\copy.lvl" "C:
 |---|---|---|
 | Typography | Help > Font status | Short and Huge loaded, Raptor 6/6 |
 | Typography | Inspect menus, headings and coordinate readouts at normal and narrow window sizes | Original functional bitmap lettering; silver panel headings; green active workspace heading; no clipped text |
+| Workspace layout | Inspect at 1440 × 960 and 980 × 720 | Compact tool rail, accessible toolbar actions, selected tile preview and a Navigator that fits the available space |
+| Artwork | Open Extended Graphics, import a PNG and select its thumbnail | Selected artwork appears in the dock preview at normal window height |
 | Canvas | Middle-button drag, wheel zoom, Ctrl+middle tile pick | Pan, zoom and tile pick work without painting |
 | Panels | Float, overlap, drag, resize, dock and reopen Navigator, Tileset and Layers | No unintended canvas edits; correct topmost panel interaction |
 | Workspace | Restart editor after adjusting layout | Preferences restore correctly |
