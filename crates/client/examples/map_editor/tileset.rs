@@ -34,6 +34,19 @@ pub struct Extension {
 }
 
 impl Extension {
+    pub fn from_bmp(bytes: Vec<u8>) -> Result<Self, &'static str> {
+        if bytes.len() > 16 * 1024 * 1024 || !bytes.starts_with(b"BM") {
+            return Err("Invalid BMP tileset");
+        }
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Bmp);
+        if reader.into_dimensions().map_err(|_| "Invalid BMP dimensions")? != (u32::from(WIDTH), 160) {
+            return Err("Legacy tileset must be 304 x 160 pixels");
+        }
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
+            .map_err(|_| "Invalid BMP pixels")?;
+        Ok(Self { base_bmp: bytes, ..Self::default() })
+    }
+
     fn pixel_len(rows: u16) -> usize {
         usize::from(WIDTH) * usize::from(rows) * usize::from(TILE) * 4
     }
@@ -117,8 +130,8 @@ impl Extension {
             pixels: bytes[end..end + expected].to_vec(),
             properties: BTreeMap::new(),
         };
-        if !atlas.base_bmp.is_empty() && !atlas.base_bmp.starts_with(b"BM") {
-            return Err("Invalid ETZ base BMP");
+        if !atlas.base_bmp.is_empty() {
+            Self::from_bmp(atlas.base_bmp.clone())?;
         }
         for record in bytes[end + expected..].chunks_exact(7) {
             let id = u16::from_le_bytes([record[0], record[1]]);
