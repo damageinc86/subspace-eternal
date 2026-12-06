@@ -156,12 +156,18 @@ impl NativeArena {
                 .collect(),
         )
         .map_err(str::to_owned)?;
-        map.set_native_sectors(document.sectors().map(|s| sim::map::NativeSector {
-            id: s.id,
-            min: s.min,
-            max: s.max,
-            name: s.name.clone(),
-        }).collect()).map_err(str::to_owned)?;
+        map.set_native_sectors(
+            document
+                .sectors()
+                .map(|s| sim::map::NativeSector {
+                    id: s.id,
+                    min: s.min,
+                    max: s.max,
+                    name: s.name.clone(),
+                })
+                .collect(),
+        )
+        .map_err(str::to_owned)?;
         Ok(Self {
             document,
             atlas,
