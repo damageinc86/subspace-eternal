@@ -3319,11 +3319,8 @@ async fn main() {
         tab_offset = tab_offset.min(previous_doc.len().saturating_sub(slots.max(1)));
         let mut other_tab_clicked = None;
         let mut secondary_close_clicked = None;
-        for (index, (other, map, assets, _)) in previous_doc
-            .iter()
-            .enumerate()
-            .skip(tab_offset)
-            .take(slots)
+        for (index, (other, map, assets, _)) in
+            previous_doc.iter().enumerate().skip(tab_offset).take(slots)
         {
             let name = other
                 .11
@@ -3351,8 +3348,7 @@ async fn main() {
                 tab_offset = tab_offset.saturating_sub(1);
             }
             if button(left + width - 30.0, 150.0, 28.0, ">", false) {
-                tab_offset = (tab_offset + 1)
-                    .min(previous_doc.len().saturating_sub(slots.max(1)));
+                tab_offset = (tab_offset + 1).min(previous_doc.len().saturating_sub(slots.max(1)));
             }
         }
         label(
