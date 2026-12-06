@@ -710,6 +710,7 @@ async fn main() {
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
     let mut previous_doc = None;
+    let mut close_secondary = false;
     let mut saved_map = doc.encode_native();
     let mut previous_saved_map = Vec::new();
     let mut previous_view = ((0i32, 0i32), 16.0f32);
@@ -841,6 +842,42 @@ async fn main() {
         AssetSnapshot::capture(None, &graphics_browser::Browser::default());
     let mut initial_asset_load = true;
     loop {
+        if close_secondary {
+            if let Some(other) = &previous_doc {
+                let dirty = other.0.encode_native() != previous_saved_map
+                    || AssetSnapshot::capture(other.5.as_ref(), &other.4)
+                        != previous_saved_assets;
+                if dirty {
+                    clear_background(PANEL);
+                    draw_rectangle(24.0, 190.0, 460.0, 144.0, PANEL);
+                    draw_rectangle_lines(24.0, 190.0, 460.0, 144.0, 1.0, GREEN);
+                    draw_text("Other map has unsaved changes", 40.0, 220.0, 20.0, GREEN);
+                    draw_text(
+                        "Switch to it to save, or discard its changes.",
+                        40.0,
+                        246.0,
+                        16.0,
+                        INK,
+                    );
+                    if button(40.0, 266.0, 130.0, "Discard", false) {
+                        previous_doc = None;
+                        close_secondary = false;
+                    } else if button(180.0, 266.0, 130.0, "Cancel", false)
+                        || is_key_pressed(KeyCode::Escape)
+                    {
+                        close_secondary = false;
+                    }
+                } else {
+                    previous_doc = None;
+                    close_secondary = false;
+                    status = "Other map closed".into();
+                }
+            } else {
+                close_secondary = false;
+            }
+            next_frame().await;
+            continue;
+        }
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let associated = &doc.metadata().tileset;
         let requested_path = if associated.is_empty() {
@@ -3212,7 +3249,7 @@ async fn main() {
                 }
             }
             let entries: &[&str] = match menu {
-                0 => &["Save / Save As / Convert"],
+                0 => &["Save / Save As / Convert", "Close other map"],
                 1 => &["Undo", "Redo"],
                 2 => &[
                     "Toggle grid",
@@ -3239,6 +3276,9 @@ async fn main() {
                         (0, 0) if can_save && !preview => {
                             graphics.cancel_tools();
                             file_menu_open = true;
+                        }
+                        (0, 1) if !preview && previous_doc.is_some() => {
+                            close_secondary = true;
                         }
                         (1, 0) if !preview => {
                             if graphics.editing || graphics.placing {
