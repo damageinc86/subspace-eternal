@@ -191,6 +191,14 @@ fn draw_canvas_size(edge: u16) {
     );
 }
 
+fn visible_tiles(span: f32, size: f32, edge: u16) -> i32 {
+    if span + 0.001 >= size * f32::from(edge) {
+        i32::from(edge)
+    } else {
+        (span / size).floor() as i32
+    }
+}
+
 fn draw_grid_assist(canvas: Rect, origin: (i32, i32), tile_size: f32) {
     let x = [256, 768].map(|tile| canvas.x + (tile - origin.0) as f32 * tile_size);
     let y = [256, 768].map(|tile| canvas.y + (tile - origin.1) as f32 * tile_size);
@@ -403,7 +411,8 @@ fn styled_button(
 }
 
 // Small vector glyphs stay crisp at every window resolution.
-const TOOL_NAMES: [&str; 18] = [
+const MOVE_TOOL: u8 = 18;
+const TOOL_NAMES: [&str; 19] = [
     "Pencil",
     "Line",
     "Rectangle",
@@ -422,8 +431,11 @@ const TOOL_NAMES: [&str; 18] = [
     "Eyedropper",
     "Replace brush",
     "Airbrush",
+    "Move",
 ];
-const TOOL_RAIL: [usize; 18] = [14, 5, 11, 12, 9, 13, 0, 15, 4, 3, 17, 16, 1, 2, 7, 6, 8, 10];
+const TOOL_RAIL: [usize; 19] = [
+    14, 5, 11, 12, 9, 18, 13, 0, 15, 4, 3, 17, 16, 1, 2, 7, 6, 8, 10,
+];
 
 fn tool_button(
     x: f32,
@@ -547,6 +559,17 @@ fn tool_button(
                 (6.0, 6.0),
             ] {
                 draw_circle(cx + x, cy + y, 1.2, color);
+            }
+        }
+        18 => {
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let tip = vec2(cx + dx * 8.0, cy + dy * 8.0);
+                let base = tip - vec2(dx, dy) * 3.5;
+                draw_line(cx, cy, tip.x, tip.y, 1.5, color);
+                for side in [-1.0, 1.0] {
+                    let end = base + vec2(-dy, dx) * 3.0 * side;
+                    draw_line(tip.x, tip.y, end.x, end.y, 1.5, color);
+                }
             }
         }
         _ => {
@@ -1237,6 +1260,7 @@ async fn main() {
     });
     let generation_edge = 1024u16;
     let mut grid_assist = true;
+    let mut last_fit_size = 0.0f32;
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
     type StoredArena = (
@@ -3044,14 +3068,14 @@ async fn main() {
             status = "New blank map | use a new output filename".into();
         }
         if !preview && undo_shortcut {
-            if graphics.history_active(doc.content_revision()) {
+            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
         if !preview && redo_shortcut {
-            if graphics.history_active(doc.content_revision()) {
+            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -4150,8 +4174,15 @@ async fn main() {
                     || Rect::new(nav.x - 5.0, nav.y - 24.0, nav.w + 10.0, nav.h + 42.0)
                         .contains(vec2(mouse.0, mouse.1)));
         let height = (screen_height() - top - 50.0).max(0.0);
-        let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
-        let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
+        let fit_size = (width.min(height) / f32::from(doc.edge())).max(0.001);
+        if (size - last_fit_size).abs() < 0.00001 {
+            size = fit_size;
+        } else {
+            size = size.max(fit_size);
+        }
+        last_fit_size = fit_size;
+        let cols = visible_tiles(width, size, doc.edge());
+        let rows = visible_tiles(height, size, doc.edge());
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         let inside = canvas.contains(vec2(mouse.0, mouse.1)) && !navigator_blocks_canvas;
         let pan_button = if tool == 13 && !is_mouse_button_down(MouseButton::Middle) {
@@ -4196,7 +4227,7 @@ async fn main() {
                 wheel
             };
             if wheel != 0.0 {
-                let next = (size * if wheel > 0.0 { 2.0 } else { 0.5 }).clamp(4.0, 64.0);
+                let next = (size * if wheel > 0.0 { 2.0 } else { 0.5 }).clamp(fit_size, 64.0);
                 origin.0 += ((mouse.0 - left) / size) as i32 - ((mouse.0 - left) / next) as i32;
                 origin.1 += ((mouse.1 - top) / size) as i32 - ((mouse.1 - top) / next) as i32;
                 size = next;
@@ -4218,8 +4249,8 @@ async fn main() {
                 origin.1 += dy;
             }
         }
-        let cols = ((width / size).floor() as i32).min(i32::from(doc.edge()));
-        let rows = ((height / size).floor() as i32).min(i32::from(doc.edge()));
+        let cols = visible_tiles(width, size, doc.edge());
+        let rows = visible_tiles(height, size, doc.edge());
         if show_navigator
             && desktop_menu.is_none()
             && nav.w > 0.0
@@ -4741,14 +4772,16 @@ async fn main() {
                             open_request = true;
                         }
                         (1, 0) if !preview => {
-                            if graphics.history_active(doc.content_revision()) {
+                            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision())
+                            {
                                 graphics.undo();
                             } else {
                                 doc.undo();
                             }
                         }
                         (1, 1) if !preview => {
-                            if graphics.history_active(doc.content_revision()) {
+                            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision())
+                            {
                                 graphics.redo();
                             } else {
                                 doc.redo();
@@ -4756,7 +4789,7 @@ async fn main() {
                         }
                         (2, 0) => grid = !grid,
                         (2, 1) => size = (size * 2.0).min(64.0),
-                        (2, 2) => size = (size * 0.5).max(4.0),
+                        (2, 2) => size = (size * 0.5).max(fit_size),
                         (2, 3) => {
                             navigator_open = !navigator_open;
                             navigator_texture = None;
@@ -5073,14 +5106,14 @@ async fn main() {
             grid = !grid;
         }
         if toolbar_button(473.0, 65.0, "Undo", false) && !preview {
-            if graphics.history_active(doc.content_revision()) {
+            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
         if toolbar_button(543.0, 65.0, "Redo", false) && !preview {
-            if graphics.history_active(doc.content_revision()) {
+            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -6045,8 +6078,10 @@ async fn main() {
             );
             let load_prefab = button(panel_x + 240.0, top + 438.0, 70.0, "Load", false);
             let save_prefab = button(panel_x + 316.0, top + 438.0, 78.0, "Save", false);
-            let delete_selection =
-                !ctrl && rename_buffer.is_none() && is_key_pressed(KeyCode::Delete);
+            let delete_selection = tool != MOVE_TOOL
+                && !ctrl
+                && rename_buffer.is_none()
+                && is_key_pressed(KeyCode::Delete);
             let cut_selection = ctrl && is_key_pressed(KeyCode::X);
             if delete_selection || cut_selection || (ctrl && is_key_pressed(KeyCode::C)) {
                 let selection = if let Some(mask) = &wand_selection {
@@ -6466,7 +6501,7 @@ async fn main() {
                         doc.paint_layer_many(layer, [((x as u16, y as u16), id)]);
                     }
                 }
-            } else if !ctrl && !matches!(tool, 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17) {
+            } else if !ctrl && !matches!(tool, 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | MOVE_TOOL) {
                 let erase = is_mouse_button_down(MouseButton::Right)
                     || (tool == 4 && is_mouse_button_down(MouseButton::Left));
                 let paint = tool == 0 && is_mouse_button_down(MouseButton::Left);
@@ -6624,7 +6659,17 @@ async fn main() {
             }
         }
         if !preview {
-            graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
+            let graphic_input = (can_save
+                && !ctrl
+                && !object_placing
+                && pan_start.is_none()
+                && !navigator_blocks_canvas
+                && !inspector_resize)
+                .then_some(tool == MOVE_TOOL);
+            if graphics.render_canvas(canvas, origin, size, doc.edge(), graphic_input, &mut status)
+            {
+                graphics.retain_history_at(doc.content_revision());
+            }
             if can_save && graphics.placing {
                 let input = pan_start.is_none() && !navigator_resize && !navigator_blocks_canvas;
                 if graphics.canvas_frame(canvas, origin, size, doc.edge(), input, &mut status) {
@@ -7037,6 +7082,17 @@ async fn main() {
                     );
                 }
                 let scale = nav.w / f32::from(doc.edge());
+                if grid_assist && doc.edge() == 1024 {
+                    let inset = 256.0 * scale;
+                    draw_rectangle_lines(
+                        nav.x + inset,
+                        nav.y + inset,
+                        inset * 2.0,
+                        inset * 2.0,
+                        1.5,
+                        TEAL,
+                    );
+                }
                 draw_rectangle_lines(
                     nav.x + origin.0 as f32 * scale,
                     nav.y + origin.1 as f32 * scale,

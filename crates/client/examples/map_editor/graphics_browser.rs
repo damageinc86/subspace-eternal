@@ -28,6 +28,7 @@ pub struct Browser {
     property_cursor: usize,
     artwork_properties: std::collections::BTreeMap<usize, ArtworkProperties>,
     moving: bool,
+    placement_drag: Option<(u32, i32, i32)>,
     animate: bool,
     transform_tab: bool,
     canvas_textures: std::collections::BTreeMap<usize, Texture2D>,
@@ -339,6 +340,7 @@ impl Browser {
         self.imprint_drag = false;
         self.editing = false;
         self.moving = false;
+        self.placement_drag = None;
         self.canvas_textures.clear();
         self.texture_last_used.clear();
         self.texture_frame = 0;
@@ -531,6 +533,7 @@ impl Browser {
         }
         self.selected_placement = to.as_ref().map(|p| p.id);
         self.moving = false;
+        self.placement_drag = None;
         self.dirty = true;
     }
 
@@ -811,6 +814,7 @@ impl Browser {
         self.imprint_drag = false;
         self.editing = false;
         self.moving = false;
+        self.placement_drag = None;
         self.selected_placement = None;
     }
 
@@ -821,8 +825,14 @@ impl Browser {
         origin: (i32, i32),
         tile_size: f32,
         edge: u16,
+        input: Option<bool>,
         status: &mut String,
-    ) {
+    ) -> bool {
+        let mut changed = false;
+        let move_tool = input == Some(true);
+        if !move_tool || self.placing {
+            self.placement_drag = None;
+        }
         let scale = tile_size / 16.0;
         let (mx, my) = mouse_position();
         let inside = canvas.contains(vec2(mx, my));
@@ -853,9 +863,15 @@ impl Browser {
             let fh = image_h as f32 / f32::from(p.frames_y.max(1));
             let w = fw * f32::from(p.scale_x) / 100.0;
             let h = fh * f32::from(p.scale_y) / 100.0;
-            let x = canvas.x + (p.x as f32 - origin.0 as f32 * 16.0) * scale;
-            let y = canvas.y + (p.y as f32 - origin.1 as f32 * 16.0) * scale;
             let local = transformed_bounds(w, h, p.rotation);
+            let target = self
+                .placement_drag
+                .filter(|&(id, _, _)| id == p.id)
+                .map(|(_, dx, dy)| (world_x.saturating_sub(dx), world_y.saturating_sub(dy)))
+                .filter(|&(x, y)| inside && fits_canvas(x, y, local, edge));
+            let (draw_x, draw_y) = target.unwrap_or((p.x, p.y));
+            let x = canvas.x + (draw_x as f32 - origin.0 as f32 * 16.0) * scale;
+            let y = canvas.y + (draw_y as f32 - origin.1 as f32 * 16.0) * scale;
             if self.selected_placement == Some(p.id) {
                 selected_size = Some(local);
             }
@@ -932,7 +948,7 @@ impl Browser {
                     ..Default::default()
                 },
             );
-            if self.editing && self.selected_placement == Some(p.id) {
+            if (self.editing || move_tool) && self.selected_placement == Some(p.id) {
                 draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 2.0, TEAL);
             }
             unsafe {
@@ -947,13 +963,14 @@ impl Browser {
                 hit = Some(p.id);
             }
         }
-        if !self.editing || self.placing {
-            return;
+        if input.is_none() || (!self.editing && !move_tool) || self.placing {
+            return false;
         }
         if is_key_pressed(KeyCode::Delete) {
             if let Some(id) = self.selected_placement.take() {
                 if let Some(index) = self.package.placements.iter().position(|p| p.id == id) {
                     let before = self.package.placements.remove(index);
+                    changed = true;
                     self.record(Edit {
                         index,
                         before: Some(before),
@@ -961,8 +978,48 @@ impl Browser {
                     });
                 }
                 self.moving = false;
+                self.placement_drag = None;
                 *status = format!("Deleted artwork {id}");
             }
+        }
+        if move_tool {
+            if inside && is_mouse_button_pressed(MouseButton::Left) {
+                self.selected_placement = hit;
+                self.placement_drag = hit.and_then(|id| {
+                    let p = self.package.placements.iter().find(|p| p.id == id)?;
+                    Some((id, world_x.saturating_sub(p.x), world_y.saturating_sub(p.y)))
+                });
+                *status = hit.map_or_else(
+                    || "No artwork selected".into(),
+                    |id| format!("Artwork {id} selected; drag to move or Delete to remove"),
+                );
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                if let Some((id, dx, dy)) = self.placement_drag.take() {
+                    let (x, y) = (world_x.saturating_sub(dx), world_y.saturating_sub(dy));
+                    if inside && selected_size.is_some_and(|bounds| fits_canvas(x, y, bounds, edge))
+                    {
+                        if let Some(index) = self.package.placements.iter().position(|p| p.id == id)
+                        {
+                            let before = self.package.placements[index].clone();
+                            if (before.x, before.y) != (x, y) {
+                                let mut after = before.clone();
+                                after.x = x;
+                                after.y = y;
+                                self.package.placements[index] = after.clone();
+                                changed = true;
+                                self.record(Edit {
+                                    index,
+                                    before: Some(before),
+                                    after: Some(after),
+                                });
+                                *status = format!("Artwork {id} moved to {x}, {y}");
+                            }
+                        }
+                    }
+                }
+            }
+            return changed;
         }
         if is_key_pressed(KeyCode::M) && self.selected_placement.is_some() {
             self.moving = true;
@@ -980,6 +1037,7 @@ impl Browser {
                             after.y = world_y;
                             if before != after {
                                 self.package.placements[index] = after.clone();
+                                changed = true;
                                 self.record(Edit {
                                     index,
                                     before: Some(before),
@@ -987,6 +1045,7 @@ impl Browser {
                                 });
                             }
                             self.moving = false;
+                            self.placement_drag = None;
                             *status = format!("Artwork {id} moved to {world_x}, {world_y}");
                         }
                     } else {
@@ -1001,6 +1060,7 @@ impl Browser {
                 );
             }
         }
+        changed
     }
 
     /// Pointer coordinates are converted to native world pixels, not tile indices.
