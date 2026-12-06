@@ -104,16 +104,46 @@ impl Object {
         Ok(object)
     }
 
+    /// Placement anchor follows the object when rotated or mirrored.
+    pub fn rotate(&mut self) {
+        let h = self.height;
+        self.cells = std::mem::take(&mut self.cells).into_iter()
+            .map(|((layer, (x, y)), id)| ((layer, (h - 1 - y, x)), id)).collect();
+        self.anchor = (h - 1 - self.anchor.1, self.anchor.0);
+        std::mem::swap(&mut self.width, &mut self.height);
+    }
+
+    pub fn mirror(&mut self, horizontal: bool) {
+        let transform = |(x, y): Position| {
+            if horizontal { (self.width - 1 - x, y) } else { (x, self.height - 1 - y) }
+        };
+        self.cells = std::mem::take(&mut self.cells).into_iter()
+            .map(|((layer, p), id)| ((layer, transform(p)), id)).collect();
+        self.anchor = transform(self.anchor);
+    }
+
+    pub fn origin(&self, target: Position, edge: u16) -> Option<Position> {
+        let x = target.0.checked_sub(self.anchor.0)?;
+        let y = target.1.checked_sub(self.anchor.1)?;
+        (u32::from(x) + u32::from(self.width) <= u32::from(edge)
+            && u32::from(y) + u32::from(self.height) <= u32::from(edge))
+            .then_some((x, y))
+    }
+
+    /// Reject unsupported native art IDs before any cells are changed.
+    pub fn check_atlas(&self, atlas: Option<&super::tileset::Extension>) -> Result<(), &'static str> {
+        for (&(layer, _), &id) in &self.cells {
+            if layer != 0 && !(1..=190).contains(&id) && !atlas.is_some_and(|a| a.rect(id).is_some()) {
+                return Err("Object requires a compatible extended tileset");
+            }
+        }
+        Ok(())
+    }
+
     /// Nonempty cells stamp onto the corresponding layers; empty cells do not erase.
     pub fn stamp(&self, doc: &mut Document, target: Position) -> Result<(), &'static str> {
         self.validate()?;
-        let x = target.0.checked_sub(self.anchor.0).ok_or("Object exceeds canvas")?;
-        let y = target.1.checked_sub(self.anchor.1).ok_or("Object exceeds canvas")?;
-        if u32::from(x) + u32::from(self.width) > u32::from(doc.edge())
-            || u32::from(y) + u32::from(self.height) > u32::from(doc.edge())
-        {
-            return Err("Object exceeds canvas");
-        }
+        let (x, y) = self.origin(target, doc.edge()).ok_or("Object exceeds canvas")?;
         doc.end_stroke();
         doc.begin_stroke();
         for layer in 0..=3 {
@@ -129,6 +159,27 @@ impl Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_transforms_preserve_anchor_and_layers() {
+        let mut doc = Document::blank(512);
+        doc.paint((10, 10), 1);
+        doc.paint_layer_many(2, [((12, 11), 256)]);
+        let mut obj = Object::capture(&doc, (10, 10), (12, 11)).unwrap();
+        obj.anchor = (2, 1);
+        let original = obj.clone();
+        assert!(obj.check_atlas(None).is_err());
+        obj.rotate();
+        assert_eq!((obj.width, obj.height, obj.anchor), (2, 3, (0, 2)));
+        assert_eq!(obj.cells[&(2, (0, 2))], 256);
+        for _ in 0..3 { obj.rotate(); }
+        assert_eq!(obj, original);
+        obj.mirror(true);
+        obj.mirror(true);
+        obj.mirror(false);
+        obj.mirror(false);
+        assert_eq!(obj, original);
+    }
 
     #[test]
     fn multilayer_capture_roundtrip_and_atomic_stamp() {
