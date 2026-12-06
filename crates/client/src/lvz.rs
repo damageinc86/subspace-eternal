@@ -69,6 +69,8 @@ pub struct Archive {
 
 #[derive(Debug)]
 pub struct ObjectList {
+    // Read by the map editor's conversion report, not the screen-pack importer.
+    #[allow(dead_code)]
     pub version: u8,
     pub objects: Vec<RawObject>,
     pub pictures: Vec<Picture>,
