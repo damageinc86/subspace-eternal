@@ -353,7 +353,7 @@ async fn main() {
             (KeyCode::J, 10),
             (KeyCode::U, 11),
         ] {
-            if rename_buffer.is_none() && !ctrl && is_key_pressed(key) {
+            if !graphics.editing && !graphics.placing && rename_buffer.is_none() && !ctrl && is_key_pressed(key) {
                 tool = mode;
                 sector_resize = false;
                 sector_start = None;
@@ -388,7 +388,7 @@ async fn main() {
             refinement_original = None;
         }
         if is_key_pressed(KeyCode::Escape) {
-            graphics.placing = false;
+            graphics.cancel_tools();
             preview = false;
             anchor = None;
             sector_start = None;
@@ -405,7 +405,7 @@ async fn main() {
         if ctrl && is_key_pressed(KeyCode::N) && previous_doc.is_none() && !preview {
             preview = false;
             anchor = None;
-            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
             asset_root = output_root.clone();
             doc = Document::default();
             origin = (0, 0);
@@ -500,7 +500,7 @@ async fn main() {
         };
         if button(8.0, 56.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
-            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+            previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
             asset_root = output_root.clone();
             doc = Document::default();
             tex = texture(&[]);
@@ -520,12 +520,13 @@ async fn main() {
         if button(193.0, 56.0, 100.0, "Other map", false) && !preview {
             if let Some(other) = previous_doc.take() {
                 workspace_changed = true;
-                let (other_doc, other_tex, other_save, other_root) = other;
+                let (other_doc, other_tex, other_save, other_root, other_graphics) = other;
                 previous_doc = Some((
                     std::mem::replace(&mut doc, other_doc),
                     std::mem::replace(&mut tex, other_tex),
                     std::mem::replace(&mut can_save, other_save),
                     std::mem::replace(&mut asset_root, other_root),
+                    std::mem::replace(&mut graphics, other_graphics),
                 ));
                 anchor = None;
                 origin = (0, 0);
@@ -1188,7 +1189,7 @@ async fn main() {
             if accept && refinement_original.is_none() && previous_doc.is_none() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
-                    previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone()));
+                    previous_doc = Some((doc, tex.clone(), can_save, asset_root.clone(), std::mem::take(&mut graphics)));
             asset_root = output_root.clone();
                     doc = Document::blank(generation_edge);
                     tex = texture(&[]);
@@ -1201,6 +1202,7 @@ async fn main() {
             }
         }
         if workspace_changed {
+            graphics.cancel_tools();
             doc.end_stroke();
             brush_active = false;
             last_brush = None;
@@ -1317,10 +1319,13 @@ async fn main() {
                 }
             }
         }
+        if !preview {
+            graphics.render_canvas(canvas, origin, size, doc.edge(), &mut status);
+        }
         if !preview && can_save && graphics.placing {
             graphics.canvas_frame(canvas, origin, size, doc.edge(), &mut status);
         }
-        if !graphics.placing && canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
+        if !graphics.editing && !graphics.placing && canvas.contains(vec2(mouse.0, mouse.1)) && can_save && !preview {
             let p = (
                 (origin.0 + ((mouse.0 - left) / size) as i32) as u16,
                 (origin.1 + ((mouse.1 - top) / size) as i32) as u16,
@@ -1811,7 +1816,7 @@ async fn main() {
                 }
             }
         }
-        if !graphics.placing && !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
+        if !graphics.editing && !graphics.placing && !preview && matches!(tool, 5 | 9) && ctrl && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(clip) = &clipboard {
                 let x = ((mouse.0 - left) / size) as u16;
                 let y = ((mouse.1 - top) / size) as u16;
