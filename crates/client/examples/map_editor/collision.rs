@@ -148,7 +148,7 @@ pub fn add_graphics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tileset::{CollisionMask, Properties};
+    use super::super::tileset::{CollisionMask, Properties};
 
     #[test]
     fn solid_graphics_respects_rotation_scale_and_decoration() {
