@@ -157,6 +157,32 @@ fn desktop_dropdown(window_width: f32, menu_x: f32) -> (f32, f32) {
     (menu_x.min((window_width - width - 8.0).max(8.0)), width)
 }
 
+// Keep status text inside its allocated segment, including non-ASCII paths.
+fn fit_status_text(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_owned();
+    }
+    if measure("...") > width {
+        return String::new();
+    }
+    let mut end = text.len();
+    while end > 0 {
+        end = text[..end].char_indices().next_back().map_or(0, |(i, _)| i);
+        let shortened = format!("{}...", &text[..end]);
+        if measure(&shortened) <= width {
+            return shortened;
+        }
+    }
+    "...".into()
+}
+
+fn draw_status_text(text: &str, rect: Rect, color: Color) {
+    let text = fit_status_text(text, rect.w.max(0.0), |s| {
+        measure_text(s, None, 15, 1.0).width
+    });
+    draw_text(&text, rect.x, rect.y + 15.0, 15.0, color);
+}
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     panel_button(x, y, w, name, active, true)
 }
@@ -6458,7 +6484,8 @@ async fn main() {
             origin.1,
             (size / 16.0 * 100.0) as u32
         );
-        let readout_rect = Rect::new(12.0, bottom - 18.0, 320.0, 24.0);
+        let readout_width = (screen_width() * 0.42).clamp(0.0, 320.0);
+        let readout_rect = Rect::new(12.0, bottom - 18.0, readout_width, 24.0);
         if !huge_font
             .as_ref()
             .is_some_and(|f| f.draw(&readout, readout_rect, 1))
@@ -6466,25 +6493,37 @@ async fn main() {
                 .as_ref()
                 .is_some_and(|f| f.draw(&readout, readout_rect, 1))
         {
-            label(font.as_ref(), &readout, 12.0, bottom, 15);
+            draw_status_text(&readout, readout_rect, GREEN);
         }
         let tile_id = if layer == 0 {
             u16::from(selected)
         } else {
             native_id
         };
-        draw_text(
-            format!("Tile {tile_id:03} | {hint}"),
-            344.0,
-            bottom,
-            15.0,
+        let status_x = 24.0 + readout_width;
+        draw_line(
+            status_x - 6.0,
+            bottom - 16.0,
+            status_x - 6.0,
+            bottom + 4.0,
+            1.0,
+            EDGE,
+        );
+        draw_status_text(
+            &format!("Tile {tile_id:03} | {hint}"),
+            Rect::new(
+                status_x,
+                bottom - 15.0,
+                screen_width() - status_x - 12.0,
+                20.0,
+            ),
             INK,
         );
-        draw_text(
-            "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | View: panels / focus",
-            12.0,
-            screen_height() - 9.0,
-            16.0,
+        let shortcuts =
+            "Middle drag: pan | Ctrl+Middle: pick tile | Wheel: zoom | View: panels / focus";
+        draw_status_text(
+            shortcuts,
+            Rect::new(12.0, screen_height() - 24.0, screen_width() - 24.0, 20.0),
             GREEN,
         );
         next_frame().await;
@@ -6494,6 +6533,15 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn status_text_stays_inside_its_segment() {
+        let measure = |s: &str| s.chars().count() as f32;
+        assert_eq!(fit_status_text("Ready", 5.0, measure), "Ready");
+        assert_eq!(fit_status_text("éabcde", 5.0, measure), "éa...");
+        assert_eq!(fit_status_text("Ready", 3.0, measure), "...");
+        assert_eq!(fit_status_text("Ready", 2.0, measure), "");
+    }
 
     #[test]
     fn desktop_menus_fit_normal_and_narrow_windows() {
