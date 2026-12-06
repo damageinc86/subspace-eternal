@@ -67,7 +67,13 @@ impl Object {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let mut bytes = b"EOB\0".to_vec();
-        for value in [if self.palette.is_some() { 2 } else { 1 }, self.width, self.height, self.anchor.0, self.anchor.1] {
+        for value in [
+            if self.palette.is_some() { 2 } else { 1 },
+            self.width,
+            self.height,
+            self.anchor.0,
+            self.anchor.1,
+        ] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
@@ -153,13 +159,18 @@ impl Object {
     /// Fingerprint the complete effective atlas, including original bitmap,
     /// animation, collision, materials and behavior. Conservative equality
     /// check, not a cryptographic signature or automatic tile remapping.
-    pub fn palette_identity(atlas: Option<&super::tileset::Extension>, base_bmp: &[u8]) -> Result<u64, &'static str> {
+    pub fn palette_identity(
+        atlas: Option<&super::tileset::Extension>,
+        base_bmp: &[u8],
+    ) -> Result<u64, &'static str> {
         let mut effective = atlas.cloned().unwrap_or_default();
         if effective.base_bmp.is_empty() {
             effective.base_bmp = super::tileset::Extension::from_bmp(base_bmp.to_vec())?.base_bmp;
         }
         let bytes = effective.encode()?;
-        Ok(bytes.iter().fold(0xcbf29ce484222325u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)))
+        Ok(bytes.iter().fold(0xcbf29ce484222325u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        }))
     }
 
     pub fn check_palette(&self, identity: u64) -> Result<(), &'static str> {
@@ -221,7 +232,9 @@ pub fn load(path: &std::path::Path) -> Result<Object, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    file.take(32 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("Object exceeds size limit".into());
     }
@@ -231,10 +244,20 @@ pub fn load(path: &std::path::Path) -> Result<Object, String> {
 pub fn browse(root: &std::path::Path) -> Result<(Vec<Entry>, usize), String> {
     let mut paths = Vec::new();
     let mut skipped = 0;
-    for item in std::fs::read_dir(root).map_err(|e| e.to_string())?.take(4096) {
-        let Ok(item) = item else { skipped += 1; continue; };
+    for item in std::fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .take(4096)
+    {
+        let Ok(item) = item else {
+            skipped += 1;
+            continue;
+        };
         let path = item.path();
-        if item.file_type().is_ok_and(|t| t.is_file()) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("eob")) {
+        if item.file_type().is_ok_and(|t| t.is_file())
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("eob"))
+        {
             paths.push(path);
         }
     }
@@ -248,14 +271,23 @@ pub fn browse(root: &std::path::Path) -> Result<(Vec<Entry>, usize), String> {
             continue;
         }
         budget -= len;
-        let Ok(obj) = load(&path) else { skipped += 1; continue; };
+        let Ok(obj) = load(&path) else {
+            skipped += 1;
+            continue;
+        };
         let mut thumbnail = [0; 32 * 32];
         for &(layer, (x, y)) in obj.cells.keys() {
             let tx = usize::from(x) * 32 / usize::from(obj.width);
             let ty = usize::from(y) * 32 / usize::from(obj.height);
             thumbnail[ty * 32 + tx] |= 1 << layer;
         }
-        entries.push(Entry { path, width: obj.width, height: obj.height, palette: obj.palette, thumbnail });
+        entries.push(Entry {
+            path,
+            width: obj.width,
+            height: obj.height,
+            palette: obj.palette,
+            thumbnail,
+        });
     }
     Ok((entries, skipped))
 }
