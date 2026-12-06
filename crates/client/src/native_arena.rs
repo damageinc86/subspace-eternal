@@ -56,6 +56,9 @@ fn read_asset(root: &Path, name: &str, max: u64) -> Result<Vec<u8>, String> {
 
 impl NativeArena {
     pub fn load(bytes: &[u8], root: &Path) -> Result<Self, String> {
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("Native arena exceeds the map size limit".into());
+        }
         let document = document::Document::parse_native(bytes).map_err(str::to_owned)?;
         let meta = document.metadata();
         let atlas = if meta.tileset.is_empty() {
@@ -71,6 +74,22 @@ impl NativeArena {
                 .map_err(str::to_owned)?,
             )
         };
+        if let Some(a) = &atlas {
+            if !a.base_bmp.is_empty() {
+                tileset::Extension::from_bmp(a.base_bmp.clone()).map_err(str::to_owned)?;
+            }
+        }
+        for p in document.occupied_positions() {
+            for layer in 1..=3 {
+                let id = document.layer_tile(layer, p);
+                if id != 0
+                    && !(1..=190).contains(&id)
+                    && !atlas.as_ref().is_some_and(|a| a.rect(id).is_some())
+                {
+                    return Err(format!("Invalid native tile {id} on layer {layer} at {},{}", p.0, p.1));
+                }
+            }
+        }
         let graphics = if meta.graphics.is_empty() {
             None
         } else {
@@ -79,8 +98,24 @@ impl NativeArena {
         };
         // Validate the complete asset references, including non-solid art.
         if let Some(package) = &graphics {
+            let mut dimensions = Vec::with_capacity(package.artwork.len());
             for art in &package.artwork {
-                blueprint::decode(&art.png).map_err(|e| format!("{}: {e}", art.name))?;
+                let image = blueprint::decode(&art.png).map_err(|e| format!("{}: {e}", art.name))?;
+                dimensions.push(image.dimensions());
+            }
+            let mut used = std::collections::BTreeSet::new();
+            let mut decoded_bytes = 0u64;
+            for p in &package.placements {
+                let (w, h) = dimensions[p.artwork as usize];
+                if w % u32::from(p.frames_x) != 0 || h % u32::from(p.frames_y) != 0 {
+                    return Err(format!("Artwork {} has an invalid animation grid", p.id));
+                }
+                if used.insert(p.artwork) {
+                    decoded_bytes += u64::from(w) * u64::from(h) * 4;
+                }
+                if w > 4096 || h > 4096 || decoded_bytes > 128 * 1024 * 1024 {
+                    return Err("Placed graphics exceed the runtime texture budget".into());
+                }
             }
         }
         for name in &meta.objects {
@@ -89,6 +124,13 @@ impl NativeArena {
             read_asset(root, name, 64 * 1024 * 1024)?;
         }
         let mut map = collision::compile(&document, atlas.as_ref()).map_err(str::to_owned)?;
+        let edge = map.edge();
+        for object in &map.objects {
+            let size = sim::map::object_size(object.id);
+            if object.x < 0 || object.y < 0 || object.x + size > edge || object.y + size > edge {
+                return Err(format!("Legacy object {} at {},{} crosses the arena boundary", object.id, object.x, object.y));
+            }
+        }
         if let Some(package) = &graphics {
             collision::add_graphics(&mut map, document.edge(), package).map_err(str::to_owned)?;
         }
@@ -98,6 +140,24 @@ impl NativeArena {
             graphics,
             map,
         })
+    }
+
+    /// Check that the largest configured ship has at least one clear spawn.
+    /// Native spawn uses a conservative tile footprint and a full-map fallback.
+    pub fn check_spawn(&self, radius: i64) -> Result<(), String> {
+        let edge = self.document.edge();
+        let centre = edge / 2;
+        if radius < 0 || radius * 2 >= i64::from(edge) * 16 {
+            return Err(format!("No clear spawn for a ship with a {radius}-pixel radius"));
+        }
+        if sim::spawn::can_fit(&self.map, centre, centre, radius) {
+            return Ok(());
+        }
+        if (0..edge).any(|y| (0..edge).any(|x| sim::spawn::can_fit(&self.map, x, y, radius))) {
+            Ok(())
+        } else {
+            Err(format!("No clear spawn for a ship with a {radius}-pixel radius"))
+        }
     }
 
     /// Until the native renderer and small-arena spawn logic are integrated,
@@ -344,6 +404,24 @@ mod tests {
             },
             1
         ));
+    }
+
+    #[test]
+    fn rejects_missing_artwork_and_boundary_crossing_objects() {
+        let mut doc = document::Document::blank(512);
+        doc.paint_layer_many(1, [((1, 1), 191)]);
+        assert!(NativeArena::load(&doc.encode_native(), Path::new(".")).is_err());
+        doc.paint_layer_many(1, [((1, 1), 0)]);
+        doc.paint((510, 510), 219);
+        assert!(NativeArena::load(&doc.encode_native(), Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn spawn_validation_requires_ship_clearance() {
+        let doc = document::Document::blank(512);
+        let arena = NativeArena::load(&doc.encode_native(), Path::new(".")).unwrap();
+        assert!(arena.check_spawn(14).is_ok());
+        assert!(arena.check_spawn(8192).is_err());
     }
 
     #[test]
