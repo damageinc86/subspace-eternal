@@ -1,5 +1,5 @@
 //! Extended Graphics authoring workspace, independent of the tile palette.
-use super::{GREEN, PANEL, TEAL, blueprint, button, egfx};
+use super::{blueprint, button, egfx, GREEN, PANEL, TEAL};
 use macroquad::prelude::*;
 use std::{io::Write, path::Path};
 
@@ -37,7 +37,8 @@ pub struct Browser {
 impl Browser {
     fn rebuild(&mut self) {
         self.thumbnails.clear();
-        self.thumbnails.resize_with(self.package.artwork.len(), || None);
+        self.thumbnails
+            .resize_with(self.package.artwork.len(), || None);
         self.page = 0;
         self.selected = None;
         self.selected_placement = None;
@@ -51,7 +52,11 @@ impl Browser {
     fn load(&mut self) -> Result<(), String> {
         let path = Path::new(self.path.trim());
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         match ext.as_str() {
             "lvz" | "egfx" => {
                 if self.dirty {
@@ -60,34 +65,60 @@ impl Browser {
                 let (package, warnings) = if ext == "lvz" {
                     egfx::Package::import_lvz(&bytes)?
                 } else {
-                    (egfx::Package::parse(&bytes).map_err(str::to_owned)?, Vec::new())
+                    (
+                        egfx::Package::parse(&bytes).map_err(str::to_owned)?,
+                        Vec::new(),
+                    )
                 };
                 self.package = package;
                 self.undo.clear();
                 self.redo.clear();
-                self.high_water = self.package.placements.iter().map(|p| p.id).max().unwrap_or(0);
+                self.high_water = self
+                    .package
+                    .placements
+                    .iter()
+                    .map(|p| p.id)
+                    .max()
+                    .unwrap_or(0);
                 self.warnings = warnings;
                 self.dirty = ext == "lvz";
             }
             "png" => {
-                let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid filename")?;
-                self.package.add_png(name.to_owned(), bytes).map_err(str::to_owned)?;
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or("Invalid filename")?;
+                self.package
+                    .add_png(name.to_owned(), bytes)
+                    .map_err(str::to_owned)?;
                 self.dirty = true;
             }
             _ => return Err("Enter an LVZ, PNG or EGFX filename".into()),
         }
         self.rebuild();
-        self.status = format!("{} images; {} placements; {} conversion warnings", self.package.artwork.len(), self.package.placements.len(), self.warnings.len());
+        self.status = format!(
+            "{} images; {} placements; {} conversion warnings",
+            self.package.artwork.len(),
+            self.package.placements.len(),
+            self.warnings.len()
+        );
         Ok(())
     }
 
     fn save(&mut self) -> Result<(), String> {
         let path = Path::new(self.path.trim());
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("egfx")) {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("egfx"))
+        {
             return Err("Enter a new .egfx output filename".into());
         }
         let bytes = self.package.encode().map_err(str::to_owned)?;
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
         if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
             drop(file);
             let _ = std::fs::remove_file(path);
@@ -105,11 +136,17 @@ impl Browser {
     }
 
     fn apply_edit(&mut self, edit: &Edit, forward: bool) {
-        let (from, to) = if forward { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
+        let (from, to) = if forward {
+            (&edit.before, &edit.after)
+        } else {
+            (&edit.after, &edit.before)
+        };
         match (from, to) {
             (Some(_), Some(p)) => self.package.placements[edit.index] = p.clone(),
             (None, Some(p)) => self.package.placements.insert(edit.index, p.clone()),
-            (Some(_), None) => { self.package.placements.remove(edit.index); }
+            (Some(_), None) => {
+                self.package.placements.remove(edit.index);
+            }
             (None, None) => {}
         }
         self.selected_placement = to.as_ref().map(|p| p.id);
@@ -133,9 +170,14 @@ impl Browser {
 
     fn texture_for_selected(&mut self) -> Option<&Texture2D> {
         let i = self.selected?;
-        if self.preview_texture.as_ref().is_none_or(|(index, _)| *index != i) {
+        if self
+            .preview_texture
+            .as_ref()
+            .is_none_or(|(index, _)| *index != i)
+        {
             let image = blueprint::decode(&self.package.artwork.get(i)?.png).ok()?;
-            let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+            let tex =
+                Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
             tex.set_filter(FilterMode::Nearest);
             self.preview_texture = Some((i, tex));
         }
@@ -150,7 +192,14 @@ impl Browser {
     }
 
     /// Draw placed artwork, clip to the map viewport, and edit by hit testing.
-    pub fn render_canvas(&mut self, canvas: Rect, origin: (i32, i32), tile_size: f32, edge: u16, status: &mut String) {
+    pub fn render_canvas(
+        &mut self,
+        canvas: Rect,
+        origin: (i32, i32),
+        tile_size: f32,
+        edge: u16,
+        status: &mut String,
+    ) {
         let scale = tile_size / 16.0;
         let (mx, my) = mouse_position();
         let inside = canvas.contains(vec2(mx, my));
@@ -169,17 +218,27 @@ impl Browser {
                 if self.canvas_textures.len() >= 32 {
                     continue;
                 }
-                let Some(art) = self.package.artwork.get(index) else { continue };
-                let Ok(image) = blueprint::decode(&art.png) else { continue };
+                let Some(art) = self.package.artwork.get(index) else {
+                    continue;
+                };
+                let Ok(image) = blueprint::decode(&art.png) else {
+                    continue;
+                };
                 // Bound the full-resolution GPU cache to 32 textures, each <= 2048 square.
                 if image.width() > 2048 || image.height() > 2048 {
                     continue;
                 }
-                let tex = Texture2D::from_rgba8(image.width() as u16, image.height() as u16, image.as_raw());
+                let tex = Texture2D::from_rgba8(
+                    image.width() as u16,
+                    image.height() as u16,
+                    image.as_raw(),
+                );
                 tex.set_filter(FilterMode::Nearest);
                 self.canvas_textures.insert(index, tex);
             }
-            let Some(tex) = self.canvas_textures.get(&index) else { continue };
+            let Some(tex) = self.canvas_textures.get(&index) else {
+                continue;
+            };
             let w = tex.width() / f32::from(p.frames_x.max(1));
             let h = tex.height() / f32::from(p.frames_y.max(1));
             let x = canvas.x + (p.x as f32 - origin.0 as f32 * 16.0) * scale;
@@ -203,11 +262,22 @@ impl Browser {
             };
             let sx = (frame % u64::from(p.frames_x)) as f32 * w;
             let sy = (frame / u64::from(p.frames_x)) as f32 * h;
-            draw_texture_ex(tex, x0, y0, Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0), DrawTextureParams {
-                source: Some(Rect::new(sx + (x0 - x) / scale, sy + (y0 - y) / scale, (x1 - x0) / scale, (y1 - y0) / scale)),
-                dest_size: Some(vec2(x1 - x0, y1 - y0)),
-                ..Default::default()
-            });
+            draw_texture_ex(
+                tex,
+                x0,
+                y0,
+                Color::new(1.0, 1.0, 1.0, f32::from(p.opacity) / 255.0),
+                DrawTextureParams {
+                    source: Some(Rect::new(
+                        sx + (x0 - x) / scale,
+                        sy + (y0 - y) / scale,
+                        (x1 - x0) / scale,
+                        (y1 - y0) / scale,
+                    )),
+                    dest_size: Some(vec2(x1 - x0, y1 - y0)),
+                    ..Default::default()
+                },
+            );
             if self.editing && self.selected_placement == Some(p.id) {
                 draw_rectangle_lines(x0, y0, x1 - x0, y1 - y0, 2.0, TEAL);
             }
@@ -222,7 +292,11 @@ impl Browser {
             if let Some(id) = self.selected_placement.take() {
                 if let Some(index) = self.package.placements.iter().position(|p| p.id == id) {
                     let before = self.package.placements.remove(index);
-                    self.record(Edit { index, before: Some(before), after: None });
+                    self.record(Edit {
+                        index,
+                        before: Some(before),
+                        after: None,
+                    });
                 }
                 self.moving = false;
                 *status = format!("Deleted artwork {id}");
@@ -236,15 +310,21 @@ impl Browser {
             if self.moving {
                 if let (Some(id), Some((w, h))) = (self.selected_placement, selected_size) {
                     let limit = i32::from(edge) * 16;
-                    if world_x >= 0 && world_y >= 0 && world_x + w <= limit && world_y + h <= limit {
-                        if let Some(index) = self.package.placements.iter().position(|p| p.id == id) {
+                    if world_x >= 0 && world_y >= 0 && world_x + w <= limit && world_y + h <= limit
+                    {
+                        if let Some(index) = self.package.placements.iter().position(|p| p.id == id)
+                        {
                             let before = self.package.placements[index].clone();
                             let mut after = before.clone();
                             after.x = world_x;
                             after.y = world_y;
                             if before != after {
                                 self.package.placements[index] = after.clone();
-                                self.record(Edit { index, before: Some(before), after: Some(after) });
+                                self.record(Edit {
+                                    index,
+                                    before: Some(before),
+                                    after: Some(after),
+                                });
                             }
                             self.moving = false;
                             *status = format!("Artwork {id} moved to {world_x}, {world_y}");
@@ -255,13 +335,23 @@ impl Browser {
                 }
             } else {
                 self.selected_placement = hit;
-                *status = hit.map_or_else(|| "No artwork selected".into(), |id| format!("Artwork {id} selected; M move, Delete remove"));
+                *status = hit.map_or_else(
+                    || "No artwork selected".into(),
+                    |id| format!("Artwork {id} selected; M move, Delete remove"),
+                );
             }
         }
     }
 
     /// Pointer coordinates are converted to native world pixels, not tile indices.
-    pub fn canvas_frame(&mut self, canvas: Rect, origin: (i32, i32), tile_size: f32, edge: u16, status: &mut String) {
+    pub fn canvas_frame(
+        &mut self,
+        canvas: Rect,
+        origin: (i32, i32),
+        tile_size: f32,
+        edge: u16,
+        status: &mut String,
+    ) {
         if !self.placing {
             return;
         }
@@ -288,11 +378,17 @@ impl Browser {
         let dw = (w * scale).min(canvas.x + canvas.w - mx);
         let dh = (h * scale).min(canvas.y + canvas.h - my);
         if dw > 0.0 && dh > 0.0 {
-            draw_texture_ex(tex, mx, my, Color::new(1.0, 1.0, 1.0, 0.65), DrawTextureParams {
-                dest_size: Some(vec2(dw, dh)),
-                source: Some(Rect::new(0.0, 0.0, dw / scale, dh / scale)),
-                ..Default::default()
-            });
+            draw_texture_ex(
+                tex,
+                mx,
+                my,
+                Color::new(1.0, 1.0, 1.0, 0.65),
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    source: Some(Rect::new(0.0, 0.0, dw / scale, dh / scale)),
+                    ..Default::default()
+                },
+            );
             draw_rectangle_lines(mx, my, dw, dh, 1.0, TEAL);
         }
         if is_mouse_button_pressed(MouseButton::Left) {
@@ -306,8 +402,17 @@ impl Browser {
                 return;
             };
             self.package.placements.push(egfx::Placement {
-                id, artwork: index as u32, x, y, order: 0, opacity: 255,
-                solid: false, frames_x: 1, frames_y: 1, frame_time: 0, legacy: None,
+                id,
+                artwork: index as u32,
+                x,
+                y,
+                order: 0,
+                opacity: 255,
+                solid: false,
+                frames_x: 1,
+                frames_y: 1,
+                frame_time: 0,
+                legacy: None,
             });
             if let Err(e) = self.package.validate() {
                 self.package.placements.pop();
@@ -317,7 +422,11 @@ impl Browser {
             self.high_water = id;
             self.selected_placement = Some(id);
             let index = self.package.placements.len() - 1;
-            self.record(Edit { index, before: None, after: Some(self.package.placements[index].clone()) });
+            self.record(Edit {
+                index,
+                before: None,
+                after: Some(self.package.placements[index].clone()),
+            });
             *status = format!("Artwork {id} placed at pixel {x}, {y}");
         }
     }
@@ -332,20 +441,37 @@ impl Browser {
         if button(x + 240.0, y + 2.0, 150.0, "Animate preview", self.animate) {
             self.animate = !self.animate;
         }
-        let Some(index) = self.package.placements.iter().position(|p| Some(p.id) == self.selected_placement) else {
+        let Some(index) = self
+            .package
+            .placements
+            .iter()
+            .position(|p| Some(p.id) == self.selected_placement)
+        else {
             draw_text("Click artwork to select", x + 8.0, y + 54.0, 17.0, WHITE);
             return;
         };
         let old = self.package.placements[index].clone();
         let mut p = old.clone();
-        draw_text(format!("#{}  X:{} Y:{}", p.id, p.x, p.y), x + 8.0, y + 48.0, 16.0, WHITE);
+        draw_text(
+            format!("#{}  X:{} Y:{}", p.id, p.x, p.y),
+            x + 8.0,
+            y + 48.0,
+            16.0,
+            WHITE,
+        );
         if button(x + 8.0, y + 58.0, 124.0, "Fly over", p.order == 0) {
             p.order = 0;
         }
         if button(x + 138.0, y + 58.0, 124.0, "Fly under", p.order == 1) {
             p.order = 1;
         }
-        if button(x + 268.0, y + 58.0, 122.0, if p.solid { "Solid" } else { "Non-solid" }, p.solid) {
+        if button(
+            x + 268.0,
+            y + 58.0,
+            122.0,
+            if p.solid { "Solid" } else { "Non-solid" },
+            p.solid,
+        ) {
             p.solid = !p.solid;
         }
         if button(x + 8.0, y + 92.0, 42.0, "-", false) {
@@ -354,17 +480,36 @@ impl Browser {
         if button(x + 54.0, y + 92.0, 42.0, "+", false) {
             p.opacity = p.opacity.saturating_add(16);
         }
-        draw_text(format!("Opacity {}%", u16::from(p.opacity) * 100 / 255), x + 105.0, y + 114.0, 16.0, WHITE);
-        let dimensions = self.canvas_textures.get(&(p.artwork as usize)).map(|t| (t.width() as u16, t.height() as u16));
+        draw_text(
+            format!("Opacity {}%", u16::from(p.opacity) * 100 / 255),
+            x + 105.0,
+            y + 114.0,
+            16.0,
+            WHITE,
+        );
+        let dimensions = self
+            .canvas_textures
+            .get(&(p.artwork as usize))
+            .map(|t| (t.width() as u16, t.height() as u16));
         for (axis, pos) in [(0, x + 8.0), (1, x + 202.0)] {
-            let value = if axis == 0 { &mut p.frames_x } else { &mut p.frames_y };
+            let value = if axis == 0 {
+                &mut p.frames_x
+            } else {
+                &mut p.frames_y
+            };
             if button(pos, y + 126.0, 36.0, "-", false) {
                 *value = value.saturating_sub(1).max(1);
             }
             if button(pos + 40.0, y + 126.0, 36.0, "+", false) {
                 *value = value.saturating_add(1).min(256);
             }
-            draw_text(format!("{} frames {}", if axis == 0 { "X" } else { "Y" }, value), pos + 80.0, y + 147.0, 15.0, WHITE);
+            draw_text(
+                format!("{} frames {}", if axis == 0 { "X" } else { "Y" }, value),
+                pos + 80.0,
+                y + 147.0,
+                15.0,
+                WHITE,
+            );
         }
         if button(x + 8.0, y + 160.0, 42.0, "-", false) {
             p.frame_time = p.frame_time.saturating_sub(10);
@@ -372,7 +517,13 @@ impl Browser {
         if button(x + 54.0, y + 160.0, 42.0, "+", false) {
             p.frame_time = p.frame_time.saturating_add(10);
         }
-        draw_text(format!("Cycle: {} ms", u32::from(p.frame_time) * 10), x + 105.0, y + 181.0, 16.0, WHITE);
+        draw_text(
+            format!("Cycle: {} ms", u32::from(p.frame_time) * 10),
+            x + 105.0,
+            y + 181.0,
+            16.0,
+            WHITE,
+        );
         if p != old {
             if let Some((w, h)) = dimensions {
                 if !w.is_multiple_of(p.frames_x) || !h.is_multiple_of(p.frames_y) {
@@ -380,7 +531,11 @@ impl Browser {
                     return;
                 }
                 let limit = i32::from(edge) * 16;
-                if p.x < 0 || p.y < 0 || p.x.saturating_add(i32::from(w / p.frames_x)) > limit || p.y.saturating_add(i32::from(h / p.frames_y)) > limit {
+                if p.x < 0
+                    || p.y < 0
+                    || p.x.saturating_add(i32::from(w / p.frames_x)) > limit
+                    || p.y.saturating_add(i32::from(h / p.frames_y)) > limit
+                {
                     *status = "Artwork bounds require correction before changing properties".into();
                     return;
                 }
@@ -389,13 +544,29 @@ impl Browser {
                 return;
             }
             self.package.placements[index] = p.clone();
-            self.record(Edit { index, before: Some(old.clone()), after: Some(p) });
+            self.record(Edit {
+                index,
+                before: Some(old.clone()),
+                after: Some(p),
+            });
             *status = "Artwork properties updated".into();
         }
         if old.order == 2 {
-            draw_text("Legacy order unresolved: choose fly over or under", x + 8.0, y + 214.0, 15.0, ORANGE);
+            draw_text(
+                "Legacy order unresolved: choose fly over or under",
+                x + 8.0,
+                y + 214.0,
+                15.0,
+                ORANGE,
+            );
         } else {
-            draw_text("Collision is authoring data; engine support pending", x + 8.0, y + 214.0, 15.0, GRAY);
+            draw_text(
+                "Collision is authoring data; engine support pending",
+                x + 8.0,
+                y + 214.0,
+                15.0,
+                GRAY,
+            );
         }
     }
 
@@ -442,7 +613,15 @@ impl Browser {
         }
         let width = (screen_width() - 40.0).max(80.0);
         draw_rectangle_lines(20.0, 115.0, width, 32.0, 1.0, TEAL);
-        let tail: String = self.path.chars().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: String = self
+            .path
+            .chars()
+            .rev()
+            .take(100)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         draw_text(tail, 26.0, 137.0, 17.0, WHITE);
         let cols = ((screen_width() - 40.0) / 130.0).floor().max(1.0) as usize;
         let rows = ((screen_height() - 280.0) / 112.0).floor().max(1.0) as usize;
@@ -455,7 +634,19 @@ impl Browser {
         if button(100.0, 157.0, 70.0, "Next", false) {
             self.page = (self.page + 1).min(pages - 1);
         }
-        draw_text(format!("Page {}/{} | {} images{}", self.page + 1, pages, self.package.artwork.len(), if self.dirty { " | UNSAVED" } else { "" }), 185.0, 178.0, 17.0, GREEN);
+        draw_text(
+            format!(
+                "Page {}/{} | {} images{}",
+                self.page + 1,
+                pages,
+                self.package.artwork.len(),
+                if self.dirty { " | UNSAVED" } else { "" }
+            ),
+            185.0,
+            178.0,
+            17.0,
+            GREEN,
+        );
         let start = self.page * per_page;
         let end = (start + per_page).min(self.package.artwork.len());
         // Keep GPU thumbnail memory bounded to the currently visible page.
@@ -469,7 +660,11 @@ impl Browser {
             if self.thumbnails[i].is_none() {
                 if let Ok(image) = blueprint::decode(&art.png) {
                     let small = image::imageops::thumbnail(&image, 112, 78);
-                    let tex = Texture2D::from_rgba8(small.width() as u16, small.height() as u16, small.as_raw());
+                    let tex = Texture2D::from_rgba8(
+                        small.width() as u16,
+                        small.height() as u16,
+                        small.as_raw(),
+                    );
                     tex.set_filter(FilterMode::Nearest);
                     self.thumbnails[i] = Some(tex);
                 }
@@ -479,17 +674,37 @@ impl Browser {
             let y = 200.0 + (slot / cols) as f32 * 112.0;
             for yy in 0..8 {
                 for xx in 0..12 {
-                    draw_rectangle(x + xx as f32 * 10.0, y + yy as f32 * 10.0, 10.0, 10.0, if (xx + yy) % 2 == 0 { DARKGRAY } else { GRAY });
+                    draw_rectangle(
+                        x + xx as f32 * 10.0,
+                        y + yy as f32 * 10.0,
+                        10.0,
+                        10.0,
+                        if (xx + yy) % 2 == 0 { DARKGRAY } else { GRAY },
+                    );
                 }
             }
             if let Some(tex) = &self.thumbnails[i] {
-                draw_texture(tex, x + (120.0 - tex.width()) * 0.5, y + (80.0 - tex.height()) * 0.5, WHITE);
+                draw_texture(
+                    tex,
+                    x + (120.0 - tex.width()) * 0.5,
+                    y + (80.0 - tex.height()) * 0.5,
+                    WHITE,
+                );
             }
             let short: String = art.name.chars().take(17).collect();
             draw_text(short, x, y + 98.0, 14.0, WHITE);
-            draw_rectangle_lines(x, y, 120.0, 104.0, if self.selected == Some(i) { 3.0 } else { 1.0 }, if self.selected == Some(i) { TEAL } else { GRAY });
+            draw_rectangle_lines(
+                x,
+                y,
+                120.0,
+                104.0,
+                if self.selected == Some(i) { 3.0 } else { 1.0 },
+                if self.selected == Some(i) { TEAL } else { GRAY },
+            );
             let (mx, my) = mouse_position();
-            if is_mouse_button_pressed(MouseButton::Left) && Rect::new(x, y, 120.0, 104.0).contains(vec2(mx, my)) {
+            if is_mouse_button_pressed(MouseButton::Left)
+                && Rect::new(x, y, 120.0, 104.0).contains(vec2(mx, my))
+            {
                 self.selected = Some(i);
                 self.status = art.name.clone();
             }
@@ -497,7 +712,13 @@ impl Browser {
         let y = screen_height() - 48.0;
         draw_text(self.status.as_str(), 20.0, y, 16.0, GREEN);
         if let Some(warning) = self.warnings.first() {
-            draw_text(format!("{} warnings; first: {}", self.warnings.len(), warning), 20.0, y + 22.0, 15.0, ORANGE);
+            draw_text(
+                format!("{} warnings; first: {}", self.warnings.len(), warning),
+                20.0,
+                y + 22.0,
+                15.0,
+                ORANGE,
+            );
         }
     }
 }
@@ -510,18 +731,39 @@ mod tests {
     fn placement_history_preserves_order_and_properties() {
         let mut browser = Browser::default();
         let first = egfx::Placement {
-            id: 1, artwork: 0, x: 10, y: 20, order: 0, opacity: 255,
-            solid: false, frames_x: 1, frames_y: 1, frame_time: 0, legacy: None,
+            id: 1,
+            artwork: 0,
+            x: 10,
+            y: 20,
+            order: 0,
+            opacity: 255,
+            solid: false,
+            frames_x: 1,
+            frames_y: 1,
+            frame_time: 0,
+            legacy: None,
         };
         browser.package.placements.push(first.clone());
-        browser.record(Edit { index: 0, before: None, after: Some(first.clone()) });
+        browser.record(Edit {
+            index: 0,
+            before: None,
+            after: Some(first.clone()),
+        });
         let mut moved = first.clone();
         moved.x = 40;
         moved.solid = true;
         browser.package.placements[0] = moved.clone();
-        browser.record(Edit { index: 0, before: Some(first.clone()), after: Some(moved.clone()) });
+        browser.record(Edit {
+            index: 0,
+            before: Some(first.clone()),
+            after: Some(moved.clone()),
+        });
         browser.package.placements.remove(0);
-        browser.record(Edit { index: 0, before: Some(moved.clone()), after: None });
+        browser.record(Edit {
+            index: 0,
+            before: Some(moved.clone()),
+            after: None,
+        });
         browser.undo();
         assert_eq!(browser.package.placements, vec![moved.clone()]);
         browser.undo();
