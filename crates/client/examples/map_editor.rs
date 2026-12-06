@@ -310,7 +310,10 @@ fn library_base_bmp(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
-fn current_object_palette(doc: &Document, atlas: Option<&tileset::Extension>) -> Result<u64, String> {
+fn current_object_palette(
+    doc: &Document,
+    atlas: Option<&tileset::Extension>,
+) -> Result<u64, String> {
     if atlas.is_none() && !doc.metadata().tileset.is_empty() {
         return Err("Associated tileset is unavailable".into());
     }
@@ -2068,41 +2071,101 @@ async fn main() {
         if object_browser {
             clear_background(PANEL);
             draw_text("ETERNAL OBJECTS / BROWSE LIBRARY", 24.0, 40.0, 27.0, GREEN);
-            draw_text("Structural thumbnails: green geometry, blue artwork, gold overlay, red collision.", 24.0, 70.0, 18.0, WHITE);
+            draw_text(
+                "Structural thumbnails: green geometry, blue artwork, gold overlay, red collision.",
+                24.0,
+                70.0,
+                18.0,
+                WHITE,
+            );
             let columns = ((screen_width() - 48.0) / 148.0).floor().clamp(1.0, 8.0) as usize;
             let rows = ((screen_height() - 170.0) / 132.0).floor().clamp(1.0, 4.0) as usize;
             let page_size = columns * rows;
             let pages = object_entries.len().div_ceil(page_size).max(1);
             object_page = object_page.min(pages - 1);
-            if button(24.0, 84.0, 80.0, "Prev", false) { object_page = object_page.saturating_sub(1); }
-            if button(114.0, 84.0, 80.0, "Next", false) { object_page = (object_page + 1).min(pages - 1); }
-            if button(204.0, 84.0, 100.0, "Back", false) || is_key_pressed(KeyCode::Escape) { object_browser = false; }
-            draw_text(format!("Page {}/{} | {} objects", object_page + 1, pages, object_entries.len()), 320.0, 105.0, 18.0, WHITE);
+            if button(24.0, 84.0, 80.0, "Prev", false) {
+                object_page = object_page.saturating_sub(1);
+            }
+            if button(114.0, 84.0, 80.0, "Next", false) {
+                object_page = (object_page + 1).min(pages - 1);
+            }
+            if button(204.0, 84.0, 100.0, "Back", false) || is_key_pressed(KeyCode::Escape) {
+                object_browser = false;
+            }
+            draw_text(
+                format!(
+                    "Page {}/{} | {} objects",
+                    object_page + 1,
+                    pages,
+                    object_entries.len()
+                ),
+                320.0,
+                105.0,
+                18.0,
+                WHITE,
+            );
             let (mx, my) = mouse_position();
-            for (i, entry) in object_entries.iter().skip(object_page * page_size).take(page_size).enumerate() {
+            for (i, entry) in object_entries
+                .iter()
+                .skip(object_page * page_size)
+                .take(page_size)
+                .enumerate()
+            {
                 let x = 24.0 + (i % columns) as f32 * 148.0;
                 let y = 126.0 + (i / columns) as f32 * 132.0;
                 draw_rectangle(x, y, 136.0, 122.0, DARKGRAY);
                 for (n, &mask) in entry.thumbnail.iter().enumerate() {
-                    if mask == 0 { continue; }
-                    let colour = if mask & 8 != 0 { RED } else if mask & 4 != 0 { GOLD } else if mask & 2 != 0 { SKYBLUE } else { GREEN };
-                    draw_rectangle(x + 20.0 + (n % 32) as f32 * 3.0, y + (n / 32) as f32 * 2.5, 3.0, 2.5, colour);
+                    if mask == 0 {
+                        continue;
+                    }
+                    let colour = if mask & 8 != 0 {
+                        RED
+                    } else if mask & 4 != 0 {
+                        GOLD
+                    } else if mask & 2 != 0 {
+                        SKYBLUE
+                    } else {
+                        GREEN
+                    };
+                    draw_rectangle(
+                        x + 20.0 + (n % 32) as f32 * 3.0,
+                        y + (n / 32) as f32 * 2.5,
+                        3.0,
+                        2.5,
+                        colour,
+                    );
                 }
-                let name: String = entry.path.file_stem().unwrap_or_default().to_string_lossy().chars().take(19).collect();
+                let name: String = entry
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(19)
+                    .collect();
                 draw_text(name, x + 4.0, y + 94.0, 15.0, WHITE);
                 let compatibility = match (entry.palette, object_browser_identity) {
                     (Some(a), Some(b)) if a == b => "Match",
                     (None, _) => "Unbound",
                     _ => "Check palette",
                 };
-                draw_text(format!("{}x{} {compatibility}", entry.width, entry.height), x + 4.0, y + 112.0, 14.0, WHITE);
-                if is_mouse_button_pressed(MouseButton::Left) && Rect::new(x, y, 136.0, 122.0).contains(vec2(mx, my)) {
+                draw_text(
+                    format!("{}x{} {compatibility}", entry.width, entry.height),
+                    x + 4.0,
+                    y + 112.0,
+                    14.0,
+                    WHITE,
+                );
+                if is_mouse_button_pressed(MouseButton::Left)
+                    && Rect::new(x, y, 136.0, 122.0).contains(vec2(mx, my))
+                {
                     match object::load(&entry.path) {
                         Ok(value) => {
                             object_path = entry.path.to_string_lossy().into_owned();
                             object_draft = Some(value);
                             object_browser = false;
-                            status = "Loaded selected object; verify palette before placement".into();
+                            status =
+                                "Loaded selected object; verify palette before placement".into();
                         }
                         Err(e) => status = e,
                     }
@@ -2150,14 +2213,24 @@ async fn main() {
             draw_text(&object_path, 30.0, 112.0, 18.0, WHITE);
             if button(520.0, 134.0, 130.0, "Browse folder", false) {
                 let path = PathBuf::from(object_path.trim());
-                let folder = if path.is_dir() { path.as_path() } else { path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new(".")) };
+                let folder = if path.is_dir() {
+                    path.as_path()
+                } else {
+                    path.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                };
                 match object::browse(folder) {
                     Ok((entries, skipped)) => {
                         object_entries = entries;
                         object_page = 0;
-                        object_browser_identity = current_object_palette(&doc, extension.as_ref()).ok();
+                        object_browser_identity =
+                            current_object_palette(&doc, extension.as_ref()).ok();
                         object_browser = true;
-                        status = format!("{} objects | {skipped} skipped (invalid or over scan limit)", object_entries.len());
+                        status = format!(
+                            "{} objects | {skipped} skipped (invalid or over scan limit)",
+                            object_entries.len()
+                        );
                         next_frame().await;
                         continue;
                     }
@@ -2170,11 +2243,16 @@ async fn main() {
                     .and_then(|(a, b)| object::Object::capture(&doc, a, b))
                 {
                     Ok(mut value) if !value.cells.is_empty() => {
-                        match value.check_atlas(extension.as_ref()).map_err(str::to_owned).and_then(|()| current_object_palette(&doc, extension.as_ref())) {
+                        match value
+                            .check_atlas(extension.as_ref())
+                            .map_err(str::to_owned)
+                            .and_then(|()| current_object_palette(&doc, extension.as_ref()))
+                        {
                             Ok(identity) => {
                                 value.palette = Some(identity);
                                 object_draft = Some(value);
-                                status = "Captured all four tile layers and palette identity".into();
+                                status =
+                                    "Captured all four tile layers and palette identity".into();
                             }
                             Err(e) => status = e,
                         }
@@ -2287,19 +2365,29 @@ async fn main() {
                     2.0,
                     YELLOW,
                 );
-                if obj.palette.is_none() && button(660.0, 134.0, 220.0, "Bind unverified v1 palette", false) {
-                    match obj.check_atlas(extension.as_ref()).map_err(str::to_owned).and_then(|()| current_object_palette(&doc, extension.as_ref())) {
+                if obj.palette.is_none()
+                    && button(660.0, 134.0, 220.0, "Bind unverified v1 palette", false)
+                {
+                    match obj
+                        .check_atlas(extension.as_ref())
+                        .map_err(str::to_owned)
+                        .and_then(|()| current_object_palette(&doc, extension.as_ref()))
+                    {
                         Ok(identity) => {
                             obj.palette = Some(identity);
-                            status = "Bound old object to current palette by designer choice".into();
+                            status =
+                                "Bound old object to current palette by designer choice".into();
                         }
                         Err(e) => status = e,
                     }
                 }
                 if button(634.0, 174.0, 130.0, "Place object", false) {
-                    match obj.check_atlas(extension.as_ref()).map_err(str::to_owned)
+                    match obj
+                        .check_atlas(extension.as_ref())
+                        .map_err(str::to_owned)
                         .and_then(|()| current_object_palette(&doc, extension.as_ref()))
-                        .and_then(|id| obj.check_palette(id).map_err(str::to_owned)) {
+                        .and_then(|id| obj.check_palette(id).map_err(str::to_owned))
+                    {
                         Ok(()) => {
                             object_placing = true;
                             object_workspace = false;
@@ -3515,7 +3603,8 @@ async fn main() {
                 );
                 if clicked && !ctrl {
                     status = match obj
-                        .check_atlas(extension.as_ref()).map_err(str::to_owned)
+                        .check_atlas(extension.as_ref())
+                        .map_err(str::to_owned)
                         .and_then(|()| current_object_palette(&doc, extension.as_ref()))
                         .and_then(|identity| obj.check_palette(identity).map_err(str::to_owned))
                         .and_then(|()| obj.stamp(&mut doc, target).map_err(str::to_owned))
