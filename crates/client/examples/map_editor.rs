@@ -38,16 +38,39 @@ use std::path::PathBuf;
 
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
 const GREEN: Color = Color::new(0.40, 0.93, 0.35, 1.0);
-const PANEL: Color = Color::new(0.025, 0.055, 0.045, 1.0);
+const PANEL: Color = Color::new(0.075, 0.086, 0.098, 1.0);
+const CHROME: Color = Color::new(0.11, 0.125, 0.14, 1.0);
+const EDGE: Color = Color::new(0.25, 0.29, 0.32, 1.0);
+const INK: Color = Color::new(0.82, 0.86, 0.88, 1.0);
 const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let r = Rect::new(x, y, w, 28.0);
-    draw_rectangle(x, y, w, 28.0, if active { DARKGREEN } else { PANEL });
-    draw_rectangle_lines(x, y, w, 28.0, 1.0, GRAY);
-    draw_text(name, x + 5.0, y + 19.0, 17.0, GREEN);
     let (mx, my) = mouse_position();
-    is_mouse_button_pressed(MouseButton::Left) && r.contains(vec2(mx, my))
+    let hover = r.contains(vec2(mx, my));
+    let fill = if active {
+        Color::new(0.10, 0.21, 0.13, 1.0)
+    } else if hover {
+        Color::new(0.18, 0.21, 0.23, 1.0)
+    } else {
+        CHROME
+    };
+    draw_rectangle(x, y, w, 28.0, fill);
+    draw_rectangle_lines(x, y, w, 28.0, 1.0, if active { GREEN } else { EDGE });
+    draw_line(x + 2.0, y + 2.0, x + w - 2.0, y + 2.0, 1.0, EDGE);
+    let mut font_size = 16u16;
+    while font_size > 10 && measure_text(name, None, font_size, 1.0).width > w - 8.0 {
+        font_size -= 1;
+    }
+    let text_width = measure_text(name, None, font_size, 1.0).width;
+    draw_text(
+        name,
+        x + ((w - text_width) * 0.5).max(4.0),
+        y + 14.0 + f32::from(font_size) * 0.32,
+        f32::from(font_size),
+        if active { GREEN } else { INK },
+    );
+    is_mouse_button_pressed(MouseButton::Left) && hover
 }
 
 // New-file saves only: never overwrite an existing arena or its artwork.
@@ -328,8 +351,8 @@ fn current_object_palette(
 fn conf() -> Conf {
     Conf {
         window_title: "Subspace Eternal | Map Engineering".into(),
-        window_width: 1280,
-        window_height: 800,
+        window_width: 1440,
+        window_height: 960,
         window_resizable: true,
         ..Default::default()
     }
@@ -2566,8 +2589,8 @@ async fn main() {
             next_frame().await;
             continue;
         }
-        let left = 90.0;
-        let top = 100.0;
+        let left = 130.0;
+        let top = 116.0;
         let panel_x = (screen_width() - 414.0).max(left);
         let width = (panel_x - left - 8.0).max(0.0);
         let height = (screen_height() - top - 50.0).max(0.0);
@@ -2607,13 +2630,25 @@ async fn main() {
         origin.1 = origin.1.clamp(0, (i32::from(doc.edge()) - rows).max(0));
         let canvas = Rect::new(left, top, cols as f32 * size, rows as f32 * size);
         clear_background(Color::new(0.015, 0.023, 0.025, 1.0));
-        draw_rectangle(0.0, 0.0, screen_width(), 52.0, PANEL);
+        draw_rectangle(0.0, 0.0, screen_width(), 46.0, PANEL);
+        draw_rectangle(0.0, 48.0, screen_width(), 40.0, CHROME);
+        draw_line(0.0, 88.0, screen_width(), 88.0, 1.0, EDGE);
+        draw_rectangle(0.0, 90.0, left - 6.0, screen_height() - 140.0, PANEL);
+        draw_rectangle_lines(0.0, 90.0, left - 6.0, screen_height() - 140.0, 1.0, EDGE);
+        draw_text("TOOLS", 12.0, 108.0, 16.0, GREEN);
+        draw_rectangle(left, 90.0, width, 24.0, CHROME);
+        let tab_name = native_source
+            .as_ref()
+            .or(legacy_source.as_ref())
+            .and_then(|p| p.file_name())
+            .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
+        draw_text(&tab_name, left + 10.0, 107.0, 16.0, INK);
         label(
             font.as_ref(),
             "SUBSPACE ETERNAL   /   MAP ENGINEERING",
             16.0,
-            32.0,
-            24,
+            30.0,
+            22,
         );
         if !preview
             && can_save
@@ -2821,34 +2856,35 @@ async fn main() {
         .iter()
         .enumerate()
         {
-            if button(8.0, top + i as f32 * 34.0, 74.0, name, tool == i as u8) && !preview {
+            if button(8.0, top + i as f32 * 32.0, 108.0, name, tool == i as u8) && !preview {
                 tool = i as u8;
                 anchor = None;
                 selection_start = None;
             }
         }
         if !preview {
-            if button(8.0, top + 344.0, 34.0, "-", false) {
+            if button(8.0, top + 390.0, 52.0, "-", false) {
                 brush_radius = brush_radius.saturating_sub(1);
             }
-            if button(48.0, top + 344.0, 34.0, "+", false) {
+            if button(64.0, top + 390.0, 52.0, "+", false) {
                 brush_radius = (brush_radius + 1).min(7);
             }
             draw_text(
                 format!("Brush {}", brush_radius * 2 + 1),
                 8.0,
-                top + 390.0,
+                top + 438.0,
                 15.0,
                 GREEN,
             );
             let symmetry_name = ["Sym: off", "Sym: H", "Sym: V", "Sym: HV"][usize::from(symmetry)];
-            if button(8.0, top + 400.0, 74.0, symmetry_name, symmetry != 0) {
+            if button(8.0, top + 446.0, 108.0, symmetry_name, symmetry != 0) {
                 symmetry = (symmetry + 1) % 4;
             }
         }
         draw_rectangle(panel_x, top, 406.0, height, PANEL);
-        draw_rectangle_lines(panel_x, top, 406.0, height, 2.0, GRAY);
-        label(font.as_ref(), "TILESET", panel_x + 292.0, top + 20.0, 16);
+        draw_rectangle_lines(panel_x, top, 406.0, height, 1.0, EDGE);
+        draw_rectangle(panel_x, 90.0, 406.0, 24.0, CHROME);
+        label(font.as_ref(), "TILESET / PALETTE", panel_x + 10.0, 107.0, 16);
         for n in 1..=190u16 {
             let i = n - 1;
             let x = panel_x + 8.0 + f32::from(i % 19) * 20.0;
@@ -3854,9 +3890,9 @@ async fn main() {
         }
         if !preview
             && button(
-                panel_x + 168.0,
-                top + 234.0,
-                110.0,
+                1144.0,
+                56.0,
+                130.0,
                 "Check collision",
                 false,
             )
@@ -4418,6 +4454,8 @@ async fn main() {
             }
         }
         draw_rectangle_lines(canvas.x, canvas.y, canvas.w, canvas.h, 1.0, GRAY);
+        draw_rectangle(0.0, screen_height() - 46.0, screen_width(), 46.0, CHROME);
+        draw_line(0.0, screen_height() - 46.0, screen_width(), screen_height() - 46.0, 1.0, EDGE);
         let bottom = screen_height() - 28.0;
         let tool_name = [
             "Pencil",
