@@ -3,6 +3,14 @@ use super::{GREEN, PANEL, TEAL, blueprint, button, egfx};
 use macroquad::prelude::*;
 use std::{io::Write, path::Path};
 
+// Store only changed placement records, not PNGs or whole package snapshots.
+#[derive(Clone)]
+struct Edit {
+    index: usize,
+    before: Option<egfx::Placement>,
+    after: Option<egfx::Placement>,
+}
+
 #[derive(Default)]
 pub struct Browser {
     pub open: bool,
@@ -21,6 +29,9 @@ pub struct Browser {
     selected: Option<usize>,
     thumbnails: Vec<Option<Texture2D>>,
     dirty: bool,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    high_water: u32,
 }
 
 impl Browser {
@@ -52,6 +63,9 @@ impl Browser {
                     (egfx::Package::parse(&bytes).map_err(str::to_owned)?, Vec::new())
                 };
                 self.package = package;
+                self.undo.clear();
+                self.redo.clear();
+                self.high_water = self.package.placements.iter().map(|p| p.id).max().unwrap_or(0);
                 self.warnings = warnings;
                 self.dirty = ext == "lvz";
             }
@@ -82,6 +96,39 @@ impl Browser {
         self.dirty = false;
         self.status = format!("Saved {}", path.display());
         Ok(())
+    }
+
+    fn record(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        self.redo.clear();
+        self.dirty = true;
+    }
+
+    fn apply_edit(&mut self, edit: &Edit, forward: bool) {
+        let (from, to) = if forward { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
+        match (from, to) {
+            (Some(_), Some(p)) => self.package.placements[edit.index] = p.clone(),
+            (None, Some(p)) => self.package.placements.insert(edit.index, p.clone()),
+            (Some(_), None) => { self.package.placements.remove(edit.index); }
+            (None, None) => {}
+        }
+        self.selected_placement = to.as_ref().map(|p| p.id);
+        self.moving = false;
+        self.dirty = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(edit) = self.undo.pop() {
+            self.apply_edit(&edit, false);
+            self.redo.push(edit);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(edit) = self.redo.pop() {
+            self.apply_edit(&edit, true);
+            self.undo.push(edit);
+        }
     }
 
     fn texture_for_selected(&mut self) -> Option<&Texture2D> {
@@ -173,8 +220,10 @@ impl Browser {
         }
         if is_key_pressed(KeyCode::Delete) {
             if let Some(id) = self.selected_placement.take() {
-                self.package.placements.retain(|p| p.id != id);
-                self.dirty = true;
+                if let Some(index) = self.package.placements.iter().position(|p| p.id == id) {
+                    let before = self.package.placements.remove(index);
+                    self.record(Edit { index, before: Some(before), after: None });
+                }
                 self.moving = false;
                 *status = format!("Deleted artwork {id}");
             }
@@ -188,10 +237,15 @@ impl Browser {
                 if let (Some(id), Some((w, h))) = (self.selected_placement, selected_size) {
                     let limit = i32::from(edge) * 16;
                     if world_x >= 0 && world_y >= 0 && world_x + w <= limit && world_y + h <= limit {
-                        if let Some(p) = self.package.placements.iter_mut().find(|p| p.id == id) {
-                            p.x = world_x;
-                            p.y = world_y;
-                            self.dirty = true;
+                        if let Some(index) = self.package.placements.iter().position(|p| p.id == id) {
+                            let before = self.package.placements[index].clone();
+                            let mut after = before.clone();
+                            after.x = world_x;
+                            after.y = world_y;
+                            if before != after {
+                                self.package.placements[index] = after.clone();
+                                self.record(Edit { index, before: Some(before), after: Some(after) });
+                            }
                             self.moving = false;
                             *status = format!("Artwork {id} moved to {world_x}, {world_y}");
                         }
@@ -247,7 +301,7 @@ impl Browser {
                 *status = "Artwork would exceed canvas".into();
                 return;
             }
-            let Some(id) = self.package.placements.iter().map(|p| p.id).max().unwrap_or(0).checked_add(1) else {
+            let Some(id) = self.high_water.checked_add(1) else {
                 *status = "Placement identity exhausted".into();
                 return;
             };
@@ -260,8 +314,10 @@ impl Browser {
                 *status = e.into();
                 return;
             }
+            self.high_water = id;
             self.selected_placement = Some(id);
-            self.dirty = true;
+            let index = self.package.placements.len() - 1;
+            self.record(Edit { index, before: None, after: Some(self.package.placements[index].clone()) });
             *status = format!("Artwork {id} placed at pixel {x}, {y}");
         }
     }
@@ -332,8 +388,8 @@ impl Browser {
                 *status = "Artwork dimensions unavailable".into();
                 return;
             }
-            self.package.placements[index] = p;
-            self.dirty = true;
+            self.package.placements[index] = p.clone();
+            self.record(Edit { index, before: Some(old.clone()), after: Some(p) });
             *status = "Artwork properties updated".into();
         }
         if old.order == 2 {
@@ -443,5 +499,39 @@ impl Browser {
         if let Some(warning) = self.warnings.first() {
             draw_text(format!("{} warnings; first: {}", self.warnings.len(), warning), 20.0, y + 22.0, 15.0, ORANGE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_history_preserves_order_and_properties() {
+        let mut browser = Browser::default();
+        let first = egfx::Placement {
+            id: 1, artwork: 0, x: 10, y: 20, order: 0, opacity: 255,
+            solid: false, frames_x: 1, frames_y: 1, frame_time: 0, legacy: None,
+        };
+        browser.package.placements.push(first.clone());
+        browser.record(Edit { index: 0, before: None, after: Some(first.clone()) });
+        let mut moved = first.clone();
+        moved.x = 40;
+        moved.solid = true;
+        browser.package.placements[0] = moved.clone();
+        browser.record(Edit { index: 0, before: Some(first.clone()), after: Some(moved.clone()) });
+        browser.package.placements.remove(0);
+        browser.record(Edit { index: 0, before: Some(moved.clone()), after: None });
+        browser.undo();
+        assert_eq!(browser.package.placements, vec![moved.clone()]);
+        browser.undo();
+        assert_eq!(browser.package.placements, vec![first]);
+        browser.undo();
+        assert!(browser.package.placements.is_empty());
+        browser.redo();
+        browser.redo();
+        assert_eq!(browser.package.placements, vec![moved]);
+        browser.redo();
+        assert!(browser.package.placements.is_empty());
     }
 }
