@@ -58,11 +58,16 @@ pub fn spawn_tile(
     // Stable marker ID order and the existing seeded RNG make selection
     // deterministic. A missing or obstructed marker falls back normally.
     if !map.native_spawns().is_empty() {
-        let matching: Vec<_> = map.native_spawns().iter().filter(|s| {
-            s.frequency == Some(frequency) && can_fit(map, s.x, s.y, radius)
-        }).collect();
+        let matching: Vec<_> = map
+            .native_spawns()
+            .iter()
+            .filter(|s| s.frequency == Some(frequency) && can_fit(map, s.x, s.y, radius))
+            .collect();
         let eligible = if matching.is_empty() {
-            map.native_spawns().iter().filter(|s| s.frequency.is_none() && can_fit(map, s.x, s.y, radius)).collect()
+            map.native_spawns()
+                .iter()
+                .filter(|s| s.frequency.is_none() && can_fit(map, s.x, s.y, radius))
+                .collect()
         } else {
             matching
         };
