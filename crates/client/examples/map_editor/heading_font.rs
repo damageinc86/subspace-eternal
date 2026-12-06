@@ -1,0 +1,178 @@
+//! Original bitmap typography for Map Engineering. Artwork is optional;
+//! missing or unsupported glyphs fall back to the existing interface font.
+use macroquad::prelude::*;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy)]
+pub enum HeadingTone {
+    Silver,
+    Green,
+    Gold,
+    Violet,
+    Orange,
+    Red,
+}
+
+impl HeadingTone {
+    const ALL: [Self; 6] = [
+        Self::Silver,
+        Self::Green,
+        Self::Gold,
+        Self::Violet,
+        Self::Orange,
+        Self::Red,
+    ];
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Silver => "raptor_hangar_silver.png",
+            Self::Green => "raptor_hangar_green.png",
+            Self::Gold => "raptor_hangar_gold.png",
+            Self::Violet => "raptor_hangar_violet.png",
+            Self::Orange => "raptor_hangar_orange.png",
+            Self::Red => "raptor_hangar_red.png",
+        }
+    }
+}
+
+// Bounds in the supplied 1257 x 78 sheet, with a three-pixel gap between
+// most glyphs. Some letters have internal gaps; keep those within the glyph.
+const UPPER: [(u16, u16); 26] = [
+    (729, 753), (756, 783), (786, 813), (816, 843), (846, 867),
+    (870, 891), (894, 918), (921, 945), (948, 954), (957, 978),
+    (981, 1005), (1008, 1029), (1032, 1056), (1059, 1092), (1095, 1125),
+    (0, 27), (30, 63), (66, 93), (96, 123), (126, 150),
+    (153, 180), (183, 216), (219, 264), (267, 300), (303, 333),
+    (336, 363),
+];
+
+fn heading_glyph(c: char) -> Option<Rect> {
+    let c = c.to_ascii_uppercase();
+    if c.is_ascii_uppercase() {
+        let i = (c as u8 - b'A') as usize;
+        let (left, right) = UPPER[i];
+        return Some(Rect::new(
+            f32::from(left),
+            if i < 15 { 0.0 } else { 39.0 },
+            f32::from(right - left),
+            39.0,
+        ));
+    }
+    let (left, right) = match c {
+        '/' => (285, 309),
+        '-' => (255, 273),
+        _ => return None,
+    };
+    Some(Rect::new(
+        f32::from(left),
+        0.0,
+        f32::from(right - left),
+        39.0,
+    ))
+}
+
+fn heading_width(text: &str) -> Option<f32> {
+    text.chars().try_fold(0.0, |sum, c| {
+        if c == ' ' {
+            Some(sum + 15.0)
+        } else {
+            Some(sum + heading_glyph(c)?.w + 3.0)
+        }
+    })
+}
+
+fn roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = std::env::var_os("SUBSPACE_EDITOR_FONT_DIR") {
+        roots.push(PathBuf::from(root));
+    }
+    roots.push(PathBuf::from("assets/fonts"));
+    if let Ok(exe) = std::env::current_exe() {
+        for parent in exe.ancestors().skip(1).take(5) {
+            roots.push(parent.join("assets/fonts"));
+        }
+    }
+    roots
+}
+
+pub struct Headings {
+    sheets: [Option<Texture2D>; 6],
+}
+
+impl Headings {
+    pub fn load() -> Self {
+        let roots = roots();
+        let sheets = HeadingTone::ALL.map(|tone| {
+            roots.iter().find_map(|root| {
+                let bytes = std::fs::read(root.join(tone.filename())).ok()?;
+                let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                if image.dimensions() != (1257, 78) {
+                    return None;
+                }
+                let texture = Texture2D::from_rgba8(1257, 78, image.as_raw());
+                texture.set_filter(FilterMode::Nearest);
+                Some(texture)
+            })
+        });
+        Self { sheets }
+    }
+
+    /// The sheets were enlarged by 3x. Use whole native-pixel scales only.
+    /// The caller supplies a bounded rectangle so headings cannot overlap controls.
+    pub fn draw(&self, text: &str, rect: Rect, tone: HeadingTone) -> bool {
+        let Some(texture) = self.sheets[tone as usize].as_ref() else {
+            return false;
+        };
+        let Some(width) = heading_width(text) else {
+            return false;
+        };
+        if width <= 0.0 {
+            return false;
+        }
+        let native_scale = (rect.w * 3.0 / width)
+            .min(rect.h / 13.0)
+            .floor();
+        if native_scale < 1.0 {
+            return false;
+        }
+        let scale = native_scale.min(3.0) / 3.0;
+        let mut x = rect.x.round();
+        let y = (rect.y + (rect.h - 39.0 * scale) * 0.5).round();
+        for c in text.chars() {
+            if c == ' ' {
+                x += 15.0 * scale;
+            } else if let Some(source) = heading_glyph(c) {
+                draw_texture_ex(
+                    texture,
+                    x.round(),
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        source: Some(source),
+                        dest_size: Some(vec2(source.w * scale, source.h * scale)),
+                        ..Default::default()
+                    },
+                );
+                x += (source.w + 3.0) * scale;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uppercase_bounds_are_variable_and_stay_in_the_sheet() {
+        for c in 'A'..='Z' {
+            let r = heading_glyph(c).unwrap();
+            assert!(r.x >= 0.0 && r.x + r.w <= 1257.0);
+            assert!(r.y >= 0.0 && r.y + r.h <= 78.0);
+        }
+        assert!(heading_width("WWW").unwrap() > heading_width("III").unwrap());
+        assert_eq!(heading_width("MAP"), heading_width("map"));
+        assert!(heading_width("MAP 123").is_none());
+    }
+}
