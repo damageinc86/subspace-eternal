@@ -694,6 +694,8 @@ async fn main() {
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
     let mut previous_doc = None;
+    let mut saved_map = doc.encode_native();
+    let mut previous_saved_map = Vec::new();
     let mut previous_view = ((0i32, 0i32), 16.0f32);
     let mut generated = None;
     let mut refinement_original = None;
@@ -2173,6 +2175,7 @@ async fn main() {
             preview = false;
             anchor = None;
             previous_view = (origin, size);
+            previous_saved_map = std::mem::take(&mut saved_map);
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -2189,6 +2192,7 @@ async fn main() {
             ));
             asset_root = output_root.clone();
             doc = Document::default();
+            saved_map = doc.encode_native();
             origin = (0, 0);
             size = 16.0;
             tex = texture(&[]);
@@ -2219,7 +2223,10 @@ async fn main() {
             } else if let Some(target) = legacy_source.as_ref() {
                 doc.end_stroke();
                 status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
-                    Ok(()) => format!("Saved legacy {}", target.display()),
+                    Ok(()) => {
+                        saved_map = doc.encode_native();
+                        format!("Saved legacy {}", target.display())
+                    }
                     Err(e) => e,
                 };
             } else if let Some(target) = native_source.as_ref() {
@@ -2232,7 +2239,10 @@ async fn main() {
                     &asset_root,
                     true,
                 ) {
-                    Ok(()) => format!("Saved {}", target.display()),
+                    Ok(()) => {
+                        saved_map = doc.encode_native();
+                        format!("Saved {}", target.display())
+                    }
                     Err(e) => e,
                 };
             }
@@ -2650,6 +2660,7 @@ async fn main() {
                         match result {
                             Ok(message) => {
                                 status = message;
+                                saved_map = doc.encode_native();
                                 native_source = Some(target);
                                 save_as_path = None;
                                 file_menu_open = false;
@@ -2667,7 +2678,10 @@ async fn main() {
                     if let Some(target) = legacy_source.as_ref() {
                         doc.end_stroke();
                         status = match save_legacy(&doc, &graphics, extension.as_ref(), target) {
-                            Ok(()) => format!("Saved legacy {}", target.display()),
+                            Ok(()) => {
+                                saved_map = doc.encode_native();
+                                format!("Saved legacy {}", target.display())
+                            }
                             Err(e) => e,
                         };
                         file_menu_open = false;
@@ -2681,7 +2695,10 @@ async fn main() {
                             &asset_root,
                             true,
                         ) {
-                            Ok(()) => format!("Saved {}", target.display()),
+                            Ok(()) => {
+                                saved_map = doc.encode_native();
+                                format!("Saved {}", target.display())
+                            }
                             Err(e) => e,
                         };
                         file_menu_open = false;
@@ -2967,6 +2984,11 @@ async fn main() {
             .or(legacy_source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
+        let tab_name = if doc.encode_native() != saved_map {
+            format!("{tab_name} *")
+        } else {
+            tab_name.into_owned()
+        };
         let tab_width = (width / 2.0 - 4.0).clamp(70.0, 240.0);
         let active_tab_width = if previous_doc.is_some() {
             tab_width
@@ -2981,6 +3003,11 @@ async fn main() {
                 .or(other.10.as_ref())
                 .and_then(|p| p.file_name())
                 .map_or_else(|| "Untitled arena".into(), |n| n.to_string_lossy());
+            let name = if other.0.encode_native() != previous_saved_map {
+                format!("{name} *")
+            } else {
+                name.into_owned()
+            };
             button(left + tab_width + 4.0, 150.0, tab_width, &name, false)
         } else {
             false
@@ -3280,6 +3307,7 @@ async fn main() {
         if button(8.0, 86.0, 65.0, "New", false) && !preview && previous_doc.is_none() {
             workspace_changed = true;
             previous_view = (origin, size);
+            previous_saved_map = std::mem::take(&mut saved_map);
             previous_doc = Some((
                 doc,
                 tex.clone(),
@@ -3296,6 +3324,7 @@ async fn main() {
             ));
             asset_root = output_root.clone();
             doc = Document::default();
+            saved_map = doc.encode_native();
             tex = texture(&[]);
             can_save = true;
             origin = (0, 0);
@@ -3343,6 +3372,7 @@ async fn main() {
                     std::mem::replace(&mut native_source, other_native_source),
                 ));
                 anchor = None;
+                std::mem::swap(&mut saved_map, &mut previous_saved_map);
                 std::mem::swap(&mut previous_view.0, &mut origin);
                 std::mem::swap(&mut previous_view.1, &mut size);
             }
@@ -4109,6 +4139,7 @@ async fn main() {
                 if let Some(cells) = generated.take() {
                     workspace_changed = true;
                     previous_view = (origin, size);
+                    previous_saved_map = std::mem::take(&mut saved_map);
                     previous_doc = Some((
                         doc,
                         tex.clone(),
