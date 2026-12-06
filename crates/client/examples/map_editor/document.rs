@@ -217,13 +217,7 @@ impl Document {
     /// Native v2 adds sparse independent layers to the legacy payload.
     /// Small canvases store local coordinates, not centered export coordinates.
     pub fn encode_native(&self) -> Vec<u8> {
-        let legacy = if self.edge == 512 {
-            let mut local = self.clone();
-            local.edge = EDGE;
-            local.encode()
-        } else {
-            self.encode()
-        };
+        let legacy = self.local_legacy_bytes();
         let mut payload = (legacy.len() as u64).to_le_bytes().to_vec();
         payload.extend_from_slice(&legacy);
         payload.extend_from_slice(&(self.native_layers.len() as u32).to_le_bytes());
@@ -556,6 +550,21 @@ impl Document {
         let old = self.sectors.remove(&id)?;
         self.record(History::Sector(id, Some(old.clone()), None));
         Some(old)
+    }
+
+    /// The legacy geometry in local native arena coordinates.
+    pub fn local_legacy_bytes(&self) -> Vec<u8> {
+        if self.edge == 512 {
+            let mut local = self.clone();
+            local.edge = EDGE;
+            local.encode()
+        } else {
+            self.encode()
+        }
+    }
+
+    pub fn occupied_positions(&self) -> impl Iterator<Item = Position> + '_ {
+        self.tiles.keys().copied().chain(self.native_layers.keys().map(|&(_, p)| p))
     }
 
     /// IDs actually present in the arena, independent of the loaded palette.
