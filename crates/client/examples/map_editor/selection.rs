@@ -224,6 +224,20 @@ impl Clipboard {
         clip.move_from(doc, layer, origin, target)
     }
 
+    pub fn move_marquee(
+        doc: &mut Document,
+        layer: u8,
+        a: Position,
+        b: Position,
+        target: Position,
+    ) -> Result<(), &'static str> {
+        let mut clip = Self::copy(doc, layer, a, b).ok_or("Invalid selection")?;
+        for (selected, &id) in clip.mask.iter_mut().zip(&clip.cells) {
+            *selected = id != 0;
+        }
+        clip.move_from(doc, layer, (a.0.min(b.0), a.1.min(b.1)), target)
+    }
+
     pub fn move_polygon(
         doc: &mut Document,
         layer: u8,

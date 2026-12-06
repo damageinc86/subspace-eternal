@@ -199,6 +199,67 @@ fn visible_tiles(span: f32, size: f32, edge: u16) -> i32 {
     }
 }
 
+fn draw_marquee(
+    canvas: Rect,
+    origin: (i32, i32),
+    size: f32,
+    a: document::Position,
+    b: document::Position,
+) {
+    let x = [a.0.min(b.0), a.0.max(b.0) + 1]
+        .map(|tile| canvas.x + (i32::from(tile) - origin.0) as f32 * size);
+    let y = [a.1.min(b.1), a.1.max(b.1) + 1]
+        .map(|tile| canvas.y + (i32::from(tile) - origin.1) as f32 * size);
+    let phase = (get_time() * 24.0) as i32;
+    for (horizontal, cross, ends, along, across) in [
+        (
+            true,
+            y[0],
+            x,
+            [canvas.x, canvas.x + canvas.w],
+            [canvas.y, canvas.y + canvas.h],
+        ),
+        (
+            true,
+            y[1],
+            x,
+            [canvas.x, canvas.x + canvas.w],
+            [canvas.y, canvas.y + canvas.h],
+        ),
+        (
+            false,
+            x[0],
+            y,
+            [canvas.y, canvas.y + canvas.h],
+            [canvas.x, canvas.x + canvas.w],
+        ),
+        (
+            false,
+            x[1],
+            y,
+            [canvas.y, canvas.y + canvas.h],
+            [canvas.x, canvas.x + canvas.w],
+        ),
+    ] {
+        if cross < across[0] || cross > across[1] {
+            continue;
+        }
+        let mut start = ends[0].max(along[0]).ceil() as i32;
+        let stop = ends[1].min(along[1]).floor() as i32;
+        while start < stop {
+            let offset = (start - ends[0].floor() as i32 + phase).rem_euclid(8);
+            let end = (start + 4 - offset % 4).min(stop);
+            let color = if offset < 4 { WHITE } else { BLACK };
+            if horizontal {
+                draw_line(start as f32, cross, end as f32, cross, 2.0, color);
+            } else {
+                draw_line(cross, start as f32, cross, end as f32, 2.0, color);
+            }
+            start = end;
+        }
+    }
+}
+
 fn draw_grid_assist(canvas: Rect, origin: (i32, i32), tile_size: f32) {
     let x = [256, 768].map(|tile| canvas.x + (tile - origin.0) as f32 * tile_size);
     let y = [256, 768].map(|tile| canvas.y + (tile - origin.1) as f32 * tile_size);
@@ -434,7 +495,7 @@ const TOOL_NAMES: [&str; 19] = [
     "Move",
 ];
 const TOOL_RAIL: [usize; 19] = [
-    14, 5, 11, 12, 9, 18, 13, 0, 15, 4, 3, 17, 16, 1, 2, 7, 6, 8, 10,
+    18, 14, 5, 11, 12, 9, 13, 0, 15, 4, 3, 17, 16, 1, 2, 7, 6, 8, 10,
 ];
 
 fn tool_button(
@@ -1260,6 +1321,7 @@ async fn main() {
     });
     let generation_edge = 1024u16;
     let mut grid_assist = true;
+    let mut snap_placements = true;
     let mut last_fit_size = 0.0f32;
     let mut generation = generator::Settings::default();
     let mut seed_locked = false;
@@ -1424,6 +1486,7 @@ async fn main() {
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("prefabs");
+    let mut marquee_grab = None;
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     let mut object_workspace = false;
     let mut object_browser = false;
@@ -2860,7 +2923,7 @@ async fn main() {
             continue;
         }
         if graphics.modal_open() {
-            tileset_load_request = graphics.modal_frame(&mut status);
+            tileset_load_request = graphics.modal_frame(doc.content_revision(), &mut status);
             next_frame().await;
             continue;
         }
@@ -3019,6 +3082,7 @@ async fn main() {
             rename_buffer = None;
             selection_start = None;
             selected_area = None;
+            marquee_grab = None;
             polygon.clear();
             polygon_closed = false;
             lasso_drag = false;
@@ -3068,14 +3132,18 @@ async fn main() {
             status = "New blank map | use a new output filename".into();
         }
         if !preview && undo_shortcut {
-            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
+            if (tool == MOVE_TOOL && selected_area.is_none())
+                || graphics.history_active(doc.content_revision())
+            {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
         if !preview && redo_shortcut {
-            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
+            if (tool == MOVE_TOOL && selected_area.is_none())
+                || graphics.history_active(doc.content_revision())
+            {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -4442,6 +4510,7 @@ async fn main() {
         ) {
             label(font.as_ref(), title, 16.0, 30.0, 22);
         }
+        let mut marquee_offset: Option<(i32, i32)> = None;
         macro_rules! draw_map_tiles {
             () => {{
                 let tile_ticks = extension
@@ -4452,7 +4521,7 @@ async fn main() {
                 // Only choose sparse iteration when it visits substantially fewer
                 // cells than the viewport, even before clipping to the view.
                 let sparse = size < 16.0
-                    && selected_area.is_none()
+                    && marquee_offset.is_none()
                     && wand_selection.is_none()
                     && !polygon_closed
                     && anchor.is_none()
@@ -4482,11 +4551,35 @@ async fn main() {
                     let rect = Rect::new(sx, sy, size, size);
                     // The editable layer is independent of visibility. Collision
                     // is a diagnostic overlay, not an extra artwork layer.
-                    let ids = [
-                        u16::from(doc.get(p)),
-                        doc.layer_tile(1, p),
-                        doc.layer_tile(2, p),
-                    ];
+                    let tile_id = |tile_layer| {
+                        if tile_layer == layer {
+                            if let (Some((a, b)), Some((dx, dy))) = (selected_area, marquee_offset)
+                            {
+                                let within = |x: i32, y: i32| {
+                                    x >= i32::from(a.0.min(b.0))
+                                        && x <= i32::from(a.0.max(b.0))
+                                        && y >= i32::from(a.1.min(b.1))
+                                        && y <= i32::from(a.1.max(b.1))
+                                };
+                                let (x, y) = (i32::from(p.0), i32::from(p.1));
+                                if within(x - dx, y - dy) {
+                                    let moved = tools::layer_value(
+                                        &doc,
+                                        tile_layer,
+                                        ((x - dx) as u16, (y - dy) as u16),
+                                    );
+                                    if moved != 0 {
+                                        return moved;
+                                    }
+                                }
+                                if within(x, y) {
+                                    return 0;
+                                }
+                            }
+                        }
+                        tools::layer_value(&doc, tile_layer, p)
+                    };
+                    let ids = [tile_id(0), tile_id(1), tile_id(2)];
                     let mut draw_ids = [(0, 0, 0u16); 3];
                     let mut draw_count = 0;
                     for (i, id) in ids.into_iter().enumerate() {
@@ -4527,7 +4620,7 @@ async fn main() {
                         }
                     }
                     if visible_layers[3] || layer == 3 {
-                        let collision_id = doc.layer_tile(3, p);
+                        let collision_id = tile_id(3);
                         if collision_id != 0 {
                             draw_rectangle(sx, sy, size, size, Color::new(1.0, 0.2, 0.1, 0.35));
                         }
@@ -4548,15 +4641,6 @@ async fn main() {
                                     }
                                 }
                             }
-                        }
-                    }
-                    if let Some((a, b)) = selected_area {
-                        if p.0 >= a.0.min(b.0)
-                            && p.0 <= a.0.max(b.0)
-                            && p.1 >= a.1.min(b.1)
-                            && p.1 <= a.1.max(b.1)
-                        {
-                            draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
                         }
                     }
                     if (polygon_closed && selection::polygon_contains(&polygon, p))
@@ -4708,12 +4792,12 @@ async fn main() {
                     "Edit graphic placements",
                     "Save EGFX...",
                 ],
-                CANVAS_SIZE_MENU => &["1024 x 1024", "512x512 grid assist"],
+                CANVAS_SIZE_MENU => &["1024 x 1024", "512x512 grid assist", "Snap to grid"],
                 _ => &["Keyboard shortcuts", "Font status"],
             };
             let menu_x = 8.0 + menu as f32 * (menu_width + 4.0);
             let (mx, dropdown_width, menu_y) = if menu == CANVAS_SIZE_MENU {
-                (canvas_size_x, 318.0, 115.0)
+                (canvas_size_x, 430.0, 115.0)
             } else {
                 let (x, width) = desktop_dropdown(screen_width(), menu_x);
                 (x, width, 77.0)
@@ -4730,6 +4814,7 @@ async fn main() {
                 let checked = match (menu, i) {
                     (CANVAS_SIZE_MENU, 0) => doc.edge() == 1024,
                     (CANVAS_SIZE_MENU, 1) => grid_assist,
+                    (CANVAS_SIZE_MENU, 2) => snap_placements,
                     (2, 12) => sectors_visible,
                     (3, 2) => tool == 10,
                     (3, 5) => visible_layers[2],
@@ -4740,11 +4825,8 @@ async fn main() {
                     _ => false,
                 };
                 let (x, y, w) = if canvas_menu {
-                    if i == 0 {
-                        (mx + 4.0, menu_y + 4.0, 166.0)
-                    } else {
-                        (mx + 170.0, menu_y + 4.0, 144.0)
-                    }
+                    let (offset, width) = [(4.0, 166.0), (170.0, 144.0), (314.0, 112.0)][i];
+                    (mx + offset, menu_y + 4.0, width)
                 } else {
                     (
                         mx + 4.0,
@@ -4772,7 +4854,8 @@ async fn main() {
                             open_request = true;
                         }
                         (1, 0) if !preview => {
-                            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision())
+                            if (tool == MOVE_TOOL && selected_area.is_none())
+                                || graphics.history_active(doc.content_revision())
                             {
                                 graphics.undo();
                             } else {
@@ -4780,7 +4863,8 @@ async fn main() {
                             }
                         }
                         (1, 1) if !preview => {
-                            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision())
+                            if (tool == MOVE_TOOL && selected_area.is_none())
+                                || graphics.history_active(doc.content_revision())
                             {
                                 graphics.redo();
                             } else {
@@ -4899,6 +4983,15 @@ async fn main() {
                         }
                         (6, 1) => status.clone_from(&font_status),
                         (CANVAS_SIZE_MENU, 1) => grid_assist = !grid_assist,
+                        (CANVAS_SIZE_MENU, 2) => {
+                            snap_placements = !snap_placements;
+                            status = if snap_placements {
+                                "Graphics snap to tile grid"
+                            } else {
+                                "Graphics use pixel positioning"
+                            }
+                            .into();
+                        }
                         (CANVAS_SIZE_MENU, 0) if !preview => {
                             let edge = 1024;
                             if edge != doc.edge() {
@@ -4914,6 +5007,7 @@ async fn main() {
                                         navigator_texture = None;
                                         selection_start = None;
                                         selected_area = None;
+                                        marquee_grab = None;
                                         polygon.clear();
                                         polygon_closed = false;
                                         lasso_drag = false;
@@ -5106,14 +5200,18 @@ async fn main() {
             grid = !grid;
         }
         if toolbar_button(473.0, 65.0, "Undo", false) && !preview {
-            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
+            if (tool == MOVE_TOOL && selected_area.is_none())
+                || graphics.history_active(doc.content_revision())
+            {
                 graphics.undo();
             } else {
                 doc.undo();
             }
         }
         if toolbar_button(543.0, 65.0, "Redo", false) && !preview {
-            if tool == MOVE_TOOL || graphics.history_active(doc.content_revision()) {
+            if (tool == MOVE_TOOL && selected_area.is_none())
+                || graphics.history_active(doc.content_revision())
+            {
                 graphics.redo();
             } else {
                 doc.redo();
@@ -6170,7 +6268,7 @@ async fn main() {
         }
         let graphics_open_clicked = if show_graphics_dock {
             let header = Rect::new(panel_x + 4.0, graphics_dock_top, panel_width - 8.0, 28.0);
-            draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 166.0);
+            draw_panel_header(&headings, "EXTENDED GRAPHICS", header, 242.0);
             let preview_bounds = Rect::new(
                 header.x,
                 header.y + header.h,
@@ -6194,6 +6292,7 @@ async fn main() {
                 panel_owner.is_none(),
                 &mut status,
             );
+            graphics.draw_clear(header.x + header.w - 238.0, header.y, panel_owner.is_none());
             graphics.draw_remove(
                 header.x + header.w - 162.0,
                 header.y,
@@ -6597,6 +6696,59 @@ async fn main() {
                 }
             };
         }
+        let marquee_input = !preview
+            && can_save
+            && tool == MOVE_TOOL
+            && !ctrl
+            && !graphics.placing
+            && !graphics.editing
+            && !object_placing
+            && pan_start.is_none()
+            && !navigator_blocks_canvas
+            && !inspector_resize;
+        let point = cursor_tile(pointer, canvas, origin, size).filter(|_| marquee_input);
+        if !marquee_input || is_key_pressed(KeyCode::Escape) {
+            marquee_grab = None;
+        }
+        let mut marquee_claims_pointer = marquee_grab.is_some();
+        if let (Some((a, b)), Some(p)) = (selected_area, point) {
+            let (min_x, min_y) = (a.0.min(b.0), a.1.min(b.1));
+            let (max_x, max_y) = (a.0.max(b.0), a.1.max(b.1));
+            if clicked && (min_x..=max_x).contains(&p.0) && (min_y..=max_y).contains(&p.1) {
+                marquee_grab = Some(p);
+                marquee_claims_pointer = true;
+            }
+            if let Some(grab) = marquee_grab {
+                let limit = i32::from(doc.edge()) - 1;
+                let dx = (i32::from(p.0) - i32::from(grab.0))
+                    .clamp(-i32::from(min_x), limit - i32::from(max_x));
+                let dy = (i32::from(p.1) - i32::from(grab.1))
+                    .clamp(-i32::from(min_y), limit - i32::from(max_y));
+                if is_mouse_button_released(MouseButton::Left) && (dx != 0 || dy != 0) {
+                    let shift = |p: document::Position| {
+                        ((i32::from(p.0) + dx) as u16, (i32::from(p.1) + dy) as u16)
+                    };
+                    status = match selection::Clipboard::move_marquee(
+                        &mut doc,
+                        layer,
+                        a,
+                        b,
+                        shift((min_x, min_y)),
+                    ) {
+                        Ok(()) => {
+                            selected_area = Some((shift(a), shift(b)));
+                            "Marquee moved".into()
+                        }
+                        Err(error) => error.into(),
+                    };
+                } else if is_mouse_button_down(MouseButton::Left) && (dx != 0 || dy != 0) {
+                    marquee_offset = Some((dx, dy));
+                }
+            }
+        }
+        if !is_mouse_button_down(MouseButton::Left) {
+            marquee_grab = None;
+        }
         draw_map_tiles!();
         if object_placing && !preview && canvas.contains(vec2(mouse.0, mouse.1)) {
             if let Some(obj) = &object_draft {
@@ -6659,7 +6811,9 @@ async fn main() {
             }
         }
         if !preview {
+            graphics.snap_to_grid = snap_placements;
             let graphic_input = (can_save
+                && !marquee_claims_pointer
                 && !ctrl
                 && !object_placing
                 && pan_start.is_none()
@@ -6683,6 +6837,15 @@ async fn main() {
         }
         if grid_assist && !preview && doc.edge() == 1024 {
             draw_grid_assist(canvas, origin, size);
+        }
+        if !preview {
+            if let Some((a, b)) = selected_area {
+                let (dx, dy) = marquee_offset.unwrap_or_default();
+                let shift = |p: document::Position| {
+                    ((i32::from(p.0) + dx) as u16, (i32::from(p.1) + dy) as u16)
+                };
+                draw_marquee(canvas, origin, size, shift(a), shift(b));
+            }
         }
         if !preview && tool == 10 {
             let sector = doc

@@ -25,9 +25,10 @@ pub struct Browser {
     pub editing: bool,
     imprint_drag: bool,
     history_doc_revision: Option<u64>,
-    property_cursor: usize,
+    property_draft: Option<(usize, usize)>,
     artwork_properties: std::collections::BTreeMap<usize, ArtworkProperties>,
     moving: bool,
+    pub(super) snap_to_grid: bool,
     placement_drag: Option<(u32, i32, i32)>,
     animate: bool,
     transform_tab: bool,
@@ -58,9 +59,28 @@ struct ArtworkProperties {
     solid: bool,
 }
 
+impl ArtworkProperties {
+    fn preset(self) -> usize {
+        if self.solid {
+            2
+        } else {
+            usize::from(self.order == 1)
+        }
+    }
+
+    fn apply(&mut self, preset: usize) {
+        self.solid = preset == 2;
+        if !self.solid {
+            self.order = preset as u8;
+        }
+    }
+}
+
 const ARTWORK_PROPERTIES: [&str; 3] = ["Fly over", "Fly under", "Solid"];
 
 struct GraphicsModal {
+    confirm_clear: bool,
+    placement_properties: Option<Vec2>,
     background: Texture2D,
     picker: Option<GraphicsPicker>,
 }
@@ -68,6 +88,8 @@ struct GraphicsModal {
 impl GraphicsModal {
     fn new(picker: Option<GraphicsPicker>) -> Self {
         Self {
+            confirm_clear: false,
+            placement_properties: None,
             background: Texture2D::from_image(&get_screen_data()),
             picker,
         }
@@ -280,6 +302,14 @@ impl GraphicsPicker {
 }
 
 // Bounds of a center-rotated rectangle relative to its unrotated top-left.
+fn grid_position(x: i32, y: i32, enabled: bool) -> (i32, i32) {
+    if enabled {
+        (x.div_euclid(16) * 16, y.div_euclid(16) * 16)
+    } else {
+        (x, y)
+    }
+}
+
 fn transformed_bounds(w: f32, h: f32, degrees: u16) -> Rect {
     let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
     let bw = w * cos.abs() + h * sin.abs();
@@ -333,6 +363,7 @@ fn fits_canvas(x: i32, y: i32, bounds: Rect, edge: u16) -> bool {
 impl Browser {
     fn rebuild(&mut self) {
         self.thumbnail = None;
+        self.property_draft = None;
         self.selected = (!self.package.artwork.is_empty()).then_some(0);
         self.selected_placement = None;
         self.preview_texture = None;
@@ -631,6 +662,27 @@ impl Browser {
         }
     }
 
+    pub(super) fn draw_clear(&mut self, x: f32, y: f32, input: bool) {
+        if super::panel_button(x, y, 72.0, "Clear all", false, input && self.has_graphics()) {
+            let mut modal = GraphicsModal::new(None);
+            modal.confirm_clear = true;
+            self.modal = Some(modal);
+        }
+    }
+
+    fn clear_artwork(&mut self) {
+        self.package = egfx::Package::default();
+        self.artwork_properties.clear();
+        self.cached_payload.take();
+        self.undo.clear();
+        self.redo.clear();
+        self.warnings.clear();
+        self.history_doc_revision = None;
+        self.missing_association = false;
+        self.dirty = true;
+        self.rebuild();
+    }
+
     pub(super) fn draw_preview(&mut self, bounds: Rect, input: bool) -> bool {
         draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, BLACK);
         draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, EDGE);
@@ -659,7 +711,10 @@ impl Browser {
             if next {
                 i = (i + 1) % count;
             }
-            self.selected = Some(i);
+            if self.selected != Some(i) {
+                self.property_draft = None;
+                self.selected = Some(i);
+            }
             let art = &self.package.artwork[i];
             if self.thumbnail.as_ref().is_none_or(|(index, _)| *index != i) {
                 let thumbnail = blueprint::decode(&art.png).ok().map(|image| {
@@ -742,48 +797,53 @@ impl Browser {
         let value_width = (bounds.w - 210.0).clamp(63.0, 128.0);
         let previous = super::panel_button(x, y, 24.0, "<", false, input);
         let next = super::panel_button(x + 26.0 + value_width, y, 24.0, ">", false, input);
-        if previous {
-            self.property_cursor =
-                (self.property_cursor + ARTWORK_PROPERTIES.len() - 1) % ARTWORK_PROPERTIES.len();
-        }
-        if next {
-            self.property_cursor = (self.property_cursor + 1) % ARTWORK_PROPERTIES.len();
-        }
         let properties = self
             .selected
             .and_then(|id| self.artwork_properties.get(&id))
             .copied()
             .unwrap_or_default();
-        let applied = self.selected.is_some()
-            && match self.property_cursor {
-                0 => properties.order == 0,
-                1 => properties.order == 1,
-                _ => properties.solid,
-            };
-        draw_status_text(
-            ARTWORK_PROPERTIES[self.property_cursor],
-            Rect::new(x + 30.0, y + 4.0, value_width - 7.0, 20.0),
-            if applied { GREEN } else { INK },
+        let mut preset = self
+            .property_draft
+            .filter(|&(index, _)| Some(index) == self.selected)
+            .map_or_else(|| properties.preset(), |(_, preset)| preset);
+        if previous {
+            preset = (preset + ARTWORK_PROPERTIES.len() - 1) % ARTWORK_PROPERTIES.len();
+        }
+        if next {
+            preset = (preset + 1) % ARTWORK_PROPERTIES.len();
+        }
+        let apply = super::panel_button(
+            x + 54.0 + value_width,
+            y,
+            48.0,
+            "SET",
+            preset == properties.preset(),
+            input,
         );
-        if super::panel_button(x + 54.0 + value_width, y, 48.0, "SET", applied, input) {
-            if let Some(index) = self.selected {
-                let properties = self.artwork_properties.entry(index).or_default();
-                match self.property_cursor {
-                    0 => properties.order = 0,
-                    1 => properties.order = 1,
-                    _ => properties.solid = !properties.solid,
-                }
+        if let Some(index) = self.selected {
+            if apply {
+                self.artwork_properties
+                    .entry(index)
+                    .or_default()
+                    .apply(preset);
+                self.property_draft = None;
                 *status = format!(
-                    "{} | {} | drag preview to place",
-                    ARTWORK_PROPERTIES[usize::from(properties.order)],
-                    if properties.solid {
-                        "Solid"
-                    } else {
-                        "Non-solid"
-                    },
+                    "{} set for new placements of {}",
+                    ARTWORK_PROPERTIES[preset], self.package.artwork[index].name
                 );
+            } else if previous || next {
+                self.property_draft = Some((index, preset));
             }
         }
+        draw_status_text(
+            ARTWORK_PROPERTIES[preset],
+            Rect::new(x + 30.0, y + 4.0, value_width - 7.0, 20.0),
+            if self.selected.is_some() && (apply || preset == properties.preset()) {
+                GREEN
+            } else {
+                INK
+            },
+        );
     }
 
     pub(super) fn start_imprint(&mut self, status: &mut String) {
@@ -839,6 +899,7 @@ impl Browser {
         let world_x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
         let world_y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
         let mut hit = None;
+        let mut selected_hit = false;
         let ticks = (get_time() * 100.0) as u64;
         let mut selected_size = None;
         self.texture_frame = self.texture_frame.wrapping_add(1);
@@ -868,6 +929,8 @@ impl Browser {
                 .placement_drag
                 .filter(|&(id, _, _)| id == p.id)
                 .map(|(_, dx, dy)| (world_x.saturating_sub(dx), world_y.saturating_sub(dy)))
+                .filter(|&point| point != (p.x, p.y))
+                .map(|(x, y)| grid_position(x, y, self.snap_to_grid))
                 .filter(|&(x, y)| inside && fits_canvas(x, y, local, edge));
             let (draw_x, draw_y) = target.unwrap_or((p.x, p.y));
             let x = canvas.x + (draw_x as f32 - origin.0 as f32 * 16.0) * scale;
@@ -961,9 +1024,18 @@ impl Browser {
             let local_y = -delta.x * sin + delta.y * cos;
             if inside && local_x.abs() <= w * scale * 0.5 && local_y.abs() <= h * scale * 0.5 {
                 hit = Some(p.id);
+                selected_hit |= self.selected_placement == Some(p.id);
             }
         }
         if input.is_none() || (!self.editing && !move_tool) || self.placing {
+            return false;
+        }
+        if selected_hit && is_mouse_button_pressed(MouseButton::Right) {
+            let mut modal = GraphicsModal::new(None);
+            modal.placement_properties = Some(vec2(mx, my));
+            self.modal = Some(modal);
+            self.placement_drag = None;
+            self.moving = false;
             return false;
         }
         if is_key_pressed(KeyCode::Delete) {
@@ -991,18 +1063,19 @@ impl Browser {
                 });
                 *status = hit.map_or_else(
                     || "No artwork selected".into(),
-                    |id| format!("Artwork {id} selected; drag to move or Delete to remove"),
+                    |id| format!("Artwork {id} selected; drag to move, right-click for properties"),
                 );
             }
             if is_mouse_button_released(MouseButton::Left) {
                 if let Some((id, dx, dy)) = self.placement_drag.take() {
-                    let (x, y) = (world_x.saturating_sub(dx), world_y.saturating_sub(dy));
+                    let raw = (world_x.saturating_sub(dx), world_y.saturating_sub(dy));
+                    let (x, y) = grid_position(raw.0, raw.1, self.snap_to_grid);
                     if inside && selected_size.is_some_and(|bounds| fits_canvas(x, y, bounds, edge))
                     {
                         if let Some(index) = self.package.placements.iter().position(|p| p.id == id)
                         {
                             let before = self.package.placements[index].clone();
-                            if (before.x, before.y) != (x, y) {
+                            if (before.x, before.y) != raw && (before.x, before.y) != (x, y) {
                                 let mut after = before.clone();
                                 after.x = x;
                                 after.y = y;
@@ -1027,6 +1100,7 @@ impl Browser {
         }
         if inside && is_mouse_button_pressed(MouseButton::Left) {
             if self.moving {
+                let (world_x, world_y) = grid_position(world_x, world_y, self.snap_to_grid);
                 if let (Some(id), Some(bounds)) = (self.selected_placement, selected_size) {
                     if fits_canvas(world_x, world_y, bounds, edge) {
                         if let Some(index) = self.package.placements.iter().position(|p| p.id == id)
@@ -1096,6 +1170,9 @@ impl Browser {
         let scale = tile_size / 16.0;
         let x = origin.0 * 16 + ((mx - canvas.x) / scale).floor() as i32;
         let y = origin.1 * 16 + ((my - canvas.y) / scale).floor() as i32;
+        let (x, y) = grid_position(x, y, self.snap_to_grid);
+        let mx = canvas.x + (x as f32 - origin.0 as f32 * 16.0) * scale;
+        let my = canvas.y + (y as f32 - origin.1 as f32 * 16.0) * scale;
         let Some(tex) = self.texture_for_selected() else {
             *status = "Artwork preview unavailable".into();
             return false;
@@ -1472,8 +1549,93 @@ impl Browser {
         self.modal.is_some()
     }
 
-    pub(super) fn modal_frame(&mut self, status: &mut String) -> Option<PathBuf> {
+    fn draw_placement_properties(
+        &mut self,
+        background: &Texture2D,
+        pointer: Vec2,
+        revision: u64,
+        status: &mut String,
+    ) -> bool {
+        let Some(index) = self
+            .package
+            .placements
+            .iter()
+            .position(|p| Some(p.id) == self.selected_placement)
+        else {
+            return false;
+        };
+        let before = self.package.placements[index].clone();
+        let bounds = Rect::new(
+            pointer.x.min((screen_width() - 176.0).max(0.0)),
+            pointer.y.min((screen_height() - 123.0).max(0.0)),
+            176.0,
+            123.0,
+        );
+        draw_texture_ex(
+            background,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(screen_width(), screen_height())),
+                ..Default::default()
+            },
+        );
+        draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, PANEL);
+        draw_rectangle_lines(bounds.x, bounds.y, bounds.w, bounds.h, 1.0, EDGE);
+        draw_status_text(
+            "Properties",
+            Rect::new(bounds.x + 8.0, bounds.y + 6.0, 160.0, 20.0),
+            GREEN,
+        );
+        let mut properties = ArtworkProperties {
+            order: before.order,
+            solid: before.solid,
+        };
+        for (preset, label) in ARTWORK_PROPERTIES.iter().enumerate() {
+            if button(
+                bounds.x + 4.0,
+                bounds.y + 30.0 + preset as f32 * 30.0,
+                168.0,
+                label,
+                if preset == 2 {
+                    before.solid
+                } else {
+                    !before.solid && before.order == preset as u8
+                },
+            ) {
+                properties.apply(preset);
+                let after = egfx::Placement {
+                    order: properties.order,
+                    solid: properties.solid,
+                    ..before.clone()
+                };
+                if before != after {
+                    self.package.placements[index] = after.clone();
+                    self.record(Edit {
+                        index,
+                        before: Some(before),
+                        after: Some(after),
+                    });
+                    self.retain_history_at(revision);
+                }
+                *status = format!("Artwork properties updated to {label}");
+                return false;
+            }
+        }
+        !is_key_pressed(KeyCode::Escape)
+            && !(is_mouse_button_pressed(MouseButton::Left)
+                && !bounds.contains(mouse_position().into()))
+    }
+
+    pub(super) fn modal_frame(&mut self, revision: u64, status: &mut String) -> Option<PathBuf> {
         let mut modal = self.modal.take()?;
+        if let Some(pointer) = modal.placement_properties {
+            if self.draw_placement_properties(&modal.background, pointer, revision, status) {
+                self.modal = Some(modal);
+            }
+            return None;
+        }
         let bounds = modal.draw_frame();
         if is_key_pressed(KeyCode::Escape)
             || button(
@@ -1487,6 +1649,23 @@ impl Browser {
             return None;
         }
 
+        if modal.confirm_clear {
+            draw_status_text(
+                "Clear every image and placed graphic from this map?",
+                Rect::new(bounds.x + 12.0, bounds.y + 58.0, bounds.w - 24.0, 20.0),
+                INK,
+            );
+            if button(bounds.x + 12.0, bounds.y + 94.0, 100.0, "Clear all", false) {
+                self.clear_artwork();
+                *status = "Extended Graphics cleared from this map".into();
+                return None;
+            }
+            if button(bounds.x + 120.0, bounds.y + 94.0, 80.0, "Cancel", false) {
+                return None;
+            }
+            self.modal = Some(modal);
+            return None;
+        }
         if let Some(picker) = &mut modal.picker {
             if let Some(path) = picker.draw(bounds) {
                 if picker.tilesets {
@@ -1514,6 +1693,10 @@ impl Browser {
                 status,
             );
             self.draw_remove(bounds.x + bounds.w - 156.0, bounds.y + 8.0, true, status);
+            self.draw_clear(bounds.x + bounds.w - 232.0, bounds.y + 8.0, true);
+            if self.modal.is_some() {
+                return None;
+            }
             if activated {
                 self.start_imprint(status);
                 return None;
@@ -1528,6 +1711,13 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_snap_uses_the_containing_tile_and_can_be_disabled() {
+        assert_eq!(grid_position(31, 50, true), (16, 48));
+        assert_eq!(grid_position(-1, 16, true), (-16, 16));
+        assert_eq!(grid_position(31, 50, false), (31, 50));
+    }
 
     #[test]
     fn texture_eviction_protects_current_frame_and_prefers_oldest() {
