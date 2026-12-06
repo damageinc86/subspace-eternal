@@ -44,6 +44,30 @@ const EDGE: Color = Color::new(0.25, 0.29, 0.32, 1.0);
 const INK: Color = Color::new(0.82, 0.86, 0.88, 1.0);
 const TEAL: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 
+// Preferences are separate from arena files and never modify map contents.
+fn workspace_preferences_path() -> PathBuf {
+    let root = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    root.join("subspace-eternal").join("map-editor-layout.txt")
+}
+
+fn parse_workspace_preferences(text: &str) -> Option<[f32; 8]> {
+    let values: Vec<f32> = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let values: [f32; 8] = values.try_into().ok()?;
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(values)
+}
+
+
 fn button(x: f32, y: f32, w: f32, name: &str, active: bool) -> bool {
     let r = Rect::new(x, y, w, 28.0);
     let (mx, my) = mouse_position();
@@ -712,6 +736,20 @@ async fn main() {
     let mut inspector_open = true;
     let mut focus_mode = false;
     let mut inspector_resize = false;
+    let preferences_path = workspace_preferences_path();
+    if let Some(values) = std::fs::read_to_string(&preferences_path)
+        .ok()
+        .and_then(|text| parse_workspace_preferences(&text))
+    {
+        navigator_open = values[0] != 0.0;
+        navigator_width = values[1].clamp(120.0, 360.0);
+        navigator_floating = values[2] != 0.0;
+        navigator_position = vec2(values[3], values[4]);
+        inspector_width = values[5].clamp(414.0, 700.0);
+        inspector_open = values[6] != 0.0;
+        focus_mode = values[7] != 0.0;
+    }
+    let mut saved_preferences = String::new();
     let mut save_as_path: Option<String> = None;
     let mut animation_open = false;
     let mut material_open = false;
@@ -2698,6 +2736,31 @@ async fn main() {
             next_frame().await;
             continue;
         }
+        if !navigator_resize && !inspector_resize && navigator_move.is_none() {
+            let preferences = format!(
+                "{} {} {} {} {} {} {} {}",
+                u8::from(navigator_open),
+                navigator_width,
+                u8::from(navigator_floating),
+                navigator_position.x,
+                navigator_position.y,
+                inspector_width,
+                u8::from(inspector_open),
+                u8::from(focus_mode),
+            );
+            if preferences != saved_preferences {
+                if let Some(parent) = preferences_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&preferences_path, &preferences) {
+                    Ok(()) => saved_preferences = preferences,
+                    Err(_) => {
+                        status = "Unable to save workspace preferences".into();
+                        saved_preferences = preferences;
+                    }
+                }
+            }
+        }
         let left = 130.0;
         let top = 180.0;
         let show_inspector = preview || (inspector_open && !focus_mode);
@@ -3091,6 +3154,7 @@ async fn main() {
                     "Toggle inspector",
                     "Toggle focus mode",
                     "Float / dock Navigator",
+                    "Reset workspace layout",
                 ],
                 3 => &["Legacy", "Art", "Overlay", "Collision"],
                 4 => &["Pencil", "Line", "Rectangle", "Fill", "Erase", "Select"],
@@ -3134,6 +3198,15 @@ async fn main() {
                         (2, 8) => {
                             navigator_floating = !navigator_floating;
                             navigator_open = true;
+                            focus_mode = false;
+                        }
+                        (2, 9) => {
+                            navigator_open = false;
+                            navigator_width = 200.0;
+                            navigator_floating = false;
+                            navigator_position = vec2(180.0, 230.0);
+                            inspector_width = 414.0;
+                            inspector_open = true;
                             focus_mode = false;
                         }
                         (3, n) if !preview => {
@@ -5060,6 +5133,14 @@ async fn main() {
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn workspace_preferences_reject_invalid_values() {
+        assert!(parse_workspace_preferences("1 200 0 180 230 414 1 0").is_some());
+        assert!(parse_workspace_preferences("1 200").is_none());
+        assert!(parse_workspace_preferences("1 NaN 0 180 230 414 1 0").is_none());
+        assert!(parse_workspace_preferences("1 inf 0 180 230 414 1 0").is_none());
+    }
 
     #[test]
     fn legacy_conversion_preserves_source_and_upgrades_unused_wall_art() {
