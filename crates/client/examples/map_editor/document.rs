@@ -560,7 +560,10 @@ impl Document {
 
     /// IDs actually present in the arena, independent of the loaded palette.
     pub fn used_tile_ids(&self) -> impl Iterator<Item = u16> + '_ {
-        self.tiles.values().copied().map(u16::from)
+        self.tiles
+            .values()
+            .copied()
+            .map(u16::from)
             .chain(self.native_layers.values().copied())
     }
 
