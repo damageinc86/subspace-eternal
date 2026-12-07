@@ -2,6 +2,10 @@
 
 Do not merge or push to main. Owner playtesting and independent review are required.
 
+## Owner-observed symptom clarification
+
+The visible video freeze is a symptom, not a diagnosis. During SVS play the ship stutters, sometimes enters severe visual stuttering for approximately 60 seconds and then resumes normal flight, and sometimes the entire displayed scene stops moving until the process is forcibly closed. Root cause is unknown; investigate whole-client execution, including simulation, AI, audio, rendering, OS event processing, blocking I/O, memory pressure and synchronization. Capture both recovered and unrecovered stalls, including the last and first resumed trace markers. Do not assume a GPU fault or alter gameplay timing without evidence.
+
 ## Windows reproduction
 
 Build with `cargo build --release -p client` only if the package name matches Cargo.toml; otherwise use `cargo build --release --bins`. From the repository root in PowerShell:
