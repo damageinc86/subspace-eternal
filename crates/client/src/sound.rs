@@ -4,16 +4,9 @@
 //! `.wa2` or `.wav`) overrides single sounds, like ship packs do for
 //! pictures.
 //!
-//! Safety: the audio library stops the whole game if it is handed a file
-//! it cannot read, so every file is first checked and converted here to the
-//! simplest form (16-bit, stereo, 44 100 Hz, which is what the library plays
-//! internally anyway). A file that is not a plain PCM WAV is ignored and the
-//! built-in sound is used instead. With no sound device the game simply
-//! runs silently (the library opens the device on its own thread).
+//! Original PCM is validated before playback. Unsupported replacement files
+//! fall back to built-in sounds; missing audio devices leave the game silent.
 
-use macroquad::audio::{
-    load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound,
-};
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
 use std::path::PathBuf;
 
@@ -273,12 +266,14 @@ pub fn decode_wav(b: &[u8]) -> Option<Pcm> {
 }
 
 /// Output rate of the audio library.
+#[cfg(test)]
 const OUT_RATE: u32 = 44_100;
 
 /// Re-encode as a 16-bit stereo 44 100 Hz WAV using linear interpolation.
 /// Preserve duration and channel separation while reducing sample-and-hold
 /// artifacts in the original low-rate effects. The final sample is held
 /// rather than interpolating into silence.
+#[cfg(test)]
 pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
     let ch = pcm.channels as usize;
     let frames_in = pcm.samples.len() / ch;
@@ -401,28 +396,27 @@ impl NativeAudio {
 /// The loaded sounds.
 pub struct Sounds {
     native: Option<NativeAudio>,
-    loaded: Vec<(Sfx, Sound)>,
-    /// Sounds currently playing in a loop.
-    looping: Vec<Sfx>,
     trace_audio: bool,
     /// 0.0 to 1.0.
     pub volume: f32,
 }
 
 impl Sounds {
-    /// Load every sound; with `mute` (Settings > Audio) none at all.
+    /// Load original PCM; without an audio device the game runs silently.
     pub async fn load(mute: bool) -> Self {
-        // Developer option SSR_NO_SOUND: load nothing.
         let enabled = !mute && std::env::var("SSR_NO_SOUND").is_err();
-        let mut loaded = Vec::new();
-        let mut native = None;
-        if enabled {
-            if std::env::var_os("SSR_AUDIO_LEGACY").is_none() {
-                match NativeAudio::open() {
-                    Ok(audio) => native = Some(audio),
-                    Err(err) => eprintln!("Native audio unavailable; using legacy audio: {err}"),
+        let mut native = if enabled {
+            match NativeAudio::open() {
+                Ok(audio) => Some(audio),
+                Err(err) => {
+                    eprintln!("Native audio unavailable: {err}");
+                    None
                 }
             }
+        } else {
+            None
+        };
+        if let Some(audio) = &mut native {
             let folders = sound_folders();
             for &sfx in Sfx::ALL {
                 let pcm = replacement(&folders, sfx).or_else(|| decode_wav(sfx.built_in()));
@@ -430,25 +424,17 @@ impl Sounds {
                 let channels = usize::from(pcm.channels);
                 pcm.samples
                     .truncate(pcm.samples.len() / channels * channels);
-                if let Some(audio) = &mut native {
-                    audio.pcm.push((sfx, pcm));
-                    continue;
-                }
-                if let Ok(sound) = load_sound_from_bytes(&encode_wav(&pcm)).await {
-                    loaded.push((sfx, sound));
-                }
+                audio.pcm.push((sfx, pcm));
             }
         }
         Self {
             native,
-            loaded,
-            looping: Vec::new(),
             trace_audio: std::env::var_os("SSR_PERF_AUDIO").is_some(),
             volume: 1.0,
         }
     }
 
-    /// Settings > Audio > Volume (0.0-1.0), also for loops already playing.
+    /// Settings > Audio > Volume (0.0-1.0), also for active engine loops.
     pub fn set_volume(&mut self, volume: f32) {
         if (volume - self.volume).abs() < f32::EPSILON {
             return;
@@ -458,58 +444,20 @@ impl Sounds {
             for (_, sink) in &audio.loops {
                 sink.set_volume(volume);
             }
-            return;
-        }
-        for sfx in &self.looping {
-            if let Some(sound) = self.get(*sfx) {
-                set_sound_volume(sound, volume);
-            }
         }
     }
 
-    fn get(&self, sfx: Sfx) -> Option<&Sound> {
-        self.loaded.iter().find(|(s, _)| *s == sfx).map(|(_, s)| s)
-    }
-
-    /// Keep `sfx` playing in a loop while `on` is true; it stops as soon
-    /// as `on` is false. Call every frame.
+    /// Keep the engine loop running while requested.
     pub fn hold(&mut self, sfx: Sfx, on: bool) {
         if let Some(audio) = &mut self.native {
             audio.hold(sfx, on, self.volume);
-            return;
-        }
-        let playing = self.looping.contains(&sfx);
-        if on == playing {
-            return;
-        }
-        let Some(sound) = self.get(sfx) else { return };
-        if self.trace_audio {
-            eprintln!("perf audio loop_begin sfx={sfx:?} on={on}");
-        }
-        if on {
-            play_sound(
-                sound,
-                PlaySoundParams {
-                    looped: true,
-                    volume: self.volume,
-                },
-            );
-            self.looping.push(sfx);
-        } else {
-            stop_sound(sound);
-            self.looping.retain(|s| *s != sfx);
-        }
-        if self.trace_audio {
-            eprintln!("perf audio loop_done sfx={sfx:?} on={on}");
         }
     }
 
-    /// Play once.
     pub fn play(&self, sfx: Sfx) {
         self.play_at(sfx, 1.0);
     }
 
-    /// Play once at `volume` (0.0-1.0, e.g. quieter for far away).
     pub fn play_at(&self, sfx: Sfx, volume: f32) {
         if volume <= 0.0 || self.volume <= 0.0 {
             return;
@@ -523,22 +471,6 @@ impl Sounds {
             }
             if self.trace_audio {
                 eprintln!("perf native audio play_done sfx={sfx:?}");
-            }
-            return;
-        }
-        if let Some(sound) = self.get(sfx) {
-            if self.trace_audio {
-                eprintln!("perf audio play_begin sfx={sfx:?}");
-            }
-            play_sound(
-                sound,
-                PlaySoundParams {
-                    looped: false,
-                    volume: self.volume * volume.min(1.0),
-                },
-            );
-            if self.trace_audio {
-                eprintln!("perf audio play_done sfx={sfx:?}");
             }
         }
     }

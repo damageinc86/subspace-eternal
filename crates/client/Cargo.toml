@@ -13,7 +13,7 @@ path = "src/main.rs"
 sim = { path = "../sim" }
 bots = { path = "../bots" }
 modes = { path = "../modes" }
-macroquad = { version = "0.4", default-features = false, features = ["audio"] }
+macroquad = { version = "0.4", default-features = false }
 rodio = { version = "=0.20.1", default-features = false }
 miniz_oxide = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
