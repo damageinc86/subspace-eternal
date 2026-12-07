@@ -259,12 +259,6 @@ impl DevOptions {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    if std::env::var_os("SSR_AUDIO_TEST").is_some() {
-        if let Err(err) = sound::diagnostic() {
-            eprintln!("audio test failed: {err}");
-        }
-        return;
-    }
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
     let art = Art::load(MAP_BYTES);

@@ -4,10 +4,16 @@
 //! `.wa2` or `.wav`) overrides single sounds, like ship packs do for
 //! pictures.
 //!
-//! Original PCM is validated before playback. Unsupported replacement files
-//! fall back to built-in sounds; missing audio devices leave the game silent.
+//! Safety: the audio library stops the whole game if it is handed a file
+//! it cannot read, so every file is first checked and converted here to the
+//! simplest form (16-bit, stereo, 44 100 Hz, which is what the library plays
+//! internally anyway). A file that is not a plain PCM WAV is ignored and the
+//! built-in sound is used instead. With no sound device the game simply
+//! runs silently (the library opens the device on its own thread).
 
-use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
+use macroquad::audio::{
+    load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound,
+};
 use std::path::PathBuf;
 
 /// Every original sound, by file name.
@@ -266,14 +272,12 @@ pub fn decode_wav(b: &[u8]) -> Option<Pcm> {
 }
 
 /// Output rate of the audio library.
-#[cfg(test)]
 const OUT_RATE: u32 = 44_100;
 
-/// Re-encode as a 16-bit stereo 44 100 Hz WAV using linear interpolation.
-/// Preserve duration and channel separation while reducing sample-and-hold
-/// artifacts in the original low-rate effects. The final sample is held
-/// rather than interpolating into silence.
-#[cfg(test)]
+/// Re-encode as a 16-bit stereo 44 100 Hz WAV. Each output sample takes
+/// the nearest earlier input sample (no smoothing, so the 1990s sounds keep
+/// their original grit; for the 22 050 Hz originals this just repeats each
+/// sample twice).
 pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
     let ch = pcm.channels as usize;
     let frames_in = pcm.samples.len() / ch;
@@ -293,17 +297,9 @@ pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for f in 0..frames_out {
-        let position = f as u64 * pcm.rate as u64;
-        let src = (position / OUT_RATE as u64) as usize;
-        let next = (src + 1).min(frames_in - 1);
-        let fraction = (position % OUT_RATE as u64) as i64;
-        let interpolate = |channel: usize| {
-            let a = i64::from(pcm.samples[src * ch + channel]);
-            let b = i64::from(pcm.samples[next * ch + channel]);
-            ((a * (i64::from(OUT_RATE) - fraction) + b * fraction) / i64::from(OUT_RATE)) as i16
-        };
-        let left = interpolate(0);
-        let right = interpolate(ch - 1);
+        let src = (f as u64 * pcm.rate as u64 / OUT_RATE as u64) as usize;
+        let left = pcm.samples[src * ch];
+        let right = pcm.samples[src * ch + ch - 1];
         out.extend_from_slice(&left.to_le_bytes());
         out.extend_from_slice(&right.to_le_bytes());
     }
@@ -347,168 +343,98 @@ fn replacement(folders: &[PathBuf], sfx: Sfx) -> Option<Pcm> {
     None
 }
 
-/// Independent playback backend. Keep the stream alive for the game session.
-struct NativeAudio {
-    handle: OutputStreamHandle,
-    loops: Vec<(Sfx, Sink)>,
-    pcm: Vec<(Sfx, Pcm)>,
-    _stream: OutputStream,
-}
-
-impl NativeAudio {
-    fn open() -> Result<Self, rodio::StreamError> {
-        let (stream, handle) = OutputStream::try_default()?;
-        Ok(Self {
-            handle,
-            loops: Vec::new(),
-            pcm: Vec::new(),
-            _stream: stream,
-        })
-    }
-
-    fn sink(&self, sfx: Sfx, volume: f32, looped: bool) -> Option<Sink> {
-        let (_, pcm) = self.pcm.iter().find(|(id, _)| *id == sfx)?;
-        let sink = Sink::try_new(&self.handle).ok()?;
-        let source = SamplesBuffer::new(pcm.channels, pcm.rate, pcm.samples.clone());
-        sink.set_volume(volume);
-        if looped {
-            sink.append(source.repeat_infinite());
-        } else {
-            sink.append(source);
-        }
-        Some(sink)
-    }
-
-    fn hold(&mut self, sfx: Sfx, on: bool, volume: f32) {
-        let existing = self.loops.iter().position(|(id, _)| *id == sfx);
-        match (on, existing) {
-            (true, None) => {
-                if let Some(sink) = self.sink(sfx, volume, true) {
-                    self.loops.push((sfx, sink));
-                }
-            }
-            (false, Some(i)) => self.loops.swap_remove(i).1.stop(),
-            _ => {}
-        }
-    }
-}
-
 /// The loaded sounds.
 pub struct Sounds {
-    native: Option<NativeAudio>,
-    trace_audio: bool,
+    loaded: Vec<(Sfx, Sound)>,
+    /// Sounds currently playing in a loop.
+    looping: Vec<Sfx>,
     /// 0.0 to 1.0.
     pub volume: f32,
 }
 
 impl Sounds {
-    /// Load original PCM; without an audio device the game runs silently.
+    /// Load every sound; with `mute` (Settings > Audio) none at all.
     pub async fn load(mute: bool) -> Self {
+        // Developer option SSR_NO_SOUND: load nothing.
         let enabled = !mute && std::env::var("SSR_NO_SOUND").is_err();
-        let mut native = if enabled {
-            match NativeAudio::open() {
-                Ok(audio) => Some(audio),
-                Err(err) => {
-                    eprintln!("Native audio unavailable: {err}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        if let Some(audio) = &mut native {
+        let mut loaded = Vec::new();
+        if enabled {
             let folders = sound_folders();
             for &sfx in Sfx::ALL {
                 let pcm = replacement(&folders, sfx).or_else(|| decode_wav(sfx.built_in()));
-                let Some(mut pcm) = pcm else { continue };
-                let channels = usize::from(pcm.channels);
-                pcm.samples
-                    .truncate(pcm.samples.len() / channels * channels);
-                audio.pcm.push((sfx, pcm));
+                let Some(pcm) = pcm else { continue };
+                if let Ok(sound) = load_sound_from_bytes(&encode_wav(&pcm)).await {
+                    loaded.push((sfx, sound));
+                }
             }
         }
         Self {
-            native,
-            trace_audio: std::env::var_os("SSR_PERF_AUDIO").is_some(),
+            loaded,
+            looping: Vec::new(),
             volume: 1.0,
         }
     }
 
-    /// Settings > Audio > Volume (0.0-1.0), also for active engine loops.
+    /// Settings > Audio > Volume (0.0-1.0), also for loops already playing.
     pub fn set_volume(&mut self, volume: f32) {
         if (volume - self.volume).abs() < f32::EPSILON {
             return;
         }
         self.volume = volume;
-        if let Some(audio) = &self.native {
-            for (_, sink) in &audio.loops {
-                sink.set_volume(volume);
+        for sfx in &self.looping {
+            if let Some(sound) = self.get(*sfx) {
+                set_sound_volume(sound, volume);
             }
         }
     }
 
-    /// Keep the engine loop running while requested.
+    fn get(&self, sfx: Sfx) -> Option<&Sound> {
+        self.loaded.iter().find(|(s, _)| *s == sfx).map(|(_, s)| s)
+    }
+
+    /// Keep `sfx` playing in a loop while `on` is true; it stops as soon
+    /// as `on` is false. Call every frame.
     pub fn hold(&mut self, sfx: Sfx, on: bool) {
-        if let Some(audio) = &mut self.native {
-            audio.hold(sfx, on, self.volume);
+        let playing = self.looping.contains(&sfx);
+        if on == playing {
+            return;
+        }
+        let Some(sound) = self.get(sfx) else { return };
+        if on {
+            play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: true,
+                    volume: self.volume,
+                },
+            );
+            self.looping.push(sfx);
+        } else {
+            stop_sound(sound);
+            self.looping.retain(|s| *s != sfx);
         }
     }
 
+    /// Play once.
     pub fn play(&self, sfx: Sfx) {
         self.play_at(sfx, 1.0);
     }
 
+    /// Play once at `volume` (0.0-1.0, e.g. quieter for far away).
     pub fn play_at(&self, sfx: Sfx, volume: f32) {
-        if volume <= 0.0 || self.volume <= 0.0 {
+        if volume <= 0.0 {
             return;
         }
-        if let Some(audio) = &self.native {
-            if self.trace_audio {
-                eprintln!("perf native audio play_begin sfx={sfx:?}");
-            }
-            if let Some(sink) = audio.sink(sfx, self.volume * volume.min(1.0), false) {
-                sink.detach();
-            }
-            if self.trace_audio {
-                eprintln!("perf native audio play_done sfx={sfx:?}");
-            }
+        if let Some(sound) = self.get(sfx) {
+            play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: false,
+                    volume: self.volume * volume.min(1.0),
+                },
+            );
         }
     }
-}
-
-/// Playback test without simulation, rendering or bot work.
-pub fn diagnostic() -> Result<(), String> {
-    use std::time::Duration;
-    let audio = NativeAudio::open().map_err(|err| err.to_string())?;
-    let sink = Sink::try_new(&audio.handle).map_err(|err| err.to_string())?;
-    let rate = 48_000;
-    let samples: Vec<f32> = (0..rate * 3)
-        .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.15)
-        .collect();
-    eprintln!("audio test: 3 second generated tone");
-    sink.append(SamplesBuffer::new(1, rate, samples));
-    sink.sleep_until_end();
-    for sfx in [Sfx::Gun1, Sfx::Bomb1, Sfx::Reverse, Sfx::Thrust] {
-        let pcm = decode_wav(sfx.built_in()).ok_or_else(|| format!("decode {sfx:?}"))?;
-        eprintln!(
-            "audio test: {sfx:?}, {} Hz, {} channels",
-            pcm.rate, pcm.channels
-        );
-        let sink = Sink::try_new(&audio.handle).map_err(|err| err.to_string())?;
-        sink.set_volume(0.25);
-        let source = SamplesBuffer::new(pcm.channels, pcm.rate, pcm.samples);
-        if matches!(sfx, Sfx::Reverse | Sfx::Thrust) {
-            sink.append(source.repeat_infinite());
-            std::thread::sleep(Duration::from_secs(4));
-            sink.stop();
-        } else {
-            sink.append(source);
-            sink.sleep_until_end();
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    eprintln!("audio test complete");
-    Ok(())
 }
 
 /// Which engine loop should be playing (owner, 2026-11-28, from playing
@@ -591,22 +517,12 @@ mod tests {
         wav.extend_from_slice(&[128, 255, 0]);
         let pcm = decode_wav(&wav).unwrap();
         assert_eq!(pcm.samples, vec![0, 127 << 8, -128 << 8]);
-        // The intermediate output frames interpolate adjacent input samples.
+        // Nearest-sample: each 22 050 Hz sample appears twice per channel.
         let out = decode_wav(&encode_wav(&pcm)).unwrap();
         assert_eq!(
-            out.samples,
-            vec![0, 0, 16256, 16256, 32512, 32512, -128, -128, -32768, -32768, -32768, -32768,]
+            &out.samples[..8],
+            &[0, 0, 0, 0, 127 << 8, 127 << 8, 127 << 8, 127 << 8]
         );
-    }
-
-    #[test]
-    fn native_rate_stereo_is_unchanged() {
-        let pcm = Pcm {
-            rate: OUT_RATE,
-            channels: 2,
-            samples: vec![100, -200, 32767, -32768],
-        };
-        assert_eq!(decode_wav(&encode_wav(&pcm)).unwrap(), pcm);
     }
 
     #[test]
