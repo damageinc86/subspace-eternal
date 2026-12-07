@@ -14,6 +14,7 @@
 use macroquad::audio::{
     load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound,
 };
+use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
 use std::path::PathBuf;
 
 /// Every original sound, by file name.
@@ -351,8 +352,55 @@ fn replacement(folders: &[PathBuf], sfx: Sfx) -> Option<Pcm> {
     None
 }
 
+/// Independent playback backend. Keep the stream alive for the game session.
+struct NativeAudio {
+    handle: OutputStreamHandle,
+    loops: Vec<(Sfx, Sink)>,
+    pcm: Vec<(Sfx, Pcm)>,
+    _stream: OutputStream,
+}
+
+impl NativeAudio {
+    fn open() -> Result<Self, rodio::StreamError> {
+        let (stream, handle) = OutputStream::try_default()?;
+        Ok(Self {
+            handle,
+            loops: Vec::new(),
+            pcm: Vec::new(),
+            _stream: stream,
+        })
+    }
+
+    fn sink(&self, sfx: Sfx, volume: f32, looped: bool) -> Option<Sink> {
+        let (_, pcm) = self.pcm.iter().find(|(id, _)| *id == sfx)?;
+        let sink = Sink::try_new(&self.handle).ok()?;
+        let source = SamplesBuffer::new(pcm.channels, pcm.rate, pcm.samples.clone());
+        sink.set_volume(volume);
+        if looped {
+            sink.append(source.repeat_infinite());
+        } else {
+            sink.append(source);
+        }
+        Some(sink)
+    }
+
+    fn hold(&mut self, sfx: Sfx, on: bool, volume: f32) {
+        let existing = self.loops.iter().position(|(id, _)| *id == sfx);
+        match (on, existing) {
+            (true, None) => {
+                if let Some(sink) = self.sink(sfx, volume, true) {
+                    self.loops.push((sfx, sink));
+                }
+            }
+            (false, Some(i)) => self.loops.swap_remove(i).1.stop(),
+            _ => {}
+        }
+    }
+}
+
 /// The loaded sounds.
 pub struct Sounds {
+    native: Option<NativeAudio>,
     loaded: Vec<(Sfx, Sound)>,
     /// Sounds currently playing in a loop.
     looping: Vec<Sfx>,
@@ -367,17 +415,31 @@ impl Sounds {
         // Developer option SSR_NO_SOUND: load nothing.
         let enabled = !mute && std::env::var("SSR_NO_SOUND").is_err();
         let mut loaded = Vec::new();
+        let mut native = None;
         if enabled {
+            if std::env::var_os("SSR_AUDIO_LEGACY").is_none() {
+                match NativeAudio::open() {
+                    Ok(audio) => native = Some(audio),
+                    Err(err) => eprintln!("Native audio unavailable; using legacy audio: {err}"),
+                }
+            }
             let folders = sound_folders();
             for &sfx in Sfx::ALL {
                 let pcm = replacement(&folders, sfx).or_else(|| decode_wav(sfx.built_in()));
-                let Some(pcm) = pcm else { continue };
+                let Some(mut pcm) = pcm else { continue };
+                let channels = usize::from(pcm.channels);
+                pcm.samples.truncate(pcm.samples.len() / channels * channels);
+                if let Some(audio) = &mut native {
+                    audio.pcm.push((sfx, pcm));
+                    continue;
+                }
                 if let Ok(sound) = load_sound_from_bytes(&encode_wav(&pcm)).await {
                     loaded.push((sfx, sound));
                 }
             }
         }
         Self {
+            native,
             loaded,
             looping: Vec::new(),
             trace_audio: std::env::var_os("SSR_PERF_AUDIO").is_some(),
@@ -391,6 +453,12 @@ impl Sounds {
             return;
         }
         self.volume = volume;
+        if let Some(audio) = &self.native {
+            for (_, sink) in &audio.loops {
+                sink.set_volume(volume);
+            }
+            return;
+        }
         for sfx in &self.looping {
             if let Some(sound) = self.get(*sfx) {
                 set_sound_volume(sound, volume);
@@ -405,6 +473,10 @@ impl Sounds {
     /// Keep `sfx` playing in a loop while `on` is true; it stops as soon
     /// as `on` is false. Call every frame.
     pub fn hold(&mut self, sfx: Sfx, on: bool) {
+        if let Some(audio) = &mut self.native {
+            audio.hold(sfx, on, self.volume);
+            return;
+        }
         let playing = self.looping.contains(&sfx);
         if on == playing {
             return;
@@ -438,7 +510,19 @@ impl Sounds {
 
     /// Play once at `volume` (0.0-1.0, e.g. quieter for far away).
     pub fn play_at(&self, sfx: Sfx, volume: f32) {
-        if volume <= 0.0 {
+        if volume <= 0.0 || self.volume <= 0.0 {
+            return;
+        }
+        if let Some(audio) = &self.native {
+            if self.trace_audio {
+                eprintln!("perf native audio play_begin sfx={sfx:?}");
+            }
+            if let Some(sink) = audio.sink(sfx, self.volume * volume.min(1.0), false) {
+                sink.detach();
+            }
+            if self.trace_audio {
+                eprintln!("perf native audio play_done sfx={sfx:?}");
+            }
             return;
         }
         if let Some(sound) = self.get(sfx) {
