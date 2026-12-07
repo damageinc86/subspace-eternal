@@ -274,10 +274,10 @@ pub fn decode_wav(b: &[u8]) -> Option<Pcm> {
 /// Output rate of the audio library.
 const OUT_RATE: u32 = 44_100;
 
-/// Re-encode as a 16-bit stereo 44 100 Hz WAV. Each output sample takes
-/// the nearest earlier input sample (no smoothing, so the 1990s sounds keep
-/// their original grit; for the 22 050 Hz originals this just repeats each
-/// sample twice).
+/// Re-encode as a 16-bit stereo 44 100 Hz WAV using linear interpolation.
+/// Preserve duration and channel separation while reducing sample-and-hold
+/// artifacts in the original low-rate effects. The final sample is held
+/// rather than interpolating into silence.
 pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
     let ch = pcm.channels as usize;
     let frames_in = pcm.samples.len() / ch;
@@ -297,9 +297,18 @@ pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for f in 0..frames_out {
-        let src = (f as u64 * pcm.rate as u64 / OUT_RATE as u64) as usize;
-        let left = pcm.samples[src * ch];
-        let right = pcm.samples[src * ch + ch - 1];
+        let position = f as u64 * pcm.rate as u64;
+        let src = (position / OUT_RATE as u64) as usize;
+        let next = (src + 1).min(frames_in - 1);
+        let fraction = (position % OUT_RATE as u64) as i64;
+        let interpolate = |channel: usize| {
+            let a = i64::from(pcm.samples[src * ch + channel]);
+            let b = i64::from(pcm.samples[next * ch + channel]);
+            ((a * (i64::from(OUT_RATE) - fraction) + b * fraction) / i64::from(OUT_RATE))
+                as i16
+        };
+        let left = interpolate(0);
+        let right = interpolate(ch - 1);
         out.extend_from_slice(&left.to_le_bytes());
         out.extend_from_slice(&right.to_le_bytes());
     }
@@ -531,12 +540,25 @@ mod tests {
         wav.extend_from_slice(&[128, 255, 0]);
         let pcm = decode_wav(&wav).unwrap();
         assert_eq!(pcm.samples, vec![0, 127 << 8, -128 << 8]);
-        // Nearest-sample: each 22 050 Hz sample appears twice per channel.
+        // The intermediate output frames interpolate adjacent input samples.
         let out = decode_wav(&encode_wav(&pcm)).unwrap();
         assert_eq!(
-            &out.samples[..8],
-            &[0, 0, 0, 0, 127 << 8, 127 << 8, 127 << 8, 127 << 8]
+            out.samples,
+            vec![
+                0, 0, 16256, 16256, 32512, 32512, -128, -128, -32768, -32768, -32768,
+                -32768,
+            ]
         );
+    }
+
+    #[test]
+    fn native_rate_stereo_is_unchanged() {
+        let pcm = Pcm {
+            rate: OUT_RATE,
+            channels: 2,
+            samples: vec![100, -200, 32767, -32768],
+        };
+        assert_eq!(decode_wav(&encode_wav(&pcm)).unwrap(), pcm);
     }
 
     #[test]
