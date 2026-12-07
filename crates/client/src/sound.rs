@@ -348,6 +348,7 @@ pub struct Sounds {
     loaded: Vec<(Sfx, Sound)>,
     /// Sounds currently playing in a loop.
     looping: Vec<Sfx>,
+    trace_audio: bool,
     /// 0.0 to 1.0.
     pub volume: f32,
 }
@@ -371,6 +372,7 @@ impl Sounds {
         Self {
             loaded,
             looping: Vec::new(),
+            trace_audio: std::env::var_os("SSR_PERF_AUDIO").is_some(),
             volume: 1.0,
         }
     }
@@ -400,6 +402,9 @@ impl Sounds {
             return;
         }
         let Some(sound) = self.get(sfx) else { return };
+        if self.trace_audio {
+            eprintln!("perf audio loop_begin sfx={sfx:?} on={on}");
+        }
         if on {
             play_sound(
                 sound,
@@ -412,6 +417,9 @@ impl Sounds {
         } else {
             stop_sound(sound);
             self.looping.retain(|s| *s != sfx);
+        }
+        if self.trace_audio {
+            eprintln!("perf audio loop_done sfx={sfx:?} on={on}");
         }
     }
 
@@ -426,6 +434,9 @@ impl Sounds {
             return;
         }
         if let Some(sound) = self.get(sfx) {
+            if self.trace_audio {
+                eprintln!("perf audio play_begin sfx={sfx:?}");
+            }
             play_sound(
                 sound,
                 PlaySoundParams {
@@ -433,6 +444,9 @@ impl Sounds {
                     volume: self.volume * volume.min(1.0),
                 },
             );
+            if self.trace_audio {
+                eprintln!("perf audio play_done sfx={sfx:?}");
+            }
         }
     }
 }
