@@ -1,6 +1,62 @@
 //! Rectangular layer clipboard. Empty cells are preserved for exact pasting.
 use super::document::{Document, Position};
 
+pub(super) enum Geometry<'a> {
+    Rectangle(Position, Position),
+    Polygon(&'a [Position]),
+    Mask(&'a TileMask),
+}
+
+impl Geometry<'_> {
+    pub fn bounds(&self) -> (Position, Position) {
+        match self {
+            Self::Rectangle(a, b) => ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))),
+            Self::Polygon(points) => {
+                let mut low = points[0];
+                let mut high = low;
+                for &(x, y) in &points[1..] {
+                    low = (low.0.min(x), low.1.min(y));
+                    high = (high.0.max(x), high.1.max(y));
+                }
+                (low, high)
+            }
+            Self::Mask(mask) => (mask.origin, mask.end),
+        }
+    }
+
+    pub fn contains(&self, p: Position) -> bool {
+        match self {
+            Self::Rectangle(_, _) => {
+                let (a, b) = self.bounds();
+                (a.0..=b.0).contains(&p.0) && (a.1..=b.1).contains(&p.1)
+            }
+            Self::Polygon(points) => polygon_contains(points, p),
+            Self::Mask(mask) => mask.contains(p),
+        }
+    }
+}
+
+pub(super) fn geometry<'a>(
+    area: Option<(Position, Position)>,
+    polygon: &'a [Position],
+    mask: Option<&'a TileMask>,
+) -> Option<Geometry<'a>> {
+    if let Some(mask) = mask {
+        Some(Geometry::Mask(mask))
+    } else if polygon.len() >= 3 {
+        Some(Geometry::Polygon(polygon))
+    } else {
+        area.map(|(a, b)| Geometry::Rectangle(a, b))
+    }
+}
+
+pub(super) fn translate((x, y): Position, (dx, dy): (i32, i32)) -> Option<Position> {
+    Some((
+        (i32::from(x) + dx).try_into().ok()?,
+        (i32::from(y) + dy).try_into().ok()?,
+    ))
+}
+
 pub(super) struct TileMask {
     pub origin: Position,
     end: Position,
@@ -49,8 +105,12 @@ impl TileMask {
         doc: &mut Document,
         layer: u8,
         target: Position,
+        keep_destination_tiles: bool,
     ) -> Result<(), &'static str> {
-        let clip = self.copy(doc, layer).ok_or("Invalid selection")?;
+        let mut clip = self.copy(doc, layer).ok_or("Invalid selection")?;
+        if keep_destination_tiles {
+            clip.skip_empty();
+        }
         clip.move_from(doc, layer, self.origin, target)?;
         self.end = (
             target.0 + self.end.0 - self.origin.0,
@@ -232,9 +292,7 @@ impl Clipboard {
         target: Position,
     ) -> Result<(), &'static str> {
         let mut clip = Self::copy(doc, layer, a, b).ok_or("Invalid selection")?;
-        for (selected, &id) in clip.mask.iter_mut().zip(&clip.cells) {
-            *selected = id != 0;
-        }
+        clip.skip_empty();
         clip.move_from(doc, layer, (a.0.min(b.0), a.1.min(b.1)), target)
     }
 
@@ -243,8 +301,12 @@ impl Clipboard {
         layer: u8,
         points: &mut [Position],
         target: Position,
+        keep_destination_tiles: bool,
     ) -> Result<(), &'static str> {
-        let clip = Self::copy_polygon(doc, layer, points).ok_or("Invalid polygon")?;
+        let mut clip = Self::copy_polygon(doc, layer, points).ok_or("Invalid polygon")?;
+        if keep_destination_tiles {
+            clip.skip_empty();
+        }
         let origin = (
             points.iter().map(|p| p.0).min().ok_or("Empty polygon")?,
             points.iter().map(|p| p.1).min().ok_or("Empty polygon")?,
@@ -254,6 +316,12 @@ impl Clipboard {
             *p = (target.0 + p.0 - origin.0, target.1 + p.1 - origin.1);
         }
         Ok(())
+    }
+
+    fn skip_empty(&mut self) {
+        for (selected, &id) in self.mask.iter_mut().zip(&self.cells) {
+            *selected &= id != 0;
+        }
     }
 
     fn move_from(
@@ -369,7 +437,7 @@ mod tests {
         let mut doc = Document::blank(512);
         doc.paint_many([((1, 1), 10), ((3, 3), 20), ((12, 12), 30)]);
         let mut points = [(1, 1), (3, 1), (1, 3)];
-        Clipboard::move_polygon(&mut doc, 0, &mut points, (10, 10)).unwrap();
+        Clipboard::move_polygon(&mut doc, 0, &mut points, (10, 10), false).unwrap();
         assert_eq!(points[0], (10, 10));
         assert_eq!(doc.get((1, 1)), 0);
         assert_eq!(doc.get((3, 3)), 20);
@@ -378,6 +446,25 @@ mod tests {
         doc.undo();
         assert_eq!(doc.get((1, 1)), 10);
         assert_eq!(doc.get((10, 10)), 0);
+    }
+
+    #[test]
+    fn drag_moves_only_occupied_tiles_in_a_shaped_selection() {
+        let mut doc = Document::blank(512);
+        doc.paint_many([((1, 1), 10), ((2, 2), 20), ((6, 5), 30), ((6, 6), 40)]);
+        let mut mask = TileMask::from_positions(&[(1, 1), (2, 1), (1, 2)]).unwrap();
+        mask.move_to(&mut doc, 0, (5, 5), true).unwrap();
+
+        assert_eq!(Geometry::Mask(&mask).bounds(), ((5, 5), (6, 6)));
+        assert!(mask.contains((6, 5)));
+        assert!(!mask.contains((6, 6)));
+        assert_eq!(doc.get((5, 5)), 10);
+        assert_eq!(doc.get((6, 5)), 30);
+        assert_eq!(doc.get((6, 6)), 40);
+        assert_eq!(doc.get((2, 2)), 20);
+        doc.undo();
+        assert_eq!(doc.get((1, 1)), 10);
+        assert_eq!(doc.get((5, 5)), 0);
     }
 
     #[test]

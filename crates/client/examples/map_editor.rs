@@ -1486,7 +1486,7 @@ async fn main() {
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("prefabs");
-    let mut marquee_grab = None;
+    let mut selection_grab = None;
     let mut selected_area: Option<(document::Position, document::Position)> = None;
     let mut object_workspace = false;
     let mut object_browser = false;
@@ -3082,7 +3082,7 @@ async fn main() {
             rename_buffer = None;
             selection_start = None;
             selected_area = None;
-            marquee_grab = None;
+            selection_grab = None;
             polygon.clear();
             polygon_closed = false;
             lasso_drag = false;
@@ -3132,7 +3132,10 @@ async fn main() {
             status = "New blank map | use a new output filename".into();
         }
         if !preview && undo_shortcut {
-            if (tool == MOVE_TOOL && selected_area.is_none())
+            if (tool == MOVE_TOOL
+                && selected_area.is_none()
+                && wand_selection.is_none()
+                && !polygon_closed)
                 || graphics.history_active(doc.content_revision())
             {
                 graphics.undo();
@@ -3141,7 +3144,10 @@ async fn main() {
             }
         }
         if !preview && redo_shortcut {
-            if (tool == MOVE_TOOL && selected_area.is_none())
+            if (tool == MOVE_TOOL
+                && selected_area.is_none()
+                && wand_selection.is_none()
+                && !polygon_closed)
                 || graphics.history_active(doc.content_revision())
             {
                 graphics.redo();
@@ -4510,7 +4516,7 @@ async fn main() {
         ) {
             label(font.as_ref(), title, 16.0, 30.0, 22);
         }
-        let mut marquee_offset: Option<(i32, i32)> = None;
+        let mut selection_offset: Option<(i32, i32)> = None;
         macro_rules! draw_map_tiles {
             () => {{
                 let tile_ticks = extension
@@ -4521,7 +4527,7 @@ async fn main() {
                 // Only choose sparse iteration when it visits substantially fewer
                 // cells than the viewport, even before clipping to the view.
                 let sparse = size < 16.0
-                    && marquee_offset.is_none()
+                    && selection_offset.is_none()
                     && wand_selection.is_none()
                     && !polygon_closed
                     && anchor.is_none()
@@ -4544,6 +4550,11 @@ async fn main() {
                 let dense = (0..dense_rows).flat_map(|y| {
                     (0..cols).map(move |x| ((origin.0 + x) as u16, (origin.1 + y) as u16))
                 });
+                let mask = selection::geometry(
+                    selected_area,
+                    if polygon_closed { &polygon } else { &[] },
+                    wand_selection.as_ref(),
+                );
                 for p in visible.chain(dense) {
                     let sx = left + (i32::from(p.0) - origin.0) as f32 * size;
                     let sy = top + (i32::from(p.1) - origin.1) as f32 * size;
@@ -4553,26 +4564,16 @@ async fn main() {
                     // is a diagnostic overlay, not an extra artwork layer.
                     let tile_id = |tile_layer| {
                         if tile_layer == layer {
-                            if let (Some((a, b)), Some((dx, dy))) = (selected_area, marquee_offset)
-                            {
-                                let within = |x: i32, y: i32| {
-                                    x >= i32::from(a.0.min(b.0))
-                                        && x <= i32::from(a.0.max(b.0))
-                                        && y >= i32::from(a.1.min(b.1))
-                                        && y <= i32::from(a.1.max(b.1))
-                                };
-                                let (x, y) = (i32::from(p.0), i32::from(p.1));
-                                if within(x - dx, y - dy) {
-                                    let moved = tools::layer_value(
-                                        &doc,
-                                        tile_layer,
-                                        ((x - dx) as u16, (y - dy) as u16),
-                                    );
+                            if let (Some(mask), Some((dx, dy))) = (&mask, selection_offset) {
+                                if let Some(source) = selection::translate(p, (-dx, -dy))
+                                    .filter(|&source| mask.contains(source))
+                                {
+                                    let moved = tools::layer_value(&doc, tile_layer, source);
                                     if moved != 0 {
                                         return moved;
                                     }
                                 }
-                                if within(x, y) {
+                                if mask.contains(p) {
                                     return 0;
                                 }
                             }
@@ -4643,10 +4644,13 @@ async fn main() {
                             }
                         }
                     }
-                    if (polygon_closed && selection::polygon_contains(&polygon, p))
-                        || wand_selection.as_ref().is_some_and(|mask| mask.contains(p))
-                    {
-                        draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                    if polygon_closed || wand_selection.is_some() {
+                        let (dx, dy) = selection_offset.unwrap_or_default();
+                        if selection::translate(p, (-dx, -dy)).is_some_and(|source| {
+                            mask.as_ref().is_some_and(|mask| mask.contains(source))
+                        }) {
+                            draw_rectangle(sx, sy, size, size, Color::new(0.0, 1.0, 0.85, 0.18));
+                        }
                     }
                     if anchor == Some(p) || selection_start == Some(p) {
                         draw_rectangle_lines(sx, sy, size, size, 2.0, TEAL);
@@ -4854,7 +4858,10 @@ async fn main() {
                             open_request = true;
                         }
                         (1, 0) if !preview => {
-                            if (tool == MOVE_TOOL && selected_area.is_none())
+                            if (tool == MOVE_TOOL
+                                && selected_area.is_none()
+                                && wand_selection.is_none()
+                                && !polygon_closed)
                                 || graphics.history_active(doc.content_revision())
                             {
                                 graphics.undo();
@@ -4863,7 +4870,10 @@ async fn main() {
                             }
                         }
                         (1, 1) if !preview => {
-                            if (tool == MOVE_TOOL && selected_area.is_none())
+                            if (tool == MOVE_TOOL
+                                && selected_area.is_none()
+                                && wand_selection.is_none()
+                                && !polygon_closed)
                                 || graphics.history_active(doc.content_revision())
                             {
                                 graphics.redo();
@@ -5007,7 +5017,7 @@ async fn main() {
                                         navigator_texture = None;
                                         selection_start = None;
                                         selected_area = None;
-                                        marquee_grab = None;
+                                        selection_grab = None;
                                         polygon.clear();
                                         polygon_closed = false;
                                         lasso_drag = false;
@@ -5200,7 +5210,10 @@ async fn main() {
             grid = !grid;
         }
         if toolbar_button(473.0, 65.0, "Undo", false) && !preview {
-            if (tool == MOVE_TOOL && selected_area.is_none())
+            if (tool == MOVE_TOOL
+                && selected_area.is_none()
+                && wand_selection.is_none()
+                && !polygon_closed)
                 || graphics.history_active(doc.content_revision())
             {
                 graphics.undo();
@@ -5209,7 +5222,10 @@ async fn main() {
             }
         }
         if toolbar_button(543.0, 65.0, "Redo", false) && !preview {
-            if (tool == MOVE_TOOL && selected_area.is_none())
+            if (tool == MOVE_TOOL
+                && selected_area.is_none()
+                && wand_selection.is_none()
+                && !polygon_closed)
                 || graphics.history_active(doc.content_revision())
             {
                 graphics.redo();
@@ -6433,7 +6449,7 @@ async fn main() {
             if ctrl && is_key_pressed(KeyCode::U) {
                 if let Some(mask) = &mut wand_selection {
                     status = mask
-                        .move_to(&mut doc, layer, p)
+                        .move_to(&mut doc, layer, p, false)
                         .map_or_else(|error| error.into(), |_| "Selection moved".into());
                 } else if polygon_closed {
                     status = match selection::Clipboard::move_polygon(
@@ -6441,6 +6457,7 @@ async fn main() {
                         layer,
                         &mut polygon,
                         p,
+                        false,
                     ) {
                         Ok(()) => "Polygon moved".into(),
                         Err(e) => e.into(),
@@ -6696,7 +6713,7 @@ async fn main() {
                 }
             };
         }
-        let marquee_input = !preview
+        let selection_move_input = !preview
             && can_save
             && tool == MOVE_TOOL
             && !ctrl
@@ -6706,48 +6723,59 @@ async fn main() {
             && pan_start.is_none()
             && !navigator_blocks_canvas
             && !inspector_resize;
-        let point = cursor_tile(pointer, canvas, origin, size).filter(|_| marquee_input);
-        if !marquee_input || is_key_pressed(KeyCode::Escape) {
-            marquee_grab = None;
+        let point = cursor_tile(pointer, canvas, origin, size).filter(|_| selection_move_input);
+        if !selection_move_input || is_key_pressed(KeyCode::Escape) {
+            selection_grab = None;
         }
-        let mut marquee_claims_pointer = marquee_grab.is_some();
-        if let (Some((a, b)), Some(p)) = (selected_area, point) {
-            let (min_x, min_y) = (a.0.min(b.0), a.1.min(b.1));
-            let (max_x, max_y) = (a.0.max(b.0), a.1.max(b.1));
-            if clicked && (min_x..=max_x).contains(&p.0) && (min_y..=max_y).contains(&p.1) {
-                marquee_grab = Some(p);
-                marquee_claims_pointer = true;
+        let mut selection_claims_pointer = selection_grab.is_some();
+        let geometry = selection::geometry(
+            selected_area,
+            if polygon_closed { &polygon } else { &[] },
+            wand_selection.as_ref(),
+        );
+        if let (Some(geometry), Some(p)) = (geometry, point) {
+            let ((min_x, min_y), (max_x, max_y)) = geometry.bounds();
+            if clicked && geometry.contains(p) {
+                selection_grab = Some(p);
+                selection_claims_pointer = true;
             }
-            if let Some(grab) = marquee_grab {
+            if let Some(grab) = selection_grab {
                 let limit = i32::from(doc.edge()) - 1;
                 let dx = (i32::from(p.0) - i32::from(grab.0))
                     .clamp(-i32::from(min_x), limit - i32::from(max_x));
                 let dy = (i32::from(p.1) - i32::from(grab.1))
                     .clamp(-i32::from(min_y), limit - i32::from(max_y));
                 if is_mouse_button_released(MouseButton::Left) && (dx != 0 || dy != 0) {
-                    let shift = |p: document::Position| {
-                        ((i32::from(p.0) + dx) as u16, (i32::from(p.1) + dy) as u16)
+                    let shift = |p| selection::translate(p, (dx, dy)).expect("clamped selection");
+                    let target = shift((min_x, min_y));
+                    let result = if let Some(mask) = &mut wand_selection {
+                        mask.move_to(&mut doc, layer, target, true)
+                    } else if polygon_closed {
+                        selection::Clipboard::move_polygon(
+                            &mut doc,
+                            layer,
+                            &mut polygon,
+                            target,
+                            true,
+                        )
+                    } else if let Some((a, b)) = selected_area {
+                        selection::Clipboard::move_marquee(&mut doc, layer, a, b, target).map(
+                            |()| {
+                                selected_area = Some((shift(a), shift(b)));
+                            },
+                        )
+                    } else {
+                        Ok(())
                     };
-                    status = match selection::Clipboard::move_marquee(
-                        &mut doc,
-                        layer,
-                        a,
-                        b,
-                        shift((min_x, min_y)),
-                    ) {
-                        Ok(()) => {
-                            selected_area = Some((shift(a), shift(b)));
-                            "Marquee moved".into()
-                        }
-                        Err(error) => error.into(),
-                    };
+                    status =
+                        result.map_or_else(|error| error.into(), |()| "Selection moved".into());
                 } else if is_mouse_button_down(MouseButton::Left) && (dx != 0 || dy != 0) {
-                    marquee_offset = Some((dx, dy));
+                    selection_offset = Some((dx, dy));
                 }
             }
         }
         if !is_mouse_button_down(MouseButton::Left) {
-            marquee_grab = None;
+            selection_grab = None;
         }
         draw_map_tiles!();
         if object_placing && !preview && canvas.contains(vec2(mouse.0, mouse.1)) {
@@ -6813,7 +6841,7 @@ async fn main() {
         if !preview {
             graphics.snap_to_grid = snap_placements;
             let graphic_input = (can_save
-                && !marquee_claims_pointer
+                && !selection_claims_pointer
                 && !ctrl
                 && !object_placing
                 && pan_start.is_none()
@@ -6840,7 +6868,7 @@ async fn main() {
         }
         if !preview {
             if let Some((a, b)) = selected_area {
-                let (dx, dy) = marquee_offset.unwrap_or_default();
+                let (dx, dy) = selection_offset.unwrap_or_default();
                 let shift = |p: document::Position| {
                     ((i32::from(p.0) + dx) as u16, (i32::from(p.1) + dy) as u16)
                 };
