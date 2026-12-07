@@ -476,6 +476,41 @@ impl Sounds {
     }
 }
 
+/// Playback test without simulation, rendering or bot work.
+pub fn diagnostic() -> Result<(), String> {
+    use std::time::Duration;
+    let audio = NativeAudio::open().map_err(|err| err.to_string())?;
+    let sink = Sink::try_new(&audio.handle).map_err(|err| err.to_string())?;
+    let rate = 48_000;
+    let samples: Vec<f32> = (0..rate * 3)
+        .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.15)
+        .collect();
+    eprintln!("audio test: 3 second generated tone");
+    sink.append(SamplesBuffer::new(1, rate, samples));
+    sink.sleep_until_end();
+    for sfx in [Sfx::Gun1, Sfx::Bomb1, Sfx::Reverse, Sfx::Thrust] {
+        let pcm = decode_wav(sfx.built_in()).ok_or_else(|| format!("decode {sfx:?}"))?;
+        eprintln!(
+            "audio test: {sfx:?}, {} Hz, {} channels",
+            pcm.rate, pcm.channels
+        );
+        let sink = Sink::try_new(&audio.handle).map_err(|err| err.to_string())?;
+        sink.set_volume(0.25);
+        let source = SamplesBuffer::new(pcm.channels, pcm.rate, pcm.samples);
+        if matches!(sfx, Sfx::Reverse | Sfx::Thrust) {
+            sink.append(source.repeat_infinite());
+            std::thread::sleep(Duration::from_secs(4));
+            sink.stop();
+        } else {
+            sink.append(source);
+            sink.sleep_until_end();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!("audio test complete");
+    Ok(())
+}
+
 /// Which engine loop should be playing (owner, 2026-11-28, from playing
 /// Continuum): while thrusting in either direction the engine sound `rev`
 /// loops; while the afterburner key is held, `thrust` loops instead (even
