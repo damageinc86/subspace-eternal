@@ -915,7 +915,10 @@ async fn main() {
             game.tick,
         );
         if perf_trace {
-            eprintln!("perf frame={perf_frame} effects_begin events={}", game.events.len());
+            eprintln!(
+                "perf frame={perf_frame} effects_begin events={}",
+                game.events.len()
+            );
         }
         effects.on_events(&mut game, &mut sounds, &mut chat);
         effects.exhaust(&game, input, ticks);
