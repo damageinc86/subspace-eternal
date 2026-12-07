@@ -849,6 +849,10 @@ async fn main() {
             );
         }
 
+        // Opt-in timing markers survive a hung frame when redirected to a log.
+        let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
+        let perf_start = std::time::Instant::now();
+        if perf_trace { eprintln!("perf frame={frame} begin tick={}", game.tick); }
         // Physics at exactly 100 ticks per second.
         let dt = if dev.screenshot.is_some() {
             1.0 / 60.0
@@ -856,6 +860,7 @@ async fn main() {
             get_frame_time() as f64
         };
         let ticks = game.advance(dt, input, pressed);
+        if perf_trace { eprintln!("perf frame={frame} simulation_done ticks={ticks} ms={:.3} players={} weapons={}", perf_start.elapsed().as_secs_f64() * 1000.0, game.world.players.len(), game.world.weapons.list.len()); }
         play_sounds(&mut game, &sounds);
         // ?kill: kill messages in the chat.
         if session.kill_messages {
@@ -899,6 +904,7 @@ async fn main() {
                 .screen_objects(hud_graphics::viewer_team(game.player())),
             game.tick,
         );
+        if perf_trace { eprintln!("perf frame={frame} effects_begin events={}", game.events.len()); }
         effects.on_events(&mut game, &mut sounds, &mut chat);
         effects.exhaust(&game, input, ticks);
         // Engine sounds (zubspace's rules). The low-energy alarm is off: the
@@ -917,6 +923,7 @@ async fn main() {
         sounds.hold(sound::Sfx::Reverse, engine == Some(sound::Sfx::Reverse));
         sounds.hold(sound::Sfx::Thrust, engine == Some(sound::Sfx::Thrust));
 
+        if perf_trace { eprintln!("perf frame={frame} audio_effects_done ms={:.3}", perf_start.elapsed().as_secs_f64() * 1000.0); }
         // Picture.
         clear_background(BLACK);
         view::world_layer();
@@ -1105,7 +1112,9 @@ async fn main() {
                 break;
             }
         }
+        if perf_trace { eprintln!("perf frame={frame} present_begin ms={:.3}", perf_start.elapsed().as_secs_f64() * 1000.0); }
         next_frame().await;
+        if perf_trace { eprintln!("perf frame={frame} present_done ms={:.3}", perf_start.elapsed().as_secs_f64() * 1000.0); }
     }
 }
 
