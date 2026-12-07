@@ -59,6 +59,7 @@ pub struct Game {
     /// Key presses waiting for the next tick (each acts once).
     pressed: Input,
     accumulator: f64,
+    trace_ticks: bool,
 }
 
 impl Game {
@@ -182,6 +183,7 @@ impl Game {
             roam: None,
             pressed: Input::NONE,
             accumulator: 0.0,
+            trace_ticks: std::env::var_os("SSR_PERF_TICKS").is_some(),
         };
         // The ship appears on the first tick.
         game.run_tick(Input::NONE);
@@ -280,13 +282,27 @@ impl Game {
     pub fn run_tick(&mut self, input: Input) {
         let input = merge_pressed(input, std::mem::replace(&mut self.pressed, Input::NONE));
         // Bots come and go as the lineup says, then choose their keys.
+        let trace = self.trace_ticks;
+        let tick = self.tick;
+        if trace {
+            eprintln!("perf tick={tick} bot_manage_begin");
+        }
         self.bots.manage(&mut self.world, &[self.me]);
+        if trace {
+            eprintln!("perf tick={tick} bot_inputs_begin");
+        }
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
+        if trace {
+            eprintln!("perf tick={tick} world_step_begin");
+        }
         self.world.step(&inputs);
+        if trace {
+            eprintln!("perf tick={tick} mode_begin");
+        }
         // The game mode runs on this tick's events.
         let bots = &self.bots;
         let me = self.me;
@@ -309,6 +325,9 @@ impl Game {
             }
         }
         self.tick += 1;
+        if trace {
+            eprintln!("perf tick={tick} done");
+        }
     }
 
     /// Advance by `seconds` of real time with the keys held this frame

@@ -535,6 +535,26 @@ impl Search {
     }
 }
 
+/// Reconstruct only a complete route, with a finite bound even if the
+/// parent chain is malformed. A simple route cannot contain more nodes
+/// than the graph itself.
+fn route_back(parents: &[u32], start: usize, goal: usize) -> Option<Vec<usize>> {
+    let mut back = Vec::new();
+    let mut current = goal;
+    while current != start {
+        if back.len() >= parents.len() {
+            return None;
+        }
+        let parent = *parents.get(current)? as usize;
+        if parent >= parents.len() {
+            return None;
+        }
+        back.push(current);
+        current = parent;
+    }
+    Some(back)
+}
+
 /// `Pathfinder::FindPath`: a path (tile units) for a ship of `graph`'s
 /// radius on `frequency` from `from` to `to`; empty if none.
 pub fn find_path(
@@ -641,18 +661,11 @@ pub fn find_path(
 
     // Only when the goal was reached.
     if search.parent[gi] != u32::MAX {
+        let Some(back) = route_back(&search.parent, si, gi) else {
+            return path;
+        };
         path.points
             .push(v2(start.0 as f32 + 0.5, start.1 as f32 + 0.5));
-        let mut back = Vec::new();
-        let mut current = gi;
-        while current != si {
-            back.push(current);
-            let p = search.parent[current];
-            if p == u32::MAX {
-                break;
-            }
-            current = p as usize;
-        }
         for &n in back.iter().rev() {
             let pos = v2((n % N) as f32 + 0.5, (n / N) as f32 + 0.5);
             path.points
@@ -668,6 +681,14 @@ mod tests {
     use sim::map::TileMap;
 
     const R14: f32 = 14.0 / 16.0;
+
+    #[test]
+    fn route_reconstruction_rejects_cycles_and_broken_parents() {
+        assert_eq!(route_back(&[u32::MAX, 0, 1], 0, 2), Some(vec![2, 1]));
+        assert_eq!(route_back(&[u32::MAX, 2, 1], 0, 2), None);
+        assert_eq!(route_back(&[u32::MAX, u32::MAX, 1], 0, 2), None);
+        assert_eq!(route_back(&[u32::MAX, 9], 0, 1), None);
+    }
 
     #[test]
     fn heap_pops_lowest_f_first() {

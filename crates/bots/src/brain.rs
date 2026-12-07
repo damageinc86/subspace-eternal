@@ -598,10 +598,30 @@ impl MapCache {
         if let Some(i) = self.zero.iter().position(|e| e.0 == radius_px) {
             return i;
         }
+        let trace = std::env::var_os("SSR_PERF_PATH").is_some();
+        let started = std::time::Instant::now();
+        if trace {
+            eprintln!("perf path graph_begin radius_px={radius_px}");
+        }
         let z = ZMap::new(map);
         let mut graph = ZGraph::build(z, radius_px as f32 / 16.0);
+        if trace {
+            eprintln!(
+                "perf path graph_done radius_px={radius_px} ms={:.3}",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         let search = self.search.get_or_insert_with(Default::default);
+        if trace {
+            eprintln!("perf path trench_begin radius_px={radius_px}");
+        }
         let tw = TrenchWars::build(map, &mut graph, search, self.door_mode).map(Arc::new);
+        if trace {
+            eprintln!(
+                "perf path trench_done radius_px={radius_px} total_ms={:.3}",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         self.zero.push((radius_px, graph, tw));
         self.zero.len() - 1
     }
