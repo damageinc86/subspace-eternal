@@ -17,6 +17,10 @@ $env:SSR_PERF_TRACE = '1'
 
 If the game hangs, force close it and retain the log. Repeat with `$env:SSR_NO_SOUND = '1'` before launch, then remove both environment variables when done (`Remove-Item Env:SSR_PERF_TRACE, Env:SSR_NO_SOUND`). Compare with tracing disabled because synchronous stderr logging itself can affect timing. Test identical zone and bot lineup, lighting on/off, and vsync on/off in separate runs. Record duration, settings, bot count, and whether sound continues during freeze. Aim for at least 30 minutes per final verification run.
 
+## Deeper simulation tracing
+
+For a second diagnostic run, also set `$env:SSR_PERF_TICKS = '1'` before launching. This writes markers before bot management, bot input generation, world physics, and mode processing, followed by a completed-tick marker. If a frame stops before simulation_done, inspect the last tick marker. Remove `Env:SSR_PERF_TICKS` after testing. This is a high-volume synchronous trace (approximately five lines per tick); it can perturb performance and should not be used for baseline frame pacing measurements.
+
 ## Reading the trace
 
 - begin without simulation_done: inspect bot management, AI/pathfinding and world step.
