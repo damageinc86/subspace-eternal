@@ -428,7 +428,8 @@ impl Sounds {
                 let pcm = replacement(&folders, sfx).or_else(|| decode_wav(sfx.built_in()));
                 let Some(mut pcm) = pcm else { continue };
                 let channels = usize::from(pcm.channels);
-                pcm.samples.truncate(pcm.samples.len() / channels * channels);
+                pcm.samples
+                    .truncate(pcm.samples.len() / channels * channels);
                 if let Some(audio) = &mut native {
                     audio.pcm.push((sfx, pcm));
                     continue;
