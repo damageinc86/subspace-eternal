@@ -304,8 +304,7 @@ pub fn encode_wav(pcm: &Pcm) -> Vec<u8> {
         let interpolate = |channel: usize| {
             let a = i64::from(pcm.samples[src * ch + channel]);
             let b = i64::from(pcm.samples[next * ch + channel]);
-            ((a * (i64::from(OUT_RATE) - fraction) + b * fraction) / i64::from(OUT_RATE))
-                as i16
+            ((a * (i64::from(OUT_RATE) - fraction) + b * fraction) / i64::from(OUT_RATE)) as i16
         };
         let left = interpolate(0);
         let right = interpolate(ch - 1);
@@ -544,10 +543,7 @@ mod tests {
         let out = decode_wav(&encode_wav(&pcm)).unwrap();
         assert_eq!(
             out.samples,
-            vec![
-                0, 0, 16256, 16256, 32512, 32512, -128, -128, -32768, -32768, -32768,
-                -32768,
-            ]
+            vec![0, 0, 16256, 16256, 32512, 32512, -128, -128, -32768, -32768, -32768, -32768,]
         );
     }
 
