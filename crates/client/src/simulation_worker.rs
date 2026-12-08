@@ -93,9 +93,8 @@ impl Worker {
     /// Only reap a completed worker; never block the render thread.
     pub fn reap(&mut self) -> bool {
         if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(worker) = self.thread.take() {
-                let _ = worker.join();
-            }
+            let worker = self.thread.take().expect("finished worker exists");
+            let _ = worker.join();
         }
         self.thread.is_none()
     }
