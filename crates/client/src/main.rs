@@ -478,10 +478,16 @@ async fn main() {
         // Zone admins see Settings > Zone Admin while in a zone.
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
+        settings.shipset_visible = matches!(screen, Screen::Hangar(_));
         if shipset.open {
-            if shipset.update(&mut art, &default_nightwasp) {
-                ships_tex = texture(&art.ships);
-                nightwasp_tex = texture(&art.nightwasp);
+            if let Screen::Hangar(h) = &mut screen {
+                if shipset.update(&mut art, &default_nightwasp) {
+                    ships_tex = texture(&art.ships);
+                    nightwasp_tex = texture(&art.nightwasp);
+                    h.refresh_shipset(&art);
+                }
+            } else {
+                shipset.close();
             }
             actions = controls::Actions::default();
         } else if banner_was_open {
@@ -532,7 +538,7 @@ async fn main() {
             }
             actions = controls::Actions::default();
         }
-        if std::mem::take(&mut settings.shipset_requested) {
+        if std::mem::take(&mut settings.shipset_requested) && settings.shipset_visible {
             shipset.request();
             menu.open = None;
             actions = controls::Actions::default();
@@ -1162,7 +1168,6 @@ async fn main() {
             );
         }
         banner.draw(&menu.font);
-        shipset.draw(&menu.font);
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);

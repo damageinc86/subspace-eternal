@@ -166,7 +166,7 @@ impl Picker {
         true
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.open = false;
         self.preview = None;
     }

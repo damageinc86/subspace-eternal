@@ -254,6 +254,18 @@ impl Hangar {
         h
     }
 
+    /// Replace only ship pictures, preserving the hangar's layout, state and animations.
+    pub fn refresh_shipset(&mut self, art: &Art) {
+        if let Some(t) = &mut self.tex {
+            t.ships = tex(&art.ships);
+            t.nightwasp = tex(&art.nightwasp);
+            t.ships_shape = tex(&silhouette(&art.ships));
+            t.nightwasp_shape = tex(&silhouette(&art.nightwasp));
+            t.ship_frame = art.ship_frame().max(1);
+            t.nightwasp_frame = (art.nightwasp.width / 10).max(1);
+        }
+    }
+
     /// Without pictures (tests).
     pub fn for_test(layout: layout::Layout, last_ship: ShipKind, landing: bool) -> Self {
         let world = World::new(deck::tile_map(&layout.deck));

@@ -458,6 +458,7 @@ pub struct SettingsScreen {
     pub bar_step: Option<bool>,
     /// Show the Zone Admin section (a zone admin, in a zone).
     pub admin_visible: bool,
+    pub shipset_visible: bool,
     /// The Zone Admin line chosen in its folding list (`None`: the Zone
     /// Admin line itself).
     admin_line: Option<Page>,
@@ -562,6 +563,7 @@ impl Default for SettingsScreen {
             from_bar: false,
             bar_step: None,
             admin_visible: false,
+            shipset_visible: false,
             admin_line: None,
             admin_folded: false,
             bots_folded: false,
@@ -942,7 +944,10 @@ impl SettingsScreen {
             }
             return;
         }
-        let list = lines(section, o);
+        let mut list = lines(section, o);
+        if !self.shipset_visible {
+            list.retain(|line| *line != Line::ShipsetSelector);
+        }
         let count = list.len();
         if pressed(KeyCode::Escape) {
             if self.dirty && !self.warned_unsaved {
@@ -1093,7 +1098,11 @@ impl SettingsScreen {
                 }
             },
             Line::SetBanner => self.banner_requested = true,
-            Line::ShipsetSelector => self.shipset_requested = true,
+            Line::ShipsetSelector => {
+                if self.shipset_visible {
+                    self.shipset_requested = true;
+                }
+            }
             Line::AddMacro => {
                 self.mode = Mode::MacroKey;
                 self.lone_modifier = None;
@@ -1335,7 +1344,10 @@ impl SettingsScreen {
         text(h1, COL1, HEADER_Y, TextColour::Crimson);
         let (c2, ar) = (col2(section), arrow_r(section));
         text(h2, c2, HEADER_Y, TextColour::Crimson);
-        let list = lines(section, o);
+        let mut list = lines(section, o);
+        if !self.shipset_visible {
+            list.retain(|line| *line != Line::ShipsetSelector);
+        }
         let info = section.info();
         let visible = self.visible();
         if list.len() > visible {
@@ -1496,7 +1508,7 @@ impl SettingsScreen {
                 format!("{}: {}", key_name(m.bind.key), m.text)
             }
             Some(Line::SetBanner) => "Choose a banner while spectating (Esc+B).".into(),
-            Some(Line::ShipsetSelector) => "Preview and select your local ship graphics.".into(),
+            Some(Line::ShipsetSelector) => "Choose ship graphics before leaving the hangar.".into(),
             Some(Line::AddMacro) => "Then press the key the new macro goes on.".into(),
             None => String::new(),
         }
