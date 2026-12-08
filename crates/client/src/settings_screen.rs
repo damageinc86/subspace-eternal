@@ -79,18 +79,20 @@ pub enum Section {
     Audio,
     Keys,
     Gamepad,
+    Misc,
     Macros,
     /// Bots for the arena: only zone admins see it (always last).
     ZoneAdmin,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Video,
         Section::Hud,
         Section::Audio,
         Section::Keys,
         Section::Gamepad,
+        Section::Misc,
         Section::Macros,
         Section::ZoneAdmin,
     ];
@@ -104,6 +106,7 @@ impl Section {
             Section::Audio => "Audio",
             Section::Keys => "Keys",
             Section::Gamepad => "Gamepad",
+            Section::Misc => "Misc.",
             Section::Macros => "Macros",
             Section::ZoneAdmin => "Zone Admin",
         }
@@ -351,6 +354,7 @@ enum Line {
     Restore,
     Macro(usize),
     AddMacro,
+    SetBanner,
 }
 
 fn lines(section: Section, o: &Options) -> Vec<Line> {
@@ -386,6 +390,7 @@ fn lines(section: Section, o: &Options) -> Vec<Line> {
             .map(|&a| Line::Action(a))
             .chain([Line::Restore])
             .collect(),
+        Section::Misc => vec![Line::SetBanner],
         Section::Macros => (0..o.macros.len())
             .map(Line::Macro)
             .chain([Line::AddMacro])
@@ -429,6 +434,7 @@ enum Mode {
 
 pub struct SettingsScreen {
     pub open: bool,
+    pub banner_requested: bool,
     section: usize,
     /// Selected line and button.
     line: usize,
@@ -540,6 +546,7 @@ impl Default for SettingsScreen {
     fn default() -> Self {
         Self {
             open: false,
+            banner_requested: false,
             section: 0,
             line: 0,
             column: 0,
@@ -1082,6 +1089,7 @@ impl SettingsScreen {
                     };
                 }
             },
+            Line::SetBanner => self.banner_requested = true,
             Line::AddMacro => {
                 self.mode = Mode::MacroKey;
                 self.lone_modifier = None;
@@ -1262,7 +1270,7 @@ impl SettingsScreen {
                 }
             }
             Line::Setting(_) if x >= col2(self.section()) => self.activate(o, line, 0),
-            Line::Restore | Line::AddMacro => self.activate(o, line, 0),
+            Line::Restore | Line::AddMacro | Line::SetBanner => self.activate(o, line, 0),
             _ => {
                 for (c, (label, bx)) in buttons(section, line).iter().enumerate() {
                     if (bx - 8.0..bx + label.len() as f32 * 8.0 + 8.0).contains(&x) {
@@ -1411,6 +1419,7 @@ impl SettingsScreen {
                     text(&fit(&mac.bind.display(), 14), COL1, y, name_colour);
                     text(&fit(&mac.text, 25), c2, y, TextColour::White);
                 }
+                Line::SetBanner => text("Set Banner", COL1, y, name_colour),
                 Line::AddMacro => {
                     text("[Add a macro key]", COL1, y, TextColour::Yellow);
                 }
@@ -1481,6 +1490,7 @@ impl SettingsScreen {
                 let m = &o.macros[i];
                 format!("{}: {}", key_name(m.bind.key), m.text)
             }
+            Some(Line::SetBanner) => "Choose a banner while spectating (Esc+B).".into(),
             Some(Line::AddMacro) => "Then press the key the new macro goes on.".into(),
             None => String::new(),
         }
@@ -1495,7 +1505,7 @@ mod tests {
     fn zone_admin_hidden_when_not_admin() {
         let s = SettingsScreen::default();
         assert!(!s.sections().contains(&Section::ZoneAdmin));
-        assert_eq!(s.sections().len(), 6);
+        assert_eq!(s.sections().len(), 7);
     }
 
     #[test]
@@ -1504,13 +1514,13 @@ mod tests {
             admin_visible: true,
             ..Default::default()
         };
-        let za = SideLine::Section(6);
+        let za = SideLine::Section(7);
         let names = |s: &SettingsScreen| -> Vec<&str> {
             s.side_lines().into_iter().map(|l| l.label()).collect()
         };
         // Both folders start open (owner, 2026-12-03).
         assert_eq!(
-            names(&s)[6..],
+            names(&s)[7..],
             [
                 "Zone Admin",
                 "General settings",
@@ -1536,16 +1546,16 @@ mod tests {
         s.choose_admin(Some(Page::Solo));
         assert_eq!(s.admin_page(), Page::Solo);
         s.fold(SideLine::Admin(Page::BotSettings), true);
-        assert_eq!(names(&s).len(), 10);
+        assert_eq!(names(&s).len(), 11);
         assert_eq!(s.side_line(), SideLine::Admin(Page::BotSettings));
         // Fold Zone Admin: Zone Admin is chosen, showing General settings.
         s.fold(za, true);
-        assert_eq!(names(&s).len(), 7);
+        assert_eq!(names(&s).len(), 8);
         assert_eq!(s.side_line(), za);
         assert_eq!(s.admin_page(), Page::General);
         s.fold(za, false);
         s.fold(SideLine::Admin(Page::BotSettings), false);
-        assert_eq!(names(&s).len(), 14);
+        assert_eq!(names(&s).len(), 15);
     }
 
     #[test]
@@ -1555,7 +1565,7 @@ mod tests {
             ..Default::default()
         };
         let mut seen = vec![s.side_line()];
-        for _ in 0..13 {
+        for _ in 0..14 {
             s.step_side(false);
             seen.push(s.side_line());
         }
@@ -1597,7 +1607,7 @@ mod tests {
             open: true,
             ..Default::default()
         };
-        s.set_section(6);
+        s.set_section(7);
         assert!(s.on_zone_admin());
         s.admin_visible = false;
         s.show();
