@@ -115,7 +115,15 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("simulation-100hz".into())
             .spawn(move || {
-                run(game, rx, &worker_input, &output, &stopping, event_tx, &dropped)
+                run(
+                    game,
+                    rx,
+                    &worker_input,
+                    &output,
+                    &stopping,
+                    event_tx,
+                    &dropped,
+                )
             })?;
         Ok(Self {
             commands,
