@@ -143,6 +143,7 @@ pub enum Event {
     },
 }
 
+#[derive(Clone)]
 pub struct World {
     pub map: TileMap,
     pub arena: ArenaSettings,

@@ -191,6 +191,11 @@ fn new_game(
         .map_or(1, |d| d.as_millis() as i32);
     let lineup = std::mem::take(&mut game.bots.lineup);
     game.bots = bots::runner::Runner::new(seed);
+    if std::env::var_os("SSR_THREADED_BOTS").is_some() {
+        if let Err(error) = game.bots.enable_threaded_thinking() {
+            eprintln!("Could not start experimental bot worker: {error}");
+        }
+    }
     game.bots.lineup = lineup;
     // Developer option SSR_BOTS=<set name>: start with that set, all in
     // at once (screenshots and testing).

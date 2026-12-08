@@ -294,15 +294,22 @@ impl Game {
             eprintln!("perf tick={tick} bot_manage_begin");
         }
         crate::freeze_log::tick_stage(1, tick);
-        self.bots.manage(&mut self.world, &[self.me]);
+        let completed = self.bots.poll_thinking(self.world.tick).unwrap_or_default();
+        if !self.bots.thinking() {
+            self.bots.manage(&mut self.world, &[self.me]);
+        }
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
         }
         crate::freeze_log::tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
-        for (id, i) in self.bots.inputs(&self.world) {
-            inputs[id as usize] = i;
+        for (id, i) in completed.into_iter().chain(self.bots.inputs(&self.world)) {
+            if self.bots.lineup.bot_of(id).is_some() {
+                if let Some(slot) = inputs.get_mut(id as usize) {
+                    *slot = i;
+                }
+            }
         }
         if trace {
             eprintln!("perf tick={tick} world_step_begin");

@@ -10,6 +10,60 @@ use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+
+struct ThinkJob {
+    world: World,
+    brains: Vec<Option<Brain>>,
+    cache: MapCache,
+}
+
+struct ThinkResult {
+    brains: Vec<Option<Brain>>,
+    cache: MapCache,
+    inputs: Vec<(u16, Input)>,
+    tick: u32,
+}
+
+struct ThinkWorker {
+    jobs: SyncSender<ThinkJob>,
+    results: Receiver<ThinkResult>,
+    busy: bool,
+}
+
+impl ThinkWorker {
+    fn spawn() -> std::io::Result<Self> {
+        let (jobs, rx) = sync_channel::<ThinkJob>(1);
+        let (tx, results) = sync_channel(1);
+        std::thread::Builder::new()
+            .name("bot-think".into())
+            .spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    let inputs = think(&mut job.brains, &mut job.cache, &job.world);
+                    if tx.send(ThinkResult {
+                        brains: job.brains,
+                        cache: job.cache,
+                        inputs,
+                        tick: job.world.tick,
+                    }).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { jobs, results, busy: false })
+    }
+}
+
+fn think(brains: &mut [Option<Brain>], cache: &mut MapCache, world: &World) -> Vec<(u16, Input)> {
+    let mut out = Vec::new();
+    for (id, brain) in brains.iter_mut().enumerate() {
+        if let Some(b) = brain {
+            let _timer = crate::perf::BotTimer::new(id as u16);
+            out.push((id as u16, b.think(world, id as u16, cache)));
+        }
+    }
+    out
+}
 
 /// An arena's bots at work.
 pub struct Runner {
@@ -17,6 +71,7 @@ pub struct Runner {
     /// Brains by player id.
     brains: Vec<Option<Brain>>,
     cache: MapCache,
+    worker: Option<ThinkWorker>,
     last_entry_tick: u32,
     seed: i32,
     /// Why the lineup's wish can't be met right now (for Zone Admin).
@@ -33,12 +88,51 @@ impl Runner {
             lineup: Lineup::default(),
             brains: Vec::new(),
             cache: MapCache::new(),
+            worker: None,
             last_entry_tick: 0,
             seed,
             note: None,
             arena_name: String::new(),
             owner: String::new(),
         }
+    }
+
+    /// Opt-in experiment: one persistent worker, at most one outstanding job.
+    pub fn enable_threaded_thinking(&mut self) -> std::io::Result<()> {
+        if self.worker.is_none() {
+            self.worker = Some(ThinkWorker::spawn()?);
+        }
+        Ok(())
+    }
+
+    /// Reclaim exclusive brain ownership before arena management.
+    pub fn poll_thinking(&mut self, tick: u32) -> Option<Vec<(u16, Input)>> {
+        let worker = self.worker.as_mut()?;
+        if !worker.busy {
+            return None;
+        }
+        match worker.results.try_recv() {
+            Ok(result) => {
+                worker.busy = false;
+                self.brains = result.brains;
+                self.cache = result.cache;
+                // Never apply commands computed for a substantially older world.
+                Some(if tick.wrapping_sub(result.tick) <= 5 {
+                    result.inputs
+                } else {
+                    Vec::new()
+                })
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                None
+            }
+        }
+    }
+
+    pub fn thinking(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.busy)
     }
 
     fn brain_mut(&mut self, id: u16) -> &mut Option<Brain> {
@@ -182,14 +276,25 @@ impl Runner {
 
     /// Every bot's keys for this tick, by player id.
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
-        let mut out = Vec::new();
-        for (id, brain) in self.brains.iter_mut().enumerate() {
-            if let Some(b) = brain {
-                let _timer = crate::perf::BotTimer::new(id as u16);
-                out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
+        if let Some(worker) = &mut self.worker {
+            if !worker.busy {
+                let job = ThinkJob {
+                    world: world.clone(),
+                    brains: std::mem::take(&mut self.brains),
+                    cache: std::mem::take(&mut self.cache),
+                };
+                match worker.jobs.try_send(job) {
+                    Ok(()) => worker.busy = true,
+                    Err(error) => {
+                        let job = error.into_inner();
+                        self.brains = job.brains;
+                        self.cache = job.cache;
+                    }
+                }
             }
+            return Vec::new();
         }
-        out
+        think(&mut self.brains, &mut self.cache, world)
     }
 
     /// A chat line `sender` (named `sender_name`, of security `level`)
