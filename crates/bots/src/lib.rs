@@ -15,6 +15,7 @@ pub mod maths;
 pub mod nodes;
 pub mod path;
 pub mod perceive;
+pub mod perf;
 pub mod reach;
 pub mod runner;
 pub mod sector;

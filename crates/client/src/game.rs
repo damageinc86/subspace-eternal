@@ -287,10 +287,12 @@ impl Game {
         if trace {
             eprintln!("perf tick={tick} bot_manage_begin");
         }
+        crate::freeze_log::tick_stage(1, tick);
         self.bots.manage(&mut self.world, &[self.me]);
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
         }
+        crate::freeze_log::tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
         for (id, i) in self.bots.inputs(&self.world) {
@@ -299,6 +301,7 @@ impl Game {
         if trace {
             eprintln!("perf tick={tick} world_step_begin");
         }
+        crate::freeze_log::tick_stage(3, tick);
         self.world.step(&inputs);
         if trace {
             eprintln!("perf tick={tick} mode_begin");
@@ -313,7 +316,9 @@ impl Game {
                 bots.name_of(id).unwrap_or("Someone").to_owned()
             }
         };
+        crate::freeze_log::tick_stage(4, tick);
         let out = self.mode.tick(&mut self.world, &name);
+        crate::freeze_log::tick_stage(5, tick);
         self.mode_out.extend(out);
         self.events.extend(self.world.events.iter().cloned());
         let p = self.player();
@@ -325,6 +330,7 @@ impl Game {
             }
         }
         self.tick += 1;
+        crate::freeze_log::tick_stage(0, self.tick);
         if trace {
             eprintln!("perf tick={tick} done");
         }

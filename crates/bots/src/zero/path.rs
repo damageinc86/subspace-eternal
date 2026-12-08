@@ -18,6 +18,8 @@ use super::regions::RegionRegistry;
 
 const N: usize = 1024;
 const MAX_NODES: usize = N * N;
+// Emergency deterministic ceiling for a single synchronous search.
+const MAX_SEARCH_EXPANSIONS: usize = 100_000;
 
 /// The edge weight for entering a safe zone from a tile that isn't one
 /// (`kSafetyWeight`).
@@ -565,6 +567,7 @@ pub fn find_path(
     to: Vector2f,
     frequency: u32,
 ) -> Path {
+    let mut timer = crate::perf::SearchTimer::new();
     let radius = graph.radius;
     let mut path = Path::default();
     let tp = |v: Vector2f| (fu16(v.x), fu16(v.y));
@@ -603,10 +606,19 @@ pub fn find_path(
     search.node(si);
     search.node(gi);
     search.open.clear();
+    search.sflags[si] |= TOUCHED | OPENSET;
     search.push(si as u32);
     let has_bricks = !map.map.bricks.is_empty();
 
+    let mut expansions = 0;
     while !search.open.is_empty() {
+        if expansions == MAX_SEARCH_EXPANSIONS {
+            timer.limited();
+            search.open.clear();
+            return Path::default();
+        }
+        expansions += 1;
+        timer.expanded(expansions);
         let node = search.pop() as usize;
         if node == gi {
             break;
