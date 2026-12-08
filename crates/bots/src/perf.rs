@@ -27,7 +27,7 @@ impl SearchTimer {
 
     pub fn expanded(&mut self, nodes: usize) {
         self.nodes = nodes as u64;
-        if nodes % 1024 == 0 {
+        if nodes.is_multiple_of(1024) {
             ACTIVE_NODES.store(self.nodes, Relaxed);
         }
     }
