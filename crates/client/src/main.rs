@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
+mod banner;
 mod bot_editor;
 mod bot_files;
 mod chat;
@@ -401,6 +402,7 @@ async fn main() {
     if std::env::var("SSR_HANGAR_BAR").is_ok() {
         menu.open = Some(ui::Menu::Zones);
     }
+    let mut banner = banner::Picker::load();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     // Seconds not yet counted by the hangar's 100 Hz clock.
@@ -458,7 +460,8 @@ async fn main() {
         }
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
-        let settings_was_open = settings.open;
+        let banner_was_open = banner.open;
+        let settings_was_open = settings.open || banner_was_open;
         let mut bar_step: Option<bool> = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
@@ -469,7 +472,10 @@ async fn main() {
         // Zone admins see Settings > Zone Admin while in a zone.
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
-        if settings.open {
+        if banner_was_open {
+            banner.update(matches!(screen, Screen::Playing) && game.spectating());
+            actions = controls::Actions::default();
+        } else if settings.open {
             let was_admin = settings.on_zone_admin();
             settings.update(&mut options, &keyboard, &pad_pressed);
             if settings.on_zone_admin() {
@@ -502,6 +508,18 @@ async fn main() {
             run_macros(&options, &keyboard, &mut chat);
         }
         use options::Action as A;
+        use options::KeyState as _;
+        let banner_shortcut = !settings_was_open
+            && matches!(screen, Screen::Playing)
+            && menu.selectable()
+            && keyboard.pressed(options::Key::Code(KeyCode::B));
+        if std::mem::take(&mut settings.banner_requested) || banner_shortcut {
+            match banner.request(matches!(screen, Screen::Playing) && game.spectating()) {
+                Ok(()) => menu.open = None,
+                Err(message) => chat.add(chat::Kind::Notice, "", message),
+            }
+            actions = controls::Actions::default();
+        }
         // F1: Continuum's help pages, only while in a zone (owner).
         if actions.pressed(A::Help) && matches!(screen, Screen::Playing) {
             help.next(help::pages().len());
@@ -607,10 +625,9 @@ async fn main() {
         }
         // Keys that belong to the menus this frame (including the one that
         // closes them, e.g. a ship number) must not also reach chat.
-        let menu_had_keyboard = menu.selectable() || settings_was_open;
+        let menu_had_keyboard = menu.selectable() || settings_was_open || banner_shortcut || banner.open;
         let pad = |b: options::PadButton| pad_pressed.contains(&b);
         let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
-        use options::KeyState as _;
         let menu_keys = ui::MenuKeys {
             menu: !settings_was_open
                 && (actions.pressed(A::Menu)
@@ -798,7 +815,7 @@ async fn main() {
                 right,
                 ..Default::default()
             })
-        } else if settings_was_open {
+        } else if settings_was_open || banner_shortcut || banner.open {
             None
         } else {
             menu.update(menu_keys)
@@ -1115,6 +1132,7 @@ async fn main() {
                 note.as_deref(),
             );
         }
+        banner.draw(&menu.font);
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);
