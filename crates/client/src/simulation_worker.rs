@@ -19,6 +19,12 @@ pub struct Snapshot {
     pub tick: u64,
     pub me: u16,
     pub players: Vec<Player>,
+    pub map: sim::map::TileMap,
+    pub weapons: sim::weapon::Weapons,
+    pub greens: sim::greens::Greens,
+    pub flag_game: sim::flaggame::FlagGame,
+    pub arena: sim::settings::ArenaSettings,
+    pub ships: [sim::settings::ShipSettings; 9],
 }
 
 impl Snapshot {
@@ -27,6 +33,12 @@ impl Snapshot {
             tick: game.tick,
             me: game.me,
             players: game.world.players.clone(),
+            map: game.world.map.clone(),
+            weapons: game.world.weapons.clone(),
+            greens: game.world.greens.clone(),
+            flag_game: game.world.flag_game.clone(),
+            arena: game.world.arena,
+            ships: game.world.ships,
         }
     }
 }
@@ -146,6 +158,18 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_keep_independent_map_and_player_state() {
+        let mut game = Game::new(sim::map::TileMap::empty());
+        let before = Snapshot::capture(&game);
+        game.world.map.set(20, 20, 1);
+        game.player_mut().ship.x += 1000;
+        let after = Snapshot::capture(&game);
+        assert_eq!(before.map.get(20, 20), 0);
+        assert_eq!(after.map.get(20, 20), 1);
+        assert_ne!(before.players[0].ship.x, after.players[0].ship.x);
+    }
 
     #[test]
     fn worker_advances_without_rendering_and_stops() {

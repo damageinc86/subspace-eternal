@@ -78,7 +78,7 @@ pub const TILE_THOR_KILLER: u8 = 242;
 /// A full-size map. Coordinates outside the map count as solid walls.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
-    tiles: Vec<u8>,
+    tiles: std::sync::Arc<Vec<u8>>,
     /// Records for multi-tile objects (asteroids, stations, wormholes), as
     /// placed in the file (top-left corner).
     pub objects: Vec<MapObject>,
@@ -105,7 +105,7 @@ impl TileMap {
     /// A map with no tiles at all.
     pub fn empty() -> Self {
         Self {
-            tiles: vec![0; (MAP_TILES * MAP_TILES) as usize],
+            tiles: std::sync::Arc::new(vec![0; (MAP_TILES * MAP_TILES) as usize]),
             objects: Vec::new(),
             bricks: Vec::new(),
             doors_closed: 0xFF,
@@ -181,7 +181,7 @@ impl TileMap {
     /// Set the tile at `(x, y)`. Out-of-range coordinates are ignored.
     pub fn set(&mut self, x: i64, y: i64, id: u8) {
         if let Some(i) = Self::index(x, y) {
-            self.tiles[i] = id;
+            std::sync::Arc::make_mut(&mut self.tiles)[i] = id;
         }
     }
 
