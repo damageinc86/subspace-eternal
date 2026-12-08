@@ -60,6 +60,8 @@ jobs:
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
           done
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"
+          mkdir -p "$dir/soundpacks"
+          printf 'Place each sound pack in its own folder with WAV or WA2 files.\\n' > "$dir/soundpacks/README.txt"
           mkdir -p "$dir/graphicpacks"
           printf 'Place each graphics pack in its own folder. BMP and BM2 files replace matching game effects.\\n' > "$dir/graphicpacks/README.txt"
           mkdir -p "$dir/shipsets"

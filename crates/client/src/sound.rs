@@ -355,13 +355,17 @@ pub struct Sounds {
 impl Sounds {
     /// Load every sound; with `mute` (Settings > Audio) none at all.
     pub async fn load(mute: bool) -> Self {
+        let folders = crate::sound_pack::active_folders().unwrap_or_else(sound_folders);
+        Self::load_from(mute, &folders).await
+    }
+
+    pub async fn load_from(mute: bool, folders: &[PathBuf]) -> Self {
         // Developer option SSR_NO_SOUND: load nothing.
         let enabled = !mute && std::env::var("SSR_NO_SOUND").is_err();
         let mut loaded = Vec::new();
         if enabled {
-            let folders = sound_folders();
             for &sfx in Sfx::ALL {
-                let pcm = replacement(&folders, sfx).or_else(|| decode_wav(sfx.built_in()));
+                let pcm = replacement(folders, sfx).or_else(|| decode_wav(sfx.built_in()));
                 let Some(pcm) = pcm else { continue };
                 if let Ok(sound) = load_sound_from_bytes(&encode_wav(&pcm)).await {
                     loaded.push((sfx, sound));
@@ -373,6 +377,22 @@ impl Sounds {
             looping: Vec::new(),
             volume: 1.0,
         }
+    }
+
+    pub fn stop_all(&mut self) {
+        for (_, sound) in &self.loaded {
+            stop_sound(sound);
+        }
+        self.looping.clear();
+    }
+
+    pub fn available(folders: &[PathBuf], sfx: Sfx) -> bool {
+        replacement(folders, sfx).is_some()
+    }
+
+    pub async fn preview(folders: &[PathBuf], sfx: Sfx) -> Option<Sound> {
+        let pcm = replacement(folders, sfx).or_else(|| decode_wav(sfx.built_in()))?;
+        load_sound_from_bytes(&encode_wav(&pcm)).await.ok()
     }
 
     /// Settings > Audio > Volume (0.0-1.0), also for loops already playing.

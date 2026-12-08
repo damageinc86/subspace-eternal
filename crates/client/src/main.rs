@@ -33,6 +33,7 @@ mod radar;
 mod settings_screen;
 mod shipset;
 mod sound;
+mod sound_pack;
 mod stars;
 mod statbox;
 mod ui;
@@ -412,6 +413,7 @@ async fn main() {
     let mut banner = banner::Picker::load();
     let mut shipset = shipset::Picker::default();
     let mut graphics_pack = graphics_pack::Picker::default();
+    let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     let mut freeze_log = freeze_log::Log::new();
@@ -471,7 +473,7 @@ async fn main() {
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
-        let settings_was_open = settings.open || banner_was_open || shipset.open || graphics_pack.open;
+        let settings_was_open = settings.open || banner_was_open || shipset.open || graphics_pack.open || sound_pack.open;
         let mut bar_step: Option<bool> = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
@@ -483,7 +485,14 @@ async fn main() {
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
         settings.shipset_visible = matches!(screen, Screen::Hangar(_));
-        if graphics_pack.open {
+        if sound_pack.open {
+            if matches!(screen, Screen::Hangar(_)) {
+                sound_pack.update(&mut sounds, options.mute).await;
+            } else {
+                sound_pack.close();
+            }
+            actions = controls::Actions::default();
+        } else if graphics_pack.open {
             if matches!(screen, Screen::Hangar(_)) {
                 if graphics_pack.update(&mut art, &graphics_base) {
                     object_tex = art.objects.iter().map(|s| texture(&s.image)).collect();
@@ -560,6 +569,11 @@ async fn main() {
         }
         if std::mem::take(&mut settings.graphics_pack_requested) && settings.shipset_visible {
             graphics_pack.request(&graphics_base);
+            menu.open = None;
+            actions = controls::Actions::default();
+        }
+        if std::mem::take(&mut settings.sound_pack_requested) && settings.shipset_visible {
+            sound_pack.request();
             menu.open = None;
             actions = controls::Actions::default();
         }
@@ -844,6 +858,7 @@ async fn main() {
             }
             shipset.draw(&menu.font);
             graphics_pack.draw(&menu.font);
+            sound_pack.draw(&menu.font);
             set_default_camera();
             if screenshot {
                 save_screenshot(&mut chat);
@@ -865,7 +880,7 @@ async fn main() {
                 right,
                 ..Default::default()
             })
-        } else if settings_was_open || banner_shortcut || banner.open || shipset.open || graphics_pack.open {
+        } else if settings_was_open || banner_shortcut || banner.open || shipset.open || graphics_pack.open || sound_pack.open {
             None
         } else {
             menu.update(menu_keys)
