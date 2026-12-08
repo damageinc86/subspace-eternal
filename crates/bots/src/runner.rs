@@ -10,7 +10,19 @@ use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
+use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+
+const MAX_PENDING_CHAT: usize = 64;
+
+struct PendingChat {
+    sender: Option<u16>,
+    sender_name: String,
+    level: i32,
+    chat: crate::zero::commands::ChatType,
+    to: Option<u16>,
+    text: String,
+}
 
 struct ThinkJob {
     world: World,
@@ -100,6 +112,8 @@ pub struct Runner {
     brains: Vec<Option<Brain>>,
     cache: MapCache,
     worker: Option<ThinkWorker>,
+    pending_chat: VecDeque<PendingChat>,
+    chat_overflow: u64,
     last_entry_tick: u32,
     seed: i32,
     /// Why the lineup's wish can't be met right now (for Zone Admin).
@@ -117,6 +131,8 @@ impl Runner {
             brains: Vec::new(),
             cache: MapCache::new(),
             worker: None,
+            pending_chat: VecDeque::new(),
+            chat_overflow: 0,
             last_entry_tick: 0,
             seed,
             note: None,
@@ -335,6 +351,30 @@ impl Runner {
         think(&mut self.brains, &mut self.cache, world)
     }
 
+    /// Drain deferred chat only after the worker has returned the brains.
+    pub fn drain_chat(&mut self, world: &World) -> Vec<(u16, crate::brain::Reply)> {
+        if self.thinking() {
+            return Vec::new();
+        }
+        let mut replies = Vec::new();
+        while let Some(message) = self.pending_chat.pop_front() {
+            replies.extend(self.hear(
+                world,
+                message.sender,
+                &message.sender_name,
+                message.level,
+                message.chat,
+                message.to,
+                &message.text,
+            ));
+        }
+        replies
+    }
+
+    pub fn take_chat_overflow(&mut self) -> u64 {
+        std::mem::take(&mut self.chat_overflow)
+    }
+
     /// A chat line `sender` (named `sender_name`, of security `level`)
     /// typed: zero bots that hear it answer commands (`!behavior` ...).
     /// Private lines go to bot `to`; public lines to every bot; team lines
@@ -350,6 +390,21 @@ impl Runner {
         to: Option<u16>,
         text: &str,
     ) -> Vec<(u16, crate::brain::Reply)> {
+        if self.thinking() {
+            if self.pending_chat.len() < MAX_PENDING_CHAT {
+                self.pending_chat.push_back(PendingChat {
+                    sender,
+                    sender_name: sender_name.to_owned(),
+                    level,
+                    chat,
+                    to,
+                    text: text.to_owned(),
+                });
+            } else {
+                self.chat_overflow += 1;
+            }
+            return Vec::new();
+        }
         use crate::zero::commands::ChatType;
         let mut out = Vec::new();
         let sender_freq = sender

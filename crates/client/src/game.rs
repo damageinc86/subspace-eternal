@@ -38,6 +38,7 @@ pub struct Game {
     pub permissions: bots::admin::Permissions,
     /// Messages about the bot files for the chat (problems found on load).
     pub bot_notices: Vec<String>,
+    pub bot_replies: Vec<(String, bots::brain::Reply)>,
     /// The arena's settings file (`?get`/`?set` read and change it).
     pub cfg: sim::cfg::Cfg,
     /// The zone's game mode (its rules and the "Game mode details" text),
@@ -179,6 +180,7 @@ impl Game {
             bots: bots::runner::Runner::new(0),
             permissions: bots::admin::Permissions::launcher("You"),
             bot_notices: Vec::new(),
+            bot_replies: Vec::new(),
             cfg: sim::cfg::Cfg::parse(sim::settings::SVS_CFG),
             mode_info: modes::Mode::none(),
             mode: modes::Runner::new(&modes::Mode::none()),
@@ -297,6 +299,10 @@ impl Game {
         let completed = self.bots.poll_thinking(self.world.tick).unwrap_or_default();
         if !self.bots.thinking() {
             self.bots.manage(&mut self.world, &[self.me]);
+            for (id, reply) in self.bots.drain_chat(&self.world) {
+                let name = self.bots.name_of(id).unwrap_or("Bot").to_owned();
+                self.bot_replies.push((name, reply));
+            }
         }
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");

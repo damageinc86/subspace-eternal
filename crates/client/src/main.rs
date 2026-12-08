@@ -475,6 +475,23 @@ async fn main() {
         // Controls through the player's bindings: keys held, and keys
         // pressed this frame (act once). The Settings window takes the
         // keyboard (and stops the ship) while it is open.
+        for (name, reply) in game.bot_replies.drain(..) {
+            match reply {
+                bots::brain::Reply::Private { to, text } if to.eq_ignore_ascii_case("You") => {
+                    chat.add(chat::Kind::Private, &name, &text);
+                }
+                bots::brain::Reply::Private { .. } => {}
+                bots::brain::Reply::Public(text) => chat.add(chat::Kind::Public, &name, &text),
+            }
+        }
+        let dropped = game.bots.take_chat_overflow();
+        if dropped > 0 {
+            chat.add(
+                chat::Kind::Arena,
+                "",
+                &format!("Bot worker busy: {dropped} chat commands could not be queued."),
+            );
+        }
         for n in game.bot_notices.drain(..) {
             chat.add(chat::Kind::Arena, "", &n);
         }
