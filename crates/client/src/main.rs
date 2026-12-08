@@ -592,6 +592,7 @@ async fn main() {
                 // Arena settings edit the arena's team spawns.
                 zone_admin.spawns = game.world.arena.spawns;
                 zone_admin.file_spawns = game.file_spawns();
+                let old_lineup = game.bots.lineup.clone();
                 zone_admin_keys(&mut zone_admin, &keyboard, &mut game, &mut bot_library);
                 zone_admin_mouse(
                     &mut zone_admin,
@@ -601,6 +602,26 @@ async fn main() {
                 );
                 if zone_admin.spawns != game.world.arena.spawns {
                     game.set_spawns(zone_admin.spawns);
+                    if let Some(worker) = &simulation {
+                        let spawns = zone_admin.spawns;
+                        if !worker.action(move |g| g.set_spawns(spawns)) {
+                            zone_admin.set_status("Simulation busy; retry spawn changes.".into());
+                        }
+                    }
+                }
+                if game.bots.lineup != old_lineup {
+                    if let Some(worker) = &simulation {
+                        let lineup = game.bots.lineup.clone();
+                        if !worker.action(move |g| {
+                            if g.bots.lineup == old_lineup {
+                                g.bots.lineup = lineup;
+                            } else {
+                                g.bot_notices.push("Bot lineup changed; retry edit.".into());
+                            }
+                        }) {
+                            zone_admin.set_status("Simulation busy; retry lineup edit.".into());
+                        }
+                    }
                 }
             }
             // Left/Right on a Settings window reached by arrowing along
@@ -979,7 +1000,11 @@ async fn main() {
             Some(ui::Action::ChangeShip(kind)) => {
                 if let Some(worker) = &simulation {
                     if !worker.action(move |g| g.change_ship(kind)) {
-                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry ship change.");
+                        chat.add(
+                            chat::Kind::Notice,
+                            "",
+                            "Simulation busy; retry ship change.",
+                        );
                     }
                 } else {
                     game.change_ship(kind);
@@ -1004,9 +1029,62 @@ async fn main() {
             "You",
         );
         for line in std::mem::take(&mut chat.sent) {
-            bots_hear(&mut game, &mut chat, &statbox, &line);
+            if let Some(worker) = &simulation {
+                let selected = statbox.selected_name.clone();
+                if !worker.action(move |g| {
+                    let mut reply_chat = chat::Chat::default();
+                    let roster = statbox::Statbox {
+                        selected_name: selected,
+                        ..Default::default()
+                    };
+                    bots_hear(g, &mut reply_chat, &roster, &line);
+                    for message in reply_chat.messages {
+                        g.bot_replies.push((
+                            message.sender,
+                            if message.kind == chat::Kind::Private {
+                                bots::brain::Reply::Private {
+                                    to: "You".into(),
+                                    text: message.text,
+                                }
+                            } else {
+                                bots::brain::Reply::Public(message.text)
+                            },
+                        ));
+                    }
+                }) {
+                    chat.add(chat::Kind::Notice, "", "Simulation busy; retry bot chat.");
+                }
+            } else {
+                bots_hear(&mut game, &mut chat, &statbox, &line);
+            }
         }
         for command in std::mem::take(&mut chat.local_commands) {
+            // Route simulation mutations to the authoritative owner.
+            if let Some(worker) = &simulation {
+                let word = commands::word(&command);
+                if commands::freq_wanted(&command).is_some()
+                    || matches!(word.as_str(), "?set" | "?recycle" | "?scorereset" | "?bot")
+                {
+                    if !worker.action(move |g| {
+                        let mut replies = chat::Chat::default();
+                        if word == "?bot" {
+                            bot_command(g, &mut replies, &command);
+                        } else {
+                            commands::run(
+                                &command,
+                                g,
+                                &mut replies,
+                                &mut commands::Session::default(),
+                                true,
+                            );
+                        }
+                        g.bot_notices.extend(replies.messages.into_iter().map(|m| m.text));
+                    }) {
+                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry command.");
+                    }
+                    continue;
+                }
+            }
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
             apply_command(
