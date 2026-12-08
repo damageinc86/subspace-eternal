@@ -1,0 +1,173 @@
+//! Experimental simulation ownership boundary. Not connected to the UI yet.
+//! The worker never waits for the renderer, and the renderer never waits for
+//! a simulation tick. Commands are bounded and snapshots replace older ones.
+#![allow(dead_code)] // Removed when the client migrates to this interface.
+
+use crate::game::Game;
+use sim::player::Player;
+use sim::ship::Input;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(10);
+
+#[derive(Clone)]
+pub struct Snapshot {
+    pub tick: u64,
+    pub me: u16,
+    pub players: Vec<Player>,
+}
+
+impl Snapshot {
+    fn capture(game: &Game) -> Self {
+        Self {
+            tick: game.tick,
+            me: game.me,
+            players: game.world.players.clone(),
+        }
+    }
+}
+
+enum Command {
+    Held(Input),
+    Pressed(Input),
+}
+
+pub struct Worker {
+    commands: SyncSender<Command>,
+    snapshot: Arc<Mutex<Arc<Snapshot>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub fn spawn(game: Game) -> std::io::Result<Self> {
+        let (commands, rx) = sync_channel(64);
+        let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::capture(&game))));
+        let stop = Arc::new(AtomicBool::new(false));
+        let output = Arc::clone(&snapshot);
+        let stopping = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("simulation-100hz".into())
+            .spawn(move || run(game, rx, &output, &stopping))?;
+        Ok(Self {
+            commands,
+            snapshot,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// False means the caller must retry; a pressed input is never silently
+    /// discarded by this API.
+    pub fn held(&self, input: Input) -> bool {
+        self.send(Command::Held(input))
+    }
+
+    pub fn pressed(&self, input: Input) -> bool {
+        self.send(Command::Pressed(input))
+    }
+
+    fn send(&self, command: Command) -> bool {
+        match self.commands.try_send(command) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    /// Use the previous snapshot if publication happens concurrently.
+    pub fn latest(&self) -> Option<Arc<Snapshot>> {
+        self.snapshot.try_lock().ok().map(|s| Arc::clone(&s))
+    }
+
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.thread {
+            worker.thread().unpark();
+        }
+    }
+
+    /// Only reap a completed worker; never block the render thread.
+    pub fn reap(&mut self) -> bool {
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(worker) = self.thread.take() {
+                let _ = worker.join();
+            }
+        }
+        self.thread.is_none()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
+}
+
+fn run(
+    mut game: Game,
+    commands: Receiver<Command>,
+    output: &Mutex<Arc<Snapshot>>,
+    stop: &AtomicBool,
+) {
+    let mut held = Input::NONE;
+    let mut deadline = Instant::now() + TICK;
+    while !stop.load(Ordering::Acquire) {
+        let now = Instant::now();
+        if now < deadline {
+            thread::park_timeout(deadline - now);
+            continue;
+        }
+        // Bounded drain: a producer cannot starve the next tick.
+        for _ in 0..64 {
+            match commands.try_recv() {
+                Ok(Command::Held(input)) => held = input,
+                Ok(Command::Pressed(input)) => {
+                    game.advance(0.0, Input::NONE, input);
+                }
+                Err(_) => break,
+            }
+        }
+        game.run_tick(held);
+        let snapshot = Arc::new(Snapshot::capture(&game));
+        if let Ok(mut current) = output.try_lock() {
+            *current = snapshot;
+        }
+        deadline += TICK;
+        // Do not create an unbounded catch-up loop after a long stall.
+        if Instant::now().saturating_duration_since(deadline) >= TICK {
+            deadline = Instant::now() + TICK;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_advances_without_rendering_and_stops() {
+        let game = Game::new(sim::map::TileMap::empty());
+        let initial = game.tick;
+        let mut worker = Worker::spawn(game).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut advanced = false;
+        while Instant::now() < deadline {
+            if worker.latest().is_some_and(|s| s.tick >= initial + 3) {
+                advanced = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        worker.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !worker.reap() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(advanced);
+        assert!(worker.reap());
+    }
+}

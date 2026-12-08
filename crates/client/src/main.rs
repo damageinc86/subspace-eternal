@@ -19,6 +19,7 @@ mod controls;
 mod freeze_log;
 mod fullscreen;
 mod game;
+mod simulation_worker;
 mod graphics_pack;
 mod hangar;
 mod help;
