@@ -25,10 +25,29 @@ struct ThinkResult {
     tick: u32,
 }
 
+const MAX_INPUT_AGE: u32 = 5;
+
+/// Only continuous controls may be reused between completed decisions.
+fn held_only(input: Input) -> Input {
+    Input {
+        forward: input.forward,
+        backward: input.backward,
+        left: input.left,
+        right: input.right,
+        afterburner: input.afterburner,
+        bullet: input.bullet,
+        bomb: input.bomb,
+        mine: input.mine,
+        ..Input::NONE
+    }
+}
+
 struct ThinkWorker {
     jobs: SyncSender<ThinkJob>,
     results: Receiver<ThinkResult>,
     busy: bool,
+    held: Vec<(u16, Input)>,
+    input_tick: u32,
 }
 
 impl ThinkWorker {
@@ -57,6 +76,8 @@ impl ThinkWorker {
             jobs,
             results,
             busy: false,
+            held: Vec::new(),
+            input_tick: 0,
         })
     }
 }
@@ -124,7 +145,14 @@ impl Runner {
                 self.brains = result.brains;
                 self.cache = result.cache;
                 // Never apply commands computed for a substantially older world.
-                Some(if tick.wrapping_sub(result.tick) <= 5 {
+                worker.input_tick = result.tick;
+                worker.held.clear();
+                Some(if tick.wrapping_sub(result.tick) <= MAX_INPUT_AGE {
+                    worker.held = result
+                        .inputs
+                        .iter()
+                        .map(|&(id, input)| (id, held_only(input)))
+                        .collect();
                     result.inputs
                 } else {
                     Vec::new()
@@ -298,7 +326,11 @@ impl Runner {
                     }
                 }
             }
-            return Vec::new();
+            return if world.tick.wrapping_sub(worker.input_tick) <= MAX_INPUT_AGE {
+                worker.held.clone()
+            } else {
+                Vec::new()
+            };
         }
         think(&mut self.brains, &mut self.cache, world)
     }
@@ -412,6 +444,28 @@ mod tests {
         r.lineup.deploy_all = true;
         r.manage(&mut w, &[me]);
         (w, me, r)
+    }
+
+    #[test]
+    fn held_controls_never_repeat_one_time_actions() {
+        let input = Input {
+            forward: true,
+            bullet: true,
+            repel: true,
+            warp: true,
+            multifire: true,
+            attach: Some(2),
+            detach_turrets: true,
+            ..Input::NONE
+        };
+        assert_eq!(
+            held_only(input),
+            Input {
+                forward: true,
+                bullet: true,
+                ..Input::NONE
+            }
+        );
     }
 
     #[test]

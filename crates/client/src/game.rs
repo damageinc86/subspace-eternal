@@ -304,7 +304,7 @@ impl Game {
         crate::freeze_log::tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
-        for (id, i) in completed.into_iter().chain(self.bots.inputs(&self.world)) {
+        for (id, i) in self.bots.inputs(&self.world).into_iter().chain(completed) {
             if self.bots.lineup.bot_of(id).is_some() {
                 if let Some(slot) = inputs.get_mut(id as usize) {
                     *slot = i;
