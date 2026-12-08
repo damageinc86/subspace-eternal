@@ -1283,7 +1283,9 @@ impl SettingsScreen {
                 }
             }
             Line::Setting(_) if x >= col2(self.section()) => self.activate(o, line, 0),
-            Line::Restore | Line::AddMacro | Line::SetBanner | Line::ShipsetSelector => self.activate(o, line, 0),
+            Line::Restore | Line::AddMacro | Line::SetBanner | Line::ShipsetSelector => {
+                self.activate(o, line, 0)
+            }
             _ => {
                 for (c, (label, bx)) in buttons(section, line).iter().enumerate() {
                     if (bx - 8.0..bx + label.len() as f32 * 8.0 + 8.0).contains(&x) {

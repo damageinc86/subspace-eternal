@@ -1,6 +1,6 @@
 //! Local shipset picker; source sheets are never modified.
 use crate::art::{self, Art, Rgba, Source};
-use crate::ui::{BitmapFont, TextColour, tube_frame};
+use crate::ui::{tube_frame, BitmapFont, TextColour};
 use crate::view;
 use macroquad::prelude::*;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,12 @@ fn sheet_path(dir: &Path) -> Option<PathBuf> {
                 })
         })
         .collect();
-    candidates.sort_by_key(|p| (p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")), p.clone()));
+    candidates.sort_by_key(|p| {
+        (
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")),
+            p.clone(),
+        )
+    });
     candidates.into_iter().next()
 }
 
@@ -89,12 +94,23 @@ impl Sheet {
             let mut image = Rgba::new(width, frame * 4);
             for y in 0..image.height {
                 for x in 0..width {
-                    image.put(x, y, fallback.get(x * fallback.width / width, y * fallback.height / image.height));
+                    image.put(
+                        x,
+                        y,
+                        fallback.get(
+                            x * fallback.width / width,
+                            y * fallback.height / image.height,
+                        ),
+                    );
                 }
             }
             image
         };
-        art.ships = Rgba { width, height: frame * 32, pixels };
+        art.ships = Rgba {
+            width,
+            height: frame * 32,
+            pixels,
+        };
         art.ships_source = Source::File(self.path);
     }
 }
@@ -114,7 +130,10 @@ pub struct Picker {
 impl Picker {
     pub fn restore(art: &mut Art, fallback: &Rgba) {
         if let Ok(name) = std::fs::read_to_string(selection_file()) {
-            if let Some(dir) = folders(&folder()).into_iter().find(|p| p.file_name().is_some_and(|n| n == name.as_str())) {
+            if let Some(dir) = folders(&folder())
+                .into_iter()
+                .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+            {
                 if let Some(sheet) = Sheet::load(&dir) {
                     sheet.apply(art, fallback);
                 }
@@ -125,14 +144,25 @@ impl Picker {
     pub fn request(&mut self) {
         let _ = std::fs::create_dir_all(folder());
         self.dirs = folders(&folder());
-        self.selected = std::fs::read_to_string(selection_file()).ok().and_then(|name| self.dirs.iter().position(|p| p.file_name().is_some_and(|n| n == name.as_str()))).unwrap_or(0);
+        self.selected = std::fs::read_to_string(selection_file())
+            .ok()
+            .and_then(|name| {
+                self.dirs
+                    .iter()
+                    .position(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+            })
+            .unwrap_or(0);
         self.scroll = self.selected.saturating_sub(ROWS - 1);
         self.refresh();
         self.open = true;
     }
 
     fn refresh(&mut self) {
-        self.preview = self.dirs.get(self.selected).and_then(|p| Sheet::load(p)).map(|s| (crate::texture(&s.image), s.image.width / 10, s.count));
+        self.preview = self
+            .dirs
+            .get(self.selected)
+            .and_then(|p| Sheet::load(p))
+            .map(|s| (crate::texture(&s.image), s.image.width / 10, s.count));
         self.status = if self.dirs.is_empty() {
             "Add folders containing ships.bmp or ships.bm2.".into()
         } else if self.preview.is_none() {
@@ -154,9 +184,16 @@ impl Picker {
     }
 
     fn set(&mut self, art: &mut Art, fallback: &Rgba) -> bool {
-        let Some(dir) = self.dirs.get(self.selected) else { return false };
-        let Some(sheet) = Sheet::load(dir) else { self.status = "Could not load shipset.".into(); return false };
-        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { return false };
+        let Some(dir) = self.dirs.get(self.selected) else {
+            return false;
+        };
+        let Some(sheet) = Sheet::load(dir) else {
+            self.status = "Could not load shipset.".into();
+            return false;
+        };
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
         if let Err(e) = std::fs::write(selection_file(), name) {
             self.status = format!("Could not save: {e}");
             return false;
@@ -194,10 +231,12 @@ impl Picker {
         let (ox, oy) = Self::origin();
         let (mx, my) = view::ui_mouse();
         let (x, y) = (mx - ox, my - oy);
-        let hovered = self.preview.as_ref().and_then(|(_, _, count)| (0..*count).find(|&i| {
-            let (cx, cy) = Self::cell(i);
-            (cx..cx + 84.0).contains(&x) && (cy..cy + 62.0).contains(&y)
-        }));
+        let hovered = self.preview.as_ref().and_then(|(_, _, count)| {
+            (0..*count).find(|&i| {
+                let (cx, cy) = Self::cell(i);
+                (cx..cx + 84.0).contains(&x) && (cy..cy + 62.0).contains(&y)
+            })
+        });
         if self.hovered != hovered {
             self.hovered = hovered;
             self.hover_since = get_time();
@@ -234,28 +273,81 @@ impl Picker {
         text("Shipsets", 10.0, 28.0, TextColour::Crimson);
         text("Ship Preview", 240.0, 28.0, TextColour::Crimson);
         draw_rectangle(ox + 232.0, oy + 25.0, 1.0, 228.0, GRAY);
-        for (row, (i, path)) in self.dirs.iter().enumerate().skip(self.scroll).take(ROWS).enumerate() {
+        for (row, (i, path)) in self
+            .dirs
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(ROWS)
+            .enumerate()
+        {
             let y = 42.0 + row as f32 * 14.0;
             if i == self.selected {
-                draw_rectangle(ox + 8.0, oy + y - 1.0, 220.0, 14.0, Color::from_rgba(24, 57, 16, 255));
+                draw_rectangle(
+                    ox + 8.0,
+                    oy + y - 1.0,
+                    220.0,
+                    14.0,
+                    Color::from_rgba(24, 57, 16, 255),
+                );
             }
-            let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().take(27).collect();
-            text(&name, 10.0, y, if i == self.selected { TextColour::Yellow } else { TextColour::Green });
+            let name: String = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .chars()
+                .take(27)
+                .collect();
+            text(
+                &name,
+                10.0,
+                y,
+                if i == self.selected {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
         }
         if let Some((tex, frame, count)) = &self.preview {
-            let names = ["Warbird", "Javelin", "Spider", "Leviathan", "Terrier", "Weasel", "Lancaster", "Shark", "Nightwasp"];
+            let names = [
+                "Warbird",
+                "Javelin",
+                "Spider",
+                "Leviathan",
+                "Terrier",
+                "Weasel",
+                "Lancaster",
+                "Shark",
+                "Nightwasp",
+            ];
             for i in 0..*count {
                 let (cx, cy) = Self::cell(i);
-                let dir = if self.hovered == Some(i) { ((get_time() - self.hover_since) * 24.0) as u32 % art::DIRECTIONS } else { 0 };
+                let dir = if self.hovered == Some(i) {
+                    ((get_time() - self.hover_since) * 24.0) as u32 % art::DIRECTIONS
+                } else {
+                    0
+                };
                 let (x, y, w, h) = art::ship_rect(*frame, i, dir);
                 let size = (*frame as f32).min(48.0);
-                draw_texture_ex(tex, ox + cx + (84.0 - size) / 2.0, oy + cy + (48.0 - size) / 2.0, WHITE, DrawTextureParams {
-                    source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
-                    dest_size: Some(vec2(size, size)),
-                    ..Default::default()
-                });
+                draw_texture_ex(
+                    tex,
+                    ox + cx + (84.0 - size) / 2.0,
+                    oy + cy + (48.0 - size) / 2.0,
+                    WHITE,
+                    DrawTextureParams {
+                        source: Some(Rect::new(x as f32, y as f32, w as f32, h as f32)),
+                        dest_size: Some(vec2(size, size)),
+                        ..Default::default()
+                    },
+                );
                 let name = names[i as usize];
-                text(name, cx + (84.0 - name.len() as f32 * 8.0) / 2.0, cy + 49.0, TextColour::Green);
+                text(
+                    name,
+                    cx + (84.0 - name.len() as f32 * 8.0) / 2.0,
+                    cy + 49.0,
+                    TextColour::Green,
+                );
             }
         }
         let status: String = self.status.chars().take(61).collect();
