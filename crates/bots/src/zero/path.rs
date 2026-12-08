@@ -459,6 +459,9 @@ pub struct Search {
     limited_map: Option<sim::map::TileMap>,
     limited_queries: std::collections::VecDeque<LimitedQuery>,
     successful_queries: std::collections::VecDeque<(LimitedQuery, Path)>,
+    /// Nodes the last [`find_path`] expanded (0 when it answered from a
+    /// cache or never searched): what that call cost.
+    last_expansions: usize,
 }
 
 impl Default for Search {
@@ -474,16 +477,32 @@ impl Default for Search {
             limited_map: None,
             limited_queries: std::collections::VecDeque::new(),
             successful_queries: std::collections::VecDeque::new(),
+            last_expansions: 0,
         }
     }
 }
 
+/// The same bricks in the same places for the same teams. Their countdown
+/// is left out: it changes every tick without changing any route.
+fn same_bricks(a: &[sim::map::Brick], b: &[sim::map::Brick]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| (a.x, a.y, a.frequency) == (b.x, b.y, b.frequency))
+}
+
 impl Search {
+    /// Nodes the last [`find_path`] expanded: 0 for an answer from a cache,
+    /// [`MAX_SEARCH_EXPANSIONS`] for a search that gave up.
+    pub fn last_expansions(&self) -> usize {
+        self.last_expansions
+    }
+
     fn refresh_limited_map(&mut self, map: &sim::map::TileMap) {
         if self.limited_map.as_ref().is_none_or(|old| {
             !old.shares_tiles(map)
                 || old.doors_closed != map.doors_closed
-                || old.bricks != map.bricks
+                || !same_bricks(&old.bricks, &map.bricks)
         }) {
             self.limited_queries.clear();
             self.successful_queries.clear();
@@ -597,6 +616,7 @@ pub fn find_path(
     let radius = graph.radius;
     let mut path = Path::default();
     let tp = |v: Vector2f| (fu16(v.x), fu16(v.y));
+    search.last_expansions = 0;
     search.current = search.current.wrapping_add(1);
     if search.current == 0 {
         search.generation.iter_mut().for_each(|g| *g = u32::MAX);
@@ -664,6 +684,7 @@ pub fn find_path(
             }
             search.limited_queries.push_back(query);
             search.open.clear();
+            search.last_expansions = expansions;
             return Path::default();
         }
         expansions += 1;
@@ -720,6 +741,7 @@ pub fn find_path(
         }
     }
 
+    search.last_expansions = expansions;
     // Only when the goal was reached.
     if search.parent[gi] != u32::MAX {
         let Some(back) = route_back(&search.parent, si, gi) else {
@@ -750,6 +772,20 @@ mod tests {
     use sim::map::TileMap;
 
     const R14: f32 = 14.0 / 16.0;
+
+    #[test]
+    fn brick_countdown_does_not_clear_route_caches() {
+        use sim::map::Brick;
+        let brick = |remaining_ticks| Brick {
+            x: 10,
+            y: 10,
+            frequency: 1,
+            remaining_ticks,
+        };
+        assert!(same_bricks(&[brick(50)], &[brick(49)]));
+        assert!(!same_bricks(&[brick(50)], &[]));
+        assert!(!same_bricks(&[brick(50)], &[Brick { x: 11, ..brick(50) }]));
+    }
 
     #[test]
     fn route_reconstruction_rejects_cycles_and_broken_parents() {

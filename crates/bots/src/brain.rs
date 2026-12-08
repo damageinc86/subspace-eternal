@@ -7,8 +7,8 @@ use crate::sector::FlagRoom;
 use crate::skill::Skill;
 use crate::steer::{steer, Wish};
 use crate::tree::{Blackboard, Ctx, Node};
-use crate::zero::map::ZMap;
-use crate::zero::path::{Graph as ZGraph, Search as ZSearch};
+use crate::zero::map::{fu16, ZMap};
+use crate::zero::path::{find_path, Graph as ZGraph, Path as ZPath, Search as ZSearch};
 use crate::zero::steering::Me;
 use crate::zero::trench::TrenchWars;
 use sim::map::TileMap;
@@ -550,10 +550,42 @@ fn atoi(s: &str) -> i64 {
     }
 }
 
+/// How long a bot trusts its last answer to "my route to the base entrance /
+/// flag" (ticks, 100 a second) before asking again. A found route is
+/// rechecked quickly; "no route" (often doors shut across it) less often,
+/// because proving there is none is the most expensive search there is.
+const ROUTE_RECHECK_TICKS: u32 = 25;
+const NO_ROUTE_RECHECK_TICKS: u32 = 100;
+/// A bot that has moved more than this many tiles since its last answer
+/// asks again (its distance along the route would otherwise be stale).
+const ROUTE_RECHECK_MOVE_TILES: i32 = 4;
+/// Route search work (nodes expanded) the throttled checks may spend per
+/// tick, all bots together. One search that gives up costs 100,000 (about
+/// 20 ms); 17 of them every tick froze the game in owner testing
+/// (2026-12-08). Past the budget, bots keep their last answer a little
+/// longer and take turns, so no tick pays for more than about one.
+const ROUTE_WORK_PER_TICK: usize = 50_000;
+#[cfg(test)]
+const MAX_ONE_SEARCH: usize = 100_000;
+
+/// A bot's last answer to one throttled route question.
+struct RouteMemo {
+    tick: u32,
+    from: (i32, i32),
+    doors: u8,
+    path: ZPath,
+}
+
 /// Map knowledge shared by every bot in an arena: reach and a path finder
 /// per ship radius, built when first needed.
 #[derive(Default)]
 pub struct MapCache {
+    /// Last answers to throttled route questions, by (bot, goal tile x,
+    /// goal tile y, frequency). See [`MapCache::recent_route`].
+    route_memo: std::collections::HashMap<(u16, u16, u16, u16), RouteMemo>,
+    /// The tick `route_work` counts for, and the search work spent in it.
+    route_tick: u32,
+    route_work: usize,
     entries: Vec<(i64, Reach, Pathfinder)>,
     /// The flag room, worked out once (`None` inside: the map has none).
     flag_room: Option<Option<FlagRoom>>,
@@ -573,6 +605,67 @@ pub struct MapCache {
 impl MapCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// zero's route from `from` to `to`, asked by bot `me` (a ship of
+    /// `radius_px`) on tick `tick`, for questions that don't need a new answer
+    /// every tick ("am I near the entrance?", "can I reach the flag?"). The
+    /// bot's last answer is reused while it is recent, the doors haven't
+    /// changed and the bot hasn't moved far; and once this tick's search
+    /// budget is spent, every bot keeps its earlier answer (or, never having
+    /// asked, gets "no route") until a later tick.
+    #[allow(clippy::too_many_arguments)]
+    pub fn recent_route(
+        &mut self,
+        map: &TileMap,
+        tick: u32,
+        me: u16,
+        radius_px: i64,
+        from: crate::zero::math::Vector2f,
+        to: crate::zero::math::Vector2f,
+        frequency: u16,
+    ) -> ZPath {
+        if self.route_tick != tick {
+            self.route_tick = tick;
+            self.route_work = 0;
+        }
+        let key = (me, fu16(to.x), fu16(to.y), frequency);
+        let at = (from.x as i32, from.y as i32);
+        if let Some(m) = self.route_memo.get(&key) {
+            let age = tick.wrapping_sub(m.tick);
+            let moved = (m.from.0 - at.0).abs().max((m.from.1 - at.1).abs());
+            // Bots spread their rechecks over a few ticks.
+            let interval = if m.path.is_empty() {
+                NO_ROUTE_RECHECK_TICKS
+            } else {
+                ROUTE_RECHECK_TICKS
+            } + me as u32 % 8;
+            let recent =
+                age < interval && moved <= ROUTE_RECHECK_MOVE_TILES && m.doors == map.doors_closed;
+            if recent || self.route_work >= ROUTE_WORK_PER_TICK {
+                return m.path.clone();
+            }
+        } else if self.route_work >= ROUTE_WORK_PER_TICK {
+            // Never asked before and this tick's budget is spent: "no route"
+            // for now; it asks on a later tick, in turn with the others.
+            return ZPath::default();
+        }
+        let (graph, search) = self.zero_graph(map, radius_px);
+        let path = find_path(graph, search, ZMap::new(map), from, to, frequency as u32);
+        self.route_work += search.last_expansions();
+        if self.route_memo.len() >= 1024 {
+            self.route_memo.clear();
+        }
+        self.route_memo.insert(
+            key,
+            RouteMemo {
+                tick,
+                from: at,
+                doors: map.doors_closed,
+                path: path.clone(),
+            },
+        );
+        path
     }
 
     /// The map's Trench Wars flag room, if it has one.
@@ -710,6 +803,81 @@ mod tests {
         map.doors_closed = 0b10; // only type 1 shut: type 0 is open
         let (reach, finder) = cache.for_radius(&map, 14);
         assert!(finder.find(&map, reach, left, right).is_some());
+    }
+
+    /// An open map with the goal boxed in by doors: with the doors shut the
+    /// regions still say "connected" (they count doors as open), so every
+    /// search floods the map and gives up at the expansion limit — the
+    /// owner's 2026-12-08 freeze log.
+    fn shut_in_goal() -> (TileMap, crate::zero::math::Vector2f) {
+        let mut map = TileMap::empty();
+        for i in 500..=520 {
+            for (x, y) in [(i, 500), (i, 520), (500, i), (520, i)] {
+                map.set(x, y, 162);
+            }
+        }
+        map.doors_closed = 0xFF;
+        (map, crate::zero::math::v2(510.5, 510.5))
+    }
+
+    #[test]
+    fn route_checks_share_a_per_tick_search_budget() {
+        use crate::zero::math::v2;
+        let (map, goal) = shut_in_goal();
+        let mut cache = MapCache::new();
+        // Twelve basing bots ask on the same tick: no more than the budget
+        // plus the one search that crossed it is spent.
+        for me in 0..12u16 {
+            let from = v2(200.5 + me as f32 * 3.0, 200.5);
+            assert!(cache
+                .recent_route(&map, 1, me, 14, from, goal, 0)
+                .is_empty());
+        }
+        assert!(
+            cache.route_work >= MAX_ONE_SEARCH,
+            "the first bot really searched"
+        );
+        assert!(cache.route_work < ROUTE_WORK_PER_TICK + MAX_ONE_SEARCH);
+        // The same question again on the same tick costs nothing.
+        cache.route_work = 0;
+        let from = v2(200.5, 200.5);
+        assert!(cache.recent_route(&map, 1, 0, 14, from, goal, 0).is_empty());
+        assert_eq!(cache.route_work, 0);
+        // Every bot gets a turn on later ticks: none waits forever.
+        let mut asked = std::collections::HashSet::new();
+        for tick in 200..240 {
+            for me in 0..12u16 {
+                let memo = |c: &MapCache| c.route_memo.get(&(me, 510, 510, 0)).map(|m| m.tick);
+                let before = memo(&cache);
+                let from = v2(200.5 + me as f32 * 3.0, 200.5);
+                cache.recent_route(&map, tick, me, 14, from, goal, 0);
+                if memo(&cache) != before {
+                    asked.insert(me);
+                }
+            }
+            assert!(cache.route_work < ROUTE_WORK_PER_TICK + MAX_ONE_SEARCH);
+        }
+        assert_eq!(asked.len(), 12);
+    }
+
+    #[test]
+    fn route_checks_ask_again_when_doors_open_or_the_bot_moves() {
+        use crate::zero::math::v2;
+        let (mut map, goal) = shut_in_goal();
+        let mut cache = MapCache::new();
+        let from = v2(480.5, 510.5);
+        assert!(cache.recent_route(&map, 1, 0, 14, from, goal, 0).is_empty());
+        // Doors open on the next tick: the new answer is used at once.
+        map.doors_closed = 0;
+        let path = cache.recent_route(&map, 2, 0, 14, from, goal, 0);
+        assert!(!path.is_empty(), "doors open");
+        // Moving a few tiles keeps the answer; moving further asks again.
+        cache.route_work = 0;
+        cache.recent_route(&map, 3, 0, 14, v2(483.5, 510.5), goal, 0);
+        assert_eq!(cache.route_work, 0);
+        cache.route_tick = 4;
+        cache.recent_route(&map, 4, 0, 14, v2(470.5, 510.5), goal, 0);
+        assert!(cache.route_memo[&(0, 510, 510, 0)].from == (470, 510));
     }
 
     #[test]
