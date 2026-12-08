@@ -11,8 +11,8 @@ use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::Arc;
 
 const MAX_PENDING_CHAT: usize = 64;
 
