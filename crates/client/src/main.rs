@@ -1078,7 +1078,8 @@ async fn main() {
                                 true,
                             );
                         }
-                        g.bot_notices.extend(replies.messages.into_iter().map(|m| m.text));
+                        g.bot_notices
+                            .extend(replies.messages.into_iter().map(|m| m.text));
                     }) {
                         chat.add(chat::Kind::Notice, "", "Simulation busy; retry command.");
                     }

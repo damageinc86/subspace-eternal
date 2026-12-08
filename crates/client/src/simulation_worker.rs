@@ -1,10 +1,9 @@
-//! Experimental simulation ownership boundary. Not connected to the UI yet.
+//! Experimental simulation ownership boundary for the opt-in live client.
 //! The worker never waits for the renderer, and the renderer never waits for
 //! a simulation tick. Commands are bounded and snapshots replace older ones.
 #![allow(dead_code)] // Removed when the client migrates to this interface.
 
 use crate::game::Game;
-use sim::player::Player;
 use sim::ship::Input;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -50,13 +49,6 @@ impl Events {
 pub struct Snapshot {
     pub tick: u64,
     pub me: u16,
-    pub players: Vec<Player>,
-    pub map: sim::map::TileMap,
-    pub weapons: sim::weapon::Weapons,
-    pub greens: sim::greens::Greens,
-    pub flag_game: sim::flaggame::FlagGame,
-    pub arena: sim::settings::ArenaSettings,
-    pub ships: [sim::settings::ShipSettings; 9],
     pub world: sim::world::World,
     pub lineup: bots::lineup::Lineup,
     pub bot_note: Option<String>,
@@ -83,13 +75,6 @@ impl Snapshot {
         Self {
             tick: game.tick,
             me: game.me,
-            players: game.world.players.clone(),
-            map: game.world.map.clone(),
-            weapons: game.world.weapons.clone(),
-            greens: game.world.greens.clone(),
-            flag_game: game.world.flag_game.clone(),
-            arena: game.world.arena,
-            ships: game.world.ships,
             world: game.world.clone(),
             lineup: game.bots.lineup.clone(),
             bot_note: game.bots.note.clone(),
@@ -286,9 +271,9 @@ mod tests {
         game.world.map.set(20, 20, 1);
         game.player_mut().ship.x += 1000;
         let after = Snapshot::capture(&game);
-        assert_eq!(before.map.get(20, 20), 0);
-        assert_eq!(after.map.get(20, 20), 1);
-        assert_ne!(before.players[0].ship.x, after.players[0].ship.x);
+        assert_eq!(before.world.map.get(20, 20), 0);
+        assert_eq!(after.world.map.get(20, 20), 1);
+        assert_ne!(before.world.players[0].ship.x, after.world.players[0].ship.x);
     }
 
     #[test]
