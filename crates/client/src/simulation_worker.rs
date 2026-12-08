@@ -49,9 +49,24 @@ pub struct Snapshot {
     pub flag_game: sim::flaggame::FlagGame,
     pub arena: sim::settings::ArenaSettings,
     pub ships: [sim::settings::ShipSettings; 9],
+    pub world: sim::world::World,
+    pub lineup: bots::lineup::Lineup,
+    pub bot_note: Option<String>,
+    pub mode: modes::Runner,
 }
 
 impl Snapshot {
+    /// Update only simulation-owned fields. Camera and transient presentation
+    /// events stay with the client.
+    pub fn apply_to(&self, view: &mut Game) {
+        view.world = self.world.clone();
+        view.tick = self.tick;
+        view.me = self.me;
+        view.bots.lineup = self.lineup.clone();
+        view.bots.note = self.bot_note.clone();
+        view.mode = self.mode.clone();
+    }
+
     fn capture(game: &Game) -> Self {
         Self {
             tick: game.tick,
@@ -63,6 +78,10 @@ impl Snapshot {
             flag_game: game.world.flag_game.clone(),
             arena: game.world.arena,
             ships: game.world.ships,
+            world: game.world.clone(),
+            lineup: game.bots.lineup.clone(),
+            bot_note: game.bots.note.clone(),
+            mode: game.mode.clone(),
         }
     }
 }
@@ -226,6 +245,18 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().tick, 11);
         assert!(rx.try_recv().is_err());
         assert_eq!(overflow.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn presentation_copy_tracks_authoritative_ticks_without_owning_brains() {
+        let mut game = Game::new(sim::map::TileMap::empty());
+        let mut view = game.presentation_copy();
+        let before = view.tick;
+        game.run_tick(Input::NONE);
+        Snapshot::capture(&game).apply_to(&mut view);
+        assert_eq!(view.tick, before + 1);
+        assert_eq!(view.player().ship, game.player().ship);
+        assert!(view.bots.brain(view.me).is_none());
     }
 
     #[test]

@@ -70,6 +70,36 @@ const _: fn() = || {
 };
 
 impl Game {
+    /// A presentation-only copy. Bot brains and their worker remain exclusively
+    /// with the authoritative game; the client gets lineup metadata only.
+    pub fn presentation_copy(&self) -> Self {
+        let mut bots = bots::runner::Runner::new(0);
+        bots.lineup = self.bots.lineup.clone();
+        bots.note = self.bots.note.clone();
+        Self {
+            world: self.world.clone(),
+            me: self.me,
+            tick: self.tick,
+            bounce_sound: false,
+            events: Vec::new(),
+            bots,
+            permissions: self.permissions.clone(),
+            bot_notices: Vec::new(),
+            bot_replies: Vec::new(),
+            cfg: self.cfg.clone(),
+            mode_info: self.mode_info.clone(),
+            mode: self.mode.clone(),
+            mode_out: Vec::new(),
+            zone: self.zone.clone(),
+            watched: self.watched,
+            spawn_override: self.spawn_override,
+            roam: self.roam,
+            pressed: Input::NONE,
+            accumulator: 0.0,
+            trace_ticks: false,
+        }
+    }
+
     /// Enter in a Warbird at a start position (SVS settings).
     #[cfg(test)]
     pub fn new(map: TileMap) -> Self {
