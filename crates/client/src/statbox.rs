@@ -200,8 +200,13 @@ impl Statbox {
             .max()
             .unwrap_or(10);
         let (x0, y0) = (2.0, 2.0);
-        let banner_space = if banner.is_some() { 16.0 } else { 0.0 };
-        let text_x = x0 + 13.0 + banner_space;
+        let banner_space = if banner.is_some() && self.view != View::Frequency {
+            16.0
+        } else {
+            0.0
+        };
+        let text_x = x0 + 13.0;
+        let banner_x = text_x + NAME_LEN as f32 * BitmapFont::W;
         let w = 13.0 + banner_space + width_chars as f32 * BitmapFont::W + 4.0;
         let r = if self.rows == 0 { ROWS } else { self.rows };
         let shown = rows.len().min(r);
@@ -226,10 +231,17 @@ impl Statbox {
                 Colour::Other => TextColour::White,
                 Colour::Heading => TextColour::Crimson,
             };
-            font.draw(&l.text, text_x, y, c);
+            if banner_space > 0.0 && l.player.is_some() {
+                let name = cut(&l.text, NAME_LEN);
+                let rest: String = l.text.chars().skip(NAME_LEN).collect();
+                font.draw(&name, text_x, y, c);
+                font.draw(&rest, banner_x + banner_space, y, c);
+            } else {
+                font.draw(&l.text, text_x, y, c);
+            }
             let Some(k) = l.player else { continue };
             if let Some(tex) = banner.filter(|_| players[k].me) {
-                draw_texture(tex, x0 + 13.0, y + 2.0, WHITE);
+                draw_texture(tex, banner_x + 2.0, y + 2.0, WHITE);
             }
             let spectating = players.get(k).is_some_and(|p| p.spectating);
             if let Some(frame) = mark(top + n == sel_row, spectating) {
