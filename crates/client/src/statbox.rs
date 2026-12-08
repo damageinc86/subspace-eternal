@@ -180,7 +180,13 @@ impl Statbox {
     }
 
     /// Draw in the top-left corner (HUD pixels).
-    pub fn draw(&self, players: &[RosterPlayer], font: &BitmapFont, tick: &Texture2D) {
+    pub fn draw(
+        &self,
+        players: &[RosterPlayer],
+        font: &BitmapFont,
+        tick: &Texture2D,
+        banner: Option<&Texture2D>,
+    ) {
         if self.view == View::Hidden || players.is_empty() {
             return;
         }
@@ -194,8 +200,9 @@ impl Statbox {
             .max()
             .unwrap_or(10);
         let (x0, y0) = (2.0, 2.0);
-        let text_x = x0 + 13.0;
-        let w = 13.0 + width_chars as f32 * BitmapFont::W + 4.0;
+        let banner_space = if banner.is_some() { 16.0 } else { 0.0 };
+        let text_x = x0 + 13.0 + banner_space;
+        let w = 13.0 + banner_space + width_chars as f32 * BitmapFont::W + 4.0;
         let r = if self.rows == 0 { ROWS } else { self.rows };
         let shown = rows.len().min(r);
         let h = 4.0 + (shown as f32 + 1.0) * BitmapFont::H + 6.0;
@@ -221,6 +228,9 @@ impl Statbox {
             };
             font.draw(&l.text, text_x, y, c);
             let Some(k) = l.player else { continue };
+            if let Some(tex) = banner.filter(|_| players[k].me) {
+                draw_texture(tex, x0 + 13.0, y + 2.0, WHITE);
+            }
             let spectating = players.get(k).is_some_and(|p| p.spectating);
             if let Some(frame) = mark(top + n == sel_row, spectating) {
                 // The roster's red tick and spectator marks (spectate.bm2).

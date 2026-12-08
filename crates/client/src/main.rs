@@ -1027,6 +1027,7 @@ async fn main() {
             &menu.font,
             shake,
             options.names,
+            banner.active.as_ref(),
         );
         effects.draw(&game, &art, &effect_tex, cam, true);
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
@@ -1042,7 +1043,12 @@ async fn main() {
         if help.page.is_some() {
             help.draw(&menu.font);
         } else {
-            statbox.draw(&roster(&game), &menu.font, &menu.tick);
+            statbox.draw(
+                &roster(&game),
+                &menu.font,
+                &menu.tick,
+                banner.active.as_ref(),
+            );
         }
         details.draw(&game, &menu.font);
         // Dead: the red countdown to coming back, in the middle.
@@ -1969,6 +1975,7 @@ fn draw_ship(
     font: &ui::BitmapFont,
     shake: (f32, f32),
     names: options::Names,
+    banner: Option<&Texture2D>,
 ) {
     // The ship stays put in the world; a camera shake moves it on screen.
     let (cx, cy) = (
@@ -2032,6 +2039,14 @@ fn draw_ship(
         (cy + half - 2.0).round(),
         ui::TextColour::Yellow,
     );
+    if let Some(tex) = banner {
+        draw_texture(
+            tex,
+            (cx + half - 4.0 + label.chars().count() as f32 * ui::BitmapFont::W + 2.0).round(),
+            (cy + half).round(),
+            WHITE,
+        );
+    }
     draw_turret_names(game, font, p.id, cx + half - 4.0, cy + half - 2.0, names);
 }
 
