@@ -102,6 +102,11 @@ impl Default for TileMap {
 }
 
 impl TileMap {
+    /// Cheap identity check for unchanged static tiles in world snapshots.
+    pub fn shares_tiles(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.tiles, &other.tiles)
+    }
+
     /// A map with no tiles at all.
     pub fn empty() -> Self {
         Self {

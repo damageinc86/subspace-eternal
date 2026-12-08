@@ -440,6 +440,14 @@ fn wall_distance(empty_solid: &[bool], x: u16, y: u16, radius: i32) -> f32 {
 
 /// Per-search scratch (zero's per-node `g`, `f`, `parent_id` and open/touched
 /// flags, and the open set), shared by every search.
+#[derive(PartialEq, Eq)]
+struct LimitedQuery {
+    start: (u16, u16),
+    goal: (u16, u16),
+    radius: u32,
+    frequency: u32,
+}
+
 pub struct Search {
     g: Vec<f32>,
     f: Vec<f32>,
@@ -448,6 +456,8 @@ pub struct Search {
     generation: Vec<u32>,
     current: u32,
     open: Vec<u32>,
+    limited_map: Option<sim::map::TileMap>,
+    limited_queries: std::collections::VecDeque<LimitedQuery>,
 }
 
 impl Default for Search {
@@ -460,11 +470,24 @@ impl Default for Search {
             generation: vec![0; MAX_NODES],
             current: 0,
             open: Vec::with_capacity(4096),
+            limited_map: None,
+            limited_queries: std::collections::VecDeque::new(),
         }
     }
 }
 
 impl Search {
+    fn refresh_limited_map(&mut self, map: &sim::map::TileMap) {
+        if self.limited_map.as_ref().is_none_or(|old| {
+            !old.shares_tiles(map)
+                || old.doors_closed != map.doors_closed
+                || old.bricks != map.bricks
+        }) {
+            self.limited_queries.clear();
+            self.limited_map = Some(map.clone());
+        }
+    }
+
     /// `NodeProcessor::GetNode`: a node fresh for this search unless this
     /// search already met it.
     #[inline]
@@ -602,6 +625,16 @@ pub fn find_path(
     if !graph.regions.is_connected(start, goal) {
         return path;
     }
+    search.refresh_limited_map(map.map);
+    let query = LimitedQuery {
+        start,
+        goal,
+        radius: radius.to_bits(),
+        frequency,
+    };
+    if search.limited_queries.contains(&query) {
+        return path;
+    }
     let (si, gi) = (idx(start.0, start.1), idx(goal.0, goal.1));
     search.node(si);
     search.node(gi);
@@ -614,6 +647,12 @@ pub fn find_path(
     while !search.open.is_empty() {
         if expansions == MAX_SEARCH_EXPANSIONS {
             timer.limited();
+            // An identical deterministic search on unchanged geometry will
+            // exhaust the same budget. Bound the negative cache per lane.
+            if search.limited_queries.len() >= 256 {
+                search.limited_queries.pop_front();
+            }
+            search.limited_queries.push_back(query);
             search.open.clear();
             return Path::default();
         }
