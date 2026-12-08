@@ -17,6 +17,7 @@ mod combat;
 mod commands;
 mod controls;
 mod fullscreen;
+mod freeze_log;
 mod game;
 mod hangar;
 mod help;
@@ -405,6 +406,7 @@ async fn main() {
     let mut banner = banner::Picker::load();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
+    let mut freeze_log = freeze_log::Log::new();
     // Seconds not yet counted by the hangar's 100 Hz clock.
     let mut menu_clock = 0.0f64;
     // SSR_HELP=n: show help page n (from 0) in the game.
@@ -880,7 +882,9 @@ async fn main() {
         } else {
             get_frame_time() as f64
         };
+        freeze_log.stage("simulation", game.tick);
         let ticks = game.advance(dt, input, pressed);
+        freeze_log.stage("effects_audio", game.tick);
         if perf_trace {
             eprintln!(
                 "perf frame={perf_frame} simulation_done ticks={ticks} ms={:.3} players={} weapons={}",
@@ -962,6 +966,7 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+        freeze_log.stage("render", game.tick);
         // Picture.
         clear_background(BLACK);
         view::world_layer();
@@ -1163,7 +1168,9 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+        freeze_log.stage("present", game.tick);
         next_frame().await;
+        freeze_log.stage("frame_complete", game.tick);
         if perf_trace {
             eprintln!(
                 "perf frame={perf_frame} present_done ms={:.3}",

@@ -12,6 +12,8 @@ pub const TICK_SECONDS: f64 = 0.01;
 /// Never run more than this many ticks in one frame (after a long pause the
 /// game catches up this far, then carries on, instead of freezing).
 const MAX_TICKS_PER_FRAME: u32 = 25;
+// Keep rendering opportunities between expensive catch-up ticks.
+const CATCH_UP_BUDGET: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Slowest speed after a wall bounce that still makes the bounce sound:
 /// 3 tiles per second (nullspace C client, `kBounceSoundThreshold`), which
@@ -337,12 +339,16 @@ impl Game {
         self.pressed = merge_pressed(self.pressed, pressed);
         self.accumulator += seconds;
         let mut ran = 0;
+        let started = std::time::Instant::now();
         while self.accumulator >= TICK_SECONDS && ran < MAX_TICKS_PER_FRAME {
             self.run_tick(held);
             self.accumulator -= TICK_SECONDS;
             ran += 1;
+            if started.elapsed() >= CATCH_UP_BUDGET {
+                break;
+            }
         }
-        if ran == MAX_TICKS_PER_FRAME {
+        if ran == MAX_TICKS_PER_FRAME || self.accumulator >= TICK_SECONDS {
             self.accumulator = 0.0;
         }
         ran
@@ -830,10 +836,8 @@ mod tests {
     #[test]
     fn long_pause_catches_up_a_little_then_carries_on() {
         let mut g = svs_game();
-        assert_eq!(
-            g.advance(5.0, Input::default(), Input::NONE),
-            MAX_TICKS_PER_FRAME
-        );
+        let ran = g.advance(5.0, Input::default(), Input::NONE);
+        assert!((1..=MAX_TICKS_PER_FRAME).contains(&ran));
         assert_eq!(g.advance(0.0, Input::default(), Input::NONE), 0);
     }
 
