@@ -144,7 +144,7 @@ impl Object {
     ];
 
     /// File name, built-in bytes, frame grid and ticks per animation loop.
-    fn spec(self) -> (&'static str, &'static [u8], u32, u32, u32) {
+    pub(crate) fn spec(self) -> (&'static str, &'static [u8], u32, u32, u32) {
         match self {
             Object::SmallAsteroid => (
                 "over1.bm2",
@@ -289,7 +289,7 @@ impl Effect {
     ];
 
     /// File name, built-in bytes and frame grid.
-    fn spec(self) -> (&'static str, &'static [u8], u32, u32) {
+    pub(crate) fn spec(self) -> (&'static str, &'static [u8], u32, u32) {
         match self {
             Effect::EnergyFont => (
                 "engyfont.bm2",
@@ -570,7 +570,7 @@ fn pick(folders: &[PathBuf], name: &str, built_in: &[u8]) -> Option<(Rgba, Sourc
         };
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().to_lowercase();
-            if file == name || file == format!("{stem}.bmp") {
+            if file.eq_ignore_ascii_case(name) || file.eq_ignore_ascii_case(&format!("{stem}.bmp")) {
                 if let Some(img) = decode_file(&entry.path()) {
                     return Some((img, Source::File(entry.path())));
                 }
