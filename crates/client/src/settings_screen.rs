@@ -355,6 +355,7 @@ enum Line {
     Macro(usize),
     AddMacro,
     SetBanner,
+    ShipsetSelector,
 }
 
 fn lines(section: Section, o: &Options) -> Vec<Line> {
@@ -390,7 +391,7 @@ fn lines(section: Section, o: &Options) -> Vec<Line> {
             .map(|&a| Line::Action(a))
             .chain([Line::Restore])
             .collect(),
-        Section::Misc => vec![Line::SetBanner],
+        Section::Misc => vec![Line::SetBanner, Line::ShipsetSelector],
         Section::Macros => (0..o.macros.len())
             .map(Line::Macro)
             .chain([Line::AddMacro])
@@ -435,6 +436,7 @@ enum Mode {
 pub struct SettingsScreen {
     pub open: bool,
     pub banner_requested: bool,
+    pub shipset_requested: bool,
     section: usize,
     /// Selected line and button.
     line: usize,
@@ -547,6 +549,7 @@ impl Default for SettingsScreen {
         Self {
             open: false,
             banner_requested: false,
+            shipset_requested: false,
             section: 0,
             line: 0,
             column: 0,
@@ -1090,6 +1093,7 @@ impl SettingsScreen {
                 }
             },
             Line::SetBanner => self.banner_requested = true,
+            Line::ShipsetSelector => self.shipset_requested = true,
             Line::AddMacro => {
                 self.mode = Mode::MacroKey;
                 self.lone_modifier = None;
@@ -1270,7 +1274,7 @@ impl SettingsScreen {
                 }
             }
             Line::Setting(_) if x >= col2(self.section()) => self.activate(o, line, 0),
-            Line::Restore | Line::AddMacro | Line::SetBanner => self.activate(o, line, 0),
+            Line::Restore | Line::AddMacro | Line::SetBanner | Line::ShipsetSelector => self.activate(o, line, 0),
             _ => {
                 for (c, (label, bx)) in buttons(section, line).iter().enumerate() {
                     if (bx - 8.0..bx + label.len() as f32 * 8.0 + 8.0).contains(&x) {
@@ -1420,6 +1424,7 @@ impl SettingsScreen {
                     text(&fit(&mac.text, 25), c2, y, TextColour::White);
                 }
                 Line::SetBanner => text("Set Banner", COL1, y, name_colour),
+                Line::ShipsetSelector => text("Shipset Selector", COL1, y, name_colour),
                 Line::AddMacro => {
                     text("[Add a macro key]", COL1, y, TextColour::Yellow);
                 }
@@ -1491,6 +1496,7 @@ impl SettingsScreen {
                 format!("{}: {}", key_name(m.bind.key), m.text)
             }
             Some(Line::SetBanner) => "Choose a banner while spectating (Esc+B).".into(),
+            Some(Line::ShipsetSelector) => "Preview and select your local ship graphics.".into(),
             Some(Line::AddMacro) => "Then press the key the new macro goes on.".into(),
             None => String::new(),
         }

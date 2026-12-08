@@ -30,6 +30,7 @@ mod mode_details;
 mod options;
 mod radar;
 mod settings_screen;
+mod shipset;
 mod sound;
 mod stars;
 mod statbox;
@@ -263,10 +264,12 @@ impl DevOptions {
 async fn main() {
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
-    let art = Art::load(MAP_BYTES);
+    let mut art = Art::load(MAP_BYTES);
+    let default_nightwasp = art.nightwasp.clone();
+    shipset::Picker::restore(&mut art, &default_nightwasp);
     let mut tiles_tex = texture(&art.tiles);
-    let ships_tex = texture(&art.ships);
-    let nightwasp_tex = texture(&art.nightwasp);
+    let mut ships_tex = texture(&art.ships);
+    let mut nightwasp_tex = texture(&art.nightwasp);
     let object_tex: Vec<Texture2D> = art.objects.iter().map(|s| texture(&s.image)).collect();
     let effect_tex: Vec<Texture2D> = art.effects.iter().map(|s| texture(&s.image)).collect();
     let mut radar = radar::Radar::new();
@@ -404,6 +407,7 @@ async fn main() {
         menu.open = Some(ui::Menu::Zones);
     }
     let mut banner = banner::Picker::load();
+    let mut shipset = shipset::Picker::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
     let mut freeze_log = freeze_log::Log::new();
@@ -463,7 +467,7 @@ async fn main() {
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
-        let settings_was_open = settings.open || banner_was_open;
+        let settings_was_open = settings.open || banner_was_open || shipset.open;
         let mut bar_step: Option<bool> = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
@@ -474,7 +478,13 @@ async fn main() {
         // Zone admins see Settings > Zone Admin while in a zone.
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
-        if banner_was_open {
+        if shipset.open {
+            if shipset.update(&mut art, &default_nightwasp) {
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+            }
+            actions = controls::Actions::default();
+        } else if banner_was_open {
             banner.update(matches!(screen, Screen::Playing) && game.spectating());
             actions = controls::Actions::default();
         } else if settings.open {
@@ -520,6 +530,11 @@ async fn main() {
                 Ok(()) => menu.open = None,
                 Err(message) => chat.add(chat::Kind::Notice, "", message),
             }
+            actions = controls::Actions::default();
+        }
+        if std::mem::take(&mut settings.shipset_requested) {
+            shipset.request();
+            menu.open = None;
             actions = controls::Actions::default();
         }
         // F1: Continuum's help pages, only while in a zone (owner).
@@ -628,7 +643,7 @@ async fn main() {
         // Keys that belong to the menus this frame (including the one that
         // closes them, e.g. a ship number) must not also reach chat.
         let menu_had_keyboard =
-            menu.selectable() || settings_was_open || banner_shortcut || banner.open;
+            menu.selectable() || settings_was_open || banner_shortcut || banner.open || shipset.open;
         let pad = |b: options::PadButton| pad_pressed.contains(&b);
         let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
         let menu_keys = ui::MenuKeys {
@@ -797,6 +812,7 @@ async fn main() {
                     note.as_deref(),
                 );
             }
+            shipset.draw(&menu.font);
             set_default_camera();
             if screenshot {
                 save_screenshot(&mut chat);
@@ -818,7 +834,7 @@ async fn main() {
                 right,
                 ..Default::default()
             })
-        } else if settings_was_open || banner_shortcut || banner.open {
+        } else if settings_was_open || banner_shortcut || banner.open || shipset.open {
             None
         } else {
             menu.update(menu_keys)
@@ -1146,6 +1162,7 @@ async fn main() {
             );
         }
         banner.draw(&menu.font);
+        shipset.draw(&menu.font);
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);
