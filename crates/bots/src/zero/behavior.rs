@@ -573,7 +573,13 @@ mod tests {
             assert_eq!(s.execute(ctx), Running);
             assert_eq!(s.execute(ctx), Success);
             // The second tick started at the running child: `a` ran once.
-            assert_eq!((a_runs.load(std::sync::atomic::Ordering::Relaxed), b_runs.load(std::sync::atomic::Ordering::Relaxed)), (1, 2));
+            assert_eq!(
+                (
+                    a_runs.load(std::sync::atomic::Ordering::Relaxed),
+                    b_runs.load(std::sync::atomic::Ordering::Relaxed)
+                ),
+                (1, 2)
+            );
         });
     }
 
@@ -584,7 +590,11 @@ mod tests {
             let (b, _) = script(&[Running]);
             let (c, c_runs) = script(&[Failure]);
             assert_eq!(par(vec![a, b, c]).execute(ctx), Running);
-            assert_eq!(c_runs.load(std::sync::atomic::Ordering::Relaxed), 1, "every child runs");
+            assert_eq!(
+                c_runs.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "every child runs"
+            );
         });
     }
 
