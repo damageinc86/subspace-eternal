@@ -6,13 +6,37 @@
 use crate::game::Game;
 use sim::player::Player;
 use sim::ship::Input;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(10);
+const EVENT_QUEUE: usize = 256;
+
+/// One tick's transient output, separate from replaceable snapshots.
+pub struct Events {
+    pub tick: u64,
+    pub world: Vec<sim::world::Event>,
+    pub mode: Vec<modes::Out>,
+    pub bounce: bool,
+}
+
+impl Events {
+    fn take(game: &mut Game) -> Self {
+        Self {
+            tick: game.tick,
+            world: std::mem::take(&mut game.events),
+            mode: std::mem::take(&mut game.mode_out),
+            bounce: std::mem::take(&mut game.bounce_sound),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.world.is_empty() && self.mode.is_empty() && !self.bounce
+    }
+}
 
 #[derive(Clone)]
 pub struct Snapshot {
@@ -51,6 +75,8 @@ enum Command {
 pub struct Worker {
     commands: SyncSender<Command>,
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
+    events: Receiver<Events>,
+    overflow: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -58,16 +84,21 @@ pub struct Worker {
 impl Worker {
     pub fn spawn(game: Game) -> std::io::Result<Self> {
         let (commands, rx) = sync_channel(64);
+        let (event_tx, events) = sync_channel(EVENT_QUEUE);
+        let overflow = Arc::new(AtomicU64::new(0));
+        let dropped = Arc::clone(&overflow);
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::capture(&game))));
         let stop = Arc::new(AtomicBool::new(false));
         let output = Arc::clone(&snapshot);
         let stopping = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("simulation-100hz".into())
-            .spawn(move || run(game, rx, &output, &stopping))?;
+            .spawn(move || run(game, rx, &output, &stopping, event_tx, &dropped))?;
         Ok(Self {
             commands,
             snapshot,
+            events,
+            overflow,
             stop,
             thread: Some(thread),
         })
@@ -93,6 +124,17 @@ impl Worker {
     /// Use the previous snapshot if publication happens concurrently.
     pub fn latest(&self) -> Option<Arc<Snapshot>> {
         self.snapshot.try_lock().ok().map(|s| Arc::clone(&s))
+    }
+
+    /// Drain bounded event batches in tick order; never wait for a tick.
+    pub fn drain_events(&self) -> Vec<Events> {
+        self.events.try_iter().take(EVENT_QUEUE).collect()
+    }
+
+    /// Overflow is explicit rather than silently replaying stale events or
+    /// allowing an unresponsive renderer to block physics.
+    pub fn lost_event_batches(&self) -> u64 {
+        self.overflow.load(Ordering::Relaxed)
     }
 
     pub fn request_stop(&self) {
@@ -123,6 +165,8 @@ fn run(
     commands: Receiver<Command>,
     output: &Mutex<Arc<Snapshot>>,
     stop: &AtomicBool,
+    events: SyncSender<Events>,
+    overflow: &AtomicU64,
 ) {
     let mut held = Input::NONE;
     let mut deadline = Instant::now() + TICK;
@@ -143,6 +187,7 @@ fn run(
             }
         }
         game.run_tick(held);
+        publish_events(&mut game, &events, overflow);
         let snapshot = Arc::new(Snapshot::capture(&game));
         if let Ok(mut current) = output.try_lock() {
             *current = snapshot;
@@ -155,9 +200,33 @@ fn run(
     }
 }
 
+fn publish_events(game: &mut Game, events: &SyncSender<Events>, overflow: &AtomicU64) {
+    let batch = Events::take(game);
+    if !batch.is_empty() && events.try_send(batch).is_err() {
+        overflow.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_are_drained_once_in_order_and_overflow_is_counted() {
+        let mut game = Game::new(sim::map::TileMap::empty());
+        let (tx, rx) = sync_channel(2);
+        let overflow = AtomicU64::new(0);
+        for tick in 10..13 {
+            game.tick = tick;
+            game.bounce_sound = true;
+            publish_events(&mut game, &tx, &overflow);
+            assert!(!game.bounce_sound);
+        }
+        assert_eq!(rx.try_recv().unwrap().tick, 10);
+        assert_eq!(rx.try_recv().unwrap().tick, 11);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(overflow.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn snapshots_keep_independent_map_and_player_state() {
