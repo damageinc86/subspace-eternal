@@ -570,7 +570,8 @@ fn pick(folders: &[PathBuf], name: &str, built_in: &[u8]) -> Option<(Rgba, Sourc
         };
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().to_lowercase();
-            if file.eq_ignore_ascii_case(name) || file.eq_ignore_ascii_case(&format!("{stem}.bmp")) {
+            if file.eq_ignore_ascii_case(name) || file.eq_ignore_ascii_case(&format!("{stem}.bmp"))
+            {
                 if let Some(img) = decode_file(&entry.path()) {
                     return Some((img, Source::File(entry.path())));
                 }

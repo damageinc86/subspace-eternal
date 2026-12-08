@@ -473,7 +473,11 @@ async fn main() {
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
-        let settings_was_open = settings.open || banner_was_open || shipset.open || graphics_pack.open || sound_pack.open;
+        let settings_was_open = settings.open
+            || banner_was_open
+            || shipset.open
+            || graphics_pack.open
+            || sound_pack.open;
         let mut bar_step: Option<bool> = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
@@ -880,7 +884,13 @@ async fn main() {
                 right,
                 ..Default::default()
             })
-        } else if settings_was_open || banner_shortcut || banner.open || shipset.open || graphics_pack.open || sound_pack.open {
+        } else if settings_was_open
+            || banner_shortcut
+            || banner.open
+            || shipset.open
+            || graphics_pack.open
+            || sound_pack.open
+        {
             None
         } else {
             menu.update(menu_keys)

@@ -393,7 +393,12 @@ fn lines(section: Section, o: &Options) -> Vec<Line> {
             .map(|&a| Line::Action(a))
             .chain([Line::Restore])
             .collect(),
-        Section::Misc => vec![Line::SetBanner, Line::ShipsetSelector, Line::GraphicsPackSelector, Line::SoundPackSelector],
+        Section::Misc => vec![
+            Line::SetBanner,
+            Line::ShipsetSelector,
+            Line::GraphicsPackSelector,
+            Line::SoundPackSelector,
+        ],
         Section::Macros => (0..o.macros.len())
             .map(Line::Macro)
             .chain([Line::AddMacro])
@@ -952,7 +957,12 @@ impl SettingsScreen {
         }
         let mut list = lines(section, o);
         if !self.shipset_visible {
-            list.retain(|line| !matches!(line, Line::ShipsetSelector | Line::GraphicsPackSelector | Line::SoundPackSelector));
+            list.retain(|line| {
+                !matches!(
+                    line,
+                    Line::ShipsetSelector | Line::GraphicsPackSelector | Line::SoundPackSelector
+                )
+            });
         }
         let count = list.len();
         if pressed(KeyCode::Escape) {
@@ -1299,9 +1309,12 @@ impl SettingsScreen {
                 }
             }
             Line::Setting(_) if x >= col2(self.section()) => self.activate(o, line, 0),
-            Line::Restore | Line::AddMacro | Line::SetBanner | Line::ShipsetSelector | Line::GraphicsPackSelector | Line::SoundPackSelector => {
-                self.activate(o, line, 0)
-            }
+            Line::Restore
+            | Line::AddMacro
+            | Line::SetBanner
+            | Line::ShipsetSelector
+            | Line::GraphicsPackSelector
+            | Line::SoundPackSelector => self.activate(o, line, 0),
             _ => {
                 for (c, (label, bx)) in buttons(section, line).iter().enumerate() {
                     if (bx - 8.0..bx + label.len() as f32 * 8.0 + 8.0).contains(&x) {
@@ -1364,7 +1377,12 @@ impl SettingsScreen {
         text(h2, c2, HEADER_Y, TextColour::Crimson);
         let mut list = lines(section, o);
         if !self.shipset_visible {
-            list.retain(|line| !matches!(line, Line::ShipsetSelector | Line::GraphicsPackSelector | Line::SoundPackSelector));
+            list.retain(|line| {
+                !matches!(
+                    line,
+                    Line::ShipsetSelector | Line::GraphicsPackSelector | Line::SoundPackSelector
+                )
+            });
         }
         let info = section.info();
         let visible = self.visible();
@@ -1529,8 +1547,12 @@ impl SettingsScreen {
             }
             Some(Line::SetBanner) => "Choose a banner while spectating (Esc+B).".into(),
             Some(Line::ShipsetSelector) => "Choose ship graphics before leaving the hangar.".into(),
-            Some(Line::GraphicsPackSelector) => "Choose weapon and effect graphics in the hangar.".into(),
-            Some(Line::SoundPackSelector) => "Listen to and choose sound effects in the hangar.".into(),
+            Some(Line::GraphicsPackSelector) => {
+                "Choose weapon and effect graphics in the hangar.".into()
+            }
+            Some(Line::SoundPackSelector) => {
+                "Listen to and choose sound effects in the hangar.".into()
+            }
             Some(Line::AddMacro) => "Then press the key the new macro goes on.".into(),
             None => String::new(),
         }

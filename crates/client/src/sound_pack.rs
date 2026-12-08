@@ -208,9 +208,7 @@ impl Picker {
                 let row = ((y - 42.0) / 14.0) as usize;
                 if (8.0..234.0).contains(&x) && self.scroll + row <= self.dirs.len() {
                     self.select(self.scroll + row);
-                } else if (244.0..502.0).contains(&x)
-                    && self.sound_scroll + row < Sfx::ALL.len()
-                {
+                } else if (244.0..502.0).contains(&x) && self.sound_scroll + row < Sfx::ALL.len() {
                     self.select_sound(self.sound_scroll + row);
                 }
             } else if (318.0..342.0).contains(&y) {
@@ -239,22 +237,73 @@ impl Picker {
         for (row, i) in (self.scroll..=self.dirs.len()).take(ROWS).enumerate() {
             let y = 42.0 + row as f32 * 14.0;
             if i == self.selected {
-                draw_rectangle(ox + 8.0, oy + y - 1.0, 226.0, 14.0, Color::from_rgba(24, 57, 16, 255));
+                draw_rectangle(
+                    ox + 8.0,
+                    oy + y - 1.0,
+                    226.0,
+                    14.0,
+                    Color::from_rgba(24, 57, 16, 255),
+                );
             }
             let name: String = if i == 0 {
                 "Default".into()
             } else {
-                self.dirs[i - 1].file_name().unwrap_or_default().to_string_lossy().chars().take(27).collect()
+                self.dirs[i - 1]
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(27)
+                    .collect()
             };
-            text(&name, 10.0, y, if i == self.selected { TextColour::Yellow } else { TextColour::Green });
+            text(
+                &name,
+                10.0,
+                y,
+                if i == self.selected {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
         }
-        for (row, (i, sfx)) in Sfx::ALL.iter().enumerate().skip(self.sound_scroll).take(ROWS).enumerate() {
+        for (row, (i, sfx)) in Sfx::ALL
+            .iter()
+            .enumerate()
+            .skip(self.sound_scroll)
+            .take(ROWS)
+            .enumerate()
+        {
             let y = 42.0 + row as f32 * 14.0;
             if i == self.sound {
-                draw_rectangle(ox + 244.0, oy + y - 1.0, 258.0, 14.0, Color::from_rgba(24, 57, 16, 255));
+                draw_rectangle(
+                    ox + 244.0,
+                    oy + y - 1.0,
+                    258.0,
+                    14.0,
+                    Color::from_rgba(24, 57, 16, 255),
+                );
             }
-            text(sfx.stem(), 246.0, y, if i == self.sound { TextColour::Yellow } else { TextColour::Green });
-            text(if self.custom.get(i) == Some(&true) { "Custom" } else { "Default" }, 432.0, y, TextColour::White);
+            text(
+                sfx.stem(),
+                246.0,
+                y,
+                if i == self.sound {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
+            text(
+                if self.custom.get(i) == Some(&true) {
+                    "Custom"
+                } else {
+                    "Default"
+                },
+                432.0,
+                y,
+                TextColour::White,
+            );
         }
         let status: String = self.status.chars().take(61).collect();
         text(&status, 10.0, 302.0, TextColour::White);

@@ -38,9 +38,9 @@ fn replacement(dir: &Path, name: &str, base: &Sheet, transparent: bool) -> Optio
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.eq_ignore_ascii_case(name) || n.eq_ignore_ascii_case(&bmp)
-                })
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name) || n.eq_ignore_ascii_case(&bmp))
         })
         .collect();
     paths.sort();
@@ -206,13 +206,18 @@ impl Picker {
 
     fn refresh(&mut self, base: &Art) {
         let pack = Pack::load(self.dir(), base);
-        self.status = format!("{} replacement sheets; other graphics use defaults.", pack.changed);
+        self.status = format!(
+            "{} replacement sheets; other graphics use defaults.",
+            pack.changed
+        );
         self.previews.clear();
         for (i, &e) in Effect::ALL.iter().enumerate() {
-            self.previews.push(Preview::new(e.spec().0, &pack.effects[i]));
+            self.previews
+                .push(Preview::new(e.spec().0, &pack.effects[i]));
         }
         for (i, &o) in Object::ALL.iter().enumerate() {
-            self.previews.push(Preview::new(o.spec().0, &pack.objects[i]));
+            self.previews
+                .push(Preview::new(o.spec().0, &pack.objects[i]));
         }
         self.page = 0;
     }
@@ -236,7 +241,11 @@ impl Picker {
             self.status = "No compatible replacement sheets in this pack.".into();
             return false;
         }
-        let name = self.dir().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or("");
+        let name = self
+            .dir()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         if let Err(e) = std::fs::write(selection(), name) {
             self.status = format!("Could not save: {e}");
             return false;
@@ -309,28 +318,65 @@ impl Picker {
         let (ox, oy) = Self::origin();
         let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
         tube_frame(Rect::new(ox, oy, W, H), Color::from_rgba(10, 25, 10, 255));
-        text("-= Graphics Pack Selector =-", 198.0, 7.0, TextColour::Green);
+        text(
+            "-= Graphics Pack Selector =-",
+            198.0,
+            7.0,
+            TextColour::Green,
+        );
         text("Graphics Packs", 10.0, 28.0, TextColour::Crimson);
         text("Animated Preview", 258.0, 28.0, TextColour::Crimson);
         draw_rectangle(ox + 250.0, oy + 25.0, 1.0, 270.0, GRAY);
         for (row, i) in (self.scroll..=self.dirs.len()).take(ROWS).enumerate() {
             let y = 42.0 + row as f32 * 14.0;
             if i == self.selected {
-                draw_rectangle(ox + 8.0, oy + y - 1.0, 236.0, 14.0, Color::from_rgba(24, 57, 16, 255));
+                draw_rectangle(
+                    ox + 8.0,
+                    oy + y - 1.0,
+                    236.0,
+                    14.0,
+                    Color::from_rgba(24, 57, 16, 255),
+                );
             }
             let name: String = if i == 0 {
                 "Default".into()
             } else {
-                self.dirs[i - 1].file_name().unwrap_or_default().to_string_lossy().chars().take(28).collect()
+                self.dirs[i - 1]
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(28)
+                    .collect()
             };
-            text(&name, 10.0, y, if i == self.selected { TextColour::Yellow } else { TextColour::Green });
+            text(
+                &name,
+                10.0,
+                y,
+                if i == self.selected {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
         }
-        for (i, p) in self.previews.iter().skip(self.page * PAGE).take(PAGE).enumerate() {
+        for (i, p) in self
+            .previews
+            .iter()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+            .enumerate()
+        {
             let x = 254.0 + (i % 3) as f32 * 120.0;
             let y = 42.0 + (i / 3) as f32 * 63.0;
             p.draw(ox + x, oy + y);
             let name = p.name.trim_end_matches(".bm2");
-            text(name, x + (116.0 - name.len() as f32 * 8.0) / 2.0, y + 45.0, TextColour::Green);
+            text(
+                name,
+                x + (116.0 - name.len() as f32 * 8.0) / 2.0,
+                y + 45.0,
+                TextColour::Green,
+            );
         }
         let status: String = self.status.chars().take(73).collect();
         text(&status, 10.0, 302.0, TextColour::White);
