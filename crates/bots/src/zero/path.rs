@@ -458,6 +458,7 @@ pub struct Search {
     open: Vec<u32>,
     limited_map: Option<sim::map::TileMap>,
     limited_queries: std::collections::VecDeque<LimitedQuery>,
+    successful_queries: std::collections::VecDeque<(LimitedQuery, Path)>,
 }
 
 impl Default for Search {
@@ -472,6 +473,7 @@ impl Default for Search {
             open: Vec::with_capacity(4096),
             limited_map: None,
             limited_queries: std::collections::VecDeque::new(),
+            successful_queries: std::collections::VecDeque::new(),
         }
     }
 }
@@ -484,6 +486,7 @@ impl Search {
                 || old.bricks != map.bricks
         }) {
             self.limited_queries.clear();
+            self.successful_queries.clear();
             self.limited_map = Some(map.clone());
         }
     }
@@ -635,6 +638,13 @@ pub fn find_path(
     if search.limited_queries.contains(&query) {
         return path;
     }
+    if let Some((_, cached)) = search
+        .successful_queries
+        .iter()
+        .find(|(key, _)| *key == query)
+    {
+        return cached.clone();
+    }
     let (si, gi) = (idx(start.0, start.1), idx(goal.0, goal.1));
     search.node(si);
     search.node(gi);
@@ -722,6 +732,14 @@ pub fn find_path(
             path.points
                 .push(map.resolve_ship_collision(pos, radius, 0xFFFF));
         }
+    }
+    // Only store complete paths of bounded size. Each caller owns its
+    // own path cursor, so advancing a returned route cannot mutate the cache.
+    if !path.is_empty() && path.points.len() <= 2048 {
+        if search.successful_queries.len() >= 128 {
+            search.successful_queries.pop_front();
+        }
+        search.successful_queries.push_back((query, path.clone()));
     }
     path
 }
@@ -830,9 +848,13 @@ mod tests {
         for q in p.points.iter().filter(|q| q.x as i32 == 500) {
             assert!((600.875..=601.125).contains(&q.y), "{q:?}");
         }
-        // A second search gives the same path (scratch is reset).
-        let p2 = find_path(&mut g, &mut s, z, v2(480.5, 590.5), v2(520.5, 590.5), 0);
+        // A second search reuses the route and owns an independent cursor.
+        assert_eq!(s.successful_queries.len(), 1);
+        let mut p2 = find_path(&mut g, &mut s, z, v2(480.5, 590.5), v2(520.5, 590.5), 0);
         assert_eq!(p, p2);
+        p2.advance();
+        assert_eq!(s.successful_queries[0].1.index, 0);
+        assert_eq!(s.successful_queries.len(), 1);
     }
 
     #[test]
@@ -852,10 +874,12 @@ mod tests {
         let p = find_path(&mut g, &mut s, ZMap::new(&m), a, b, 0);
         assert!(!p.is_empty(), "door open");
         assert!(p.dynamic);
+        assert_eq!(s.successful_queries.len(), 1);
         m.doors_closed = 0xFF;
         assert!(g.sync_doors(ZMap::new(&m)));
         let p = find_path(&mut g, &mut s, ZMap::new(&m), a, b, 0);
         assert!(p.is_empty(), "shut again");
+        assert!(s.successful_queries.is_empty());
     }
 
     #[test]
