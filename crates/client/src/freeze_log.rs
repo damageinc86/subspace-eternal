@@ -3,6 +3,20 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+
+static SLOW: AtomicU64 = AtomicU64::new(0);
+static MAX_FRAME_US: AtomicU64 = AtomicU64::new(0);
+static LAST_TICKS: AtomicU64 = AtomicU64::new(0);
+static LAST_SIM_US: AtomicU64 = AtomicU64::new(0);
+
+pub fn frame_sample(frame_us: u64, ticks: u32, sim_us: u64) {
+    MAX_FRAME_US.fetch_max(frame_us, Relaxed);
+    if frame_us >= 50_000 {
+        SLOW.fetch_add(1, Relaxed);
+    }
+    LAST_TICKS.store(ticks as u64, Relaxed);
+    LAST_SIM_US.store(sim_us, Relaxed);
+}
 use std::time::{Duration, Instant};
 
 static TICK_STAGE: AtomicU64 = AtomicU64::new(0);
@@ -43,13 +57,15 @@ impl Log {
                 };
                 let start = Instant::now();
                 let mut last_heartbeat = Instant::now();
+                let _ = writeln!(file, "diagnostic_schema=3 version={}", env!("CARGO_PKG_VERSION"));
+                let _ = file.flush();
                 loop {
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(Duration::from_millis(100));
                     let (stage, tick, age) = {
                         let Ok(s) = shared.lock() else { break };
                         (s.stage, s.tick, s.since.elapsed())
                     };
-                    if age >= Duration::from_millis(250)
+                    if age >= Duration::from_millis(100)
                         || last_heartbeat.elapsed() >= Duration::from_secs(10)
                     {
                         let _ = writeln!(
@@ -70,6 +86,15 @@ impl Log {
                         let counts = COUNTS.load(Relaxed);
                         let [calls, nodes, limits, us, max_us, active, active_nodes] =
                             bots::perf::sample();
+                        let [bot, work, radius, longest_bot, longest_us] = bots::perf::work_sample();
+                        let _ = writeln!(
+                            file,
+                            "frame slow_50ms={} max_us={} last_ticks={} last_sim_us={} active_bot={bot} bot_work={work} radius={radius} longest_bot={longest_bot} longest_bot_us={longest_us}",
+                            SLOW.swap(0, Relaxed),
+                            MAX_FRAME_US.swap(0, Relaxed),
+                            LAST_TICKS.load(Relaxed),
+                            LAST_SIM_US.load(Relaxed),
+                        );
                         let _ = writeln!(
                             file,
                             "detail tick={} substage={substage} players={} weapons={} path_calls={calls} path_nodes={nodes} path_limits={limits} path_total_us={us} path_max_us={max_us} path_active={active} path_active_nodes={active_nodes}",

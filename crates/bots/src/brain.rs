@@ -604,7 +604,10 @@ impl MapCache {
             eprintln!("perf path graph_begin radius_px={radius_px}");
         }
         let z = ZMap::new(map);
-        let mut graph = ZGraph::build(z, radius_px as f32 / 16.0);
+        let mut graph = {
+            let _work = crate::perf::WorkTimer::new(1, radius_px);
+            ZGraph::build(z, radius_px as f32 / 16.0)
+        };
         if trace {
             eprintln!(
                 "perf path graph_done radius_px={radius_px} ms={:.3}",
@@ -615,7 +618,10 @@ impl MapCache {
         if trace {
             eprintln!("perf path trench_begin radius_px={radius_px}");
         }
-        let tw = TrenchWars::build(map, &mut graph, search, self.door_mode).map(Arc::new);
+        let tw = {
+            let _work = crate::perf::WorkTimer::new(2, radius_px);
+            TrenchWars::build(map, &mut graph, search, self.door_mode).map(Arc::new)
+        };
         if trace {
             eprintln!(
                 "perf path trench_done radius_px={radius_px} total_ms={:.3}",
@@ -643,6 +649,7 @@ impl MapCache {
         let i = match self.entries.iter().position(|e| e.0 == radius_px) {
             Some(i) => i,
             None => {
+                let _work = crate::perf::WorkTimer::new(3, radius_px);
                 self.entries.push((
                     radius_px,
                     Reach::build(map, radius_px),

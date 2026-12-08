@@ -436,6 +436,8 @@ async fn main() {
     };
 
     loop {
+        let frame_started = std::time::Instant::now();
+        freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
         view::set(
             options.zoom as f32 / 100.0,
@@ -957,6 +959,7 @@ async fn main() {
         freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
         freeze_log.stage("simulation", game.tick);
         let ticks = game.advance(dt, input, pressed);
+        let sim_us = perf_start.elapsed().as_micros() as u64;
         freeze_log.stage("effects_audio", game.tick);
         if perf_trace {
             eprintln!(
@@ -966,6 +969,7 @@ async fn main() {
                 game.world.weapons.list.len()
             );
         }
+        freeze_log.stage("sound_events", game.tick);
         play_sounds(&mut game, &sounds);
         // ?kill: kill messages in the chat.
         if session.kill_messages {
@@ -1015,6 +1019,7 @@ async fn main() {
                 game.events.len()
             );
         }
+        freeze_log.stage("combat_effects", game.tick);
         effects.on_events(&mut game, &mut sounds, &mut chat);
         effects.exhaust(&game, input, ticks);
         // Engine sounds (zubspace's rules). The low-energy alarm is off: the
@@ -1030,6 +1035,7 @@ async fn main() {
             input.afterburner,
             p.ship.shutdown_ticks > 0,
         );
+        freeze_log.stage("engine_audio", game.tick);
         sounds.hold(sound::Sfx::Reverse, engine == Some(sound::Sfx::Reverse));
         sounds.hold(sound::Sfx::Thrust, engine == Some(sound::Sfx::Thrust));
 
@@ -1082,12 +1088,14 @@ async fn main() {
         } else {
             Vec::new()
         };
+        freeze_log.stage("lighting", game.tick);
         lighting.light_tiles(
             &lights,
             light_strength,
             |x, y| to_screen(cam, x, y),
             || draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips),
         );
+        freeze_log.stage("world_render", game.tick);
         draw_objects(&game, &art, &object_tex, cam);
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
@@ -1110,6 +1118,7 @@ async fn main() {
         effects.draw(&game, &art, &effect_tex, cam, true);
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::OverShips);
         view::ui_layer();
+        freeze_log.stage("hud_render", game.tick);
         // The developer read-out (speed, tile, keys) only on request
         // (owner, 2026-11-29: not for players).
         if std::env::var("SSR_DEBUG_HUD").is_ok() {
@@ -1170,6 +1179,7 @@ async fn main() {
             }
         }
         // Chat sits just above the menu bar, left of the radar.
+        freeze_log.stage("radar", game.tick);
         radar.update(game.map(), options.radar_size, options.radar_zoom);
         let full_map = actions.held(A::BigRadar) || std::env::var("SSR_FULLMAP").is_ok();
         let clock = chrono::Local::now().format("%-I:%M%P").to_string();
@@ -1183,6 +1193,7 @@ async fn main() {
             &clock,
             &marks,
         );
+        freeze_log.stage("chat_ui", game.tick);
         chat.draw(
             &menu.font,
             view::ui_h() - 32.0,
@@ -1244,6 +1255,7 @@ async fn main() {
         freeze_log.stage("present", game.tick);
         next_frame().await;
         freeze_log.stage("frame_complete", game.tick);
+        freeze_log::frame_sample(frame_started.elapsed().as_micros() as u64, ticks, sim_us);
         if perf_trace {
             eprintln!(
                 "perf frame={perf_frame} present_done ms={:.3}",

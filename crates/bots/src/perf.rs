@@ -66,3 +66,60 @@ pub fn sample() -> [u64; 7] {
         ACTIVE_NODES.load(Relaxed),
     ]
 }
+
+static BOT: AtomicU64 = AtomicU64::new(0);
+static WORK: AtomicU64 = AtomicU64::new(0);
+static RADIUS: AtomicU64 = AtomicU64::new(0);
+static LONGEST_BOT: AtomicU64 = AtomicU64::new(0);
+
+// Upper 48 bits are duration, lower 16 bits are player id.
+pub struct BotTimer {
+    id: u16,
+    start: Instant,
+}
+
+impl BotTimer {
+    pub fn new(id: u16) -> Self {
+        BOT.store(id as u64 + 1, Relaxed);
+        Self {
+            id,
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Drop for BotTimer {
+    fn drop(&mut self) {
+        let us = (self.start.elapsed().as_micros() as u64).min(u64::MAX >> 16);
+        LONGEST_BOT.fetch_max((us << 16) | self.id as u64, Relaxed);
+        BOT.store(0, Relaxed);
+    }
+}
+
+/// Identifies expensive cache construction separately from route searches.
+pub struct WorkTimer;
+
+impl WorkTimer {
+    pub fn new(work: u64, radius: i64) -> Self {
+        RADIUS.store(radius as u64, Relaxed);
+        WORK.store(work, Relaxed);
+        Self
+    }
+}
+
+impl Drop for WorkTimer {
+    fn drop(&mut self) {
+        WORK.store(0, Relaxed);
+    }
+}
+
+pub fn work_sample() -> [u64; 5] {
+    let longest = LONGEST_BOT.swap(0, Relaxed);
+    [
+        BOT.load(Relaxed),
+        WORK.load(Relaxed),
+        RADIUS.load(Relaxed),
+        longest & 0xffff,
+        longest >> 16,
+    ]
+}
