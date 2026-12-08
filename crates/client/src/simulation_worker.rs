@@ -86,13 +86,13 @@ impl Snapshot {
 }
 
 enum Command {
-    Held(Input),
     Pressed(Input),
     Action(Box<dyn FnOnce(&mut Game) + Send>),
 }
 
 pub struct Worker {
     commands: SyncSender<Command>,
+    held_input: Arc<Mutex<Input>>,
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
     events: Receiver<Events>,
     overflow: Arc<AtomicU64>,
@@ -110,11 +110,16 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let output = Arc::clone(&snapshot);
         let stopping = Arc::clone(&stop);
+        let held_input = Arc::new(Mutex::new(Input::NONE));
+        let worker_input = Arc::clone(&held_input);
         let thread = thread::Builder::new()
             .name("simulation-100hz".into())
-            .spawn(move || run(game, rx, &output, &stopping, event_tx, &dropped))?;
+            .spawn(move || {
+                run(game, rx, &worker_input, &output, &stopping, event_tx, &dropped)
+            })?;
         Ok(Self {
             commands,
+            held_input,
             snapshot,
             events,
             overflow,
@@ -126,7 +131,12 @@ impl Worker {
     /// False means the caller must retry; a pressed input is never silently
     /// discarded by this API.
     pub fn held(&self, input: Input) -> bool {
-        self.send(Command::Held(input))
+        if let Ok(mut held) = self.held_input.try_lock() {
+            *held = input;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn pressed(&self, input: Input) -> bool {
@@ -160,6 +170,10 @@ impl Worker {
         self.overflow.load(Ordering::Relaxed)
     }
 
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = &self.thread {
@@ -186,6 +200,7 @@ impl Drop for Worker {
 fn run(
     mut game: Game,
     commands: Receiver<Command>,
+    held_input: &Mutex<Input>,
     output: &Mutex<Arc<Snapshot>>,
     stop: &AtomicBool,
     events: SyncSender<Events>,
@@ -199,10 +214,12 @@ fn run(
             thread::park_timeout(deadline - now);
             continue;
         }
+        if let Ok(input) = held_input.try_lock() {
+            held = *input;
+        }
         // Bounded drain: a producer cannot starve the next tick.
         for _ in 0..64 {
             match commands.try_recv() {
-                Ok(Command::Held(input)) => held = input,
                 Ok(Command::Pressed(input)) => {
                     game.advance(0.0, Input::NONE, input);
                 }

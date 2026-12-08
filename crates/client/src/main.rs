@@ -445,9 +445,12 @@ async fn main() {
     let threaded = std::env::var_os("SSR_THREADED_SIM").is_some() && dev.screenshot.is_none();
     let mut simulation: Option<simulation_worker::Worker> = None;
     let mut pending_pressed = sim::ship::Input::NONE;
+    let mut event_losses = 0;
     loop {
+        let mut frame_ticks = 0;
         if threaded && matches!(screen, Screen::Playing) {
             if simulation.is_none() {
+                event_losses = 0;
                 let view = game.presentation_copy();
                 let authoritative = std::mem::replace(&mut game, view);
                 match simulation_worker::Worker::spawn(authoritative) {
@@ -459,8 +462,18 @@ async fn main() {
                 }
             }
             if let Some(worker) = &simulation {
+                if worker.is_finished() {
+                    eprintln!("Simulation worker stopped unexpectedly");
+                    break;
+                }
                 if let Some(snapshot) = worker.latest() {
+                    frame_ticks = snapshot.tick.saturating_sub(game.tick).min(25) as u32;
                     snapshot.apply_to(&mut game);
+                }
+                let losses = worker.lost_event_batches();
+                if losses != event_losses {
+                    eprintln!("Simulation event queue overflow: {losses} batches lost");
+                    event_losses = losses;
                 }
                 for batch in worker.drain_events() {
                     game.events.extend(batch.world);
@@ -1120,7 +1133,7 @@ async fn main() {
             if pending_pressed != sim::ship::Input::NONE && worker.pressed(pending_pressed) {
                 pending_pressed = sim::ship::Input::NONE;
             }
-            0
+            frame_ticks
         } else {
             game.advance(dt, input, pressed)
         };
