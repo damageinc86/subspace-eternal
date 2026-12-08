@@ -62,6 +62,12 @@ pub struct Game {
     trace_ticks: bool,
 }
 
+// The simulation must be movable to a worker without sharing mutable state.
+const _: fn() = || {
+    fn require_send<T: Send>() {}
+    require_send::<Game>();
+};
+
 impl Game {
     /// Enter in a Warbird at a start position (SVS settings).
     #[cfg(test)]
