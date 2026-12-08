@@ -10,7 +10,7 @@ use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 
 struct ThinkJob {
     world: World,
@@ -292,8 +292,7 @@ impl Runner {
                 };
                 match worker.jobs.try_send(job) {
                     Ok(()) => worker.busy = true,
-                    Err(error) => {
-                        let job = error.into_inner();
+                    Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
                         self.brains = job.brains;
                         self.cache = job.cache;
                     }
