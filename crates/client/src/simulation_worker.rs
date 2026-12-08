@@ -273,7 +273,10 @@ mod tests {
         let after = Snapshot::capture(&game);
         assert_eq!(before.world.map.get(20, 20), 0);
         assert_eq!(after.world.map.get(20, 20), 1);
-        assert_ne!(before.world.players[0].ship.x, after.world.players[0].ship.x);
+        assert_ne!(
+            before.world.players[0].ship.x,
+            after.world.players[0].ship.x
+        );
     }
 
     #[test]
