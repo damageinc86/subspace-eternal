@@ -441,7 +441,39 @@ async fn main() {
         page: std::env::var("SSR_HELP").ok().and_then(|v| v.parse().ok()),
     };
 
+    // Experimental live simulation mode; deterministic screenshot runs stay synchronous.
+    let threaded = std::env::var_os("SSR_THREADED_SIM").is_some() && dev.screenshot.is_none();
+    let mut simulation: Option<simulation_worker::Worker> = None;
+    let mut pending_pressed = sim::ship::Input::NONE;
     loop {
+        if threaded && matches!(screen, Screen::Playing) {
+            if simulation.is_none() {
+                let view = game.presentation_copy();
+                let authoritative = std::mem::replace(&mut game, view);
+                match simulation_worker::Worker::spawn(authoritative) {
+                    Ok(worker) => simulation = Some(worker),
+                    Err(error) => {
+                        eprintln!("Could not start simulation worker: {error}");
+                        break;
+                    }
+                }
+            }
+            if let Some(worker) = &simulation {
+                if let Some(snapshot) = worker.latest() {
+                    snapshot.apply_to(&mut game);
+                }
+                for batch in worker.drain_events() {
+                    game.events.extend(batch.world);
+                    game.mode_out.extend(batch.mode);
+                    game.bounce_sound |= batch.bounce;
+                    game.bot_replies.extend(batch.replies);
+                    game.bot_notices.extend(batch.notices);
+                }
+            }
+        } else {
+            simulation = None;
+            pending_pressed = sim::ship::Input::NONE;
+        }
         let frame_started = std::time::Instant::now();
         freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
@@ -674,7 +706,13 @@ async fn main() {
             pressed.attach = keys.attach;
             pressed.detach_turrets = keys.detach_turrets;
             if actions.pressed(A::Spectate) {
-                game.toggle_spectate();
+                if let Some(worker) = &simulation {
+                    if !worker.action(Game::toggle_spectate) {
+                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry spectate.");
+                    }
+                } else {
+                    game.toggle_spectate();
+                }
             }
             // Graphics (F8): the decorative background on and off.
             if actions.pressed(A::Graphics) {
@@ -929,8 +967,24 @@ async fn main() {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
             Some(ui::Action::Quit) => break,
-            Some(ui::Action::Spectate) => game.toggle_spectate(),
-            Some(ui::Action::ChangeShip(kind)) => game.change_ship(kind),
+            Some(ui::Action::Spectate) => {
+                if let Some(worker) = &simulation {
+                    if !worker.action(Game::toggle_spectate) {
+                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry spectate.");
+                    }
+                } else {
+                    game.toggle_spectate();
+                }
+            }
+            Some(ui::Action::ChangeShip(kind)) => {
+                if let Some(worker) = &simulation {
+                    if !worker.action(move |g| g.change_ship(kind)) {
+                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry ship change.");
+                    }
+                } else {
+                    game.change_ship(kind);
+                }
+            }
             Some(ui::Action::ReturnToHangar) => {
                 // Going to the hangar ends this game; the ship flies home.
                 menu.set_mode(ui::BarMode::Hangar);
@@ -981,7 +1035,16 @@ async fn main() {
         };
         freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
         freeze_log.stage("simulation", game.tick);
-        let ticks = game.advance(dt, input, pressed);
+        let ticks = if let Some(worker) = &simulation {
+            let _ = worker.held(input);
+            pending_pressed = game::merge_pressed(pending_pressed, pressed);
+            if pending_pressed != sim::ship::Input::NONE && worker.pressed(pending_pressed) {
+                pending_pressed = sim::ship::Input::NONE;
+            }
+            0
+        } else {
+            game.advance(dt, input, pressed)
+        };
         let sim_us = perf_start.elapsed().as_micros() as u64;
         freeze_log.stage("effects_audio", game.tick);
         if perf_trace {

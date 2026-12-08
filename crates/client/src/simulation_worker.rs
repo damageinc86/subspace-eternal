@@ -21,6 +21,8 @@ pub struct Events {
     pub world: Vec<sim::world::Event>,
     pub mode: Vec<modes::Out>,
     pub bounce: bool,
+    pub replies: Vec<(String, bots::brain::Reply)>,
+    pub notices: Vec<String>,
 }
 
 impl Events {
@@ -30,11 +32,17 @@ impl Events {
             world: std::mem::take(&mut game.events),
             mode: std::mem::take(&mut game.mode_out),
             bounce: std::mem::take(&mut game.bounce_sound),
+            replies: std::mem::take(&mut game.bot_replies),
+            notices: std::mem::take(&mut game.bot_notices),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.world.is_empty() && self.mode.is_empty() && !self.bounce
+        self.world.is_empty()
+            && self.mode.is_empty()
+            && !self.bounce
+            && self.replies.is_empty()
+            && self.notices.is_empty()
     }
 }
 
@@ -53,6 +61,8 @@ pub struct Snapshot {
     pub lineup: bots::lineup::Lineup,
     pub bot_note: Option<String>,
     pub mode: modes::Runner,
+    pub cfg: sim::cfg::Cfg,
+    pub spawn_override: Option<[sim::settings::SpawnArea; 4]>,
 }
 
 impl Snapshot {
@@ -65,6 +75,8 @@ impl Snapshot {
         view.bots.lineup = self.lineup.clone();
         view.bots.note = self.bot_note.clone();
         view.mode = self.mode.clone();
+        view.cfg = self.cfg.clone();
+        view.spawn_override = self.spawn_override;
     }
 
     fn capture(game: &Game) -> Self {
@@ -82,6 +94,8 @@ impl Snapshot {
             lineup: game.bots.lineup.clone(),
             bot_note: game.bots.note.clone(),
             mode: game.mode.clone(),
+            cfg: game.cfg.clone(),
+            spawn_override: game.spawn_override,
         }
     }
 }
@@ -89,6 +103,7 @@ impl Snapshot {
 enum Command {
     Held(Input),
     Pressed(Input),
+    Action(Box<dyn FnOnce(&mut Game) + Send>),
 }
 
 pub struct Worker {
@@ -131,6 +146,10 @@ impl Worker {
 
     pub fn pressed(&self, input: Input) -> bool {
         self.send(Command::Pressed(input))
+    }
+
+    pub fn action(&self, action: impl FnOnce(&mut Game) + Send + 'static) -> bool {
+        self.send(Command::Action(Box::new(action)))
     }
 
     fn send(&self, command: Command) -> bool {
@@ -202,6 +221,7 @@ fn run(
                 Ok(Command::Pressed(input)) => {
                     game.advance(0.0, Input::NONE, input);
                 }
+                Ok(Command::Action(action)) => action(&mut game),
                 Err(_) => break,
             }
         }

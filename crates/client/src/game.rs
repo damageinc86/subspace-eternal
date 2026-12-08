@@ -515,7 +515,7 @@ impl Game {
 }
 
 /// Add the one-shot actions of `b` to `a`.
-fn merge_pressed(a: Input, b: Input) -> Input {
+pub(crate) fn merge_pressed(a: Input, b: Input) -> Input {
     Input {
         repel: a.repel || b.repel,
         burst: a.burst || b.burst,
