@@ -11,6 +11,7 @@ use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 
 const MAX_PENDING_CHAT: usize = 64;
@@ -54,6 +55,99 @@ fn held_only(input: Input) -> Input {
     }
 }
 
+// Each lane owns its own mutable path graph and search scratch. Brains
+// stay assigned by player id so the expensive caches persist across jobs.
+struct LaneJob {
+    world: Arc<World>,
+    brains: Vec<(u16, Brain)>,
+}
+
+struct LaneResult {
+    brains: Vec<(u16, Brain)>,
+    inputs: Vec<(u16, Input)>,
+}
+
+struct ThinkLane {
+    jobs: SyncSender<LaneJob>,
+    results: Receiver<LaneResult>,
+}
+
+impl ThinkLane {
+    fn spawn(index: usize) -> std::io::Result<Self> {
+        let (jobs, rx) = sync_channel::<LaneJob>(1);
+        let (tx, results) = sync_channel(1);
+        std::thread::Builder::new()
+            .name(format!("bot-nav-{index}"))
+            .spawn(move || {
+                let mut cache = MapCache::new();
+                while let Ok(mut job) = rx.recv() {
+                    cache.searches = 0;
+                    let mut inputs = Vec::with_capacity(job.brains.len());
+                    for (id, brain) in &mut job.brains {
+                        let _timer = crate::perf::BotTimer::new(*id);
+                        inputs.push((*id, brain.think(&job.world, *id, &mut cache)));
+                    }
+                    if tx
+                        .send(LaneResult {
+                            brains: job.brains,
+                            inputs,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { jobs, results })
+    }
+}
+
+fn think_parallel(
+    lanes: &[ThinkLane],
+    brains: &mut [Option<Brain>],
+    world: World,
+) -> Vec<(u16, Input)> {
+    let world = Arc::new(world);
+    let mut groups: Vec<Vec<(u16, Brain)>> = (0..lanes.len()).map(|_| Vec::new()).collect();
+    for (id, brain) in brains.iter_mut().enumerate() {
+        if let Some(brain) = brain.take() {
+            groups[id % lanes.len()].push((id as u16, brain));
+        }
+    }
+    let mut inputs = Vec::new();
+    let mut sent = Vec::new();
+    for (lane, group) in lanes.iter().zip(groups) {
+        if group.is_empty() {
+            continue;
+        }
+        let job = LaneJob {
+            world: Arc::clone(&world),
+            brains: group,
+        };
+        match lane.jobs.send(job) {
+            Ok(()) => sent.push(lane),
+            Err(error) => {
+                // Recover ownership if a lane exited before receiving its job.
+                for (id, brain) in error.0.brains {
+                    brains[id as usize] = Some(brain);
+                }
+            }
+        }
+    }
+    // Only the background coordinator waits. Neither physics nor rendering
+    // waits for these lanes; there is one in-flight batch per coordinator.
+    for lane in sent {
+        if let Ok(result) = lane.results.recv() {
+            for (id, brain) in result.brains {
+                brains[id as usize] = Some(brain);
+            }
+            inputs.extend(result.inputs);
+        }
+    }
+    inputs.sort_unstable_by_key(|(id, _)| *id);
+    inputs
+}
+
 struct ThinkWorker {
     jobs: SyncSender<ThinkJob>,
     results: Receiver<ThinkResult>,
@@ -64,19 +158,25 @@ struct ThinkWorker {
 
 impl ThinkWorker {
     fn spawn() -> std::io::Result<Self> {
+        let count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(2).clamp(1, 4));
+        let lanes = (0..count)
+            .map(ThinkLane::spawn)
+            .collect::<std::io::Result<Vec<_>>>()?;
         let (jobs, rx) = sync_channel::<ThinkJob>(1);
         let (tx, results) = sync_channel(1);
         std::thread::Builder::new()
             .name("bot-think".into())
             .spawn(move || {
                 while let Ok(mut job) = rx.recv() {
-                    let inputs = think(&mut job.brains, &mut job.cache, &job.world);
+                    let tick = job.world.tick;
+                    let inputs = think_parallel(&lanes, &mut job.brains, job.world);
                     if tx
                         .send(ThinkResult {
                             brains: job.brains,
                             cache: job.cache,
                             inputs,
-                            tick: job.world.tick,
+                            tick,
                         })
                         .is_err()
                     {
