@@ -16,7 +16,10 @@ fn folder() -> PathBuf {
 }
 
 fn valid_image(path: &Path) -> Option<Vec<u8>> {
-    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
     if reader.into_dimensions().ok()? != (WIDTH, HEIGHT) {
         return None;
     }
@@ -86,7 +89,11 @@ impl Picker {
     }
 
     fn refresh(&mut self) {
-        self.preview = self.files.get(self.selected).and_then(|p| valid_image(p)).map(|p| texture(&p));
+        self.preview = self
+            .files
+            .get(self.selected)
+            .and_then(|p| valid_image(p))
+            .map(|p| texture(&p));
     }
 
     fn select(&mut self, index: usize) {
@@ -180,19 +187,53 @@ impl Picker {
         text("Banners", 10.0, 28.0, TextColour::Crimson);
         text("Preview (2x)", 300.0, 28.0, TextColour::Crimson);
         draw_rectangle(ox + 284.0, oy + 25.0, 1.0, 190.0, GRAY);
-        for (row, (i, path)) in self.files.iter().enumerate().skip(self.scroll).take(ROWS).enumerate() {
+        for (row, (i, path)) in self
+            .files
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(ROWS)
+            .enumerate()
+        {
             let y = 42.0 + row as f32 * 14.0;
             if i == self.selected {
-                draw_rectangle(ox + 8.0, oy + y - 1.0, 267.0, 14.0, Color::from_rgba(24, 57, 16, 255));
+                draw_rectangle(
+                    ox + 8.0,
+                    oy + y - 1.0,
+                    267.0,
+                    14.0,
+                    Color::from_rgba(24, 57, 16, 255),
+                );
             }
-            let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().take(32).collect();
-            text(&name, 10.0, y, if i == self.selected { TextColour::Yellow } else { TextColour::Green });
+            let name: String = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .chars()
+                .take(32)
+                .collect();
+            text(
+                &name,
+                10.0,
+                y,
+                if i == self.selected {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
         }
         if let Some(tex) = &self.preview {
-            draw_texture_ex(tex, ox + 340.0, oy + 70.0, WHITE, DrawTextureParams {
-                dest_size: Some(vec2(24.0, 16.0)),
-                ..Default::default()
-            });
+            draw_texture_ex(
+                tex,
+                ox + 340.0,
+                oy + 70.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(24.0, 16.0)),
+                    ..Default::default()
+                },
+            );
         }
         let status: String = self.status.chars().take(52).collect();
         text(&status, 10.0, 220.0, TextColour::White);

@@ -49,7 +49,7 @@ jobs:
       # Every push to main or the isolated freeze investigation also builds the downloadable zips (kept 30 days),
       # so Claude can hand them to the owner directly.
       - name: Build test zip
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/video-freeze-issue-investigation'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation'
         shell: bash
         run: |
           cargo build --release --bins
@@ -67,7 +67,7 @@ jobs:
           fi
           echo "ZIP=$dir" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/video-freeze-issue-investigation'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation'
         with:
           name: ${{ env.ZIP }}
           path: ${{ env.ZIP }}.zip

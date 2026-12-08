@@ -625,7 +625,8 @@ async fn main() {
         }
         // Keys that belong to the menus this frame (including the one that
         // closes them, e.g. a ship number) must not also reach chat.
-        let menu_had_keyboard = menu.selectable() || settings_was_open || banner_shortcut || banner.open;
+        let menu_had_keyboard =
+            menu.selectable() || settings_was_open || banner_shortcut || banner.open;
         let pad = |b: options::PadButton| pad_pressed.contains(&b);
         let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
         let menu_keys = ui::MenuKeys {
