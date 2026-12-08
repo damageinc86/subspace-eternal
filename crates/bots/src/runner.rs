@@ -40,17 +40,24 @@ impl ThinkWorker {
             .spawn(move || {
                 while let Ok(mut job) = rx.recv() {
                     let inputs = think(&mut job.brains, &mut job.cache, &job.world);
-                    if tx.send(ThinkResult {
-                        brains: job.brains,
-                        cache: job.cache,
-                        inputs,
-                        tick: job.world.tick,
-                    }).is_err() {
+                    if tx
+                        .send(ThinkResult {
+                            brains: job.brains,
+                            cache: job.cache,
+                            inputs,
+                            tick: job.world.tick,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
             })?;
-        Ok(Self { jobs, results, busy: false })
+        Ok(Self {
+            jobs,
+            results,
+            busy: false,
+        })
     }
 }
 
