@@ -882,6 +882,7 @@ async fn main() {
         } else {
             get_frame_time() as f64
         };
+        freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
         freeze_log.stage("simulation", game.tick);
         let ticks = game.advance(dt, input, pressed);
         freeze_log.stage("effects_audio", game.tick);

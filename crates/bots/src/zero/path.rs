@@ -567,6 +567,7 @@ pub fn find_path(
     to: Vector2f,
     frequency: u32,
 ) -> Path {
+    let mut timer = crate::perf::SearchTimer::new();
     let radius = graph.radius;
     let mut path = Path::default();
     let tp = |v: Vector2f| (fu16(v.x), fu16(v.y));
@@ -612,10 +613,12 @@ pub fn find_path(
     let mut expansions = 0;
     while !search.open.is_empty() {
         if expansions == MAX_SEARCH_EXPANSIONS {
+            timer.limited();
             search.open.clear();
             return Path::default();
         }
         expansions += 1;
+        timer.expanded(expansions);
         let node = search.pop() as usize;
         if node == gi {
             break;
