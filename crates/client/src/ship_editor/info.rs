@@ -86,6 +86,21 @@ pub fn group_of(section: &str) -> Group {
         .map_or(Group::Other, |(g, _)| *g)
 }
 
+/// The sub-headings of a ship section, in order ("Other" last, for keys
+/// the table doesn't know).
+pub const SHIP_HEADINGS: [&str; 10] = [
+    "Movement",
+    "Energy",
+    "Guns",
+    "Bombs and mines",
+    "Items",
+    "Toggles",
+    "Bounty and prizes",
+    "Turrets and attaching",
+    "Powerball",
+    "Other",
+];
+
 /// A known key.
 #[derive(Clone, Copy, Debug)]
 pub struct KeyInfo {
@@ -130,6 +145,13 @@ fn entry(section: &str, key: &str) -> Option<&'static Entry> {
     table::TABLE
         .iter()
         .find(|e| e.0.eq_ignore_ascii_case(section) && e.1.eq_ignore_ascii_case(key))
+}
+
+/// Where `key` of `section` comes in the table (ship rows are listed in the
+/// order the editor shows them).
+pub fn table_order(section: &str, key: &str) -> Option<usize> {
+    let found = entry(section, key)?;
+    table::TABLE.iter().position(|e| std::ptr::eq(e, found))
 }
 
 /// What the editor knows about `key` of `section`, if anything.
