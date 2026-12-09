@@ -107,6 +107,37 @@ impl TileMap {
         std::sync::Arc::ptr_eq(&self.tiles, &other.tiles)
     }
 
+    /// The map as `.lvl` tile records (no tileset picture): what
+    /// [`TileMap::from_lvl`] reads back into the same map.
+    pub fn to_lvl(&self) -> Vec<u8> {
+        let n = MAP_TILES as usize;
+        let mut covered = vec![false; n * n];
+        for o in &self.objects {
+            let size = object_size(o.id);
+            for y in o.y..(o.y + size).min(MAP_TILES) {
+                for x in o.x..(o.x + size).min(MAP_TILES) {
+                    covered[y as usize * n + x as usize] = true;
+                }
+            }
+        }
+        let record = |x: i64, y: i64, id: u8| {
+            ((x as u32 & 0xFFF) | ((y as u32 & 0xFFF) << 12) | ((id as u32) << 24)).to_le_bytes()
+        };
+        let mut out = Vec::new();
+        for y in 0..MAP_TILES {
+            for x in 0..MAP_TILES {
+                let id = self.get(x, y);
+                if id != 0 && !covered[y as usize * n + x as usize] {
+                    out.extend_from_slice(&record(x, y, id));
+                }
+            }
+        }
+        for o in &self.objects {
+            out.extend_from_slice(&record(o.x, o.y, o.id));
+        }
+        out
+    }
+
     /// A map with no tiles at all.
     pub fn empty() -> Self {
         Self {
@@ -227,6 +258,30 @@ impl TileMap {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn to_lvl_round_trips() {
+        let mut m = TileMap::empty();
+        m.set(0, 0, 1);
+        m.set(1023, 1023, 162);
+        m.set(10, 500, 171);
+        // A large asteroid written once, its 2x2 square filled on reading.
+        let mut bytes = m.to_lvl();
+        let rec = 300u32 | (400u32 << 12) | ((TILE_LARGE_ASTEROID as u32) << 24);
+        bytes.extend_from_slice(&rec.to_le_bytes());
+        let with_object = TileMap::from_lvl(&bytes).unwrap();
+        assert_eq!(TileMap::from_lvl(&m.to_lvl()).unwrap(), m);
+        assert_eq!(
+            TileMap::from_lvl(&with_object.to_lvl()).unwrap(),
+            with_object
+        );
+        assert_eq!(
+            with_object.to_lvl().len(),
+            4 * 4,
+            "3 tiles + 1 object record"
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -1025,3 +1025,71 @@ Done:
 Next:
 - Owner merges the pull request after looking it over.
 - Open question: none.
+
+## 2026-12-08 — Ship settings editor with a live arena (branch `ship-settings-live-arena`)
+
+Done:
+- Design and plan agreed with the owner (see "Ship settings editor with a
+  live arena" in `docs/DESIGN.md`), built task by task with tests:
+  text-preserving settings files, the reference table, `conf\` sets, damage
+  amounts on hit events, the preview map, the preview game, target ships,
+  the Engineering entry and set picker, the settings panel, and the game
+  screen integration. Checked by screenshots in a virtual display.
+- Fixed on the way: `?set` (and every editor edit) no longer resets a
+  zone's own team spawns.
+
+Next:
+- Owner reviews the branch and plays it (CI builds a test zip for it).
+- Owner reviews friendly names, headings and units in `info_table.rs`.
+
+Open questions:
+- None.
+
+### 2026-12-08 (later) — editor: sliders no longer wipe prizes; Esc + ship number picks the section
+
+- Bug (owner): dragging the multifire sliders flashed item icons and multifire
+  never stayed. Cause: every slider step restarted the ship (Ship::reset plus
+  tick-seeded random InitialBounty prizes), wiping prize pickups such as the
+  MultiFire capability. Fix: `Game::apply_start_value(kind, key)` changes only
+  the edited starting value or limit (item counts, energy, recharge, speed,
+  thrust, rotation, stealth/cloak/xradar/antiwarp status); everything else is
+  read live. Revert undoes the changed starting values the same way.
+  `restart_ships` removed. Test: `edits_keep_what_you_picked_up`.
+- Note for owner: as in Continuum, multifire itself only comes from the
+  MultiFire prize (greens/bounty); the MultiFire* settings tune it.
+- Esc + ship number (and the Ships menu) in the editor now opens that ship's
+  section (`ShipEditor::select_ship`). Test:
+  `esc_ship_number_opens_that_ships_settings`.
+- Open: owner hasn't chosen how to integrate the branch (merge / PR / keep).
+- Same day, after talking it through with the owner: editing a setting a
+  prize unlocks now gives that prize (`Game::grant_for_setting`,
+  `grant_for_arena_setting`; mapping in DESIGN.md "Live edits"). Test:
+  `editing_a_prize_setting_gives_that_prize`. Looked into how the Trench Wars
+  file "gives multifire at spawn": InitialBounty=3 + MultiFire weight 255,
+  ~88% of spawns (matches nullspace/zero; mervbot-trench gives no prizes).
+- Owner couldn't find Brick Span: it was there (Abilities - Brick) but
+  search only filtered the section list. Search now lists every matching
+  value from every section on the right, editable there (rows carry their
+  section; `set_value_in`). Test: `search_lists_every_match_on_the_right`.
+- Owner's "extreme games" set has no BrickSpan: we gave 1-tile bricks, ASSS
+  gives 10. Owner rule (now in CLAUDE.md): missing settings and all
+  behaviour default to SubSpace/Continuum unless deliberately customised.
+  Audited all ASSS server-side defaults the game reads; fixed BrickSpan,
+  BrickTime, FlagReward. Open: ASSS BrickMode defaults to "VIE" style; we
+  only do "lateral" (asked owner). Open: show settings a file lacks in the
+  editor (asked owner).
+- Owner approved: bricks follow ASSS BrickMode (VIE by default; ahead,
+  lateral, cage), CountBricksAsWalls. Tests in world.rs/settings.rs.
+- Owner approved: the editor lists settings a file lacks, dimmed with
+  "(not activated in this config yet)"; editing adds them. BrickMode is a
+  word setting cycled with - / +. Test:
+  `settings_the_file_lacks_are_listed_until_set`, `steps_cycle_brick_modes`.
+- Not yet: ASSS AntibrickwarpDistance (off by default).
+- 2026-12-09: Engineering label renamed "Ship/arena settings editor"
+  (owner): sets hold arena settings too, for `.arena` files and the future
+  server. Branch still awaiting the owner's merge/PR/keep choice.
+- 2026-12-09: unsaved-changes window enlarged (420x104, buttons 2x2 with
+  labels centred, 2 px outlines) and given "Save as (A)": names a new set,
+  Enter saves and leaves, Esc returns to the question. Tests:
+  `unsaved_prompt_buttons_fit_their_labels`,
+  `unsaved_prompt_save_as_names_a_new_set_then_leaves`.

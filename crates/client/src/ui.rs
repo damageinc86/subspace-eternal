@@ -120,6 +120,9 @@ pub enum Menu {
 pub enum BarMode {
     Game,
     Hangar,
+    /// The ship settings editor's arena: the game's bar without Options
+    /// (owner, 2026-12-08).
+    Editor,
 }
 
 /// The zones in the Zones list (the directory fills this in later).
@@ -269,6 +272,8 @@ fn slots(mode: BarMode) -> &'static [Slot] {
     match mode {
         BarMode::Game => &SLOTS,
         BarMode::Hangar => &HANGAR_SLOTS,
+        // Ships, Arenas, Zones, To Hangar.
+        BarMode::Editor => &SLOTS[..4],
     }
 }
 
@@ -301,6 +306,15 @@ pub struct BarState {
 }
 
 impl BarState {
+    /// How far the bar sits left of centre: the game's bar is wider on the
+    /// right (Options); the hangar's and the editor's are centred.
+    pub(crate) fn shift(&self) -> f32 {
+        match self.mode {
+            BarMode::Game => BAR_SHIFT,
+            BarMode::Hangar | BarMode::Editor => 0.0,
+        }
+    }
+
     pub fn new(mode: BarMode) -> Self {
         Self {
             open: None,
@@ -519,13 +533,6 @@ impl MenuBar {
         self.state.held = None;
     }
 
-    fn shift(&self) -> f32 {
-        match self.mode {
-            BarMode::Game => BAR_SHIFT,
-            BarMode::Hangar => 0.0,
-        }
-    }
-
     fn button_rect(&self, slot: &Slot) -> Rect {
         let x = (view::ui_w() / 2.0 + self.shift() + slot.left).round();
         let y = view::ui_h() - BOTTOM_GAP - BUTTON_H;
@@ -603,7 +610,7 @@ impl MenuBar {
 
     pub fn update(&mut self, k: MenuKeys) -> Option<Action> {
         let mut action = self.state.keys(k);
-        if self.mode == BarMode::Game && self.open.is_some() && action.is_none() {
+        if self.mode != BarMode::Hangar && self.open.is_some() && action.is_none() {
             const SHIP_KEYS: [KeyCode; 9] = [
                 KeyCode::Key1,
                 KeyCode::Key2,
@@ -635,7 +642,7 @@ impl MenuBar {
                     self.open_menu(menu);
                 }
             }
-            if is_key_pressed(KeyCode::O) {
+            if is_key_pressed(KeyCode::O) && self.mode == BarMode::Game {
                 action = Some(Action::OpenSettings);
             }
             if action.is_some() {
@@ -966,6 +973,30 @@ mod tests {
         let game: Vec<Menu> = slots(BarMode::Game).iter().map(|s| s.menu).collect();
         assert_eq!(game.len(), 5);
         assert!(!game.contains(&Menu::LocalVs));
+    }
+
+    #[test]
+    fn editor_bar_has_no_options() {
+        // Owner, 2026-12-08: the ship settings editor's bar.
+        let menus: Vec<Menu> = slots(BarMode::Editor).iter().map(|s| s.menu).collect();
+        assert_eq!(
+            menus,
+            [Menu::Ships, Menu::Arenas, Menu::Zones, Menu::Hangar]
+        );
+        // Centred: as far right of the middle as it starts left of it.
+        let s = slots(BarMode::Editor);
+        let (left, right) = (s[0].left, s[3].left + s[3].width);
+        assert_eq!(BarState::new(BarMode::Editor).shift() + left, -right);
+        // Arrowing along it never reaches Options.
+        let mut b = BarState::new(BarMode::Editor);
+        b.open = Some(Menu::Hangar);
+        for _ in 0..3 {
+            let a = b.keys(MenuKeys {
+                right: true,
+                ..Default::default()
+            });
+            assert_ne!(a, Some(Action::OpenSettings));
+        }
     }
 
     #[test]

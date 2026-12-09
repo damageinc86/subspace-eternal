@@ -1,0 +1,886 @@
+//! The ship settings editor's panel, where the F2 roster normally sits:
+//! a top strip (set name, Targets, Revert, Save, Save as, Exit), the
+//! section list with a search box on the left, and the chosen section's
+//! values on the right (friendly name with the key underneath, slider,
+//! number box with - / + and unit). Look: the owner's screenshot in the
+//! game's menu theme.
+//!
+//! Layout and hit-testing are plain functions of the panel's size, so they
+//! can be tested without a window.
+
+use super::targets::TargetMode;
+use super::{Field, Prompt, Row, ShipEditor, ValueId};
+use crate::game::Game;
+
+/// What the game must do after the panel's input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelAction {
+    None,
+    /// Leave the editor (nothing unsaved, or just saved).
+    Exit,
+    /// Leave the editor, dropping unsaved edits.
+    ExitDiscard,
+}
+
+pub const TOP: f32 = 44.0;
+pub const SECTIONS_W: f32 = 200.0;
+pub const SECTION_ROW_H: f32 = 14.0;
+pub const SEARCH_H: f32 = 18.0;
+pub const HEADING_H: f32 = 18.0;
+pub const VALUE_H: f32 = 28.0;
+/// The extra line under a value the file doesn't contain yet.
+pub const NOTE_H: f32 = 12.0;
+/// Said under a value the file doesn't contain yet (owner, 2026-12-08).
+pub const MISSING_NOTE: &str = "(not activated in this config yet)";
+/// From the right edge of the values column.
+const BOX_W: f32 = 64.0;
+const STEP_W: f32 = 14.0;
+const NAME_W: f32 = 170.0;
+
+/// The panel's size on the UI layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The unsaved-changes question's buttons, two to a row (owner,
+/// 2026-12-09: bigger, and with Save as).
+pub const PROMPT_BUTTONS: [(&str, Hit); 4] = [
+    ("Save (S)", Hit::PromptSave),
+    ("Save as (A)", Hit::PromptSaveAs),
+    ("Discard (D)", Hit::PromptDiscard),
+    ("Cancel (Esc)", Hit::PromptCancel),
+];
+
+/// Something under the mouse.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Mode(TargetMode),
+    Revert,
+    Save,
+    SaveAs,
+    Exit,
+    Search,
+    /// A section-list row: the section's index in the file.
+    Section(usize),
+    /// A value's number box, its -/+ step, or its slider at `fraction`
+    /// (0.0 left .. 1.0 right).
+    ValueBox(ValueId),
+    Step(ValueId, i64),
+    Slider(ValueId, f32),
+    PromptSave,
+    PromptSaveAs,
+    PromptDiscard,
+    PromptCancel,
+}
+
+const MODE_X: f32 = 8.0;
+const MODE_W: [f32; 3] = [48.0, 96.0, 40.0];
+const BUTTONS: [(&str, f32); 4] = [
+    ("Revert", 56.0),
+    ("Save", 40.0),
+    ("Save as", 64.0),
+    ("Exit", 40.0),
+];
+
+impl Layout {
+    /// The top strip's buttons: (hit, x, y, w, label).
+    pub fn buttons(&self) -> Vec<(Hit, f32, f32, f32, &'static str)> {
+        let mut out = Vec::new();
+        let mut x = MODE_X + 64.0;
+        for (i, m) in TargetMode::ALL.into_iter().enumerate() {
+            out.push((Hit::Mode(m), x, 22.0, MODE_W[i], m.label()));
+            x += MODE_W[i] + 4.0;
+        }
+        let mut x = self.w - 8.0;
+        for (label, w) in BUTTONS.iter().rev() {
+            x -= w;
+            let hit = match *label {
+                "Revert" => Hit::Revert,
+                "Save" => Hit::Save,
+                "Save as" => Hit::SaveAs,
+                _ => Hit::Exit,
+            };
+            out.push((hit, x, 4.0, *w, label));
+            x -= 4.0;
+        }
+        out
+    }
+
+    /// The values column: x and width.
+    pub fn values_x(&self) -> f32 {
+        SECTIONS_W + 8.0
+    }
+
+    pub fn values_w(&self) -> f32 {
+        self.w - self.values_x() - 8.0
+    }
+
+    /// The slider track: x and width (between the name and the box).
+    pub fn slider(&self) -> (f32, f32) {
+        let x = self.values_x() + NAME_W;
+        (
+            x,
+            (self.values_w() - NAME_W - BOX_W - 2.0 * STEP_W - 12.0).max(20.0),
+        )
+    }
+
+    /// The number box's x.
+    pub fn box_x(&self) -> f32 {
+        self.values_x() + self.values_w() - BOX_W - 2.0 * STEP_W
+    }
+
+    /// Section-list rows that fit.
+    pub fn section_rows(&self) -> usize {
+        ((self.h - TOP - SEARCH_H - 12.0) / SECTION_ROW_H).max(1.0) as usize
+    }
+
+    /// The prompt box: x, y, w, h.
+    pub fn prompt(&self) -> (f32, f32, f32, f32) {
+        // Wide and tall enough for its buttons' labels (owner, 2026-12-09).
+        let (w, h) = (420.0_f32.min(self.w - 20.0), 104.0);
+        (
+            ((self.w - w) / 2.0).floor(),
+            ((self.h - h) / 2.0).floor(),
+            w,
+            h,
+        )
+    }
+
+    /// Button `i` of the unsaved-changes question, two to a row:
+    /// (x, y, w, h).
+    pub fn prompt_button(&self, i: usize) -> (f32, f32, f32, f32) {
+        const MARGIN: f32 = 10.0;
+        const GAP: f32 = 8.0;
+        const H: f32 = 24.0;
+        let (px, py, pw, ph) = self.prompt();
+        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+        let bw = ((pw - 2.0 * MARGIN - GAP) / 2.0).floor();
+        let top = py + ph - MARGIN - 2.0 * H - GAP;
+        (px + MARGIN + col * (bw + GAP), top + row * (H + GAP), bw, H)
+    }
+
+    /// Value rows from `scroll` with their y, as far as they fit.
+    pub fn place_rows(&self, rows: &[Row], scroll: usize) -> Vec<(f32, usize)> {
+        let mut y = TOP + 4.0;
+        let mut out = Vec::new();
+        for (i, r) in rows.iter().enumerate().skip(scroll) {
+            let h = match r {
+                Row::Heading(_) => HEADING_H,
+                Row::Value { missing: true, .. } => VALUE_H + NOTE_H,
+                Row::Value { .. } => VALUE_H,
+            };
+            if y + h > self.h - 4.0 {
+                break;
+            }
+            out.push((y, i));
+            y += h;
+        }
+        out
+    }
+
+    /// What is at `(x, y)` (panel coordinates).
+    pub fn hit(&self, ed: &ShipEditor, x: f32, y: f32) -> Option<Hit> {
+        if ed.prompt.is_some() {
+            return PROMPT_BUTTONS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (bx, by, bw, bh) = self.prompt_button(*i);
+                    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+                })
+                .map(|(_, (_, hit))| hit.clone());
+        }
+        for (hit, bx, by, bw, _) in self.buttons() {
+            if (bx..bx + bw).contains(&x) && (by..by + 14.0).contains(&y) {
+                return Some(hit);
+            }
+        }
+        if y < TOP || x < 0.0 || x > self.w {
+            return None;
+        }
+        if x < SECTIONS_W {
+            if y < TOP + SEARCH_H {
+                return Some(Hit::Search);
+            }
+            let i = ((y - TOP - SEARCH_H - 4.0) / SECTION_ROW_H).floor();
+            if i < 0.0 {
+                return None;
+            }
+            let shown: Vec<_> = ed
+                .section_list()
+                .into_iter()
+                .filter(|r| r.matches)
+                .collect();
+            return shown
+                .get(ed.section_scroll + i as usize)
+                .map(|r| Hit::Section(r.index));
+        }
+        let rows = ed.rows();
+        for (ry, i) in self.place_rows(&rows, ed.scroll) {
+            let Row::Value {
+                section,
+                key,
+                slider,
+                ..
+            } = &rows[i]
+            else {
+                continue;
+            };
+            let id = || (section.clone(), key.clone());
+            if !(ry..ry + VALUE_H).contains(&y) {
+                continue;
+            }
+            let bx = self.box_x();
+            if (bx..bx + BOX_W).contains(&x) {
+                return Some(Hit::ValueBox(id()));
+            }
+            if (bx + BOX_W..bx + BOX_W + STEP_W).contains(&x) {
+                return Some(Hit::Step(id(), -1));
+            }
+            if (bx + BOX_W + STEP_W..bx + BOX_W + 2.0 * STEP_W).contains(&x) {
+                return Some(Hit::Step(id(), 1));
+            }
+            let (sx, sw) = self.slider();
+            if slider.is_some() && (sx - 4.0..sx + sw + 4.0).contains(&x) {
+                return Some(Hit::Slider(id(), ((x - sx) / sw).clamp(0.0, 1.0)));
+            }
+            return None;
+        }
+        None
+    }
+}
+
+/// A slider position as a value in `range`.
+pub fn slider_value(range: (i32, i32), fraction: f32) -> i64 {
+    let (lo, hi) = (range.0 as f64, range.1 as f64);
+    (lo + (hi - lo) * fraction.clamp(0.0, 1.0) as f64).round() as i64
+}
+
+/// The shown value row for `id`.
+fn row_of(ed: &ShipEditor, id: &ValueId) -> Option<Row> {
+    ed.rows()
+        .into_iter()
+        .find(|r| matches!(r, Row::Value { section, key, .. } if *section == id.0 && *key == id.1))
+}
+
+/// Act on a click on `hit` (`held`: the button is still down, for slider
+/// drags).
+pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
+    ed.status = None;
+    if !matches!(hit, Hit::Search | Hit::ValueBox(_) | Hit::SaveAs) {
+        ed.typing = None;
+    }
+    match hit {
+        Hit::Mode(m) => ed.targets.set_mode(game, m),
+        Hit::Revert => ed.revert(game),
+        Hit::Save => {
+            let _ = ed.save();
+        }
+        Hit::SaveAs => ed.typing = Some(Field::SaveAs(String::new())),
+        Hit::Exit => {
+            if ed.request_leave() {
+                return PanelAction::Exit;
+            }
+        }
+        Hit::Search => ed.typing = Some(Field::Search),
+        Hit::Section(i) => ed.select_section(game, i),
+        Hit::ValueBox(id) => {
+            // Typing replaces the value (shown dimmed until then).
+            if row_of(ed, &id).is_some() {
+                ed.typing = Some(Field::Value(id, String::new()));
+            }
+        }
+        Hit::Step(id, d) => {
+            if let Some(Row::Value { value, .. }) = row_of(ed, &id) {
+                if let Some(words) = super::info::choices(&id.0, &id.1) {
+                    // A word setting: the next or previous choice.
+                    let at = words
+                        .iter()
+                        .position(|w| w.eq_ignore_ascii_case(value.trim()))
+                        .unwrap_or(0) as i64;
+                    let next = (at + d).rem_euclid(words.len() as i64) as usize;
+                    let _ = ed.set_value_in(game, &id.0, &id.1, words[next]);
+                } else if let Ok(n) = value.trim().parse::<i64>() {
+                    let _ = ed.set_value_in(game, &id.0, &id.1, &(n + d).to_string());
+                }
+            }
+        }
+        Hit::Slider(id, f) => {
+            if let Some(Row::Value {
+                slider: Some(range),
+                ..
+            }) = row_of(ed, &id)
+            {
+                let _ = ed.set_value_in(game, &id.0, &id.1, &slider_value(range, f).to_string());
+                ed.drag = Some(id);
+            }
+        }
+        Hit::PromptSave => {
+            if ed.save().is_ok() {
+                ed.prompt = None;
+                return PanelAction::Exit;
+            }
+            ed.prompt = None;
+        }
+        Hit::PromptSaveAs => {
+            // Name a new set; Enter saves it and leaves, Esc comes back.
+            ed.prompt = None;
+            ed.typing = Some(Field::SaveAs(String::new()));
+            ed.leave_after_save_as = true;
+        }
+        Hit::PromptDiscard => {
+            ed.prompt = None;
+            return PanelAction::ExitDiscard;
+        }
+        Hit::PromptCancel => ed.prompt = None,
+    }
+    PanelAction::None
+}
+
+/// Keys while typing: `typed` characters, Backspace, Enter (commit), Esc
+/// (cancel). `Exit` when a Save as chosen on leaving has saved.
+pub fn type_keys(
+    ed: &mut ShipEditor,
+    game: &mut Game,
+    typed: &[char],
+    backspace: bool,
+    enter: bool,
+    escape: bool,
+) -> PanelAction {
+    let Some(field) = ed.typing.as_mut() else {
+        return PanelAction::None;
+    };
+    let text = match field {
+        Field::Search => &mut ed.search,
+        Field::Value(_, t) | Field::SaveAs(t) => t,
+    };
+    for &c in typed {
+        if !c.is_control() && text.chars().count() < 80 {
+            text.push(c);
+        }
+    }
+    if backspace {
+        text.pop();
+    }
+    if matches!(field, Field::Search) {
+        ed.section_scroll = 0;
+        ed.scroll = 0;
+    }
+    let leaving = std::mem::take(&mut ed.leave_after_save_as);
+    if escape {
+        ed.typing = None;
+        if leaving {
+            // Back to the unsaved-changes question.
+            ed.prompt = Some(Prompt::Unsaved);
+        }
+    } else if enter {
+        match ed.typing.take() {
+            Some(Field::Value(id, t)) if !t.is_empty() => {
+                if let Err(e) = ed.set_value_in(game, &id.0, &id.1, &t) {
+                    ed.status = Some(e);
+                }
+            }
+            Some(Field::SaveAs(name)) => {
+                let saved = ed.save_as(&name).is_ok();
+                if leaving {
+                    if saved {
+                        return PanelAction::Exit;
+                    }
+                    // A bad name: the reason shows; ask again.
+                    ed.prompt = Some(Prompt::Unsaved);
+                }
+            }
+            _ => {}
+        }
+    } else {
+        ed.leave_after_save_as = leaving;
+    }
+    PanelAction::None
+}
+
+/// Keys while the unsaved-changes prompt is open: S save, A save as,
+/// D discard, Esc cancel.
+pub fn prompt_keys(
+    ed: &mut ShipEditor,
+    game: &mut Game,
+    s: bool,
+    a: bool,
+    d: bool,
+    esc: bool,
+) -> PanelAction {
+    if ed.prompt != Some(Prompt::Unsaved) {
+        return PanelAction::None;
+    }
+    let hit = if s {
+        Hit::PromptSave
+    } else if a {
+        Hit::PromptSaveAs
+    } else if d {
+        Hit::PromptDiscard
+    } else if esc {
+        Hit::PromptCancel
+    } else {
+        return PanelAction::None;
+    };
+    apply(ed, game, hit)
+}
+
+/// Draw the panel at the UI layer's top-left, `layout` big.
+pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
+    use crate::ui::TextColour;
+    use macroquad::prelude::*;
+    let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, x, y, c);
+    let line_c = Color::from_rgba(132, 132, 132, 255);
+    let hl = Color::from_rgba(24, 57, 16, 255);
+    let field_bg = Color::from_rgba(18, 22, 28, 255);
+    let accent = Color::from_rgba(70, 160, 80, 255);
+    let (w, h) = (layout.w, layout.h);
+    draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(6, 10, 14, 255));
+    crate::ui::tube_frame(Rect::new(0.0, 0.0, w, h), Color::from_rgba(0, 0, 0, 0));
+
+    // Top strip.
+    let dirty = if ed.dirty() { " *" } else { "" };
+    text(&format!("{}{dirty}", ed.name), 8.0, 6.0, TextColour::Yellow);
+    text("Targets:", MODE_X, 24.0, TextColour::Green);
+    for (hit, x, y, bw, label) in layout.buttons() {
+        let on = matches!(hit, Hit::Mode(m) if m == ed.targets.mode());
+        draw_rectangle(x, y - 2.0, bw, 14.0, if on { hl } else { field_bg });
+        draw_rectangle_lines(x, y - 2.0, bw, 14.0, 1.0, line_c);
+        let tx = x + ((bw - label.len() as f32 * 8.0) / 2.0).floor();
+        text(
+            label,
+            tx,
+            y,
+            if on {
+                TextColour::Yellow
+            } else {
+                TextColour::White
+            },
+        );
+    }
+    if let Some(s) = &ed.status {
+        let x = layout
+            .buttons()
+            .iter()
+            .map(|b| b.1 + b.3)
+            .fold(0.0, f32::max)
+            + 8.0;
+        let room = ((w - x - 8.0) / 8.0).max(0.0) as usize;
+        if room > 4 && x < w {
+            text(
+                &s.chars().take(room).collect::<String>(),
+                x,
+                24.0,
+                TextColour::Green,
+            );
+        }
+    }
+    draw_rectangle(4.0, TOP - 4.0, w - 8.0, 1.0, line_c);
+
+    // Sections.
+    let searching = ed.typing == Some(Field::Search);
+    draw_rectangle(6.0, TOP, SECTIONS_W - 10.0, SEARCH_H - 4.0, field_bg);
+    if ed.search.is_empty() && !searching {
+        text("Search...", 10.0, TOP + 1.0, TextColour::Green);
+    } else {
+        let cursor = if searching { "_" } else { "" };
+        text(
+            &format!("{}{cursor}", ed.search),
+            10.0,
+            TOP + 1.0,
+            TextColour::Yellow,
+        );
+    }
+    let shown: Vec<_> = ed
+        .section_list()
+        .into_iter()
+        .filter(|r| r.matches)
+        .collect();
+    for (n, r) in shown
+        .iter()
+        .skip(ed.section_scroll)
+        .take(layout.section_rows())
+        .enumerate()
+    {
+        let y = TOP + SEARCH_H + 4.0 + n as f32 * SECTION_ROW_H;
+        if r.index == ed.section {
+            draw_rectangle(4.0, y - 2.0, SECTIONS_W - 6.0, SECTION_ROW_H, accent);
+        }
+        let label: String = r
+            .label
+            .chars()
+            .take(((SECTIONS_W - 12.0) / 8.0) as usize)
+            .collect();
+        let c = if r.index == ed.section {
+            TextColour::White
+        } else {
+            TextColour::Green
+        };
+        text(&label, 8.0, y, c);
+    }
+    draw_rectangle(SECTIONS_W, TOP, 1.0, h - TOP - 4.0, line_c);
+
+    // Values.
+    let rows = ed.rows();
+    let (sx, sw) = layout.slider();
+    let bx = layout.box_x();
+    let vx = layout.values_x();
+    let mut hover_saved: Option<(String, f32, f32)> = None;
+    for (y, i) in layout.place_rows(&rows, ed.scroll) {
+        match &rows[i] {
+            Row::Heading(t) => {
+                text(&t.to_uppercase(), vx, y + 4.0, TextColour::Crimson);
+            }
+            Row::Value {
+                section,
+                key,
+                friendly,
+                value,
+                unit,
+                slider,
+                changed,
+                missing,
+                saved,
+            } => {
+                // Settings the file lacks are dimmed (owner, 2026-12-08).
+                let this = |k: &ValueId| k.0 == *section && k.1 == *key;
+                let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
+                let alpha = if *missing && !editing { 0.45 } else { 1.0 };
+                let text =
+                    |s: &str, x: f32, y: f32, c: TextColour| font.draw_faded(s, x, y, c, alpha);
+                let name_c = if *changed {
+                    TextColour::Yellow
+                } else {
+                    TextColour::White
+                };
+                let max = (NAME_W / 8.0) as usize - 1;
+                text(
+                    &friendly.chars().take(max).collect::<String>(),
+                    vx,
+                    y + 2.0,
+                    name_c,
+                );
+                text(
+                    &key.chars().take(max).collect::<String>(),
+                    vx,
+                    y + 14.0,
+                    TextColour::Green,
+                );
+                if let (Some((lo, hi)), Ok(n)) = (slider, value.trim().parse::<f32>()) {
+                    let f = if hi > lo {
+                        ((n - *lo as f32) / (*hi - *lo) as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    draw_rectangle(sx, y + 9.0, sw, 3.0, field_bg);
+                    draw_rectangle(sx, y + 9.0, sw * f, 3.0, accent);
+                    draw_circle(sx + sw * f, y + 10.5, 4.5, LIGHTGRAY);
+                }
+                draw_rectangle(bx, y + 2.0, BOX_W, 16.0, field_bg);
+                draw_rectangle_lines(
+                    bx,
+                    y + 2.0,
+                    BOX_W,
+                    16.0,
+                    1.0,
+                    if editing { accent } else { line_c },
+                );
+                let (shown, colour) = match &ed.typing {
+                    Some(Field::Value(k, t)) if this(k) && t.is_empty() => {
+                        (format!("{value}_"), TextColour::Green)
+                    }
+                    Some(Field::Value(k, t)) if this(k) => (format!("{t}_"), TextColour::Yellow),
+                    _ => (value.clone(), name_c),
+                };
+                let fit = (BOX_W / 8.0) as usize - 1;
+                // While typing, the end shows; otherwise the start.
+                let shown = if editing {
+                    shown
+                } else {
+                    shown.chars().take(fit).collect()
+                };
+                let tail: String = shown
+                    .chars()
+                    .rev()
+                    .take(fit)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                text(&tail, bx + 4.0, y + 4.0, colour);
+                text("-", bx + BOX_W + 3.0, y + 4.0, TextColour::Green);
+                text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
+                let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
+                text(&unit, bx, y + 18.0, TextColour::Green);
+                if *missing {
+                    let fit = ((w - vx) / 8.0) as usize;
+                    let note: String = MISSING_NOTE.chars().take(fit).collect();
+                    text(&note, vx, y + VALUE_H - 2.0, TextColour::White);
+                }
+                if *changed && (y..y + VALUE_H).contains(&mouse.1) && mouse.0 > vx && mouse.0 < w {
+                    hover_saved = Some((saved.clone().unwrap_or_default(), mouse.0, y));
+                }
+            }
+        }
+    }
+    if let Some((s, x, y)) = hover_saved {
+        let t = format!("Saved: {s}");
+        let tw = t.len() as f32 * 8.0 + 8.0;
+        let x = x.min(w - tw - 4.0);
+        draw_rectangle(x, y - 16.0, tw, 14.0, BLACK);
+        draw_rectangle_lines(x, y - 16.0, tw, 14.0, 1.0, line_c);
+        text(&t, x + 4.0, y - 15.0, TextColour::White);
+    }
+
+    if let Some(Field::SaveAs(name)) = &ed.typing {
+        let (px, py, pw, ph) = layout.prompt();
+        draw_rectangle(px, py, pw, ph, BLACK);
+        crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
+        text(
+            "Save as (new set name):",
+            px + 10.0,
+            py + 10.0,
+            TextColour::Green,
+        );
+        text(
+            &format!("{name}_"),
+            px + 10.0,
+            py + 28.0,
+            TextColour::Yellow,
+        );
+        text(
+            "Enter: save   Esc: cancel",
+            px + 10.0,
+            py + 48.0,
+            TextColour::Green,
+        );
+    }
+    if ed.prompt == Some(Prompt::Unsaved) {
+        let (px, py, pw, ph) = layout.prompt();
+        draw_rectangle(px, py, pw, ph, BLACK);
+        crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
+        text(
+            "You have unsaved changes.",
+            px + 10.0,
+            py + 10.0,
+            TextColour::Yellow,
+        );
+        for (i, (label, _)) in PROMPT_BUTTONS.iter().enumerate() {
+            let (bx, by, bw, bh) = layout.prompt_button(i);
+            // 2 px: a 1 px line can vanish when the UI is scaled.
+            draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
+            let tx = (bx + (bw - label.len() as f32 * 8.0) / 2.0).floor();
+            text(
+                label,
+                tx,
+                (by + (bh - 12.0) / 2.0).floor(),
+                TextColour::White,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jav(key: &str) -> ValueId {
+        ("Javelin".to_owned(), key.to_owned())
+    }
+    use sim::settings::ShipKind;
+
+    const SVS: &str = include_str!("../../../../assets/ships/svs.conf");
+
+    fn open(name: &str) -> (Game, ShipEditor) {
+        let d = std::env::temp_dir().join(format!("ssr-panel-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let file = super::super::sets::create(&d, "t", SVS).unwrap();
+        let doc = super::super::sets::read(&file).unwrap();
+        let mut g = Game::preview(SVS, ShipKind::Warbird);
+        let ed = ShipEditor::open("t".into(), file, doc, &mut g);
+        (g, ed)
+    }
+
+    const L: Layout = Layout { w: 600.0, h: 640.0 };
+
+    #[test]
+    fn buttons_are_found() {
+        let (mut g, mut ed) = open("buttons");
+        let b = L.buttons();
+        let (_, x, y, w, _) = b
+            .iter()
+            .find(|b| b.0 == Hit::Mode(TargetMode::Bots))
+            .unwrap();
+        let hit = L.hit(&ed, x + w / 2.0, *y + 4.0).unwrap();
+        assert_eq!(hit, Hit::Mode(TargetMode::Bots));
+        apply(&mut ed, &mut g, hit);
+        assert_eq!(ed.targets.mode(), TargetMode::Bots);
+        let (_, x, y, _, _) = b.iter().find(|b| b.0 == Hit::Exit).unwrap();
+        assert_eq!(L.hit(&ed, x + 2.0, *y + 2.0), Some(Hit::Exit));
+        assert!(
+            b.iter().all(|b| b.1 >= 0.0 && b.1 + b.3 <= L.w),
+            "buttons fit"
+        );
+    }
+
+    #[test]
+    fn sections_and_values_are_found() {
+        let (mut g, mut ed) = open("rows");
+        // Second shown section row: Javelin.
+        let y = TOP + SEARCH_H + 4.0 + SECTION_ROW_H + 2.0;
+        let hit = L.hit(&ed, 20.0, y).unwrap();
+        apply(&mut ed, &mut g, hit);
+        assert_eq!(ed.section_name(), "Javelin");
+        // First value row (after the Movement heading): Top Speed's box.
+        let rows = ed.rows();
+        let (vy, i) = L.place_rows(&rows, 0)[1];
+        assert!(matches!(&rows[i], Row::Value { key, .. } if key == "MaximumSpeed"));
+        let hit = L.hit(&ed, L.box_x() + 4.0, vy + 6.0).unwrap();
+        assert_eq!(hit, Hit::ValueBox(jav("MaximumSpeed")));
+        apply(&mut ed, &mut g, hit);
+        // Type a new value: Backspace everything, then 4000, Enter.
+        for _ in 0..10 {
+            type_keys(&mut ed, &mut g, &[], true, false, false);
+        }
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4000"));
+        assert_eq!(g.world.ships[ShipKind::Javelin.index()].maximum_speed, 4000);
+        // The + step.
+        let hit = L
+            .hit(&ed, L.box_x() + BOX_W + STEP_W + 4.0, vy + 6.0)
+            .unwrap();
+        apply(&mut ed, &mut g, hit);
+        assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4001"));
+        let hit = L.hit(&ed, L.box_x() + BOX_W + 4.0, vy + 6.0).unwrap();
+        apply(&mut ed, &mut g, hit);
+        apply(&mut ed, &mut g, Hit::Step(jav("MaximumSpeed"), -1));
+        assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("3999"));
+        // The slider's left end.
+        let (sx, _) = L.slider();
+        let hit = L.hit(&ed, sx, vy + 10.0).unwrap();
+        apply(&mut ed, &mut g, hit);
+        assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("0"));
+        assert_eq!(ed.drag, Some(jav("MaximumSpeed")));
+    }
+
+    #[test]
+    fn exit_with_changes_prompts_then_discards() {
+        let (mut g, mut ed) = open("exit");
+        ed.set_value(&mut g, "MaximumSpeed", "4000").unwrap();
+        assert_eq!(apply(&mut ed, &mut g, Hit::Exit), PanelAction::None);
+        assert_eq!(ed.prompt, Some(Prompt::Unsaved));
+        assert_eq!(
+            prompt_keys(&mut ed, &mut g, false, false, false, true),
+            PanelAction::None
+        );
+        assert_eq!(ed.prompt, None);
+        apply(&mut ed, &mut g, Hit::Exit);
+        let (bx, by, bw, bh) = L.prompt_button(2);
+        let hit = L.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(hit, Hit::PromptDiscard);
+        assert_eq!(apply(&mut ed, &mut g, hit), PanelAction::ExitDiscard);
+    }
+
+    #[test]
+    fn unsaved_prompt_buttons_fit_their_labels() {
+        // Owner, 2026-12-09: the labels spilled out of their buttons.
+        let (mut g, mut ed) = open("prompt-fit");
+        ed.set_value(&mut g, "MaximumSpeed", "5000").unwrap();
+        apply(&mut ed, &mut g, Hit::Exit);
+        for layout in [
+            Layout { w: 420.0, h: 480.0 },
+            L,
+            Layout { w: 760.0, h: 900.0 },
+        ] {
+            let (px, py, pw, ph) = layout.prompt();
+            assert!(px >= 0.0 && px + pw <= layout.w, "window inside the panel");
+            assert!(pw >= 2.0 * 10.0 + "You have unsaved changes.".len() as f32 * 8.0);
+            for (i, (label, want)) in PROMPT_BUTTONS.iter().enumerate() {
+                let (bx, by, bw, bh) = layout.prompt_button(i);
+                assert!(bx >= px && bx + bw <= px + pw && by + bh <= py + ph);
+                assert!(label.len() as f32 * 8.0 + 8.0 <= bw, "{label} fits");
+                assert!(bh >= 12.0 + 6.0, "{label} fits in height");
+                let hit = layout.hit(&ed, bx + 2.0, by + bh / 2.0);
+                assert_eq!(hit.as_ref(), Some(want), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn unsaved_prompt_save_as_names_a_new_set_then_leaves() {
+        // Owner, 2026-12-09: the unsaved-changes window offers Save as.
+        let (mut g, mut ed) = open("prompt-save-as");
+        ed.set_value(&mut g, "MaximumSpeed", "5000").unwrap();
+        apply(&mut ed, &mut g, Hit::Exit);
+        // A opens the name box; Esc goes back to the question.
+        assert_eq!(
+            prompt_keys(&mut ed, &mut g, false, true, false, false),
+            PanelAction::None
+        );
+        assert!(matches!(ed.typing, Some(Field::SaveAs(_))));
+        assert_eq!(ed.prompt, None);
+        assert_eq!(
+            type_keys(&mut ed, &mut g, &[], false, false, true),
+            PanelAction::None
+        );
+        assert_eq!(ed.prompt, Some(Prompt::Unsaved));
+        // The button does the same; a name and Enter saves and leaves.
+        assert_eq!(apply(&mut ed, &mut g, Hit::PromptSaveAs), PanelAction::None);
+        let typed: Vec<char> = "fast-wb".chars().collect();
+        type_keys(&mut ed, &mut g, &typed, false, false, false);
+        assert_eq!(
+            type_keys(&mut ed, &mut g, &[], false, true, false),
+            PanelAction::Exit
+        );
+        assert_eq!(ed.name, "fast-wb");
+        assert!(ed.file.exists());
+        assert!(!ed.dirty());
+    }
+
+    #[test]
+    fn typing_replaces_the_value() {
+        let (mut g, mut ed) = open("replace");
+        apply(
+            &mut ed,
+            &mut g,
+            Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
+        );
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
+        // Enter on an untouched box changes nothing.
+        apply(
+            &mut ed,
+            &mut g,
+            Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
+        );
+        type_keys(&mut ed, &mut g, &[], false, true, false);
+        assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
+        assert!(ed.status.is_none(), "{:?}", ed.status);
+    }
+
+    #[test]
+    fn steps_cycle_brick_modes() {
+        let (mut g, mut ed) = open("modes");
+        let brick = ed.sections.iter().position(|s| s == "Brick").unwrap();
+        ed.select_section(&mut g, brick);
+        let id = ("Brick".to_owned(), "BrickMode".to_owned());
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), 1));
+        assert_eq!(ed.doc.get("Brick", "BrickMode"), Some("BRICK_AHEAD"));
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), -1));
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), -1));
+        assert_eq!(ed.doc.get("Brick", "BrickMode"), Some("BRICK_CAGE"));
+        assert_eq!(
+            g.world.arena.weapons.brick_mode,
+            sim::settings::BrickMode::Cage
+        );
+    }
+
+    #[test]
+    fn slider_values() {
+        assert_eq!(slider_value((0, 8000), 0.5), 4000);
+        assert_eq!(slider_value((-100, 100), 0.0), -100);
+        assert_eq!(slider_value((0, 10), 2.0), 10);
+    }
+}

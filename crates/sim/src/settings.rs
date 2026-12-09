@@ -516,7 +516,8 @@ impl ArenaFlags {
             flag_reset_delay: cfg.number("Flag", "FlagResetDelay").unwrap_or(0).max(0) as u32,
             max_flags: i("MaxFlags"),
             random_flags: on("RandomFlags"),
-            flag_reward: i("FlagReward"),
+            // Missing = ASSS scoring/points_flag.c's default.
+            flag_reward: cfg.number("Flag", "FlagReward").unwrap_or(5000) as i16,
             flag_reward_mode: i("FlagRewardMode"),
             flag_territory_radius: i("FlagTerritoryRadius"),
             flag_territory_radius_centroid: i("FlagTerritoryRadiusCentroid"),
@@ -531,6 +532,32 @@ impl ArenaFlags {
             c if c <= 0 => 0,
             1 => u16::MAX,
             c => (c - 1) as u16,
+        }
+    }
+}
+
+/// `Brick:BrickMode` (server side, ASSS `bricks.c`): how a dropped brick
+/// is laid. Missing or unknown = `Vie`, as in ASSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BrickMode {
+    /// From beside the closest wall within `BrickSpan`, away from it.
+    #[default]
+    Vie,
+    /// In a line ahead of the ship.
+    Ahead,
+    /// Across the ship.
+    Lateral,
+    /// Four walls round the ship.
+    Cage,
+}
+
+impl BrickMode {
+    fn parse(text: Option<&str>) -> Self {
+        match text.map(|t| t.trim().to_ascii_uppercase()).as_deref() {
+            Some("BRICK_AHEAD") => Self::Ahead,
+            Some("BRICK_LATERAL") => Self::Lateral,
+            Some("BRICK_CAGE") => Self::Cage,
+            _ => Self::Vie,
         }
     }
 }
@@ -581,6 +608,11 @@ pub struct ArenaWeapons {
     pub antiwarp_settle_delay: u8,
     /// `Brick:BrickSpan` (server side): longest brick wall, tiles.
     pub brick_span: i16,
+    /// `Brick:BrickMode` (server side).
+    pub brick_mode: BrickMode,
+    /// `Brick:CountBricksAsWalls` (server side, default on): a brick
+    /// being laid stops at bricks too.
+    pub count_bricks_as_walls: bool,
     /// `[PrizeWeight]` in prize order (Recharge = `QuickCharge` ... Portal).
     pub prize_weights: [u8; 28],
     /// Greens on the map (`[Prize]`): how many per player (1000 = one),
@@ -662,7 +694,8 @@ impl ArenaWeapons {
             repel_time: i("Repel", "RepelTime"),
             repel_distance: i("Repel", "RepelDistance"),
             multi_prize_count: i("Prize", "MultiPrizeCount"),
-            brick_time: i("Brick", "BrickTime"),
+            // Server-side settings: missing = ASSS bricks.c's defaults.
+            brick_time: cfg.number("Brick", "BrickTime").unwrap_or(6000) as i16,
             ebomb_shutdown_time: i("Bomb", "EBombShutdownTime"),
             ebomb_damage_percent: i("Bomb", "EBombDamagePercent"),
             bouncing_bomb_damage_percent: i("Bomb", "BBombDamagePercent"),
@@ -674,7 +707,9 @@ impl ArenaWeapons {
             team_max_mines: byte("Mine", "TeamMaxMines"),
             gravity_bombs: flag("Wormhole", "GravityBombs"),
             antiwarp_settle_delay: byte("Misc", "AntiWarpSettleDelay"),
-            brick_span: i("Brick", "BrickSpan"),
+            brick_span: cfg.number("Brick", "BrickSpan").unwrap_or(10) as i16,
+            brick_mode: BrickMode::parse(cfg.get("Brick", "BrickMode")),
+            count_bricks_as_walls: cfg.number("Brick", "CountBricksAsWalls").unwrap_or(1) != 0,
             prize_weights: PRIZE_WEIGHT_KEYS.map(|k| byte("PrizeWeight", k)),
             prize_factor: i("Prize", "PrizeFactor"),
             prize_delay: i("Prize", "PrizeDelay"),
@@ -803,6 +838,42 @@ mod tests {
     }
 
     /// The values used throughout the tests, checked against the file.
+    #[test]
+    fn missing_brick_settings_use_the_servers_defaults() {
+        // ASSS bricks.c: BrickSpan def 10, BrickTime def 6000 (owner,
+        // 2026-12-08: a missing setting behaves as in SubSpace/Continuum).
+        let a = ArenaWeapons::from_cfg(&Cfg::parse("[Brick]\nBrickTime=1000\n"));
+        assert_eq!((a.brick_span, a.brick_time), (10, 1000));
+        let a = ArenaWeapons::from_cfg(&Cfg::parse(""));
+        assert_eq!((a.brick_span, a.brick_time), (10, 6000));
+        let a = ArenaWeapons::from_cfg(&Cfg::parse("[Brick]\nBrickSpan=3\n"));
+        assert_eq!(a.brick_span, 3);
+    }
+
+    #[test]
+    fn brick_mode_is_read_and_defaults_to_vie() {
+        let mode = |t: &str| ArenaWeapons::from_cfg(&Cfg::parse(t)).brick_mode;
+        assert_eq!(mode(""), BrickMode::Vie);
+        assert_eq!(mode("[Brick]\nBrickMode=BRICK_CAGE\n"), BrickMode::Cage);
+        assert_eq!(mode("[Brick]\nBrickMode=brick_ahead\n"), BrickMode::Ahead);
+        assert_eq!(
+            mode("[Brick]\nBrickMode=BRICK_LATERAL\n"),
+            BrickMode::Lateral
+        );
+        assert_eq!(mode("[Brick]\nBrickMode=nonsense\n"), BrickMode::Vie);
+        let a = ArenaWeapons::from_cfg(&Cfg::parse(""));
+        assert!(a.count_bricks_as_walls);
+    }
+
+    #[test]
+    fn missing_flag_reward_uses_the_servers_default() {
+        // ASSS scoring/points_flag.c: Flag:FlagReward def 5000.
+        let f = ArenaFlags::from_cfg(&Cfg::parse("[Flag]\nFlagMode=0\n"));
+        assert_eq!(f.flag_reward, 5000);
+        let f = ArenaFlags::from_cfg(&Cfg::parse("[Flag]\nFlagReward=0\n"));
+        assert_eq!(f.flag_reward, 0);
+    }
+
     #[test]
     fn svs_values() {
         let w = ShipSettings::svs(ShipKind::Warbird);

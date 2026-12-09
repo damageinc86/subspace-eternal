@@ -870,6 +870,92 @@ left, view name at the right (green); your team yellow, others white,
 team headings red. Names cut to 12 letters, 20 rows shown. In the local
 test zone it lists only you. Hidden while an F1 page shows.
 
+## Ship settings editor with a live arena (owner, 2026-12-08)
+
+Shown in Engineering as **"Ship/arena settings editor"** (owner,
+2026-12-09): a saved set holds arena settings as well as ships, and once
+linked with a map and game mode in a `.arena` file, our future server
+reads all of it.
+
+Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
+(plan: `docs/superpowers/plans/2026-12-08-ship-settings-live-arena.md`).
+
+- Hangar → Engineering → **Ship settings editor** lists the settings sets in
+  `conf\<name>\<name>.conf` next to the game (one folder per set) and
+  **New set...** (start from the built-in SVS or Trench Wars settings, or a
+  copy of a set). Choosing one goes through the normal loading screen to a
+  private preview arena (`assets/maps/editor-preview.lvl`): a 100 x 70
+  tile box drawn with the owner's chosen "jav league" tileset (pipe corners
+  121/122/140/141, edges 117/81), four pillars and a bar (owner, 2026-12-08:
+  larger, to feel top speed). The `.lvl` is the owner's own file (edit it in
+  a map editor); the spawn is over the bar's middle, tile (512, 515), and
+  the targets stand on row 484. Tests check it stays closed with clear
+  shots from the spawn to every target. Its menu bar has Ships,
+  Arenas, Zones and To Hangar (no Options).
+- The arena is the real game screen. The settings panel takes the F2
+  roster's place: every section and key of the file, friendly names with
+  the real key underneath, sliders, number boxes, units, search, Revert /
+  Save / Save as / Exit, unsaved changes marked (saved value on hover).
+  Edits apply at once. Saving changes only the edited values; comments,
+  order and unknown keys stay.
+- Clicking a ship section makes you that ship (spawn flash). Every ship
+  section of the file stands as a target along the top wall facing you,
+  named by its ship, 10 tiles apart, with an energy bar and floating
+  damage numbers. Killed targets come back at their wall spot (all modes).
+  Return fire and Bots (owner, 2026-12-08): one random target at a time
+  fires back or flies out to dogfight while the others stand still; when it
+  is killed it returns to its spot and a different random one goes next.
+  Targets: **Still** (default) / Return fire / Bots.
+- Friendly names, headings, units and ranges: `client/src/ship_editor/info_table.rs`
+  (from the owner's screenshot and `docs/SETTINGS.md`; owner to review).
+- **Roadmap order (owner):** this editor → arena builder
+  (`arenas\<name>\<name>.arena`: map + game mode + settings) → zone crates
+  holding several arenas → then how arenas are played (local zones with
+  several arenas in the Zones list for single-player). The built-in test
+  zones take no part: zones never read `conf\`.
+- Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
+  (screenshots).
+
+- **Live edits (owner, 2026-12-08):** an edit changes only what it names.
+  A starting value or limit (Initial*, *Max, *Status, energy, recharge,
+  speed...) is applied to ships of that kind in play; prizes they hold stay.
+  Editing a setting that only matters once a prize unlocks it gives that
+  prize directly (no random rolls): MultiFire* -> MultiFire; ShrapnelMax/Rate
+  -> shrapnel to its max; Cloak/Stealth/XRadar/AntiWarpEnergy -> that ability
+  unless its Status is 0; MaxGuns/MaxBombs and item maxes -> filled to the
+  max; Upgrade* -> one step above the start (repeat sends add nothing);
+  [Bomb] ProximityDistance -> proximity for your ship. Bouncing bullets have
+  no setting to hang this on. Dying or changing ship starts the ship as the
+  file says. Esc + ship number (and the Ships menu) opens that ship's section.
+- **Search (owner, 2026-12-08):** typing in search fills the right column
+  with every matching value of every section (key, friendly name or section
+  name), under headings like "Abilities - Brick", editable in place.
+  Choosing a section in the list clears the search.
+- **Missing settings (owner, 2026-12-08):** default to SubSpace/Continuum
+  unless we customise that one thing on purpose. Client settings missing
+  from a file are 0 (ASSS clientset.c); server-side ones take ASSS's
+  defaults. Audited 2026-12-08 against every ASSS `cfghelp` default the
+  game reads: fixed `Brick:BrickSpan` (10), `Brick:BrickTime` (6000),
+  `Flag:FlagReward` (5000); `Periodic:RewardPoints` (100) and
+  `Team:DesiredTeams` (2) were already right; a missing `Team:MaxPerTeam`
+  means no limit (ASSS 1000).
+- **Brick modes (owner, 2026-12-08):** `Brick:BrickMode` as ASSS
+  (`bricks.c`, ported): BRICK_VIE (default when missing or unknown),
+  BRICK_AHEAD, BRICK_LATERAL, BRICK_CAGE; `Brick:CountBricksAsWalls`
+  (default 1). ASSS's `AntibrickwarpDistance` (default 0, off) is not
+  ported yet. The VIE "no wall in reach" coin flip uses a tick-seeded
+  VieRng (ASSS uses the server's prng).
+- **Settings a file lacks (owner, 2026-12-08):** the editor lists every
+  known setting the file doesn't contain, dimmed, with the value the game
+  uses and the line "(not activated in this config yet)". Editing one
+  writes it into the file. Known non-ship sections the file lacks are
+  listed too (ship sections are the file's choice). Word settings
+  (BrickMode) step through their choices with - / +.
+- **Spawn prizes, for reference:** `InitialBounty` random prizes weighted by
+  `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
+  is used up. With the owner's Trench Wars file every ship gets MultiFire on
+  about 88% of spawns; nothing in the references guarantees it.
+
 ## Session log in every build (owner, 2026-12-08)
 
 Every build, release or test, writes a verbose session log so problems can

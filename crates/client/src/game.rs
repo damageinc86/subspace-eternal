@@ -60,6 +60,11 @@ pub struct Game {
     /// The arena's own team spawns (Zone Admin > Arena settings), when
     /// they differ from the ship settings file's `[Spawn]`.
     pub spawn_override: Option<[sim::settings::SpawnArea; 4]>,
+    /// Inputs for players no bot drives (the ship settings editor's
+    /// targets), applied every tick until replaced.
+    pub scripted: Vec<(u16, Input)>,
+    /// Names of players no bot drives (the editor's targets: their ships).
+    pub names: Vec<(u16, String)>,
     /// While spectating: the free-roaming view (moved with the arrow keys;
     /// while watching someone it keeps to them, so roaming starts there).
     roam: Option<Ship>,
@@ -187,6 +192,8 @@ impl Game {
             zone: None,
             watched: None,
             spawn_override: None,
+            scripted: Vec::new(),
+            names: Vec::new(),
             roam: None,
             pressed: Input::NONE,
             accumulator: 0.0,
@@ -305,6 +312,11 @@ impl Game {
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
+        for &(id, i) in &self.scripted {
+            if let Some(slot) = inputs.get_mut(id as usize) {
+                *slot = i;
+            }
+        }
         if trace {
             eprintln!("perf tick={tick} world_step_begin");
         }
@@ -375,7 +387,323 @@ impl Game {
     /// `?set Section:Key:Value`: change one arena setting now.
     pub fn set_setting(&mut self, section: &str, key: &str, value: &str) {
         self.cfg.set(section, key, value);
+        self.apply_settings();
+    }
+
+    /// A player's name as shown: "You", a bot's or a target's name, else
+    /// "Player n".
+    pub fn player_name(&self, id: u16) -> String {
+        if id == self.me {
+            return "You".into();
+        }
+        self.bots
+            .name_of(id)
+            .or_else(|| {
+                self.names
+                    .iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, n)| n.as_str())
+            })
+            .map_or_else(|| format!("Player {id}"), str::to_owned)
+    }
+
+    /// Ship settings editor: editing `key` of ship `kind`, a setting that
+    /// only matters once a prize unlocks it, gives ships of that kind in
+    /// play that prize so the change shows at once (owner, 2026-12-08).
+    /// Nothing the file forbids is given (a `...Status` of 0, a max of 0),
+    /// and a slider sending the same value again changes nothing more.
+    pub fn grant_for_setting(&mut self, kind: ShipKind, key: &str) {
+        use sim::prize::{apply_prize, Prize};
+        use sim::ship::ENERGY_UNITS;
+        let (s, arena, tick) = (
+            self.world.ships[kind.index()],
+            self.world.arena,
+            self.world.tick,
+        );
+        let w = s.weapons;
+        let key = key.to_ascii_lowercase();
+        // (prize, given again until it is at its limit)
+        let (prize, to_limit) = match key.as_str() {
+            "multifireenergy" | "multifiredelay" | "multifireangle" => {
+                (Some(Prize::Multifire), false)
+            }
+            "shrapnelmax" | "shrapnelrate" => (Some(Prize::Shrapnel), true),
+            "cloakenergy" if w.cloak_status != 0 => (Some(Prize::Cloak), false),
+            "stealthenergy" if w.stealth_status != 0 => (Some(Prize::Stealth), false),
+            "xradarenergy" if w.xradar_status != 0 => (Some(Prize::XRadar), false),
+            "antiwarpenergy" if w.antiwarp_status != 0 => (Some(Prize::Antiwarp), false),
+            "maxguns" => (Some(Prize::Guns), true),
+            "maxbombs" => (Some(Prize::Bombs), true),
+            "repelmax" => (Some(Prize::Repel), true),
+            "burstmax" => (Some(Prize::Burst), true),
+            "decoymax" => (Some(Prize::Decoy), true),
+            "thormax" => (Some(Prize::Thor), true),
+            "brickmax" => (Some(Prize::Brick), true),
+            "rocketmax" => (Some(Prize::Rocket), true),
+            "portalmax" => (Some(Prize::Portal), true),
+            _ => (None, false),
+        };
+        for p in &mut self.world.players {
+            if p.kind != kind || !p.in_game || p.is_dead() || p.left {
+                continue;
+            }
+            let sh = &mut p.ship;
+            if let Some(prize) = prize {
+                for _ in 0..if to_limit { 255 } else { 1 } {
+                    match apply_prize(&s, &arena, sh, tick, prize as i32) {
+                        Some(r) if !r.at_limit && to_limit => {}
+                        _ => break,
+                    }
+                }
+            }
+            // Upgrades: one step above the start, however often it is sent.
+            match key.as_str() {
+                "upgradespeed" => {
+                    sh.speed = sh.speed.max(
+                        s.initial_speed
+                            .saturating_add(s.upgrade_speed)
+                            .min(s.maximum_speed),
+                    )
+                }
+                "upgradethrust" => {
+                    sh.thrust = sh.thrust.max(
+                        s.initial_thrust
+                            .saturating_add(s.upgrade_thrust)
+                            .min(s.maximum_thrust),
+                    )
+                }
+                "upgraderotation" => {
+                    sh.rotation_rate = sh.rotation_rate.max(
+                        s.initial_rotation
+                            .saturating_add(s.upgrade_rotation)
+                            .min(s.maximum_rotation),
+                    )
+                }
+                "upgraderecharge" => {
+                    let v = (s.initial_recharge as u32 + s.upgrade_recharge as u32)
+                        .min(s.maximum_recharge as u32);
+                    sh.recharge = sh.recharge.max(v);
+                }
+                "upgradeenergy" => {
+                    let v = (s.initial_energy as u32 + s.upgrade_energy as u32)
+                        .min(s.maximum_energy as u32)
+                        * ENERGY_UNITS;
+                    sh.max_energy = sh.max_energy.max(v);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Ship settings editor: editing an arena-wide setting that only
+    /// matters with a prize gives your own ship that prize.
+    pub fn grant_for_arena_setting(&mut self, section: &str, key: &str) {
+        use sim::prize::{apply_prize, Prize};
+        let prize = match (
+            section.to_ascii_lowercase().as_str(),
+            key.to_ascii_lowercase().as_str(),
+        ) {
+            ("bomb", "proximitydistance") => Prize::Proximity,
+            _ => return,
+        };
+        let (arena, tick) = (self.world.arena, self.world.tick);
+        let me = self.me;
+        if let Some(p) = self.world.players.iter_mut().find(|p| p.id == me) {
+            if p.in_game && !p.is_dead() {
+                let s = self.world.ships[p.kind.index()];
+                apply_prize(&s, &arena, &mut p.ship, tick, prize as i32);
+            }
+        }
+    }
+
+    /// After setting `key` of ship `kind` changed: ships of that kind in
+    /// play take just that change, as far as it is a starting value (an
+    /// item count, starting speed, energy...) or a limit; what they picked
+    /// up stays (owner, 2026-12-08: the ship settings editor's sliders
+    /// wiped prizes). Other settings are read live and need nothing.
+    pub fn apply_start_value(&mut self, kind: ShipKind, key: &str) {
+        use sim::ship::{flags, Ship, ENERGY_UNITS};
+        let s = self.world.ships[kind.index()];
+        let w = s.weapons;
+        let key = key.to_ascii_lowercase();
+        // (starting value, limit, the ship's own value)
+        type Count = fn(&mut Ship) -> &mut u8;
+        let counts: [(&str, &str, u8, u8, Count); 9] = [
+            (
+                "initialrepel",
+                "repelmax",
+                w.initial_repel,
+                w.max_repel,
+                |sh| &mut sh.repels,
+            ),
+            (
+                "initialburst",
+                "burstmax",
+                w.initial_burst,
+                w.max_burst,
+                |sh| &mut sh.bursts,
+            ),
+            (
+                "initialdecoy",
+                "decoymax",
+                w.initial_decoy,
+                w.max_decoy,
+                |sh| &mut sh.decoys,
+            ),
+            ("initialthor", "thormax", w.initial_thor, w.max_thor, |sh| {
+                &mut sh.thors
+            }),
+            (
+                "initialbrick",
+                "brickmax",
+                w.initial_brick,
+                w.max_brick,
+                |sh| &mut sh.bricks,
+            ),
+            (
+                "initialrocket",
+                "rocketmax",
+                w.initial_rocket,
+                w.max_rocket,
+                |sh| &mut sh.rockets,
+            ),
+            (
+                "initialportal",
+                "portalmax",
+                w.initial_portal,
+                w.max_portal,
+                |sh| &mut sh.portals,
+            ),
+            ("initialguns", "maxguns", w.initial_guns, w.max_guns, |sh| {
+                &mut sh.guns
+            }),
+            (
+                "initialbombs",
+                "maxbombs",
+                w.initial_bombs,
+                w.max_bombs,
+                |sh| &mut sh.bombs,
+            ),
+        ];
+        type Stat = fn(&mut Ship) -> &mut u16;
+        let stats: [(&str, &str, u16, u16, Stat); 3] = [
+            (
+                "initialspeed",
+                "maximumspeed",
+                s.initial_speed,
+                s.maximum_speed,
+                |sh| &mut sh.speed,
+            ),
+            (
+                "initialthrust",
+                "maximumthrust",
+                s.initial_thrust,
+                s.maximum_thrust,
+                |sh| &mut sh.thrust,
+            ),
+            (
+                "initialrotation",
+                "maximumrotation",
+                s.initial_rotation,
+                s.maximum_rotation,
+                |sh| &mut sh.rotation_rate,
+            ),
+        ];
+        let toggles = [
+            ("stealthstatus", w.stealth_status, flags::STEALTH),
+            ("cloakstatus", w.cloak_status, flags::CLOAK),
+            ("xradarstatus", w.xradar_status, flags::XRADAR),
+            ("antiwarpstatus", w.antiwarp_status, flags::ANTIWARP),
+        ];
+        for p in &mut self.world.players {
+            if p.kind != kind || !p.in_game || p.is_dead() || p.left {
+                continue;
+            }
+            let sh = &mut p.ship;
+            for (initial, max, start, limit, field) in counts {
+                if key == initial {
+                    *field(sh) = start.min(limit);
+                } else if key == max {
+                    let v = field(sh);
+                    *v = (*v).min(limit);
+                }
+            }
+            for (initial, max, start, limit, field) in stats {
+                if key == initial {
+                    *field(sh) = start.min(limit);
+                } else if key == max {
+                    let v = field(sh);
+                    *v = (*v).min(limit);
+                }
+            }
+            match key.as_str() {
+                "initialenergy" | "maximumenergy" => {
+                    if key == "initialenergy" {
+                        sh.max_energy =
+                            s.initial_energy.min(s.maximum_energy) as u32 * ENERGY_UNITS;
+                        sh.energy = sh.max_energy;
+                    } else {
+                        sh.max_energy = sh.max_energy.min(s.maximum_energy as u32 * ENERGY_UNITS);
+                        sh.energy = sh.energy.min(sh.max_energy);
+                    }
+                }
+                "initialrecharge" => {
+                    sh.recharge = s.initial_recharge.min(s.maximum_recharge) as u32
+                }
+                "maximumrecharge" => sh.recharge = sh.recharge.min(s.maximum_recharge as u32),
+                "shrapnelmax" => sh.shrapnel = sh.shrapnel.min(w.shrapnel_max),
+                _ => {}
+            }
+            for (name, status, flag) in toggles {
+                if key == name {
+                    match status {
+                        0 => {
+                            sh.capability &= !flag;
+                            sh.status &= !flag;
+                        }
+                        2 => sh.capability |= flag,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Replace every setting with those of settings text `text` (the ship
+    /// settings editor's Revert).
+    pub fn load_settings(&mut self, text: &str) {
+        self.cfg = sim::cfg::Cfg::parse(text);
+        self.apply_settings();
+    }
+
+    /// Put `cfg` into the world, keeping the zone's own team spawns.
+    fn apply_settings(&mut self) {
         self.world.apply_cfg(&self.cfg);
+        if let Some(s) = self.spawn_override {
+            self.world.arena.spawns = s;
+        }
+    }
+
+    /// The ship settings editor's preview arena: its small walled map, the
+    /// settings of `settings_text`, no bots, and everyone (whatever the
+    /// file's `[Spawn]` says) starting in the middle of the arena.
+    pub fn preview(settings_text: &str, kind: ShipKind) -> Self {
+        use crate::ship_editor::arena_map;
+        let map = TileMap::from_lvl(arena_map::BYTES).expect("built-in preview map is valid");
+        let cfg = sim::cfg::Cfg::parse(settings_text);
+        let mut world = World::new(map);
+        world.apply_cfg(&cfg);
+        let (x, y) = arena_map::SPAWN;
+        let middle = [sim::settings::SpawnArea {
+            x: x as i16,
+            y: y as i16,
+            radius: 0,
+        }; 4];
+        world.arena.spawns = middle;
+        let mut game = Self::build(world, kind, None);
+        game.cfg = cfg;
+        game.spawn_override = Some(middle);
+        game
     }
 
     /// `?recycle`: restart the arena (scores, flag game, everyone back to a
@@ -524,6 +852,80 @@ pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SVS_TEXT: &str = include_str!("../../../assets/ships/svs.conf");
+
+    /// Run ticks until the player is alive and in game again.
+    fn run_until_alive(g: &mut Game, id: u16) {
+        for _ in 0..2000 {
+            g.run_tick(Input::NONE);
+            let p = &g.world.players[id as usize];
+            if p.in_game && !p.is_dead() {
+                return;
+            }
+        }
+        panic!("player {id} never came back");
+    }
+
+    fn near_spawn(g: &Game, id: u16) -> bool {
+        let s = g.world.players[id as usize].ship;
+        let (tx, ty) = (s.x / sim::UNITS_PER_TILE, s.y / sim::UNITS_PER_TILE);
+        let (sx, sy) = crate::ship_editor::arena_map::SPAWN;
+        (tx - sx).abs() <= 1 && (ty - sy).abs() <= 1
+    }
+
+    #[test]
+    fn preview_puts_you_at_the_spawn() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Javelin);
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        assert_eq!(g.player().kind, ShipKind::Javelin);
+        assert!(near_spawn(&g, g.me));
+        assert_eq!(g.world.players.len(), 1);
+        assert!(g.zone.is_none());
+    }
+
+    #[test]
+    fn preview_spawns_stay_inside() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        // An edit re-reads the settings; the arena's spawn must survive it.
+        g.set_setting("Warbird", "MaximumSpeed", "4000");
+        g.world.kill(me as usize, me);
+        run_until_alive(&mut g, me);
+        assert!(near_spawn(&g, g.me));
+    }
+
+    #[test]
+    fn load_settings_applies() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let changed = SVS_TEXT.replacen("MaximumSpeed=", "MaximumSpeed=4321\n;was ", 1);
+        g.load_settings(&changed);
+        assert_eq!(g.world.ships[ShipKind::Warbird.index()].maximum_speed, 4321);
+        g.load_settings(SVS_TEXT);
+        assert_ne!(g.world.ships[ShipKind::Warbird.index()].maximum_speed, 4321);
+    }
+
+    #[test]
+    fn scripted_inputs_drive_players() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let other = g.world.add_player(ShipKind::Warbird, 1);
+        run_until_alive(&mut g, other);
+        let before = g.world.players[other as usize].ship;
+        g.scripted = vec![(
+            other,
+            Input {
+                forward: true,
+                ..Input::NONE
+            },
+        )];
+        for _ in 0..50 {
+            g.run_tick(Input::NONE);
+        }
+        let after = g.world.players[other as usize].ship;
+        assert!((after.x, after.y) != (before.x, before.y));
+    }
 
     fn svs_game() -> Game {
         Game::new(TileMap::from_lvl(include_bytes!("../../../assets/maps/svs.lvl")).unwrap())
