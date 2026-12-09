@@ -31,7 +31,9 @@ mod mode_details;
 mod mode_editor;
 mod options;
 mod radar;
+mod settings_panel;
 mod settings_screen;
+use settings_panel::Host as _;
 mod ship_editor;
 mod shipset;
 mod sound;
@@ -1051,8 +1053,8 @@ async fn main() {
             if let Some(ed) = &mut ship_editor {
                 let action =
                     editor_panel(ed, &mut game, &keyboard, menu.selectable() || settings.open);
-                if action != ship_editor::panel::PanelAction::None {
-                    if action == ship_editor::panel::PanelAction::ExitDiscard {
+                if action != settings_panel::panel::PanelAction::None {
+                    if action == settings_panel::panel::PanelAction::ExitDiscard {
                         ed.revert(&mut game);
                     }
                     chosen = Some(editor_leave.take().unwrap_or(ui::Action::ReturnToHangar));
@@ -1415,7 +1417,7 @@ async fn main() {
             game.tick,
         );
         if let Some(ed) = &ship_editor {
-            ship_editor::panel::draw(ed, editor_layout(), &menu.font, view::ui_mouse());
+            settings_panel::panel::draw(ed, editor_layout(), &menu.font, view::ui_mouse());
         }
         menu.draw(settings.open);
         if options.frame_rate {
@@ -1569,8 +1571,8 @@ fn full_loadout(s: &sim::settings::ShipSettings, ship: &mut sim::ship::Ship) {
 /// to save. Returns true when it closes.
 /// The ship settings editor's panel size on the UI layer (above the menu
 /// bar).
-fn editor_layout() -> ship_editor::panel::Layout {
-    ship_editor::panel::Layout {
+fn editor_layout() -> settings_panel::panel::Layout {
+    settings_panel::panel::Layout {
         w: ship_editor::ShipEditor::panel_width(view::ui_w()).min(view::ui_w()),
         h: (view::ui_h() - 26.0).max(100.0),
     }
@@ -1584,9 +1586,9 @@ fn editor_panel(
     game: &mut Game,
     kb: &controls::Keyboard,
     blocked: bool,
-) -> ship_editor::panel::PanelAction {
+) -> settings_panel::panel::PanelAction {
     use options::KeyState;
-    use ship_editor::panel::{self, Hit, PanelAction};
+    use settings_panel::panel::{self, Hit, PanelAction};
     if blocked {
         ed.drag = None;
         return PanelAction::None;
