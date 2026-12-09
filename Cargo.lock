@@ -61,7 +61,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bots"
-version = "0.0.37"
+version = "0.0.1"
 dependencies = [
  "sim",
 ]
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.0.37"
+version = "0.0.1"
 dependencies = [
  "bots",
  "chrono",
@@ -185,7 +185,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "directory"
-version = "0.0.37"
+version = "0.0.1"
 
 [[package]]
 name = "equivalent"
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "modes"
-version = "0.0.37"
+version = "0.0.1"
 dependencies = [
  "sim",
 ]
@@ -535,7 +535,7 @@ checksum = "e1bcdd74c20ad5d95aacd60ef9ba40fdf77f767051040541df557b7a9b2a2121"
 
 [[package]]
 name = "net"
-version = "0.0.37"
+version = "0.0.1"
 
 [[package]]
 name = "nix"
@@ -694,7 +694,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "server"
-version = "0.0.37"
+version = "0.0.1"
 
 [[package]]
 name = "shlex"
@@ -704,7 +704,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sim"
-version = "0.0.37"
+version = "0.0.1"
 
 [[package]]
 name = "simd-adler32"

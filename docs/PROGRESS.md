@@ -1093,3 +1093,10 @@ Open questions:
   Enter saves and leaves, Esc returns to the question. Tests:
   `unsaved_prompt_buttons_fit_their_labels`,
   `unsaved_prompt_save_as_names_a_new_set_then_leaves`.
+
+## 2026-12-09 — Version reset
+
+- Owner asked to reset the version to "v0.0.01": set to `0.0.1` (Cargo
+  versions can't have a leading zero). Builds are now
+  `subspace-reborn-v0.0.1-...`; count up from here (0.0.2, 0.0.3...).
+  Older folders on the owner's PC are named up to v0.0.37.
