@@ -109,15 +109,18 @@ pub struct KeyInfo {
     pub unit: &'static str,
     pub min: i32,
     pub max: i32,
+    /// A word, not a number (no slider).
+    pub text: bool,
 }
 
 /// How the game reads a key: a 16-bit number (unsigned or signed, as the
-/// original), or a full 32-bit number (`Cfg::number`).
+/// original), a full 32-bit number (`Cfg::number`), or a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Unsigned,
     Signed,
     Wide,
+    Text,
 }
 
 type Entry = (
@@ -162,7 +165,57 @@ pub fn key_info(section: &str, key: &str) -> Option<KeyInfo> {
         unit: e.4,
         min: e.5,
         max: e.6,
+        text: e.7 == Kind::Text,
     })
+}
+
+/// The words a text setting can hold, in order (− / + step through them).
+pub fn choices(section: &str, key: &str) -> Option<&'static [&'static str]> {
+    (section.eq_ignore_ascii_case("Brick") && key.eq_ignore_ascii_case("BrickMode"))
+        .then_some(&["BRICK_VIE", "BRICK_AHEAD", "BRICK_LATERAL", "BRICK_CAGE"][..])
+}
+
+/// The table's keys for `section`, in table order.
+pub fn table_keys(section: &str) -> Vec<&'static str> {
+    let section = if group_of(section) == Group::Ships {
+        "*ship"
+    } else {
+        section
+    };
+    table::TABLE
+        .iter()
+        .filter(|e| e.0.eq_ignore_ascii_case(section))
+        .map(|e| e.1)
+        .collect()
+}
+
+/// The table's sections other than ships, in table order.
+pub fn table_sections() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for e in table::TABLE {
+        if e.0 != "*ship" && !out.iter().any(|s| s.eq_ignore_ascii_case(e.0)) {
+            out.push(e.0);
+        }
+    }
+    out
+}
+
+/// The value the game uses when a file leaves `key` out: what
+/// SubSpace/Continuum uses (owner, 2026-12-08), as `sim` reads it. Client
+/// settings are 0; the server-side ones below are ASSS's defaults.
+pub fn default_value(section: &str, key: &str) -> &'static str {
+    let s = section.to_ascii_lowercase();
+    match (s.as_str(), key.to_ascii_lowercase().as_str()) {
+        ("brick", "brickspan") => "10",
+        ("brick", "bricktime") => "6000",
+        ("brick", "brickmode") => "BRICK_VIE",
+        ("brick", "countbricksaswalls") => "1",
+        ("flag", "flagreward") => "5000",
+        ("periodic", "rewardpoints") => "100",
+        ("team", "desiredteams") => "2",
+        ("team", "spectatorfrequency") => "8025",
+        _ => "0",
+    }
 }
 
 /// The values the number box accepts: what the game can read for the key
@@ -171,7 +224,7 @@ pub fn value_limits(section: &str, key: &str) -> (i32, i32) {
     match entry(section, key).map(|e| e.7) {
         Some(Kind::Unsigned) => (0, 65535),
         Some(Kind::Signed) => (-32768, 32767),
-        Some(Kind::Wide) | None => (i32::MIN, i32::MAX),
+        Some(Kind::Wide | Kind::Text) | None => (i32::MIN, i32::MAX),
     }
 }
 

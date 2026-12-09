@@ -28,6 +28,10 @@ pub const SECTION_ROW_H: f32 = 14.0;
 pub const SEARCH_H: f32 = 18.0;
 pub const HEADING_H: f32 = 18.0;
 pub const VALUE_H: f32 = 28.0;
+/// The extra line under a value the file doesn't contain yet.
+pub const NOTE_H: f32 = 12.0;
+/// Said under a value the file doesn't contain yet (owner, 2026-12-08).
+pub const MISSING_NOTE: &str = "(not activated in this config yet)";
 /// From the right edge of the values column.
 const BOX_W: f32 = 64.0;
 const STEP_W: f32 = 14.0;
@@ -138,10 +142,10 @@ impl Layout {
         let mut y = TOP + 4.0;
         let mut out = Vec::new();
         for (i, r) in rows.iter().enumerate().skip(scroll) {
-            let h = if matches!(r, Row::Heading(_)) {
-                HEADING_H
-            } else {
-                VALUE_H
+            let h = match r {
+                Row::Heading(_) => HEADING_H,
+                Row::Value { missing: true, .. } => VALUE_H + NOTE_H,
+                Row::Value { .. } => VALUE_H,
             };
             if y + h > self.h - 4.0 {
                 break;
@@ -269,7 +273,15 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
         }
         Hit::Step(id, d) => {
             if let Some(Row::Value { value, .. }) = row_of(ed, &id) {
-                if let Ok(n) = value.trim().parse::<i64>() {
+                if let Some(words) = super::info::choices(&id.0, &id.1) {
+                    // A word setting: the next or previous choice.
+                    let at = words
+                        .iter()
+                        .position(|w| w.eq_ignore_ascii_case(value.trim()))
+                        .unwrap_or(0) as i64;
+                    let next = (at + d).rem_euclid(words.len() as i64) as usize;
+                    let _ = ed.set_value_in(game, &id.0, &id.1, words[next]);
+                } else if let Ok(n) = value.trim().parse::<i64>() {
                     let _ = ed.set_value_in(game, &id.0, &id.1, &(n + d).to_string());
                 }
             }
@@ -485,8 +497,15 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                 unit,
                 slider,
                 changed,
+                missing,
                 saved,
             } => {
+                // Settings the file lacks are dimmed (owner, 2026-12-08).
+                let this = |k: &ValueId| k.0 == *section && k.1 == *key;
+                let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
+                let alpha = if *missing && !editing { 0.45 } else { 1.0 };
+                let text =
+                    |s: &str, x: f32, y: f32, c: TextColour| font.draw_faded(s, x, y, c, alpha);
                 let name_c = if *changed {
                     TextColour::Yellow
                 } else {
@@ -515,8 +534,6 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     draw_rectangle(sx, y + 9.0, sw * f, 3.0, accent);
                     draw_circle(sx + sw * f, y + 10.5, 4.5, LIGHTGRAY);
                 }
-                let this = |k: &ValueId| k.0 == *section && k.1 == *key;
-                let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
                 draw_rectangle(bx, y + 2.0, BOX_W, 16.0, field_bg);
                 draw_rectangle_lines(
                     bx,
@@ -534,6 +551,12 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     _ => (value.clone(), name_c),
                 };
                 let fit = (BOX_W / 8.0) as usize - 1;
+                // While typing, the end shows; otherwise the start.
+                let shown = if editing {
+                    shown
+                } else {
+                    shown.chars().take(fit).collect()
+                };
                 let tail: String = shown
                     .chars()
                     .rev()
@@ -547,6 +570,11 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                 text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
                 let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
                 text(&unit, bx, y + 18.0, TextColour::Green);
+                if *missing {
+                    let fit = ((w - vx) / 8.0) as usize;
+                    let note: String = MISSING_NOTE.chars().take(fit).collect();
+                    text(&note, vx, y + VALUE_H - 2.0, TextColour::White);
+                }
                 if *changed && (y..y + VALUE_H).contains(&mouse.1) && mouse.0 > vx && mouse.0 < w {
                     hover_saved = Some((saved.clone().unwrap_or_default(), mouse.0, y));
                 }
@@ -727,6 +755,23 @@ mod tests {
         type_keys(&mut ed, &mut g, &[], false, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         assert!(ed.status.is_none(), "{:?}", ed.status);
+    }
+
+    #[test]
+    fn steps_cycle_brick_modes() {
+        let (mut g, mut ed) = open("modes");
+        let brick = ed.sections.iter().position(|s| s == "Brick").unwrap();
+        ed.select_section(&mut g, brick);
+        let id = ("Brick".to_owned(), "BrickMode".to_owned());
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), 1));
+        assert_eq!(ed.doc.get("Brick", "BrickMode"), Some("BRICK_AHEAD"));
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), -1));
+        apply(&mut ed, &mut g, Hit::Step(id.clone(), -1));
+        assert_eq!(ed.doc.get("Brick", "BrickMode"), Some("BRICK_CAGE"));
+        assert_eq!(
+            g.world.arena.weapons.brick_mode,
+            sim::settings::BrickMode::Cage
+        );
     }
 
     #[test]

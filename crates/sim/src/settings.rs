@@ -536,6 +536,32 @@ impl ArenaFlags {
     }
 }
 
+/// `Brick:BrickMode` (server side, ASSS `bricks.c`): how a dropped brick
+/// is laid. Missing or unknown = `Vie`, as in ASSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BrickMode {
+    /// From beside the closest wall within `BrickSpan`, away from it.
+    #[default]
+    Vie,
+    /// In a line ahead of the ship.
+    Ahead,
+    /// Across the ship.
+    Lateral,
+    /// Four walls round the ship.
+    Cage,
+}
+
+impl BrickMode {
+    fn parse(text: Option<&str>) -> Self {
+        match text.map(|t| t.trim().to_ascii_uppercase()).as_deref() {
+            Some("BRICK_AHEAD") => Self::Ahead,
+            Some("BRICK_LATERAL") => Self::Lateral,
+            Some("BRICK_CAGE") => Self::Cage,
+            _ => Self::Vie,
+        }
+    }
+}
+
 /// Arena-wide weapon, item and prize settings. Damage settings are stored
 /// x1000 (in thousandths of energy), as the original client receives them
 /// (ASSS `clientset.def`: `BulletDamageLevel`, `BombDamageLevel`,
@@ -582,6 +608,11 @@ pub struct ArenaWeapons {
     pub antiwarp_settle_delay: u8,
     /// `Brick:BrickSpan` (server side): longest brick wall, tiles.
     pub brick_span: i16,
+    /// `Brick:BrickMode` (server side).
+    pub brick_mode: BrickMode,
+    /// `Brick:CountBricksAsWalls` (server side, default on): a brick
+    /// being laid stops at bricks too.
+    pub count_bricks_as_walls: bool,
     /// `[PrizeWeight]` in prize order (Recharge = `QuickCharge` ... Portal).
     pub prize_weights: [u8; 28],
     /// Greens on the map (`[Prize]`): how many per player (1000 = one),
@@ -677,6 +708,8 @@ impl ArenaWeapons {
             gravity_bombs: flag("Wormhole", "GravityBombs"),
             antiwarp_settle_delay: byte("Misc", "AntiWarpSettleDelay"),
             brick_span: cfg.number("Brick", "BrickSpan").unwrap_or(10) as i16,
+            brick_mode: BrickMode::parse(cfg.get("Brick", "BrickMode")),
+            count_bricks_as_walls: cfg.number("Brick", "CountBricksAsWalls").unwrap_or(1) != 0,
             prize_weights: PRIZE_WEIGHT_KEYS.map(|k| byte("PrizeWeight", k)),
             prize_factor: i("Prize", "PrizeFactor"),
             prize_delay: i("Prize", "PrizeDelay"),
@@ -815,6 +848,21 @@ mod tests {
         assert_eq!((a.brick_span, a.brick_time), (10, 6000));
         let a = ArenaWeapons::from_cfg(&Cfg::parse("[Brick]\nBrickSpan=3\n"));
         assert_eq!(a.brick_span, 3);
+    }
+
+    #[test]
+    fn brick_mode_is_read_and_defaults_to_vie() {
+        let mode = |t: &str| ArenaWeapons::from_cfg(&Cfg::parse(t)).brick_mode;
+        assert_eq!(mode(""), BrickMode::Vie);
+        assert_eq!(mode("[Brick]\nBrickMode=BRICK_CAGE\n"), BrickMode::Cage);
+        assert_eq!(mode("[Brick]\nBrickMode=brick_ahead\n"), BrickMode::Ahead);
+        assert_eq!(
+            mode("[Brick]\nBrickMode=BRICK_LATERAL\n"),
+            BrickMode::Lateral
+        );
+        assert_eq!(mode("[Brick]\nBrickMode=nonsense\n"), BrickMode::Vie);
+        let a = ArenaWeapons::from_cfg(&Cfg::parse(""));
+        assert!(a.count_bricks_as_walls);
     }
 
     #[test]

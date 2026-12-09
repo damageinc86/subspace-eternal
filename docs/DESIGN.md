@@ -934,6 +934,18 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   `Flag:FlagReward` (5000); `Periodic:RewardPoints` (100) and
   `Team:DesiredTeams` (2) were already right; a missing `Team:MaxPerTeam`
   means no limit (ASSS 1000).
+- **Brick modes (owner, 2026-12-08):** `Brick:BrickMode` as ASSS
+  (`bricks.c`, ported): BRICK_VIE (default when missing or unknown),
+  BRICK_AHEAD, BRICK_LATERAL, BRICK_CAGE; `Brick:CountBricksAsWalls`
+  (default 1). ASSS's `AntibrickwarpDistance` (default 0, off) is not
+  ported yet. The VIE "no wall in reach" coin flip uses a tick-seeded
+  VieRng (ASSS uses the server's prng).
+- **Settings a file lacks (owner, 2026-12-08):** the editor lists every
+  known setting the file doesn't contain, dimmed, with the value the game
+  uses and the line "(not activated in this config yet)". Editing one
+  writes it into the file. Known non-ship sections the file lacks are
+  listed too (ship sections are the file's choice). Word settings
+  (BrickMode) step through their choices with - / +.
 - **Spawn prizes, for reference:** `InitialBounty` random prizes weighted by
   `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
   is used up. With the owner's Trench Wars file every ship gets MultiFire on

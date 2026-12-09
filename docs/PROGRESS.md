@@ -1078,3 +1078,10 @@ Open questions:
   BrickTime, FlagReward. Open: ASSS BrickMode defaults to "VIE" style; we
   only do "lateral" (asked owner). Open: show settings a file lacks in the
   editor (asked owner).
+- Owner approved: bricks follow ASSS BrickMode (VIE by default; ahead,
+  lateral, cage), CountBricksAsWalls. Tests in world.rs/settings.rs.
+- Owner approved: the editor lists settings a file lacks, dimmed with
+  "(not activated in this config yet)"; editing adds them. BrickMode is a
+  word setting cycled with - / +. Test:
+  `settings_the_file_lacks_are_listed_until_set`, `steps_cycle_brick_modes`.
+- Not yet: ASSS AntibrickwarpDistance (off by default).

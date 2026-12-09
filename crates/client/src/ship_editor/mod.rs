@@ -16,6 +16,18 @@ use sim::settings::ShipKind;
 use std::path::PathBuf;
 use targets::Targets;
 
+/// The file's sections, then the table's other sections it lacks, so their
+/// settings can be added (owner, 2026-12-08). Ship sections are the
+/// file's choice and are not added.
+fn with_known_sections(mut sections: Vec<String>) -> Vec<String> {
+    for s in info::table_sections() {
+        if !sections.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+            sections.push(s.to_owned());
+        }
+    }
+    sections
+}
+
 /// The ship a section is for, if it is a ship section.
 fn ship_kind(section: &str) -> Option<ShipKind> {
     ShipKind::ALL
@@ -67,6 +79,8 @@ pub enum Row {
         unit: &'static str,
         slider: Option<(i32, i32)>,
         changed: bool,
+        /// Not in the file: `value` is what the game uses meanwhile.
+        missing: bool,
         /// The file's value, shown on hover when changed.
         saved: Option<String>,
     },
@@ -96,7 +110,7 @@ pub struct ShipEditor {
 impl ShipEditor {
     pub fn open(name: String, file: PathBuf, doc: ConfDoc, game: &mut Game) -> ShipEditor {
         let targets = Targets::spawn(game);
-        let sections = doc.sections();
+        let sections = with_known_sections(doc.sections());
         let first_ship = sections
             .iter()
             .position(|s| info::group_of(s) == info::Group::Ships)
@@ -141,7 +155,7 @@ impl ShipEditor {
                 let keys = self.doc.keys(name);
                 let matches = query.is_empty()
                     || name.to_lowercase().contains(&query)
-                    || keys.iter().any(|(k, _)| {
+                    || self.keys_with_missing(name).iter().any(|(k, _, _)| {
                         k.to_lowercase().contains(&query)
                             || info::key_info(name, k)
                                 .is_some_and(|i| i.friendly.to_lowercase().contains(&query))
@@ -190,16 +204,16 @@ impl ShipEditor {
         } else {
             vec!["", "Other"]
         };
-        let mut keys = self.doc.keys(&section);
+        let mut keys = self.keys_with_missing(&section);
         if ship {
             // The table's order (the owner's screenshot: Top Speed first);
             // unknown keys keep the file's order after them.
-            keys.sort_by_key(|(k, _)| info::table_order(&section, k).unwrap_or(usize::MAX));
+            keys.sort_by_key(|(k, _, _)| info::table_order(&section, k).unwrap_or(usize::MAX));
         }
         let mut rows = Vec::new();
         for heading in order {
             let mut first = true;
-            for (key, value) in keys.iter().filter(|(k, _)| heading_of(k) == heading) {
+            for (key, value, missing) in keys.iter().filter(|(k, _, _)| heading_of(k) == heading) {
                 if first {
                     let title = if heading.is_empty() {
                         section.clone()
@@ -209,10 +223,28 @@ impl ShipEditor {
                     rows.push(Row::Heading(title));
                     first = false;
                 }
-                rows.push(self.value_row(&section, key, value));
+                rows.push(self.value_row(&section, key, value, *missing));
             }
         }
         rows
+    }
+
+    /// The file's keys of `section`, then the table's keys it lacks with
+    /// the value the game uses (owner, 2026-12-08): (key, value, missing).
+    fn keys_with_missing(&self, section: &str) -> Vec<(String, String, bool)> {
+        let mut keys: Vec<(String, String, bool)> = self
+            .doc
+            .keys(section)
+            .into_iter()
+            .map(|(k, v)| (k, v, false))
+            .collect();
+        for key in info::table_keys(section) {
+            if !keys.iter().any(|(k, _, _)| k.eq_ignore_ascii_case(key)) {
+                let value = info::default_value(section, key).to_owned();
+                keys.push((key.to_owned(), value, true));
+            }
+        }
+        keys
     }
 
     /// Every value whose key, friendly name or section matches `query`,
@@ -222,10 +254,10 @@ impl ShipEditor {
         for entry in self.section_list() {
             let section = &self.sections[entry.index];
             let whole = section.to_lowercase().contains(query);
-            let mut keys = self.doc.keys(section);
-            keys.sort_by_key(|(k, _)| info::table_order(section, k).unwrap_or(usize::MAX));
+            let mut keys = self.keys_with_missing(section);
+            keys.sort_by_key(|(k, _, _)| info::table_order(section, k).unwrap_or(usize::MAX));
             let mut first = true;
-            for (key, value) in keys {
+            for (key, value, missing) in keys {
                 let friendly = info::key_info(section, &key).map(|i| i.friendly.to_lowercase());
                 let hit = whole
                     || key.to_lowercase().contains(query)
@@ -242,24 +274,25 @@ impl ShipEditor {
                     rows.push(Row::Heading(label.to_owned()));
                     first = false;
                 }
-                rows.push(self.value_row(section, &key, &value));
+                rows.push(self.value_row(section, &key, &value, missing));
             }
         }
         rows
     }
 
-    fn value_row(&self, section: &str, key: &str, value: &str) -> Row {
+    fn value_row(&self, section: &str, key: &str, value: &str, missing: bool) -> Row {
         let info = info::key_info(section, key);
         let saved = self.saved.get(section, key);
-        let changed = saved != Some(value);
+        let changed = !missing && saved != Some(value);
         Row::Value {
             section: section.to_owned(),
             key: key.to_owned(),
             friendly: info.map_or(key.to_owned(), |i| i.friendly.to_owned()),
             value: value.to_owned(),
             unit: info.map_or("", |i| i.unit),
-            slider: info.map(|i| (i.min, i.max)),
+            slider: info.filter(|i| !i.text).map(|i| (i.min, i.max)),
             changed,
+            missing,
             saved: changed.then(|| saved.unwrap_or("").to_owned()),
         }
     }
@@ -316,7 +349,8 @@ impl ShipEditor {
     ) -> Result<(), String> {
         let section = section.to_owned();
         let old = self.doc.get(&section, key).unwrap_or("").to_owned();
-        let numeric = info::key_info(&section, key).is_some() || old.trim().parse::<i64>().is_ok();
+        let numeric = info::key_info(&section, key).is_some_and(|i| !i.text)
+            || old.trim().parse::<i64>().is_ok();
         let value = if numeric {
             let n: i64 = text
                 .trim()
@@ -588,6 +622,91 @@ mod tests {
         ed.select_section(&mut g, bomb);
         assert!(ed.search.is_empty());
         assert!(matches!(&ed.rows()[0], Row::Heading(h) if h == "Bomb"));
+    }
+
+    /// SVS without its [Brick] section and the Warbird's ThorMax line.
+    fn svs_without_bricks() -> String {
+        let mut out = String::new();
+        let mut skip = false;
+        for line in SVS.lines() {
+            if line.starts_with('[') {
+                skip = line.eq_ignore_ascii_case("[Brick]");
+            }
+            if !skip && !(line.starts_with("ThorMax=") && !out.contains("[Javelin]")) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn missing_row(rows: &[Row], key: &str) -> (String, bool, Option<(i32, i32)>) {
+        rows.iter()
+            .find_map(|r| match r {
+                Row::Value {
+                    key: k,
+                    value,
+                    missing,
+                    slider,
+                    ..
+                } if k == key => Some((value.clone(), *missing, *slider)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{key} not listed"))
+    }
+
+    #[test]
+    fn settings_the_file_lacks_are_listed_until_set() {
+        // Owner, 2026-12-08: list settings a file doesn't contain, dimmed,
+        // with the value the game uses; editing one adds it to the file.
+        let text = svs_without_bricks();
+        let (mut g, mut ed) = open_text("missing", &text);
+        // A whole missing section is still in the list.
+        let brick = ed
+            .sections
+            .iter()
+            .position(|s| s == "Brick")
+            .expect("Brick listed");
+        ed.select_section(&mut g, brick);
+        let rows = ed.rows();
+        assert_eq!(
+            missing_row(&rows, "BrickSpan"),
+            ("10".into(), true, Some((0, 20)))
+        );
+        assert_eq!(missing_row(&rows, "BrickTime").0, "6000");
+        let (mode, missing, slider) = missing_row(&rows, "BrickMode");
+        assert_eq!((mode.as_str(), missing, slider), ("BRICK_VIE", true, None));
+        // Editing one puts it in the file and it stops being "missing".
+        ed.set_value(&mut g, "BrickSpan", "5").unwrap();
+        assert_eq!(ed.doc.get("Brick", "BrickSpan"), Some("5"));
+        assert_eq!(
+            missing_row(&ed.rows(), "BrickSpan"),
+            ("5".into(), false, Some((0, 20)))
+        );
+        assert_eq!(g.world.arena.weapons.brick_span, 5);
+        ed.set_value(&mut g, "BrickMode", "BRICK_CAGE").unwrap();
+        assert_eq!(
+            g.world.arena.weapons.brick_mode,
+            sim::settings::BrickMode::Cage
+        );
+        // Missing ship keys show too, and search finds missing ones.
+        let wb = ed.sections.iter().position(|s| s == "Warbird").unwrap();
+        ed.select_section(&mut g, wb);
+        assert_eq!(
+            missing_row(&ed.rows(), "ThorMax"),
+            ("0".into(), true, Some((0, 25)))
+        );
+        ed.search = "brick mode".into();
+        assert!(ed
+            .rows()
+            .iter()
+            .any(|r| matches!(r, Row::Value { key, .. } if key == "BrickMode")));
+        // Nothing missing is written on save.
+        ed.search.clear();
+        ed.save().unwrap();
+        let saved = std::fs::read_to_string(&ed.file).unwrap();
+        assert!(!saved.contains("ThorMax=0"));
+        assert!(saved.contains("BrickSpan=5"));
     }
 
     #[test]

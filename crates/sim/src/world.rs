@@ -24,7 +24,7 @@ use crate::map::{Brick, TileMap};
 use crate::player::Player;
 use crate::prize::{apply_prize, generate_prize_id, Prize, PRIZE_COUNT};
 use crate::rng::VieRng;
-use crate::settings::{ArenaSettings, ShipKind, ShipSettings};
+use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
 use crate::spawn::spawn_tile;
 use crate::trig::scaled;
@@ -1087,69 +1087,134 @@ impl World {
         self.events.push(Event::Warped { player: i as u16 });
     }
 
-    /// Lay a wall of bricks through the ship's tile, across its facing
-    /// direction (ASSS "lateral" mode, `BrickSpan` long), stopping at
-    /// walls. Returns how many bricks were placed.
+    /// Lay the bricks a ship drops, as the ASSS server does
+    /// (`bricks.c` `DoBrickModeCallback`, GPL-2.0-or-later, ported) by
+    /// `BrickMode`: VIE (the default), ahead, lateral or cage, at most
+    /// `BrickSpan` long. Returns how many brick tiles were placed.
     fn drop_bricks(&mut self, i: usize) -> usize {
         let p = &self.players[i];
-        let (x, y) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
-        let free =
-            |map: &TileMap, x: i64, y: i64| map.get(x, y) == 0 && map.brick_at(x, y).is_none();
-        if !free(&self.map, x, y) {
+        let (dropx, dropy) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+        let (freq, direction) = (p.frequency, p.ship.direction() as i64);
+        let weapons = self.arena.weapons;
+        let length = weapons.brick_span as i64;
+        let map = &self.map;
+        // ASSS `GetTile`: a wall, or a brick when bricks count as walls.
+        let solid = |x: i64, y: i64| {
+            map.get(x, y) != 0 || (weapons.count_bricks_as_walls && map.brick_at(x, y).is_some())
+        };
+        if solid(dropx, dropy) {
             return 0;
         }
-        let d = p.ship.direction();
-        let vertical = match d {
-            d if !(5..=35).contains(&d) || (16..=24).contains(&d) => false,
-            d if (6..=14).contains(&d) || (26..=34).contains(&d) => true,
-            5 | 25 => p.ship.last_turn_clockwise,
-            _ => !p.ship.last_turn_clockwise,
+        let inside = |x: i64, y: i64| (0..1024).contains(&x) && (0..1024).contains(&y);
+        // Directions as in bricks.c: up, right, down, left.
+        const STEP: [(i64, i64); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+        // Walk from the drop tile while free; the last free tile and the
+        // number of steps.
+        let walk = |dir: usize, more: &dyn Fn(i64) -> bool| {
+            let (mut x, mut y, mut last, mut count) = (dropx, dropy, (dropx, dropy), 0);
+            while inside(x, y) && !solid(x, y) && more(count) {
+                last = (x, y);
+                x += STEP[dir].0;
+                y += STEP[dir].1;
+                count += 1;
+            }
+            (last, count)
         };
-        let span = self.arena.weapons.brick_span.max(1) as i64;
-        let step = if vertical { (0, 1) } else { (1, 0) };
-        let (mut start, mut end) = ((x, y), (x, y));
-        let (mut start_done, mut end_done) = (false, false);
-        let mut count = 1;
-        while (!start_done || !end_done) && count < span {
-            if !start_done {
-                let n = (start.0 - step.0, start.1 - step.1);
-                if n.0 >= 0 && n.1 >= 0 && free(&self.map, n.0, n.1) {
-                    start = n;
-                    count += 1;
+        let mut segments: Vec<((i64, i64), (i64, i64))> = Vec::new();
+        let start = match weapons.brick_mode {
+            BrickMode::Vie => {
+                // The closest wall and the free tile next to it.
+                let mut best: Option<(i64, usize, (i64, i64))> = None;
+                for dir in 0..4 {
+                    let (last, count) = walk(dir, &|c| c < length);
+                    if best.is_none_or(|b| count < b.0) {
+                        best = Some((count, dir, last));
+                    }
+                }
+                let Some((count, dir, last)) = best else {
+                    return 0;
+                };
+                if count == length {
+                    // No wall in reach: centred, sideways or up-down.
+                    let tick = self.tick;
+                    let mut rng =
+                        VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0xb71c) as i32);
+                    if rng.next() & 1 != 0 {
+                        Some(((dropx - length / 2, dropy), 3))
+                    } else {
+                        Some(((dropx, dropy - length / 2), 0))
+                    }
                 } else {
-                    start_done = true;
+                    Some((last, dir))
                 }
             }
-            if count == span {
-                break;
+            BrickMode::Ahead => {
+                let dir = (((direction + 5) % 40) / 10) as usize;
+                Some((walk(dir, &|c| c < length).0, dir))
             }
-            if !end_done {
-                let n = (end.0 + step.0, end.1 + step.1);
-                if n.0 < 1024 && n.1 < 1024 && free(&self.map, n.0, n.1) {
-                    end = n;
-                    count += 1;
-                } else {
-                    end_done = true;
-                }
+            BrickMode::Lateral => {
+                let dir = (((direction + 15) % 40) / 10) as usize;
+                Some((walk(dir, &|c| c <= length / 2).0, dir))
             }
+            BrickMode::Cage => {
+                let (sx, sy) = ((dropx - length / 2).max(0), (dropy - length / 2).max(0));
+                let (ex, ey) = (
+                    (dropx + (length + 1) / 2).min(1023),
+                    (dropy + (length + 1) / 2).min(1023),
+                );
+                // Each side: from its first free tile to the next wall.
+                let side = |fixed: i64, from: i64, to: i64, across: bool| {
+                    let at = |v: i64| if across { (v, fixed) } else { (fixed, v) };
+                    let mut v = from;
+                    while v <= to && solid(at(v).0, at(v).1) {
+                        v += 1;
+                    }
+                    if v > to {
+                        return ((dropx, dropy), (dropx, dropy));
+                    }
+                    let first = v;
+                    v += 1;
+                    while v <= to && !solid(at(v).0, at(v).1) {
+                        v += 1;
+                    }
+                    (at(first), at(v - 1))
+                };
+                segments.push(side(sy, sx, ex, true));
+                segments.push(side(ey, sx, ex, true));
+                segments.push(side(sx, sy, ey, false));
+                segments.push(side(ex, sy, ey, false));
+                None
+            }
+        };
+        if let Some(((x1, y1), dir)) = start {
+            // From the start back the other way, up to `length` tiles.
+            let back = (-STEP[dir].0, -STEP[dir].1);
+            let (mut x, mut y, mut end) = (x1, y1, (x1, y1));
+            let mut n = 0;
+            while inside(x, y) && !solid(x, y) && n < length {
+                end = (x, y);
+                x += back.0;
+                y += back.1;
+                n += 1;
+            }
+            segments.push(((x1, y1), end));
         }
-        let freq = p.frequency;
-        let life = self.arena.weapons.brick_time.max(0) as u32;
+        let life = weapons.brick_time.max(0) as u32;
         let mut placed = 0;
-        let (mut bx, mut by) = start;
-        loop {
-            self.map.bricks.push(Brick {
-                x: bx,
-                y: by,
-                frequency: freq,
-                remaining_ticks: life,
-            });
-            placed += 1;
-            if (bx, by) == end {
-                break;
+        for ((x1, y1), (x2, y2)) in segments {
+            for x in x1.min(x2)..=x1.max(x2) {
+                for y in y1.min(y2)..=y1.max(y2) {
+                    if self.map.brick_at(x, y).is_none() {
+                        self.map.bricks.push(Brick {
+                            x,
+                            y,
+                            frequency: freq,
+                            remaining_ticks: life,
+                        });
+                        placed += 1;
+                    }
+                }
             }
-            bx += step.0;
-            by += step.1;
         }
         placed
     }
@@ -1678,6 +1743,7 @@ mod tests {
     #[test]
     fn bricks_make_a_wall_across_the_ship() {
         let mut w = world();
+        w.arena.weapons.brick_mode = BrickMode::Lateral;
         w.players[0].ship.bricks = 1;
         w.players[0].ship.rotation = 0; // facing up: wall goes sideways
         w.step(&[press(|i| i.brick = true)]);
@@ -1689,6 +1755,85 @@ mod tests {
         let b = w.map.bricks[0];
         assert!(!w.map.is_solid_for(b.x, b.y, 0));
         assert!(w.map.is_solid_for(b.x, b.y, 1));
+    }
+
+    /// Drop a 10-tile brick from tile (512, 512) facing `rotation`; the bricks'
+    /// tiles, sorted.
+    fn drop_at(w: &mut World, rotation: i64) -> Vec<(i64, i64)> {
+        w.arena.weapons.brick_span = 10;
+        let s = &mut w.players[0].ship;
+        s.x = 512 * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        s.y = 512 * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        (s.vx, s.vy, s.rotation, s.bricks) = (0, 0, rotation, 1);
+        w.step(&[press(|i| i.brick = true)]);
+        let mut t: Vec<_> = w.map.bricks.iter().map(|b| (b.x, b.y)).collect();
+        t.sort();
+        t
+    }
+
+    fn tiles(xs: impl Iterator<Item = i64>, y: impl Fn(i64) -> (i64, i64)) -> Vec<(i64, i64)> {
+        let mut t: Vec<_> = xs.map(y).collect();
+        t.sort();
+        t
+    }
+
+    #[test]
+    fn bricks_default_to_vie_and_seal_to_the_nearest_wall() {
+        // ASSS bricks.c BRICK_VIE (the default, owner 2026-12-08): the
+        // wall starts beside the closest wall within BrickSpan and runs
+        // away from it.
+        let mut w = world();
+        assert_eq!(w.arena.weapons.brick_mode, BrickMode::Vie);
+        for y in 490..540 {
+            w.map.set(510, y, 1);
+        }
+        let got = drop_at(&mut w, 0);
+        assert_eq!(got, tiles(511..=520, |x| (x, 512)));
+    }
+
+    #[test]
+    fn vie_bricks_count_bricks_as_walls() {
+        let mut w = world();
+        for y in 500..525 {
+            w.map.bricks.push(Brick {
+                x: 514,
+                y,
+                frequency: 0,
+                remaining_ticks: 999,
+            });
+        }
+        drop_at(&mut w, 0);
+        let new: Vec<_> = w
+            .map
+            .bricks
+            .iter()
+            .filter(|b| b.x != 514)
+            .map(|b| (b.x, b.y))
+            .collect();
+        // Closest wall is the brick column to the right: the wall runs left.
+        assert_eq!(new.len(), 10);
+        assert!(new
+            .iter()
+            .all(|&(x, y)| y == 512 && (504..=513).contains(&x)));
+    }
+
+    #[test]
+    fn ahead_lateral_and_cage_bricks() {
+        let mut w = world();
+        w.arena.weapons.brick_mode = BrickMode::Ahead;
+        assert_eq!(drop_at(&mut w, 0), tiles(503..=512, |y| (512, y)));
+        let mut w = world();
+        w.arena.weapons.brick_mode = BrickMode::Lateral;
+        assert_eq!(drop_at(&mut w, 0), tiles(508..=517, |x| (x, 512)));
+        let mut w = world();
+        w.arena.weapons.brick_mode = BrickMode::Cage;
+        let got = drop_at(&mut w, 0);
+        let mut want: Vec<(i64, i64)> = (507..=517)
+            .flat_map(|i| [(i, 507), (i, 517), (507, i), (517, i)])
+            .collect();
+        want.sort();
+        want.dedup();
+        assert_eq!(got, want);
     }
 
     #[test]
