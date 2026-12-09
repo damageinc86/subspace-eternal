@@ -879,7 +879,11 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   `conf\<name>\<name>.conf` next to the game (one folder per set) and
   **New set...** (start from the built-in SVS or Trench Wars settings, or a
   copy of a set). Choosing one goes through the normal loading screen to a
-  private preview arena (`assets/maps/editor-preview.lvl`).
+  private preview arena (`assets/maps/editor-preview.lvl`): a 100 x 70
+  tile box drawn with the owner's chosen "jav league" tileset (pipe corners
+  121/122/140/141, edges 117/81), four pillars and a bar in the lower half
+  (owner, 2026-12-08: larger, to feel top speed). Its menu bar has Ships,
+  Arenas, Zones and To Hangar (no Options).
 - The arena is the real game screen. The settings panel takes the F2
   roster's place: every section and key of the file, friendly names with
   the real key underneath, sliders, number boxes, units, search, Revert /
@@ -888,7 +892,9 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   order and unknown keys stay.
 - Clicking a ship section makes you that ship (spawn flash). Every ship
   section of the file stands as a target along the top wall facing you,
-  named by its ship, with an energy bar and floating damage numbers.
+  named by its ship, 10 tiles apart, with an energy bar and floating
+  damage numbers. Killed targets come back at their wall spot (Still,
+  Return fire) or at the spawn point (Bots).
   Targets: **Still** (default) / Return fire / Bots.
 - Friendly names, headings, units and ranges: `client/src/ship_editor/info_table.rs`
   (from the owner's screenshot and `docs/SETTINGS.md`; owner to review).

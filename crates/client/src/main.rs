@@ -417,6 +417,8 @@ async fn main() {
             Ok((file, doc)) => {
                 game = Game::preview(&doc.text(), game.kind());
                 ship_editor = Some(ship_editor::ShipEditor::open(name, file, doc, &mut game));
+                tiles_tex = texture(&art::tileset_for(ship_editor::arena_map::BYTES));
+                menu.set_mode(ui::BarMode::Editor);
             }
             Err(e) => freeze_log::event(format_args!("ERROR SSR_SHIP_EDITOR: {e}")),
         }
@@ -915,15 +917,21 @@ async fn main() {
                             },
                             None => new_game(&zones, zone_index, &library, j.ship(), None),
                         };
-                        // The zone's own tileset and radar picture.
-                        let bytes = game
-                            .zone
-                            .as_ref()
-                            .map_or(MAP_BYTES, |(_, c)| &library.maps[&c.map][..]);
+                        // The zone's own tileset and radar picture (the
+                        // editor's arena carries its own tileset).
+                        let bytes = match &game.zone {
+                            _ if ship_editor.is_some() => ship_editor::arena_map::BYTES,
+                            Some((_, c)) => &library.maps[&c.map][..],
+                            None => MAP_BYTES,
+                        };
                         tiles_tex = texture(&art::tileset_for(bytes));
                         radar.forget();
                         effects = combat::Effects::default();
-                        menu.set_mode(ui::BarMode::Game);
+                        menu.set_mode(if ship_editor.is_some() {
+                            ui::BarMode::Editor
+                        } else {
+                            ui::BarMode::Game
+                        });
                         next = Some(Screen::Playing);
                         sounds.hold(sound::Sfx::Thrust, false);
                     }

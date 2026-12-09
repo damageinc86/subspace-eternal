@@ -71,6 +71,15 @@ Both are licensed under the SIL Open Font License, Version 1.1
 under `assets/fonts/`. The fonts may be used, shared and changed freely,
 but not sold on their own.
 
+## Ship settings editor arena tileset
+
+`assets/maps/editor-preview-tiles.bmp` (built into
+`assets/maps/editor-preview.lvl`) is the "trench wars jav league" tileset,
+taken from `Javs.lvl` in the subspace-infinity project's map collection in
+the project owner's reference folder, at the owner's request (2026-12-08).
+Its own pictures credit the map to "banzi fuq (aka influx_)", "digi, skater
++ more". No licence was published with it.
+
 ## Trench Wars map and settings
 
 `assets/maps/trench.lvl` and `assets/ships/trench.conf` are the Trench
