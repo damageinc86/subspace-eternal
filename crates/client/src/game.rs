@@ -706,6 +706,36 @@ impl Game {
         game
     }
 
+    /// The arena builder's game (owner, 2026-12-09): the arena as it would
+    /// play live, with every setting in force and the mode running; no bots.
+    /// Also returns warnings about the mode on this map.
+    pub fn arena(
+        start: &crate::arena_builder::Start,
+        kind: ShipKind,
+    ) -> Result<(Self, Vec<String>), String> {
+        let map = TileMap::from_lvl(&start.map)
+            .map_err(|_| format!("The map {} can't be read.", start.map_name))?;
+        let cfg = sim::cfg::Cfg::parse(&start.settings_text);
+        let mut mode = modes::parse(&start.mode_text)
+            .map_err(|e| format!("The game mode {} can't be read: {e}", start.mode_name))?;
+        let warnings = crate::arena_builder::drop_blocked_warps(&mut mode, &map);
+        let mut world = World::new(map);
+        world.apply_cfg(&cfg);
+        let mut g = Self::build(world, kind, None);
+        g.cfg = cfg;
+        g.mode = modes::Runner::new(&mode);
+        g.mode_info = mode;
+        Ok((g, warnings))
+    }
+
+    /// Start the flag game, the mode and the scores again (the arena
+    /// builder, after a change to the kind of flag game).
+    pub fn restart_flag_game(&mut self) {
+        self.recycle();
+        self.mode = modes::Runner::new(&self.mode_info);
+        self.mode_out.clear();
+    }
+
     /// `?recycle`: restart the arena (scores, flag game, everyone back to a
     /// start position).
     pub fn recycle(&mut self) {
@@ -856,6 +886,56 @@ mod tests {
     const SVS_TEXT: &str = include_str!("../../../assets/ships/svs.conf");
 
     /// Run ticks until the player is alive and in game again.
+    fn trench_start() -> crate::arena_builder::Start {
+        crate::arena_builder::Start {
+            mode_name: "trench-turf.mode".into(),
+            mode_text: include_str!("../../../assets/modes/trench-turf.mode").into(),
+            settings_name: "trench.conf".into(),
+            settings_text: include_str!("../../../assets/ships/trench.conf").into(),
+            map_name: "trench.lvl".into(),
+            map: include_bytes!("../../../assets/maps/trench.lvl").to_vec(),
+            pack: None,
+            graphics: None,
+            from: Default::default(),
+        }
+    }
+
+    #[test]
+    fn arena_game_runs_the_mode_without_bots() {
+        let (mut g, warnings) = Game::arena(&trench_start(), ShipKind::Warbird).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(g.mode_info.name, "Trench Wars turf");
+        assert!(g.zone.is_none());
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        assert_eq!(
+            g.world.players.iter().filter(|p| !p.left).count(),
+            1,
+            "no bots"
+        );
+        assert_eq!(
+            g.cfg.number("Flag", "FlagMode"),
+            Some(2),
+            "every setting in force"
+        );
+    }
+
+    #[test]
+    fn restarting_the_flag_game_clears_scores() {
+        let (mut g, _) = Game::arena(&trench_start(), ShipKind::Warbird).unwrap();
+        g.player_mut().points = 500;
+        g.restart_flag_game();
+        assert_eq!(g.player().points, 0);
+        assert_eq!(
+            g.mode.status(),
+            Game::arena(&trench_start(), ShipKind::Warbird)
+                .unwrap()
+                .0
+                .mode
+                .status()
+        );
+    }
+
     fn run_until_alive(g: &mut Game, id: u16) {
         for _ in 0..2000 {
             g.run_tick(Input::NONE);
