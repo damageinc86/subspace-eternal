@@ -84,6 +84,48 @@ pub fn write(c: &ZoneCrate) -> String {
     out
 }
 
+/// The index of a crate text's `mode =` line (before `[Lineup]`), if any.
+fn mode_line(text: &str) -> Option<usize> {
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim().trim_start_matches('\u{feff}');
+        if t.eq_ignore_ascii_case("[lineup]") {
+            return None;
+        }
+        if t.starts_with(';') {
+            continue;
+        }
+        if t.split_once('=')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("mode"))
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The game mode a crate's text names (lower-cased, as library names).
+pub fn mode_of(text: &str) -> Option<String> {
+    let line = text.lines().nth(mode_line(text)?)?;
+    line.split_once('=').map(|(_, v)| v.trim().to_lowercase())
+}
+
+/// The crate text with only its `mode =` line changed to name `mode`;
+/// every other line stays as it was. `None` when it has no mode line.
+pub fn with_mode(text: &str, mode: &str) -> Option<String> {
+    let at = mode_line(text)?;
+    let mut out = String::new();
+    for (i, piece) in text.split_inclusive('\n').enumerate() {
+        if i == at {
+            let ending = &piece[piece.trim_end_matches(['\r', '\n']).len()..];
+            let key = piece.split_once('=').map_or("mode", |(k, _)| k.trim_end());
+            out.push_str(&format!("{key} = {mode}{ending}"));
+        } else {
+            out.push_str(piece);
+        }
+    }
+    Some(out)
+}
+
 /// Whether the crate can be entered with this library: every piece there
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
@@ -126,6 +168,18 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_line_is_read_and_changed_alone() {
+        let t = "; my zone\nname = Z\n Mode =  My Turf \nbots = x\n\n[Lineup]\nmode = not this\n";
+        assert_eq!(mode_of(t).as_deref(), Some("my turf"));
+        assert_eq!(
+            with_mode(t, "vie turf").unwrap(),
+            "; my zone\nname = Z\n Mode = vie turf\nbots = x\n\n[Lineup]\nmode = not this\n"
+        );
+        assert_eq!(with_mode("name = Z\n", "x"), None);
+        assert_eq!(mode_of("name = Z\n[Lineup]\nmode = y\n"), None);
+    }
 
     #[test]
     fn crate_round_trips_and_keeps_unknown_keys() {

@@ -4,3 +4,4 @@
 //! Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`.
 
 pub mod compat;
+pub mod files;
