@@ -172,7 +172,9 @@ impl Effects {
                         sounds.play_at(sfx, v);
                     }
                 }
-                Event::Damaged { player, bomb: true } if player == me => {
+                Event::Damaged {
+                    player, bomb: true, ..
+                } if player == me => {
                     self.jitter_start = Some(tick);
                 }
                 Event::Killed { player, .. } => {
