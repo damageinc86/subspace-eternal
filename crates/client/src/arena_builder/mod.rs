@@ -6,6 +6,7 @@
 
 pub mod maps;
 pub mod pack;
+pub mod picker;
 pub mod zip;
 
 use crate::game::Game;
