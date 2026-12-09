@@ -4,6 +4,7 @@
 //! Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`.
 
 pub mod compat;
+pub mod draw;
 pub mod files;
 
 use crate::bot_editor::EditorKey;
@@ -320,6 +321,7 @@ impl ModeEditor {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn flags_open(&self) -> bool {
         self.flags.is_some()
     }
@@ -510,10 +512,8 @@ impl ModeEditor {
                     };
                 }
                 EditorKey::Save => {
-                    if {
-                        let r = self.set_details(lines);
-                        self.report(r)
-                    } {
+                    let r = self.set_details(lines);
+                    if self.report(r) {
                         self.page = Page::Main;
                     }
                 }
@@ -693,15 +693,10 @@ impl ModeEditor {
                 let r = self.save_flags();
                 self.report(r);
             }
-            EditorKey::Back => {
-                if f.typing.take().is_none() {
-                    if self.flags_dirty() {
-                        self.page = Page::Unsaved { choice: 0 };
-                    } else {
-                        self.close_flags();
-                    }
-                }
-            }
+            // Esc while typing only stops typing.
+            EditorKey::Back if f.typing.take().is_some() => {}
+            EditorKey::Back if self.flags_dirty() => self.page = Page::Unsaved { choice: 0 },
+            EditorKey::Back => self.close_flags(),
             _ => {}
         }
     }

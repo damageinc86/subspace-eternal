@@ -324,6 +324,12 @@ async fn main() {
     // Engineering > Ship/arena settings editor's set picker (in the hangar), and
     // the editor itself while its preview arena is the game.
     let mut ship_picker: Option<ship_editor::picker::Picker> = None;
+    // Engineering > Game mode editor (in the hangar). SSR_MODE_EDITOR=1
+    // opens it at start (screenshots).
+    let mut mode_editor: Option<mode_editor::ModeEditor> =
+        std::env::var("SSR_MODE_EDITOR").ok().map(|_| {
+            mode_editor::ModeEditor::new(&bot_files::program_dir(), &ship_editor::sets::conf_dir())
+        });
     let mut ship_editor: Option<ship_editor::ShipEditor> = None;
     // What to do once the editor may close (asked about unsaved changes).
     let mut editor_leave: Option<ui::Action> = None;
@@ -358,8 +364,8 @@ async fn main() {
         .filter(|i| (1..=ShipKind::ALL.len()).contains(i))
         .map_or(ShipKind::Warbird, |i| ShipKind::ALL[i - 1]);
     // The library of maps, ship settings, modes and zone crates.
-    let (library, library_notes) = library::Library::load();
-    let zones = zone_crates(&library);
+    let (mut library, library_notes) = library::Library::load();
+    let mut zones = zone_crates(&library);
     // SSR_ZONE=n: start in zone n of the list (screenshots).
     let mut zone_index = std::env::var("SSR_ZONE")
         .ok()
@@ -781,7 +787,18 @@ async fn main() {
             match &mut screen {
                 Screen::Hangar(h) => {
                     // Workshop > Bot editor takes the keyboard while open.
-                    let editor_was_open = bot_editor.is_some() || ship_picker.is_some();
+                    let editor_was_open =
+                        bot_editor.is_some() || ship_picker.is_some() || mode_editor.is_some();
+                    if let Some(ed) = &mut mode_editor {
+                        if mode_editor_input(ed, &keyboard) == mode_editor::Outcome::Close {
+                            mode_editor = None;
+                            // New or renamed modes and updated crates show
+                            // in Local Zones.
+                            library = library::Library::load().0;
+                            zones = zone_crates(&library);
+                            zone_index = zone_index.min(zones.len().saturating_sub(1));
+                        }
+                    }
                     if let Some(ed) = &mut bot_editor {
                         if bot_editor_keys(ed, &keyboard, &mut bot_library) {
                             bot_editor = None;
@@ -861,6 +878,12 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::OpenModeEditor) => {
+                            mode_editor = Some(mode_editor::ModeEditor::new(
+                                &bot_files::program_dir(),
+                                &ship_editor::sets::conf_dir(),
+                            ));
+                        }
                         Some(hangar::HangarEvent::OpenShipSettings) => {
                             ship_picker = Some(ship_editor::picker::Picker::new(
                                 &ship_editor::sets::conf_dir(),
@@ -884,6 +907,9 @@ async fn main() {
                     }
                     if let Some(p) = &ship_picker {
                         p.draw(&menu.font);
+                    }
+                    if let Some(ed) = &mode_editor {
+                        ed.draw(&menu.font);
                     }
                 }
                 Screen::Joining(j, behind) => {
@@ -1634,6 +1660,57 @@ fn editor_panel(
 }
 
 /// Keys and clicks for the ship settings editor's set picker.
+/// Keys and clicks for the Game mode editor.
+fn mode_editor_input(
+    ed: &mut mode_editor::ModeEditor,
+    kb: &controls::Keyboard,
+) -> mode_editor::Outcome {
+    use bot_editor::EditorKey;
+    use mode_editor::Outcome;
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    let ctrl = kb.down(options::Key::Ctrl);
+    while let Some(c) = get_char_pressed() {
+        if !ctrl {
+            ed.type_char(c);
+        }
+    }
+    if pressed(KeyCode::Backspace) {
+        ed.backspace();
+    }
+    let keys = [
+        (KeyCode::Up, EditorKey::Up),
+        (KeyCode::Down, EditorKey::Down),
+        (KeyCode::Left, EditorKey::Left),
+        (KeyCode::Right, EditorKey::Right),
+        (KeyCode::Enter, EditorKey::Enter),
+        (KeyCode::KpEnter, EditorKey::Enter),
+        (KeyCode::Tab, EditorKey::Tab),
+        (KeyCode::Delete, EditorKey::Delete),
+        (KeyCode::Escape, EditorKey::Back),
+    ];
+    let mut todo: Vec<EditorKey> = keys
+        .iter()
+        .filter(|(k, _)| pressed(*k))
+        .map(|(_, e)| *e)
+        .collect();
+    if ctrl && pressed(KeyCode::S) {
+        todo = vec![EditorKey::Save];
+    }
+    for key in todo {
+        if ed.handle(key) == Outcome::Close {
+            return Outcome::Close;
+        }
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(hit) = ed.hit(x, y) {
+            return ed.click(hit);
+        }
+    }
+    Outcome::Stay
+}
+
 fn ship_picker_input(
     p: &mut ship_editor::picker::Picker,
     kb: &controls::Keyboard,
