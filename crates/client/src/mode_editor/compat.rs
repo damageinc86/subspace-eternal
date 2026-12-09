@@ -10,6 +10,17 @@ use modes::ModeKind;
 /// The sections a game mode looks after.
 pub const SECTIONS: [&str; 2] = ["Flag", "Periodic"];
 
+/// A value as the game reads it (`sim::cfg::Cfg::number`): the leading
+/// whole number; anything after it, such as a comment, is ignored.
+pub fn number(text: &str) -> Option<i64> {
+    let v = text.trim();
+    let end = v
+        .char_indices()
+        .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
+        .map_or(v.len(), |(i, _)| i);
+    v[..end].parse().ok()
+}
+
 /// The value the game uses for `key`: the file's, else the default for a
 /// missing setting. `None` when the file holds something that isn't a
 /// whole number.
@@ -17,7 +28,7 @@ pub fn value(doc: &ConfDoc, section: &str, key: &str) -> Option<i64> {
     let text = doc
         .get(section, key)
         .unwrap_or_else(|| info::default_value(section, key));
-    text.trim().parse().ok()
+    number(text)
 }
 
 /// The file's text for `key`, or the default when the file lacks it.
@@ -53,7 +64,7 @@ pub fn problems(kind: &ModeKind, doc: &ConfDoc) -> Vec<String> {
     let mut not_numbers: Vec<String> = Vec::new();
     for (section, key, text) in file_values(doc) {
         let text = text.trim();
-        let Ok(v) = text.parse::<i64>() else {
+        let Some(v) = number(text) else {
             out.push(format!("{key} is \"{text}\", not a number"));
             not_numbers.push(format!("{section}:{key}").to_ascii_lowercase());
             continue;
@@ -105,10 +116,10 @@ pub fn make_compatible(kind: &ModeKind, doc: &ConfDoc) -> (ConfDoc, Vec<String>)
     }
     for (section, key, text) in file_values(doc) {
         let (lo, hi) = game_limits(section, &key);
-        match text.trim().parse::<i64>() {
-            Ok(v) if (lo..=hi).contains(&v) => {}
-            Ok(v) => change(&mut out, section, &key, v.clamp(lo, hi)),
-            Err(_) => {
+        match number(&text) {
+            Some(v) if (lo..=hi).contains(&v) => {}
+            Some(v) => change(&mut out, section, &key, v.clamp(lo, hi)),
+            None => {
                 let d: i64 = info::default_value(section, &key).parse().unwrap_or(0);
                 change(&mut out, section, &key, d.clamp(lo, hi));
             }
@@ -205,6 +216,22 @@ mod tests {
             make_compatible(&ModeKind::Carry, &ConfDoc::parse("[Flag]\nFlagMode=abc\n"));
         assert_eq!(fixed.get("Flag", "FlagMode"), Some("0"));
         assert!(problems(&ModeKind::Carry, &fixed).is_empty());
+    }
+
+    #[test]
+    fn values_count_as_the_game_reads_them() {
+        // Cfg::number reads the leading number and ignores the rest.
+        let d = ConfDoc::parse("[Flag]\nFlagMode=0 ; carry\nMaxFlags=3x\nCarryFlags=+1\n");
+        assert_eq!(value(&d, "Flag", "FlagMode"), Some(0));
+        assert!(
+            problems(&ModeKind::Carry, &d).is_empty(),
+            "{:?}",
+            problems(&ModeKind::Carry, &d)
+        );
+        let (same, changes) = make_compatible(&ModeKind::Carry, &d);
+        assert!(changes.is_empty() && same == d);
+        assert_eq!(number(" -12abc"), Some(-12));
+        assert_eq!(number("abc"), None);
     }
 
     #[test]

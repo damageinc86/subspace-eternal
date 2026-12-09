@@ -318,6 +318,15 @@ impl ModeEditor {
             &mut chosen_y,
         );
         y += ROW_H;
+        if m.own.is_some() {
+            push_row(
+                &mut v,
+                Right::Delete,
+                line(RX, y, "  [ Delete mode ]", TextColour::Green),
+                &mut chosen_y,
+            );
+            y += ROW_H;
+        }
         match (&m.kind, &m.problem) {
             (Some(k), _) => v.push(line(
                 RX,
@@ -699,6 +708,23 @@ mod tests {
         ed.click(ed.hit_local(save.x + 4.0, save.y + 3.0).unwrap());
         assert!(ed.sets.iter().any(|s| s.name == "tw vie"));
         assert_eq!(ed.page, Page::Main);
+    }
+
+    #[test]
+    fn own_modes_have_a_delete_button() {
+        let mut ed = editor("delete-button");
+        assert!(
+            ed.lines().iter().all(|l| !l.text.contains("Delete mode")),
+            "built in"
+        );
+        ed.new_mode(0, "Mine").unwrap();
+        let b = ed
+            .lines()
+            .into_iter()
+            .find(|l| l.text.contains("Delete mode"))
+            .unwrap();
+        ed.click(ed.hit_local(b.x + 4.0, b.y + 3.0).unwrap());
+        assert!(matches!(ed.page, Page::Delete { .. }));
     }
 
     #[test]

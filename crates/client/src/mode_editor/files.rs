@@ -130,14 +130,21 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 }
 
 /// `name` is free: no other mode (but `except`) has it as its file name or
-/// its shown name.
+/// its shown name. Changing only the letter case of `except`'s own name is
+/// always allowed.
 fn check_free(base: &Path, name: &str, except: Option<&str>) -> Result<(), String> {
     valid_name(name)?;
     let low = name.to_lowercase();
-    let taken = list(base)
+    let modes = list(base);
+    let own_name = modes
         .iter()
-        .filter(|m| Some(m.key.as_str()) != except)
-        .any(|m| m.key == low || m.name.to_lowercase() == low);
+        .find(|m| Some(m.key.as_str()) == except)
+        .is_some_and(|m| m.key == low || m.name.to_lowercase() == low);
+    let taken = !own_name
+        && modes
+            .iter()
+            .filter(|m| Some(m.key.as_str()) != except)
+            .any(|m| m.key == low || m.name.to_lowercase() == low);
     if taken {
         Err(format!("A mode called \"{name}\" already exists."))
     } else {
@@ -175,6 +182,18 @@ fn own_file(base: &Path, key: &str, what: &str) -> Result<PathBuf, String> {
 /// to the new name; returns those crates (file names, sorted).
 pub fn rename(base: &Path, key: &str, new_name: &str) -> Result<Vec<String>, String> {
     let old = own_file(base, key, "renamed")?;
+    let entry = list(base).into_iter().find(|m| m.key == key);
+    if entry.as_ref().is_some_and(|m| m.builtin) {
+        // Moving it would bring the built-in back next to it, and crates
+        // naming the built-in would follow the file.
+        return Err(
+            "This file takes the place of a built-in mode, so it can't be renamed. Make a new mode from it instead."
+                .into(),
+        );
+    }
+    if entry.is_some_and(|m| m.name == new_name) {
+        return Ok(Vec::new());
+    }
     check_free(base, new_name, Some(key))?;
     let new = modes_dir(base).join(format!("{new_name}.mode"));
     let text = read_text(&old);
@@ -301,6 +320,42 @@ mod tests {
         let l = list(&d);
         assert_eq!(l[4].name, "Trench Wars turf");
         assert!(l[4].own.is_none());
+    }
+
+    #[test]
+    fn renaming_without_a_change_or_a_replacing_file_moves_nothing() {
+        let d = scratch("rename-safe");
+        write(
+            d.join("library/modes/trench-turf.mode"),
+            "name = Trench Wars turf\nkind = turf\n",
+        );
+        write(d.join("crates/t.crate"), "name = T\nmode = trench-turf\n");
+        assert!(rename(&d, "trench-turf", "Trench Wars turf").is_err());
+        assert!(rename(&d, "trench-turf", "My Trench").is_err());
+        assert!(d.join("library/modes/trench-turf.mode").exists());
+        assert_eq!(
+            read(d.join("crates/t.crate")),
+            "name = T\nmode = trench-turf\n"
+        );
+        create(&d, "kind = none\n", "Mine").unwrap();
+        write(d.join("crates/m.crate"), "name = M\nmode = mine\n");
+        assert_eq!(
+            rename(&d, "mine", "Mine"),
+            Ok(vec![]),
+            "same name: nothing to do"
+        );
+        assert!(d.join("library/modes/Mine.mode").exists());
+    }
+
+    #[test]
+    fn case_only_rename_of_a_name_another_mode_shows() {
+        let d = scratch("case-only");
+        write(
+            d.join("library/modes/vie turf.mode"),
+            "name = vie turf\nkind = turf flags\n",
+        );
+        assert_eq!(rename(&d, "vie turf", "VIE Turf"), Ok(vec![]));
+        assert!(list(&d).iter().any(|m| m.name == "VIE Turf" && !m.builtin));
     }
 
     #[test]

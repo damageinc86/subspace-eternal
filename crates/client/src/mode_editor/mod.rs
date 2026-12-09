@@ -57,6 +57,8 @@ pub enum Focus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Right {
     Name,
+    /// "[ Delete mode ]" (own modes).
+    Delete,
     Details,
     /// A compatible set.
     Set(usize),
@@ -207,7 +209,11 @@ impl ModeEditor {
         if self.current().is_none() {
             return Vec::new();
         }
-        let mut out = vec![Right::Name, Right::Details];
+        let mut out = vec![Right::Name];
+        if self.own() {
+            out.push(Right::Delete);
+        }
+        out.push(Right::Details);
         out.extend(self.compatible().into_iter().map(Right::Set));
         out.extend(self.incompatible().into_iter().map(|(i, _)| Right::Copy(i)));
         out
@@ -632,7 +638,8 @@ impl ModeEditor {
                 let line = lines.len() - 1;
                 self.page = Page::Details { lines, line };
             }
-            Right::Name | Right::Details => {
+            Right::Delete if self.own() => self.page = Page::Delete { yes: false },
+            Right::Name | Right::Details | Right::Delete => {
                 self.status =
                     Some("Built-in modes can't be changed. Make a new mode from it instead.".into())
             }
@@ -673,7 +680,7 @@ impl ModeEditor {
             }
             EditorKey::Left | EditorKey::Right => {
                 if let Some(r) = rows.get(f.row) {
-                    let v: i64 = r.value.parse().unwrap_or(0);
+                    let v = compat::number(&r.value).unwrap_or(0);
                     let step = if key == EditorKey::Left { -1 } else { 1 };
                     let (s, k) = (r.section.clone(), r.key.clone());
                     let res = self.set_flag(&s, &k, &(v + step).to_string());

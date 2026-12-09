@@ -797,6 +797,7 @@ async fn main() {
                             library = library::Library::load().0;
                             zones = zone_crates(&library);
                             zone_index = zone_index.min(zones.len().saturating_sub(1));
+                            menu.state.zones = zone_entries(&zones);
                         }
                     }
                     if let Some(ed) = &mut bot_editor {
