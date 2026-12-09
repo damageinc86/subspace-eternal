@@ -926,6 +926,14 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   with every matching value of every section (key, friendly name or section
   name), under headings like "Abilities - Brick", editable in place.
   Choosing a section in the list clears the search.
+- **Missing settings (owner, 2026-12-08):** default to SubSpace/Continuum
+  unless we customise that one thing on purpose. Client settings missing
+  from a file are 0 (ASSS clientset.c); server-side ones take ASSS's
+  defaults. Audited 2026-12-08 against every ASSS `cfghelp` default the
+  game reads: fixed `Brick:BrickSpan` (10), `Brick:BrickTime` (6000),
+  `Flag:FlagReward` (5000); `Periodic:RewardPoints` (100) and
+  `Team:DesiredTeams` (2) were already right; a missing `Team:MaxPerTeam`
+  means no limit (ASSS 1000).
 - **Spawn prizes, for reference:** `InitialBounty` random prizes weighted by
   `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
   is used up. With the owner's Trench Wars file every ship gets MultiFire on

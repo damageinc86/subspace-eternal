@@ -14,6 +14,11 @@ owner (damageinc86). Keep it up to date when decisions change.
   "I've noticed through examination of all content in our reference
   folders, that <behaviour> behaves <this way> in subspace/continuum.
   Should we replicate that behavior in our build?"
+- Default to SubSpace/Continuum everywhere (owner, 2026-12-08): every
+  behaviour, value and setting matches the original unless the owner has
+  decided to customise that specific thing in a specific way (e.g. the ship
+  settings editor's arena). A setting missing from a file takes the value
+  the original uses (client settings 0; server-side ones ASSS's `def:`).
 - Keep `sim` dependency-free and deterministic (integer math, fixed 100 Hz tick).
 - Log progress at the end of each session in `docs/PROGRESS.md` (what was done,
   what is next, open questions), so the next session can pick up.

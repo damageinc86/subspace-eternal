@@ -1071,3 +1071,10 @@ Open questions:
   search only filtered the section list. Search now lists every matching
   value from every section on the right, editable there (rows carry their
   section; `set_value_in`). Test: `search_lists_every_match_on_the_right`.
+- Owner's "extreme games" set has no BrickSpan: we gave 1-tile bricks, ASSS
+  gives 10. Owner rule (now in CLAUDE.md): missing settings and all
+  behaviour default to SubSpace/Continuum unless deliberately customised.
+  Audited all ASSS server-side defaults the game reads; fixed BrickSpan,
+  BrickTime, FlagReward. Open: ASSS BrickMode defaults to "VIE" style; we
+  only do "lateral" (asked owner). Open: show settings a file lacks in the
+  editor (asked owner).

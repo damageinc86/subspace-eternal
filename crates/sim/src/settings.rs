@@ -516,7 +516,8 @@ impl ArenaFlags {
             flag_reset_delay: cfg.number("Flag", "FlagResetDelay").unwrap_or(0).max(0) as u32,
             max_flags: i("MaxFlags"),
             random_flags: on("RandomFlags"),
-            flag_reward: i("FlagReward"),
+            // Missing = ASSS scoring/points_flag.c's default.
+            flag_reward: cfg.number("Flag", "FlagReward").unwrap_or(5000) as i16,
             flag_reward_mode: i("FlagRewardMode"),
             flag_territory_radius: i("FlagTerritoryRadius"),
             flag_territory_radius_centroid: i("FlagTerritoryRadiusCentroid"),
@@ -662,7 +663,8 @@ impl ArenaWeapons {
             repel_time: i("Repel", "RepelTime"),
             repel_distance: i("Repel", "RepelDistance"),
             multi_prize_count: i("Prize", "MultiPrizeCount"),
-            brick_time: i("Brick", "BrickTime"),
+            // Server-side settings: missing = ASSS bricks.c's defaults.
+            brick_time: cfg.number("Brick", "BrickTime").unwrap_or(6000) as i16,
             ebomb_shutdown_time: i("Bomb", "EBombShutdownTime"),
             ebomb_damage_percent: i("Bomb", "EBombDamagePercent"),
             bouncing_bomb_damage_percent: i("Bomb", "BBombDamagePercent"),
@@ -674,7 +676,7 @@ impl ArenaWeapons {
             team_max_mines: byte("Mine", "TeamMaxMines"),
             gravity_bombs: flag("Wormhole", "GravityBombs"),
             antiwarp_settle_delay: byte("Misc", "AntiWarpSettleDelay"),
-            brick_span: i("Brick", "BrickSpan"),
+            brick_span: cfg.number("Brick", "BrickSpan").unwrap_or(10) as i16,
             prize_weights: PRIZE_WEIGHT_KEYS.map(|k| byte("PrizeWeight", k)),
             prize_factor: i("Prize", "PrizeFactor"),
             prize_delay: i("Prize", "PrizeDelay"),
@@ -803,6 +805,27 @@ mod tests {
     }
 
     /// The values used throughout the tests, checked against the file.
+    #[test]
+    fn missing_brick_settings_use_the_servers_defaults() {
+        // ASSS bricks.c: BrickSpan def 10, BrickTime def 6000 (owner,
+        // 2026-12-08: a missing setting behaves as in SubSpace/Continuum).
+        let a = ArenaWeapons::from_cfg(&Cfg::parse("[Brick]\nBrickTime=1000\n"));
+        assert_eq!((a.brick_span, a.brick_time), (10, 1000));
+        let a = ArenaWeapons::from_cfg(&Cfg::parse(""));
+        assert_eq!((a.brick_span, a.brick_time), (10, 6000));
+        let a = ArenaWeapons::from_cfg(&Cfg::parse("[Brick]\nBrickSpan=3\n"));
+        assert_eq!(a.brick_span, 3);
+    }
+
+    #[test]
+    fn missing_flag_reward_uses_the_servers_default() {
+        // ASSS scoring/points_flag.c: Flag:FlagReward def 5000.
+        let f = ArenaFlags::from_cfg(&Cfg::parse("[Flag]\nFlagMode=0\n"));
+        assert_eq!(f.flag_reward, 5000);
+        let f = ArenaFlags::from_cfg(&Cfg::parse("[Flag]\nFlagReward=0\n"));
+        assert_eq!(f.flag_reward, 0);
+    }
+
     #[test]
     fn svs_values() {
         let w = ShipSettings::svs(ShipKind::Warbird);
