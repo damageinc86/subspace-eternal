@@ -28,6 +28,7 @@ mod library;
 mod lighting;
 mod lvz;
 mod mode_details;
+mod mode_editor;
 mod options;
 mod radar;
 mod settings_screen;
