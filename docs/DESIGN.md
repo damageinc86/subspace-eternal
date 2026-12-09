@@ -911,6 +911,22 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
 
+- **Live edits (owner, 2026-12-08):** an edit changes only what it names.
+  A starting value or limit (Initial*, *Max, *Status, energy, recharge,
+  speed...) is applied to ships of that kind in play; prizes they hold stay.
+  Editing a setting that only matters once a prize unlocks it gives that
+  prize directly (no random rolls): MultiFire* -> MultiFire; ShrapnelMax/Rate
+  -> shrapnel to its max; Cloak/Stealth/XRadar/AntiWarpEnergy -> that ability
+  unless its Status is 0; MaxGuns/MaxBombs and item maxes -> filled to the
+  max; Upgrade* -> one step above the start (repeat sends add nothing);
+  [Bomb] ProximityDistance -> proximity for your ship. Bouncing bullets have
+  no setting to hang this on. Dying or changing ship starts the ship as the
+  file says. Esc + ship number (and the Ships menu) opens that ship's section.
+- **Spawn prizes, for reference:** `InitialBounty` random prizes weighted by
+  `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
+  is used up. With the owner's Trench Wars file every ship gets MultiFire on
+  about 88% of spawns; nothing in the references guarantees it.
+
 ## Session log in every build (owner, 2026-12-08)
 
 Every build, release or test, writes a verbose session log so problems can

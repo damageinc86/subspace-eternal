@@ -1061,3 +1061,9 @@ Open questions:
   section (`ShipEditor::select_ship`). Test:
   `esc_ship_number_opens_that_ships_settings`.
 - Open: owner hasn't chosen how to integrate the branch (merge / PR / keep).
+- Same day, after talking it through with the owner: editing a setting a
+  prize unlocks now gives that prize (`Game::grant_for_setting`,
+  `grant_for_arena_setting`; mapping in DESIGN.md "Live edits"). Test:
+  `editing_a_prize_setting_gives_that_prize`. Looked into how the Trench Wars
+  file "gives multifire at spawn": InitialBounty=3 + MultiFire weight 255,
+  ~88% of spawns (matches nullspace/zero; mervbot-trench gives no prizes).

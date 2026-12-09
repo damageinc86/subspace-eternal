@@ -407,6 +407,115 @@ impl Game {
             .map_or_else(|| format!("Player {id}"), str::to_owned)
     }
 
+    /// Ship settings editor: editing `key` of ship `kind`, a setting that
+    /// only matters once a prize unlocks it, gives ships of that kind in
+    /// play that prize so the change shows at once (owner, 2026-12-08).
+    /// Nothing the file forbids is given (a `...Status` of 0, a max of 0),
+    /// and a slider sending the same value again changes nothing more.
+    pub fn grant_for_setting(&mut self, kind: ShipKind, key: &str) {
+        use sim::prize::{apply_prize, Prize};
+        use sim::ship::ENERGY_UNITS;
+        let (s, arena, tick) = (
+            self.world.ships[kind.index()],
+            self.world.arena,
+            self.world.tick,
+        );
+        let w = s.weapons;
+        let key = key.to_ascii_lowercase();
+        // (prize, given again until it is at its limit)
+        let (prize, to_limit) = match key.as_str() {
+            "multifireenergy" | "multifiredelay" | "multifireangle" => {
+                (Some(Prize::Multifire), false)
+            }
+            "shrapnelmax" | "shrapnelrate" => (Some(Prize::Shrapnel), true),
+            "cloakenergy" if w.cloak_status != 0 => (Some(Prize::Cloak), false),
+            "stealthenergy" if w.stealth_status != 0 => (Some(Prize::Stealth), false),
+            "xradarenergy" if w.xradar_status != 0 => (Some(Prize::XRadar), false),
+            "antiwarpenergy" if w.antiwarp_status != 0 => (Some(Prize::Antiwarp), false),
+            "maxguns" => (Some(Prize::Guns), true),
+            "maxbombs" => (Some(Prize::Bombs), true),
+            "repelmax" => (Some(Prize::Repel), true),
+            "burstmax" => (Some(Prize::Burst), true),
+            "decoymax" => (Some(Prize::Decoy), true),
+            "thormax" => (Some(Prize::Thor), true),
+            "brickmax" => (Some(Prize::Brick), true),
+            "rocketmax" => (Some(Prize::Rocket), true),
+            "portalmax" => (Some(Prize::Portal), true),
+            _ => (None, false),
+        };
+        for p in &mut self.world.players {
+            if p.kind != kind || !p.in_game || p.is_dead() || p.left {
+                continue;
+            }
+            let sh = &mut p.ship;
+            if let Some(prize) = prize {
+                for _ in 0..if to_limit { 255 } else { 1 } {
+                    match apply_prize(&s, &arena, sh, tick, prize as i32) {
+                        Some(r) if !r.at_limit && to_limit => {}
+                        _ => break,
+                    }
+                }
+            }
+            // Upgrades: one step above the start, however often it is sent.
+            match key.as_str() {
+                "upgradespeed" => {
+                    sh.speed = sh.speed.max(
+                        s.initial_speed
+                            .saturating_add(s.upgrade_speed)
+                            .min(s.maximum_speed),
+                    )
+                }
+                "upgradethrust" => {
+                    sh.thrust = sh.thrust.max(
+                        s.initial_thrust
+                            .saturating_add(s.upgrade_thrust)
+                            .min(s.maximum_thrust),
+                    )
+                }
+                "upgraderotation" => {
+                    sh.rotation_rate = sh.rotation_rate.max(
+                        s.initial_rotation
+                            .saturating_add(s.upgrade_rotation)
+                            .min(s.maximum_rotation),
+                    )
+                }
+                "upgraderecharge" => {
+                    let v = (s.initial_recharge as u32 + s.upgrade_recharge as u32)
+                        .min(s.maximum_recharge as u32);
+                    sh.recharge = sh.recharge.max(v);
+                }
+                "upgradeenergy" => {
+                    let v = (s.initial_energy as u32 + s.upgrade_energy as u32)
+                        .min(s.maximum_energy as u32)
+                        * ENERGY_UNITS;
+                    sh.max_energy = sh.max_energy.max(v);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Ship settings editor: editing an arena-wide setting that only
+    /// matters with a prize gives your own ship that prize.
+    pub fn grant_for_arena_setting(&mut self, section: &str, key: &str) {
+        use sim::prize::{apply_prize, Prize};
+        let prize = match (
+            section.to_ascii_lowercase().as_str(),
+            key.to_ascii_lowercase().as_str(),
+        ) {
+            ("bomb", "proximitydistance") => Prize::Proximity,
+            _ => return,
+        };
+        let (arena, tick) = (self.world.arena, self.world.tick);
+        let me = self.me;
+        if let Some(p) = self.world.players.iter_mut().find(|p| p.id == me) {
+            if p.in_game && !p.is_dead() {
+                let s = self.world.ships[p.kind.index()];
+                apply_prize(&s, &arena, &mut p.ship, tick, prize as i32);
+            }
+        }
+    }
+
     /// After setting `key` of ship `kind` changed: ships of that kind in
     /// play take just that change, as far as it is a starting value (an
     /// item count, starting speed, energy...) or a limit; what they picked

@@ -269,8 +269,13 @@ impl ShipEditor {
         // Starting values (items, energy...) only apply when a ship enters:
         // give ships of this kind the changed one now (owner, 2026-12-08:
         // Thors set here couldn't be fired), keeping what they picked up.
-        if let Some(kind) = ship_kind(&section) {
-            game.apply_start_value(kind, key);
+        // And what a prize unlocks comes with that prize (owner, 2026-12-08).
+        match ship_kind(&section) {
+            Some(kind) => {
+                game.apply_start_value(kind, key);
+                game.grant_for_setting(kind, key);
+            }
+            None => game.grant_for_arena_setting(&section, key),
         }
         crate::freeze_log::event(format_args!(
             "ship editor edit {section} {key} {old} -> {value}"
@@ -612,6 +617,37 @@ mod tests {
         ed.set_value(&mut g, "InitialThor", "1").unwrap();
         assert_eq!(ed.doc.get("Spider", "InitialThor"), Some("1"));
         assert_eq!(g.player().ship.thors, 1);
+    }
+
+    #[test]
+    fn editing_a_prize_setting_gives_that_prize() {
+        // Owner, 2026-12-08: editing something a prize unlocks should give
+        // that prize, so the change can be seen live.
+        let (mut g, mut ed) = open("grant");
+        settle(&mut g, &mut ed);
+        let f = sim::ship::flags::MULTIFIRE;
+        assert_eq!(g.player().ship.capability & f, 0);
+        ed.set_value(&mut g, "MultiFireDelay", "40").unwrap();
+        assert!(g.player().ship.capability & f != 0, "multifire given");
+        ed.set_value(&mut g, "ThorMax", "2").unwrap();
+        assert_eq!(g.player().ship.thors, 2, "items filled to the max");
+        ed.set_value(&mut g, "ShrapnelRate", "3").unwrap();
+        assert_eq!(g.player().ship.shrapnel, 8, "shrapnel to ShrapnelMax");
+        ed.set_value(&mut g, "StealthEnergy", "10").unwrap();
+        assert!(g.player().ship.capability & sim::ship::flags::STEALTH != 0);
+        // One upgrade's worth, the same however often a slider sends it.
+        for v in ["300", "299", "300", "299", "300"] {
+            ed.set_value(&mut g, "UpgradeSpeed", v).unwrap();
+        }
+        assert_eq!(g.player().ship.speed, 2010 + 300);
+        // CloakStatus=0: this ship can never cloak, so nothing is given.
+        ed.set_value(&mut g, "CloakEnergy", "10").unwrap();
+        assert_eq!(g.player().ship.capability & sim::ship::flags::CLOAK, 0);
+        // Arena-wide proximity distance gives you proximity bombs.
+        let bomb = ed.sections.iter().position(|s| s == "Bomb").unwrap();
+        ed.select_section(&mut g, bomb);
+        ed.set_value(&mut g, "ProximityDistance", "4").unwrap();
+        assert!(g.player().ship.capability & sim::ship::flags::PROXIMITY != 0);
     }
 
     fn thors_in_flight(g: &Game) -> usize {
