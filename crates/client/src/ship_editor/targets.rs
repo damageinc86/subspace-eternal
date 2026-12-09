@@ -1,6 +1,8 @@
 //! The ship settings editor's targets: one ship per ship section of the
 //! file, lined up along the arena's top wall facing the user, on the enemy
-//! frequency. They stand still (default), return fire, or fly as bots.
+//! frequency. They stand still (default); in Return fire or Bots one
+//! random target at a time fires back or flies out to dogfight, and when it
+//! is killed it comes back to its spot and another is picked.
 
 use super::arena_map::{target_spots, TARGET_ROTATION};
 use crate::game::Game;
@@ -58,6 +60,13 @@ pub struct Targets {
     brains: Vec<bots::brain::Brain>,
     cache: bots::brain::MapCache,
     pub numbers: Vec<DamageNumber>,
+    /// In Return fire and Bots, the one target (index into `list`) that
+    /// fights; the others stand still (owner, 2026-12-08: all at once was
+    /// impossible to survive).
+    active: Option<usize>,
+    /// The active target was killed: pick another once it is back.
+    pick_after: Option<usize>,
+    rng: sim::rng::VieRng,
 }
 
 impl Targets {
@@ -102,6 +111,9 @@ impl Targets {
             brains,
             cache: bots::brain::MapCache::new(),
             numbers: Vec::new(),
+            active: None,
+            pick_after: None,
+            rng: sim::rng::VieRng::new(game.tick as i32 + 1),
         }
     }
 
@@ -113,13 +125,42 @@ impl Targets {
     /// target returns to its spot (with the warp flash).
     pub fn set_mode(&mut self, game: &mut Game, mode: TargetMode) {
         self.mode = mode;
-        if mode != TargetMode::Bots {
-            for t in &mut self.list {
-                t.placed = false;
-            }
-            self.place(game);
+        self.pick_after = None;
+        self.active = None;
+        // Everyone back on their spot; then one fights (not in Still).
+        for t in &mut self.list {
+            t.placed = false;
+        }
+        self.place(game);
+        if mode != TargetMode::Still {
+            self.pick(None);
         }
         crate::freeze_log::event(format_args!("ship editor targets {}", mode.label()));
+    }
+
+    /// The target firing back or flying as a bot right now.
+    pub fn active(&self) -> Option<u16> {
+        self.active.map(|i| self.list[i].id)
+    }
+
+    /// Pick a random target to fight, other than `not` when there is a
+    /// choice.
+    fn pick(&mut self, not: Option<usize>) {
+        let n = self.list.len();
+        self.active = match n {
+            0 => None,
+            1 => Some(0),
+            _ => {
+                let choices: Vec<usize> = (0..n).filter(|&i| Some(i) != not).collect();
+                Some(choices[self.rng.next() as u32 as usize % choices.len()])
+            }
+        };
+        if let Some(i) = self.active {
+            crate::freeze_log::event(format_args!(
+                "ship editor target fighting: {}",
+                self.list[i].kind.section_name()
+            ));
+        }
     }
 
     #[cfg(test)]
@@ -136,8 +177,10 @@ impl Targets {
     pub fn before_frame(&mut self, game: &mut Game) {
         let me = game.world.players.get(game.me as usize).map(|p| p.ship);
         let mut out = Vec::with_capacity(self.list.len());
-        for (t, brain) in self.list.iter().zip(&mut self.brains) {
+        for (i, (t, brain)) in self.list.iter().zip(&mut self.brains).enumerate() {
+            let fighting = self.active == Some(i);
             let input = match self.mode {
+                _ if !fighting => Input::NONE,
                 TargetMode::Still => Input::NONE,
                 TargetMode::ReturnFire => match me {
                     Some(me) => aim(&game.world.players[t.id as usize].ship, &me),
@@ -168,14 +211,25 @@ impl Targets {
         let now = game.tick;
         self.numbers
             .retain(|n| now.saturating_sub(n.tick) < NUMBER_TICKS);
-        for t in &mut self.list {
+        for (i, t) in self.list.iter_mut().enumerate() {
             let p = &game.world.players[t.id as usize];
             if !p.in_game || p.is_dead() {
                 t.placed = false;
+                if self.active == Some(i) {
+                    // Beaten: once it is back on its spot, another fights.
+                    self.active = None;
+                    self.pick_after = Some(i);
+                }
             }
         }
-        if self.mode != TargetMode::Bots {
-            self.place(game);
+        // Every mode: a target that (re)entered starts at its spot by the
+        // wall (owner, 2026-12-08: in Bots too).
+        self.place(game);
+        if let Some(i) = self.pick_after {
+            if self.list[i].placed && self.mode != TargetMode::Still {
+                self.pick_after = None;
+                self.pick(Some(i));
+            }
         }
     }
 
@@ -346,6 +400,87 @@ mod tests {
             t.list().iter().all(|x| at_spot(&g, x)),
             "they stay in place"
         );
+    }
+
+    /// Weapon owners among the targets right now.
+    fn shooters(g: &Game, t: &Targets) -> std::collections::HashSet<u16> {
+        let ids = t.ids();
+        g.world
+            .weapons
+            .list
+            .iter()
+            .map(|w| w.owner)
+            .filter(|o| ids.contains(o))
+            .collect()
+    }
+
+    /// Kill the active target and run until it is back; returns it.
+    fn kill_active(g: &mut Game, t: &mut Targets) -> Target {
+        let id = t.active().expect("a target is active");
+        let target = *t.list().iter().find(|x| x.id == id).unwrap();
+        g.world.kill(id as usize, g.me);
+        for _ in 0..2000 {
+            frame(t, g);
+            let p = &g.world.players[id as usize];
+            if p.in_game && !p.is_dead() {
+                return target;
+            }
+        }
+        panic!("never came back");
+    }
+
+    #[test]
+    fn return_fire_one_at_a_time() {
+        let (mut g, mut t) = setup(SVS);
+        t.set_mode(&mut g, TargetMode::ReturnFire);
+        let first = t.active().expect("one target picked");
+        let mut fired = std::collections::HashSet::new();
+        for _ in 0..300 {
+            frame(&mut t, &mut g);
+            fired.extend(shooters(&g, &t));
+        }
+        assert_eq!(
+            fired.into_iter().collect::<Vec<_>>(),
+            [first],
+            "only the picked one fires"
+        );
+        // Killed: back at its spot, and another one is picked.
+        let killed = kill_active(&mut g, &mut t);
+        assert!(at_spot(&g, &killed));
+        let next = t.active().expect("a new one picked");
+        assert_ne!(next, killed.id);
+    }
+
+    #[test]
+    fn bots_one_at_a_time() {
+        let (mut g, mut t) = setup(SVS);
+        t.set_mode(&mut g, TargetMode::Bots);
+        let first = t.active().expect("one target picked");
+        for _ in 0..500 {
+            frame(&mut t, &mut g);
+        }
+        let away: Vec<u16> = t
+            .list()
+            .iter()
+            .filter(|x| !at_spot(&g, x))
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(away, [first], "only the picked one leaves its spot");
+        // Killed: back at its spot (not the spawn point), another one goes.
+        let killed = kill_active(&mut g, &mut t);
+        assert!(at_spot(&g, &killed));
+        let next = t.active().expect("a new one picked");
+        assert_ne!(next, killed.id);
+        assert!(t.list().iter().all(|x| x.id == next || at_spot(&g, x)));
+    }
+
+    #[test]
+    fn still_has_no_active_target() {
+        let (mut g, mut t) = setup(SVS);
+        assert_eq!(t.active(), None);
+        t.set_mode(&mut g, TargetMode::Bots);
+        t.set_mode(&mut g, TargetMode::Still);
+        assert_eq!(t.active(), None);
     }
 
     #[test]

@@ -893,8 +893,10 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
 - Clicking a ship section makes you that ship (spawn flash). Every ship
   section of the file stands as a target along the top wall facing you,
   named by its ship, 10 tiles apart, with an energy bar and floating
-  damage numbers. Killed targets come back at their wall spot (Still,
-  Return fire) or at the spawn point (Bots).
+  damage numbers. Killed targets come back at their wall spot (all modes).
+  Return fire and Bots (owner, 2026-12-08): one random target at a time
+  fires back or flies out to dogfight while the others stand still; when it
+  is killed it returns to its spot and a different random one goes next.
   Targets: **Still** (default) / Return fire / Bots.
 - Friendly names, headings, units and ranges: `client/src/ship_editor/info_table.rs`
   (from the owner's screenshot and `docs/SETTINGS.md`; owner to review).
