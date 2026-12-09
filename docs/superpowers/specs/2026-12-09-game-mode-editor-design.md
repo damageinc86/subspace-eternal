@@ -84,9 +84,13 @@ values for that particular flag mode."
 
 So a file is compatible with a mode when both hold:
 
-1. **Every value the mode uses is a legal value**: inside the range the
-   settings editor already uses for it (`ship_editor/info_table.rs`, e.g.
-   `CarryFlags` 0-4, `MaxFlags` 0-16, `FlagReward` 0-10000).
+1. **Every `[Flag]` and `[Periodic]` value in the file is a value the game
+   can read**: a whole number inside what the game reads for that key
+   (`ship_editor::info::value_limits`: 16-bit signed or unsigned, or 32-bit
+   for wide keys). Claude's call while planning: the slider ranges in
+   `info_table.rs` are only where the sliders stop (e.g. `RewardDelay`
+   stops at 15000, 2.5 minutes), so using them would wrongly fail a file
+   that pays turf points every 5 minutes.
 2. **The mode type's requirements** (below) hold.
 
 A setting the file lacks counts as the value the game would use: 0 for
@@ -121,7 +125,7 @@ first edit brings it inside the range.
 
 Reasons shown for incompatible files are short and name the value, e.g.
 "FlagMode is 2, needs 0", "MaxFlags is 0, needs 1 or more",
-"FlagReward 20000 is outside 0-10000", "turf rewards are off
+"FlagReward 70000 is more than the game can read (32767)", "turf rewards are off
 (RewardDelay 0)". When several fail, the first is shown, then "(+2 more)".
 
 Check against the built-in sets: `svs` (FlagMode 0, MaxFlags 16,
