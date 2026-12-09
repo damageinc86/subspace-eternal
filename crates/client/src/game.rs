@@ -407,18 +407,155 @@ impl Game {
             .map_or_else(|| format!("Player {id}"), str::to_owned)
     }
 
-    /// Give every ship of `kind` in play its starting values again (each
-    /// `Initial` value: items, energy, speed...), as a respawn would but
-    /// where it is: the ship settings editor's edits show at once.
-    pub fn restart_ships(&mut self, kind: ShipKind) {
-        let (settings, arena, tick) = (
-            self.world.ships[kind.index()],
-            self.world.arena,
-            self.world.tick,
-        );
+    /// After setting `key` of ship `kind` changed: ships of that kind in
+    /// play take just that change, as far as it is a starting value (an
+    /// item count, starting speed, energy...) or a limit; what they picked
+    /// up stays (owner, 2026-12-08: the ship settings editor's sliders
+    /// wiped prizes). Other settings are read live and need nothing.
+    pub fn apply_start_value(&mut self, kind: ShipKind, key: &str) {
+        use sim::ship::{flags, Ship, ENERGY_UNITS};
+        let s = self.world.ships[kind.index()];
+        let w = s.weapons;
+        let key = key.to_ascii_lowercase();
+        // (starting value, limit, the ship's own value)
+        type Count = fn(&mut Ship) -> &mut u8;
+        let counts: [(&str, &str, u8, u8, Count); 9] = [
+            (
+                "initialrepel",
+                "repelmax",
+                w.initial_repel,
+                w.max_repel,
+                |sh| &mut sh.repels,
+            ),
+            (
+                "initialburst",
+                "burstmax",
+                w.initial_burst,
+                w.max_burst,
+                |sh| &mut sh.bursts,
+            ),
+            (
+                "initialdecoy",
+                "decoymax",
+                w.initial_decoy,
+                w.max_decoy,
+                |sh| &mut sh.decoys,
+            ),
+            ("initialthor", "thormax", w.initial_thor, w.max_thor, |sh| {
+                &mut sh.thors
+            }),
+            (
+                "initialbrick",
+                "brickmax",
+                w.initial_brick,
+                w.max_brick,
+                |sh| &mut sh.bricks,
+            ),
+            (
+                "initialrocket",
+                "rocketmax",
+                w.initial_rocket,
+                w.max_rocket,
+                |sh| &mut sh.rockets,
+            ),
+            (
+                "initialportal",
+                "portalmax",
+                w.initial_portal,
+                w.max_portal,
+                |sh| &mut sh.portals,
+            ),
+            ("initialguns", "maxguns", w.initial_guns, w.max_guns, |sh| {
+                &mut sh.guns
+            }),
+            (
+                "initialbombs",
+                "maxbombs",
+                w.initial_bombs,
+                w.max_bombs,
+                |sh| &mut sh.bombs,
+            ),
+        ];
+        type Stat = fn(&mut Ship) -> &mut u16;
+        let stats: [(&str, &str, u16, u16, Stat); 3] = [
+            (
+                "initialspeed",
+                "maximumspeed",
+                s.initial_speed,
+                s.maximum_speed,
+                |sh| &mut sh.speed,
+            ),
+            (
+                "initialthrust",
+                "maximumthrust",
+                s.initial_thrust,
+                s.maximum_thrust,
+                |sh| &mut sh.thrust,
+            ),
+            (
+                "initialrotation",
+                "maximumrotation",
+                s.initial_rotation,
+                s.maximum_rotation,
+                |sh| &mut sh.rotation_rate,
+            ),
+        ];
+        let toggles = [
+            ("stealthstatus", w.stealth_status, flags::STEALTH),
+            ("cloakstatus", w.cloak_status, flags::CLOAK),
+            ("xradarstatus", w.xradar_status, flags::XRADAR),
+            ("antiwarpstatus", w.antiwarp_status, flags::ANTIWARP),
+        ];
         for p in &mut self.world.players {
-            if p.kind == kind && p.in_game && !p.is_dead() && !p.left {
-                p.reset_ship(&settings, &arena, tick);
+            if p.kind != kind || !p.in_game || p.is_dead() || p.left {
+                continue;
+            }
+            let sh = &mut p.ship;
+            for (initial, max, start, limit, field) in counts {
+                if key == initial {
+                    *field(sh) = start.min(limit);
+                } else if key == max {
+                    let v = field(sh);
+                    *v = (*v).min(limit);
+                }
+            }
+            for (initial, max, start, limit, field) in stats {
+                if key == initial {
+                    *field(sh) = start.min(limit);
+                } else if key == max {
+                    let v = field(sh);
+                    *v = (*v).min(limit);
+                }
+            }
+            match key.as_str() {
+                "initialenergy" | "maximumenergy" => {
+                    if key == "initialenergy" {
+                        sh.max_energy =
+                            s.initial_energy.min(s.maximum_energy) as u32 * ENERGY_UNITS;
+                        sh.energy = sh.max_energy;
+                    } else {
+                        sh.max_energy = sh.max_energy.min(s.maximum_energy as u32 * ENERGY_UNITS);
+                        sh.energy = sh.energy.min(sh.max_energy);
+                    }
+                }
+                "initialrecharge" => {
+                    sh.recharge = s.initial_recharge.min(s.maximum_recharge) as u32
+                }
+                "maximumrecharge" => sh.recharge = sh.recharge.min(s.maximum_recharge as u32),
+                "shrapnelmax" => sh.shrapnel = sh.shrapnel.min(w.shrapnel_max),
+                _ => {}
+            }
+            for (name, status, flag) in toggles {
+                if key == name {
+                    match status {
+                        0 => {
+                            sh.capability &= !flag;
+                            sh.status &= !flag;
+                        }
+                        2 => sh.capability |= flag,
+                        _ => {}
+                    }
+                }
             }
         }
     }

@@ -1055,7 +1055,11 @@ async fn main() {
                 break;
             }
             Some(ui::Action::Spectate) => game.toggle_spectate(),
-            Some(ui::Action::ChangeShip(kind)) => game.change_ship(kind),
+            Some(ui::Action::ChangeShip(kind)) => match ship_editor.as_mut() {
+                // The settings panel follows the ship you pick.
+                Some(ed) => ed.select_ship(&mut game, kind),
+                None => game.change_ship(kind),
+            },
             Some(ui::Action::ReturnToHangar) => {
                 // Going to the hangar ends this game; the ship flies home.
                 freeze_log::event("left the game for the hangar");

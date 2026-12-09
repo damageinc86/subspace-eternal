@@ -1044,3 +1044,20 @@ Next:
 
 Open questions:
 - None.
+
+### 2026-12-08 (later) — editor: sliders no longer wipe prizes; Esc + ship number picks the section
+
+- Bug (owner): dragging the multifire sliders flashed item icons and multifire
+  never stayed. Cause: every slider step restarted the ship (Ship::reset plus
+  tick-seeded random InitialBounty prizes), wiping prize pickups such as the
+  MultiFire capability. Fix: `Game::apply_start_value(kind, key)` changes only
+  the edited starting value or limit (item counts, energy, recharge, speed,
+  thrust, rotation, stealth/cloak/xradar/antiwarp status); everything else is
+  read live. Revert undoes the changed starting values the same way.
+  `restart_ships` removed. Test: `edits_keep_what_you_picked_up`.
+- Note for owner: as in Continuum, multifire itself only comes from the
+  MultiFire prize (greens/bounty); the MultiFire* settings tune it.
+- Esc + ship number (and the Ships menu) in the editor now opens that ship's
+  section (`ShipEditor::select_ship`). Test:
+  `esc_ship_number_opens_that_ships_settings`.
+- Open: owner hasn't chosen how to integrate the branch (merge / PR / keep).

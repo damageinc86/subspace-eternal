@@ -16,6 +16,13 @@ use sim::settings::ShipKind;
 use std::path::PathBuf;
 use targets::Targets;
 
+/// The ship a section is for, if it is a ship section.
+fn ship_kind(section: &str) -> Option<ShipKind> {
+    ShipKind::ALL
+        .into_iter()
+        .find(|k| k.section_name().eq_ignore_ascii_case(section))
+}
+
 /// What is being typed into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -216,14 +223,24 @@ impl ShipEditor {
         self.section = index;
         self.scroll = 0;
         self.typing = None;
-        let name = self.sections[index].clone();
-        let kind = ShipKind::ALL
-            .into_iter()
-            .find(|k| k.section_name().eq_ignore_ascii_case(&name));
-        if let Some(kind) = kind {
+        if let Some(kind) = ship_kind(&self.sections[index]) {
             if game.player().kind != kind {
                 game.change_ship(kind);
             }
+        }
+    }
+
+    /// The player switched ship (Esc + number, the Ships menu): open that
+    /// ship's section so edits go to it (owner, 2026-12-08). A ship the file
+    /// has no section for is still flown; the panel stays where it is.
+    pub fn select_ship(&mut self, game: &mut Game, kind: ShipKind) {
+        match self
+            .sections
+            .iter()
+            .position(|s| ship_kind(s) == Some(kind))
+        {
+            Some(index) => self.select_section(game, index),
+            None => game.change_ship(kind),
         }
     }
 
@@ -250,13 +267,10 @@ impl ShipEditor {
         self.doc.set(&section, key, &value);
         game.set_setting(&section, key, &value);
         // Starting values (items, energy...) only apply when a ship enters:
-        // give ships of this kind them now (owner, 2026-12-08: Thors set
-        // here couldn't be fired).
-        if let Some(kind) = ShipKind::ALL
-            .into_iter()
-            .find(|k| k.section_name().eq_ignore_ascii_case(&section))
-        {
-            game.restart_ships(kind);
+        // give ships of this kind the changed one now (owner, 2026-12-08:
+        // Thors set here couldn't be fired), keeping what they picked up.
+        if let Some(kind) = ship_kind(&section) {
+            game.apply_start_value(kind, key);
         }
         crate::freeze_log::event(format_args!(
             "ship editor edit {section} {key} {old} -> {value}"
@@ -312,10 +326,25 @@ impl ShipEditor {
 
     /// Drop unsaved edits: the file's values again, in the arena too.
     pub fn revert(&mut self, game: &mut Game) {
+        // The keys that differ, to undo their starting values too.
+        let changed: Vec<(String, String)> = self
+            .sections
+            .iter()
+            .flat_map(|sec| {
+                self.doc
+                    .keys(sec)
+                    .into_iter()
+                    .filter(|(k, v)| self.saved.get(sec, k) != Some(v.as_str()))
+                    .map(|(k, _)| (sec.clone(), k))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         self.doc = self.saved.clone();
         game.load_settings(&self.doc.text());
-        for kind in ShipKind::ALL {
-            game.restart_ships(kind);
+        for (section, key) in changed {
+            if let Some(kind) = ship_kind(&section) {
+                game.apply_start_value(kind, &key);
+            }
         }
         self.status = Some("Changes undone.".into());
         crate::freeze_log::event("ship editor reverted");
@@ -569,6 +598,22 @@ mod tests {
         assert_eq!(g.player().kind, ShipKind::Javelin);
     }
 
+    #[test]
+    fn esc_ship_number_opens_that_ships_settings() {
+        // Owner, 2026-12-08: Esc + ship number should bring up that ship's
+        // section so the sliders change the ship you now fly.
+        let (mut g, mut ed) = open("esc");
+        ed.select_ship(&mut g, ShipKind::Spider);
+        assert_eq!(ed.section_name(), "Spider");
+        for _ in 0..20 {
+            g.run_tick(sim::ship::Input::NONE);
+        }
+        assert_eq!(g.player().kind, ShipKind::Spider);
+        ed.set_value(&mut g, "InitialThor", "1").unwrap();
+        assert_eq!(ed.doc.get("Spider", "InitialThor"), Some("1"));
+        assert_eq!(g.player().ship.thors, 1);
+    }
+
     fn thors_in_flight(g: &Game) -> usize {
         g.world
             .weapons
@@ -617,6 +662,32 @@ mod tests {
         ed.set_value(&mut g, "InitialThor", "2").unwrap();
         press_thor(&mut g);
         assert_eq!(thors_in_flight(&g), 1, "InitialThor=2 gives Thors now");
+    }
+
+    #[test]
+    fn edits_keep_what_you_picked_up() {
+        // Owner, 2026-12-08: dragging a multifire slider wiped prizes, so
+        // icons flashed and multifire never stayed.
+        let (mut g, mut ed) = open("prizes");
+        settle(&mut g, &mut ed);
+        let multifire = sim::ship::flags::MULTIFIRE;
+        g.player_mut().ship.capability |= multifire;
+        g.player_mut().ship.repels = 2;
+        for v in [40, 50, 60, 70] {
+            ed.set_value(&mut g, "MultiFireEnergy", &v.to_string())
+                .unwrap();
+            g.run_tick(sim::ship::Input::NONE);
+            assert!(
+                g.player().ship.capability & multifire != 0,
+                "multifire kept"
+            );
+            assert_eq!(g.player().ship.repels, 2, "items kept");
+        }
+        // A starting value changes just that: more Thors, prizes kept.
+        ed.set_value(&mut g, "InitialThor", "2").unwrap();
+        assert_eq!(g.player().ship.thors, 2);
+        assert_eq!(g.player().ship.repels, 2);
+        assert!(g.player().ship.capability & multifire != 0);
     }
 
     #[test]
