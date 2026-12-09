@@ -204,8 +204,14 @@ The existing format (`modes::parse`) gains the new types:
 - An own mode copies its source's file, with the new `name` and its own
   `[Details]`. A copy of Trench Wars turf keeps the round values (hold
   time, warps...); editing those is not in this branch.
-- Renaming changes only `name =`; the file name is fixed when the mode is
-  made (so a crate naming it keeps working).
+- **Renaming (owner, 2026-12-09)** changes `name =` and the file name
+  (`library/modes/<new name>.mode`). Every crate in `crates\` whose
+  `mode =` names the old file is updated to the new name at the same
+  moment, changing only that line, so the player never sees a broken
+  crate. (A crate names its mode by file name rather than holding a copy,
+  so updating that line is all a crate needs.) The rename is refused, with
+  a message, if a mode of the new file name already exists. The rename and
+  each crate it updated go in the session log.
 
 ## Settings editor change
 
