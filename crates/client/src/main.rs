@@ -216,7 +216,36 @@ fn new_game(
             ));
         }
     }
+    freeze_log::event(format_args!(
+        "game started zone={} ship={:?} bots_in_lineup={} players={}",
+        zones.get(zone).map_or("built-in", |z| z.0.as_str()),
+        kind,
+        game.bots.lineup.bots.len(),
+        game.world.players.len(),
+    ));
     game
+}
+
+/// Kills this frame into the session log.
+fn log_kills(game: &Game) {
+    let name = |id: u16| -> String {
+        if id == game.me {
+            "You".into()
+        } else {
+            game.bots
+                .name_of(id)
+                .map_or_else(|| format!("player {id}"), str::to_owned)
+        }
+    };
+    for e in &game.events {
+        if let sim::world::Event::Killed { player, killer } = e {
+            freeze_log::event(format_args!(
+                "kill {} killed {}",
+                name(*killer),
+                name(*player)
+            ));
+        }
+    }
 }
 
 /// Which screen is showing: the hangar, the join screen, or the game.
@@ -264,6 +293,8 @@ impl DevOptions {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    // The session log, first: a crash while loading is recorded too.
+    let mut freeze_log = freeze_log::Log::new();
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
     let mut art = Art::load(MAP_BYTES);
@@ -280,6 +311,13 @@ async fn main() {
     let thin_font = ttf_font(THIN_FONT, &[13]);
     // The player's settings (Options > Settings), saved next to the program.
     let mut options = options::Options::load();
+    freeze_log::settings(&options.to_text());
+    freeze_log::event(format_args!(
+        "screen {}x{} dpi_scale={}",
+        screen_width(),
+        screen_height(),
+        screen_dpi_scale()
+    ));
     let mut settings = settings_screen::SettingsScreen::default();
     // Options > Settings > Zone Admin (bots), and the Workshop's bot sets.
     let mut zone_admin = zone_admin::ZoneAdmin::default();
@@ -416,7 +454,6 @@ async fn main() {
     let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
     let perf_trace = std::env::var_os("SSR_PERF_TRACE").is_some();
-    let mut freeze_log = freeze_log::Log::new();
     // Seconds not yet counted by the hangar's 100 Hz clock.
     let mut menu_clock = 0.0f64;
     // SSR_HELP=n: show help page n (from 0) in the game.
@@ -905,17 +942,22 @@ async fn main() {
         match chosen {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
-            Some(ui::Action::Quit) => break,
+            Some(ui::Action::Quit) => {
+                freeze_log::event("quit from the menu");
+                break;
+            }
             Some(ui::Action::Spectate) => game.toggle_spectate(),
             Some(ui::Action::ChangeShip(kind)) => game.change_ship(kind),
             Some(ui::Action::ReturnToHangar) => {
                 // Going to the hangar ends this game; the ship flies home.
+                freeze_log::event("left the game for the hangar");
                 menu.set_mode(ui::BarMode::Hangar);
                 sounds.hold(sound::Sfx::Thrust, false);
                 screen = Screen::Hangar(Box::new(hangar::Hangar::new(&art, game.kind(), true)));
             }
             // Choosing a zone in a game: rejoin it with the same ship.
             Some(ui::Action::EnterZone(zone)) => {
+                freeze_log::event(format_args!("rejoining, zone {zone}"));
                 sounds.hold(sound::Sfx::Thrust, false);
                 screen = Screen::Joining(join::Join::local(game.kind(), zone), None);
             }
@@ -930,6 +972,7 @@ async fn main() {
             bots_hear(&mut game, &mut chat, &statbox, &line);
         }
         for command in std::mem::take(&mut chat.local_commands) {
+            freeze_log::event(format_args!("command {command}"));
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
             apply_command(
@@ -957,8 +1000,10 @@ async fn main() {
             get_frame_time() as f64
         };
         freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
+        freeze_log::map_state(game.world.map.doors_closed, game.world.map.bricks.len());
         freeze_log.stage("simulation", game.tick);
         let ticks = game.advance(dt, input, pressed);
+        log_kills(&game);
         let sim_us = perf_start.elapsed().as_micros() as u64;
         freeze_log.stage("effects_audio", game.tick);
         if perf_trace {

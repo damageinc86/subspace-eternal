@@ -195,7 +195,9 @@ impl Lighting {
                 ..Default::default()
             },
         )
-        .map_err(|e| eprintln!("light effects off (glow shader): {e:?}"))
+        .map_err(|e| {
+            crate::freeze_log::event(format_args!("ERROR light effects off (glow shader): {e:?}"))
+        })
         .ok();
         let lit = load_material(
             ShaderSource::Glsl {
@@ -211,7 +213,9 @@ impl Lighting {
                 textures: vec!["Lightmap".to_owned()],
             },
         )
-        .map_err(|e| eprintln!("light effects off (wall shader): {e:?}"))
+        .map_err(|e| {
+            crate::freeze_log::event(format_args!("ERROR light effects off (wall shader): {e:?}"))
+        })
         .ok();
         Self {
             spot,

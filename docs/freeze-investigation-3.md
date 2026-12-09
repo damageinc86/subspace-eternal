@@ -16,3 +16,9 @@ Fixes on this branch:
 - `MapCache::recent_route`: those two checks reuse each bot's last answer (25 ticks for a found route, 100 for "no route"; asked again sooner if the doors change or the bot moves more than 4 tiles), and all bots share a search budget of 50,000 expansions per tick, taking turns once it is spent. Tested with a goal shut in by doors on an open map.
 - `Game::advance`: once a frame has spent 50 ms running ticks, the rest of the catch-up is dropped. Tick rate and physics are unchanged; normal ticks are far below this.
 - Route cache: comparing bricks ignores their countdown, so the cache is no longer wiped every tick while any brick exists.
+
+## Follow-up (2026-12-08)
+
+- Owner testing on this branch: SVS and Trench, 10+ minutes active play and an hour idle with bots: no stutter or freeze; bots path normally and hold the flag room.
+- The experimental `SSR_THREADED_SIM` and `SSR_THREADED_BOTS` modes were removed (owner's decision): they were off by default and not part of the fix.
+- `freeze-diagnostics.log` became the session log in `logs/` (see "Session log in every build" in `docs/DESIGN.md`). Restarting no longer overwrites the previous run.

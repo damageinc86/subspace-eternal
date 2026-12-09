@@ -870,6 +870,25 @@ left, view name at the right (green); your team yellow, others white,
 team headings red. Names cut to 12 letters, 20 rows shown. In the local
 test zone it lists only you. Hidden while an F1 page shows.
 
+## Session log in every build (owner, 2026-12-08)
+
+Every build, release or test, writes a verbose session log so problems can
+be investigated afterwards. Don't remove it or put it behind an option; when
+adding a system that could stall, fail or misbehave, log its important
+events and errors there (`freeze_log::event`).
+
+- Where: `logs/session-<date>_<time>.log` next to the game; the newest 20
+  are kept, so restarting after a freeze never loses the run that froze.
+- What: header (version, build, system, all settings, developer options);
+  events (games started and left, chat, ? commands, kills, settings changes,
+  errors); a heartbeat every 10 s (frame rate, slowest frame, memory, tick,
+  players, weapons, doors, bricks, bot route search work); every stall of
+  100 ms or more with the stage the game was in; a PANIC report with
+  backtrace when anything fails.
+- Each line is flushed at once, so a forced close loses nothing written.
+- When the owner reports a problem, ask for the `logs` folder's newest file
+  (or the one from the session it happened in).
+
 ## Developer read-out (owner, 2026-11-29)
 
 The speed/tile/keys text at the top left is not shown to players; only with

@@ -1011,5 +1011,17 @@ Done:
 - Owner had already played SVS and Trench test zones for ~25 minutes on this branch without stutter or freeze (before these additions).
 
 Next:
-- Owner plays this build in longer sessions (30+ min, SVS and Trench, normal bot lineups). Keep `freeze-diagnostics.log` if anything stalls.
+- Owner plays this build in longer sessions (30+ min, SVS and Trench, normal bot lineups).
 - Later, possibly: make the region check aware of shut doors, so the hopeless search never starts.
+
+## 2026-12-08 — Freeze fix confirmed; session log in every build
+
+Done:
+- Owner confirmed the fix: SVS and Trench, 10+ minutes active and an hour idle with bots, no stutter or freeze; bots behave normally in corridors and around the flag room, the Terrier anchor survives inside.
+- Removed the experimental threaded simulation and threaded bot modes (owner's decision).
+- The freeze log became a verbose session log written by every build (`logs/` next to the game, newest 20 kept): settings, events, chat, kills, errors, 10-second heartbeats with frame rate and memory, stalls, and panic reports. Standing rule recorded in `docs/DESIGN.md` and `CLAUDE.md`.
+- Pull request from `video-freeze-issue-investigation-3` into `main` opened for the owner to merge.
+
+Next:
+- Owner merges the pull request after looking it over.
+- Open question: none.
