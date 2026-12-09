@@ -1572,15 +1572,18 @@ fn editor_panel(
             ed,
             game,
             pressed(KeyCode::S),
+            pressed(KeyCode::A),
             pressed(KeyCode::D),
             pressed(KeyCode::Escape),
         );
+        // The S/A/D just pressed must not land in a name box opened now.
+        while get_char_pressed().is_some() {}
         if action != PanelAction::None {
             return action;
         }
     } else if ed.typing.is_some() {
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
-        panel::type_keys(
+        let action = panel::type_keys(
             ed,
             game,
             &typed,
@@ -1588,6 +1591,9 @@ fn editor_panel(
             pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter),
             pressed(KeyCode::Escape),
         );
+        if action != PanelAction::None {
+            return action;
+        }
     }
     let layout = editor_layout();
     let (mx, my) = view::ui_mouse();

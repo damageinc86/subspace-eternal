@@ -105,6 +105,8 @@ pub struct ShipEditor {
     pub section_scroll: usize,
     /// The value whose slider is being dragged.
     pub drag: Option<ValueId>,
+    /// Save as was chosen on leaving: once saved, leave.
+    pub leave_after_save_as: bool,
 }
 
 impl ShipEditor {
@@ -134,6 +136,7 @@ impl ShipEditor {
             scroll: 0,
             section_scroll: 0,
             drag: None,
+            leave_after_save_as: false,
         };
         ed.select_section(game, first_ship);
         ed

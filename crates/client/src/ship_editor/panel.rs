@@ -44,6 +44,15 @@ pub struct Layout {
     pub h: f32,
 }
 
+/// The unsaved-changes question's buttons, two to a row (owner,
+/// 2026-12-09: bigger, and with Save as).
+pub const PROMPT_BUTTONS: [(&str, Hit); 4] = [
+    ("Save (S)", Hit::PromptSave),
+    ("Save as (A)", Hit::PromptSaveAs),
+    ("Discard (D)", Hit::PromptDiscard),
+    ("Cancel (Esc)", Hit::PromptCancel),
+];
+
 /// Something under the mouse.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
@@ -61,6 +70,7 @@ pub enum Hit {
     Step(ValueId, i64),
     Slider(ValueId, f32),
     PromptSave,
+    PromptSaveAs,
     PromptDiscard,
     PromptCancel,
 }
@@ -128,13 +138,27 @@ impl Layout {
 
     /// The prompt box: x, y, w, h.
     pub fn prompt(&self) -> (f32, f32, f32, f32) {
-        let (w, h) = (300.0, 70.0);
+        // Wide and tall enough for its buttons' labels (owner, 2026-12-09).
+        let (w, h) = (420.0_f32.min(self.w - 20.0), 104.0);
         (
             ((self.w - w) / 2.0).floor(),
             ((self.h - h) / 2.0).floor(),
             w,
             h,
         )
+    }
+
+    /// Button `i` of the unsaved-changes question, two to a row:
+    /// (x, y, w, h).
+    pub fn prompt_button(&self, i: usize) -> (f32, f32, f32, f32) {
+        const MARGIN: f32 = 10.0;
+        const GAP: f32 = 8.0;
+        const H: f32 = 24.0;
+        let (px, py, pw, ph) = self.prompt();
+        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+        let bw = ((pw - 2.0 * MARGIN - GAP) / 2.0).floor();
+        let top = py + ph - MARGIN - 2.0 * H - GAP;
+        (px + MARGIN + col * (bw + GAP), top + row * (H + GAP), bw, H)
     }
 
     /// Value rows from `scroll` with their y, as far as they fit.
@@ -159,17 +183,14 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, ed: &ShipEditor, x: f32, y: f32) -> Option<Hit> {
         if ed.prompt.is_some() {
-            let (px, py, pw, ph) = self.prompt();
-            if y < py + ph - 26.0 || y > py + ph - 6.0 {
-                return None;
-            }
-            let third = pw / 3.0;
-            return match ((x - px) / third).floor() as i32 {
-                0 => Some(Hit::PromptSave),
-                1 => Some(Hit::PromptDiscard),
-                2 => Some(Hit::PromptCancel),
-                _ => None,
-            };
+            return PROMPT_BUTTONS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (bx, by, bw, bh) = self.prompt_button(*i);
+                    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+                })
+                .map(|(_, (_, hit))| hit.clone());
         }
         for (hit, bx, by, bw, _) in self.buttons() {
             if (bx..bx + bw).contains(&x) && (by..by + 14.0).contains(&y) {
@@ -303,6 +324,12 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
             }
             ed.prompt = None;
         }
+        Hit::PromptSaveAs => {
+            // Name a new set; Enter saves it and leaves, Esc comes back.
+            ed.prompt = None;
+            ed.typing = Some(Field::SaveAs(String::new()));
+            ed.leave_after_save_as = true;
+        }
         Hit::PromptDiscard => {
             ed.prompt = None;
             return PanelAction::ExitDiscard;
@@ -313,7 +340,7 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
 }
 
 /// Keys while typing: `typed` characters, Backspace, Enter (commit), Esc
-/// (cancel). Returns true when the panel used the keys.
+/// (cancel). `Exit` when a Save as chosen on leaving has saved.
 pub fn type_keys(
     ed: &mut ShipEditor,
     game: &mut Game,
@@ -321,9 +348,9 @@ pub fn type_keys(
     backspace: bool,
     enter: bool,
     escape: bool,
-) -> bool {
+) -> PanelAction {
     let Some(field) = ed.typing.as_mut() else {
-        return false;
+        return PanelAction::None;
     };
     let text = match field {
         Field::Search => &mut ed.search,
@@ -341,8 +368,13 @@ pub fn type_keys(
         ed.section_scroll = 0;
         ed.scroll = 0;
     }
+    let leaving = std::mem::take(&mut ed.leave_after_save_as);
     if escape {
         ed.typing = None;
+        if leaving {
+            // Back to the unsaved-changes question.
+            ed.prompt = Some(Prompt::Unsaved);
+        }
     } else if enter {
         match ed.typing.take() {
             Some(Field::Value(id, t)) if !t.is_empty() => {
@@ -351,20 +383,30 @@ pub fn type_keys(
                 }
             }
             Some(Field::SaveAs(name)) => {
-                let _ = ed.save_as(&name);
+                let saved = ed.save_as(&name).is_ok();
+                if leaving {
+                    if saved {
+                        return PanelAction::Exit;
+                    }
+                    // A bad name: the reason shows; ask again.
+                    ed.prompt = Some(Prompt::Unsaved);
+                }
             }
             _ => {}
         }
+    } else {
+        ed.leave_after_save_as = leaving;
     }
-    true
+    PanelAction::None
 }
 
-/// Keys while the unsaved-changes prompt is open: S save, D discard, Esc
-/// cancel.
+/// Keys while the unsaved-changes prompt is open: S save, A save as,
+/// D discard, Esc cancel.
 pub fn prompt_keys(
     ed: &mut ShipEditor,
     game: &mut Game,
     s: bool,
+    a: bool,
     d: bool,
     esc: bool,
 ) -> PanelAction {
@@ -373,6 +415,8 @@ pub fn prompt_keys(
     }
     let hit = if s {
         Hit::PromptSave
+    } else if a {
+        Hit::PromptSaveAs
     } else if d {
         Hit::PromptDiscard
     } else if esc {
@@ -623,14 +667,17 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
             py + 10.0,
             TextColour::Yellow,
         );
-        let third = pw / 3.0;
-        for (i, label) in ["Save (S)", "Discard (D)", "Cancel (Esc)"]
-            .iter()
-            .enumerate()
-        {
-            let bx = px + third * i as f32 + 6.0;
-            draw_rectangle_lines(bx, py + ph - 26.0, third - 12.0, 18.0, 1.0, line_c);
-            text(label, bx + 4.0, py + ph - 23.0, TextColour::White);
+        for (i, (label, _)) in PROMPT_BUTTONS.iter().enumerate() {
+            let (bx, by, bw, bh) = layout.prompt_button(i);
+            // 2 px: a 1 px line can vanish when the UI is scaled.
+            draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
+            let tx = (bx + (bw - label.len() as f32 * 8.0) / 2.0).floor();
+            text(
+                label,
+                tx,
+                (by + (bh - 12.0) / 2.0).floor(),
+                TextColour::White,
+            );
         }
     }
 }
@@ -725,15 +772,71 @@ mod tests {
         assert_eq!(apply(&mut ed, &mut g, Hit::Exit), PanelAction::None);
         assert_eq!(ed.prompt, Some(Prompt::Unsaved));
         assert_eq!(
-            prompt_keys(&mut ed, &mut g, false, false, true),
+            prompt_keys(&mut ed, &mut g, false, false, false, true),
             PanelAction::None
         );
         assert_eq!(ed.prompt, None);
         apply(&mut ed, &mut g, Hit::Exit);
-        let (px, py, pw, ph) = L.prompt();
-        let hit = L.hit(&ed, px + pw / 2.0, py + ph - 16.0).unwrap();
+        let (bx, by, bw, bh) = L.prompt_button(2);
+        let hit = L.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
         assert_eq!(hit, Hit::PromptDiscard);
         assert_eq!(apply(&mut ed, &mut g, hit), PanelAction::ExitDiscard);
+    }
+
+    #[test]
+    fn unsaved_prompt_buttons_fit_their_labels() {
+        // Owner, 2026-12-09: the labels spilled out of their buttons.
+        let (mut g, mut ed) = open("prompt-fit");
+        ed.set_value(&mut g, "MaximumSpeed", "5000").unwrap();
+        apply(&mut ed, &mut g, Hit::Exit);
+        for layout in [
+            Layout { w: 420.0, h: 480.0 },
+            L,
+            Layout { w: 760.0, h: 900.0 },
+        ] {
+            let (px, py, pw, ph) = layout.prompt();
+            assert!(px >= 0.0 && px + pw <= layout.w, "window inside the panel");
+            assert!(pw >= 2.0 * 10.0 + "You have unsaved changes.".len() as f32 * 8.0);
+            for (i, (label, want)) in PROMPT_BUTTONS.iter().enumerate() {
+                let (bx, by, bw, bh) = layout.prompt_button(i);
+                assert!(bx >= px && bx + bw <= px + pw && by + bh <= py + ph);
+                assert!(label.len() as f32 * 8.0 + 8.0 <= bw, "{label} fits");
+                assert!(bh >= 12.0 + 6.0, "{label} fits in height");
+                let hit = layout.hit(&ed, bx + 2.0, by + bh / 2.0);
+                assert_eq!(hit.as_ref(), Some(want), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn unsaved_prompt_save_as_names_a_new_set_then_leaves() {
+        // Owner, 2026-12-09: the unsaved-changes window offers Save as.
+        let (mut g, mut ed) = open("prompt-save-as");
+        ed.set_value(&mut g, "MaximumSpeed", "5000").unwrap();
+        apply(&mut ed, &mut g, Hit::Exit);
+        // A opens the name box; Esc goes back to the question.
+        assert_eq!(
+            prompt_keys(&mut ed, &mut g, false, true, false, false),
+            PanelAction::None
+        );
+        assert!(matches!(ed.typing, Some(Field::SaveAs(_))));
+        assert_eq!(ed.prompt, None);
+        assert_eq!(
+            type_keys(&mut ed, &mut g, &[], false, false, true),
+            PanelAction::None
+        );
+        assert_eq!(ed.prompt, Some(Prompt::Unsaved));
+        // The button does the same; a name and Enter saves and leaves.
+        assert_eq!(apply(&mut ed, &mut g, Hit::PromptSaveAs), PanelAction::None);
+        let typed: Vec<char> = "fast-wb".chars().collect();
+        type_keys(&mut ed, &mut g, &typed, false, false, false);
+        assert_eq!(
+            type_keys(&mut ed, &mut g, &[], false, true, false),
+            PanelAction::Exit
+        );
+        assert_eq!(ed.name, "fast-wb");
+        assert!(ed.file.exists());
+        assert!(!ed.dirty());
     }
 
     #[test]

@@ -1088,3 +1088,8 @@ Open questions:
 - 2026-12-09: Engineering label renamed "Ship/arena settings editor"
   (owner): sets hold arena settings too, for `.arena` files and the future
   server. Branch still awaiting the owner's merge/PR/keep choice.
+- 2026-12-09: unsaved-changes window enlarged (420x104, buttons 2x2 with
+  labels centred, 2 px outlines) and given "Save as (A)": names a new set,
+  Enter saves and leaves, Esc returns to the question. Tests:
+  `unsaved_prompt_buttons_fit_their_labels`,
+  `unsaved_prompt_save_as_names_a_new_set_then_leaves`.
