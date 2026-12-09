@@ -40,6 +40,8 @@ pub enum HangarEvent {
     OpenShipSettings,
     /// Engineering > Game mode editor.
     OpenModeEditor,
+    /// Engineering > Arena builder.
+    OpenArenaBuilder,
     Quit,
 }
 
@@ -476,6 +478,10 @@ impl Hangar {
                 PanelResult::OpenModeEditor => {
                     self.panel = None;
                     Some(HangarEvent::OpenModeEditor)
+                }
+                PanelResult::OpenArenaBuilder => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenArenaBuilder)
                 }
             };
         }

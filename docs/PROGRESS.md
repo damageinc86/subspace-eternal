@@ -1130,3 +1130,15 @@ Open questions:
   `set_name`/`set_details` turn CRLF into LF.
 - Open: `[Territory]` is in old settings files but nothing in the
   references reads it; left in the settings editor for now.
+
+## 2026-12-09 — Arena builder (branch `arena-builder`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  the shared settings panel (`settings_panel/`), the Ship settings editor
+  rename and section split, `.arena` packs (zip), the `maps` folder, the
+  arena's live game (`Game::arena`), the arena builder panel host and its
+  first window, Engineering entry and wiring. Screenshots checked on a
+  virtual screen.
+- Next: the owner tries a test build; then bots for arenas, zone crates of
+  several arenas, and playing arenas from the Zones list.
+

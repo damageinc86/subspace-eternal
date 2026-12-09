@@ -32,7 +32,7 @@ const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// What the hangar must do.
 #[derive(Clone, Debug)]
 pub enum PickerResult {
-    Launch(Start),
+    Launch(Box<Start>),
     Close,
 }
 
@@ -454,16 +454,14 @@ impl Picker {
             Hit::Choice(c) => match &self.page {
                 Page::Confirm { .. } if c == 0 => {
                     if let Some(s) = self.start() {
-                        return Some(PickerResult::Launch(s));
+                        return Some(PickerResult::Launch(Box::new(s)));
                     }
                 }
                 Page::Confirm { .. } => self.page = Page::Main,
                 _ => {}
             },
             Hit::Pack(i) => {
-                let Some(e) = self.packs.get(i) else {
-                    return None;
-                };
+                let e = self.packs.get(i)?;
                 if let Some(p) = &e.problem {
                     self.status = Some(format!("{} can't be opened: {p}", e.name));
                     return None;
@@ -474,7 +472,7 @@ impl Picker {
                             "arena builder: pack {}",
                             e.path.display()
                         ));
-                        return Some(PickerResult::Launch(s));
+                        return Some(PickerResult::Launch(Box::new(s)));
                     }
                     Err(err) => self.status = Some(err),
                 }
@@ -561,6 +559,44 @@ impl Picker {
             _ => {}
         }
         None
+    }
+
+    /// Developer option `SSR_ARENA_BUILDER=<mode key>,<settings>,<folder>/<map>`
+    /// (screenshots): what choosing those and Yes would start.
+    pub fn dev_start(&mut self, spec: &str) -> Result<Start, String> {
+        let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+        let [mode, set, map] = parts[..] else {
+            return Err("expected <mode>,<settings>,<folder>/<map>".into());
+        };
+        let (folder, map) = map.split_once('/').ok_or("expected <folder>/<map>")?;
+        let i = self
+            .modes
+            .iter()
+            .position(|m| m.key.eq_ignore_ascii_case(mode))
+            .ok_or(format!("no mode {mode}"))?;
+        self.choose(Hit::Mode(i));
+        let i = self
+            .sets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(set))
+            .ok_or(format!("no settings {set}"))?;
+        self.choose(Hit::Set(i));
+        let i = self
+            .folders
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(folder))
+            .ok_or(format!("no map folder {folder}"))?;
+        self.choose(Hit::Folder(i));
+        let i = self
+            .maps()
+            .iter()
+            .position(|m| m.name.eq_ignore_ascii_case(map))
+            .ok_or(format!("no map {map}"))?;
+        self.choose(Hit::Map(i));
+        if !self.ready() {
+            return Err(self.status.clone().unwrap_or_else(|| "not ready".into()));
+        }
+        self.start().ok_or_else(|| "not ready".into())
     }
 
     pub fn type_char(&mut self, c: char) {
@@ -1083,7 +1119,7 @@ mod tests {
 
     #[test]
     fn opening_a_pack_launches_with_its_copies() {
-        let (d, _, mut p) = setup("open");
+        let (d, _, _) = setup("open");
         let pack = super::super::pack::ArenaPack {
             name: "A".into(),
             settings_name: "x.conf".into(),
@@ -1099,7 +1135,7 @@ mod tests {
         super::super::pack::write(&path, &pack).unwrap();
         std::fs::create_dir_all(d.join("arenas/bad")).unwrap();
         std::fs::write(d.join("arenas/bad/bad.arena"), b"junk").unwrap();
-        p = Picker::new(&d, &d.join("conf"));
+        let mut p = Picker::new(&d, &d.join("conf"));
         assert!(p.choose(Hit::OpenPack).is_none());
         assert!(matches!(p.page, Page::Packs { .. }));
         assert_eq!(p.packs[1].name, "bad", "sorted by name");
@@ -1130,6 +1166,22 @@ mod tests {
         assert!(p.ready());
         assert!(p.handle(EditorKey::Back).is_none());
         assert!(p.handle(EditorKey::Back).is_none());
+    }
+
+    #[test]
+    fn dev_start_picks_by_names() {
+        let (_, _, mut p) = setup("dev");
+        let s = p.dev_start("vie-turf,tw,jav/a").unwrap();
+        assert_eq!(
+            (
+                s.mode_name.as_str(),
+                s.settings_name.as_str(),
+                s.map_name.as_str()
+            ),
+            ("vie-turf.mode", "tw.conf", "a.lvl")
+        );
+        assert!(p.dev_start("vie-flags,tw,jav/a").is_err(), "tw doesn't fit");
+        assert!(p.dev_start("nonsense").is_err());
     }
 
     #[test]

@@ -116,12 +116,7 @@ impl ArenaBuilder {
             .unwrap_or(&start.settings_name)
             .to_owned();
         let mut panel = Panel::new(stem, ConfDoc::parse(&start.settings_text), Owner::Arena);
-        let shown = if start.pack.is_some() {
-            format!("Game mode - {} (in this pack)", mode.name)
-        } else {
-            format!("Game mode - {}", mode.name)
-        };
-        panel.lead = Some((shown, vec!["Flag", "Periodic"]));
+        panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic"]));
         let first = panel.section_list().first().map_or(0, |r| r.index);
         panel.select(first);
         crate::freeze_log::event(format_args!(
@@ -258,8 +253,13 @@ impl Host for ArenaBuilder {
         Vec::new()
     }
 
-    fn extra_label(&self) -> &'static str {
-        ""
+    /// The arena's game mode, on the strip's second line.
+    fn extra_label(&self) -> String {
+        if self.pack.is_some() {
+            format!("Game mode: {} (in this pack)", self.mode.name)
+        } else {
+            format!("Game mode: {}", self.mode.name)
+        }
     }
 
     fn extra_pressed(&mut self, _game: &mut Game, _id: u8) {}
@@ -515,22 +515,25 @@ mod tests {
         let (_, b) = open(svs_start(), &d);
         let list = b.panel.section_list();
         assert!(
-            list[0]
-                .label
-                .starts_with("Game mode - Standard VIE flag game"),
+            list[0].label.starts_with("Game mode - Flag"),
             "{}",
             list[0].label
         );
-        assert!(list[1]
-            .label
-            .starts_with("Game mode - Standard VIE flag game"));
+        assert!(
+            list[1].label.starts_with("Game mode - Periodic"),
+            "{}",
+            list[1].label
+        );
+        assert!(list[0].label.chars().count() <= 24, "fits the section list");
+        assert_eq!(b.extra_label(), "Game mode: Standard VIE flag game");
         assert_eq!(b.panel.section_name(), "Flag");
         let mut start = svs_start();
         start.pack = Some(pack::path_for(&d, "A"));
         let (_, b) = open(start, &d);
-        assert!(b.panel.section_list()[0]
-            .label
-            .starts_with("Game mode - Standard VIE flag game (in this pack)"));
+        assert_eq!(
+            b.extra_label(),
+            "Game mode: Standard VIE flag game (in this pack)"
+        );
         assert!(b
             .panel
             .rows()

@@ -35,6 +35,8 @@ pub struct Join {
     /// Going to the ship settings editor with this set (name, file)
     /// instead of a zone.
     ship_settings: Option<(String, std::path::PathBuf)>,
+    /// Going into the arena builder with this (Engineering > Arena builder).
+    arena: Option<Box<crate::arena_builder::Start>>,
 }
 
 impl Join {
@@ -49,6 +51,7 @@ impl Join {
             puffs: Vec::new(),
             puff_cooldown: 0,
             ship_settings: None,
+            arena: None,
         }
     }
 
@@ -58,6 +61,19 @@ impl Join {
             ship_settings: Some((name, file)),
             ..Self::local(ship, 0)
         }
+    }
+
+    /// Going into the arena builder with `start`.
+    pub fn arena(ship: ShipKind, start: crate::arena_builder::Start) -> Self {
+        Self {
+            arena: Some(Box::new(start)),
+            ..Self::local(ship, 0)
+        }
+    }
+
+    /// What the arena builder starts with, if this goes there.
+    pub fn arena_start(&self) -> Option<&crate::arena_builder::Start> {
+        self.arena.as_deref()
     }
 
     /// The set being opened, if this goes to the ship settings editor.

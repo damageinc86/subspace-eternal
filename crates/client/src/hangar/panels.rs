@@ -59,11 +59,19 @@ pub enum PanelResult {
     OpenShipSettings,
     /// Engineering > Game mode editor was chosen.
     OpenModeEditor,
+    /// Engineering > Arena builder was chosen.
+    OpenArenaBuilder,
 }
 
 /// Whether an entry opens a real tool (not "Coming soon.").
 fn opens_bot_editor(station: usize, line: usize) -> bool {
     station == 0 && line == 3
+}
+
+/// Whether an entry is Engineering > Arena builder (owner, 2026-12-09:
+/// above the Game mode editor).
+fn opens_arena_builder(station: usize, line: usize) -> bool {
+    station == 0 && line == 1
 }
 
 /// Whether an entry is Engineering > Game mode editor (owner, 2026-12-09:
@@ -115,6 +123,9 @@ impl Panel {
                     if opens_mode_editor(*index, *line) {
                         return PanelResult::OpenModeEditor;
                     }
+                    if opens_arena_builder(*index, *line) {
+                        return PanelResult::OpenArenaBuilder;
+                    }
                     *soon = !*soon;
                 }
                 PanelResult::Stay
@@ -152,6 +163,9 @@ impl Panel {
                 }
                 if opens_mode_editor(*index, clicked) {
                     return PanelResult::OpenModeEditor;
+                }
+                if opens_arena_builder(*index, clicked) {
+                    return PanelResult::OpenArenaBuilder;
                 }
                 if clicked < station_entries(*index).len() {
                     *soon = *line != clicked || !*soon;
@@ -271,6 +285,18 @@ mod tests {
         );
         let mut p = Panel::station(0);
         assert_eq!(p.click_line(2), PanelResult::OpenModeEditor);
+    }
+
+    #[test]
+    fn arena_builder_entry_opens_it() {
+        let mut p = Panel::station(0);
+        p.update(&keys(|k| k.down = true));
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenArenaBuilder
+        );
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(1), PanelResult::OpenArenaBuilder);
     }
 
     #[test]

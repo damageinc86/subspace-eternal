@@ -112,8 +112,8 @@ impl Host for ShipEditor {
             .collect()
     }
 
-    fn extra_label(&self) -> &'static str {
-        "Targets:"
+    fn extra_label(&self) -> String {
+        "Targets:".into()
     }
 
     fn extra_pressed(&mut self, game: &mut Game, id: u8) {

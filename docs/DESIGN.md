@@ -915,8 +915,9 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   zones take no part: zones never read `conf\`.
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
-- `[Flag]` and `[Periodic]` stay editable here until the arena builder
-  takes them over (owner, 2026-12-09).
+- Renamed **Ship settings editor** (owner, 2026-12-09): only ships,
+  weapons and abilities (bricks included) are edited here; the other
+  sections are grayed, "- edited in arena builder".
 
 - **Live edits (owner, 2026-12-08):** an edit changes only what it names.
   A starting value or limit (Initial*, *Max, *Status, energy, recharge,
@@ -979,33 +980,53 @@ Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`
   the arena's settings play those games.
 - Developer option `SSR_MODE_EDITOR=1` opens it in the hangar.
 
-## Arena builder (owner, 2026-12-09; next branch `arena-builder`)
+## Arena builder (owner, 2026-12-09; built on branch `arena-builder`)
 
-Replaces the separate "Arena settings editor" idea. Pick a settings file
-(`conf\`) and a map (a maps folder, then a map), go into the map, and one
-panel holds the arena settings, the game modes, the compatible /
-incompatible settings files with reasons, "Create new compatible copy?"
-and the flag values (`[Flag]`, `[Periodic]`). When it all fits, the builder
-makes the `.arena`, holding **its own copies** of the settings file, the
-`.lvl` map and the mode file. Then the settings editor grays out what the
-arena builder edits ("- edited in arena builder"); brick settings stay in
-the settings editor.
+Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
+(plan: `docs/superpowers/plans/2026-12-09-arena-builder.md`).
 
-Already built and waiting for it (from the game mode editor branch):
-- `modes::compat`: what each mode needs. Standard VIE `FlagMode` 0,
-  `MaxFlags` >= 1, `CarryFlags` >= 1; Warzone the same with `FlagMode` 1;
-  VIE turf `FlagMode` 2, `CarryFlags` 0, `[Periodic] RewardDelay` >= 1;
-  Trench Wars turf `FlagMode` 2, `CarryFlags` 0; Free play takes any file.
-- `client/src/mode_editor/compat.rs`: a file's problems as plain reasons
-  ("FlagMode is 2, needs 0 (+2 more)"), compatible copies (only failing
-  values change), and value limits. **Compatible** (owner): every flag
-  value is one the game can read (values read as the game does: a trailing
-  comment is ignored; any value the game reads is acceptable, e.g. turf
-  points every 5 minutes) and the mode's needs hold.
-- The owner's walkthrough for picking files and maps, and the "link" step,
-  is at the end of the design document above.
-- Heads-up: the existing `.crate` format holds one map, ships, mode, bots
-  and a lineup; the owner's plan is crates of several `.arena` files.
+- Engineering → **Arena builder** (its own line, above Game mode editor).
+  First window (`client/src/arena_builder/picker.rs`): Game modes |
+  Settings files (Compatible / Incompatible with the reason and "[Create
+  new compatible copy?]": type a name, Enter; only the failing values
+  change, and it says which) | Map folders ("Built-in", then the
+  subfolders of `maps\` next to the game) | Maps. "[ Edit the arena
+  settings of this map with this mode and settings file? ]" lights up when
+  all are chosen; Yes goes in through the loading screen. "[ Open/edit
+  existing .arena pack ]" lists `arenas\`.
+- In the map (`Game::arena`): the arena **as it would play live** (owner):
+  every setting in force, the mode running with its pictures, no bots.
+  A mode's warp spot inside a wall on this map is dropped with a warning.
+  Changing `FlagMode`, `MaxFlags` or `CarryFlags` restarts the flag game,
+  the mode and the scores.
+- The panel is the **shared settings panel** (`client/src/settings_panel/`,
+  owner chose one panel for both editors). The arena builder owns every
+  section except ships, weapons and abilities; "Game mode - Flag" and
+  "Game mode - Periodic" come first, held inside the mode's limits; the
+  strip shows "Game mode: <name>". The mode and the settings file are
+  chosen before going in (owner); edits are optional.
+- Buttons: **Build arena pack** (asks the arena's name) / **Save pack**
+  (an opened pack), **Save as new settings file** (a new name for the
+  settings file kept inside the pack; never written to `conf\`, owner),
+  Revert, Exit (unsaved changes: Save / Save as / Discard / Cancel). A pack
+  can't be saved while its settings don't fit its mode.
+- **Packs** (`client/src/arena_builder/pack.rs`, `zip.rs`):
+  `arenas\<name>\<name>.arena`, a standard zip holding `arena.txt`
+  (`name`, `settings`, `map`, `mode`, `graphics`, `from settings/map/mode`),
+  the settings file, the `.lvl`, the `.mode`, and `graphics/<pack>/` (the
+  mode's pictures). Written to a temporary file first. Packs zipped by
+  Windows (deflated) open too. A pack keeps its own copies: changing the
+  originals never touches it.
+- **Ship settings editor** (renamed): ships, weapons and abilities (bricks
+  included); every other section is grayed with "- edited in arena
+  builder".
+- Maps: the game reads any tile records, as Continuum does; a map shows
+  red only when the reader refuses it.
+- Developer options: `SSR_ARENA_PICKER=1` opens the first window;
+  `SSR_ARENA_BUILDER=<mode key>,<settings>,<folder>/<map>` starts inside.
+- Later (owner): bots in packs; zone crates of several arenas; playing
+  arenas from the Zones list; checks that need map and mode together (a
+  turf mode on a map with no flag tiles).
 
 ## Session log in every build (owner, 2026-12-08)
 

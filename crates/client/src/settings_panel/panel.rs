@@ -464,7 +464,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     // Top strip.
     let dirty = if ed.dirty() { " *" } else { "" };
     text(&format!("{}{dirty}", ed.name), 8.0, 6.0, TextColour::Yellow);
-    text(host.extra_label(), MODE_X, 24.0, TextColour::Green);
+    text(&host.extra_label(), MODE_X, 24.0, TextColour::Green);
     let lit: Vec<u8> = host
         .extra_buttons()
         .into_iter()

@@ -407,8 +407,9 @@ pub trait Host {
     fn panel_mut(&mut self) -> &mut Panel;
     /// Extra top-strip buttons after `extra_label()`: (id, label, lit).
     fn extra_buttons(&self) -> Vec<(u8, &'static str, bool)>;
-    /// The words before the extra buttons ("Targets:").
-    fn extra_label(&self) -> &'static str;
+    /// The words on the strip's second line, before the extra buttons
+    /// ("Targets:", or the arena's game mode).
+    fn extra_label(&self) -> String;
     fn extra_pressed(&mut self, game: &mut Game, id: u8);
     fn save_label(&self) -> &'static str;
     fn save_as_label(&self) -> &'static str;
