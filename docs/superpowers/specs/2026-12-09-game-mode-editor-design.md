@@ -273,3 +273,33 @@ Recorded so nothing is lost:
   design the two together.
 - Which sections go to which editor is a list to agree with the owner
   (judgement calls: `[Bullet]`, `[Bomb]`, `[Prize]`, `[PrizeWeight]`).
+
+## Revision: modes only; compatibility moves to the arena builder (owner, 2026-12-09, later)
+
+Owner's new idea: the Game mode editor is **strictly for designing game
+modes**. Matching modes with settings files moves to an **arena builder**:
+pick a settings file and a map, go into the map, and one panel holds the
+arena settings, the game modes, compatible / incompatible settings files
+with reasons, compatible copies and the flag values. When it all fits, the
+builder makes the `.arena`, holding **its own copies** of the settings
+file, the `.lvl` map and the mode file. The arena builder replaces the
+separate "Arena settings editor" idea above. Owner chose to trim this
+branch now.
+
+Approaches: trim now (chosen) or leave everything in until the arena
+builder moves it.
+
+On this branch:
+- The Game mode editor's right side keeps the mode's name ("built in" /
+  "yours"), [ Delete mode ], its type and its description. The compatible
+  and incompatible lists, "Create new compatible copy?" and the flag panel
+  leave the window.
+- The rules underneath stay, with their tests, for the arena builder:
+  `modes::compat` (what each mode needs) and `mode_editor::compat`
+  (problems, reasons, compatible copy, limits). The flag panel's editing
+  code leaves with the window; the arena builder gets its own panel.
+- **`[Flag]` and `[Periodic]` become editable again in the settings
+  editor** (Claude's call): with the panel gone, graying them out would
+  leave no place to edit them until the arena builder exists. The arena
+  builder branch grays them out ("- edited in arena builder").
+- DESIGN.md and PROGRESS.md say so.
