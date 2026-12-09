@@ -5,6 +5,7 @@
 // Until the editor is wired into the game (plan Task 10).
 #![allow(dead_code)]
 
+pub mod arena_map;
 pub mod conf_doc;
 pub mod info;
 pub mod sets;
