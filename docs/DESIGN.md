@@ -916,8 +916,7 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
 - Renamed **Ship settings editor** (owner, 2026-12-09): only ships,
-  weapons and abilities (bricks included) are edited here; the other
-  sections are grayed, "- edited in arena builder".
+  weapons and abilities (bricks included) are listed and edited here.
 
 - **Live edits (owner, 2026-12-08):** an edit changes only what it names.
   A starting value or limit (Initial*, *Max, *Status, energy, recharge,
@@ -1001,7 +1000,8 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   the mode and the scores.
 - The panel is the **shared settings panel** (`client/src/settings_panel/`,
   owner chose one panel for both editors). The arena builder owns every
-  section except ships, weapons and abilities; "Game mode - Flag" and
+  section except ships, weapons and abilities, and lists only its own
+  (owner, 2026-12-09: the other editor's lines would confuse); "Game mode - Flag" and
   "Game mode - Periodic" come first, held inside the mode's limits; the
   strip shows "Game mode: <name>". The mode and the settings file are
   chosen before going in (owner); edits are optional.
@@ -1017,9 +1017,9 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   mode's pictures). Written to a temporary file first. Packs zipped by
   Windows (deflated) open too. A pack keeps its own copies: changing the
   originals never touches it.
-- **Ship settings editor** (renamed): ships, weapons and abilities (bricks
-  included); every other section is grayed with "- edited in arena
-  builder".
+- **Ship settings editor** (renamed): lists only ships, weapons and
+  abilities (bricks included); the arena sections aren't shown (owner,
+  2026-12-09). Search only finds what the editor edits.
 - Maps: the game reads any tile records, as Continuum does; a map shows
   red only when the reader refuses it.
 - Developer options: `SSR_ARENA_PICKER=1` opens the first window;

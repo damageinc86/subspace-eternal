@@ -295,16 +295,18 @@ mod tests {
     fn section_list_order_and_labels() {
         let (_, ed) = open("list");
         let list = ed.section_list();
-        assert_eq!(list.len(), 40);
+        // Ships, weapons and abilities only (owner, 2026-12-09).
+        assert_eq!(list.len(), 17);
         assert_eq!(list[0].label, "Ships - Warbird (84)");
-        let first_server = list
+        let first_ability = list
             .iter()
-            .position(|r| r.label.starts_with("Server"))
+            .position(|r| r.label.starts_with("Abilities"))
             .unwrap();
-        assert!(list[first_server..]
+        assert!(list[first_ability..]
             .iter()
-            .all(|r| r.label.starts_with("Server")));
-        assert!(list.iter().any(|r| r.label == "Prizes - PrizeWeight (28)"));
+            .all(|r| r.label.starts_with("Abilities")));
+        assert!(list.iter().any(|r| r.label.starts_with("Weapons - Bomb")));
+        assert!(!list.iter().any(|r| r.label.starts_with("Prizes")));
     }
 
     #[test]
@@ -319,7 +321,7 @@ mod tests {
                 .matches
         };
         assert!(m("Warbird"));
-        assert!(!m("Latency"));
+        assert!(!m("Burst"));
         // Friendly names count too ("Top Speed" is MaximumSpeed).
         ed.search = "top speed".into();
         assert!(

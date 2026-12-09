@@ -135,13 +135,17 @@ impl Panel {
         &self.sections[self.section]
     }
 
-    /// The sections, ordered by group and then as in the file.
+    /// The sections this editor edits, ordered by group and then as in the
+    /// file.
     pub fn section_list(&self) -> Vec<SectionRow> {
         let query = self.search.trim().to_lowercase();
         let mut rows: Vec<((usize, info::Group), SectionRow)> = self
             .sections
             .iter()
             .enumerate()
+            // Only what this editor edits is listed (owner, 2026-12-09:
+            // the other editor's lines would only confuse).
+            .filter(|(_, name)| self.locked_note(name).is_none())
             .map(|(index, name)| {
                 let group = info::group_of(name);
                 let keys = self.doc.keys(name);
@@ -472,7 +476,7 @@ mod tests {
     const SVS: &str = include_str!("../../../../assets/ships/svs.conf");
 
     #[test]
-    fn ship_settings_gray_the_arena_sections() {
+    fn each_editor_refuses_the_others_sections() {
         assert_eq!(info::owner_of("Warbird"), Owner::Ships);
         assert_eq!(info::owner_of("Bomb"), Owner::Ships);
         assert_eq!(info::owner_of("Brick"), Owner::Ships);
@@ -495,30 +499,42 @@ mod tests {
             Err("Edited in the arena builder.".into())
         );
         assert!(p.set_value("Brick", "BrickSpan", "12", None).is_ok());
-        let door = p
-            .section_list()
-            .iter()
-            .find(|r| r.label.contains("Door"))
-            .unwrap()
-            .index;
-        p.select(door);
-        assert!(p
-            .rows()
-            .iter()
-            .all(|r| !matches!(r, Row::Value { locked: None, .. })));
-        assert!(p.rows().iter().any(|r| matches!(
-            r,
-            Row::Value {
-                locked: Some("- edited in arena builder"),
-                ..
-            }
-        )));
+        // Its rows would carry the note, though it isn't listed any more.
+        assert_eq!(p.locked_note("Door"), Some("- edited in arena builder"));
         let mut a = Panel::new("t".into(), ConfDoc::parse(SVS), Owner::Arena);
         assert_eq!(
             a.set_value("Warbird", "MaximumSpeed", "1", None),
             Err("Edited in ship settings.".into())
         );
         assert!(a.set_value("Door", "DoorMode", "3", None).is_ok());
+    }
+
+    #[test]
+    fn each_editor_lists_only_its_own_sections() {
+        let mut ships = Panel::new("t".into(), ConfDoc::parse(SVS), Owner::Ships);
+        let labels: Vec<String> = ships.section_list().into_iter().map(|r| r.label).collect();
+        assert!(labels.iter().any(|l| l.contains("Warbird")));
+        assert!(labels.iter().any(|l| l.contains("Brick")));
+        for gone in ["Flag", "Door", "Misc", "Prize", "Spawn", "Latency"] {
+            assert!(
+                !labels.iter().any(|l| l.contains(&format!(" - {gone} ("))),
+                "{gone}"
+            );
+        }
+        ships.search = "FlagReward".into();
+        assert!(
+            ships.rows().is_empty(),
+            "search shows only what can be edited"
+        );
+        let arena = Panel::new("t".into(), ConfDoc::parse(SVS), Owner::Arena);
+        let labels: Vec<String> = arena.section_list().into_iter().map(|r| r.label).collect();
+        assert!(labels.iter().any(|l| l.contains("Door")));
+        for gone in ["Warbird", "Bomb", "Brick", "Toggle"] {
+            assert!(
+                !labels.iter().any(|l| l.contains(&format!(" - {gone} ("))),
+                "{gone}"
+            );
+        }
     }
 
     #[test]

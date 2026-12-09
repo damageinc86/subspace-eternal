@@ -211,3 +211,11 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
   (`Game::from_crate`'s pieces: map, settings, mode runner, pictures)
   without bots, plus the settings editor's live-edit hooks.
 - Layout of the first window's three columns (the Bot editor's look).
+
+## Revision: each editor lists only its own sections (owner, 2026-12-09)
+
+"It would be confusing to have all the individual ship characteristic
+lines showing... only show the actual pertinent lines on screen available
+to edit." The arena builder lists only arena sections; the Ship settings
+editor only ships, weapons and abilities (bricks included). Nothing is
+shown grayed; search finds only what the editor edits.
