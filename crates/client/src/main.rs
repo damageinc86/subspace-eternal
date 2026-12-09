@@ -987,6 +987,11 @@ async fn main() {
             || shipset.open
             || graphics_pack.open
             || sound_pack.open
+            // The ship settings editor is typing or asking: Esc and Enter
+            // are its own.
+            || ship_editor
+                .as_ref()
+                .is_some_and(|e| e.typing.is_some() || e.prompt.is_some())
         {
             None
         } else {

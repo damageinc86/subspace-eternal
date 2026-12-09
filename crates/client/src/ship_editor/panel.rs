@@ -255,8 +255,9 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
         Hit::Search => ed.typing = Some(Field::Search),
         Hit::Section(i) => ed.select_section(game, i),
         Hit::ValueBox(key) => {
-            if let Some(Row::Value { value, .. }) = row_of(ed, &key) {
-                ed.typing = Some(Field::Value(key, value));
+            // Typing replaces the value (shown dimmed until then).
+            if row_of(ed, &key).is_some() {
+                ed.typing = Some(Field::Value(key, String::new()));
             }
         }
         Hit::Step(key, d) => {
@@ -324,7 +325,7 @@ pub fn type_keys(
         ed.typing = None;
     } else if enter {
         match ed.typing.take() {
-            Some(Field::Value(key, t)) => {
+            Some(Field::Value(key, t)) if !t.is_empty() => {
                 if let Err(e) = ed.set_value(game, &key, &t) {
                     ed.status = Some(e);
                 }
@@ -515,9 +516,12 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     1.0,
                     if editing { accent } else { line_c },
                 );
-                let shown = match &ed.typing {
-                    Some(Field::Value(k, t)) if k == key => format!("{t}_"),
-                    _ => value.clone(),
+                let (shown, colour) = match &ed.typing {
+                    Some(Field::Value(k, t)) if k == key && t.is_empty() => {
+                        (format!("{value}_"), TextColour::Green)
+                    }
+                    Some(Field::Value(k, t)) if k == key => (format!("{t}_"), TextColour::Yellow),
+                    _ => (value.clone(), name_c),
                 };
                 let fit = (BOX_W / 8.0) as usize - 1;
                 let tail: String = shown
@@ -528,7 +532,7 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     .into_iter()
                     .rev()
                     .collect();
-                text(&tail, bx + 4.0, y + 4.0, name_c);
+                text(&tail, bx + 4.0, y + 4.0, colour);
                 text("-", bx + BOX_W + 3.0, y + 4.0, TextColour::Green);
                 text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
                 let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
@@ -688,6 +692,19 @@ mod tests {
         let hit = L.hit(&ed, px + pw / 2.0, py + ph - 16.0).unwrap();
         assert_eq!(hit, Hit::PromptDiscard);
         assert_eq!(apply(&mut ed, &mut g, hit), PanelAction::ExitDiscard);
+    }
+
+    #[test]
+    fn typing_replaces_the_value() {
+        let (mut g, mut ed) = open("replace");
+        apply(&mut ed, &mut g, Hit::ValueBox("MaximumSpeed".into()));
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
+        // Enter on an untouched box changes nothing.
+        apply(&mut ed, &mut g, Hit::ValueBox("MaximumSpeed".into()));
+        type_keys(&mut ed, &mut g, &[], false, true, false);
+        assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
+        assert!(ed.status.is_none(), "{:?}", ed.status);
     }
 
     #[test]
