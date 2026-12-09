@@ -200,6 +200,15 @@ pub fn table_sections() -> Vec<&'static str> {
     out
 }
 
+/// Why a section's values can't be changed in this editor (owner,
+/// 2026-12-09): the flag game's settings belong to the Game mode editor.
+pub fn locked_note(section: &str) -> Option<&'static str> {
+    ["Flag", "Periodic"]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(section))
+        .then_some("- edited in game mode editor")
+}
+
 /// The value the game uses when a file leaves `key` out: what
 /// SubSpace/Continuum uses (owner, 2026-12-08), as `sim` reads it. Client
 /// settings are 0; the server-side ones below are ASSS's defaults.

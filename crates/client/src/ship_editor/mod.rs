@@ -83,6 +83,8 @@ pub enum Row {
         missing: bool,
         /// The file's value, shown on hover when changed.
         saved: Option<String>,
+        /// Edited elsewhere: shown gray with this line, can't be changed.
+        locked: Option<&'static str>,
     },
 }
 
@@ -297,6 +299,7 @@ impl ShipEditor {
             changed,
             missing,
             saved: changed.then(|| saved.unwrap_or("").to_owned()),
+            locked: info::locked_note(section),
         }
     }
 
@@ -350,6 +353,9 @@ impl ShipEditor {
         key: &str,
         text: &str,
     ) -> Result<(), String> {
+        if info::locked_note(section).is_some() {
+            return Err("Edited in the game mode editor.".into());
+        }
         let section = section.to_owned();
         let old = self.doc.get(&section, key).unwrap_or("").to_owned();
         let numeric = info::key_info(&section, key).is_some_and(|i| !i.text)
@@ -509,6 +515,52 @@ mod tests {
 
     fn top_speed(g: &Game) -> u16 {
         g.world.ships[ShipKind::Warbird.index()].maximum_speed
+    }
+
+    #[test]
+    fn flag_and_periodic_are_edited_elsewhere() {
+        assert_eq!(
+            info::locked_note("flag"),
+            Some("- edited in game mode editor")
+        );
+        assert_eq!(
+            info::locked_note("Periodic"),
+            Some("- edited in game mode editor")
+        );
+        assert_eq!(info::locked_note("Brick"), None);
+        let (mut game, mut ed) = open("locked");
+        let flag = ed.sections.iter().position(|s| s == "Flag").unwrap();
+        ed.select_section(&mut game, flag);
+        let rows = ed.rows();
+        assert!(rows.iter().any(|r| matches!(r, Row::Value { .. })));
+        for r in &rows {
+            if let Row::Value { locked, .. } = r {
+                assert_eq!(*locked, Some("- edited in game mode editor"));
+            }
+        }
+        let before = ed.doc.clone();
+        assert_eq!(
+            ed.set_value_in(&mut game, "Flag", "FlagReward", "1500"),
+            Err("Edited in the game mode editor.".into())
+        );
+        assert_eq!(ed.doc, before);
+        ed.search = "FlagReward".into();
+        assert!(matches!(
+            value_row(&ed.rows(), "FlagReward"),
+            Row::Value {
+                locked: Some(_),
+                ..
+            }
+        ));
+        let brick = ed.sections.iter().position(|s| s == "Brick").unwrap();
+        ed.select_section(&mut game, brick);
+        assert!(ed.rows().iter().all(|r| !matches!(
+            r,
+            Row::Value {
+                locked: Some(_),
+                ..
+            }
+        )));
     }
 
     #[test]
