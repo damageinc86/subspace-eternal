@@ -323,7 +323,7 @@ async fn main() {
     });
     let mut bot_library = bot_files::library().0;
     let mut bot_editor: Option<bot_editor::BotEditor> = None;
-    // Engineering > Ship/arena settings editor's set picker (in the hangar), and
+    // Engineering > Ship settings editor's set picker (in the hangar), and
     // the editor itself while its preview arena is the game.
     let mut ship_picker: Option<ship_editor::picker::Picker> = None;
     // Engineering > Game mode editor (in the hangar). SSR_MODE_EDITOR=1

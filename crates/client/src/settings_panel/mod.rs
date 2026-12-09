@@ -10,7 +10,7 @@ pub mod panel;
 
 use crate::game::Game;
 use crate::ship_editor::conf_doc::ConfDoc;
-use crate::ship_editor::info;
+use crate::ship_editor::info::{self, Owner};
 
 /// The file's sections, then the table's other sections it lacks, so their
 /// settings can be added (owner, 2026-12-08). Ship sections are the
@@ -72,12 +72,17 @@ pub enum Row {
         missing: bool,
         /// The file's value, shown on hover when changed.
         saved: Option<String>,
+        /// Edited in the other editor: shown gray with this line, can't be
+        /// changed here.
+        locked: Option<&'static str>,
     },
 }
 
 /// The panel's state: the file being edited and what is shown.
 pub struct Panel {
     pub name: String,
+    /// The sections this editor edits; the others are grayed.
+    pub owner: Owner,
     pub doc: ConfDoc,
     saved: ConfDoc,
     sections: Vec<String>,
@@ -97,10 +102,11 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(name: String, doc: ConfDoc) -> Panel {
+    pub fn new(name: String, doc: ConfDoc, owner: Owner) -> Panel {
         let sections = with_known_sections(doc.sections());
         Panel {
             name,
+            owner,
             saved: doc.clone(),
             sections,
             doc,
@@ -276,6 +282,16 @@ impl Panel {
             changed,
             missing,
             saved: changed.then(|| saved.unwrap_or("").to_owned()),
+            locked: self.locked_note(section),
+        }
+    }
+
+    /// Why `section` can't be changed here, if it is the other editor's.
+    pub fn locked_note(&self, section: &str) -> Option<&'static str> {
+        match (self.owner, info::owner_of(section)) {
+            (a, b) if a == b => None,
+            (Owner::Ships, _) => Some("- edited in arena builder"),
+            (Owner::Arena, _) => Some("- edited in ship settings"),
         }
     }
 
@@ -301,6 +317,11 @@ impl Panel {
         text: &str,
         limits: Option<(i64, i64)>,
     ) -> Result<Option<(String, String)>, String> {
+        match self.locked_note(section) {
+            Some("- edited in arena builder") => return Err("Edited in the arena builder.".into()),
+            Some(_) => return Err("Edited in ship settings.".into()),
+            None => {}
+        }
         let old = self.doc.get(section, key).unwrap_or("").to_owned();
         let numeric = info::key_info(section, key).is_some_and(|i| !i.text)
             || old.trim().parse::<i64>().is_ok();
@@ -420,5 +441,74 @@ pub trait Host {
         game.load_settings(&self.panel().doc.text());
         self.reverted(game, &changed);
         self.panel_mut().status = Some("Changes undone.".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ship_editor::info::{self, Owner};
+
+    const SVS: &str = include_str!("../../../../assets/ships/svs.conf");
+
+    #[test]
+    fn ship_settings_gray_the_arena_sections() {
+        assert_eq!(info::owner_of("Warbird"), Owner::Ships);
+        assert_eq!(info::owner_of("Bomb"), Owner::Ships);
+        assert_eq!(info::owner_of("Brick"), Owner::Ships);
+        for s in [
+            "Flag",
+            "Periodic",
+            "Door",
+            "Misc",
+            "Prize",
+            "PrizeWeight",
+            "Spawn",
+            "Latency",
+            "Unknown",
+        ] {
+            assert_eq!(info::owner_of(s), Owner::Arena, "{s}");
+        }
+        let mut p = Panel::new("t".into(), ConfDoc::parse(SVS), Owner::Ships);
+        assert_eq!(
+            p.set_value("Flag", "FlagReward", "1500", None),
+            Err("Edited in the arena builder.".into())
+        );
+        assert!(p.set_value("Brick", "BrickSpan", "12", None).is_ok());
+        let door = p
+            .section_list()
+            .iter()
+            .find(|r| r.label.contains("Door"))
+            .unwrap()
+            .index;
+        p.select(door);
+        assert!(p
+            .rows()
+            .iter()
+            .all(|r| !matches!(r, Row::Value { locked: None, .. })));
+        assert!(p.rows().iter().any(|r| matches!(
+            r,
+            Row::Value {
+                locked: Some("- edited in arena builder"),
+                ..
+            }
+        )));
+        let mut a = Panel::new("t".into(), ConfDoc::parse(SVS), Owner::Arena);
+        assert_eq!(
+            a.set_value("Warbird", "MaximumSpeed", "1", None),
+            Err("Edited in ship settings.".into())
+        );
+        assert!(a.set_value("Door", "DoorMode", "3", None).is_ok());
+    }
+
+    #[test]
+    fn text_values_stay_text() {
+        let trench = include_str!("../../../../assets/ships/trench.conf");
+        let mut p = Panel::new("t".into(), ConfDoc::parse(trench), Owner::Arena);
+        assert!(p.doc.get("Misc", "GreetMessage").is_some());
+        p.set_value("Misc", "GreetMessage", "Hello pilots", None)
+            .unwrap();
+        assert_eq!(p.doc.get("Misc", "GreetMessage"), Some("Hello pilots"));
+        assert!(p.dirty());
     }
 }

@@ -10,7 +10,8 @@ use macroquad::prelude::*;
 pub fn station_entries(station: usize) -> &'static [&'static str] {
     const ENTRIES: [&[&str]; 4] = [
         &[
-            "Ship/arena settings editor",
+            "Ship settings editor",
+            "Arena builder",
             "Game mode editor",
             "Bot editor",
             "Map editor",
@@ -54,7 +55,7 @@ pub enum PanelResult {
     QuitGame,
     /// Workshop > Bot editor was chosen.
     OpenBotEditor,
-    /// Engineering > Ship/arena settings editor was chosen.
+    /// Engineering > Ship settings editor was chosen.
     OpenShipSettings,
     /// Engineering > Game mode editor was chosen.
     OpenModeEditor,
@@ -62,16 +63,16 @@ pub enum PanelResult {
 
 /// Whether an entry opens a real tool (not "Coming soon.").
 fn opens_bot_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 2
+    station == 0 && line == 3
 }
 
 /// Whether an entry is Engineering > Game mode editor (owner, 2026-12-09:
 /// directly under the settings editor).
 fn opens_mode_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 1
+    station == 0 && line == 2
 }
 
-/// Whether an entry is Engineering > Ship/arena settings editor.
+/// Whether an entry is Engineering > Ship settings editor.
 fn opens_ship_settings(station: usize, line: usize) -> bool {
     station == 0 && line == 0
 }
@@ -251,39 +252,42 @@ mod tests {
     }
 
     #[test]
-    fn game_mode_editor_sits_under_settings_editor() {
+    fn engineering_order_settings_arena_modes_bots() {
         assert_eq!(
-            &station_entries(0)[..3],
+            &station_entries(0)[..4],
             [
-                "Ship/arena settings editor",
+                "Ship settings editor",
+                "Arena builder",
                 "Game mode editor",
                 "Bot editor"
             ]
         );
         let mut p = Panel::station(0);
         p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true));
         assert_eq!(
             p.update(&keys(|k| k.enter = true)),
             PanelResult::OpenModeEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(1), PanelResult::OpenModeEditor);
+        assert_eq!(p.click_line(2), PanelResult::OpenModeEditor);
     }
 
     #[test]
     fn bot_editor_entry_opens_editor() {
         let mut p = Panel::station(0);
-        p.update(&keys(|k| k.down = true));
-        p.update(&keys(|k| k.down = true));
+        for _ in 0..3 {
+            p.update(&keys(|k| k.down = true));
+        }
         assert_eq!(
             p.update(&keys(|k| k.enter = true)),
             PanelResult::OpenBotEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(2), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(3), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
-        for _ in 0..3 {
+        for _ in 0..4 {
             p.update(&keys(|k| k.down = true));
         }
         assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
@@ -305,16 +309,16 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 9, "Engineering holds every tool");
+        assert_eq!(station_entries(0).len(), 10, "Engineering holds every tool");
         assert!(
             (0..4)
                 .flat_map(station_entries)
                 .all(|e| !e.contains("Stellar")),
             "Stellar Frontier set aside (owner, 2026-12-01)"
         );
-        assert_eq!(station_entries(0)[1], "Game mode editor");
-        assert_eq!(station_entries(0)[2], "Bot editor");
-        assert_eq!(station_entries(0)[3], "Map editor");
+        assert_eq!(station_entries(0)[2], "Game mode editor");
+        assert_eq!(station_entries(0)[3], "Bot editor");
+        assert_eq!(station_entries(0)[4], "Map editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Crates"]);

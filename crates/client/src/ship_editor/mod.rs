@@ -48,7 +48,7 @@ impl std::ops::DerefMut for ShipEditor {
 impl ShipEditor {
     pub fn open(name: String, file: PathBuf, doc: ConfDoc, game: &mut Game) -> ShipEditor {
         let targets = Targets::spawn(game);
-        let panel = Panel::new(name, doc);
+        let panel = Panel::new(name, doc, info::Owner::Ships);
         let first_ship = panel
             .sections()
             .iter()
@@ -250,14 +250,6 @@ mod tests {
 
     fn top_speed(g: &Game) -> u16 {
         g.world.ships[ShipKind::Warbird.index()].maximum_speed
-    }
-
-    #[test]
-    fn flag_settings_are_edited_here_until_the_arena_builder() {
-        let (mut game, mut ed) = open("flag-edit");
-        ed.set_value_in(&mut game, "Flag", "FlagReward", "1500")
-            .unwrap();
-        assert_eq!(ed.doc.get("Flag", "FlagReward"), Some("1500"));
     }
 
     #[test]
@@ -493,20 +485,6 @@ mod tests {
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("65535"));
         ed.set_value(&mut g, "Gravity", "-40000").unwrap();
         assert_eq!(ed.doc.get("Warbird", "Gravity"), Some("-32768"));
-    }
-
-    #[test]
-    fn text_values_stay_text() {
-        let trench = include_str!("../../../../assets/ships/trench.conf");
-        let (mut g, mut ed) = open_text("text", trench);
-        let misc = ed.sections().iter().position(|s| s == "Misc").unwrap();
-        ed.select_section(&mut g, misc);
-        assert_eq!(ed.section_name(), "Misc");
-        assert!(ed.doc.get("Misc", "GreetMessage").is_some());
-        ed.set_value(&mut g, "GreetMessage", "Hello pilots")
-            .unwrap();
-        assert_eq!(ed.doc.get("Misc", "GreetMessage"), Some("Hello pilots"));
-        assert!(ed.dirty());
     }
 
     #[test]
