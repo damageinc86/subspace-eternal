@@ -10,200 +10,6 @@ use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
 use sim::ship::Input;
 use sim::world::World;
-use std::collections::VecDeque;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::Arc;
-
-const MAX_PENDING_CHAT: usize = 64;
-
-struct PendingChat {
-    sender: Option<u16>,
-    sender_name: String,
-    level: i32,
-    chat: crate::zero::commands::ChatType,
-    to: Option<u16>,
-    text: String,
-}
-
-struct ThinkJob {
-    world: World,
-    brains: Vec<Option<Brain>>,
-    cache: MapCache,
-}
-
-struct ThinkResult {
-    brains: Vec<Option<Brain>>,
-    cache: MapCache,
-    inputs: Vec<(u16, Input)>,
-    tick: u32,
-}
-
-const MAX_INPUT_AGE: u32 = 5;
-
-/// Only continuous controls may be reused between completed decisions.
-fn held_only(input: Input) -> Input {
-    Input {
-        forward: input.forward,
-        backward: input.backward,
-        left: input.left,
-        right: input.right,
-        afterburner: input.afterburner,
-        bullet: input.bullet,
-        bomb: input.bomb,
-        mine: input.mine,
-        ..Input::NONE
-    }
-}
-
-// Each lane owns its own mutable path graph and search scratch. Brains
-// stay assigned by player id so the expensive caches persist across jobs.
-struct LaneJob {
-    world: Arc<World>,
-    brains: Vec<(u16, Brain)>,
-}
-
-struct LaneResult {
-    brains: Vec<(u16, Brain)>,
-    inputs: Vec<(u16, Input)>,
-}
-
-struct ThinkLane {
-    jobs: SyncSender<LaneJob>,
-    results: Receiver<LaneResult>,
-}
-
-impl ThinkLane {
-    fn spawn(index: usize) -> std::io::Result<Self> {
-        let (jobs, rx) = sync_channel::<LaneJob>(1);
-        let (tx, results) = sync_channel(1);
-        std::thread::Builder::new()
-            .name(format!("bot-nav-{index}"))
-            .spawn(move || {
-                let mut cache = MapCache::new();
-                while let Ok(mut job) = rx.recv() {
-                    cache.searches = 0;
-                    let mut inputs = Vec::with_capacity(job.brains.len());
-                    for (id, brain) in &mut job.brains {
-                        let _timer = crate::perf::BotTimer::new(*id);
-                        inputs.push((*id, brain.think(&job.world, *id, &mut cache)));
-                    }
-                    if tx
-                        .send(LaneResult {
-                            brains: job.brains,
-                            inputs,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self { jobs, results })
-    }
-}
-
-fn think_parallel(
-    lanes: &[ThinkLane],
-    brains: &mut [Option<Brain>],
-    world: World,
-) -> Vec<(u16, Input)> {
-    let world = Arc::new(world);
-    let mut groups: Vec<Vec<(u16, Brain)>> = (0..lanes.len()).map(|_| Vec::new()).collect();
-    for (id, brain) in brains.iter_mut().enumerate() {
-        if let Some(brain) = brain.take() {
-            groups[id % lanes.len()].push((id as u16, brain));
-        }
-    }
-    let mut inputs = Vec::new();
-    let mut sent = Vec::new();
-    for (lane, group) in lanes.iter().zip(groups) {
-        if group.is_empty() {
-            continue;
-        }
-        let job = LaneJob {
-            world: Arc::clone(&world),
-            brains: group,
-        };
-        match lane.jobs.send(job) {
-            Ok(()) => sent.push(lane),
-            Err(error) => {
-                // Recover ownership if a lane exited before receiving its job.
-                for (id, brain) in error.0.brains {
-                    brains[id as usize] = Some(brain);
-                }
-            }
-        }
-    }
-    // Only the background coordinator waits. Neither physics nor rendering
-    // waits for these lanes; there is one in-flight batch per coordinator.
-    for lane in sent {
-        if let Ok(result) = lane.results.recv() {
-            for (id, brain) in result.brains {
-                brains[id as usize] = Some(brain);
-            }
-            inputs.extend(result.inputs);
-        }
-    }
-    inputs.sort_unstable_by_key(|(id, _)| *id);
-    inputs
-}
-
-struct ThinkWorker {
-    jobs: SyncSender<ThinkJob>,
-    results: Receiver<ThinkResult>,
-    busy: bool,
-    held: Vec<(u16, Input)>,
-    input_tick: u32,
-}
-
-impl ThinkWorker {
-    fn spawn() -> std::io::Result<Self> {
-        let count = std::thread::available_parallelism()
-            .map_or(1, |n| n.get().saturating_sub(2).clamp(1, 4));
-        let lanes = (0..count)
-            .map(ThinkLane::spawn)
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let (jobs, rx) = sync_channel::<ThinkJob>(1);
-        let (tx, results) = sync_channel(1);
-        std::thread::Builder::new()
-            .name("bot-think".into())
-            .spawn(move || {
-                while let Ok(mut job) = rx.recv() {
-                    let tick = job.world.tick;
-                    let inputs = think_parallel(&lanes, &mut job.brains, job.world);
-                    if tx
-                        .send(ThinkResult {
-                            brains: job.brains,
-                            cache: job.cache,
-                            inputs,
-                            tick,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self {
-            jobs,
-            results,
-            busy: false,
-            held: Vec::new(),
-            input_tick: 0,
-        })
-    }
-}
-
-fn think(brains: &mut [Option<Brain>], cache: &mut MapCache, world: &World) -> Vec<(u16, Input)> {
-    let mut out = Vec::new();
-    for (id, brain) in brains.iter_mut().enumerate() {
-        if let Some(b) = brain {
-            let _timer = crate::perf::BotTimer::new(id as u16);
-            out.push((id as u16, b.think(world, id as u16, cache)));
-        }
-    }
-    out
-}
 
 /// An arena's bots at work.
 pub struct Runner {
@@ -211,9 +17,6 @@ pub struct Runner {
     /// Brains by player id.
     brains: Vec<Option<Brain>>,
     cache: MapCache,
-    worker: Option<ThinkWorker>,
-    pending_chat: VecDeque<PendingChat>,
-    chat_overflow: u64,
     last_entry_tick: u32,
     seed: i32,
     /// Why the lineup's wish can't be met right now (for Zone Admin).
@@ -230,60 +33,12 @@ impl Runner {
             lineup: Lineup::default(),
             brains: Vec::new(),
             cache: MapCache::new(),
-            worker: None,
-            pending_chat: VecDeque::new(),
-            chat_overflow: 0,
             last_entry_tick: 0,
             seed,
             note: None,
             arena_name: String::new(),
             owner: String::new(),
         }
-    }
-
-    /// Opt-in experiment: one persistent worker, at most one outstanding job.
-    pub fn enable_threaded_thinking(&mut self) -> std::io::Result<()> {
-        if self.worker.is_none() {
-            self.worker = Some(ThinkWorker::spawn()?);
-        }
-        Ok(())
-    }
-
-    /// Reclaim exclusive brain ownership before arena management.
-    pub fn poll_thinking(&mut self, tick: u32) -> Option<Vec<(u16, Input)>> {
-        let worker = self.worker.as_mut()?;
-        if !worker.busy {
-            return None;
-        }
-        match worker.results.try_recv() {
-            Ok(result) => {
-                worker.busy = false;
-                self.brains = result.brains;
-                self.cache = result.cache;
-                // Never apply commands computed for a substantially older world.
-                worker.input_tick = result.tick;
-                worker.held.clear();
-                Some(if tick.wrapping_sub(result.tick) <= MAX_INPUT_AGE {
-                    worker.held = result
-                        .inputs
-                        .iter()
-                        .map(|&(id, input)| (id, held_only(input)))
-                        .collect();
-                    result.inputs
-                } else {
-                    Vec::new()
-                })
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.worker = None;
-                None
-            }
-        }
-    }
-
-    pub fn thinking(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.busy)
     }
 
     fn brain_mut(&mut self, id: u16) -> &mut Option<Brain> {
@@ -427,52 +182,14 @@ impl Runner {
 
     /// Every bot's keys for this tick, by player id.
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
-        if let Some(worker) = &mut self.worker {
-            if !worker.busy {
-                let job = ThinkJob {
-                    world: world.clone(),
-                    brains: std::mem::take(&mut self.brains),
-                    cache: std::mem::take(&mut self.cache),
-                };
-                match worker.jobs.try_send(job) {
-                    Ok(()) => worker.busy = true,
-                    Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
-                        self.brains = job.brains;
-                        self.cache = job.cache;
-                    }
-                }
+        let mut out = Vec::new();
+        for (id, brain) in self.brains.iter_mut().enumerate() {
+            if let Some(b) = brain {
+                let _timer = crate::perf::BotTimer::new(id as u16);
+                out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
             }
-            return if world.tick.wrapping_sub(worker.input_tick) <= MAX_INPUT_AGE {
-                worker.held.clone()
-            } else {
-                Vec::new()
-            };
         }
-        think(&mut self.brains, &mut self.cache, world)
-    }
-
-    /// Drain deferred chat only after the worker has returned the brains.
-    pub fn drain_chat(&mut self, world: &World) -> Vec<(u16, crate::brain::Reply)> {
-        if self.thinking() {
-            return Vec::new();
-        }
-        let mut replies = Vec::new();
-        while let Some(message) = self.pending_chat.pop_front() {
-            replies.extend(self.hear(
-                world,
-                message.sender,
-                &message.sender_name,
-                message.level,
-                message.chat,
-                message.to,
-                &message.text,
-            ));
-        }
-        replies
-    }
-
-    pub fn take_chat_overflow(&mut self) -> u64 {
-        std::mem::take(&mut self.chat_overflow)
+        out
     }
 
     /// A chat line `sender` (named `sender_name`, of security `level`)
@@ -490,21 +207,6 @@ impl Runner {
         to: Option<u16>,
         text: &str,
     ) -> Vec<(u16, crate::brain::Reply)> {
-        if self.thinking() {
-            if self.pending_chat.len() < MAX_PENDING_CHAT {
-                self.pending_chat.push_back(PendingChat {
-                    sender,
-                    sender_name: sender_name.to_owned(),
-                    level,
-                    chat,
-                    to,
-                    text: text.to_owned(),
-                });
-            } else {
-                self.chat_overflow += 1;
-            }
-            return Vec::new();
-        }
         use crate::zero::commands::ChatType;
         let mut out = Vec::new();
         let sender_freq = sender
@@ -599,28 +301,6 @@ mod tests {
         r.lineup.deploy_all = true;
         r.manage(&mut w, &[me]);
         (w, me, r)
-    }
-
-    #[test]
-    fn held_controls_never_repeat_one_time_actions() {
-        let input = Input {
-            forward: true,
-            bullet: true,
-            repel: true,
-            warp: true,
-            multifire: true,
-            attach: Some(2),
-            detach_turrets: true,
-            ..Input::NONE
-        };
-        assert_eq!(
-            held_only(input),
-            Input {
-                forward: true,
-                bullet: true,
-                ..Input::NONE
-            }
-        );
     }
 
     #[test]

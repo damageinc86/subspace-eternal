@@ -32,7 +32,6 @@ mod options;
 mod radar;
 mod settings_screen;
 mod shipset;
-mod simulation_worker;
 mod sound;
 mod sound_pack;
 mod stars;
@@ -191,11 +190,6 @@ fn new_game(
         .map_or(1, |d| d.as_millis() as i32);
     let lineup = std::mem::take(&mut game.bots.lineup);
     game.bots = bots::runner::Runner::new(seed);
-    if std::env::var_os("SSR_THREADED_BOTS").is_some() {
-        if let Err(error) = game.bots.enable_threaded_thinking() {
-            eprintln!("Could not start experimental bot worker: {error}");
-        }
-    }
     game.bots.lineup = lineup;
     // Developer option SSR_BOTS=<set name>: start with that set, all in
     // at once (screenshots and testing).
@@ -441,52 +435,7 @@ async fn main() {
         page: std::env::var("SSR_HELP").ok().and_then(|v| v.parse().ok()),
     };
 
-    // Experimental live simulation mode; deterministic screenshot runs stay synchronous.
-    let threaded = std::env::var_os("SSR_THREADED_SIM").is_some() && dev.screenshot.is_none();
-    let mut simulation: Option<simulation_worker::Worker> = None;
-    let mut pending_pressed = sim::ship::Input::NONE;
-    let mut event_losses = 0;
     loop {
-        let mut frame_ticks = 0;
-        if threaded && matches!(screen, Screen::Playing) {
-            if simulation.is_none() {
-                event_losses = 0;
-                let view = game.presentation_copy();
-                let authoritative = std::mem::replace(&mut game, view);
-                match simulation_worker::Worker::spawn(authoritative) {
-                    Ok(worker) => simulation = Some(worker),
-                    Err(error) => {
-                        eprintln!("Could not start simulation worker: {error}");
-                        break;
-                    }
-                }
-            }
-            if let Some(worker) = &simulation {
-                if worker.is_finished() {
-                    eprintln!("Simulation worker stopped unexpectedly");
-                    break;
-                }
-                if let Some(snapshot) = worker.latest() {
-                    frame_ticks = snapshot.tick.saturating_sub(game.tick).min(25) as u32;
-                    snapshot.apply_to(&mut game);
-                }
-                let losses = worker.lost_event_batches();
-                if losses != event_losses {
-                    eprintln!("Simulation event queue overflow: {losses} batches lost");
-                    event_losses = losses;
-                }
-                for batch in worker.drain_events() {
-                    game.events.extend(batch.world);
-                    game.mode_out.extend(batch.mode);
-                    game.bounce_sound |= batch.bounce;
-                    game.bot_replies.extend(batch.replies);
-                    game.bot_notices.extend(batch.notices);
-                }
-            }
-        } else {
-            simulation = None;
-            pending_pressed = sim::ship::Input::NONE;
-        }
         let frame_started = std::time::Instant::now();
         freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
@@ -520,23 +469,6 @@ async fn main() {
         // Controls through the player's bindings: keys held, and keys
         // pressed this frame (act once). The Settings window takes the
         // keyboard (and stops the ship) while it is open.
-        for (name, reply) in game.bot_replies.drain(..) {
-            match reply {
-                bots::brain::Reply::Private { to, text } if to.eq_ignore_ascii_case("You") => {
-                    chat.add(chat::Kind::Private, &name, &text);
-                }
-                bots::brain::Reply::Private { .. } => {}
-                bots::brain::Reply::Public(text) => chat.add(chat::Kind::Public, &name, &text),
-            }
-        }
-        let dropped = game.bots.take_chat_overflow();
-        if dropped > 0 {
-            chat.add(
-                chat::Kind::Arena,
-                "",
-                &format!("Bot worker busy: {dropped} chat commands could not be queued."),
-            );
-        }
         for n in game.bot_notices.drain(..) {
             chat.add(chat::Kind::Arena, "", &n);
         }
@@ -605,7 +537,6 @@ async fn main() {
                 // Arena settings edit the arena's team spawns.
                 zone_admin.spawns = game.world.arena.spawns;
                 zone_admin.file_spawns = game.file_spawns();
-                let old_lineup = game.bots.lineup.clone();
                 zone_admin_keys(&mut zone_admin, &keyboard, &mut game, &mut bot_library);
                 zone_admin_mouse(
                     &mut zone_admin,
@@ -615,26 +546,6 @@ async fn main() {
                 );
                 if zone_admin.spawns != game.world.arena.spawns {
                     game.set_spawns(zone_admin.spawns);
-                    if let Some(worker) = &simulation {
-                        let spawns = zone_admin.spawns;
-                        if !worker.action(move |g| g.set_spawns(spawns)) {
-                            zone_admin.set_status("Simulation busy; retry spawn changes.".into());
-                        }
-                    }
-                }
-                if game.bots.lineup != old_lineup {
-                    if let Some(worker) = &simulation {
-                        let lineup = game.bots.lineup.clone();
-                        if !worker.action(move |g| {
-                            if g.bots.lineup == old_lineup {
-                                g.bots.lineup = lineup;
-                            } else {
-                                g.bot_notices.push("Bot lineup changed; retry edit.".into());
-                            }
-                        }) {
-                            zone_admin.set_status("Simulation busy; retry lineup edit.".into());
-                        }
-                    }
                 }
             }
             // Left/Right on a Settings window reached by arrowing along
@@ -740,13 +651,7 @@ async fn main() {
             pressed.attach = keys.attach;
             pressed.detach_turrets = keys.detach_turrets;
             if actions.pressed(A::Spectate) {
-                if let Some(worker) = &simulation {
-                    if !worker.action(Game::toggle_spectate) {
-                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry spectate.");
-                    }
-                } else {
-                    game.toggle_spectate();
-                }
+                game.toggle_spectate();
             }
             // Graphics (F8): the decorative background on and off.
             if actions.pressed(A::Graphics) {
@@ -1001,28 +906,8 @@ async fn main() {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
             Some(ui::Action::Quit) => break,
-            Some(ui::Action::Spectate) => {
-                if let Some(worker) = &simulation {
-                    if !worker.action(Game::toggle_spectate) {
-                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry spectate.");
-                    }
-                } else {
-                    game.toggle_spectate();
-                }
-            }
-            Some(ui::Action::ChangeShip(kind)) => {
-                if let Some(worker) = &simulation {
-                    if !worker.action(move |g| g.change_ship(kind)) {
-                        chat.add(
-                            chat::Kind::Notice,
-                            "",
-                            "Simulation busy; retry ship change.",
-                        );
-                    }
-                } else {
-                    game.change_ship(kind);
-                }
-            }
+            Some(ui::Action::Spectate) => game.toggle_spectate(),
+            Some(ui::Action::ChangeShip(kind)) => game.change_ship(kind),
             Some(ui::Action::ReturnToHangar) => {
                 // Going to the hangar ends this game; the ship flies home.
                 menu.set_mode(ui::BarMode::Hangar);
@@ -1042,63 +927,9 @@ async fn main() {
             "You",
         );
         for line in std::mem::take(&mut chat.sent) {
-            if let Some(worker) = &simulation {
-                let selected = statbox.selected_name.clone();
-                if !worker.action(move |g| {
-                    let mut reply_chat = chat::Chat::default();
-                    let roster = statbox::Statbox {
-                        selected_name: selected,
-                        ..Default::default()
-                    };
-                    bots_hear(g, &mut reply_chat, &roster, &line);
-                    for message in reply_chat.messages {
-                        g.bot_replies.push((
-                            message.sender,
-                            if message.kind == chat::Kind::Private {
-                                bots::brain::Reply::Private {
-                                    to: "You".into(),
-                                    text: message.text,
-                                }
-                            } else {
-                                bots::brain::Reply::Public(message.text)
-                            },
-                        ));
-                    }
-                }) {
-                    chat.add(chat::Kind::Notice, "", "Simulation busy; retry bot chat.");
-                }
-            } else {
-                bots_hear(&mut game, &mut chat, &statbox, &line);
-            }
+            bots_hear(&mut game, &mut chat, &statbox, &line);
         }
         for command in std::mem::take(&mut chat.local_commands) {
-            // Route simulation mutations to the authoritative owner.
-            if let Some(worker) = &simulation {
-                let word = commands::word(&command);
-                if commands::freq_wanted(&command).is_some()
-                    || matches!(word.as_str(), "?set" | "?recycle" | "?scorereset" | "?bot")
-                {
-                    if !worker.action(move |g| {
-                        let mut replies = chat::Chat::default();
-                        if word == "?bot" {
-                            bot_command(g, &mut replies, &command);
-                        } else {
-                            commands::run(
-                                &command,
-                                g,
-                                &mut replies,
-                                &mut commands::Session::default(),
-                                true,
-                            );
-                        }
-                        g.bot_notices
-                            .extend(replies.messages.into_iter().map(|m| m.text));
-                    }) {
-                        chat.add(chat::Kind::Notice, "", "Simulation busy; retry command.");
-                    }
-                    continue;
-                }
-            }
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
             apply_command(
@@ -1127,16 +958,7 @@ async fn main() {
         };
         freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
         freeze_log.stage("simulation", game.tick);
-        let ticks = if let Some(worker) = &simulation {
-            let _ = worker.held(input);
-            pending_pressed = game::merge_pressed(pending_pressed, pressed);
-            if pending_pressed != sim::ship::Input::NONE && worker.pressed(pending_pressed) {
-                pending_pressed = sim::ship::Input::NONE;
-            }
-            frame_ticks
-        } else {
-            game.advance(dt, input, pressed)
-        };
+        let ticks = game.advance(dt, input, pressed);
         let sim_us = perf_start.elapsed().as_micros() as u64;
         freeze_log.stage("effects_audio", game.tick);
         if perf_trace {

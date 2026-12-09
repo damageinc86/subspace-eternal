@@ -45,7 +45,6 @@ pub struct Game {
     pub permissions: bots::admin::Permissions,
     /// Messages about the bot files for the chat (problems found on load).
     pub bot_notices: Vec<String>,
-    pub bot_replies: Vec<(String, bots::brain::Reply)>,
     /// The arena's settings file (`?get`/`?set` read and change it).
     pub cfg: sim::cfg::Cfg,
     /// The zone's game mode (its rules and the "Game mode details" text),
@@ -70,43 +69,7 @@ pub struct Game {
     trace_ticks: bool,
 }
 
-// The simulation must be movable to a worker without sharing mutable state.
-const _: fn() = || {
-    fn require_send<T: Send>() {}
-    require_send::<Game>();
-};
-
 impl Game {
-    /// A presentation-only copy. Bot brains and their worker remain exclusively
-    /// with the authoritative game; the client gets lineup metadata only.
-    pub fn presentation_copy(&self) -> Self {
-        let mut bots = bots::runner::Runner::new(0);
-        bots.lineup = self.bots.lineup.clone();
-        bots.note = self.bots.note.clone();
-        Self {
-            world: self.world.clone(),
-            me: self.me,
-            tick: self.tick,
-            bounce_sound: false,
-            events: Vec::new(),
-            bots,
-            permissions: self.permissions.clone(),
-            bot_notices: Vec::new(),
-            bot_replies: Vec::new(),
-            cfg: self.cfg.clone(),
-            mode_info: self.mode_info.clone(),
-            mode: self.mode.clone(),
-            mode_out: Vec::new(),
-            zone: self.zone.clone(),
-            watched: self.watched,
-            spawn_override: self.spawn_override,
-            roam: self.roam,
-            pressed: Input::NONE,
-            accumulator: 0.0,
-            trace_ticks: false,
-        }
-    }
-
     /// Enter in a Warbird at a start position (SVS settings).
     #[cfg(test)]
     pub fn new(map: TileMap) -> Self {
@@ -217,7 +180,6 @@ impl Game {
             bots: bots::runner::Runner::new(0),
             permissions: bots::admin::Permissions::launcher("You"),
             bot_notices: Vec::new(),
-            bot_replies: Vec::new(),
             cfg: sim::cfg::Cfg::parse(sim::settings::SVS_CFG),
             mode_info: modes::Mode::none(),
             mode: modes::Runner::new(&modes::Mode::none()),
@@ -333,26 +295,15 @@ impl Game {
             eprintln!("perf tick={tick} bot_manage_begin");
         }
         crate::freeze_log::tick_stage(1, tick);
-        let completed = self.bots.poll_thinking(self.world.tick).unwrap_or_default();
-        if !self.bots.thinking() {
-            self.bots.manage(&mut self.world, &[self.me]);
-            for (id, reply) in self.bots.drain_chat(&self.world) {
-                let name = self.bots.name_of(id).unwrap_or("Bot").to_owned();
-                self.bot_replies.push((name, reply));
-            }
-        }
+        self.bots.manage(&mut self.world, &[self.me]);
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
         }
         crate::freeze_log::tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
-        for (id, i) in self.bots.inputs(&self.world).into_iter().chain(completed) {
-            if self.bots.lineup.bot_of(id).is_some() {
-                if let Some(slot) = inputs.get_mut(id as usize) {
-                    *slot = i;
-                }
-            }
+        for (id, i) in self.bots.inputs(&self.world) {
+            inputs[id as usize] = i;
         }
         if trace {
             eprintln!("perf tick={tick} world_step_begin");
@@ -526,7 +477,7 @@ impl Game {
 }
 
 /// Add the one-shot actions of `b` to `a`.
-pub(crate) fn merge_pressed(a: Input, b: Input) -> Input {
+fn merge_pressed(a: Input, b: Input) -> Input {
     Input {
         repel: a.repel || b.repel,
         burst: a.burst || b.burst,

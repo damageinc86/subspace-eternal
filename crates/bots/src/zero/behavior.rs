@@ -402,7 +402,7 @@ impl ZPlayer {
 }
 
 /// `BehaviorNode`.
-pub trait BehaviorNode: Send {
+pub trait BehaviorNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult;
 }
 
@@ -540,19 +540,19 @@ mod tests {
     struct Script {
         results: Vec<ExecuteResult>,
         at: usize,
-        runs: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        runs: std::rc::Rc<std::cell::Cell<u32>>,
     }
     impl BehaviorNode for Script {
         fn execute(&mut self, _: &mut ExecuteContext) -> ExecuteResult {
-            self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.runs.set(self.runs.get() + 1);
             let r = self.results[self.at.min(self.results.len() - 1)];
             self.at += 1;
             r
         }
     }
 
-    fn script(results: &[ExecuteResult]) -> (Node, std::sync::Arc<std::sync::atomic::AtomicU32>) {
-        let runs = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    fn script(results: &[ExecuteResult]) -> (Node, std::rc::Rc<std::cell::Cell<u32>>) {
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0));
         (
             Box::new(Script {
                 results: results.to_vec(),
@@ -592,13 +592,7 @@ mod tests {
             assert_eq!(s.execute(ctx), Running);
             assert_eq!(s.execute(ctx), Success);
             // The second tick started at the running child: `a` ran once.
-            assert_eq!(
-                (
-                    a_runs.load(std::sync::atomic::Ordering::Relaxed),
-                    b_runs.load(std::sync::atomic::Ordering::Relaxed)
-                ),
-                (1, 2)
-            );
+            assert_eq!((a_runs.get(), b_runs.get()), (1, 2));
         });
     }
 
@@ -609,11 +603,7 @@ mod tests {
             let (b, _) = script(&[Running]);
             let (c, c_runs) = script(&[Failure]);
             assert_eq!(par(vec![a, b, c]).execute(ctx), Running);
-            assert_eq!(
-                c_runs.load(std::sync::atomic::Ordering::Relaxed),
-                1,
-                "every child runs"
-            );
+            assert_eq!(c_runs.get(), 1, "every child runs");
         });
     }
 
