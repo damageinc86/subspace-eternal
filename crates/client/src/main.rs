@@ -334,6 +334,8 @@ async fn main() {
     });
     let mut bot_library = bot_files::library().0;
     let mut bot_editor: Option<bot_editor::BotEditor> = None;
+    // Engineering > Ship settings editor's set picker (in the hangar).
+    let mut ship_picker: Option<ship_editor::picker::Picker> = None;
     // Developer option SSR_BOT_EDITOR=1: start in the Workshop's Bot editor.
     if std::env::var("SSR_BOT_EDITOR").is_ok() {
         let mut ed = bot_editor::BotEditor::new(bot_library.clone());
@@ -765,10 +767,27 @@ async fn main() {
             match &mut screen {
                 Screen::Hangar(h) => {
                     // Workshop > Bot editor takes the keyboard while open.
-                    let editor_was_open = bot_editor.is_some();
+                    let editor_was_open = bot_editor.is_some() || ship_picker.is_some();
                     if let Some(ed) = &mut bot_editor {
                         if bot_editor_keys(ed, &keyboard, &mut bot_library) {
                             bot_editor = None;
+                        }
+                    }
+                    if let Some(p) = &mut ship_picker {
+                        match ship_picker_input(p, &keyboard) {
+                            Some(ship_editor::picker::PickerResult::Close) => ship_picker = None,
+                            Some(ship_editor::picker::PickerResult::Open { name, file }) => {
+                                ship_picker = None;
+                                freeze_log::event(format_args!(
+                                    "ship editor opening {name} ({})",
+                                    file.display()
+                                ));
+                                next = Some(Screen::Joining(
+                                    join::Join::ship_settings(game.kind(), name, file),
+                                    None,
+                                ));
+                            }
+                            None => {}
                         }
                     }
                     let settings_was_open = settings_was_open || editor_was_open;
@@ -828,6 +847,11 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::OpenShipSettings) => {
+                            ship_picker = Some(ship_editor::picker::Picker::new(
+                                &ship_editor::sets::conf_dir(),
+                            ));
+                        }
                         Some(hangar::HangarEvent::Quit) => break,
                         None => {}
                     }
@@ -844,6 +868,9 @@ async fn main() {
                     if let Some(ed) = &bot_editor {
                         ed.draw(&menu.font);
                     }
+                    if let Some(p) = &ship_picker {
+                        p.draw(&menu.font);
+                    }
                 }
                 Screen::Joining(j, behind) => {
                     sounds.hold(sound::Sfx::Reverse, false);
@@ -857,7 +884,16 @@ async fn main() {
                     }
                     if j.update(ticks) {
                         zone_index = j.zone();
-                        game = new_game(&zones, zone_index, &library, j.ship(), None);
+                        game = match j.ship_settings_file() {
+                            Some((_, file)) => match ship_editor::sets::read(file) {
+                                Ok(doc) => Game::preview(&doc.text(), j.ship()),
+                                Err(e) => {
+                                    freeze_log::event(format_args!("ERROR {e}"));
+                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                }
+                            },
+                            None => new_game(&zones, zone_index, &library, j.ship(), None),
+                        };
                         // The zone's own tileset and radar picture.
                         let bytes = game
                             .zone
@@ -1398,6 +1434,43 @@ fn full_loadout(s: &sim::settings::ShipSettings, ship: &mut sim::ship::Ship) {
 
 /// This frame's keys for the Workshop's Bot Editor, saving sets it asks
 /// to save. Returns true when it closes.
+/// Keys and clicks for the ship settings editor's set picker.
+fn ship_picker_input(
+    p: &mut ship_editor::picker::Picker,
+    kb: &controls::Keyboard,
+) -> Option<ship_editor::picker::PickerResult> {
+    use bot_editor::EditorKey;
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    while let Some(c) = get_char_pressed() {
+        p.type_char(c);
+    }
+    if pressed(KeyCode::Backspace) {
+        p.backspace();
+    }
+    let keys = [
+        (KeyCode::Up, EditorKey::Up),
+        (KeyCode::Down, EditorKey::Down),
+        (KeyCode::Enter, EditorKey::Enter),
+        (KeyCode::KpEnter, EditorKey::Enter),
+        (KeyCode::Escape, EditorKey::Back),
+    ];
+    for (code, key) in keys {
+        if pressed(code) {
+            if let Some(r) = p.handle(key) {
+                return Some(r);
+            }
+        }
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(row) = p.row_at(x, y) {
+            return p.click(row);
+        }
+    }
+    None
+}
+
 fn bot_editor_keys(
     ed: &mut bot_editor::BotEditor,
     kb: &controls::Keyboard,

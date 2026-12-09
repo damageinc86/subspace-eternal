@@ -36,6 +36,8 @@ pub enum HangarEvent {
     PeekSettings,
     /// Engineering > Bot editor.
     OpenBotEditor,
+    /// Engineering > Ship settings editor.
+    OpenShipSettings,
     Quit,
 }
 
@@ -464,6 +466,10 @@ impl Hangar {
                 PanelResult::OpenBotEditor => {
                     self.panel = None;
                     Some(HangarEvent::OpenBotEditor)
+                }
+                PanelResult::OpenShipSettings => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenShipSettings)
                 }
             };
         }

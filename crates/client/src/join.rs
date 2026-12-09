@@ -32,6 +32,9 @@ pub struct Join {
     /// down, updates left). y grows downward; the ship is at `-flown`.
     pub puffs: Vec<(f32, f32, f32, u32)>,
     puff_cooldown: u32,
+    /// Going to the ship settings editor with this set (name, file)
+    /// instead of a zone.
+    ship_settings: Option<(String, std::path::PathBuf)>,
 }
 
 impl Join {
@@ -45,7 +48,23 @@ impl Join {
             flown: 0.0,
             puffs: Vec::new(),
             puff_cooldown: 0,
+            ship_settings: None,
         }
+    }
+
+    /// Going to the ship settings editor's preview arena for set `name`.
+    pub fn ship_settings(ship: ShipKind, name: String, file: std::path::PathBuf) -> Self {
+        Self {
+            ship_settings: Some((name, file)),
+            ..Self::local(ship, 0)
+        }
+    }
+
+    /// The set being opened, if this goes to the ship settings editor.
+    pub fn ship_settings_file(&self) -> Option<(&str, &std::path::Path)> {
+        self.ship_settings
+            .as_ref()
+            .map(|(n, f)| (n.as_str(), f.as_path()))
     }
 
     pub fn ship(&self) -> ShipKind {
@@ -211,6 +230,15 @@ impl Join {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ship_settings_join_keeps_the_file() {
+        let p = std::path::PathBuf::from("conf/x/x.conf");
+        let j = Join::ship_settings(ShipKind::Warbird, "x".into(), p.clone());
+        assert_eq!(j.ship_settings_file(), Some(("x", p.as_path())));
+        assert_eq!(j.ship(), ShipKind::Warbird);
+        assert_eq!(Join::local(ShipKind::Shark, 1).ship_settings_file(), None);
+    }
 
     #[test]
     fn local_phases_in_order() {

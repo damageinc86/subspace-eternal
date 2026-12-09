@@ -1,5 +1,5 @@
 //! The small windows that open in the hangar: a station's menu (its
-//! future tools, each "Coming soon." for now), the Local VS. note, and
+//! tools; those not built yet say "Coming soon."), the Local VS. note, and
 //! "Quit game?".
 
 use crate::ui::{self, BitmapFont, MenuKeys, TextColour};
@@ -53,11 +53,18 @@ pub enum PanelResult {
     QuitGame,
     /// Workshop > Bot editor was chosen.
     OpenBotEditor,
+    /// Engineering > Ship settings editor was chosen.
+    OpenShipSettings,
 }
 
 /// Whether an entry opens a real tool (not "Coming soon.").
 fn opens_bot_editor(station: usize, line: usize) -> bool {
     station == 0 && line == 1
+}
+
+/// Whether an entry is Engineering > Ship settings editor.
+fn opens_ship_settings(station: usize, line: usize) -> bool {
+    station == 0 && line == 0
 }
 
 const NOTE_LOCAL_VS: &str = "Will be for LAN play.";
@@ -92,6 +99,9 @@ impl Panel {
                     if opens_bot_editor(*index, *line) {
                         return PanelResult::OpenBotEditor;
                     }
+                    if opens_ship_settings(*index, *line) {
+                        return PanelResult::OpenShipSettings;
+                    }
                     *soon = !*soon;
                 }
                 PanelResult::Stay
@@ -123,6 +133,9 @@ impl Panel {
             Panel::Station { index, line, soon } => {
                 if opens_bot_editor(*index, clicked) {
                     return PanelResult::OpenBotEditor;
+                }
+                if opens_ship_settings(*index, clicked) {
+                    return PanelResult::OpenShipSettings;
                 }
                 if clicked < station_entries(*index).len() {
                     *soon = *line != clicked || !*soon;
@@ -234,7 +247,23 @@ mod tests {
         assert_eq!(p.click_line(1), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
+        p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true));
         assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
+    }
+
+    #[test]
+    fn engineering_ship_settings_opens_editor() {
+        let mut p = Panel::station(0);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenShipSettings
+        );
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(0), PanelResult::OpenShipSettings);
+        // Line 0 of other stations doesn't.
+        let mut p = Panel::station(1);
+        assert_eq!(p.click_line(0), PanelResult::Stay);
     }
 
     #[test]

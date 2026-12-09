@@ -8,5 +8,6 @@
 pub mod arena_map;
 pub mod conf_doc;
 pub mod info;
+pub mod picker;
 pub mod sets;
 pub mod targets;

@@ -406,7 +406,6 @@ impl Game {
     /// The ship settings editor's preview arena: its small walled map, the
     /// settings of `settings_text`, no bots, and everyone (whatever the
     /// file's `[Spawn]` says) starting in the middle of the arena.
-    #[allow(dead_code)] // until the editor is wired in (plan Task 10)
     pub fn preview(settings_text: &str, kind: ShipKind) -> Self {
         use crate::ship_editor::arena_map;
         let map = TileMap::from_lvl(arena_map::BYTES).expect("built-in preview map is valid");
