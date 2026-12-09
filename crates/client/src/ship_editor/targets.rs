@@ -139,6 +139,7 @@ impl Targets {
     }
 
     /// The target firing back or flying as a bot right now.
+    #[cfg(test)]
     pub fn active(&self) -> Option<u16> {
         self.active.map(|i| self.list[i].id)
     }
@@ -152,7 +153,7 @@ impl Targets {
             1 => Some(0),
             _ => {
                 let choices: Vec<usize> = (0..n).filter(|&i| Some(i) != not).collect();
-                Some(choices[self.rng.next() as u32 as usize % choices.len()])
+                Some(choices[self.rng.next() as usize % choices.len()])
             }
         };
         if let Some(i) = self.active {
