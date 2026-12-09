@@ -18,8 +18,9 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
 
 ## Goals
 
-- Engineering gets **Arena builder** (Claude's call: the line under "Game
-  mode editor", above "Bot editor").
+- Engineering gets its own line, **Arena builder** (owner, 2026-12-09),
+  placed **above Game mode editor**: Ship settings editor, Arena builder,
+  Game mode editor, Bot editor, Map editor...
 - **First window** (owner's walkthrough): three columns.
   1. **Settings files**: the sets in `conf\` and the built-in SVS and
      Trench Wars settings (marked "(built in)").
