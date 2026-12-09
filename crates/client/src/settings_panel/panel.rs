@@ -448,6 +448,7 @@ pub fn prompt_keys(
 
 /// Draw the panel at the UI layer's top-left, `layout` big.
 pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
+    let name_prompt = host.name_prompt();
     let ed = host.panel();
     use crate::ui::TextColour;
     use macroquad::prelude::*;
@@ -677,12 +678,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(
-            "Save as (new set name):",
-            px + 10.0,
-            py + 10.0,
-            TextColour::Green,
-        );
+        text(name_prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
             &format!("{name}_"),
             px + 10.0,

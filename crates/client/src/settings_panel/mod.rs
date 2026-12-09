@@ -83,6 +83,9 @@ pub struct Panel {
     pub name: String,
     /// The sections this editor edits; the others are grayed.
     pub owner: Owner,
+    /// Sections listed first, under their own heading (the arena builder:
+    /// "Game mode - <mode>" for Flag and Periodic).
+    pub lead: Option<(String, Vec<&'static str>)>,
     pub doc: ConfDoc,
     saved: ConfDoc,
     sections: Vec<String>,
@@ -107,6 +110,7 @@ impl Panel {
         Panel {
             name,
             owner,
+            lead: None,
             saved: doc.clone(),
             sections,
             doc,
@@ -134,7 +138,7 @@ impl Panel {
     /// The sections, ordered by group and then as in the file.
     pub fn section_list(&self) -> Vec<SectionRow> {
         let query = self.search.trim().to_lowercase();
-        let mut rows: Vec<(info::Group, SectionRow)> = self
+        let mut rows: Vec<((usize, info::Group), SectionRow)> = self
             .sections
             .iter()
             .enumerate()
@@ -153,9 +157,18 @@ impl Panel {
                 } else {
                     name
                 };
-                let label = format!("{} - {shown} ({})", group.label(), keys.len());
+                let lead = self.lead.as_ref().and_then(|(label, list)| {
+                    list.iter()
+                        .position(|l| l.eq_ignore_ascii_case(name))
+                        .map(|at| (label, at))
+                });
+                let (heading, order) = match lead {
+                    Some((label, at)) => (label.clone(), at),
+                    None => (group.label().to_owned(), usize::MAX),
+                };
+                let label = format!("{heading} - {shown} ({})", keys.len());
                 (
-                    group,
+                    (order, group),
                     SectionRow {
                         label,
                         index,
@@ -399,6 +412,10 @@ pub trait Host {
     fn extra_pressed(&mut self, game: &mut Game, id: u8);
     fn save_label(&self) -> &'static str;
     fn save_as_label(&self) -> &'static str;
+    /// The words above the name box when a name is typed (Save as).
+    fn name_prompt(&self) -> &'static str {
+        "Save as (new set name):"
+    }
     /// Narrower limits than the game reads for `key`, if any.
     fn limits(&self, section: &str, key: &str) -> Option<(i64, i64)>;
     /// `key` of `section` just changed from `old` to `new` in the panel's
