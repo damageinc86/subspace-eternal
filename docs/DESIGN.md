@@ -872,6 +872,11 @@ test zone it lists only you. Hidden while an F1 page shows.
 
 ## Ship settings editor with a live arena (owner, 2026-12-08)
 
+Shown in Engineering as **"Ship/arena settings editor"** (owner,
+2026-12-09): a saved set holds arena settings as well as ships, and once
+linked with a map and game mode in a `.arena` file, our future server
+reads all of it.
+
 Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
 (plan: `docs/superpowers/plans/2026-12-08-ship-settings-live-arena.md`).
 

@@ -1,4 +1,4 @@
-//! Engineering > Ship settings editor's first window, in the hangar: the
+//! Engineering > Ship/arena settings editor's first window, in the hangar: the
 //! settings sets in `conf\`, and "New set..." (start from the built-in SVS
 //! or Trench Wars settings or a copy of a set, then type a name).
 

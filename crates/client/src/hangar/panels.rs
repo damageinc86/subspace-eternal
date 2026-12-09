@@ -10,7 +10,7 @@ use macroquad::prelude::*;
 pub fn station_entries(station: usize) -> &'static [&'static str] {
     const ENTRIES: [&[&str]; 4] = [
         &[
-            "Ship settings editor",
+            "Ship/arena settings editor",
             "Bot editor",
             "Map editor",
             "Tileset editor",
@@ -53,7 +53,7 @@ pub enum PanelResult {
     QuitGame,
     /// Workshop > Bot editor was chosen.
     OpenBotEditor,
-    /// Engineering > Ship settings editor was chosen.
+    /// Engineering > Ship/arena settings editor was chosen.
     OpenShipSettings,
 }
 
@@ -62,7 +62,7 @@ fn opens_bot_editor(station: usize, line: usize) -> bool {
     station == 0 && line == 1
 }
 
-/// Whether an entry is Engineering > Ship settings editor.
+/// Whether an entry is Engineering > Ship/arena settings editor.
 fn opens_ship_settings(station: usize, line: usize) -> bool {
     station == 0 && line == 0
 }

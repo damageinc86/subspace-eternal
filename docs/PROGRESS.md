@@ -1085,3 +1085,6 @@ Open questions:
   word setting cycled with - / +. Test:
   `settings_the_file_lacks_are_listed_until_set`, `steps_cycle_brick_modes`.
 - Not yet: ASSS AntibrickwarpDistance (off by default).
+- 2026-12-09: Engineering label renamed "Ship/arena settings editor"
+  (owner): sets hold arena settings too, for `.arena` files and the future
+  server. Branch still awaiting the owner's merge/PR/keep choice.

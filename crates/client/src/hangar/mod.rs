@@ -36,7 +36,7 @@ pub enum HangarEvent {
     PeekSettings,
     /// Engineering > Bot editor.
     OpenBotEditor,
-    /// Engineering > Ship settings editor.
+    /// Engineering > Ship/arena settings editor.
     OpenShipSettings,
     Quit,
 }

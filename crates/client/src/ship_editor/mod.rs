@@ -1,4 +1,4 @@
-//! Engineering > Ship settings editor: edit a settings set from
+//! Engineering > Ship/arena settings editor: edit a settings set from
 //! `conf\<name>\<name>.conf` live, flying the edited ship in a small preview
 //! arena (design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`).
 
