@@ -915,6 +915,8 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   zones take no part: zones never read `conf\`.
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
+- `[Flag]` and `[Periodic]` are grayed out here: they are edited in the
+  Game mode editor (owner, 2026-12-09).
 
 - **Live edits (owner, 2026-12-08):** an edit changes only what it names.
   A starting value or limit (Initial*, *Max, *Status, energy, recharge,
@@ -955,6 +957,45 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
   is used up. With the owner's Trench Wars file every ship gets MultiFire on
   about 88% of spawns; nothing in the references guarantees it.
+
+## Game mode editor (owner, 2026-12-09)
+
+Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`
+(plan: `docs/superpowers/plans/2026-12-09-game-mode-editor.md`). Branch
+`game-mode-editor`.
+
+- Engineering → **Game mode editor**, directly under the settings editor.
+  Bot editor style: modes on the left (Free play, Standard VIE flag game,
+  Warzone, VIE turf, Trench Wars turf, then the player's own, "+ New
+  mode"), the chosen mode on the right.
+- **A game mode is a recipe** (owner): the flag values stay in the `.conf`
+  (`[Flag]`, `[Periodic]`), where SubSpace/Continuum keep them. The mode
+  says what a file needs (`modes::compat`): Standard VIE `FlagMode` 0,
+  `MaxFlags` >= 1, `CarryFlags` >= 1; Warzone the same with `FlagMode` 1;
+  VIE turf `FlagMode` 2, `CarryFlags` 0, `[Periodic] RewardDelay` >= 1;
+  Trench Wars turf `FlagMode` 2, `CarryFlags` 0; Free play takes any file.
+- **Compatible** (owner): every `[Flag]`/`[Periodic]` value is one the game
+  can read (any value the game reads is acceptable, e.g. turf points every
+  5 minutes) and the mode's needs hold. Incompatible files show a one-line
+  reason and "Create new compatible copy?" (type a name; only the failing
+  values change). The built-in SVS and Trench Wars settings are listed
+  "(built in)" and can only be copied.
+- A compatible file opens its flag values (all of `[Flag]` and `[Periodic]`)
+  held inside the mode's limits; Save writes only edited values.
+- New modes copy an existing one; own modes can be renamed (file renamed;
+  every crate naming it is updated, owner), re-described and deleted (a
+  warning lists crates that use it). Every file in `library/modes` is the
+  player's own; deleting one that replaces a built-in brings that back. A
+  name can't match another mode's file name or shown name.
+- New mode kinds `carry`, `warzone`, `turf flags` add no rules at run time:
+  the arena's settings play those games.
+- The settings editor grays out `[Flag]` and `[Periodic]` with "- edited in
+  game mode editor".
+- Developer option `SSR_MODE_EDITOR=1` opens it in the hangar
+  (screenshots).
+- **Next (owner):** an Arena settings editor on its own branch; the
+  settings editor then becomes "Ship settings" with the arena sections
+  grayed out (brick settings stay). See the end of the design document.
 
 ## Session log in every build (owner, 2026-12-08)
 

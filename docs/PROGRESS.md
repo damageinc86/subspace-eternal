@@ -1100,3 +1100,19 @@ Open questions:
   versions can't have a leading zero). Builds are now
   `subspace-reborn-v0.0.1-...`; count up from here (0.0.2, 0.0.3...).
   Older folders on the owner's PC are named up to v0.0.37.
+
+## 2026-12-09 — Game mode editor (branch `game-mode-editor`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  Engineering → Game mode editor (`client/src/mode_editor/`), mode kinds
+  `carry` / `warzone` / `turf flags` and their requirements
+  (`modes::compat`), built-in modes "Standard VIE flag game", "Warzone",
+  "VIE turf"; compatibility lists with reasons, compatible copies, the flag
+  panel, own modes (new / rename with crate updates / description /
+  delete); `[Flag]`/`[Periodic]` grayed out in the settings editor.
+- Branch added to the CI packaging lines for test builds.
+- Next: the owner reviews the branch; then the Arena settings editor
+  (owner's walkthrough at the end of the design document), then the arena
+  builder (`.arena`: map + settings + mode).
+- Open: `[Territory]` is in old settings files but nothing in the
+  references reads it; left in the settings editor for now.
