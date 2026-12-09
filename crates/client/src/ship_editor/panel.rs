@@ -168,10 +168,7 @@ impl Layout {
         for (i, r) in rows.iter().enumerate().skip(scroll) {
             let h = match r {
                 Row::Heading(_) => HEADING_H,
-                Row::Value { missing: true, .. }
-                | Row::Value {
-                    locked: Some(_), ..
-                } => VALUE_H + NOTE_H,
+                Row::Value { missing: true, .. } => VALUE_H + NOTE_H,
                 Row::Value { .. } => VALUE_H,
             };
             if y + h > self.h - 4.0 {
@@ -226,19 +223,11 @@ impl Layout {
                 section,
                 key,
                 slider,
-                locked,
                 ..
             } = &rows[i]
             else {
                 continue;
             };
-            // Edited in another editor: nothing here takes a click.
-            if locked.is_some() {
-                if (ry..ry + VALUE_H).contains(&y) {
-                    return None;
-                }
-                continue;
-            }
             let id = || (section.clone(), key.clone());
             if !(ry..ry + VALUE_H).contains(&y) {
                 continue;
@@ -554,16 +543,11 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                 changed,
                 missing,
                 saved,
-                locked,
             } => {
                 // Settings the file lacks are dimmed (owner, 2026-12-08).
                 let this = |k: &ValueId| k.0 == *section && k.1 == *key;
                 let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
-                let alpha = if (*missing || locked.is_some()) && !editing {
-                    0.45
-                } else {
-                    1.0
-                };
+                let alpha = if *missing && !editing { 0.45 } else { 1.0 };
                 let text =
                     |s: &str, x: f32, y: f32, c: TextColour| font.draw_faded(s, x, y, c, alpha);
                 let name_c = if *changed {
@@ -584,14 +568,6 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     y + 14.0,
                     TextColour::Green,
                 );
-                if let Some(note) = locked {
-                    // Gray, no slider, box or steps (owner, 2026-12-09).
-                    text(value, bx + 4.0, y + 4.0, TextColour::White);
-                    let fit = ((w - vx) / 8.0) as usize;
-                    let note: String = note.chars().take(fit).collect();
-                    text(&note, vx, y + VALUE_H - 2.0, TextColour::White);
-                    continue;
-                }
                 if let (Some((lo, hi)), Ok(n)) = (slider, value.trim().parse::<f32>()) {
                     let f = if hi > lo {
                         ((n - *lo as f32) / (*hi - *lo) as f32).clamp(0.0, 1.0)
@@ -747,32 +723,6 @@ mod tests {
             b.iter().all(|b| b.1 >= 0.0 && b.1 + b.3 <= L.w),
             "buttons fit"
         );
-    }
-
-    #[test]
-    fn locked_values_take_no_clicks() {
-        let (mut g, mut ed) = open("locked-hits");
-        let flag = ed
-            .section_list()
-            .iter()
-            .find(|r| r.label.contains("Flag"))
-            .unwrap()
-            .index;
-        ed.select_section(&mut g, flag);
-        let rows = ed.rows();
-        let (vy, i) = L.place_rows(&rows, 0)[1];
-        assert!(matches!(
-            &rows[i],
-            Row::Value {
-                locked: Some(_),
-                ..
-            }
-        ));
-        for x in [L.box_x() + 4.0, L.box_x() + BOX_W + 4.0, L.slider().0 + 2.0] {
-            assert_eq!(L.hit(&ed, x, vy + 6.0), None);
-        }
-        // The gray line under each locked value gets its room.
-        assert_eq!(L.place_rows(&rows, 0)[2].0 - vy, VALUE_H + NOTE_H);
     }
 
     #[test]
