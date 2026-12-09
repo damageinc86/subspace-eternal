@@ -407,6 +407,22 @@ impl Game {
             .map_or_else(|| format!("Player {id}"), str::to_owned)
     }
 
+    /// Give every ship of `kind` in play its starting values again (each
+    /// `Initial` value: items, energy, speed...), as a respawn would but
+    /// where it is: the ship settings editor's edits show at once.
+    pub fn restart_ships(&mut self, kind: ShipKind) {
+        let (settings, arena, tick) = (
+            self.world.ships[kind.index()],
+            self.world.arena,
+            self.world.tick,
+        );
+        for p in &mut self.world.players {
+            if p.kind == kind && p.in_game && !p.is_dead() && !p.left {
+                p.reset_ship(&settings, &arena, tick);
+            }
+        }
+    }
+
     /// Replace every setting with those of settings text `text` (the ship
     /// settings editor's Revert).
     pub fn load_settings(&mut self, text: &str) {

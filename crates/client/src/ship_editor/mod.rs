@@ -249,6 +249,15 @@ impl ShipEditor {
         }
         self.doc.set(&section, key, &value);
         game.set_setting(&section, key, &value);
+        // Starting values (items, energy...) only apply when a ship enters:
+        // give ships of this kind them now (owner, 2026-12-08: Thors set
+        // here couldn't be fired).
+        if let Some(kind) = ShipKind::ALL
+            .into_iter()
+            .find(|k| k.section_name().eq_ignore_ascii_case(&section))
+        {
+            game.restart_ships(kind);
+        }
         crate::freeze_log::event(format_args!(
             "ship editor edit {section} {key} {old} -> {value}"
         ));
@@ -305,6 +314,9 @@ impl ShipEditor {
     pub fn revert(&mut self, game: &mut Game) {
         self.doc = self.saved.clone();
         game.load_settings(&self.doc.text());
+        for kind in ShipKind::ALL {
+            game.restart_ships(kind);
+        }
         self.status = Some("Changes undone.".into());
         crate::freeze_log::event("ship editor reverted");
     }
@@ -555,6 +567,66 @@ mod tests {
         ed.select_section(&mut g, bomb);
         g.run_tick(sim::ship::Input::NONE);
         assert_eq!(g.player().kind, ShipKind::Javelin);
+    }
+
+    fn thors_in_flight(g: &Game) -> usize {
+        g.world
+            .weapons
+            .list
+            .iter()
+            .filter(|w| w.owner == g.me && matches!(w.kind, sim::weapon::WeaponKind::Thor(_)))
+            .count()
+    }
+
+    fn press_thor(g: &mut Game) {
+        let thor = sim::ship::Input {
+            thor: true,
+            ..sim::ship::Input::NONE
+        };
+        g.advance(0.0, sim::ship::Input::NONE, thor);
+        for _ in 0..5 {
+            g.run_tick(sim::ship::Input::NONE);
+        }
+    }
+
+    /// Run as the game screen does, so the targets stand on their spots
+    /// (not on top of the user's ship).
+    fn settle(g: &mut Game, ed: &mut ShipEditor) {
+        for _ in 0..200 {
+            ed.targets.before_frame(g);
+            g.run_tick(sim::ship::Input::NONE);
+            ed.targets.after_frame(g);
+            g.events.clear();
+        }
+    }
+
+    #[test]
+    fn the_thor_key_fires_when_the_ship_has_thors() {
+        // Control: the key reaches the ship in the editor's arena.
+        let (mut g, mut ed) = open("thorcontrol");
+        settle(&mut g, &mut ed);
+        g.player_mut().ship.thors = 2;
+        press_thor(&mut g);
+        assert_eq!(thors_in_flight(&g), 1);
+    }
+
+    #[test]
+    fn item_edits_reach_the_ship_you_fly() {
+        let (mut g, mut ed) = open("thoredit");
+        settle(&mut g, &mut ed);
+        ed.set_value(&mut g, "InitialThor", "2").unwrap();
+        press_thor(&mut g);
+        assert_eq!(thors_in_flight(&g), 1, "InitialThor=2 gives Thors now");
+    }
+
+    #[test]
+    fn revert_takes_back_items_too() {
+        let (mut g, mut ed) = open("revertitems");
+        settle(&mut g, &mut ed);
+        ed.set_value(&mut g, "InitialThor", "2").unwrap();
+        assert_eq!(g.player().ship.thors, 2);
+        ed.revert(&mut g);
+        assert_eq!(g.player().ship.thors, 0);
     }
 
     #[test]

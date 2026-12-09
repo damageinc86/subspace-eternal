@@ -1300,7 +1300,13 @@ async fn main() {
         }
         draw_energy(&game, &art, &effect_tex);
         hud_pictures.draw(game.tick);
-        combat::draw_indicators(&game, &art, &effect_tex, &font);
+        // Items line up with the editor's panel edge (owner, 2026-12-08).
+        let items_left = if ship_editor.is_some() {
+            editor_layout().w
+        } else {
+            0.0
+        };
+        combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         if help.page.is_some() {
             help.draw(&menu.font);
         } else if ship_editor.is_some() {

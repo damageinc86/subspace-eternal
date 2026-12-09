@@ -709,7 +709,9 @@ pub fn light_sources(game: &Game, effects: &Effects) -> Vec<(Effect, u32, f32, f
 /// on the right, gun and bomb level and the four toggles; on the left,
 /// burst, repel, decoy, thor, brick, rocket and portal with their counts.
 /// Something you don't have shows as a small stub at the edge.
-pub fn draw_indicators(game: &Game, art: &Art, tex: &[Texture2D], font: &Font) {
+/// `left`: where the left-hand item column starts (0 normally; the ship
+/// settings editor's panel edge, owner 2026-12-08).
+pub fn draw_indicators(game: &Game, art: &Art, tex: &[Texture2D], font: &Font, left: f32) {
     let icons = art.effect(Effect::Icons);
     let (iw, ih) = icons.frame_size();
     let (iw, ih) = (iw as f32, ih as f32);
@@ -764,13 +766,13 @@ pub fn draw_indicators(game: &Game, art: &Art, tex: &[Texture2D], font: &Font) {
     {
         let yy = y + ih * row as f32;
         if count == 0 {
-            icon(index, -stub, yy);
+            icon(index, left - stub, yy);
         } else {
-            icon(index, 0.0, yy);
+            icon(index, left, yy);
             if count > 1 {
                 draw_sub(
                     &tex[eidx(Effect::IconFont)],
-                    iw - 3.0,
+                    left + iw - 3.0,
                     yy + 6.0,
                     digits.frame_rect((count as u32).min(10)),
                 );
