@@ -60,6 +60,9 @@ pub struct Game {
     /// The arena's own team spawns (Zone Admin > Arena settings), when
     /// they differ from the ship settings file's `[Spawn]`.
     pub spawn_override: Option<[sim::settings::SpawnArea; 4]>,
+    /// Inputs for players no bot drives (the ship settings editor's
+    /// targets), applied every tick until replaced.
+    pub scripted: Vec<(u16, Input)>,
     /// While spectating: the free-roaming view (moved with the arrow keys;
     /// while watching someone it keeps to them, so roaming starts there).
     roam: Option<Ship>,
@@ -187,6 +190,7 @@ impl Game {
             zone: None,
             watched: None,
             spawn_override: None,
+            scripted: Vec::new(),
             roam: None,
             pressed: Input::NONE,
             accumulator: 0.0,
@@ -305,6 +309,11 @@ impl Game {
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
+        for &(id, i) in &self.scripted {
+            if let Some(slot) = inputs.get_mut(id as usize) {
+                *slot = i;
+            }
+        }
         if trace {
             eprintln!("perf tick={tick} world_step_begin");
         }
@@ -375,7 +384,44 @@ impl Game {
     /// `?set Section:Key:Value`: change one arena setting now.
     pub fn set_setting(&mut self, section: &str, key: &str, value: &str) {
         self.cfg.set(section, key, value);
+        self.apply_settings();
+    }
+
+    /// Replace every setting with those of settings text `text` (the ship
+    /// settings editor's Revert).
+    pub fn load_settings(&mut self, text: &str) {
+        self.cfg = sim::cfg::Cfg::parse(text);
+        self.apply_settings();
+    }
+
+    /// Put `cfg` into the world, keeping the zone's own team spawns.
+    fn apply_settings(&mut self) {
         self.world.apply_cfg(&self.cfg);
+        if let Some(s) = self.spawn_override {
+            self.world.arena.spawns = s;
+        }
+    }
+
+    /// The ship settings editor's preview arena: its small walled map, the
+    /// settings of `settings_text`, no bots, and everyone (whatever the
+    /// file's `[Spawn]` says) starting in the middle of the arena.
+    pub fn preview(settings_text: &str, kind: ShipKind) -> Self {
+        use crate::ship_editor::arena_map;
+        let map = TileMap::from_lvl(arena_map::BYTES).expect("built-in preview map is valid");
+        let cfg = sim::cfg::Cfg::parse(settings_text);
+        let mut world = World::new(map);
+        world.apply_cfg(&cfg);
+        let (x, y) = arena_map::SPAWN;
+        let middle = [sim::settings::SpawnArea {
+            x: x as i16,
+            y: y as i16,
+            radius: 0,
+        }; 4];
+        world.arena.spawns = middle;
+        let mut game = Self::build(world, kind, None);
+        game.cfg = cfg;
+        game.spawn_override = Some(middle);
+        game
     }
 
     /// `?recycle`: restart the arena (scores, flag game, everyone back to a
@@ -524,6 +570,80 @@ pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SVS_TEXT: &str = include_str!("../../../assets/ships/svs.conf");
+
+    /// Run ticks until the player is alive and in game again.
+    fn run_until_alive(g: &mut Game, id: u16) {
+        for _ in 0..2000 {
+            g.run_tick(Input::NONE);
+            let p = &g.world.players[id as usize];
+            if p.in_game && !p.is_dead() {
+                return;
+            }
+        }
+        panic!("player {id} never came back");
+    }
+
+    fn near_spawn(g: &Game, id: u16) -> bool {
+        let s = g.world.players[id as usize].ship;
+        let (tx, ty) = (s.x / sim::UNITS_PER_TILE, s.y / sim::UNITS_PER_TILE);
+        let (sx, sy) = crate::ship_editor::arena_map::SPAWN;
+        (tx - sx).abs() <= 1 && (ty - sy).abs() <= 1
+    }
+
+    #[test]
+    fn preview_puts_you_at_the_spawn() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Javelin);
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        assert_eq!(g.player().kind, ShipKind::Javelin);
+        assert!(near_spawn(&g, g.me));
+        assert_eq!(g.world.players.len(), 1);
+        assert!(g.zone.is_none());
+    }
+
+    #[test]
+    fn preview_spawns_stay_inside() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        // An edit re-reads the settings; the arena's spawn must survive it.
+        g.set_setting("Warbird", "MaximumSpeed", "4000");
+        g.world.kill(me as usize, me);
+        run_until_alive(&mut g, me);
+        assert!(near_spawn(&g, g.me));
+    }
+
+    #[test]
+    fn load_settings_applies() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let changed = SVS_TEXT.replacen("MaximumSpeed=", "MaximumSpeed=4321\n;was ", 1);
+        g.load_settings(&changed);
+        assert_eq!(g.world.ships[ShipKind::Warbird.index()].maximum_speed, 4321);
+        g.load_settings(SVS_TEXT);
+        assert_ne!(g.world.ships[ShipKind::Warbird.index()].maximum_speed, 4321);
+    }
+
+    #[test]
+    fn scripted_inputs_drive_players() {
+        let mut g = Game::preview(SVS_TEXT, ShipKind::Warbird);
+        let other = g.world.add_player(ShipKind::Warbird, 1);
+        run_until_alive(&mut g, other);
+        let before = g.world.players[other as usize].ship;
+        g.scripted = vec![(
+            other,
+            Input {
+                forward: true,
+                ..Input::NONE
+            },
+        )];
+        for _ in 0..50 {
+            g.run_tick(Input::NONE);
+        }
+        let after = g.world.players[other as usize].ship;
+        assert!((after.x, after.y) != (before.x, before.y));
+    }
 
     fn svs_game() -> Game {
         Game::new(TileMap::from_lvl(include_bytes!("../../../assets/maps/svs.lvl")).unwrap())
