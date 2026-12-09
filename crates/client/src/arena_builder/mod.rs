@@ -4,5 +4,6 @@
 //! its own copies of the three.
 //! Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`.
 
+pub mod maps;
 pub mod pack;
 pub mod zip;
