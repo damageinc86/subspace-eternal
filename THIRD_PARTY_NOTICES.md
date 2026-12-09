@@ -73,8 +73,8 @@ but not sold on their own.
 
 ## Ship settings editor arena tileset
 
-`assets/maps/editor-preview-tiles.bmp` (built into
-`assets/maps/editor-preview.lvl`) is the "trench wars jav league" tileset,
+The tileset inside `assets/maps/editor-preview.lvl` is the "trench wars
+jav league" tileset,
 taken from `Javs.lvl` in the subspace-infinity project's map collection in
 the project owner's reference folder, at the owner's request (2026-12-08).
 Its own pictures credit the map to "banzi fuq (aka influx_)", "digi, skater

@@ -1,67 +1,24 @@
 //! The ship settings editor's preview arena: a large closed box in the
-//! middle of the map drawn with the owner's jav league tileset, a few
-//! pillars, a row along the top wall where the target ships stand, and the
-//! user's spawn below them.
+//! middle of the map, drawn with the owner's jav league tileset, with a few
+//! pillars and a bar, a row along the top wall where the target ships stand,
+//! and the user's spawn above the bar.
 //!
-//! Shipped as `assets/maps/editor-preview.lvl`, made from [`build`] by the
-//! ignored test `write_preview_map` (run it after changing the layout):
-//! `cargo test -p client write_preview_map -- --ignored`.
-
-#[cfg(test)]
-use sim::map::TileMap;
+//! The map is the owner's own file, `assets/maps/editor-preview.lvl`
+//! (edited in a map editor, 2026-12-08); the tests below check what the
+//! editor relies on: a closed box, the target row and the spawn reachable,
+//! clear shots from the spawn to every target, and the tileset inside.
 
 pub const BYTES: &[u8] = include_bytes!("../../../../assets/maps/editor-preview.lvl");
 
-/// The map's tileset (the owner's jav league tiles, 2026-12-08), put in
-/// front of the tile records as in any `.lvl` with its own tiles.
-#[cfg(test)]
-const TILESET: &[u8] = include_bytes!("../../../../assets/maps/editor-preview-tiles.bmp");
-
-/// The user's spawn tile: 16 below the targets' row, so both fit on a
-/// 720-pixel screen; the open floor below is for flying flat out.
-pub const SPAWN: (i64, i64) = (512, 500);
+/// The user's spawn tile: over the middle of the bar (rows 517-518), one
+/// tile above it (owner, 2026-12-08).
+pub const SPAWN: (i64, i64) = (512, 515);
 
 /// Facing straight down, toward [`SPAWN`] (direction 20 of 40).
 pub const TARGET_ROTATION: i64 = 20_000;
 
 /// The targets' row, 4 tiles under the top wall.
 const TARGET_ROW: i64 = 484;
-
-/// The tileset's pipe pieces: corners, top/bottom, sides.
-#[cfg(test)]
-const PIPE: [u8; 6] = [121, 122, 140, 141, 117, 81];
-
-/// A closed box of pipe from `(x0, y0)` to `(x1, y1)` (inclusive).
-#[cfg(test)]
-fn pipe_box(m: &mut TileMap, (x0, y0): (i64, i64), (x1, y1): (i64, i64)) {
-    let [tl, tr, bl, br, across, down] = PIPE;
-    for x in x0 + 1..x1 {
-        m.set(x, y0, across);
-        m.set(x, y1, across);
-    }
-    for y in y0 + 1..y1 {
-        m.set(x0, y, down);
-        m.set(x1, y, down);
-    }
-    m.set(x0, y0, tl);
-    m.set(x1, y0, tr);
-    m.set(x0, y1, bl);
-    m.set(x1, y1, br);
-}
-
-/// The arena (owner, 2026-12-08: larger, to feel top speed): a 100 x 70
-/// tile box (x 462-561, y 480-549); four 2x2 pillars and a 12 x 2 bar in
-/// the lower half, clear of the line from the spawn to the targets.
-#[cfg(test)]
-pub fn build() -> TileMap {
-    let mut m = TileMap::empty();
-    pipe_box(&mut m, (462, 480), (561, 549));
-    for (x, y) in [(480, 512), (542, 512), (480, 532), (542, 532)] {
-        pipe_box(&mut m, (x, y), (x + 1, y + 1));
-    }
-    pipe_box(&mut m, (506, 524), (517, 525));
-    m
-}
 
 /// Where `count` targets stand: along the top wall, 10 tiles apart,
 /// centred on x 512.
@@ -75,6 +32,11 @@ pub fn target_spots(count: usize) -> Vec<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim::map::TileMap;
+
+    fn map() -> TileMap {
+        TileMap::from_lvl(BYTES).unwrap()
+    }
 
     /// Empty tiles reachable from `from` (4-way), or `None` if the fill
     /// leaves the arena's walls.
@@ -95,13 +57,11 @@ mod tests {
 
     #[test]
     fn preview_map_is_closed_and_roomy() {
-        let m = build();
+        let m = map();
         let inside = reach(&m, SPAWN).expect("the arena is closed");
         assert!(inside.len() > 6000, "room to fly: {}", inside.len());
         for n in 1..=9 {
-            let spots = target_spots(n);
-            assert_eq!(spots.len(), n);
-            for s in spots {
+            for s in target_spots(n) {
                 assert!(inside.contains(&s), "{n} targets: {s:?} not reachable");
             }
         }
@@ -109,34 +69,37 @@ mod tests {
 
     #[test]
     fn walls_use_the_tileset_pieces() {
-        let m = build();
-        // Corners, edges (owner's jav league tileset).
+        let m = map();
         assert_eq!(m.get(462, 480), 121);
         assert_eq!(m.get(561, 480), 122);
         assert_eq!(m.get(462, 549), 140);
         assert_eq!(m.get(561, 549), 141);
         assert_eq!(m.get(500, 480), 117);
-        assert_eq!(m.get(500, 549), 117);
         assert_eq!(m.get(462, 510), 81);
-        assert_eq!(m.get(561, 510), 81);
-        // A 2x2 pillar is a small closed square.
-        assert_eq!(
-            [
-                m.get(480, 512),
-                m.get(481, 512),
-                m.get(480, 513),
-                m.get(481, 513)
-            ],
-            [121, 122, 140, 141]
-        );
     }
 
     #[test]
-    fn nothing_between_spawn_and_targets() {
-        let m = build();
-        for y in 484..=SPAWN.1 {
-            for x in 470..=554 {
-                assert_eq!(m.get(x, y), 0, "{x},{y} blocks shots at the targets");
+    fn spawn_sits_just_above_the_bar() {
+        // Owner's map (2026-12-08): the bar moved up to rows 517-518; the
+        // spawn is over its middle with a tile to spare.
+        let m = map();
+        assert_eq!(m.get(506, 517), 121);
+        assert_eq!(m.get(517, 518), 141);
+        assert_eq!(SPAWN, (512, 515));
+        assert_eq!(m.get(SPAWN.0, SPAWN.1), 0);
+        assert_eq!(m.get(SPAWN.0, SPAWN.1 + 1), 0);
+    }
+
+    #[test]
+    fn clear_shots_from_the_spawn_to_every_target() {
+        let m = map();
+        let (sx, sy) = (SPAWN.0 as f64, SPAWN.1 as f64);
+        for (tx, ty) in target_spots(9) {
+            let (dx, dy) = (tx as f64 + 0.5 - sx, ty as f64 + 0.5 - sy);
+            for k in 0..=200 {
+                let f = k as f64 / 200.0;
+                let (x, y) = ((sx + dx * f).floor() as i64, (sy + dy * f).floor() as i64);
+                assert_eq!(m.get(x, y), 0, "{x},{y} blocks the shot at {tx},{ty}");
             }
         }
     }
@@ -150,29 +113,11 @@ mod tests {
         );
         let nine = target_spots(9);
         assert_eq!((nine[0].0, nine[8].0), (472, 552));
-        assert_eq!(SPAWN, (512, 500));
-    }
-
-    #[test]
-    fn preview_map_asset_is_current() {
-        let expected = [TILESET, &build().to_lvl()[..]].concat();
-        assert!(BYTES == expected.as_slice(), "run write_preview_map");
-        assert!(TileMap::from_lvl(BYTES).unwrap() == build());
     }
 
     #[test]
     fn preview_map_carries_its_tileset() {
         let t = crate::art::tileset_from_lvl(BYTES).expect("the map's own tileset");
         assert_eq!((t.width, t.height), (304, 160));
-    }
-
-    #[test]
-    #[ignore]
-    fn write_preview_map() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/maps/editor-preview.lvl"
-        );
-        std::fs::write(path, [TILESET, &build().to_lvl()[..]].concat()).unwrap();
     }
 }
