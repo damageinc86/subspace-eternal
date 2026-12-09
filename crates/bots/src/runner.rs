@@ -185,6 +185,7 @@ impl Runner {
         let mut out = Vec::new();
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
+                let _timer = crate::perf::BotTimer::new(id as u16);
                 out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
             }
         }

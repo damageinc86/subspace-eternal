@@ -222,7 +222,7 @@ impl Hangar {
         let layout = match own.map(|t| layout::parse(&t)) {
             Some(Ok(l)) => l,
             Some(Err(e)) => {
-                eprintln!("hangar/layout.txt not used: {e}");
+                crate::freeze_log::event(format_args!("ERROR hangar/layout.txt not used: {e}"));
                 layout::parse(BUILT_IN_LAYOUT).expect("built-in hangar layout")
             }
             None => layout::parse(BUILT_IN_LAYOUT).expect("built-in hangar layout"),

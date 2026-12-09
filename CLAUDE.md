@@ -25,6 +25,10 @@ owner (damageinc86). Keep it up to date when decisions change.
   GPL-2.0-or-later code (ASSS, OSS) may be copied and changed, keeping its
   notices; code with no licence is read for facts only (see "Licence" in
   `docs/DESIGN.md`).
+- Every build writes a verbose session log to `logs/` next to the game
+  (owner, 2026-12-08; see "Session log in every build" in `docs/DESIGN.md`).
+  Keep it, add events for new systems, and ask for the log when
+  troubleshooting.
 - Builds reach the owner via GitHub releases: see "Delivery routine" in
   `docs/PROGRESS.md`.
 

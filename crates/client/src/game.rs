@@ -12,6 +12,13 @@ pub const TICK_SECONDS: f64 = 0.01;
 /// Never run more than this many ticks in one frame (after a long pause the
 /// game catches up this far, then carries on, instead of freezing).
 const MAX_TICKS_PER_FRAME: u32 = 25;
+/// Safety net: stop catching up once a frame has spent this long running
+/// ticks, and drop the rest of the backlog. Ticks themselves are unchanged
+/// (100 a second, same physics); this only matters when ticks run slowly.
+/// Without it, ticks of 250 ms (slow bot route searches, owner's log of
+/// 2026-12-08) made each frame run 25 of them: 6-7 seconds per frame, which
+/// looked like a freeze. Normal ticks take well under 1 ms.
+const MAX_SIMULATION_PER_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Slowest speed after a wall bounce that still makes the bounce sound:
 /// 3 tiles per second (nullspace C client, `kBounceSoundThreshold`), which
@@ -342,13 +349,17 @@ impl Game {
     pub fn advance(&mut self, seconds: f64, held: Input, pressed: Input) -> u32 {
         self.pressed = merge_pressed(self.pressed, pressed);
         self.accumulator += seconds;
+        let started = std::time::Instant::now();
         let mut ran = 0;
         while self.accumulator >= TICK_SECONDS && ran < MAX_TICKS_PER_FRAME {
             self.run_tick(held);
             self.accumulator -= TICK_SECONDS;
             ran += 1;
+            if started.elapsed() >= MAX_SIMULATION_PER_FRAME {
+                break;
+            }
         }
-        if ran == MAX_TICKS_PER_FRAME {
+        if ran == MAX_TICKS_PER_FRAME || self.accumulator >= TICK_SECONDS {
             self.accumulator = 0.0;
         }
         ran

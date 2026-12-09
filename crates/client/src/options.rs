@@ -863,7 +863,9 @@ impl Options {
 
     /// Write `settings.cfg`.
     pub fn save(&self) -> std::io::Result<()> {
-        std::fs::write(file_path(), self.to_text())
+        let text = self.to_text();
+        crate::freeze_log::settings(&text);
+        std::fs::write(file_path(), text)
     }
 
     pub fn to_text(&self) -> String {

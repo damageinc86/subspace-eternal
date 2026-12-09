@@ -172,7 +172,7 @@ impl BehaviorNode for NearEntranceNode {
         let Some(tw) = ctx.tw.clone() else {
             return Failure;
         };
-        let path = ctx.find_path(s.position, tw.entrance_position, s.frequency);
+        let path = ctx.find_recent_path(s.position, tw.entrance_position, s.frequency);
         ok(path.remaining_distance() < self.0)
     }
 }
@@ -1981,7 +1981,7 @@ mod terrier {
             return Failure;
         };
         if ctx
-            .find_path(s.position, tw.flag_position, s.frequency)
+            .find_recent_path(s.position, tw.flag_position, s.frequency)
             .is_empty()
         {
             return Failure;

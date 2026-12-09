@@ -181,6 +181,7 @@ impl Chat {
         if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && sender != "You" {
             return;
         }
+        crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
         if let Some(f) = &mut self.log {
             use std::io::Write;
             let _ = writeln!(f, "{}", log_line(sender, text));

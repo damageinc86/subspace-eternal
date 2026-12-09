@@ -440,6 +440,14 @@ fn wall_distance(empty_solid: &[bool], x: u16, y: u16, radius: i32) -> f32 {
 
 /// Per-search scratch (zero's per-node `g`, `f`, `parent_id` and open/touched
 /// flags, and the open set), shared by every search.
+#[derive(PartialEq, Eq)]
+struct LimitedQuery {
+    start: (u16, u16),
+    goal: (u16, u16),
+    radius: u32,
+    frequency: u32,
+}
+
 pub struct Search {
     g: Vec<f32>,
     f: Vec<f32>,
@@ -448,6 +456,12 @@ pub struct Search {
     generation: Vec<u32>,
     current: u32,
     open: Vec<u32>,
+    limited_map: Option<sim::map::TileMap>,
+    limited_queries: std::collections::VecDeque<LimitedQuery>,
+    successful_queries: std::collections::VecDeque<(LimitedQuery, Path)>,
+    /// Nodes the last [`find_path`] expanded (0 when it answered from a
+    /// cache or never searched): what that call cost.
+    last_expansions: usize,
 }
 
 impl Default for Search {
@@ -460,11 +474,42 @@ impl Default for Search {
             generation: vec![0; MAX_NODES],
             current: 0,
             open: Vec::with_capacity(4096),
+            limited_map: None,
+            limited_queries: std::collections::VecDeque::new(),
+            successful_queries: std::collections::VecDeque::new(),
+            last_expansions: 0,
         }
     }
 }
 
+/// The same bricks in the same places for the same teams. Their countdown
+/// is left out: it changes every tick without changing any route.
+fn same_bricks(a: &[sim::map::Brick], b: &[sim::map::Brick]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| (a.x, a.y, a.frequency) == (b.x, b.y, b.frequency))
+}
+
 impl Search {
+    /// Nodes the last [`find_path`] expanded: 0 for an answer from a cache,
+    /// [`MAX_SEARCH_EXPANSIONS`] for a search that gave up.
+    pub fn last_expansions(&self) -> usize {
+        self.last_expansions
+    }
+
+    fn refresh_limited_map(&mut self, map: &sim::map::TileMap) {
+        if self.limited_map.as_ref().is_none_or(|old| {
+            !old.shares_tiles(map)
+                || old.doors_closed != map.doors_closed
+                || !same_bricks(&old.bricks, &map.bricks)
+        }) {
+            self.limited_queries.clear();
+            self.successful_queries.clear();
+            self.limited_map = Some(map.clone());
+        }
+    }
+
     /// `NodeProcessor::GetNode`: a node fresh for this search unless this
     /// search already met it.
     #[inline]
@@ -571,6 +616,7 @@ pub fn find_path(
     let radius = graph.radius;
     let mut path = Path::default();
     let tp = |v: Vector2f| (fu16(v.x), fu16(v.y));
+    search.last_expansions = 0;
     search.current = search.current.wrapping_add(1);
     if search.current == 0 {
         search.generation.iter_mut().for_each(|g| *g = u32::MAX);
@@ -602,6 +648,23 @@ pub fn find_path(
     if !graph.regions.is_connected(start, goal) {
         return path;
     }
+    search.refresh_limited_map(map.map);
+    let query = LimitedQuery {
+        start,
+        goal,
+        radius: radius.to_bits(),
+        frequency,
+    };
+    if search.limited_queries.contains(&query) {
+        return path;
+    }
+    if let Some((_, cached)) = search
+        .successful_queries
+        .iter()
+        .find(|(key, _)| *key == query)
+    {
+        return cached.clone();
+    }
     let (si, gi) = (idx(start.0, start.1), idx(goal.0, goal.1));
     search.node(si);
     search.node(gi);
@@ -614,7 +677,14 @@ pub fn find_path(
     while !search.open.is_empty() {
         if expansions == MAX_SEARCH_EXPANSIONS {
             timer.limited();
+            // An identical deterministic search on unchanged geometry will
+            // exhaust the same budget. Bound the negative cache per lane.
+            if search.limited_queries.len() >= 256 {
+                search.limited_queries.pop_front();
+            }
+            search.limited_queries.push_back(query);
             search.open.clear();
+            search.last_expansions = expansions;
             return Path::default();
         }
         expansions += 1;
@@ -671,6 +741,7 @@ pub fn find_path(
         }
     }
 
+    search.last_expansions = expansions;
     // Only when the goal was reached.
     if search.parent[gi] != u32::MAX {
         let Some(back) = route_back(&search.parent, si, gi) else {
@@ -684,6 +755,14 @@ pub fn find_path(
                 .push(map.resolve_ship_collision(pos, radius, 0xFFFF));
         }
     }
+    // Only store complete paths of bounded size. Each caller owns its
+    // own path cursor, so advancing a returned route cannot mutate the cache.
+    if !path.is_empty() && path.points.len() <= 2048 {
+        if search.successful_queries.len() >= 128 {
+            search.successful_queries.pop_front();
+        }
+        search.successful_queries.push_back((query, path.clone()));
+    }
     path
 }
 
@@ -693,6 +772,20 @@ mod tests {
     use sim::map::TileMap;
 
     const R14: f32 = 14.0 / 16.0;
+
+    #[test]
+    fn brick_countdown_does_not_clear_route_caches() {
+        use sim::map::Brick;
+        let brick = |remaining_ticks| Brick {
+            x: 10,
+            y: 10,
+            frequency: 1,
+            remaining_ticks,
+        };
+        assert!(same_bricks(&[brick(50)], &[brick(49)]));
+        assert!(!same_bricks(&[brick(50)], &[]));
+        assert!(!same_bricks(&[brick(50)], &[Brick { x: 11, ..brick(50) }]));
+    }
 
     #[test]
     fn route_reconstruction_rejects_cycles_and_broken_parents() {
@@ -791,9 +884,13 @@ mod tests {
         for q in p.points.iter().filter(|q| q.x as i32 == 500) {
             assert!((600.875..=601.125).contains(&q.y), "{q:?}");
         }
-        // A second search gives the same path (scratch is reset).
-        let p2 = find_path(&mut g, &mut s, z, v2(480.5, 590.5), v2(520.5, 590.5), 0);
+        // A second search reuses the route and owns an independent cursor.
+        assert_eq!(s.successful_queries.len(), 1);
+        let mut p2 = find_path(&mut g, &mut s, z, v2(480.5, 590.5), v2(520.5, 590.5), 0);
         assert_eq!(p, p2);
+        p2.advance();
+        assert_eq!(s.successful_queries[0].1.index, 0);
+        assert_eq!(s.successful_queries.len(), 1);
     }
 
     #[test]
@@ -813,10 +910,12 @@ mod tests {
         let p = find_path(&mut g, &mut s, ZMap::new(&m), a, b, 0);
         assert!(!p.is_empty(), "door open");
         assert!(p.dynamic);
+        assert_eq!(s.successful_queries.len(), 1);
         m.doors_closed = 0xFF;
         assert!(g.sync_doors(ZMap::new(&m)));
         let p = find_path(&mut g, &mut s, ZMap::new(&m), a, b, 0);
         assert!(p.is_empty(), "shut again");
+        assert!(s.successful_queries.is_empty());
     }
 
     #[test]

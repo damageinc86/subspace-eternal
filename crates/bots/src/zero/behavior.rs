@@ -285,6 +285,25 @@ impl ExecuteContext<'_> {
         find_path(graph, search, map, from, to, frequency as u32)
     }
 
+    /// [`Self::find_path`] for questions that may use a recent answer
+    /// (see [`MapCache::recent_route`]): our route to the base entrance or
+    /// the flag, asked by basing bots every tick.
+    pub fn find_recent_path(&mut self, from: Vector2f, to: Vector2f, frequency: u16) -> Path {
+        let Some(p) = self.world.players.get(self.me as usize) else {
+            return Path::default();
+        };
+        let radius_px = self.world.ships[p.kind.index()].radius_pixels();
+        self.cache.recent_route(
+            &self.world.map,
+            self.world.tick,
+            self.me,
+            radius_px,
+            from,
+            to,
+            frequency,
+        )
+    }
+
     /// `RegionRegistry::IsConnected` for our ship's radius.
     pub fn regions_connected(&mut self, a: Vector2f, b: Vector2f) -> bool {
         let Some(p) = self.world.players.get(self.me as usize) else {

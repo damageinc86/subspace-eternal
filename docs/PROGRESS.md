@@ -1002,3 +1002,26 @@ Open:
 
 Next session: `docs/HANDOFF-banner.md` (banners, and a turret graphic issue
 the owner will describe). 0.0.37 was tagged `0.0.37` (no `v`).
+
+## 2026-12-08 — Freeze investigation 3: root cause and fix
+
+Done:
+- Read the owner's freeze log: the 60-second stalls came from basing bots running a route search that can never succeed (doors shut across it) on every tick, multiplied by 25 catch-up ticks per frame. Details in `docs/freeze-investigation-3.md`.
+- Bot entrance/flag checks now reuse recent answers and share a per-tick search budget; catch-up stops after 50 ms of simulation work in a frame; the route cache no longer resets on every brick countdown.
+- Owner had already played SVS and Trench test zones for ~25 minutes on this branch without stutter or freeze (before these additions).
+
+Next:
+- Owner plays this build in longer sessions (30+ min, SVS and Trench, normal bot lineups).
+- Later, possibly: make the region check aware of shut doors, so the hopeless search never starts.
+
+## 2026-12-08 — Freeze fix confirmed; session log in every build
+
+Done:
+- Owner confirmed the fix: SVS and Trench, 10+ minutes active and an hour idle with bots, no stutter or freeze; bots behave normally in corridors and around the flag room, the Terrier anchor survives inside.
+- Removed the experimental threaded simulation and threaded bot modes (owner's decision).
+- The freeze log became a verbose session log written by every build (`logs/` next to the game, newest 20 kept): settings, events, chat, kills, errors, 10-second heartbeats with frame rate and memory, stalls, and panic reports. Standing rule recorded in `docs/DESIGN.md` and `CLAUDE.md`.
+- Pull request from `video-freeze-issue-investigation-3` into `main` opened for the owner to merge.
+
+Next:
+- Owner merges the pull request after looking it over.
+- Open question: none.
