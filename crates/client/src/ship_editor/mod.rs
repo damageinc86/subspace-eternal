@@ -6,3 +6,4 @@
 #![allow(dead_code)]
 
 pub mod conf_doc;
+pub mod info;

@@ -1,0 +1,253 @@
+//! What the editor knows about settings beyond the file: which group a
+//! section belongs to, and for each known key a friendly name, the heading
+//! it sits under, its unit, a slider range, and what values the game can
+//! read for it.
+
+/// The groups the section list is ordered by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Ships,
+    Weapons,
+    Abilities,
+    Prizes,
+    Objectives,
+    Physics,
+    Arena,
+    Server,
+    Other,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Ships => "Ships",
+            Group::Weapons => "Weapons",
+            Group::Abilities => "Abilities",
+            Group::Prizes => "Prizes",
+            Group::Objectives => "Objectives",
+            Group::Physics => "Physics",
+            Group::Arena => "Arena",
+            Group::Server => "Server",
+            Group::Other => "Other",
+        }
+    }
+}
+
+/// Sections in each group (the ship sections are `ShipKind`'s names).
+const GROUPS: [(Group, &[&str]); 8] = [
+    (
+        Group::Ships,
+        &[
+            "Warbird",
+            "Javelin",
+            "Spider",
+            "Leviathan",
+            "Terrier",
+            "Weasel",
+            "Lancaster",
+            "Shark",
+            "Nightwasp",
+        ],
+    ),
+    (
+        Group::Weapons,
+        &["Bullet", "Bomb", "Mine", "Shrapnel", "Burst"],
+    ),
+    (Group::Abilities, &["Toggle", "Repel", "Brick", "Rocket"]),
+    (Group::Prizes, &["PrizeWeight", "Prize"]),
+    (
+        Group::Objectives,
+        &["Flag", "Soccer", "King", "Territory", "Periodic"],
+    ),
+    (Group::Physics, &["Door", "Wormhole", "Misc"]),
+    (
+        Group::Arena,
+        &[
+            "Spawn",
+            "Team",
+            "Kill",
+            "Radar",
+            "Message",
+            "Spectator",
+            "Custom",
+            "Cost",
+        ],
+    ),
+    (
+        Group::Server,
+        &["Latency", "PacketLoss", "Routing", "Security", "Owner"],
+    ),
+];
+
+pub fn group_of(section: &str) -> Group {
+    GROUPS
+        .iter()
+        .find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(section)))
+        .map_or(Group::Other, |(g, _)| *g)
+}
+
+/// A known key.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyInfo {
+    pub friendly: &'static str,
+    pub heading: &'static str,
+    pub unit: &'static str,
+    pub min: i32,
+    pub max: i32,
+}
+
+/// How the game reads a key: a 16-bit number (unsigned or signed, as the
+/// original), or a full 32-bit number (`Cfg::number`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Unsigned,
+    Signed,
+    Wide,
+}
+
+type Entry = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    i32,
+    i32,
+    Kind,
+);
+
+mod table {
+    use super::{Entry, Kind};
+    include!("info_table.rs");
+}
+
+fn entry(section: &str, key: &str) -> Option<&'static Entry> {
+    let section = if group_of(section) == Group::Ships {
+        "*ship"
+    } else {
+        section
+    };
+    table::TABLE
+        .iter()
+        .find(|e| e.0.eq_ignore_ascii_case(section) && e.1.eq_ignore_ascii_case(key))
+}
+
+/// What the editor knows about `key` of `section`, if anything.
+pub fn key_info(section: &str, key: &str) -> Option<KeyInfo> {
+    entry(section, key).map(|e| KeyInfo {
+        friendly: e.2,
+        heading: e.3,
+        unit: e.4,
+        min: e.5,
+        max: e.6,
+    })
+}
+
+/// The values the number box accepts: what the game can read for the key
+/// (unknown keys: any 32-bit number, as other servers read them).
+pub fn value_limits(section: &str, key: &str) -> (i32, i32) {
+    match entry(section, key).map(|e| e.7) {
+        Some(Kind::Unsigned) => (0, 65535),
+        Some(Kind::Signed) => (-32768, 32767),
+        Some(Kind::Wide) | None => (i32::MIN, i32::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ship_editor::conf_doc::ConfDoc;
+
+    const FILES: [&str; 2] = [
+        include_str!("../../../../assets/ships/svs.conf"),
+        include_str!("../../../../assets/ships/trench.conf"),
+    ];
+
+    #[test]
+    fn screenshot_names() {
+        let i = key_info("Warbird", "MaximumSpeed").unwrap();
+        assert_eq!((i.friendly, i.heading), ("Top Speed", "Movement"));
+        let i = key_info("shark", "InitialEnergy").unwrap();
+        assert_eq!((i.friendly, i.heading), ("Spawn Energy Capacity", "Energy"));
+        assert_eq!(
+            key_info("Javelin", "AfterburnerEnergy").unwrap().friendly,
+            "Afterburner Drain"
+        );
+        assert_eq!(
+            key_info("Spider", "UpgradeRotation").unwrap().friendly,
+            "Turn Upgrade Step"
+        );
+    }
+
+    #[test]
+    fn groups() {
+        assert_eq!(group_of("terrier"), Group::Ships);
+        assert_eq!(group_of("Nightwasp"), Group::Ships);
+        assert_eq!(group_of("Bomb"), Group::Weapons);
+        assert_eq!(group_of("Repel"), Group::Abilities);
+        assert_eq!(group_of("PrizeWeight"), Group::Prizes);
+        assert_eq!(group_of("Flag"), Group::Objectives);
+        assert_eq!(group_of("Door"), Group::Physics);
+        assert_eq!(group_of("Spawn"), Group::Arena);
+        assert_eq!(group_of("Latency"), Group::Server);
+        assert_eq!(group_of("Zzz"), Group::Other);
+        assert_eq!(Group::Ships.label(), "Ships");
+        assert_eq!(Group::Server.label(), "Server");
+    }
+
+    /// Every numeric key in a section the game or an arena uses.
+    fn numeric_keys() -> Vec<(String, String, i64)> {
+        let mut out = Vec::new();
+        for f in FILES {
+            let d = ConfDoc::parse(f);
+            for s in d.sections() {
+                if matches!(group_of(&s), Group::Server | Group::Other) {
+                    continue;
+                }
+                for (k, v) in d.keys(&s) {
+                    if let Ok(n) = v.parse::<i64>() {
+                        out.push((s.clone(), k, n));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_known_key_has_info() {
+        let missing: Vec<_> = numeric_keys()
+            .into_iter()
+            .filter(|(s, k, _)| key_info(s, k).is_none())
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn ranges_hold_file_values() {
+        for (s, k, n) in numeric_keys() {
+            let i = key_info(&s, &k).unwrap();
+            assert!(
+                i.min as i64 <= n && n <= i.max as i64,
+                "{s}:{k}={n} not in {}..{}",
+                i.min,
+                i.max
+            );
+            let (lo, hi) = value_limits(&s, &k);
+            assert!(
+                lo as i64 <= n && n <= hi as i64,
+                "{s}:{k}={n} beyond limits"
+            );
+        }
+    }
+
+    #[test]
+    fn limits() {
+        assert_eq!(value_limits("Warbird", "Gravity"), (-32768, 32767));
+        assert_eq!(value_limits("Warbird", "MaximumSpeed"), (0, 65535));
+        assert_eq!(value_limits("Spawn", "Team0-X"), (-32768, 32767));
+        assert_eq!(value_limits("Flag", "FlagResetDelay"), (i32::MIN, i32::MAX));
+        assert_eq!(value_limits("Warbird", "SuperTime"), (i32::MIN, i32::MAX));
+        assert_eq!(value_limits("Whatever", "Unknown"), (i32::MIN, i32::MAX));
+    }
+}
