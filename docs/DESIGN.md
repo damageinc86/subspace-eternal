@@ -915,8 +915,8 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   zones take no part: zones never read `conf\`.
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
-- `[Flag]` and `[Periodic]` are grayed out here: they are edited in the
-  Game mode editor (owner, 2026-12-09).
+- `[Flag]` and `[Periodic]` stay editable here until the arena builder
+  takes them over (owner, 2026-12-09).
 
 - **Live edits (owner, 2026-12-08):** an edit changes only what it names.
   A starting value or limit (Initial*, *Max, *Status, energy, recharge,
@@ -961,41 +961,51 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
 ## Game mode editor (owner, 2026-12-09)
 
 Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`
-(plan: `docs/superpowers/plans/2026-12-09-game-mode-editor.md`). Branch
-`game-mode-editor`.
+(plans in `docs/superpowers/plans/2026-12-09-game-mode-editor*.md`).
 
 - Engineering → **Game mode editor**, directly under the settings editor.
-  Bot editor style: modes on the left (Free play, Standard VIE flag game,
-  Warzone, VIE turf, Trench Wars turf, then the player's own, "+ New
-  mode"), the chosen mode on the right.
-- **A game mode is a recipe** (owner): the flag values stay in the `.conf`
-  (`[Flag]`, `[Periodic]`), where SubSpace/Continuum keep them. The mode
-  says what a file needs (`modes::compat`): Standard VIE `FlagMode` 0,
-  `MaxFlags` >= 1, `CarryFlags` >= 1; Warzone the same with `FlagMode` 1;
-  VIE turf `FlagMode` 2, `CarryFlags` 0, `[Periodic] RewardDelay` >= 1;
-  Trench Wars turf `FlagMode` 2, `CarryFlags` 0; Free play takes any file.
-- **Compatible** (owner): every `[Flag]`/`[Periodic]` value is one the game
-  can read (any value the game reads is acceptable, e.g. turf points every
-  5 minutes) and the mode's needs hold. Incompatible files show a one-line
-  reason and "Create new compatible copy?" (type a name; only the failing
-  values change). The built-in SVS and Trench Wars settings are listed
-  "(built in)" and can only be copied.
-- A compatible file opens its flag values (all of `[Flag]` and `[Periodic]`)
-  held inside the mode's limits; Save writes only edited values.
+  **Strictly for designing game modes** (owner, 2026-12-09): Bot editor
+  style; modes on the left (Free play, Standard VIE flag game, Warzone, VIE
+  turf, Trench Wars turf, then the player's own, "+ New mode"); on the
+  right the mode's name ("built in" / "yours"), [ Delete mode ] for own
+  modes, its type and its description.
 - New modes copy an existing one; own modes can be renamed (file renamed;
   every crate naming it is updated, owner), re-described and deleted (a
   warning lists crates that use it). Every file in `library/modes` is the
-  player's own; deleting one that replaces a built-in brings that back. A
-  name can't match another mode's file name or shown name.
+  player's own; deleting one that replaces a built-in brings that back (it
+  can't be renamed: make a new mode instead). A name can't match another
+  mode's file name or shown name.
 - New mode kinds `carry`, `warzone`, `turf flags` add no rules at run time:
   the arena's settings play those games.
-- The settings editor grays out `[Flag]` and `[Periodic]` with "- edited in
-  game mode editor".
-- Developer option `SSR_MODE_EDITOR=1` opens it in the hangar
-  (screenshots).
-- **Next (owner):** an Arena settings editor on its own branch; the
-  settings editor then becomes "Ship settings" with the arena sections
-  grayed out (brick settings stay). See the end of the design document.
+- Developer option `SSR_MODE_EDITOR=1` opens it in the hangar.
+
+## Arena builder (owner, 2026-12-09; next branch `arena-builder`)
+
+Replaces the separate "Arena settings editor" idea. Pick a settings file
+(`conf\`) and a map (a maps folder, then a map), go into the map, and one
+panel holds the arena settings, the game modes, the compatible /
+incompatible settings files with reasons, "Create new compatible copy?"
+and the flag values (`[Flag]`, `[Periodic]`). When it all fits, the builder
+makes the `.arena`, holding **its own copies** of the settings file, the
+`.lvl` map and the mode file. Then the settings editor grays out what the
+arena builder edits ("- edited in arena builder"); brick settings stay in
+the settings editor.
+
+Already built and waiting for it (from the game mode editor branch):
+- `modes::compat`: what each mode needs. Standard VIE `FlagMode` 0,
+  `MaxFlags` >= 1, `CarryFlags` >= 1; Warzone the same with `FlagMode` 1;
+  VIE turf `FlagMode` 2, `CarryFlags` 0, `[Periodic] RewardDelay` >= 1;
+  Trench Wars turf `FlagMode` 2, `CarryFlags` 0; Free play takes any file.
+- `client/src/mode_editor/compat.rs`: a file's problems as plain reasons
+  ("FlagMode is 2, needs 0 (+2 more)"), compatible copies (only failing
+  values change), and value limits. **Compatible** (owner): every flag
+  value is one the game can read (values read as the game does: a trailing
+  comment is ignored; any value the game reads is acceptable, e.g. turf
+  points every 5 minutes) and the mode's needs hold.
+- The owner's walkthrough for picking files and maps, and the "link" step,
+  is at the end of the design document above.
+- Heads-up: the existing `.crate` format holds one map, ships, mode, bots
+  and a lineup; the owner's plan is crates of several `.arena` files.
 
 ## Session log in every build (owner, 2026-12-08)
 

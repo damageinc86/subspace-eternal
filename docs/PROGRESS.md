@@ -1111,8 +1111,22 @@ Open questions:
   panel, own modes (new / rename with crate updates / description /
   delete); `[Flag]`/`[Periodic]` grayed out in the settings editor.
 - Branch added to the CI packaging lines for test builds.
-- Next: the owner reviews the branch; then the Arena settings editor
-  (owner's walkthrough at the end of the design document), then the arena
-  builder (`.arena`: map + settings + mode).
+- Review fixes (reviewer, then tests first): numbers read as the game
+  reads them, safe renames, case-only renames, a Delete button, Local Zones
+  refresh on close.
+- Owner's new idea the same afternoon: the Game mode editor is strictly
+  for designing modes; compatibility, compatible copies and flag values
+  move to an **arena builder** (pick settings + map, go in, one panel,
+  then make a `.arena` holding copies of settings, map and mode). Trimmed
+  the editor to modes only (compatibility rules kept, tested, for the
+  arena builder); `[Flag]`/`[Periodic]` editable again in the settings
+  editor until then. Branch `arena-builder` started from this point
+  (owner); `game-mode-editor` stays as it is.
+- Next: design the arena builder with the owner (DESIGN "Arena builder").
+- Deferred minors from the review: Windows reserved names (CON, NUL...)
+  accepted as names; a failed crate write leaves a rename half done; a
+  broken mode's problem is cut at 51 letters; editing a broken mode's
+  description starts blank; 17+ modes scroll over the list heading;
+  `set_name`/`set_details` turn CRLF into LF.
 - Open: `[Territory]` is in old settings files but nothing in the
   references reads it; left in the settings editor for now.
