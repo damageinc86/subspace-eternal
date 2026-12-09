@@ -83,12 +83,10 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
   arena started from are never changed. Buttons:
   - **[ Create .arena pack ]** (a new arena) / **[ Save pack ]** (an
     opened pack): asks for the arena's name when new; writes the pack.
-  - **[ Save as new settings file ]**: writes the arena's current
-    settings to `conf\<name>\<name>.conf` for reuse. Typing the name of
-    an existing set (including the one the arena started from) asks
-    "Replace <name>?" first; never without asking (Claude's call: with
-    the arena sections grayed in Ship settings, this is how a set's arena
-    values get changed).
+  - **[ Save as new settings file ]** (owner, 2026-12-09): saves the
+    arena's current settings as a new copy, under a name you type, **inside
+    the `.arena` pack** (it becomes the pack's settings file). It never
+    writes to `conf\` and never replaces any original file.
   - **[ Revert ]**, **[ Exit ]** (unsaved changes: Save / Discard /
     Cancel, as the settings editor).
 - **The pack** holds **its own copies** (owner) of the settings file, the
@@ -113,9 +111,9 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
 - Zone crates of several arenas, playing an arena from the Zones list,
   and the server. (The built-in test zones take no part, as before.)
 - Editing a pack's **ship** settings: the pack's ship sections are shown
-  grayed. To change ships, "Save as new settings file", edit it in Ship
-  settings, then "Use this settings file instead". (Claude's call; owner
-  may want a direct way later.)
+  grayed. To change ships, edit a `conf\` set in Ship settings, then
+  "Use this settings file instead" (which replaces the arena's settings,
+  arena edits included). A direct way is for later (owner to decide).
 - Map editing, map pictures, game-mode rule editing.
 - Checks that need the map and the mode together (e.g. a turf mode on a
   map with no flag tiles): noted for later; the turf check that zones
