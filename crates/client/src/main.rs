@@ -31,6 +31,7 @@ mod mode_details;
 mod options;
 mod radar;
 mod settings_screen;
+mod ship_editor;
 mod shipset;
 mod sound;
 mod sound_pack;
