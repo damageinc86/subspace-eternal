@@ -25,11 +25,9 @@ pub enum Hit {
     NewMode,
     Right(Right),
     Source(usize),
-    Flag(usize),
-    Step(usize, i64),
     /// A button that does what this key does.
     Key(EditorKey),
-    /// Delete's Yes (0) / No (1), or Save (0) / Discard (1) / Cancel (2).
+    /// Delete's Yes (0) / No (1).
     Choice(usize),
 }
 
@@ -188,7 +186,6 @@ impl ModeEditor {
                 let title = match purpose {
                     Naming::NewMode { .. } => "Name of the new mode:",
                     Naming::Rename => "New name for this mode:",
-                    Naming::Copy { .. } => "Name of the new settings file:",
                 };
                 let cursor = if cursor_on { "_" } else { " " };
                 let mut v = vec![
@@ -264,8 +261,6 @@ impl ModeEditor {
                 ));
                 v
             }
-            Page::Flags => self.flag_lines(None),
-            Page::Unsaved { choice } => self.flag_lines(Some(*choice)),
         };
         out.extend(right);
         out
@@ -363,170 +358,7 @@ impl ModeEditor {
             }
             y += ROW_H;
         }
-        if m.kind.is_none() {
-            return v;
-        }
-        y += ROW_H / 2.0;
-        v.push(line(
-            RX,
-            y,
-            "Compatible settings files",
-            TextColour::Crimson,
-        ));
-        y += ROW_H;
-        let compatible = self.compatible();
-        if compatible.is_empty() {
-            v.push(line(RX, y, "  (none yet)", TextColour::Green));
-            y += ROW_H;
-        }
-        for i in compatible {
-            let s = &self.sets[i];
-            let text = if s.file.is_none() {
-                format!("  {}  [Create a copy to edit?]", s.name)
-            } else {
-                format!("  {}", s.name)
-            };
-            push_row(
-                &mut v,
-                Right::Set(i),
-                line(RX, y, fit(&text, RIGHT_CHARS), TextColour::Green),
-                &mut chosen_y,
-            );
-            y += ROW_H;
-        }
-        let incompatible = self.incompatible();
-        if !incompatible.is_empty() {
-            y += ROW_H / 2.0;
-            v.push(line(
-                RX,
-                y,
-                "Incompatible settings files",
-                TextColour::Crimson,
-            ));
-            y += ROW_H;
-        }
-        for (i, reason) in incompatible {
-            let mut first = line(
-                RX,
-                y,
-                fit(&format!("  {}  {reason}", self.sets[i].name), RIGHT_CHARS),
-                TextColour::Green,
-            );
-            first.dim = true;
-            v.push(first);
-            y += ROW_H;
-            push_row(
-                &mut v,
-                Right::Copy(i),
-                line(
-                    RX,
-                    y,
-                    "    [Create new compatible copy?]",
-                    TextColour::Green,
-                ),
-                &mut chosen_y,
-            );
-            y += ROW_H;
-        }
         scroll(v, chosen_y, BOTTOM + ROW_H)
-    }
-
-    /// The flag panel (and, with `unsaved`, its Save / Discard / Cancel).
-    fn flag_lines(&self, unsaved: Option<usize>) -> Vec<Line> {
-        let Some(f) = &self.flags else {
-            return Vec::new();
-        };
-        let name = self.sets.get(f.set).map_or("", |s| s.name.as_str());
-        let head = vec![line(
-            RX,
-            TOP,
-            fit(&format!("Flag game settings: {name}"), RIGHT_CHARS),
-            TextColour::Crimson,
-        )];
-        const VALUE_X: f32 = 440.0;
-        const MINUS_X: f32 = 548.0;
-        let mut rows = Vec::new();
-        let mut chosen_y = None;
-        let mut section = String::new();
-        let mut y = TOP + ROW_H;
-        for (i, r) in self.flag_rows().into_iter().enumerate() {
-            if r.section != section {
-                section = r.section.clone();
-                rows.push(line(RX, y, format!("[{section}]"), TextColour::Crimson));
-                y += ROW_H;
-            }
-            let on = i == f.row;
-            if on {
-                chosen_y = Some(y);
-            }
-            let colour = if on {
-                TextColour::Yellow
-            } else if r.changed {
-                TextColour::White
-            } else {
-                TextColour::Green
-            };
-            let dim = (r.missing || r.fixed) && !on;
-            rows.push(Line {
-                highlight: on.then_some(W - RX - 9.0),
-                hit: Some(Hit::Flag(i)),
-                dim,
-                ..line(RX, y, fit(&r.friendly, 32), colour)
-            });
-            let value = match (&f.typing, on) {
-                (Some(t), true) => format!("{t}_"),
-                _ => r.value.clone(),
-            };
-            let note = if r.fixed { " (mode)" } else { "" };
-            rows.push(Line {
-                dim,
-                hit: Some(Hit::Flag(i)),
-                ..line(VALUE_X, y, fit(&format!("{value}{note}"), 13), colour)
-            });
-            if !r.fixed {
-                rows.push(Line {
-                    hit: Some(Hit::Step(i, -1)),
-                    ..line(MINUS_X, y, "-", TextColour::Green)
-                });
-                rows.push(Line {
-                    hit: Some(Hit::Step(i, 1)),
-                    ..line(MINUS_X + 16.0, y, "+", TextColour::Green)
-                });
-            }
-            y += ROW_H;
-        }
-        let mut v = head;
-        v.extend(scroll(rows, chosen_y, BOTTOM - ROW_H));
-        match unsaved {
-            None => v.extend(buttons(
-                RX,
-                BOTTOM,
-                &[
-                    ("Save", Hit::Key(EditorKey::Save)),
-                    ("Back", Hit::Key(EditorKey::Back)),
-                ],
-                None,
-            )),
-            Some(c) => {
-                v.push(line(
-                    RX,
-                    BOTTOM - ROW_H,
-                    "Unsaved changes:",
-                    TextColour::White,
-                ));
-                v.extend(buttons(
-                    RX,
-                    BOTTOM,
-                    &[
-                        ("Save", Hit::Choice(0)),
-                        ("Discard", Hit::Choice(1)),
-                        ("Cancel", Hit::Choice(2)),
-                    ],
-                    Some(c),
-                ));
-            }
-        }
-        v
     }
 
     /// What is at window point `(x, y)`.
@@ -589,29 +421,10 @@ impl ModeEditor {
                     text: String::new(),
                 }
             }
-            Hit::Flag(i) => {
-                let fixed = self.flag_rows().get(i).is_some_and(|r| r.fixed);
-                if let Some(f) = &mut self.flags {
-                    f.row = i;
-                    f.typing = (!fixed).then(String::new);
-                }
-            }
-            Hit::Step(i, d) => {
-                if let Some(f) = &mut self.flags {
-                    f.row = i;
-                    f.typing = None;
-                }
-                return self.handle(if d < 0 {
-                    EditorKey::Left
-                } else {
-                    EditorKey::Right
-                });
-            }
             Hit::Key(k) => return self.handle(k),
             Hit::Choice(c) => {
                 match &mut self.page {
                     Page::Delete { yes } => *yes = c == 0,
-                    Page::Unsaved { choice } => *choice = c,
                     _ => return Outcome::Stay,
                 }
                 return self.handle(EditorKey::Enter);
@@ -672,42 +485,7 @@ mod tests {
         let [(_, svs), (_, trench)] = sets::templates();
         sets::create(&conf, "pub", svs).unwrap();
         sets::create(&conf, "tw", trench).unwrap();
-        ModeEditor::new(&d, &conf)
-    }
-
-    #[test]
-    fn clicks_find_modes_and_copy_buttons() {
-        let mut ed = editor("hits");
-        // The second mode in the list.
-        assert_eq!(ed.hit_local(20.0, 42.0 + ROW_H + 3.0), Some(Hit::Mode(1)));
-        ed.click(Hit::Mode(1));
-        assert_eq!(ed.modes[ed.mode].name, "Standard VIE flag game");
-        let copy = ed
-            .lines()
-            .into_iter()
-            .find(|l| l.text.contains("Create new compatible copy"))
-            .unwrap();
-        let hit = ed.hit_local(copy.x + 40.0, copy.y + 3.0).unwrap();
-        assert!(matches!(hit, Hit::Right(Right::Copy(_))));
-        ed.click(hit);
-        assert!(matches!(
-            ed.page,
-            Page::Name {
-                purpose: Naming::Copy { .. },
-                ..
-            }
-        ));
-        for c in "tw vie".chars() {
-            ed.type_char(c);
-        }
-        let save = ed
-            .lines()
-            .into_iter()
-            .find(|l| l.text == "[ Save ]")
-            .unwrap();
-        ed.click(ed.hit_local(save.x + 4.0, save.y + 3.0).unwrap());
-        assert!(ed.sets.iter().any(|s| s.name == "tw vie"));
-        assert_eq!(ed.page, Page::Main);
+        ModeEditor::new(&d)
     }
 
     #[test]
@@ -736,23 +514,6 @@ mod tests {
                 assert!(l.x + l.text.chars().count() as f32 * 8.0 <= W, "{l:?}");
                 assert!(l.y >= TOP && l.y + ROW_H <= 300.0, "{l:?}");
             }
-        }
-        ed.click(Hit::Mode(1));
-        let pub_set = ed.sets.iter().position(|s| s.name == "pub").unwrap();
-        ed.open_flags(pub_set).unwrap();
-        for _ in 0..60 {
-            ed.handle(EditorKey::Down);
-            for l in ed.lines() {
-                assert!(l.x + l.text.chars().count() as f32 * 8.0 <= W, "{l:?}");
-                assert!(l.y >= TOP && l.y + ROW_H <= 300.0, "{l:?}");
-            }
-            assert!(
-                ed.lines()
-                    .iter()
-                    .any(|l| l.highlight.is_some()
-                        && l.hit.is_some_and(|h| matches!(h, Hit::Flag(_)))),
-                "the chosen value stays in view"
-            );
         }
     }
 }

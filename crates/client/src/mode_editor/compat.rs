@@ -1,6 +1,11 @@
 //! Whether a settings file can run a game mode: every `[Flag]` and
 //! `[Periodic]` value is one the game can read (owner, 2026-12-09), and the
 //! mode's requirements (`modes::compat`) hold.
+//!
+//! Kept for the arena builder (owner, 2026-12-09): matching game modes with
+//! settings files happens there, not in the Game mode editor. Nothing in
+//! the game calls this yet; the tests keep it working.
+#![allow(dead_code)]
 
 use crate::ship_editor::conf_doc::ConfDoc;
 use crate::ship_editor::info;

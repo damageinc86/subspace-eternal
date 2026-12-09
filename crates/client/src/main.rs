@@ -326,10 +326,9 @@ async fn main() {
     let mut ship_picker: Option<ship_editor::picker::Picker> = None;
     // Engineering > Game mode editor (in the hangar). SSR_MODE_EDITOR=1
     // opens it at start (screenshots).
-    let mut mode_editor: Option<mode_editor::ModeEditor> =
-        std::env::var("SSR_MODE_EDITOR").ok().map(|_| {
-            mode_editor::ModeEditor::new(&bot_files::program_dir(), &ship_editor::sets::conf_dir())
-        });
+    let mut mode_editor: Option<mode_editor::ModeEditor> = std::env::var("SSR_MODE_EDITOR")
+        .ok()
+        .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<ship_editor::ShipEditor> = None;
     // What to do once the editor may close (asked about unsaved changes).
     let mut editor_leave: Option<ui::Action> = None;
@@ -880,10 +879,8 @@ async fn main() {
                             bot_editor = Some(ed);
                         }
                         Some(hangar::HangarEvent::OpenModeEditor) => {
-                            mode_editor = Some(mode_editor::ModeEditor::new(
-                                &bot_files::program_dir(),
-                                &ship_editor::sets::conf_dir(),
-                            ));
+                            mode_editor =
+                                Some(mode_editor::ModeEditor::new(&bot_files::program_dir()));
                         }
                         Some(hangar::HangarEvent::OpenShipSettings) => {
                             ship_picker = Some(ship_editor::picker::Picker::new(
