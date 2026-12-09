@@ -23,7 +23,7 @@ pub enum PanelAction {
 }
 
 pub const TOP: f32 = 44.0;
-pub const SECTIONS_W: f32 = 176.0;
+pub const SECTIONS_W: f32 = 200.0;
 pub const SECTION_ROW_H: f32 = 14.0;
 pub const SEARCH_H: f32 = 18.0;
 pub const HEADING_H: f32 = 18.0;
@@ -372,7 +372,7 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
     let field_bg = Color::from_rgba(18, 22, 28, 255);
     let accent = Color::from_rgba(70, 160, 80, 255);
     let (w, h) = (layout.w, layout.h);
-    draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(6, 10, 14, 235));
+    draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(6, 10, 14, 255));
     crate::ui::tube_frame(Rect::new(0.0, 0.0, w, h), Color::from_rgba(0, 0, 0, 0));
 
     // Top strip.

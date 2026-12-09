@@ -6,22 +6,26 @@
 //! ignored test `write_preview_map` (run it after changing the layout):
 //! `cargo test -p client write_preview_map -- --ignored`.
 
+#[cfg(test)]
 use sim::map::TileMap;
 
 pub const BYTES: &[u8] = include_bytes!("../../../../assets/maps/editor-preview.lvl");
 
 /// The user's spawn tile.
-pub const SPAWN: (i64, i64) = (512, 522);
+/// 16 tiles below the targets' row, so both fit on a 720-pixel screen.
+pub const SPAWN: (i64, i64) = (512, 514);
 
 /// Facing straight down, toward [`SPAWN`] (direction 20 of 40).
 pub const TARGET_ROTATION: i64 = 20_000;
 
 /// The wall tile.
+#[cfg(test)]
 const WALL: u8 = 1;
 
 /// The arena: walls on rows 494 and 529 (x 488-535) and columns 488 and
 /// 535 (y 494-529); 2x2 pillars at (499, 513) and (523, 513); a 6-tile wall
 /// at (509-514, 508) between the targets and the spawn.
+#[cfg(test)]
 pub fn build() -> TileMap {
     let mut m = TileMap::empty();
     for x in 488..=535 {
@@ -43,11 +47,13 @@ pub fn build() -> TileMap {
     m
 }
 
-/// Where `count` targets stand: along row 498, 4 tiles apart, centred on
-/// x 512.
+/// Where `count` targets stand: along row 498, 5 tiles apart (room for
+/// their name tags), centred on x 512.
 pub fn target_spots(count: usize) -> Vec<(i64, i64)> {
     let n = count as i64;
-    (0..n).map(|i| (512 + 4 * i - 2 * (n - 1), 498)).collect()
+    (0..n)
+        .map(|i| (512 + (5 * (2 * i - (n - 1))).div_euclid(2), 498))
+        .collect()
 }
 
 #[cfg(test)]
@@ -92,8 +98,10 @@ mod tests {
         assert_eq!(target_spots(1), vec![(512, 498)]);
         assert_eq!(
             target_spots(8),
-            [498, 502, 506, 510, 514, 518, 522, 526].map(|x| (x, 498))
+            [494, 499, 504, 509, 514, 519, 524, 529].map(|x| (x, 498))
         );
+        let nine = target_spots(9);
+        assert_eq!((nine[0].0, nine[8].0), (492, 532));
     }
 
     #[test]

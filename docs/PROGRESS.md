@@ -1025,3 +1025,22 @@ Done:
 Next:
 - Owner merges the pull request after looking it over.
 - Open question: none.
+
+## 2026-12-08 — Ship settings editor with a live arena (branch `ship-settings-live-arena`)
+
+Done:
+- Design and plan agreed with the owner (see "Ship settings editor with a
+  live arena" in `docs/DESIGN.md`), built task by task with tests:
+  text-preserving settings files, the reference table, `conf\` sets, damage
+  amounts on hit events, the preview map, the preview game, target ships,
+  the Engineering entry and set picker, the settings panel, and the game
+  screen integration. Checked by screenshots in a virtual display.
+- Fixed on the way: `?set` (and every editor edit) no longer resets a
+  zone's own team spawns.
+
+Next:
+- Owner reviews the branch and plays it (CI builds a test zip for it).
+- Owner reviews friendly names, headings and units in `info_table.rs`.
+
+Open questions:
+- None.

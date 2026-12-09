@@ -870,6 +870,36 @@ left, view name at the right (green); your team yellow, others white,
 team headings red. Names cut to 12 letters, 20 rows shown. In the local
 test zone it lists only you. Hidden while an F1 page shows.
 
+## Ship settings editor with a live arena (owner, 2026-12-08)
+
+Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
+(plan: `docs/superpowers/plans/2026-12-08-ship-settings-live-arena.md`).
+
+- Hangar → Engineering → **Ship settings editor** lists the settings sets in
+  `conf\<name>\<name>.conf` next to the game (one folder per set) and
+  **New set...** (start from the built-in SVS or Trench Wars settings, or a
+  copy of a set). Choosing one goes through the normal loading screen to a
+  private preview arena (`assets/maps/editor-preview.lvl`).
+- The arena is the real game screen. The settings panel takes the F2
+  roster's place: every section and key of the file, friendly names with
+  the real key underneath, sliders, number boxes, units, search, Revert /
+  Save / Save as / Exit, unsaved changes marked (saved value on hover).
+  Edits apply at once. Saving changes only the edited values; comments,
+  order and unknown keys stay.
+- Clicking a ship section makes you that ship (spawn flash). Every ship
+  section of the file stands as a target along the top wall facing you,
+  named by its ship, with an energy bar and floating damage numbers.
+  Targets: **Still** (default) / Return fire / Bots.
+- Friendly names, headings, units and ranges: `client/src/ship_editor/info_table.rs`
+  (from the owner's screenshot and `docs/SETTINGS.md`; owner to review).
+- **Roadmap order (owner):** this editor → arena builder
+  (`arenas\<name>\<name>.arena`: map + game mode + settings) → zone crates
+  holding several arenas → then how arenas are played (local zones with
+  several arenas in the Zones list for single-player). The built-in test
+  zones take no part: zones never read `conf\`.
+- Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
+  (screenshots).
+
 ## Session log in every build (owner, 2026-12-08)
 
 Every build, release or test, writes a verbose session log so problems can

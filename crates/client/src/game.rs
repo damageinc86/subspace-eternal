@@ -63,6 +63,8 @@ pub struct Game {
     /// Inputs for players no bot drives (the ship settings editor's
     /// targets), applied every tick until replaced.
     pub scripted: Vec<(u16, Input)>,
+    /// Names of players no bot drives (the editor's targets: their ships).
+    pub names: Vec<(u16, String)>,
     /// While spectating: the free-roaming view (moved with the arrow keys;
     /// while watching someone it keeps to them, so roaming starts there).
     roam: Option<Ship>,
@@ -191,6 +193,7 @@ impl Game {
             watched: None,
             spawn_override: None,
             scripted: Vec::new(),
+            names: Vec::new(),
             roam: None,
             pressed: Input::NONE,
             accumulator: 0.0,
@@ -387,9 +390,25 @@ impl Game {
         self.apply_settings();
     }
 
+    /// A player's name as shown: "You", a bot's or a target's name, else
+    /// "Player n".
+    pub fn player_name(&self, id: u16) -> String {
+        if id == self.me {
+            return "You".into();
+        }
+        self.bots
+            .name_of(id)
+            .or_else(|| {
+                self.names
+                    .iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, n)| n.as_str())
+            })
+            .map_or_else(|| format!("Player {id}"), str::to_owned)
+    }
+
     /// Replace every setting with those of settings text `text` (the ship
     /// settings editor's Revert).
-    #[allow(dead_code)] // until the editor is wired in (plan Task 10)
     pub fn load_settings(&mut self, text: &str) {
         self.cfg = sim::cfg::Cfg::parse(text);
         self.apply_settings();

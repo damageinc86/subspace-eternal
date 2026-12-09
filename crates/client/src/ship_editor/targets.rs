@@ -81,6 +81,11 @@ impl Targets {
                 placed: false,
             })
             .collect();
+        for t in &list {
+            game.names.push((t.id, t.kind.section_name().to_owned()));
+        }
+        let names: Vec<&str> = list.iter().map(|t| t.kind.section_name()).collect();
+        crate::freeze_log::event(format_args!("ship editor targets: {}", names.join(", ")));
         let brains = list
             .iter()
             .map(|t| {
@@ -117,10 +122,12 @@ impl Targets {
         crate::freeze_log::event(format_args!("ship editor targets {}", mode.label()));
     }
 
+    #[cfg(test)]
     pub fn ids(&self) -> Vec<u16> {
         self.list.iter().map(|t| t.id).collect()
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> &[Target] {
         &self.list
     }
@@ -210,7 +217,8 @@ impl Targets {
             let (x, y) = pos(t.id);
             let full = p.ship.max_energy.max(1) as f32;
             let part = (p.ship.energy as f32 / full).clamp(0.0, 1.0);
-            let (w, top) = (32.0, y + 20.0);
+            // Above the ship (its name tag is below).
+            let (w, top) = (32.0, y - 22.0);
             draw_rectangle(x - w / 2.0 - 1.0, top - 1.0, w + 2.0, 5.0, BLACK);
             let colour = if part > 0.5 {
                 GREEN
@@ -233,7 +241,7 @@ impl Targets {
             font.draw_faded(
                 &text,
                 tx,
-                y - 24.0 - 24.0 * age,
+                y - 38.0 - 24.0 * age,
                 crate::ui::TextColour::Yellow,
                 1.0 - age,
             );
@@ -301,6 +309,9 @@ mod tests {
         assert!(t.list().iter().all(|x| at_spot(&g, x)));
         let s = g.world.players[t.ids()[0] as usize].ship;
         assert_eq!(s.rotation, TARGET_ROTATION);
+        assert_eq!(g.player_name(t.ids()[0]), "Warbird");
+        assert_eq!(g.player_name(t.ids()[7]), "Shark");
+        assert_eq!(g.player_name(g.me), "You");
         let (_, t) = setup("[Warbird]\nMaximumSpeed=3000\n[Shark]\nMaximumSpeed=3000\n");
         let kinds: Vec<_> = t.list().iter().map(|t| t.kind).collect();
         assert_eq!(kinds, [ShipKind::Warbird, ShipKind::Shark]);

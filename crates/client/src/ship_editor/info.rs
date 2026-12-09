@@ -264,6 +264,18 @@ mod tests {
     }
 
     #[test]
+    fn table_text_fits_the_font() {
+        // The game's bitmap font draws ASCII only; units fit under a value
+        // box (12 letters).
+        for e in table::TABLE {
+            for t in [e.2, e.3, e.4] {
+                assert!(t.is_ascii(), "{t:?}");
+            }
+            assert!(e.4.len() <= 12, "unit too long: {:?}", e.4);
+        }
+    }
+
+    #[test]
     fn limits() {
         assert_eq!(value_limits("Warbird", "Gravity"), (-32768, 32767));
         assert_eq!(value_limits("Warbird", "MaximumSpeed"), (0, 65535));
