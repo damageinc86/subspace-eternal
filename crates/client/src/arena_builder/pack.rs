@@ -151,7 +151,8 @@ pub fn list(base: &Path) -> Vec<PackEntry> {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path().join(format!("{name}.arena"));
             path.is_file().then(|| PackEntry {
-                problem: read(&path).err(),
+                // Everything the builder needs must read, map and mode too.
+                problem: super::start_from_pack(&path).err(),
                 name,
                 path,
             })

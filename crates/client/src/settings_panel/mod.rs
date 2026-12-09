@@ -426,6 +426,8 @@ pub trait Host {
     fn section_chosen(&mut self, game: &mut Game, section: &str);
     fn save(&mut self) -> Result<(), String>;
     fn save_as(&mut self, name: &str) -> Result<(), String>;
+    /// The player chose Save as: a name box for it is opening.
+    fn save_as_started(&mut self) {}
     /// Unsaved edits were dropped: make the running game follow.
     fn reverted(&mut self, game: &mut Game, changed: &[(String, String)]);
 

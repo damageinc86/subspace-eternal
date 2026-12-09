@@ -50,6 +50,14 @@ fn graphics_files(p: &crate::library::PackFiles) -> BTreeMap<String, Vec<u8>> {
 /// What the builder starts with for an opened pack: its own copies.
 pub fn start_from_pack(path: &Path) -> Result<Start, String> {
     let p = pack::read(path)?;
+    sim::map::TileMap::from_lvl(&p.map)
+        .map_err(|_| format!("The map {} in this .arena can't be read.", p.map_name))?;
+    modes::parse(&p.mode).map_err(|e| {
+        format!(
+            "The game mode {} in this .arena can't be read: {e}",
+            p.mode_name
+        )
+    })?;
     let graphics = match p.graphics {
         Some((name, mut files)) => {
             let txt = files
@@ -350,8 +358,17 @@ impl Host for ArenaBuilder {
                 ));
                 if self.pack.is_some() {
                     self.rewrite()?;
+                    self.panel.status =
+                        Some(format!("The arena's settings file is now {name}.conf."));
+                } else {
+                    // A new arena has no pack to keep it in yet: name the
+                    // arena next, and build it (nothing is lost on leaving).
+                    self.naming_pack = true;
+                    self.panel.typing = Some(Field::SaveAs(String::new()));
+                    self.panel.status = Some(format!(
+                        "The settings file will be {name}.conf. Now type a name for the arena."
+                    ));
                 }
-                self.panel.status = Some(format!("The arena's settings file is now {name}.conf."));
                 Ok(())
             })
         };
@@ -363,6 +380,11 @@ impl Host for ArenaBuilder {
 
     fn reverted(&mut self, _game: &mut Game, _changed: &[(String, String)]) {
         crate::freeze_log::event("arena builder reverted");
+    }
+
+    /// Save as names the settings file, whatever was typed before.
+    fn save_as_started(&mut self) {
+        self.naming_pack = false;
     }
 }
 
@@ -389,6 +411,7 @@ pub fn drop_blocked_warps(mode: &mut modes::Mode, map: &sim::map::TileMap) -> Ve
 mod tests {
     use super::*;
     use crate::game::Game;
+    use crate::settings_panel::panel::{self, PanelAction};
     use crate::settings_panel::{Host, Row};
     use sim::settings::ShipKind;
 
@@ -507,6 +530,65 @@ mod tests {
             .contains("FlagMode is 1, needs 0"));
         let e = b.save().unwrap_err();
         assert!(e.contains("FlagMode is 1, needs 0"), "{e}");
+    }
+
+    fn type_name(b: &mut ArenaBuilder, g: &mut Game, name: &str) -> PanelAction {
+        let chars: Vec<char> = name.chars().collect();
+        panel::type_keys(b, g, &chars, false, true, false)
+    }
+
+    #[test]
+    fn save_as_after_a_cancelled_build_names_the_settings_file() {
+        let d = scratch("stale");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let _ = b.save(); // Build arena pack: asks the arena's name...
+        panel::type_keys(&mut b, &mut g, &[], false, false, true); // ...Esc
+        panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
+        assert_eq!(
+            b.name_prompt(),
+            "Name of the new settings file (kept in the arena pack):"
+        );
+        type_name(&mut b, &mut g, "newset");
+        assert_eq!(b.start.settings_name, "newset.conf");
+        assert!(!pack::arenas_dir(&d).exists(), "no arena was built");
+        // A new arena has no pack yet: next it asks the arena's name.
+        assert_eq!(b.name_prompt(), "Name of the arena:");
+    }
+
+    #[test]
+    fn save_as_on_leaving_a_new_arena_keeps_the_edits() {
+        let d = scratch("leave-saveas");
+        let (mut g, mut b) = open(svs_start(), &d);
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        assert!(!b.panel.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSaveAs);
+        assert_eq!(
+            type_name(&mut b, &mut g, "s2"),
+            PanelAction::None,
+            "not gone yet"
+        );
+        assert_eq!(b.name_prompt(), "Name of the arena:");
+        assert_eq!(type_name(&mut b, &mut g, "A"), PanelAction::Exit);
+        let p = pack::read(&pack::path_for(&d, "A")).unwrap();
+        assert_eq!(p.settings_name, "s2.conf");
+        assert!(p.settings.contains("DoorMode=3"));
+    }
+
+    #[test]
+    fn packs_with_a_bad_mode_or_map_show_why() {
+        let d = scratch("badparts");
+        let (_, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        let mut p = pack::read(&path).unwrap();
+        p.mode = "kind = racing\n".into();
+        pack::write(&path, &p).unwrap();
+        let e = start_from_pack(&path).unwrap_err();
+        assert!(e.contains("game mode"), "{e}");
+        assert!(pack::list(&d)[0].problem.is_some());
+        p.mode = svs_start().mode_text;
+        p.map = b"BM\xff\xff\xff\x7f".to_vec();
+        pack::write(&path, &p).unwrap();
+        assert!(start_from_pack(&path).unwrap_err().contains("map"));
     }
 
     #[test]

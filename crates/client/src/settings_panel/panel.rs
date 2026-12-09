@@ -294,7 +294,10 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
         Hit::Save => {
             let _ = host.save();
         }
-        Hit::SaveAs => host.panel_mut().typing = Some(Field::SaveAs(String::new())),
+        Hit::SaveAs => {
+            host.save_as_started();
+            host.panel_mut().typing = Some(Field::SaveAs(String::new()));
+        }
         Hit::Exit => {
             if host.panel_mut().request_leave() {
                 return PanelAction::Exit;
@@ -342,6 +345,7 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
         }
         Hit::PromptSaveAs => {
             // Name a new set; Enter saves it and leaves, Esc comes back.
+            host.save_as_started();
             let ed = host.panel_mut();
             ed.prompt = None;
             ed.typing = Some(Field::SaveAs(String::new()));
@@ -403,6 +407,12 @@ pub fn type_keys(
             }
             Some(Field::SaveAs(name)) => {
                 let saved = host.save_as(&name).is_ok();
+                if host.panel().typing.is_some() {
+                    // The editor asked for another name next (the arena
+                    // builder: the new arena's): keep going.
+                    host.panel_mut().leave_after_save_as = leaving;
+                    return PanelAction::None;
+                }
                 if leaving {
                     if saved {
                         return PanelAction::Exit;
