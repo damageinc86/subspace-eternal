@@ -21,18 +21,41 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
 - Engineering gets its own line, **Arena builder** (owner, 2026-12-09),
   placed **above Game mode editor**: Ship settings editor, Arena builder,
   Game mode editor, Bot editor, Map editor...
-- **First window** (owner's walkthrough): three columns.
-  1. **Settings files**: the sets in `conf\` and the built-in SVS and
-     Trench Wars settings (marked "(built in)").
-  2. **Map folders**: the subfolders of a `maps` folder next to the game
+- **First window** (owner's walkthrough, revised 2026-12-09): every
+  choice is made **before** going in (owner: "once you have entered the
+  arena builder, you have made the decision about the settings file").
+  Columns, left to right:
+  1. **Game modes**: the built-in and own modes (Game mode editor).
+  2. **Settings files** for the chosen mode: **Compatible** and
+     **Incompatible** (`conf\` sets plus the built-in SVS and Trench Wars
+     settings, "(built in)"). Each incompatible file shows its reason
+     ("FlagMode is 2, needs 0 (+2 more)") and **[ Create new compatible
+     copy? ]**: type a name, Enter; the game copies the file and changes
+     only the values that don't fit, to the nearest value the mode
+     accepts, and says which ("Made tw vie: FlagMode 2 -> 0, MaxFlags 0
+     -> 1, CarryFlags 0 -> 1"). The copy is a new set in `conf\` and
+     appears under Compatible, chosen. Nothing is overwritten.
+  3. **Map folders**: the subfolders of a `maps` folder next to the game
      (the owner makes these and drops `.lvl` files in them), plus
      "Built-in" (SVS and Trench Wars maps) so it works before any are
      added (Claude's call).
-  3. **Maps**: the `.lvl` files of the chosen folder.
-  Choosing one of each lights a button at the bottom: "Edit the arena
-  settings of this map with selected ship settings file?" with No (a
-  step back) and Yes (go on). The window also has **"Open/edit existing
-  .arena pack"** (owner), listing the packs in `arenas\`.
+  4. **Maps**: the `.lvl` files of the chosen folder.
+  ```
+   GAME MODES          | SETTINGS FILES                  | MAP FOLDERS | MAPS
+   Standard VIE flag < | Compatible                      | Built-in    | svs
+   Warzone             |   SVS (built in)                | jav league  | trench
+   VIE turf            |   pub                       <   |             |
+   Trench Wars turf    | Incompatible                    |             |
+                       |   tw   FlagMode is 2, needs 0   |             |
+                       |        [Create new compatible copy?]
+   [ Edit the arena settings of this map with this mode and settings file? ]
+   [ Open/edit existing .arena pack ]
+  ```
+  Once a mode, a compatible settings file and a map are chosen, the
+  button at the bottom lights up: "Edit the arena settings of this map
+  with this mode and settings file?" with No (a step back) and Yes (go
+  on). The window also has **"Open/edit existing .arena pack"** (owner),
+  listing the packs in `arenas\`.
 - **Yes** goes through the normal loading screen into the chosen map
   ("transport"), with the chosen settings, on the real game screen, with
   the same menu bar as the settings editor (Ships, Arenas, Zones, To
@@ -48,8 +71,8 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
   - the chosen game mode runs, with its rules and its screen pictures
     (Trench Wars turf: rounds, countdown, hold timer, warps, timer
     pictures), as `Game::from_crate` runs a zone's mode;
-  - changing the mode, or a value that changes the kind of flag game
-    (`FlagMode`, `MaxFlags`, `CarryFlags`), restarts the flag game, the
+  - changing a value that changes the kind of flag game (`MaxFlags`,
+    `CarryFlags` within the mode's limits) restarts the flag game, the
     mode and the scores, and says so on screen;
   - a mode's warp spot that isn't open space on this map is skipped and
     the Game mode page warns: "warp spot 285, 482 is inside a wall on
@@ -58,16 +81,13 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
     later, owner).
 - **The panel** (the settings editor's panel, shared; see Approaches)
   takes the F2 roster's place. Its section list:
-  - **Game mode** page (first): every mode with ✓ "these settings fit"
-    or ✗ and the reason (`mode_editor::compat`). Choosing a mode makes
-    it the arena's mode (Free play until one is chosen). For a ✗ mode,
-    **[ Make these settings fit ]** changes only the failing values and
-    says which (e.g. "FlagMode 0 -> 1"). The flag values (`[Flag]`,
-    `[Periodic]`) are edited here, held inside the chosen mode's limits.
-    **Other settings files that fit** lists the `conf\` sets (and
-    built-ins) compatible with the chosen mode; **[ Use this settings
-    file instead ]** replaces the arena's settings with a copy of it
-    (asks first if there are unsaved changes).
+  - **Game mode** page (first): the arena's mode (fixed: chosen before
+    going in; to try another mode or settings file, go back out to the
+    first window) and its flag values (`[Flag]`, `[Periodic]`), edited
+    within the mode's limits so the settings can't stop fitting. There is
+    no list of other settings files and no way to bring one in (owner:
+    it would overwrite what you brought in). A reopened pack shows its own
+    copy of the mode, "<name> (in this pack)".
   - **Arena settings**, grouped as the settings editor groups them:
     Arena (Spawn, Team, Kill, Radar, Message, Spectator, Custom, Cost),
     Physics (Door, Wormhole, Misc), Prizes (Prize, PrizeWeight),
@@ -79,10 +99,14 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
   - Ship, Weapons (Bullet, Bomb, Mine, Shrapnel, Burst) and Abilities
     (Toggle, Repel, Brick, Rocket) sections show grayed: "- edited in
     ship settings".
+- **Edits are optional** (owner): the arena settings are there to adjust
+  if needed; often the chosen file already fits and the player only
+  flies around, checks how the map feels with the mode running, and
+  builds the pack.
 - **Changes stay in the arena** (owner): the `conf\` file and the map the
   arena started from are never changed. Buttons:
-  - **[ Create .arena pack ]** (a new arena) / **[ Save pack ]** (an
-    opened pack): asks for the arena's name when new; writes the pack.
+  - **[ Build arena pack ]** (a new arena) / **[ Save pack ]** (an opened
+    pack): asks for the arena's name when new; writes the pack.
   - **[ Save as new settings file ]** (owner, 2026-12-09): saves the
     arena's current settings as a new copy, under a name you type, **inside
     the `.arena` pack** (it becomes the pack's settings file). It never
@@ -111,9 +135,10 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
 - Zone crates of several arenas, playing an arena from the Zones list,
   and the server. (The built-in test zones take no part, as before.)
 - Editing a pack's **ship** settings: the pack's ship sections are shown
-  grayed. To change ships, edit a `conf\` set in Ship settings, then
-  "Use this settings file instead" (which replaces the arena's settings,
-  arena edits included). A direct way is for later (owner to decide).
+  grayed. To change ships, edit the `conf\` set in Ship settings and
+  build the arena again. A direct way is for later (owner to decide).
+- Changing the mode or the settings file from inside the builder (owner:
+  those are decided before going in).
 - Map editing, map pictures, game-mode rule editing.
 - Checks that need the map and the mode together (e.g. a turf mode on a
   map with no flag tiles): noted for later; the turf check that zones
@@ -162,12 +187,14 @@ happens here (owner, 2026-12-09). The arena builder replaces the earlier
   RewardDelay` >= 1; Trench Wars turf `FlagMode` 2, `CarryFlags` 0; any
   value the game can read is acceptable (owner), read as the game reads
   it.
-- **Create / Save pack is refused** while the settings don't fit the
-  chosen mode, with the reason and a pointer to "Make these settings fit".
+- The settings can't stop fitting inside the builder (flag values are
+  held to the mode's limits), so a pack always fits its mode. A reopened
+  pack whose settings don't fit its mode copy (made by hand) opens with
+  the reason shown and Save refused until it fits (Claude's call).
 - **Unreadable map files** (not a valid `.lvl`) are listed in red with the
   reason and can't be chosen; the same for a broken pack.
-- **Session log**: builder opened; settings/map/pack chosen; mode chosen;
-  "make fit" (values changed); use-instead; pack created/saved (path,
+- **Session log**: builder opened; mode, settings, map or pack chosen;
+  compatible copy made (values changed); pack built/saved (path,
   contents); save as new settings file.
 - **Developer option** `SSR_ARENA_BUILDER=<conf name>,<maps folder>/<map>`
   starts inside the builder (screenshots); Claude's call.
