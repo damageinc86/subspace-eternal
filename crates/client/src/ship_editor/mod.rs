@@ -27,11 +27,14 @@ fn ship_kind(section: &str) -> Option<ShipKind> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
     Search,
-    /// A value box: the key, and the text typed so far.
-    Value(String, String),
+    /// A value box: which value, and the text typed so far.
+    Value(ValueId, String),
     /// Save as: the new set's name so far.
     SaveAs(String),
 }
+
+/// A value of the file: (section, key).
+pub type ValueId = (String, String);
 
 /// A question the editor is asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +59,8 @@ pub struct SectionRow {
 pub enum Row {
     Heading(String),
     Value {
+        /// The section the value is in (search shows several).
+        section: String,
         key: String,
         friendly: String,
         value: String,
@@ -84,8 +89,8 @@ pub struct ShipEditor {
     pub scroll: usize,
     /// Rows scrolled past in the section list.
     pub section_scroll: usize,
-    /// The key whose slider is being dragged.
-    pub drag: Option<String>,
+    /// The value whose slider is being dragged.
+    pub drag: Option<ValueId>,
 }
 
 impl ShipEditor {
@@ -161,10 +166,16 @@ impl ShipEditor {
         rows.into_iter().map(|(_, r)| r).collect()
     }
 
-    /// The chosen section's values under their headings: ship sections by
-    /// the table's headings, others under the section's name; keys the
-    /// table doesn't know last, under "Other".
+    /// The right column: with a search typed, every matching value of
+    /// every section under its section's name (owner, 2026-12-08); else the
+    /// chosen section's values under their headings (ship sections by the
+    /// table's headings, others under the section's name; keys the table
+    /// doesn't know last, under "Other").
     pub fn rows(&self) -> Vec<Row> {
+        let query = self.search.trim().to_lowercase();
+        if !query.is_empty() {
+            return self.search_rows(&query);
+        }
         let section = self.section_name().to_owned();
         let ship = info::group_of(&section) == info::Group::Ships;
         let heading_of = |key: &str| -> &'static str {
@@ -198,21 +209,59 @@ impl ShipEditor {
                     rows.push(Row::Heading(title));
                     first = false;
                 }
-                let info = info::key_info(&section, key);
-                let saved = self.saved.get(&section, key);
-                let changed = saved != Some(value.as_str());
-                rows.push(Row::Value {
-                    key: key.clone(),
-                    friendly: info.map_or(key.clone(), |i| i.friendly.to_owned()),
-                    value: value.clone(),
-                    unit: info.map_or("", |i| i.unit),
-                    slider: info.map(|i| (i.min, i.max)),
-                    changed,
-                    saved: changed.then(|| saved.unwrap_or("").to_owned()),
-                });
+                rows.push(self.value_row(&section, key, value));
             }
         }
         rows
+    }
+
+    /// Every value whose key, friendly name or section matches `query`,
+    /// section by section in the list's order.
+    fn search_rows(&self, query: &str) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for entry in self.section_list() {
+            let section = &self.sections[entry.index];
+            let whole = section.to_lowercase().contains(query);
+            let mut keys = self.doc.keys(section);
+            keys.sort_by_key(|(k, _)| info::table_order(section, k).unwrap_or(usize::MAX));
+            let mut first = true;
+            for (key, value) in keys {
+                let friendly = info::key_info(section, &key).map(|i| i.friendly.to_lowercase());
+                let hit = whole
+                    || key.to_lowercase().contains(query)
+                    || friendly.is_some_and(|f| f.contains(query));
+                if !hit {
+                    continue;
+                }
+                if first {
+                    // The list's label without the count: "Ships - Warbird".
+                    let label = entry
+                        .label
+                        .rsplit_once(" (")
+                        .map_or(entry.label.as_str(), |(l, _)| l);
+                    rows.push(Row::Heading(label.to_owned()));
+                    first = false;
+                }
+                rows.push(self.value_row(section, &key, &value));
+            }
+        }
+        rows
+    }
+
+    fn value_row(&self, section: &str, key: &str, value: &str) -> Row {
+        let info = info::key_info(section, key);
+        let saved = self.saved.get(section, key);
+        let changed = saved != Some(value);
+        Row::Value {
+            section: section.to_owned(),
+            key: key.to_owned(),
+            friendly: info.map_or(key.to_owned(), |i| i.friendly.to_owned()),
+            value: value.to_owned(),
+            unit: info.map_or("", |i| i.unit),
+            slider: info.map(|i| (i.min, i.max)),
+            changed,
+            saved: changed.then(|| saved.unwrap_or("").to_owned()),
+        }
     }
 
     /// Open section `index`; a ship section makes the user that ship.
@@ -223,6 +272,9 @@ impl ShipEditor {
         self.section = index;
         self.scroll = 0;
         self.typing = None;
+        // Choosing a section shows it, not search results.
+        self.search.clear();
+        self.section_scroll = 0;
         if let Some(kind) = ship_kind(&self.sections[index]) {
             if game.player().kind != kind {
                 game.change_ship(kind);
@@ -244,11 +296,25 @@ impl ShipEditor {
         }
     }
 
-    /// Set `key` of the open section from typed `text`: a whole number,
-    /// clamped to what the game can read for the key, unless the file holds
-    /// text there. Applied to the running arena at once.
+    /// Set `key` of the open section (see [`Self::set_value_in`]).
+    #[cfg(test)]
     pub fn set_value(&mut self, game: &mut Game, key: &str, text: &str) -> Result<(), String> {
         let section = self.section_name().to_owned();
+        self.set_value_in(game, &section, key, text)
+    }
+
+    /// Set `key` of `section` (a search result can be in any section) from
+    /// typed `text`: a whole number, clamped to what the game can read for
+    /// the key, unless the file holds text there. Applied to the running
+    /// arena at once.
+    pub fn set_value_in(
+        &mut self,
+        game: &mut Game,
+        section: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let section = section.to_owned();
         let old = self.doc.get(&section, key).unwrap_or("").to_owned();
         let numeric = info::key_info(&section, key).is_some() || old.trim().parse::<i64>().is_ok();
         let value = if numeric {
@@ -485,6 +551,43 @@ mod tests {
                 .unwrap()
                 .matches
         );
+    }
+
+    #[test]
+    fn search_lists_every_match_on_the_right() {
+        // Owner, 2026-12-08: search should show every matching setting from
+        // every section in the right column, ready to edit.
+        let (mut g, mut ed) = open("search-all");
+        ed.search = "brick".into();
+        let rows = ed.rows();
+        let found = |section: &str, key: &str| {
+            rows.iter().any(
+                |r| matches!(r, Row::Value { section: s, key: k, .. } if s == section && k == key),
+            )
+        };
+        assert!(found("Brick", "BrickSpan"));
+        assert!(found("Brick", "BrickTime"));
+        assert!(found("Warbird", "BrickMax"));
+        assert!(found("Javelin", "InitialBrick"));
+        assert!(!found("Warbird", "MaximumSpeed"));
+        assert!(rows
+            .iter()
+            .any(|r| matches!(r, Row::Heading(h) if h == "Abilities - Brick")));
+        // Friendly names match too ("Brick Span").
+        ed.search = "brick span".into();
+        assert!(ed
+            .rows()
+            .iter()
+            .any(|r| matches!(r, Row::Value { key, .. } if key == "BrickSpan")));
+        // A found value is edited in its own section, not the open one.
+        ed.set_value_in(&mut g, "Brick", "BrickSpan", "9").unwrap();
+        assert_eq!(ed.doc.get("Brick", "BrickSpan"), Some("9"));
+        assert_eq!(ed.section_name(), "Warbird");
+        // Choosing a section clears the search and shows that section.
+        let bomb = ed.sections.iter().position(|s| s == "Bomb").unwrap();
+        ed.select_section(&mut g, bomb);
+        assert!(ed.search.is_empty());
+        assert!(matches!(&ed.rows()[0], Row::Heading(h) if h == "Bomb"));
     }
 
     #[test]

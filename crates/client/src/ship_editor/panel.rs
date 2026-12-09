@@ -9,7 +9,7 @@
 //! can be tested without a window.
 
 use super::targets::TargetMode;
-use super::{Field, Prompt, Row, ShipEditor};
+use super::{Field, Prompt, Row, ShipEditor, ValueId};
 use crate::game::Game;
 
 /// What the game must do after the panel's input.
@@ -53,9 +53,9 @@ pub enum Hit {
     Section(usize),
     /// A value's number box, its -/+ step, or its slider at `fraction`
     /// (0.0 left .. 1.0 right).
-    ValueBox(String),
-    Step(String, i64),
-    Slider(String, f32),
+    ValueBox(ValueId),
+    Step(ValueId, i64),
+    Slider(ValueId, f32),
     PromptSave,
     PromptDiscard,
     PromptCancel,
@@ -194,25 +194,32 @@ impl Layout {
         }
         let rows = ed.rows();
         for (ry, i) in self.place_rows(&rows, ed.scroll) {
-            let Row::Value { key, slider, .. } = &rows[i] else {
+            let Row::Value {
+                section,
+                key,
+                slider,
+                ..
+            } = &rows[i]
+            else {
                 continue;
             };
+            let id = || (section.clone(), key.clone());
             if !(ry..ry + VALUE_H).contains(&y) {
                 continue;
             }
             let bx = self.box_x();
             if (bx..bx + BOX_W).contains(&x) {
-                return Some(Hit::ValueBox(key.clone()));
+                return Some(Hit::ValueBox(id()));
             }
             if (bx + BOX_W..bx + BOX_W + STEP_W).contains(&x) {
-                return Some(Hit::Step(key.clone(), -1));
+                return Some(Hit::Step(id(), -1));
             }
             if (bx + BOX_W + STEP_W..bx + BOX_W + 2.0 * STEP_W).contains(&x) {
-                return Some(Hit::Step(key.clone(), 1));
+                return Some(Hit::Step(id(), 1));
             }
             let (sx, sw) = self.slider();
             if slider.is_some() && (sx - 4.0..sx + sw + 4.0).contains(&x) {
-                return Some(Hit::Slider(key.clone(), ((x - sx) / sw).clamp(0.0, 1.0)));
+                return Some(Hit::Slider(id(), ((x - sx) / sw).clamp(0.0, 1.0)));
             }
             return None;
         }
@@ -226,11 +233,11 @@ pub fn slider_value(range: (i32, i32), fraction: f32) -> i64 {
     (lo + (hi - lo) * fraction.clamp(0.0, 1.0) as f64).round() as i64
 }
 
-/// The value row for `key` in the open section.
-fn row_of(ed: &ShipEditor, key: &str) -> Option<Row> {
+/// The shown value row for `id`.
+fn row_of(ed: &ShipEditor, id: &ValueId) -> Option<Row> {
     ed.rows()
         .into_iter()
-        .find(|r| matches!(r, Row::Value { key: k, .. } if k == key))
+        .find(|r| matches!(r, Row::Value { section, key, .. } if *section == id.0 && *key == id.1))
 }
 
 /// Act on a click on `hit` (`held`: the button is still down, for slider
@@ -254,27 +261,27 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
         }
         Hit::Search => ed.typing = Some(Field::Search),
         Hit::Section(i) => ed.select_section(game, i),
-        Hit::ValueBox(key) => {
+        Hit::ValueBox(id) => {
             // Typing replaces the value (shown dimmed until then).
-            if row_of(ed, &key).is_some() {
-                ed.typing = Some(Field::Value(key, String::new()));
+            if row_of(ed, &id).is_some() {
+                ed.typing = Some(Field::Value(id, String::new()));
             }
         }
-        Hit::Step(key, d) => {
-            if let Some(Row::Value { value, .. }) = row_of(ed, &key) {
+        Hit::Step(id, d) => {
+            if let Some(Row::Value { value, .. }) = row_of(ed, &id) {
                 if let Ok(n) = value.trim().parse::<i64>() {
-                    let _ = ed.set_value(game, &key, &(n + d).to_string());
+                    let _ = ed.set_value_in(game, &id.0, &id.1, &(n + d).to_string());
                 }
             }
         }
-        Hit::Slider(key, f) => {
+        Hit::Slider(id, f) => {
             if let Some(Row::Value {
                 slider: Some(range),
                 ..
-            }) = row_of(ed, &key)
+            }) = row_of(ed, &id)
             {
-                let _ = ed.set_value(game, &key, &slider_value(range, f).to_string());
-                ed.drag = Some(key);
+                let _ = ed.set_value_in(game, &id.0, &id.1, &slider_value(range, f).to_string());
+                ed.drag = Some(id);
             }
         }
         Hit::PromptSave => {
@@ -320,13 +327,14 @@ pub fn type_keys(
     }
     if matches!(field, Field::Search) {
         ed.section_scroll = 0;
+        ed.scroll = 0;
     }
     if escape {
         ed.typing = None;
     } else if enter {
         match ed.typing.take() {
-            Some(Field::Value(key, t)) if !t.is_empty() => {
-                if let Err(e) = ed.set_value(game, &key, &t) {
+            Some(Field::Value(id, t)) if !t.is_empty() => {
+                if let Err(e) = ed.set_value_in(game, &id.0, &id.1, &t) {
                     ed.status = Some(e);
                 }
             }
@@ -470,6 +478,7 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                 text(&t.to_uppercase(), vx, y + 4.0, TextColour::Crimson);
             }
             Row::Value {
+                section,
                 key,
                 friendly,
                 value,
@@ -506,7 +515,8 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     draw_rectangle(sx, y + 9.0, sw * f, 3.0, accent);
                     draw_circle(sx + sw * f, y + 10.5, 4.5, LIGHTGRAY);
                 }
-                let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if k == key);
+                let this = |k: &ValueId| k.0 == *section && k.1 == *key;
+                let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
                 draw_rectangle(bx, y + 2.0, BOX_W, 16.0, field_bg);
                 draw_rectangle_lines(
                     bx,
@@ -517,10 +527,10 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     if editing { accent } else { line_c },
                 );
                 let (shown, colour) = match &ed.typing {
-                    Some(Field::Value(k, t)) if k == key && t.is_empty() => {
+                    Some(Field::Value(k, t)) if this(k) && t.is_empty() => {
                         (format!("{value}_"), TextColour::Green)
                     }
-                    Some(Field::Value(k, t)) if k == key => (format!("{t}_"), TextColour::Yellow),
+                    Some(Field::Value(k, t)) if this(k) => (format!("{t}_"), TextColour::Yellow),
                     _ => (value.clone(), name_c),
                 };
                 let fit = (BOX_W / 8.0) as usize - 1;
@@ -600,6 +610,10 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn jav(key: &str) -> ValueId {
+        ("Javelin".to_owned(), key.to_owned())
+    }
     use sim::settings::ShipKind;
 
     const SVS: &str = include_str!("../../../../assets/ships/svs.conf");
@@ -649,7 +663,7 @@ mod tests {
         let (vy, i) = L.place_rows(&rows, 0)[1];
         assert!(matches!(&rows[i], Row::Value { key, .. } if key == "MaximumSpeed"));
         let hit = L.hit(&ed, L.box_x() + 4.0, vy + 6.0).unwrap();
-        assert_eq!(hit, Hit::ValueBox("MaximumSpeed".into()));
+        assert_eq!(hit, Hit::ValueBox(jav("MaximumSpeed")));
         apply(&mut ed, &mut g, hit);
         // Type a new value: Backspace everything, then 4000, Enter.
         for _ in 0..10 {
@@ -666,14 +680,14 @@ mod tests {
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4001"));
         let hit = L.hit(&ed, L.box_x() + BOX_W + 4.0, vy + 6.0).unwrap();
         apply(&mut ed, &mut g, hit);
-        apply(&mut ed, &mut g, Hit::Step("MaximumSpeed".into(), -1));
+        apply(&mut ed, &mut g, Hit::Step(jav("MaximumSpeed"), -1));
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("3999"));
         // The slider's left end.
         let (sx, _) = L.slider();
         let hit = L.hit(&ed, sx, vy + 10.0).unwrap();
         apply(&mut ed, &mut g, hit);
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("0"));
-        assert_eq!(ed.drag.as_deref(), Some("MaximumSpeed"));
+        assert_eq!(ed.drag, Some(jav("MaximumSpeed")));
     }
 
     #[test]
@@ -697,11 +711,19 @@ mod tests {
     #[test]
     fn typing_replaces_the_value() {
         let (mut g, mut ed) = open("replace");
-        apply(&mut ed, &mut g, Hit::ValueBox("MaximumSpeed".into()));
+        apply(
+            &mut ed,
+            &mut g,
+            Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
+        );
         type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         // Enter on an untouched box changes nothing.
-        apply(&mut ed, &mut g, Hit::ValueBox("MaximumSpeed".into()));
+        apply(
+            &mut ed,
+            &mut g,
+            Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
+        );
         type_keys(&mut ed, &mut g, &[], false, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         assert!(ed.status.is_none(), "{:?}", ed.status);

@@ -1067,3 +1067,7 @@ Open questions:
   `editing_a_prize_setting_gives_that_prize`. Looked into how the Trench Wars
   file "gives multifire at spawn": InitialBounty=3 + MultiFire weight 255,
   ~88% of spawns (matches nullspace/zero; mervbot-trench gives no prizes).
+- Owner couldn't find Brick Span: it was there (Abilities - Brick) but
+  search only filtered the section list. Search now lists every matching
+  value from every section on the right, editable there (rows carry their
+  section; `set_value_in`). Test: `search_lists_every_match_on_the_right`.

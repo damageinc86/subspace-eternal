@@ -922,6 +922,10 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   [Bomb] ProximityDistance -> proximity for your ship. Bouncing bullets have
   no setting to hang this on. Dying or changing ship starts the ship as the
   file says. Esc + ship number (and the Ships menu) opens that ship's section.
+- **Search (owner, 2026-12-08):** typing in search fills the right column
+  with every matching value of every section (key, friendly name or section
+  name), under headings like "Abilities - Brick", editable in place.
+  Choosing a section in the list clears the search.
 - **Spawn prizes, for reference:** `InitialBounty` random prizes weighted by
   `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
   is used up. With the owner's Trench Wars file every ship gets MultiFire on
