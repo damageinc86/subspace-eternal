@@ -26,6 +26,14 @@ blocks of future arenas and zones (see "Where this is heading").
 This editor must therefore read and write complete, self-contained
 `.conf` files. It does not build `.arena` or `.crate` files.
 
+**Order of work (owner, 2026-12-08):** this settings editor → the arena
+builder (`.arena`: map + game mode + settings) → zone crates holding
+several arenas → only then decide how arenas are played. Some people will
+only ever play single-player and never take a crate to the (future)
+server, so local zones with several arenas will need their own place in
+the Zones list. The **built-in test zones (SVS, Trench) take no part in
+any of this**: they never read `conf\` or edited sets.
+
 ## Goals
 
 1. Open Engineering → Ship settings editor → choose a settings file →
@@ -78,12 +86,15 @@ This editor must therefore read and write complete, self-contained
 - Settings files live in **`conf\<folder>\<file>.conf`** next to the game
   (owner's choice). Proposed (owner may correct): one folder per settings
   set, e.g. `conf\svs\svs.conf`; the editor's file list shows the folders.
-- The built-in SVS and Trench settings are copied into `conf\` the first
-  time the game runs (if missing), so they show and can be edited like any
-  other set; the copies inside the game stay as the fallback.
-- Today's `library\ships\*.conf` stay readable by the game as before.
-  Whether zones should also read `conf\` (so an edited set can be used in
-  a zone right away) is for the arena builder; see "Open for the owner".
+- Nothing is copied into `conf\` automatically. **New** starts a set from
+  the built-in SVS or Trench settings (as templates) or from any set in
+  `conf\`, so an empty `conf\` still has something to start from.
+- Zones (including the built-in test zones) never read `conf\`; today's
+  `library\ships\*.conf` and built-ins work as before. An edited set is
+  used only in the editor's preview arena, and later in arenas built from
+  it.
+- One folder per set (`conf\<name>\<name>.conf`): builder's call, owner
+  did not object.
 - **Save as** (new folder name) as well as **Save**, so the originals can
   be kept.
 
@@ -172,8 +183,9 @@ accepts any value the setting's type allows.
 ## Calls made while reviewing (builder's, owner may correct)
 
 - **Choosing a file**: Engineering → Ship settings editor opens a small
-  hangar window listing the folders in `conf\` (and **New**, which copies
-  an existing set under a new folder name). Choosing one goes to the join
+  hangar window listing the folders in `conf\` (and **New**, which starts
+  a set from the built-in SVS/Trench settings or an existing set, under a
+  new folder name). Choosing one goes to the join
   screen.
 - **Prizes and other arena-wide behaviour** run exactly as the file says
   (greens appear if the file's prize settings make them), since the
@@ -201,6 +213,7 @@ accepts any value the setting's type allows.
 - Sub-heading assignment and friendly names for keys beyond the
   screenshot (owner to review the list).
 
-## Open for the owner
+## Owner answers (2026-12-08)
 
-- (Filled in after review.)
+- Zones do not use edited sets; built-in test zones take no part.
+- Roadmap order as above.
