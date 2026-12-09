@@ -14,6 +14,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// The built-in game modes, in the order the Game mode editor lists them.
+pub const BUILTIN_MODES: [&str; 5] = ["none", "vie-flags", "warzone", "vie-turf", "trench-turf"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Library {
     pub maps: BTreeMap<String, Vec<u8>>,
@@ -121,6 +124,22 @@ impl Library {
             "trench-turf".into(),
             include_str!("../../../assets/modes/trench-turf.mode").into(),
         );
+        for (key, text) in [
+            (
+                "vie-flags",
+                include_str!("../../../assets/modes/vie-flags.mode"),
+            ),
+            (
+                "warzone",
+                include_str!("../../../assets/modes/warzone.mode"),
+            ),
+            (
+                "vie-turf",
+                include_str!("../../../assets/modes/vie-turf.mode"),
+            ),
+        ] {
+            l.modes.insert(key.into(), text.into());
+        }
         l.crates.insert(
             "svs".into(),
             include_str!("../../../assets/crates/svs.crate").into(),
@@ -279,6 +298,25 @@ mod tests {
             );
         }
         assert!(l.mode("none").is_ok() && l.mode("trench-turf").is_ok());
+    }
+
+    #[test]
+    fn builtin_modes_in_editor_order() {
+        let l = Library::builtin();
+        let names: Vec<String> = BUILTIN_MODES
+            .iter()
+            .map(|k| l.mode(k).unwrap().name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Free play",
+                "Standard VIE flag game",
+                "Warzone",
+                "VIE turf",
+                "Trench Wars turf"
+            ]
+        );
     }
 
     #[test]

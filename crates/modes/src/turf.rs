@@ -107,7 +107,7 @@ impl Runner {
     pub fn new(mode: &crate::Mode) -> Runner {
         let rules = match &mode.kind {
             crate::ModeKind::Turf(r) => Some(r.clone()),
-            crate::ModeKind::None => None,
+            _ => None,
         };
         Runner {
             left: rules.as_ref().map_or(0, |r| r.hold),

@@ -16,8 +16,92 @@ pub use turf::{Out, Runner, TurfRules};
 pub enum ModeKind {
     /// No extra rules.
     None,
+    /// The standard VIE flag game (`FlagMode` 0): carry every flag to win.
+    /// The arena's `[Flag]` settings run it; no rules of its own.
+    Carry,
+    /// Warzone (`FlagMode` 1): dropped flags stay your team's; own every
+    /// flag to win. Run by `[Flag]`; no rules of its own.
+    Warzone,
+    /// VIE turf (`FlagMode` 2): static turf flags and `[Periodic]` points.
+    /// Run by the settings; no rules of its own.
+    TurfFlags,
     /// Turf flag rounds: claim the flag room, hold it to win.
     Turf(TurfRules),
+}
+
+impl ModeKind {
+    /// The type line the Game mode editor shows.
+    pub fn label(&self) -> &'static str {
+        match self {
+            ModeKind::None => "Free play (no rules of its own)",
+            ModeKind::Carry => "Carry all flags (FlagMode 0)",
+            ModeKind::Warzone => "Own all flags (FlagMode 1)",
+            ModeKind::TurfFlags => "Turf flags (FlagMode 2)",
+            ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
+        }
+    }
+}
+
+/// Whether a raw line is the `[Details]` heading.
+fn is_details(line: &str) -> bool {
+    line.trim_start_matches('\u{feff}')
+        .trim()
+        .eq_ignore_ascii_case("[details]")
+}
+
+/// `text` with its `name =` line (before `[Details]`) set to `name`, or a
+/// `name =` line added at the top. Every other line stays.
+pub fn set_name(text: &str, name: &str) -> String {
+    let mut out = Vec::new();
+    let mut done = false;
+    for line in text.lines() {
+        if !done && is_details(line) {
+            done = true;
+        }
+        let key = line
+            .split_once('=')
+            .map(|(k, _)| k.trim().to_ascii_lowercase());
+        if !done && !line.trim_start().starts_with(';') && key.as_deref() == Some("name") {
+            out.push(format!("name = {name}"));
+            done = true;
+            continue;
+        }
+        out.push(line.to_owned());
+    }
+    let mut s = out.join("\n");
+    if !text.lines().any(|l| {
+        l.split_once('=')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("name"))
+    }) {
+        s = format!("name = {name}\n{s}");
+    }
+    if text.ends_with('\n') || text.is_empty() {
+        s.push('\n');
+    }
+    s
+}
+
+/// `text` with everything after `[Details]` replaced by `lines` (a
+/// `[Details]` section is added when missing).
+pub fn set_details(text: &str, lines: &[String]) -> String {
+    let mut out = String::new();
+    let mut found = false;
+    for line in text.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if is_details(line) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        out.push_str("\n[Details]\n");
+    }
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }
 
 /// A game mode file.
@@ -96,8 +180,11 @@ pub fn parse(text: &str) -> Result<Mode, String> {
             "kind" => {
                 kind = Some(match value.to_ascii_lowercase().as_str() {
                     "none" => "none",
+                    "carry" => "carry",
+                    "warzone" => "warzone",
+                    "turf flags" => "turf flags",
                     "turf" => "turf",
-                    _ => return Err(err("kind must be none or turf")),
+                    _ => return Err(err("kind must be none, carry, warzone, turf flags or turf")),
                 })
             }
             "claim delay" => turf.claim_delay = secs()?,
@@ -141,6 +228,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     }
     let kind = match kind {
         Some("turf") => ModeKind::Turf(turf),
+        Some("carry") => ModeKind::Carry,
+        Some("warzone") => ModeKind::Warzone,
+        Some("turf flags") => ModeKind::TurfFlags,
         Some(_) => ModeKind::None,
         None => return Err("missing \"kind = ...\"".into()),
     };
@@ -188,6 +278,46 @@ mod tests {
         let m = parse("kind = turf\nwarn at = 20 5\n").unwrap();
         let ModeKind::Turf(r) = m.kind else { panic!() };
         assert_eq!(r.warn_at, [20, 5]);
+    }
+
+    #[test]
+    fn new_kinds_parse() {
+        assert_eq!(parse("kind = carry\n").unwrap().kind, ModeKind::Carry);
+        assert_eq!(parse("kind = Warzone\n").unwrap().kind, ModeKind::Warzone);
+        assert_eq!(
+            parse("kind = turf flags\n").unwrap().kind,
+            ModeKind::TurfFlags
+        );
+        assert_eq!(
+            parse("kind = racing\n"),
+            Err("line 1: kind must be none, carry, warzone, turf flags or turf".into())
+        );
+        assert!(
+            !parse("kind = turf flags\n").unwrap().needs_flags(),
+            "only turf rounds need flag tiles"
+        );
+        assert_eq!(ModeKind::Carry.label(), "Carry all flags (FlagMode 0)");
+        assert_eq!(ModeKind::Warzone.label(), "Own all flags (FlagMode 1)");
+        assert_eq!(ModeKind::TurfFlags.label(), "Turf flags (FlagMode 2)");
+        assert_eq!(ModeKind::None.label(), "Free play (no rules of its own)");
+    }
+
+    #[test]
+    fn set_name_and_details_keep_the_rest() {
+        let t = "; my comment\nname = Old\nkind = turf\nhold time = 60\n\n[Details]\nOld text.\n";
+        let r = set_details(
+            &set_name(t, "VIE turf"),
+            &["Line one.".into(), "Line two.".into()],
+        );
+        assert_eq!(
+            r,
+            "; my comment\nname = VIE turf\nkind = turf\nhold time = 60\n\n[Details]\nLine one.\nLine two.\n"
+        );
+        assert_eq!(set_name("kind = none\n", "X"), "name = X\nkind = none\n");
+        assert_eq!(
+            set_details("kind = none\n", &["A.".into()]),
+            "kind = none\n\n[Details]\nA.\n"
+        );
     }
 
     #[test]
