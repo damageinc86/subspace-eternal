@@ -463,7 +463,7 @@ great"; waiting to hear whether NVIDIA recording works in fullscreen now.
 
 Delivery routine that works (desktop app, Windows PC linked): push to
 `main`, CI green, owner publishes a release `v0.0.N`, then on the PC's
-command line download `subspace-reborn-v0.0.N-windows-x86_64.zip` (repo now
+command line download `subspace-eternal-v0.0.N-windows-x86_64.zip` (was `subspace-reborn-...` before 2026-12-09) (repo now
 `damageinc86/subspace-eternum`) from the
 release into the folder, unzip, and copy `settings.cfg` from the newest
 older version folder. Bump `Cargo.toml` before each release.
@@ -1182,3 +1182,4 @@ Open questions:
   "Existing Zone Crate files" (load to change, or Redeploy); "Add Zone"
   heading over "Zone name" (DESIGN "Add Zone ...").
 - Remove Zone question window sized to its text; hangar planet and nebula 15% slower (6.375 and 5.44 frames a second; speeds now kept in thousandths).
+- Welcome line "Welcome to Subspace: Eternal! ..." and build zips named subspace-eternal-vX-<platform> (owner, 2026-12-09); the program inside is still subspace-reborn.exe.

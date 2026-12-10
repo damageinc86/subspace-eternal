@@ -444,7 +444,7 @@ async fn main() {
     chat.add(
         chat::Kind::Arena,
         "",
-        "Welcome to Subspace Reborn! Press Esc for the menus; type to chat.",
+        "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat.",
     );
     // Developer options for screenshots: SSR_CHAT="line|line" sends lines,
     // SSR_TYPING="text" leaves text on the input line.

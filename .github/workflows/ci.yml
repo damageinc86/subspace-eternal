@@ -54,7 +54,7 @@ jobs:
         run: |
           cargo build --release --bins
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          dir="subspace-reborn-v${version}-${{ matrix.name }}"
+          dir="subspace-eternal-v${version}-${{ matrix.name }}"
           mkdir "$dir"
           for b in subspace-reborn subspace-server subspace-directory; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"

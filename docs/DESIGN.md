@@ -680,7 +680,7 @@ Windows PC is linked through the desktop app, with a command line there.
 CI artifacts can't be fetched from it (GitHub's artifact storage is
 blocked and needs a sign-in), but **release downloads work**: the owner
 publishes a release, then Claude downloads
-`subspace-reborn-vX-windows-x86_64.zip` from the release into the owner's
+`subspace-eternal-vX-windows-x86_64.zip` (named `subspace-reborn-...` before 2026-12-09) from the release into the owner's
 `Documents\subspace-eternal` folder and unzips it there.
 
 **Test builds without a release (2026-11-28):** every push to `main`
