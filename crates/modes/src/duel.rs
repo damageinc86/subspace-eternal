@@ -179,6 +179,7 @@ impl Duel {
             })
         });
         if let Some((f, id)) = tagged {
+            out.push(Out::Tag { player: id });
             self.point(f, world, out, |s| {
                 format!(
                     "{} tagged freq {}'s base! Freq {f} wins the round. {s}",
@@ -228,6 +229,7 @@ impl Duel {
                 sound: Some(SOUND_VICTORY_BELL),
             });
             out.push(Out::Announce(format!("Freq {w} wins the match!")));
+            out.push(Out::MatchWon { team: w });
             for f in 0..2 {
                 for id in team(world, f) {
                     world.send_to_start(id, true);
@@ -514,6 +516,7 @@ mod tests {
         s.vy = 0;
         let out = run(&mut w, &mut r, 30);
         assert_eq!(wins(&out), vec![0]);
+        assert!(out.contains(&Out::Tag { player: 0 }));
         assert_eq!(r.score_line(), Some(format!("Base {b}   1 - 0")));
         assert!(out.iter().any(|o| matches!(o, Out::Announce(_))));
     }
@@ -600,6 +603,7 @@ mod tests {
             ),
             "{out:?}"
         );
+        assert!(out.contains(&Out::MatchWon { team: 0 }));
         assert_eq!(r.score_line(), None);
         for id in 0..2 {
             let (x, y) = tile(&w, id);

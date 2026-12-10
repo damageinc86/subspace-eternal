@@ -1562,6 +1562,7 @@ async fn main() {
                 modes::Out::Countdown(n) => countdown = Some((n, get_time() + 1.0)),
                 modes::Out::RoundWon { .. } | modes::Out::RoundStarted => {}
                 modes::Out::Announce(t) => announce = Some((t, get_time() + 3.0)),
+                modes::Out::Tag { .. } | modes::Out::MatchWon { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names

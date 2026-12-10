@@ -54,6 +54,8 @@ pub enum Event {
         /// The hit's damage in energy points (before it is limited to the
         /// ship's energy), for showing how hard a weapon hits.
         amount: u32,
+        /// Who fired it (stats: damage given).
+        by: u16,
     },
     Repelled {
         player: u16,
@@ -1487,6 +1489,7 @@ impl World {
                 player: me,
                 bomb: true,
                 amount: (damage / ENERGY_UNITS as i64) as u32,
+                by: e.owner,
             });
             return;
         }
@@ -1498,6 +1501,7 @@ impl World {
             player: me,
             bomb: is_bomb,
             amount: (damage / ENERGY_UNITS as i64) as u32,
+            by: e.owner,
         });
         if p.ship.energy == 0 {
             self.kill(me as usize, e.owner);
@@ -1808,7 +1812,8 @@ mod tests {
         assert!(w.events.contains(&Event::Damaged {
             player: 0,
             bomb: false,
-            amount: 300
+            amount: 300,
+            by: 1
         }));
         assert_eq!((full - w.players[0].ship.energy) / ENERGY_UNITS, 300);
     }
