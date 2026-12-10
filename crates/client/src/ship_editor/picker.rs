@@ -64,6 +64,7 @@ impl Picker {
     }
 
     /// The first row shown.
+    #[cfg(test)]
     pub fn first_visible(&self) -> usize {
         self.scroll
     }
