@@ -1927,6 +1927,11 @@ fn ship_picker_input(
             }
         }
     }
+    // The mouse wheel scrolls the list (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        p.wheel(if wheel < 0.0 { 3 } else { -3 });
+    }
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = view::ui_mouse();
         if let Some(row) = p.row_at(x, y) {
