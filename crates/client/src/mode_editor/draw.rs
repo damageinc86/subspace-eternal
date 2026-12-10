@@ -381,6 +381,40 @@ impl ModeEditor {
         )
     }
 
+    /// The mouse wheel at window point `(x, y)`: move through the list
+    /// under it by `rows` (down when positive), as the arrow keys do
+    /// (owner, 2026-12-09: every list scrolls with the wheel).
+    pub fn wheel_local(&mut self, x: f32, _y: f32, rows: i32) {
+        if rows == 0 {
+            return;
+        }
+        if self.page == Page::Main {
+            let want = if x < DIVIDER || self.current().is_none() {
+                Focus::Modes
+            } else {
+                Focus::Right
+            };
+            if self.focus != want {
+                self.focus = want;
+                self.right = 0;
+            }
+        }
+        let key = if rows > 0 {
+            EditorKey::Down
+        } else {
+            EditorKey::Up
+        };
+        for _ in 0..rows.unsigned_abs() {
+            self.handle(key);
+        }
+    }
+
+    /// The mouse wheel at UI point `(x, y)`.
+    pub fn wheel(&mut self, x: f32, y: f32, rows: i32) {
+        let (ox, oy) = Self::origin();
+        self.wheel_local(x - ox, y - oy, rows);
+    }
+
     /// What is at UI point `(x, y)`.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let (ox, oy) = Self::origin();
@@ -503,6 +537,32 @@ mod tests {
             .unwrap();
         ed.click(ed.hit_local(b.x + 4.0, b.y + 3.0).unwrap());
         assert!(matches!(ed.page, Page::Delete { .. }));
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_through_the_lists() {
+        let mut ed = editor("wheel");
+        for i in 0..25 {
+            ed.new_mode(0, &format!("Mode {i:02}")).unwrap();
+        }
+        ed.mode = 0;
+        ed.wheel_local(20.0, 60.0, 5);
+        assert_eq!(ed.mode, 5, "over the modes list");
+        assert_eq!(ed.focus, Focus::Modes);
+        ed.wheel_local(20.0, 60.0, -50);
+        assert_eq!(ed.mode, 0, "stops at the top");
+        ed.wheel_local(20.0, 60.0, 500);
+        assert_eq!(ed.mode, ed.modes.len(), "stops at + New mode");
+        let chosen = ed
+            .lines()
+            .into_iter()
+            .filter(|l| l.highlight.is_some())
+            .count();
+        assert!(chosen >= 1, "the chosen line is in view");
+        // "+ New mode": the list of modes to start from.
+        ed.handle(EditorKey::Enter);
+        ed.wheel_local(300.0, 60.0, 4);
+        assert_eq!(ed.page, Page::Source { pick: 4 });
     }
 
     #[test]

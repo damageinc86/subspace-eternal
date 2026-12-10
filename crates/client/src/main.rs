@@ -1891,6 +1891,12 @@ fn mode_editor_input(
             return Outcome::Close;
         }
     }
+    // The mouse wheel moves through the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        let (x, y) = view::ui_mouse();
+        ed.wheel(x, y, if wheel < 0.0 { 3 } else { -3 });
+    }
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = view::ui_mouse();
         if let Some(hit) = ed.hit(x, y) {
