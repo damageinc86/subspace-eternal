@@ -1425,6 +1425,10 @@ Spec: `docs/superpowers/specs/2026-12-09-add-zone-design.md`.
   "Redeploy" puts it back on Local Zones unchanged. Below: "Add Zone",
   then "Zone name" and the name being typed. Exporting or redeploying a
   removed zone puts it back on the list.
+- Welcome message (owner, 2026-12-09): the built-in zones greet with
+  "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat."
+  each time they're entered; zones the player made say nothing until
+  they set a welcome message (a setting still to come).
 - `SSR_ADD_ZONE=1` / `=demo` opens the window (screenshots).
 
 ## Mouse wheel in every menu (owner, 2026-12-09)

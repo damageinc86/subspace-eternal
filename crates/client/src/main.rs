@@ -441,11 +441,7 @@ async fn main() {
     );
     menu.state.zones = zone_entries(&zones);
     let mut chat = chat::Chat::default();
-    chat.add(
-        chat::Kind::Arena,
-        "",
-        "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat.",
-    );
+
     // Developer options for screenshots: SSR_CHAT="line|line" sends lines,
     // SSR_TYPING="text" leaves text on the input line.
     for line in std::env::var("SSR_CHAT")
@@ -537,6 +533,13 @@ async fn main() {
             Screen::Hangar(Box::new(h))
         }
     };
+    // Starting straight in a zone (developer options): its greeting.
+    // Otherwise each zone greets when it's entered.
+    if matches!(screen, Screen::Playing) && ship_editor.is_none() {
+        if let Some(w) = welcome_for(&zones, zone_index) {
+            chat.add(chat::Kind::Arena, "", w);
+        }
+    }
     menu.open = dev.menu;
     // SSR_HANGAR_BAR=1 opens the hangar bar's Zones menu (screenshots).
     if std::env::var("SSR_HANGAR_BAR").is_ok() {
@@ -1160,6 +1163,13 @@ async fn main() {
                             ui::BarMode::Game
                         });
                         next = Some(Screen::Playing);
+                        // The built-in zones greet; the player's own zones
+                        // say nothing until they set a welcome message.
+                        if ship_editor.is_none() {
+                            if let Some(w) = welcome_for(&zones, zone_index) {
+                                chat.add(chat::Kind::Arena, "", w);
+                            }
+                        }
                         sounds.hold(sound::Sfx::Thrust, false);
                     }
                     view::ui_layer();
@@ -2422,6 +2432,23 @@ fn zone_index_of(
         .unwrap_or_else(|| old.min(zones.len().saturating_sub(1)))
 }
 
+/// The built-in zones' greeting (owner, 2026-12-09).
+const WELCOME: &str = "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat.";
+
+/// The greeting on entering zone `i`: the built-in zones greet; zones the
+/// player made say nothing until they set a welcome message (a setting
+/// still to come, owner 2026-12-09).
+fn welcome_for(
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    i: usize,
+) -> Option<&'static str> {
+    let (key, _) = zones.get(i)?;
+    zonecrate::BUILTIN_ARENAS
+        .iter()
+        .any(|(k, _)| k == key)
+        .then_some(WELCOME)
+}
+
 /// "Remove Zone" answered Yes: take zone `i` off the list (its file
 /// stays; Add Zone can put it back).
 fn remove_zone(i: usize, zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) {
@@ -3393,6 +3420,20 @@ mod tests {
 
     fn plain_game(lib: &library::Library) -> Game {
         new_game(&zone_crates(lib), 0, 0, lib, ShipKind::Warbird, None)
+    }
+
+    #[test]
+    fn only_built_in_zones_greet() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 2), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 9), None);
+        assert_eq!(
+            WELCOME,
+            "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat."
+        );
     }
 
     #[test]
