@@ -35,6 +35,7 @@ pub mod greens;
 pub mod map;
 pub mod player;
 pub mod prize;
+pub mod region;
 pub mod rng;
 pub mod settings;
 pub mod ship;

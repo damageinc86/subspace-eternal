@@ -138,6 +138,26 @@ pub enum Event {
     },
     /// Nobody won in `FlagResetDelay`: the game starts again.
     FlagGameReset,
+    /// `player`'s ship is now in map region `region` (an index into the
+    /// map's regions), seen at a region check.
+    RegionEntered {
+        player: u16,
+        region: u16,
+    },
+    /// `player`'s ship left map region `region` (or died, spectated or
+    /// left the arena while in it).
+    RegionLeft {
+        player: u16,
+        region: u16,
+    },
+    /// A region's auto-warp sends `player` to another arena of the zone, to
+    /// tile (`x`, `y`) there (negative: keep that coordinate).
+    ArenaWarp {
+        player: u16,
+        arena: String,
+        x: i16,
+        y: i16,
+    },
     PrizeTaken {
         player: u16,
         prize: Prize,
@@ -168,6 +188,8 @@ pub struct World {
     pub tick: u32,
     /// What happened during the last tick.
     pub events: Vec<Event>,
+    /// Each player's map regions (index = player id).
+    pub regions: Vec<crate::region::PlayerRegions>,
 }
 
 impl World {
@@ -186,6 +208,7 @@ impl World {
             doors: crate::doors::Doors::default(),
             tick: 0,
             events: Vec::new(),
+            regions: Vec::new(),
         }
     }
 
@@ -270,6 +293,10 @@ impl World {
             Some(i) => self.players[i] = p,
             None => self.players.push(p),
         }
+        if self.regions.len() < self.players.len() {
+            self.regions.resize(self.players.len(), Default::default());
+        }
+        self.regions[id as usize] = Default::default();
         id
     }
 
@@ -284,6 +311,7 @@ impl World {
         self.drop_flags(i, false);
         self.weapons.clear_owner(id);
         self.unlink(id);
+        self.clear_regions(id);
         let p = &mut self.players[i];
         p.in_game = false;
         p.enter_delay = 0;
@@ -303,6 +331,7 @@ impl World {
         self.drop_flags(id as usize, false);
         self.weapons.clear_owner(id);
         self.unlink(id);
+        self.clear_regions(id);
         self.players[id as usize].change_ship(kind);
     }
 
@@ -318,6 +347,7 @@ impl World {
         self.drop_flags(i, false);
         self.weapons.clear_owner(id);
         self.unlink(id);
+        self.clear_regions(id);
         let p = &mut self.players[i];
         p.frequency = frequency;
         let kind = p.kind;
@@ -396,6 +426,7 @@ impl World {
             self.drop_flags(i, false);
             self.weapons.clear_owner(id);
             self.unlink(id);
+            self.clear_regions(id);
             let spec = self.arena.spectator_frequency;
             let p = &mut self.players[i];
             p.in_game = false;
@@ -487,6 +518,9 @@ impl World {
                 self.events.push(Event::Warped { player: i as u16 });
             }
         }
+
+        // Map regions, every `RegionCheckInterval` ticks.
+        self.update_regions();
 
         // Turrets sit on their carriers.
         self.place_turrets();
@@ -623,6 +657,104 @@ impl World {
 
         // 6. The flag game.
         self.flag_tick();
+    }
+
+    /// Check which regions each ship is in (ASSS `update_regions`, every
+    /// `Misc:RegionCheckInterval` ticks): leave and enter events, auto-warps
+    /// (`autowarp.c`), and the region settings in force on each ship.
+    fn update_regions(&mut self) {
+        if self.map.regions().is_empty()
+            || !self
+                .tick
+                .is_multiple_of(self.arena.region_check_interval.max(1))
+        {
+            return;
+        }
+        if self.regions.len() < self.players.len() {
+            self.regions.resize(self.players.len(), Default::default());
+        }
+        let elvl = self.map.elvl.clone();
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if !p.in_game || p.left || p.spectating || p.is_dead() {
+                continue;
+            }
+            let id = i as u16;
+            let (tx, ty) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+            let now = elvl.regions_at(tx, ty);
+            let before = std::mem::take(&mut self.regions[i].inside);
+            for &r in before.iter().filter(|r| !now.contains(r)) {
+                self.events.push(Event::RegionLeft {
+                    player: id,
+                    region: r,
+                });
+            }
+            let entered: Vec<u16> = now
+                .iter()
+                .copied()
+                .filter(|r| !before.contains(r))
+                .collect();
+            self.set_region_effects(i, now);
+            for r in entered {
+                self.events.push(Event::RegionEntered {
+                    player: id,
+                    region: r,
+                });
+                let Some(aw) = elvl.regions[r as usize].autowarp.clone() else {
+                    continue;
+                };
+                match aw.arena {
+                    Some(arena) => self.events.push(Event::ArenaWarp {
+                        player: id,
+                        arena,
+                        x: aw.x,
+                        y: aw.y,
+                    }),
+                    None => {
+                        let s = &self.players[i].ship;
+                        let (cx, cy) = (s.x / UNITS_PER_TILE, s.y / UNITS_PER_TILE);
+                        let x = if aw.x < 0 { cx } else { aw.x as i64 };
+                        let y = if aw.y < 0 { cy } else { aw.y as i64 };
+                        self.warp_to_tile(id, x.clamp(0, 1023), y.clamp(0, 1023), false);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Player `i` is in regions `inside`: the settings of all of them act
+    /// on him.
+    fn set_region_effects(&mut self, i: usize, inside: Vec<u16>) {
+        let regions = self.map.regions();
+        let any =
+            |f: fn(&crate::elvl::Region) -> bool| inside.iter().any(|&r| f(&regions[r as usize]));
+        let no_antiwarp = any(|r| r.no_antiwarp);
+        let no_weapons = any(|r| r.no_weapons);
+        let no_recv_antiwarp = any(|r| r.no_recv_antiwarp);
+        let shielded = any(|r| r.no_recv_weapons);
+        let tick = self.tick;
+        let pr = &mut self.regions[i];
+        pr.no_antiwarp = no_antiwarp;
+        pr.no_weapons = no_weapons;
+        pr.no_recv_antiwarp = no_recv_antiwarp;
+        pr.set_shielded(shielded, tick);
+        pr.inside = inside;
+    }
+
+    /// Player `id` is out of every region (died, spectated, changed ship or
+    /// team, or left the arena): leave events, and no region settings.
+    pub(crate) fn clear_regions(&mut self, id: u16) {
+        let i = id as usize;
+        if i >= self.regions.len() {
+            return;
+        }
+        for r in std::mem::take(&mut self.regions[i].inside) {
+            self.events.push(Event::RegionLeft {
+                player: id,
+                region: r,
+            });
+        }
+        self.set_region_effects(i, Vec::new());
     }
 
     fn targets(&self) -> Vec<Target> {
@@ -987,6 +1119,7 @@ impl World {
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
         self.flags_on_death(i, killer);
         self.unlink(i as u16);
+        self.clear_regions(i as u16);
         let p = &mut self.players[i];
         p.kill(&arena);
         let (x, y, moving) = (p.ship.x, p.ship.y, p.ship.vx != 0 || p.ship.vy != 0);

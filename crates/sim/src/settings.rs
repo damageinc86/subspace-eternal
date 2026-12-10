@@ -438,6 +438,9 @@ pub struct ArenaSettings {
     /// `Team:DesiredTeams` (ASSS `freqman.c`, default 2): the teams a
     /// player leaving spectator mode is put on, the emptiest first.
     pub desired_teams: u16,
+    /// `Misc:RegionCheckInterval` (ASSS `game.c`, default 100): ticks
+    /// between checks of which map regions each ship is in.
+    pub region_check_interval: u32,
 }
 
 /// `[Flag]` settings. The game-side ones as ASSS `clientset.def`; the
@@ -757,6 +760,10 @@ impl ArenaSettings {
                 .number("Team", "DesiredTeams")
                 .filter(|t| (0..=10000).contains(t))
                 .unwrap_or(2) as u16,
+            region_check_interval: cfg
+                .number("Misc", "RegionCheckInterval")
+                .unwrap_or(100)
+                .clamp(1, u32::MAX as i64) as u32,
         }
     }
 
