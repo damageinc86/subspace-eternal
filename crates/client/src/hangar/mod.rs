@@ -59,6 +59,8 @@ pub struct HangarInput {
     pub bar_mouse: Option<Action>,
     /// A click on a line of the open panel.
     pub panel_line: Option<usize>,
+    /// Mouse wheel lines this frame (down positive).
+    pub wheel: i32,
     /// The flying keys (the player's own bindings).
     pub ship: Input,
     /// The mouse in HUD pixels (for the station labels).
@@ -82,6 +84,7 @@ impl Default for HangarInput {
             click: false,
             bar_mouse: None,
             panel_line: None,
+            wheel: 0,
             ship: Input::NONE,
             ui_mouse: None,
             screen: (1920.0, 1080.0),
@@ -456,6 +459,9 @@ impl Hangar {
         }
         // An open window takes the keys.
         if let Some(panel) = &mut self.panel {
+            if input.wheel != 0 {
+                panel.wheel(input.wheel);
+            }
             let result = match input.panel_line {
                 Some(line) => panel.click_line(line),
                 None => panel.update(k),

@@ -169,6 +169,8 @@ pub enum Action {
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 const SHIP_LINES: usize = 11;
+/// Zone-list lines that fit in the Zones frame (y 44 to 332 of its art).
+pub const ZONE_ROWS: usize = 24;
 
 /// The menu keys this frame (keyboard or gamepad).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,6 +302,9 @@ pub struct BarState {
     /// The zone list's Local Zones and whether the group is open.
     pub zones: Vec<ZoneEntry>,
     pub zones_open: bool,
+    /// The first zone-list line shown (the list scrolls past
+    /// [`ZONE_ROWS`]).
+    pub zone_scroll: usize,
     pub mode: BarMode,
     /// A button kept lit while its window shows (the hangar's Local VS.).
     pub held: Option<Menu>,
@@ -324,8 +329,42 @@ impl BarState {
             zone_line: 1,
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
             zones_open: true,
+            zone_scroll: 0,
             mode,
             held: None,
+        }
+    }
+
+    /// The zone-list lines in view, by index into [`Self::zone_rows`].
+    pub fn visible_zone_rows(&self) -> std::ops::Range<usize> {
+        let n = self.zone_rows().len();
+        self.zone_scroll..(self.zone_scroll + ZONE_ROWS).min(n)
+    }
+
+    /// Keep the chosen zone line in view.
+    fn follow_zone_line(&mut self) {
+        let n = self.zone_rows().len();
+        if self.zone_line < self.zone_scroll {
+            self.zone_scroll = self.zone_line;
+        } else if self.zone_line >= self.zone_scroll + ZONE_ROWS {
+            self.zone_scroll = self.zone_line + 1 - ZONE_ROWS;
+        }
+        self.zone_scroll = self.zone_scroll.min(n.saturating_sub(ZONE_ROWS));
+    }
+
+    /// The mouse wheel over an open list moves its chosen line `rows` down
+    /// (negative: up), as the arrow keys do (owner, 2026-12-09: every list
+    /// scrolls with the wheel).
+    pub fn wheel(&mut self, rows: i32) {
+        let step =
+            |line: usize, n: usize| (line as i64 + rows as i64).clamp(0, n as i64 - 1) as usize;
+        match self.open {
+            Some(Menu::Zones) => {
+                self.zone_line = step(self.zone_line, self.zone_rows().len());
+                self.follow_zone_line();
+            }
+            Some(Menu::Ships) => self.ship_line = step(self.ship_line, SHIP_LINES),
+            _ => {}
         }
     }
 
@@ -345,6 +384,7 @@ impl BarState {
             ZoneRow::Group => {
                 self.zones_open = !self.zones_open;
                 self.zone_line = 0;
+                self.zone_scroll = 0;
                 None
             }
             ZoneRow::Zone(i) => {
@@ -456,6 +496,7 @@ impl BarState {
                 if k.down {
                     self.zone_line = (self.zone_line + 1).min(rows - 1);
                 }
+                self.follow_zone_line();
                 if k.enter {
                     // Folding the group (or a zone that can't be entered)
                     // keeps the list open.
@@ -554,7 +595,8 @@ impl MenuBar {
         Rect::new(b.x, b.y + b.h - slot.popup_height, b.w, slot.popup_height)
     }
 
-    /// Where zone line `i` sits in the open Zones list.
+    /// Where zone line `i` sits in the open Zones list (scrolled; only the
+    /// lines in [`BarState::visible_zone_rows`] are on screen).
     fn zone_line_rect(&self, i: usize) -> Rect {
         let slot = slots(self.mode)
             .iter()
@@ -563,7 +605,7 @@ impl MenuBar {
         let r = self.popup_rect(slot);
         Rect::new(
             r.x + 8.0,
-            r.y + 44.0 + i as f32 * BitmapFont::H,
+            r.y + 44.0 + (i as f32 - self.zone_scroll as f32) * BitmapFont::H,
             360.0,
             BitmapFont::H,
         )
@@ -658,6 +700,10 @@ impl MenuBar {
     /// Mouse clicks on the bar and its open pop-up.
     pub fn mouse(&mut self) -> Option<Action> {
         let mut action = None;
+        let dy = mouse_wheel().1;
+        if dy != 0.0 {
+            self.state.wheel(if dy > 0.0 { -1 } else { 1 });
+        }
         if is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = view::ui_mouse();
             let p = vec2(mx, my);
@@ -683,7 +729,10 @@ impl MenuBar {
                 // click) enters the zone.
                 let now = get_time();
                 let rows = self.state.zone_rows();
-                if let Some(i) = (0..rows.len()).find(|&i| self.zone_line_rect(i).contains(p)) {
+                if let Some(i) = self
+                    .visible_zone_rows()
+                    .find(|&i| self.zone_line_rect(i).contains(p))
+                {
                     self.zone_line = i;
                     if rows[i] == ZoneRow::Group {
                         // One click folds or opens the group.
@@ -786,7 +835,9 @@ impl MenuBar {
             // mockup's sample zones were taken out of the picture, keeping
             // its shaded lines, owner 2026-11-28). Double-click or Enter
             // enters a zone.
-            for (i, row) in self.zone_rows().into_iter().enumerate() {
+            let rows = self.zone_rows();
+            for i in self.visible_zone_rows() {
+                let row = rows[i];
                 let lr = self.zone_line_rect(i);
                 let lit = i == self.zone_line;
                 if lit {
@@ -1022,6 +1073,51 @@ mod tests {
                 problem: Some("map \"x\" is missing".into()),
             },
         ];
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_through_a_long_zone_list() {
+        let mut b = BarState::new(BarMode::Game);
+        b.zones = (0..40)
+            .map(|i| ZoneEntry::ok(&format!("Zone {i}")))
+            .collect();
+        b.open = Some(Menu::Zones);
+        b.zone_line = 0;
+        assert_eq!(b.visible_zone_rows(), 0..ZONE_ROWS);
+        for _ in 0..30 {
+            b.wheel(1);
+        }
+        assert_eq!(b.zone_line, 30);
+        assert_eq!(
+            b.visible_zone_rows(),
+            7..7 + ZONE_ROWS,
+            "line 30 at the bottom"
+        );
+        b.wheel(50);
+        assert_eq!(b.zone_line, 40, "stops at the last zone");
+        assert_eq!(b.visible_zone_rows(), 41 - ZONE_ROWS..41);
+        b.wheel(-60);
+        assert_eq!((b.zone_line, b.visible_zone_rows().start), (0, 0));
+        // The arrow keys scroll the same way.
+        for _ in 0..25 {
+            b.keys(MenuKeys {
+                down: true,
+                ..Default::default()
+            });
+        }
+        assert_eq!(b.visible_zone_rows(), 2..2 + ZONE_ROWS);
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_the_ships_line() {
+        let mut b = BarState::new(BarMode::Game);
+        b.open = Some(Menu::Ships);
+        b.wheel(2);
+        assert_eq!(b.ship_line, 2);
+        b.wheel(-5);
+        assert_eq!(b.ship_line, 0);
+        b.wheel(99);
+        assert_eq!(b.ship_line, SHIP_LINES - 1);
     }
 
     #[test]

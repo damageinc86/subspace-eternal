@@ -1384,6 +1384,18 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
   N-1 (owner tested `CarryFlags=1` for unlimited).
 
+## Mouse wheel in every menu (owner, 2026-12-09)
+
+"Every menu we have in the entire game should have mouse wheel scroll
+enabled to move up and down lists of anything." Done for: the menu bar's
+Zones list (24 lines show, the rest scroll) and Ships list, the hangar
+stations' lists (Engineering...), the Settings window's left list and
+right pane, Zone Admin's bot list, the ship settings picker, the settings
+panel, the Bot editor, the Game mode editor, the arena builder's columns,
+and the banner, ship set, graphics and sound pack pickers. Lists that
+choose a line move the chosen line (as the arrow keys); long lists scroll
+3 lines a notch. New lists get it from the start (CLAUDE.md).
+
 ## Top-right display and the Game mode details button (owner, 2026-12-09)
 
 - `disp.bm2` sits flush right under the energy number in every game

@@ -901,6 +901,11 @@ async fn main() {
                         screen: (screen_width(), screen_height()),
                         ui_scale: view::ui_scale(),
                         busy: settings_was_open,
+                        wheel: match mouse_wheel().1 {
+                            y if y > 0.0 && !settings_was_open => -1,
+                            y if y < 0.0 && !settings_was_open => 1,
+                            _ => 0,
+                        },
                         bar_step,
                         click,
                         bar_mouse: if settings_was_open {

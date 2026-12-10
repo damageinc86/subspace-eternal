@@ -1156,5 +1156,9 @@ Open questions:
 - Top-right display (`disp.bm2` + blue/green/red LED digits) and the
   Game mode details button moved right of the energy bar (DESIGN "Top-right
   display"). KOTH and modules later; spinning shield left alone (owner).
-- Still to do: wheel scrolling in the Zones menu popup; push for a test
-  build when the owner asks.
+- Mouse wheel sweep finished: Zones and Ships lists on the menu bar, the
+  hangar station lists, the Settings window's left list (DESIGN "Mouse
+  wheel in every menu"); the rule is in CLAUDE.md. Bolder blue/green LEDs;
+  arena builder window 75 % of the screen.
+- Next: whatever the owner picks; open ideas: King of the Hill as a
+  module, ASSS-style modules on the server, bots for arenas.

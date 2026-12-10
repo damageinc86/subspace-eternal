@@ -97,6 +97,19 @@ impl Panel {
         }
     }
 
+    /// The mouse wheel moves a station's chosen line `rows` down
+    /// (negative: up), as the arrow keys do (owner, 2026-12-09).
+    pub fn wheel(&mut self, rows: i32) {
+        if let Panel::Station { index, line, soon } = self {
+            let n = station_entries(*index).len() as i64;
+            let to = (*line as i64 + rows as i64).clamp(0, n - 1) as usize;
+            if to != *line {
+                *line = to;
+                *soon = false;
+            }
+        }
+    }
+
     /// One frame of keys.
     pub fn update(&mut self, k: &MenuKeys) -> PanelResult {
         if k.menu || k.back {
@@ -411,5 +424,24 @@ mod tests {
             Panel::LocalVs.update(&keys(|k| k.back = true)),
             PanelResult::Close
         );
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_a_station_list() {
+        let mut p = Panel::station(0);
+        p.wheel(3);
+        assert_eq!(
+            p,
+            Panel::Station {
+                index: 0,
+                line: 3,
+                soon: false
+            }
+        );
+        p.wheel(-9);
+        assert!(matches!(p, Panel::Station { line: 0, .. }));
+        p.wheel(99);
+        let n = station_entries(0).len();
+        assert!(matches!(p, Panel::Station { line, .. } if line == n - 1));
     }
 }
