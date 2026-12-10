@@ -17,7 +17,9 @@ pub fn lines(game: &Game) -> Vec<String> {
         format!("# {}", game.zone_name()),
         format!("Game mode: {}", game.mode_info.name),
     ];
-    if let Some((_, c)) = &game.zone {
+    if let Some(z) = &game.zone_arenas {
+        out.push(format!("Arena: {}", z.zone.arenas[z.current].name));
+    } else if let Some((_, c)) = &game.zone {
         out.push(format!("Map: {}   Ship settings: {}", c.map, c.ships));
     }
     out.push(game.mode.status());
@@ -120,6 +122,24 @@ mod tests {
             b.x + b.w <= 1024.0 - 4.0 * 16.0,
             "clear of the energy number"
         );
+    }
+
+    #[test]
+    fn details_name_the_arena() {
+        use crate::zonecrate::{read_zone, write_zone, ArenaSource, ZoneArena};
+        let lib = crate::library::Library::builtin();
+        let c = read_zone(&write_zone(
+            "My zone",
+            &[ZoneArena {
+                name: "SVS".into(),
+                source: ArenaSource::Builtin("svs".into()),
+            }],
+        ))
+        .unwrap();
+        let g = Game::from_crate("z", &c, &lib, ShipKind::Warbird, None).unwrap();
+        let l = lines(&g);
+        assert_eq!(l[0], "# My zone");
+        assert_eq!(l[2], "Arena: SVS");
     }
 
     #[test]

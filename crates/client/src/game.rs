@@ -32,6 +32,17 @@ pub fn led_digits(n: u32, count: u32) -> Vec<u32> {
     (0..count).rev().map(|i| n / 10u32.pow(i) % 10).collect()
 }
 
+/// The zone of several arenas a game is in, and the arena.
+#[allow(dead_code)] // used from task 4
+#[derive(Clone, Debug)]
+pub struct ZoneArenas {
+    /// The zone's crate file name (its key in the library).
+    pub file: String,
+    pub zone: crate::zonecrate::ZoneCrate,
+    /// The arena we're in (index in `zone.arenas`; 0 is the main arena).
+    pub current: usize,
+}
+
 /// The local game: one arena ([`World`]) with our player in it, stepped at
 /// exactly 100 ticks per second.
 pub struct Game {
@@ -59,8 +70,13 @@ pub struct Game {
     pub mode_info: modes::Mode,
     pub mode: modes::Runner,
     pub mode_out: Vec<modes::Out>,
-    /// The zone crate this game came from and its file name, if any.
+    /// The zone crate this game came from and its file name, if any (in
+    /// a built-in arena of a zone of several arenas: that built-in crate).
     pub zone: Option<(String, crate::zonecrate::ZoneCrate)>,
+    /// A zone of several arenas: the zone and which arena we're in.
+    pub zone_arenas: Option<ZoneArenas>,
+    /// In a pack arena of such a zone: the pack (map, pictures).
+    pub carried: Option<Box<crate::arena_builder::Start>>,
     /// While spectating: the player we watch (chosen with Tab from the
     /// roster's tick), whose view the screen, radar and sounds use.
     pub watched: Option<u16>,
@@ -103,6 +119,9 @@ impl Game {
         kind: ShipKind,
         near: Option<(i64, i64)>,
     ) -> Result<Self, String> {
+        if !c.arenas.is_empty() {
+            return Self::from_zone_arena(file, c, 0, lib, kind);
+        }
         crate::zonecrate::check(c, lib)?;
         let map = TileMap::from_lvl(&lib.maps[&c.map])
             .map_err(|_| format!("map \"{}\" can't be read", c.map))?;
@@ -147,8 +166,71 @@ impl Game {
         Ok(g)
     }
 
+    /// Enter arena `i` of zone `c` (a zone of several arenas, file name
+    /// `file`): a built-in arena as its built-in zone plays (bots too), a
+    /// pack as the arena builder plays it.
+    pub fn from_zone_arena(
+        file: &str,
+        c: &crate::zonecrate::ZoneCrate,
+        i: usize,
+        lib: &crate::library::Library,
+        kind: ShipKind,
+    ) -> Result<Self, String> {
+        use crate::zonecrate::ArenaSource;
+        let a = c
+            .arenas
+            .get(i)
+            .ok_or_else(|| format!("{} has no arena {i}", c.name))?;
+        let fail = |e: String| format!("arena \"{}\": {e}", a.name);
+        let mut g = match &a.source {
+            ArenaSource::Builtin(key) => {
+                let text = lib
+                    .crates
+                    .get(key)
+                    .ok_or_else(|| fail("it isn't built into this game".into()))?;
+                let b = crate::zonecrate::parse(text).map_err(fail)?;
+                Self::from_crate(key, &b, lib, kind, None).map_err(fail)?
+            }
+            ArenaSource::Pack(bytes) => {
+                let start = crate::arena_builder::start_from_bytes(bytes, None).map_err(fail)?;
+                let (mut g, warnings) = Self::arena(&start, kind).map_err(fail)?;
+                g.bot_notices.extend(warnings);
+                g.carried = Some(Box::new(start));
+                g
+            }
+        };
+        g.zone_arenas = Some(ZoneArenas {
+            file: file.to_owned(),
+            zone: c.clone(),
+            current: i,
+        });
+        Ok(g)
+    }
+
+    /// The arenas of the zone of several arenas we're in (main first);
+    /// empty in other zones.
+    #[allow(dead_code)] // used from task 4
+    pub fn arena_names(&self) -> Vec<String> {
+        self.zone_arenas
+            .iter()
+            .flat_map(|z| z.zone.arenas.iter().map(|a| a.name.clone()))
+            .collect()
+    }
+
+    /// The arena of this zone called `name` (ignoring case), for `?go`.
+    #[allow(dead_code)] // used from task 4
+    pub fn find_arena(&self, name: &str) -> Option<usize> {
+        let name = name.trim().to_lowercase();
+        self.arena_names()
+            .iter()
+            .position(|a| a.to_lowercase() == name)
+    }
+
     /// The zone's name (its crate's), or the test zone's.
     pub fn zone_name(&self) -> &str {
+        if let Some(z) = &self.zone_arenas {
+            return &z.zone.name;
+        }
         self.zone
             .as_ref()
             .map_or("Local test zone (SVS)", |(_, c)| c.name.as_str())
@@ -156,6 +238,9 @@ impl Game {
 
     /// Save the bot lineup and admins into the zone's crate file.
     pub fn save_lineup(&mut self) -> Result<(), String> {
+        if self.zone_arenas.is_some() {
+            return Err("Saving bots isn't available for zones of several arenas yet.".into());
+        }
         let mut text = crate::bot_files::zone_text(&self.bots.lineup, &self.permissions);
         if let Some(s) = &self.spawn_override {
             text += &crate::bot_files::spawn_text(s);
@@ -197,6 +282,8 @@ impl Game {
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
             zone: None,
+            zone_arenas: None,
+            carried: None,
             watched: None,
             spawn_override: None,
             scripted: Vec::new(),
@@ -1432,6 +1519,63 @@ mod tests {
         assert!(
             (x - 300).abs() <= 6 && (y - 600).abs() <= 6,
             "at ({x}, {y})"
+        );
+    }
+
+    fn arena_zone() -> crate::zonecrate::ZoneCrate {
+        use crate::zonecrate::{read_zone, write_zone, ArenaSource, ZoneArena};
+        let arenas = [
+            ZoneArena {
+                name: "SVS".into(),
+                source: ArenaSource::Builtin("svs".into()),
+            },
+            ZoneArena {
+                name: "Mine".into(),
+                source: ArenaSource::Pack(crate::arena_builder::pack::sample_bytes("Mine")),
+            },
+        ];
+        read_zone(&write_zone("My zone", &arenas)).unwrap()
+    }
+
+    #[test]
+    fn entering_each_arena_of_a_zone() {
+        let lib = crate::library::Library::builtin();
+        let c = arena_zone();
+        let main = Game::from_crate("my zone", &c, &lib, ShipKind::Warbird, None).unwrap();
+        let za = main.zone_arenas.as_ref().unwrap();
+        assert_eq!((za.file.as_str(), za.current), ("my zone", 0));
+        assert!(main.carried.is_none());
+        assert_eq!(
+            main.mode_info.name,
+            lib.mode("none").unwrap().name,
+            "the SVS zone's mode"
+        );
+        assert_eq!(main.zone_name(), "My zone");
+        let sub = Game::from_zone_arena("my zone", &c, 1, &lib, ShipKind::Warbird).unwrap();
+        assert_eq!(sub.zone_arenas.as_ref().unwrap().current, 1);
+        assert_eq!(sub.carried.as_ref().unwrap().mode_name, "vie-flags.mode");
+        assert_eq!(sub.mode_info.name, lib.mode("vie-flags").unwrap().name);
+        assert_eq!(sub.arena_names(), ["SVS", "Mine"]);
+        assert!(Game::from_zone_arena("my zone", &c, 2, &lib, ShipKind::Warbird).is_err());
+    }
+
+    #[test]
+    fn find_arena_ignores_case() {
+        let lib = crate::library::Library::builtin();
+        let g = Game::from_crate("z", &arena_zone(), &lib, ShipKind::Warbird, None).unwrap();
+        assert_eq!(g.find_arena("mINE"), Some(1));
+        assert_eq!(g.find_arena("svs"), Some(0));
+        assert_eq!(g.find_arena("min"), None);
+        assert_eq!(svs_game().find_arena("svs"), None, "not an arena zone");
+    }
+
+    #[test]
+    fn arena_zones_dont_save_lineups() {
+        let lib = crate::library::Library::builtin();
+        let mut g = Game::from_crate("z", &arena_zone(), &lib, ShipKind::Warbird, None).unwrap();
+        assert_eq!(
+            g.save_lineup(),
+            Err("Saving bots isn't available for zones of several arenas yet.".into())
         );
     }
 
