@@ -1955,6 +1955,11 @@ fn bot_editor_keys(
             ed.type_char(c);
         }
     }
+    // The mouse wheel scrolls the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        ed.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
+    }
     if pressed(KeyCode::Backspace) {
         ed.backspace();
     }
