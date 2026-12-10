@@ -425,6 +425,10 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, 0, &library, kind, dev.start);
+    // Where a region's auto-warp puts us in the arena it sends us to.
+    let mut arena_warp_spot: Option<(i16, i16)> = None;
+    // Developer option: draw the map's regions.
+    let show_regions = std::env::var_os("SSR_SHOW_REGIONS").is_some();
     // The zone's tileset (a pack arena carries its own map).
     if let Some(start) = &game.carried {
         tiles_tex = texture(&art::tileset_for(&start.map));
@@ -1135,6 +1139,18 @@ async fn main() {
                                 None,
                             ),
                         };
+                        if let Some((x, y)) = arena_warp_spot.take() {
+                            let s = *game.ship();
+                            let tx = if x < 0 { s.x / 16_000 } else { x as i64 };
+                            let ty = if y < 0 { s.y / 16_000 } else { y as i64 };
+                            let me = game.me;
+                            game.world.warp_to_tile(
+                                me,
+                                tx.clamp(0, 1023),
+                                ty.clamp(0, 1023),
+                                false,
+                            );
+                        }
                         // The zone's own tileset and radar picture (the
                         // editor's arena carries its own tileset).
                         let bytes = match &game.zone {
@@ -1386,6 +1402,20 @@ async fn main() {
             ed.targets.before_frame(&mut game);
         }
         let ticks = game.advance(dt, input, pressed);
+        // A region's auto-warp to another arena of this zone: go there, as
+        // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
+        if let Some((name, x, y)) = game.pending_arena_warp.take() {
+            match game.find_arena(&name) {
+                Some(i) => {
+                    arena_warp_spot = Some((x, y));
+                    screen =
+                        Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
+                }
+                None => freeze_log::event(format_args!(
+                    "region arena-warp to {name} ignored: no such arena in this zone"
+                )),
+            }
+        }
         if let Some(ed) = ship_editor.as_mut().and_then(Editor::ship) {
             ed.targets.after_frame(&mut game);
         }
@@ -1514,6 +1544,9 @@ async fn main() {
             draw_stars(cam);
         }
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        if show_regions {
+            draw_regions(game.map(), cam);
+        }
         // Settings > Video > Light effects: walls lit by weapons and effects.
         let light_strength = if show_graphics {
             options.lighting as f32 / 100.0
@@ -2838,6 +2871,31 @@ fn visible_tiles(
         tx0..=tx0 + (sw / 16.0) as i64 + 1 + 2 * extra,
         ty0..=ty0 + (sh / 16.0) as i64 + 1 + 2 * extra,
     )
+}
+
+/// Developer option `SSR_SHOW_REGIONS`: each map region's tiles tinted
+/// with its map editor colour (magenta without one), its name at its first
+/// tile. Players never see regions (Continuum doesn't draw them).
+fn draw_regions(map: &TileMap, cam: (f32, f32)) {
+    let (w, h) = (view::world_w(), view::world_h());
+    for r in map.regions() {
+        let [cr, cg, cb] = r.color.unwrap_or([255, 0, 255]);
+        let colour = Color::from_rgba(cr, cg, cb, 90);
+        for s in &r.spans {
+            let (x0, y) = to_screen(cam, s.x0 as f32 * 16.0, s.y as f32 * 16.0);
+            let width = (s.x1 - s.x0 + 1) as f32 * 16.0;
+            if y < -16.0 || y > h || x0 > w || x0 + width < 0.0 {
+                continue;
+            }
+            draw_rectangle(x0, y, width, 16.0, colour);
+        }
+        if let Some(s) = r.spans.first() {
+            let (x, y) = to_screen(cam, s.x0 as f32 * 16.0, s.y as f32 * 16.0);
+            if (-200.0..w).contains(&x) && (0.0..h + 16.0).contains(&y) {
+                draw_text(&r.name, x, y - 2.0, 16.0, WHITE);
+            }
+        }
+    }
 }
 
 fn draw_tiles(map: &TileMap, tiles: &Texture2D, cam: (f32, f32), layer: TileLayer) {
