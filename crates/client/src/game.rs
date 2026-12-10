@@ -33,7 +33,6 @@ pub fn led_digits(n: u32, count: u32) -> Vec<u32> {
 }
 
 /// The zone of several arenas a game is in, and the arena.
-#[allow(dead_code)] // used from task 4
 #[derive(Clone, Debug)]
 pub struct ZoneArenas {
     /// The zone's crate file name (its key in the library).
@@ -209,7 +208,6 @@ impl Game {
 
     /// The arenas of the zone of several arenas we're in (main first);
     /// empty in other zones.
-    #[allow(dead_code)] // used from task 4
     pub fn arena_names(&self) -> Vec<String> {
         self.zone_arenas
             .iter()
@@ -218,7 +216,6 @@ impl Game {
     }
 
     /// The arena of this zone called `name` (ignoring case), for `?go`.
-    #[allow(dead_code)] // used from task 4
     pub fn find_arena(&self, name: &str) -> Option<usize> {
         let name = name.trim().to_lowercase();
         self.arena_names()

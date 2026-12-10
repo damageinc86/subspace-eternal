@@ -29,7 +29,6 @@ pub struct ZoneCrate {
 }
 
 /// Where an arena of a zone comes from.
-#[allow(dead_code)] // wired in by plan tasks 4 and 6
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArenaSource {
     /// A built-in zone's arena (its crate's key: "svs", "trench").
@@ -47,7 +46,6 @@ pub struct ZoneArena {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-#[allow(dead_code)] // wired in by plan tasks 4 and 6
 pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "SVS"), ("trench", "Trench Wars")];
 
 /// Whether a crate file is a zone of several arenas (a zip) rather than
@@ -78,7 +76,6 @@ pub fn write_zone(name: &str, arenas: &[ZoneArena]) -> Vec<u8> {
 }
 
 /// Read a zone of several arenas (see [`write_zone`]).
-#[allow(dead_code)] // wired in by plan tasks 4 and 6
 pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
     let entries = crate::arena_builder::zip::read(bytes)?;
     let get = |name: &str| {

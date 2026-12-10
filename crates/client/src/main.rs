@@ -120,18 +120,33 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 /// The zone crates for the zone list: file name and the crate, or why it
 /// can't be entered. The SVS and Trench Wars crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
-    let mut files: Vec<&String> = lib.crates.keys().collect();
+    // Old text crates and zones of several arenas (Add Zone) together.
+    let mut files: Vec<(&String, bool)> = lib
+        .crates
+        .keys()
+        .map(|f| (f, false))
+        .chain(
+            lib.zone_files
+                .keys()
+                .filter(|f| !lib.crates.contains_key(*f))
+                .map(|f| (f, true)),
+        )
+        .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
         "trench" => 1,
         _ => 2,
     };
-    files.sort_by_key(|f| (rank(f), f.to_string()));
+    files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
         .into_iter()
-        .map(|f| {
-            let c = zonecrate::parse(&lib.crates[f])
-                .and_then(|c| zonecrate::check(&c, lib).map(|()| c));
+        .map(|(f, zip)| {
+            let c = if zip {
+                zonecrate::read_zone(&lib.zone_files[f])
+            } else {
+                zonecrate::parse(&lib.crates[f])
+            }
+            .and_then(|c| zonecrate::check(&c, lib).map(|()| c));
             (f.clone(), c)
         })
         .collect()
@@ -155,13 +170,18 @@ fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec
 fn new_game(
     zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
     zone: usize,
+    arena: usize,
     lib: &library::Library,
     kind: ShipKind,
     start: Option<(i64, i64)>,
 ) -> Game {
     let built = zones.get(zone).and_then(|(file, c)| {
         let c = c.as_ref().ok()?;
-        Some(Game::from_crate(file, c, lib, kind, start))
+        Some(if c.arenas.is_empty() {
+            Game::from_crate(file, c, lib, kind, start)
+        } else {
+            Game::from_zone_arena(file, c, arena, lib, kind)
+        })
     });
     let mut game = match built {
         Some(Ok(g)) => g,
@@ -384,7 +404,7 @@ async fn main() {
         .filter(|&i| i < zones.len())
         .unwrap_or(0);
     let _ = map;
-    let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
+    let mut game = new_game(&zones, zone_index, 0, &library, kind, dev.start);
     if let Some((_, c)) = &game.zone {
         tiles_tex = texture(&art::tileset_for(&library.maps[&c.map]));
     }
@@ -985,6 +1005,9 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         ship_editor = None;
+                        // Each arena loads its own pictures (two arenas'
+                        // packs may share a name).
+                        hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
                         game = match (j.ship_settings_file(), arena_start) {
                             (_, Some(start)) => match Game::arena(&start, j.ship()) {
@@ -1000,7 +1023,14 @@ async fn main() {
                                 }
                                 Err(e) => {
                                     freeze_log::event(format_args!("ERROR arena builder: {e}"));
-                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                    new_game(
+                                        &zones,
+                                        zone_index,
+                                        j.arena_index(),
+                                        &library,
+                                        j.ship(),
+                                        None,
+                                    )
                                 }
                             },
                             (Some((name, file)), None) => match ship_editor::sets::read(file) {
@@ -1018,14 +1048,32 @@ async fn main() {
                                 }
                                 Err(e) => {
                                     freeze_log::event(format_args!("ERROR {e}"));
-                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                    new_game(
+                                        &zones,
+                                        zone_index,
+                                        j.arena_index(),
+                                        &library,
+                                        j.ship(),
+                                        None,
+                                    )
                                 }
                             },
-                            (None, None) => new_game(&zones, zone_index, &library, j.ship(), None),
+                            (None, None) => new_game(
+                                &zones,
+                                zone_index,
+                                j.arena_index(),
+                                &library,
+                                j.ship(),
+                                None,
+                            ),
                         };
                         // The zone's own tileset and radar picture (the
                         // editor's arena carries its own tileset).
                         let bytes = match &game.zone {
+                            // A pack arena of a zone carries its own map.
+                            _ if game.carried.is_some() => {
+                                game.carried.as_ref().map_or(MAP_BYTES, |c| &c.map[..])
+                            }
                             _ if matches!(ship_editor, Some(Editor::Ship(_))) => {
                                 ship_editor::arena_map::BYTES
                             }
@@ -1191,6 +1239,17 @@ async fn main() {
                 sounds.hold(sound::Sfx::Thrust, false);
                 screen = Screen::Joining(join::Join::local(game.kind(), zone), None);
             }
+            // An arena of this zone (Arenas menu): leave this one, enter it
+            // from a fresh start, as Continuum does.
+            Some(ui::Action::EnterArena(arena)) => {
+                let file = game.zone_arenas.as_ref().map_or("?", |z| z.file.as_str());
+                freeze_log::event(format_args!("entering arena {arena} of zone {file}"));
+                sounds.hold(sound::Sfx::Thrust, false);
+                screen = Screen::Joining(
+                    join::Join::local_arena(game.kind(), zone_index, arena),
+                    None,
+                );
+            }
             Some(ui::Action::OpenLocalVs) => {}
             None => {}
         }
@@ -1214,6 +1273,7 @@ async fn main() {
                 &mut options,
                 &mut screen,
                 &menu.state.zones,
+                zone_index,
             );
         }
 
@@ -1275,15 +1335,14 @@ async fn main() {
         if hud_pictures.name != game.mode_info.graphics {
             hud_pictures = hud_graphics::HudGraphics::none();
             if let Some(name) = game.mode_info.graphics.clone() {
-                let carried = match &ship_editor {
-                    Some(Editor::Arena(a)) => a
-                        .start
-                        .graphics
-                        .as_ref()
-                        .filter(|(n, _)| *n == name)
-                        .map(|(_, p)| p),
-                    _ => None,
+                let start = match &ship_editor {
+                    Some(Editor::Arena(a)) => Some(&a.start),
+                    _ => game.carried.as_deref(),
                 };
+                let carried = start
+                    .and_then(|s| s.graphics.as_ref())
+                    .filter(|(n, _)| *n == name)
+                    .map(|(_, p)| p);
                 match carried.map_or_else(|| library.pack(&name), Ok) {
                     Ok(files) => {
                         let (g, notices) = hud_graphics::HudGraphics::new(&name, files);
@@ -2168,6 +2227,7 @@ fn apply_command(
     options: &mut options::Options,
     screen: &mut Screen,
     zones: &[ui::ZoneEntry],
+    zone_index: usize,
 ) {
     use commands::Effect as E;
     let say = |chat: &mut chat::Chat, t: &str| chat.add(chat::Kind::Arena, "", t);
@@ -2214,9 +2274,18 @@ fn apply_command(
                 Err(e) => say(chat, &format!("Could not log: {e}")),
             }
         }
+        E::ListZones if game.zone_arenas.is_some() => say(chat, &arena_list_text(game)),
         E::ListZones => say(chat, &zone_list_text(zones)),
-        E::GoZone(name) => match find_zone(zones, &name) {
-            Some(i) => *screen = Screen::Joining(join::Join::local(game.kind(), i), None),
+        E::GoZone(name) => match go_target(game, zones, &name) {
+            Some(GoTo::Arena(i)) => {
+                *screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None)
+            }
+            Some(GoTo::Zone(i)) => {
+                *screen = Screen::Joining(join::Join::local(game.kind(), i), None)
+            }
+            None if game.zone_arenas.is_some() => {
+                say(chat, &format!("No arena or Local Zone called {name}."))
+            }
             None => say(chat, &format!("No Local Zone called {name}.")),
         },
         E::SaveMacros | E::LoadMacros => {
@@ -2224,6 +2293,33 @@ fn apply_command(
             say(chat, "Macros are kept in your settings (Settings, Macros).");
         }
     }
+}
+
+/// `?arena` in a zone of several arenas: its arenas, the main one first,
+/// each with how many players are in it (only ours runs: the others 0).
+fn arena_list_text(game: &Game) -> String {
+    let here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
+    let n = game.world.players.len();
+    let names: Vec<String> = game
+        .arena_names()
+        .iter()
+        .enumerate()
+        .map(|(i, a)| format!("{a} ({})", if i == here { n } else { 0 }))
+        .collect();
+    format!("Arenas: {}", names.join(", "))
+}
+
+/// Where `?go NAME` goes: an arena of this zone first, else a Local Zone.
+#[derive(Debug, PartialEq, Eq)]
+enum GoTo {
+    Arena(usize),
+    Zone(usize),
+}
+
+fn go_target(game: &Game, zones: &[ui::ZoneEntry], name: &str) -> Option<GoTo> {
+    game.find_arena(name)
+        .map(GoTo::Arena)
+        .or_else(|| find_zone(zones, name).map(GoTo::Zone))
 }
 
 /// `?arena`: the Local Zones.
@@ -3108,6 +3204,55 @@ mod tests {
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
         assert_eq!(find_zone(&zones, "nowhere"), None);
+    }
+
+    fn zone_lib() -> library::Library {
+        use zonecrate::{write_zone, ArenaSource, ZoneArena};
+        let mut lib = library::Library::builtin();
+        let arenas = [
+            ZoneArena {
+                name: "SVS".into(),
+                source: ArenaSource::Builtin("svs".into()),
+            },
+            ZoneArena {
+                name: "Mine".into(),
+                source: ArenaSource::Pack(arena_builder::pack::sample_bytes("Mine")),
+            },
+        ];
+        lib.zone_files
+            .insert("aaa".into(), write_zone("All mine", &arenas));
+        lib
+    }
+
+    #[test]
+    fn the_zone_list_holds_zones_of_several_arenas() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(names, ["svs", "trench", "aaa"]);
+        let c = zones[2].1.as_ref().unwrap();
+        assert_eq!(c.arenas.len(), 2);
+        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
+    }
+
+    #[test]
+    fn arena_list_and_go_in_a_zone_of_arenas() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let entries = zone_entries(&zones);
+        let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
+        let n = g.world.players.len();
+        assert_eq!(arena_list_text(&g), format!("Arenas: SVS ({n}), Mine (0)"));
+        assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
+        assert_eq!(go_target(&g, &entries, "trench"), Some(GoTo::Zone(1)));
+        assert_eq!(go_target(&g, &entries, "nowhere"), None);
+        let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
+        assert_eq!(
+            go_target(&plain, &entries, "mine"),
+            Some(GoTo::Zone(2)),
+            "no arenas here: the zone \"All mine\""
+        );
     }
 
     #[test]

@@ -162,6 +162,9 @@ pub enum Action {
     PeekSettings,
     /// Enter the zone at this index in the zone list (`BarState::zones`).
     EnterZone(usize),
+    /// Enter this arena of the zone we're in (a zone of several arenas).
+    #[allow(dead_code)] // the Arenas list sends it (plan task 5)
+    EnterArena(usize),
     OpenLocalVs,
     Spectate,
     Quit,
