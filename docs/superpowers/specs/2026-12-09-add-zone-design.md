@@ -108,13 +108,13 @@ main arena is first in that list.
 7. **The Arenas list counts:** as in Continuum, each arena shows how many
    players are in it: the one you're in counts you and its bots; the
    others show 0 (only your arena runs in single player).
+8. **Zone Admin in these zones:** "save lineup with the zone" says it
+   isn't available for zones of several arenas yet (bots later).
 9. **After export** the window closes and the new zone is highlighted in
    Local Zones (enter it with a double click, as any zone).
 10. **Built-in arenas' bots:** the built-in zone's bots and saved lineup,
     as entering that zone today gives (your own saved SVS lineup
     included).
-8. **Zone Admin in these zones:** "save lineup with the zone" says it
-   isn't available for zones of several arenas yet (bots later).
 
 ## Left to the builder
 
