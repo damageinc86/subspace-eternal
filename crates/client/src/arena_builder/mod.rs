@@ -60,12 +60,20 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
     let p = pack::read_bytes(bytes)?;
     sim::map::TileMap::from_lvl(&p.map)
         .map_err(|_| format!("The map {} in this .arena can't be read.", p.map_name))?;
-    modes::parse(&p.mode).map_err(|e| {
+    let mode = modes::parse(&p.mode).map_err(|e| {
         format!(
             "The game mode {} in this .arena can't be read: {e}",
             p.mode_name
         )
     })?;
+    if let modes::ModeKind::BaseDuel(r) = &mode.kind {
+        if !r.fits_map(&p.map_name, &p.map) {
+            return Err(format!(
+                "This .arena's map doesn't match its Base Duel mode (built for {}).",
+                r.map
+            ));
+        }
+    }
     let graphics = match p.graphics {
         Some((name, mut files)) => {
             let txt = files
@@ -580,6 +588,46 @@ mod tests {
         let p = pack::read(&pack::path_for(&d, "A")).unwrap();
         assert_eq!(p.settings_name, "s2.conf");
         assert!(p.settings.contains("DoorMode=3"));
+    }
+
+    #[test]
+    fn pack_with_a_wrong_map_for_its_base_duel_mode_is_refused() {
+        let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: bdeg.len() as u64,
+            map_check: modes::baseduel::crc32(&bdeg),
+            bases: vec![],
+        };
+        let mut start = svs_start();
+        start.mode_name = "bd.mode".into();
+        start.mode_text = modes::baseduel::mode_text("BD", &rules);
+        start.map_name = "bdeg.lvl".into();
+        start.map = bdeg;
+        let bytes = |s: &Start| {
+            let p = pack::ArenaPack {
+                name: "bd".into(),
+                settings_name: s.settings_name.clone(),
+                settings: s.settings_text.clone(),
+                map_name: s.map_name.clone(),
+                map: s.map.clone(),
+                mode_name: s.mode_name.clone(),
+                mode: s.mode_text.clone(),
+                graphics: None,
+                from: s.from.clone(),
+            };
+            let f = scratch("bd-pack").join("bd.arena");
+            pack::write(&f, &p).unwrap();
+            std::fs::read(&f).unwrap()
+        };
+        let good = bytes(&start);
+        assert!(start_from_bytes(&good, None).is_ok());
+        start.map = include_bytes!("../../../../assets/maps/svs.lvl").to_vec();
+        let bad = bytes(&start);
+        assert_eq!(
+            start_from_bytes(&bad, None).unwrap_err(),
+            "This .arena's map doesn't match its Base Duel mode (built for bdeg.lvl)."
+        );
     }
 
     #[test]

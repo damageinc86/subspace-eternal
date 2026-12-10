@@ -379,10 +379,51 @@ impl Picker {
         out
     }
 
-    fn maps(&self) -> &[maps::MapEntry] {
-        self.folders
+    /// The open folder's maps; for a Base Duel mode only the map it was
+    /// built for (owner, 2026-12-10).
+    fn maps(&self) -> Vec<&maps::MapEntry> {
+        let all = self
+            .folders
             .get(self.folder)
-            .map_or(&[][..], |f| f.maps.as_slice())
+            .map_or(&[][..], |f| f.maps.as_slice());
+        match self.base_duel() {
+            Some(r) => all
+                .iter()
+                .filter(|m| r.fits_map(&m.file, &m.bytes))
+                .collect(),
+            None => all.iter().collect(),
+        }
+    }
+
+    /// The chosen mode's Base Duel rules, if it is one.
+    fn base_duel(&self) -> Option<&modes::baseduel::BaseDuelRules> {
+        match self.kind()? {
+            modes::ModeKind::BaseDuel(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// For a Base Duel mode whose map isn't in the open folder: where it is.
+    fn base_duel_map_note(&self) -> Option<String> {
+        let r = self.base_duel()?;
+        if !self.maps().is_empty() {
+            return None;
+        }
+        let anywhere = self
+            .folders
+            .iter()
+            .any(|f| f.maps.iter().any(|m| r.fits_map(&m.file, &m.bytes)));
+        Some(if anywhere {
+            format!(
+                "This mode was built for {}; it's in another maps folder.",
+                r.map
+            )
+        } else {
+            format!(
+                "This mode was built for {}; put that map in a maps folder.",
+                r.map
+            )
+        })
     }
 
     fn col_index(c: Column) -> usize {
@@ -524,8 +565,7 @@ impl Picker {
         self.set.is_some_and(|s| self.misfit(s).is_none())
             && self
                 .map
-                .and_then(|m| self.maps().get(m))
-                .is_some_and(|m| m.problem.is_none())
+                .is_some_and(|m| self.maps().get(m).is_some_and(|m| m.problem.is_none()))
     }
 
     /// A compatible copy of set `set` named `name`, made as a new set in
@@ -568,7 +608,8 @@ impl Picker {
         let m = self.modes.get(self.mode)?;
         let s = self.sets.get(self.set?)?;
         let folder = self.folders.get(self.folder)?;
-        let map = folder.maps.get(self.map?)?;
+        let maps = self.maps();
+        let map = *maps.get(self.map?)?;
         let graphics = modes::parse(&m.text).ok().and_then(|md| {
             let g = md.graphics?;
             self.pictures.get(&g).map(|p| (g, p.clone()))
@@ -614,6 +655,10 @@ impl Picker {
                         return None;
                     }
                     let name = m.name.clone();
+                    if self.mode != i {
+                        // The map list may change with the mode.
+                        self.map = None;
+                    }
                     self.mode = i;
                     self.cursor[0] = i;
                     if self.set.is_some_and(|s| self.misfit(s).is_some()) {
@@ -663,6 +708,7 @@ impl Picker {
                     self.folder = i;
                     self.cursor[3] = i;
                     self.focus(Column::Maps);
+                    self.status = self.base_duel_map_note();
                 }
             }
             Hit::Map(i) => {
@@ -1303,6 +1349,54 @@ mod tests {
         assert_eq!(
             (s.settings_name.as_str(), s.map_name.as_str()),
             ("trench.conf", "trench.lvl")
+        );
+    }
+
+    /// A Base Duel mode built for `bdeg.lvl` in `library/modes`, and that
+    /// map plus another in `maps/bd`.
+    fn base_duel_setup() -> (PathBuf, Picker) {
+        let (d, conf, _) = setup("bd");
+        let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl");
+        let scan = modes::bdscan::scan(&sim::map::TileMap::from_lvl(bdeg).unwrap());
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: bdeg.len() as u64,
+            map_check: modes::baseduel::crc32(bdeg),
+            bases: scan.bases,
+        };
+        std::fs::create_dir_all(d.join("library/modes")).unwrap();
+        std::fs::write(
+            d.join("library/modes/bd.mode"),
+            modes::baseduel::mode_text("BD", &rules),
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.join("maps/bd")).unwrap();
+        std::fs::write(d.join("maps/bd/bdeg.lvl"), bdeg).unwrap();
+        std::fs::write(
+            d.join("maps/bd/other.lvl"),
+            include_bytes!("../../../../assets/maps/trench.lvl"),
+        )
+        .unwrap();
+        let p = Picker::new(&d, &conf);
+        (d, p)
+    }
+
+    #[test]
+    fn base_duel_mode_offers_only_its_map() {
+        let (_d, mut p) = base_duel_setup();
+        choose_mode(&mut p, "BD");
+        open_folder(&mut p, "tw");
+        assert!(p.incompatible().is_empty(), "any settings file fits");
+        let f = p.folders.iter().position(|f| f.name == "bd").unwrap();
+        p.choose(Hit::Folder(f));
+        let shown: Vec<String> = p.maps().iter().map(|m| m.name.clone()).collect();
+        assert_eq!(shown, ["bdeg"]);
+        let jav = p.folders.iter().position(|f| f.name == "jav").unwrap();
+        p.choose(Hit::Folder(jav));
+        assert!(p.maps().is_empty());
+        assert_eq!(
+            p.status.as_deref(),
+            Some("This mode was built for bdeg.lvl; it's in another maps folder.")
         );
     }
 

@@ -565,6 +565,8 @@ async fn main() {
     // countdown number (shown until the time given).
     let mut details = mode_details::ModeDetails::default();
     let mut countdown: Option<(u32, f64)> = None;
+    // A game mode's big announcement (Base Duel results) and until when.
+    let mut announce: Option<(String, f64)> = None;
     // The game mode's screen pictures (round timer, chevrons, ...).
     let mut hud_pictures = hud_graphics::HudGraphics::none();
     // The Graphics key (F8) hides the starfield and light effects.
@@ -1364,6 +1366,11 @@ async fn main() {
             "You",
         );
         for line in std::mem::take(&mut chat.sent) {
+            // The game mode's commands first (Base Duel's `.startbd`), as a
+            // zone bot heard them; the line still shows in chat.
+            if line.kind == chat::Kind::Public && game.mode_command(&line.text) {
+                continue;
+            }
             bots_hear(&mut game, &mut chat, &statbox, &line);
         }
         for command in std::mem::take(&mut chat.local_commands) {
@@ -1448,7 +1455,7 @@ async fn main() {
                 }
                 modes::Out::Countdown(n) => countdown = Some((n, get_time() + 1.0)),
                 modes::Out::RoundWon { .. } | modes::Out::RoundStarted => {}
-                modes::Out::Announce(_) => {}
+                modes::Out::Announce(t) => announce = Some((t, get_time() + 3.0)),
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -1623,6 +1630,15 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        // Base Duel: the base and score, below the flag timer's place.
+        if let Some(line) = game.mode.score_line() {
+            menu.font.draw(
+                &line,
+                view::ui_w() - line.len() as f32 * ui::BitmapFont::W - 4.0,
+                134.0,
+                ui::TextColour::Yellow,
+            );
+        }
         if help.page.is_some() {
             help.draw(&menu.font);
         } else if ship_editor.is_some() {
@@ -1656,6 +1672,22 @@ async fn main() {
                     SPECTATE_INFO_Y + i as f32 * ui::BitmapFont::H,
                     ui::TextColour::White,
                 );
+            }
+        }
+        // A game mode's announcement (Base Duel's round and match results).
+        if let Some((t, until)) = &announce {
+            if get_time() < *until {
+                let size = 48.0;
+                let d = measure_text(t, None, size as u16, 1.0);
+                draw_text(
+                    t,
+                    (view::ui_w() - d.width) / 2.0,
+                    view::ui_h() * 0.25,
+                    size,
+                    Color::new(1.0, 0.85, 0.2, 1.0),
+                );
+            } else {
+                announce = None;
             }
         }
         // The big countdown number, unless the mode's pictures show it.

@@ -505,6 +505,29 @@ impl Game {
 
     /// A player's name as shown: "You", a bot's or a target's name, else
     /// "Player n".
+    /// A chat line we typed, offered to the game mode first (Base Duel's
+    /// `.startbd`). True if the mode took it; what it says goes to
+    /// `mode_out`.
+    pub fn mode_command(&mut self, text: &str) -> bool {
+        let bots = &self.bots;
+        let me = self.me;
+        let name = |id: u16| {
+            if id == me {
+                "You".to_owned()
+            } else {
+                bots.name_of(id).unwrap_or("Someone").to_owned()
+            }
+        };
+        match self.mode.command(&mut self.world, me, text, &name) {
+            Some(out) => {
+                crate::freeze_log::event(format_args!("mode command {}", text.trim()));
+                self.mode_out.extend(out);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Log region events; act on auto-warps to other arenas (ours waits in
     /// `pending_arena_warp` for the screen; a bot leaves this arena).
     pub fn region_events(&mut self, events: &[Event]) {
@@ -1888,6 +1911,39 @@ mod region_tests {
         assert!(!g.sees_weapon(&w), "someone else's harmless shot");
         w.harmless = false;
         assert!(g.sees_weapon(&w));
+    }
+
+    fn base_duel_game() -> Game {
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: BDEG.len() as u64,
+            map_check: modes::baseduel::crc32(BDEG),
+            bases: modes::bdscan::scan(&TileMap::from_lvl(BDEG).unwrap()).bases,
+        };
+        let start = crate::arena_builder::Start {
+            mode_name: "bd.mode".into(),
+            mode_text: modes::baseduel::mode_text("BD", &rules),
+            settings_name: "svs.conf".into(),
+            settings_text: include_str!("../../../assets/ships/svs.conf").into(),
+            map_name: "bdeg.lvl".into(),
+            map: BDEG.to_vec(),
+            pack: None,
+            graphics: None,
+            from: Default::default(),
+        };
+        Game::arena(&start, ShipKind::Warbird).unwrap().0
+    }
+
+    #[test]
+    fn mode_command_starts_a_base_duel() {
+        let mut g = base_duel_game();
+        assert!(!g.mode_command("hi"));
+        assert!(g.mode_command(".startbd"));
+        assert!(g.mode_out.contains(&modes::Out::Countdown(10)));
+        for _ in 0..1000 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(g.mode.score_line().is_some_and(|l| l.ends_with("0 - 0")));
     }
 
     #[test]
