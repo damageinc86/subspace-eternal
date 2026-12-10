@@ -1370,6 +1370,9 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   the arena), given to each playing member outside safe zones (unless
   `IncludeSafeZones`). Trench Wars: 200 per flag every 150 s. SVS has
   `RewardDelay=0` (off).
+- Claiming a turf flag plays the flag sound (`flag.wa2`) for the player
+  who claimed it, or for whoever is spectating that player, as C nullspace's
+  `Game::OnFlagClaim` does (owner, 2026-12-09: replicate it).
 
 ## Keys and ? commands (owner, 2026-12-02; built v0.0.27)
 
