@@ -12,6 +12,7 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
         &[
             "Ship settings editor",
             "Arena builder",
+            "Game mode builder",
             "Game mode editor",
             "Bot editor",
             "Map editor",
@@ -61,11 +62,19 @@ pub enum PanelResult {
     OpenModeEditor,
     /// Engineering > Arena builder was chosen.
     OpenArenaBuilder,
+    /// Engineering > Game mode builder was chosen.
+    OpenModeBuilder,
 }
 
 /// Whether an entry opens a real tool (not "Coming soon.").
 fn opens_bot_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 3
+    station == 0 && line == 4
+}
+
+/// Whether an entry is Engineering > Game mode builder (owner, 2026-12-10:
+/// under Arena builder).
+fn opens_mode_builder(station: usize, line: usize) -> bool {
+    station == 0 && line == 2
 }
 
 /// Whether an entry is Engineering > Arena builder (owner, 2026-12-09:
@@ -77,7 +86,7 @@ fn opens_arena_builder(station: usize, line: usize) -> bool {
 /// Whether an entry is Engineering > Game mode editor (owner, 2026-12-09:
 /// directly under the settings editor).
 fn opens_mode_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 2
+    station == 0 && line == 3
 }
 
 /// Whether an entry is Engineering > Ship settings editor.
@@ -136,6 +145,9 @@ impl Panel {
                     if opens_mode_editor(*index, *line) {
                         return PanelResult::OpenModeEditor;
                     }
+                    if opens_mode_builder(*index, *line) {
+                        return PanelResult::OpenModeBuilder;
+                    }
                     if opens_arena_builder(*index, *line) {
                         return PanelResult::OpenArenaBuilder;
                     }
@@ -176,6 +188,9 @@ impl Panel {
                 }
                 if opens_mode_editor(*index, clicked) {
                     return PanelResult::OpenModeEditor;
+                }
+                if opens_mode_builder(*index, clicked) {
+                    return PanelResult::OpenModeBuilder;
                 }
                 if opens_arena_builder(*index, clicked) {
                     return PanelResult::OpenArenaBuilder;
@@ -281,10 +296,11 @@ mod tests {
     #[test]
     fn engineering_order_settings_arena_modes_bots() {
         assert_eq!(
-            &station_entries(0)[..4],
+            &station_entries(0)[..5],
             [
                 "Ship settings editor",
                 "Arena builder",
+                "Game mode builder",
                 "Game mode editor",
                 "Bot editor"
             ]
@@ -294,10 +310,14 @@ mod tests {
         p.update(&keys(|k| k.down = true));
         assert_eq!(
             p.update(&keys(|k| k.enter = true)),
-            PanelResult::OpenModeEditor
+            PanelResult::OpenModeBuilder
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(2), PanelResult::OpenModeEditor);
+        assert_eq!(p.click_line(2), PanelResult::OpenModeBuilder);
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(3), PanelResult::OpenModeEditor);
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(4), PanelResult::OpenBotEditor);
     }
 
     #[test]
@@ -348,16 +368,17 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 10, "Engineering holds every tool");
+        assert_eq!(station_entries(0).len(), 11, "Engineering holds every tool");
         assert!(
             (0..4)
                 .flat_map(station_entries)
                 .all(|e| !e.contains("Stellar")),
             "Stellar Frontier set aside (owner, 2026-12-01)"
         );
-        assert_eq!(station_entries(0)[2], "Game mode editor");
-        assert_eq!(station_entries(0)[3], "Bot editor");
-        assert_eq!(station_entries(0)[4], "Map editor");
+        assert_eq!(station_entries(0)[2], "Game mode builder");
+        assert_eq!(station_entries(0)[3], "Game mode editor");
+        assert_eq!(station_entries(0)[4], "Bot editor");
+        assert_eq!(station_entries(0)[5], "Map editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Crates"]);

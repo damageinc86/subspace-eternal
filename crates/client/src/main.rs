@@ -30,6 +30,7 @@ mod join;
 mod library;
 mod lighting;
 mod lvz;
+mod mode_builder;
 mod mode_details;
 mod mode_editor;
 mod options;
@@ -375,6 +376,8 @@ async fn main() {
     });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
+    // Engineering > Game mode builder: its window, over its own game.
+    let mut mode_builder: Option<mode_builder::ModeBuilder> = None;
     let mut arena_picker: Option<arena_builder::picker::Picker> =
         std::env::var("SSR_ARENA_PICKER").ok().map(|_| {
             arena_builder::picker::Picker::new(
@@ -507,8 +510,12 @@ async fn main() {
     ]
     .iter()
     .any(|v| std::env::var(v).is_ok());
+    // Developer option SSR_MODE_BUILDER=1 (or =<folder>/<map>: also pick
+    // that map and scan it): start in the Game mode builder.
+    let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
+        _ if dev_builder.is_some() => Screen::Joining(join::Join::mode_builder(kind), None),
         _ if dev_arena.is_some() => Screen::Joining(
             join::Join::arena(kind, dev_arena.clone().expect("checked")),
             None,
@@ -1022,6 +1029,11 @@ async fn main() {
                             freeze_log::event("Add Zone opened");
                             add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
                         }
+                        Some(hangar::HangarEvent::OpenModeBuilder) => {
+                            freeze_log::event("game mode builder opened");
+                            next =
+                                Some(Screen::Joining(join::Join::mode_builder(game.kind()), None));
+                        }
                         Some(hangar::HangarEvent::OpenArenaBuilder) => {
                             arena_picker = Some(arena_builder::picker::Picker::new(
                                 &bot_files::program_dir(),
@@ -1083,7 +1095,29 @@ async fn main() {
                         // packs may share a name).
                         hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
+                        mode_builder = None;
                         game = match (j.ship_settings_file(), arena_start) {
+                            // The Game mode builder starts in empty space.
+                            _ if j.is_mode_builder() => {
+                                let mut b =
+                                    mode_builder::ModeBuilder::new(&bot_files::program_dir());
+                                if let Some((f, m)) = dev_builder
+                                    .take()
+                                    .as_deref()
+                                    .and_then(|v| v.split_once('/'))
+                                {
+                                    let fi = b.folders.iter().position(|x| x.name == f);
+                                    let mi = fi.and_then(|fi| {
+                                        b.folders[fi].maps.iter().position(|x| x.name == m)
+                                    });
+                                    if let (Some(fi), Some(mi)) = (fi, mi) {
+                                        b.choose_map(fi, mi);
+                                        b.start_scan(get_time());
+                                    }
+                                }
+                                mode_builder = Some(b);
+                                Game::with(TileMap::empty(), j.ship(), None)
+                            }
                             (_, Some(start)) => match Game::arena(&start, j.ship()) {
                                 Ok((g, warnings)) => {
                                     ship_editor = Some(Editor::Arena(Box::new(
@@ -1250,6 +1284,10 @@ async fn main() {
             || shipset.open
             || graphics_pack.open
             || sound_pack.open
+            // The Game mode builder is asking for a name or about leaving.
+            || mode_builder
+                .as_ref()
+                .is_some_and(|b| b.naming.is_some() || b.leaving)
             // The ship settings editor is typing or asking: Esc and Enter
             // are its own.
             || ship_editor
@@ -1280,6 +1318,64 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
+        // The Game mode builder's window: its clicks, wheel and keys, and
+        // the scanned map once the scan's bar is full.
+        if let Some(b) = &mut mode_builder {
+            let now = get_time();
+            let mouse = view::ui_mouse();
+            // Only while naming: otherwise the letters are the chat's.
+            let typed: Vec<char> = if b.naming.is_some() {
+                std::iter::from_fn(get_char_pressed).collect()
+            } else {
+                Vec::new()
+            };
+            let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
+            let took = mode_builder::draw::keys(
+                b,
+                &bot_files::program_dir(),
+                &typed,
+                key(KeyCode::Backspace),
+                key(KeyCode::Enter) || key(KeyCode::KpEnter),
+                key(KeyCode::Escape),
+            );
+            if took {
+                input = sim::ship::Input::NONE;
+                pressed = sim::ship::Input::NONE;
+            }
+            let wheel = mouse_wheel().1;
+            if wheel != 0.0 {
+                mode_builder::draw::wheel(b, now, mouse, if wheel < 0.0 { 3 } else { -3 });
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if let Some(c) = mode_builder::draw::hit(b, now, mouse) {
+                    if mode_builder::draw::click(b, c, now) == mode_builder::draw::Outcome::Exit
+                        && chosen.is_none()
+                    {
+                        chosen = Some(ui::Action::ReturnToHangar);
+                    }
+                }
+            }
+            if let Some(start) = b.update(now) {
+                match Game::arena(&start, game.kind()) {
+                    Ok((g, _)) => {
+                        freeze_log::event(format_args!(
+                            "game mode builder flying {}",
+                            start.map_name
+                        ));
+                        game = g;
+                        tiles_tex = texture(&art::tileset_for(&start.map));
+                        radar.forget();
+                        effects = combat::Effects::default();
+                        // Developer option SSR_STARTBD=1: type .startbd as
+                        // soon as the map is in (screenshots).
+                        if std::env::var_os("SSR_STARTBD").is_some() {
+                            game.mode_command(".startbd");
+                        }
+                    }
+                    Err(e) => b.status = Some(e),
+                }
+            }
+        }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
                 let blocked = menu.selectable() || settings.open || add_zone_was_open;
@@ -1304,9 +1400,13 @@ async fn main() {
         if matches!(
             chosen,
             Some(ui::Action::Quit | ui::Action::ReturnToHangar | ui::Action::EnterZone(_))
-        ) && ship_editor.take().is_some()
-        {
-            freeze_log::event("settings editor closed");
+        ) {
+            if ship_editor.take().is_some() {
+                freeze_log::event("settings editor closed");
+            }
+            if mode_builder.take().is_some() {
+                freeze_log::event("game mode builder closed");
+            }
         }
         match chosen {
             Some(ui::Action::OpenSettings) => settings.show(),
@@ -1362,7 +1462,13 @@ async fn main() {
             None => {}
         }
         chat.update(
-            !menu_had_keyboard && !menu.selectable() && !settings.open && ship_editor.is_none(),
+            !menu_had_keyboard
+                && !menu.selectable()
+                && !settings.open
+                && ship_editor.is_none()
+                && mode_builder
+                    .as_ref()
+                    .is_none_or(|b| b.naming.is_none() && !b.leaving),
             "You",
         );
         for line in std::mem::take(&mut chat.sent) {
@@ -1673,6 +1779,9 @@ async fn main() {
                     ui::TextColour::White,
                 );
             }
+        }
+        if let Some(b) = &mode_builder {
+            mode_builder::draw::draw(b, &menu.font, get_time());
         }
         // A game mode's announcement (Base Duel's round and match results).
         if let Some((t, until)) = &announce {

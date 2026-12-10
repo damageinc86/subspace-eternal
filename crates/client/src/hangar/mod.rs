@@ -42,6 +42,8 @@ pub enum HangarEvent {
     OpenModeEditor,
     /// Engineering > Arena builder.
     OpenArenaBuilder,
+    /// Engineering > Game mode builder.
+    OpenModeBuilder,
     /// Zones > Add Zone.
     AddZone,
     /// Zones > Remove Zone, answered Yes (zone list index).
@@ -488,6 +490,10 @@ impl Hangar {
                 PanelResult::OpenModeEditor => {
                     self.panel = None;
                     Some(HangarEvent::OpenModeEditor)
+                }
+                PanelResult::OpenModeBuilder => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenModeBuilder)
                 }
                 PanelResult::OpenArenaBuilder => {
                     self.panel = None;
