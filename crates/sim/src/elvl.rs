@@ -173,12 +173,12 @@ impl Elvl {
                     .push(format!("DCWT of {} bytes (16 expected)", c.data.len())),
             },
             b"DCTT" => {
-                for p in c.data.chunks_exact(2) {
+                for p in c.data.as_chunks::<2>().0 {
                     self.text_tiles.push((p[0], p[1]));
                 }
             }
             b"DCBM" => {
-                for b in c.data.chunks_exact(4) {
+                for b in c.data.as_chunks::<4>().0 {
                     self.bookmarks.push(Bookmark {
                         slot: b[3],
                         x: b[0] as u16 + 256 * (b[1] % 16) as u16,
