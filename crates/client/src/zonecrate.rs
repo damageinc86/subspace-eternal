@@ -23,6 +23,118 @@ pub struct ZoneCrate {
     pub lineup: Option<String>,
     /// Keys this version does not know, kept in order.
     pub extra: Vec<(String, String)>,
+    /// A zone of several arenas (Add Zone, owner 2026-12-09): the main
+    /// arena first, then the subarenas. Empty for a one-arena text crate.
+    pub arenas: Vec<ZoneArena>,
+}
+
+/// Where an arena of a zone comes from.
+#[allow(dead_code)] // wired in by plan tasks 4 and 6
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArenaSource {
+    /// A built-in zone's arena (its crate's key: "svs", "trench").
+    Builtin(String),
+    /// The zone's own copy of a `.arena` pack (the file's bytes).
+    Pack(Vec<u8>),
+}
+
+/// One arena of a zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneArena {
+    pub name: String,
+    pub source: ArenaSource,
+}
+
+/// The built-in arenas a zone can use: crate key and arena name. They
+/// bring their bots (their deploy rules are built in).
+#[allow(dead_code)] // wired in by plan tasks 4 and 6
+pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "SVS"), ("trench", "Trench Wars")];
+
+/// Whether a crate file is a zone of several arenas (a zip) rather than
+/// an old text crate.
+pub fn is_zip(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+}
+
+/// A zone of several arenas as a `.crate` file: a zip holding `zone.txt`
+/// (`name`, `main`, `subarena` lines: `builtin:svs` or `pack:NAME`) and
+/// the zone's own copy of each pack as `arenas/NAME.arena`.
+#[allow(dead_code)] // wired in by plan tasks 4 and 6
+pub fn write_zone(name: &str, arenas: &[ZoneArena]) -> Vec<u8> {
+    let mut txt = format!("; A zone of several arenas (Add Zone).\nname = {name}\n");
+    let mut files = Vec::new();
+    for (i, a) in arenas.iter().enumerate() {
+        let key = if i == 0 { "main" } else { "subarena" };
+        match &a.source {
+            ArenaSource::Builtin(k) => txt += &format!("{key} = builtin:{k}\n"),
+            ArenaSource::Pack(bytes) => {
+                txt += &format!("{key} = pack:{}\n", a.name);
+                files.push((format!("arenas/{}.arena", a.name), bytes.clone()));
+            }
+        }
+    }
+    files.insert(0, ("zone.txt".to_owned(), txt.into_bytes()));
+    crate::arena_builder::zip::write(&files)
+}
+
+/// Read a zone of several arenas (see [`write_zone`]).
+#[allow(dead_code)] // wired in by plan tasks 4 and 6
+pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
+    let entries = crate::arena_builder::zip::read(bytes)?;
+    let get = |name: &str| {
+        entries
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, b)| b.clone())
+    };
+    let txt = get("zone.txt").ok_or("This zone file has no zone.txt.")?;
+    let txt = String::from_utf8_lossy(&txt).into_owned();
+    let mut c = ZoneCrate::default();
+    for line in txt.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "name" => c.name = v.to_owned(),
+            "main" | "subarena" => {
+                if (k == "main") != c.arenas.is_empty() {
+                    return Err("zone.txt must name the main arena first, once.".into());
+                }
+                let arena = if let Some(key) = v.strip_prefix("builtin:") {
+                    let name = BUILTIN_ARENAS
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                        .map_or(key, |(_, n)| n);
+                    ZoneArena {
+                        name: name.to_owned(),
+                        source: ArenaSource::Builtin(key.to_lowercase()),
+                    }
+                } else if let Some(name) = v.strip_prefix("pack:") {
+                    let bytes = get(&format!("arenas/{name}.arena"))
+                        .ok_or(format!("The arena {name} is missing from this zone file."))?;
+                    ZoneArena {
+                        name: name.to_owned(),
+                        source: ArenaSource::Pack(bytes),
+                    }
+                } else {
+                    return Err(format!("zone.txt: \"{v}\" isn't an arena."));
+                };
+                c.arenas.push(arena);
+            }
+            _ => c.extra.push((k, v.to_owned())),
+        }
+    }
+    if c.name.is_empty() {
+        return Err("zone.txt has no \"name = ...\" line".into());
+    }
+    if c.arenas.is_empty() {
+        return Err("zone.txt names no main arena".into());
+    }
+    Ok(c)
 }
 
 /// Read a crate. Errors name the line ("line 3: ...").
@@ -129,6 +241,23 @@ pub fn with_mode(text: &str, mode: &str) -> Option<String> {
 /// Whether the crate can be entered with this library: every piece there
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
+    if !c.arenas.is_empty() {
+        for a in &c.arenas {
+            let why = match &a.source {
+                ArenaSource::Builtin(key) => match lib.crates.get(key) {
+                    Some(text) => parse(text).and_then(|b| check(&b, lib)).err(),
+                    None => Some("it isn't built into this game".into()),
+                },
+                ArenaSource::Pack(bytes) => {
+                    crate::arena_builder::start_from_bytes(bytes, None).err()
+                }
+            };
+            if let Some(why) = why {
+                return Err(format!("arena \"{}\": {why}", a.name));
+            }
+        }
+        return Ok(());
+    }
     let map = lib
         .maps
         .get(&c.map)
@@ -168,6 +297,61 @@ pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack(name: &str) -> ZoneArena {
+        ZoneArena {
+            name: name.into(),
+            source: ArenaSource::Pack(crate::arena_builder::pack::sample_bytes(name)),
+        }
+    }
+
+    fn svs() -> ZoneArena {
+        ZoneArena {
+            name: "SVS".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        }
+    }
+
+    #[test]
+    fn zone_round_trips() {
+        let arenas = vec![svs(), pack("Mine"), pack("Other")];
+        let bytes = write_zone("My zone", &arenas);
+        assert!(is_zip(&bytes));
+        assert!(!is_zip(b"name = x\n"));
+        let c = read_zone(&bytes).unwrap();
+        assert_eq!(c.name, "My zone");
+        assert_eq!(c.arenas, arenas);
+        check(&c, &Library::builtin()).unwrap();
+        assert!(read_zone(b"junk").is_err());
+    }
+
+    #[test]
+    fn a_broken_pack_names_its_arena() {
+        let mut c = read_zone(&write_zone("Z", &[svs(), pack("b")])).unwrap();
+        c.arenas[1].source = ArenaSource::Pack(b"junk".to_vec());
+        let e = check(&c, &Library::builtin()).unwrap_err();
+        assert!(e.starts_with("arena \"b\": "), "{e}");
+        c.arenas[1].source = ArenaSource::Builtin("nowhere".into());
+        assert!(check(&c, &Library::builtin()).is_err());
+    }
+
+    #[test]
+    fn library_keeps_zip_crates_apart() {
+        let d = std::env::temp_dir().join(format!("ssr-zipcrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        std::fs::write(d.join("crates/Mine.crate"), write_zone("Mine", &[svs()])).unwrap();
+        std::fs::write(
+            d.join("crates/old.crate"),
+            "name = Old\nmap = svs\nships = svs\nmode = none\n",
+        )
+        .unwrap();
+        let (lib, _) = Library::load_from(&d);
+        assert!(lib.zone_files.contains_key("mine"));
+        assert!(!lib.crates.contains_key("mine"));
+        assert!(lib.crates.contains_key("old"));
+        assert!(!lib.zone_files.contains_key("old"));
+    }
 
     #[test]
     fn mode_line_is_read_and_changed_alone() {

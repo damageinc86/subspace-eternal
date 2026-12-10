@@ -24,6 +24,9 @@ pub struct Library {
     pub modes: BTreeMap<String, String>,
     /// File name (without `.crate`) -> crate text.
     pub crates: BTreeMap<String, String>,
+    /// File name (without `.crate`) -> a zone of several arenas (a zip,
+    /// `zonecrate::read_zone`).
+    pub zone_files: BTreeMap<String, Vec<u8>>,
     /// Picture packs game modes show on the screen.
     pub packs: BTreeMap<String, PackFiles>,
 }
@@ -194,7 +197,11 @@ impl Library {
             l.modes.insert(n, text(b));
         });
         each("crates", "crate", &mut |n, b| {
-            l.crates.insert(n, text(b));
+            if crate::zonecrate::is_zip(&b) {
+                l.zone_files.insert(n, b);
+            } else {
+                l.crates.insert(n, text(b));
+            }
         });
         // Picture packs: folders, and .lvz files read in.
         let mut pack_msgs = Vec::new();
