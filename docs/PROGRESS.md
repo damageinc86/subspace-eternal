@@ -1173,3 +1173,8 @@ Open questions:
   `?go duel` entered the pack arena).
 - Next: the owner tries a test build. Later: bots for pack arenas, editing
   an exported zone, online zones.
+- Follow-ups (owner): `?go` alone = main arena; arena names lowercase
+  without spaces; all review minors fixed (device names, scroll clamp,
+  Arenas list on the current arena, packs re-checked when picked and read
+  only when their folder opens, dev start tileset). Open: should the arena
+  builder also make pack names lowercase without spaces?

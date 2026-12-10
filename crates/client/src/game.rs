@@ -1552,7 +1552,7 @@ mod tests {
         assert_eq!(sub.zone_arenas.as_ref().unwrap().current, 1);
         assert_eq!(sub.carried.as_ref().unwrap().mode_name, "vie-flags.mode");
         assert_eq!(sub.mode_info.name, lib.mode("vie-flags").unwrap().name);
-        assert_eq!(sub.arena_names(), ["SVS", "Mine"]);
+        assert_eq!(sub.arena_names(), ["svs", "mine"]);
         assert!(Game::from_zone_arena("my zone", &c, 2, &lib, ShipKind::Warbird).is_err());
     }
 
@@ -1561,6 +1561,7 @@ mod tests {
         let lib = crate::library::Library::builtin();
         let g = Game::from_crate("z", &arena_zone(), &lib, ShipKind::Warbird, None).unwrap();
         assert_eq!(g.find_arena("mINE"), Some(1));
+        assert_eq!(g.find_arena(""), None);
         assert_eq!(g.find_arena("svs"), Some(0));
         assert_eq!(g.find_arena("min"), None);
         assert_eq!(svs_game().find_arena("svs"), None, "not an arena zone");

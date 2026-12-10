@@ -139,7 +139,7 @@ mod tests {
         let g = Game::from_crate("z", &c, &lib, ShipKind::Warbird, None).unwrap();
         let l = lines(&g);
         assert_eq!(l[0], "# My zone");
-        assert_eq!(l[2], "Arena: SVS");
+        assert_eq!(l[2], "Arena: svs");
     }
 
     #[test]

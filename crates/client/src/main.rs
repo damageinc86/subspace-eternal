@@ -418,7 +418,10 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, 0, &library, kind, dev.start);
-    if let Some((_, c)) = &game.zone {
+    // The zone's tileset (a pack arena carries its own map).
+    if let Some(start) = &game.carried {
+        tiles_tex = texture(&art::tileset_for(&start.map));
+    } else if let Some((_, c)) = &game.zone {
         tiles_tex = texture(&art::tileset_for(&library.maps[&c.map]));
     }
     game.bot_notices
@@ -1210,6 +1213,7 @@ async fn main() {
         } else {
             // The Arenas list: this zone's arenas (a zone of several).
             menu.state.arenas = arena_rows(&game);
+            menu.state.arena_here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
             menu.update(menu_keys)
         };
         // Left/Right move along the open menu bar instead of turning.
@@ -2362,6 +2366,7 @@ fn apply_command(
             Some(GoTo::Zone(i)) => {
                 *screen = Screen::Joining(join::Join::local(game.kind(), i), None)
             }
+            None if name.trim().is_empty() => say(chat, &zone_list_text(zones)),
             None if game.zone_arenas.is_some() => {
                 say(chat, &format!("No arena or Local Zone called {name}."))
             }
@@ -2435,6 +2440,11 @@ enum GoTo {
 }
 
 fn go_target(game: &Game, zones: &[ui::ZoneEntry], name: &str) -> Option<GoTo> {
+    // `?go` alone: the main arena (owner, 2026-12-09); outside a zone of
+    // arenas it lists the zones.
+    if name.trim().is_empty() {
+        return game.zone_arenas.as_ref().map(|_| GoTo::Arena(0));
+    }
     game.find_arena(name)
         .map(GoTo::Arena)
         .or_else(|| find_zone(zones, name).map(GoTo::Zone))
@@ -3342,6 +3352,10 @@ mod tests {
         lib
     }
 
+    fn plain_game(lib: &library::Library) -> Game {
+        new_game(&zone_crates(lib), 0, 0, lib, ShipKind::Warbird, None)
+    }
+
     #[test]
     fn the_zone_list_holds_zones_of_several_arenas() {
         let lib = zone_lib();
@@ -3392,10 +3406,17 @@ mod tests {
         let entries = zone_entries(&zones);
         let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
         let n = g.world.players.len();
-        assert_eq!(arena_list_text(&g), format!("Arenas: SVS ({n}), Mine (0)"));
+        assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
         assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
         assert_eq!(go_target(&g, &entries, "trench"), Some(GoTo::Zone(1)));
         assert_eq!(go_target(&g, &entries, "nowhere"), None);
+        // ?go alone: back to the main arena (owner, 2026-12-09).
+        assert_eq!(go_target(&g, &entries, ""), Some(GoTo::Arena(0)));
+        assert_eq!(
+            go_target(&plain_game(&lib), &entries, ""),
+            None,
+            "lists zones"
+        );
         let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
         assert_eq!(
             go_target(&plain, &entries, "mine"),

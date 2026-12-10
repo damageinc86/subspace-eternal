@@ -337,6 +337,8 @@ pub struct BarState {
     pub arenas: Vec<ArenaRow>,
     pub arena_line: usize,
     pub arena_scroll: usize,
+    /// The arena we're in: the list opens on it.
+    pub arena_here: usize,
     pub mode: BarMode,
     /// A button kept lit while its window shows (the hangar's Local VS.).
     pub held: Option<Menu>,
@@ -365,6 +367,7 @@ impl BarState {
             arenas: Vec::new(),
             arena_line: 0,
             arena_scroll: 0,
+            arena_here: 0,
             mode,
             held: None,
         }
@@ -472,6 +475,10 @@ impl BarState {
         }
         if menu == Menu::Ships && self.open != Some(Menu::Ships) {
             self.ship_line = 0;
+        }
+        if menu == Menu::Arenas && self.open != Some(Menu::Arenas) {
+            self.arena_line = self.arena_here;
+            self.follow_arena_line();
         }
         self.open = Some(menu);
     }
@@ -1272,6 +1279,22 @@ mod tests {
         assert_eq!(r.x, text_end + 24.0);
         assert_eq!((r.y, r.h), (line.y, line.h));
         assert_eq!(r.w, "Add Zone".len() as f32 * BitmapFont::W);
+    }
+
+    #[test]
+    fn the_arenas_list_opens_on_the_arena_you_are_in() {
+        let mut b = BarState::new(BarMode::Game);
+        b.arenas = (0..10)
+            .map(|i| ArenaRow {
+                name: format!("a{i}"),
+                count: 0,
+            })
+            .collect();
+        b.arena_here = 8;
+        b.arena_line = 2;
+        b.activate(Menu::Arenas);
+        assert_eq!(b.arena_line, 8);
+        assert!(b.visible_arena_rows().contains(&8));
     }
 
     #[test]

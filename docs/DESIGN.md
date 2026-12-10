@@ -1403,6 +1403,15 @@ Spec: `docs/superpowers/specs/2026-12-09-add-zone-design.md`.
   enters it from a fresh start (Continuum); `?arena` lists them. Built-in
   arenas bring their bots; packs play as in the arena builder. Saving bot
   lineups isn't available in these zones yet.
+- Arena names follow Continuum (owner, 2026-12-09): all lowercase, no
+  spaces. A pack "Flag Rush" is arena "flagrush"; the built-ins are "svs"
+  and "trench". Older zone files show their names the new way.
+- `?go` alone returns to the main arena (owner, 2026-12-09); outside a
+  zone of arenas it lists the Local Zones.
+- Packs are read when their folder is opened (not when the window
+  opens), and again when picked. The Arenas list opens on the arena you're
+  in. File names Windows keeps for devices (CON, NUL, COM1...) are refused
+  (zone and mode names).
 - `SSR_ADD_ZONE=1` / `=demo` opens the window (screenshots).
 
 ## Mouse wheel in every menu (owner, 2026-12-09)

@@ -46,7 +46,16 @@ pub struct ZoneArena {
 
 /// The built-in arenas a zone can use: crate key and arena name. They
 /// bring their bots (their deploy rules are built in).
-pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "SVS"), ("trench", "Trench Wars")];
+pub const BUILTIN_ARENAS: [(&str, &str); 2] = [("svs", "svs"), ("trench", "trench")];
+
+/// An arena's name as SubSpace/Continuum writes them: all lowercase, no
+/// spaces (owner, 2026-12-09). A pack "Flag Rush" is arena "flagrush".
+pub fn arena_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
 
 /// Whether a crate file is a zone of several arenas (a zip) rather than
 /// an old text crate.
@@ -106,14 +115,14 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
                         .find(|(k, _)| k.eq_ignore_ascii_case(key))
                         .map_or(key, |(_, n)| n);
                     ZoneArena {
-                        name: name.to_owned(),
+                        name: arena_name(name),
                         source: ArenaSource::Builtin(key.to_lowercase()),
                     }
                 } else if let Some(name) = v.strip_prefix("pack:") {
                     let bytes = get(&format!("arenas/{name}.arena"))
                         .ok_or(format!("The arena {name} is missing from this zone file."))?;
                     ZoneArena {
-                        name: name.to_owned(),
+                        name: arena_name(name),
                         source: ArenaSource::Pack(bytes),
                     }
                 } else {
@@ -303,14 +312,27 @@ mod tests {
 
     fn svs() -> ZoneArena {
         ZoneArena {
-            name: "SVS".into(),
+            name: "svs".into(),
             source: ArenaSource::Builtin("svs".into()),
         }
     }
 
     #[test]
+    fn arena_names_follow_continuum() {
+        assert_eq!(arena_name("Flag Rush"), "flagrush");
+        assert_eq!(arena_name("  My  Big Arena "), "mybigarena");
+        assert_eq!(BUILTIN_ARENAS, [("svs", "svs"), ("trench", "trench")]);
+        // Older zone files: names shown the new way, packs still found.
+        let bytes = write_zone("Z", &[svs(), pack("Flag Rush")]);
+        let c = read_zone(&bytes).unwrap();
+        let names: Vec<&str> = c.arenas.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["svs", "flagrush"]);
+        assert!(matches!(&c.arenas[1].source, ArenaSource::Pack(b) if !b.is_empty()));
+    }
+
+    #[test]
     fn zone_round_trips() {
-        let arenas = vec![svs(), pack("Mine"), pack("Other")];
+        let arenas = vec![svs(), pack("mine"), pack("other")];
         let bytes = write_zone("My zone", &arenas);
         assert!(is_zip(&bytes));
         assert!(!is_zip(b"name = x\n"));

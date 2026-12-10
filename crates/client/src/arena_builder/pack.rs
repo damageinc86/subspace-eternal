@@ -200,7 +200,7 @@ pub fn folders(base: &Path) -> Vec<PackFolder> {
                         .file_stem()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default(),
-                    problem: super::start_from_pack(&path).err(),
+                    problem: None,
                     path,
                 })
                 .collect();
@@ -216,6 +216,13 @@ pub fn folders(base: &Path) -> Vec<PackFolder> {
         .collect();
     out.sort_by_key(|f| f.name.to_lowercase());
     out
+}
+
+/// Read every pack of `f` and note why any can't be played.
+pub fn check_packs(f: &mut PackFolder) {
+    for p in &mut f.packs {
+        p.problem = super::start_from_pack(&p.path).err();
+    }
 }
 
 /// A pack the game can play (the SVS map and settings, the VIE flags
@@ -303,7 +310,11 @@ mod tests {
             })
             .collect();
         assert_eq!(names, [("mine", vec!["a", "b", "c"]), ("x", vec!["x"])]);
-        let probs: Vec<bool> = f[0].packs.iter().map(|p| p.problem.is_some()).collect();
+        // Read only when asked (a folder opened), so listing is quick.
+        assert!(f[0].packs.iter().all(|p| p.problem.is_none()));
+        let mut mine = f[0].clone();
+        check_packs(&mut mine);
+        let probs: Vec<bool> = mine.packs.iter().map(|p| p.problem.is_some()).collect();
         assert_eq!(probs, [false, false, true]);
         assert!(folders(&d.join("nowhere")).is_empty());
     }

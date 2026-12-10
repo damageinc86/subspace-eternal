@@ -9,7 +9,7 @@ mod draw;
 
 use crate::arena_builder::pack::{self, PackFolder};
 use crate::ui::TextColour;
-use crate::zonecrate::{ArenaSource, ZoneArena, BUILTIN_ARENAS};
+use crate::zonecrate::{arena_name, ArenaSource, ZoneArena, BUILTIN_ARENAS};
 use std::path::{Path, PathBuf};
 
 /// A filled arena line: the main arena or subarena `n`.
@@ -193,16 +193,27 @@ impl AddZone {
             self.message = Some(format!("{} can't be used: {why}", p.name));
             return;
         }
-        match std::fs::read(&p.path) {
-            Ok(bytes) => self.place(
-                target,
-                ZoneArena {
-                    name: p.name,
-                    source: ArenaSource::Pack(bytes),
-                },
-            ),
-            Err(e) => self.message = Some(format!("Couldn't read {}: {e}", p.name)),
+        // Read and checked now: the file may have changed since the folder
+        // was opened.
+        let bytes = match std::fs::read(&p.path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.message = Some(format!("Couldn't read {}: {e}", p.name));
+                return;
+            }
+        };
+        if let Err(why) = crate::arena_builder::start_from_bytes(&bytes, None) {
+            self.folders[f].packs[n].problem = Some(why.clone());
+            self.message = Some(format!("{} can't be used: {why}", p.name));
+            return;
         }
+        self.place(
+            target,
+            ZoneArena {
+                name: arena_name(&p.name),
+                source: ArenaSource::Pack(bytes),
+            },
+        );
     }
 
     /// The right column offers the packs (and, replacing, the built-ins).
@@ -214,7 +225,8 @@ impl AddZone {
     }
 
     pub fn open_folder(&mut self, i: usize) {
-        if i < self.folders.len() {
+        if let Some(f) = self.folders.get_mut(i) {
+            pack::check_packs(f);
             self.folder = Some(i);
             self.scroll[2] = 0;
         }
@@ -471,8 +483,10 @@ impl AddZone {
     /// The rows of column `c` in view.
     pub fn visible(&self, c: usize) -> Vec<Row> {
         let all = &self.columns()[c];
+        // A column that got shorter keeps its last rows in view.
+        let first = self.scroll[c].min(all.len().saturating_sub(self.rows_visible));
         all.iter()
-            .skip(self.scroll[c])
+            .skip(first)
             .take(self.rows_visible)
             .cloned()
             .collect()
@@ -582,7 +596,7 @@ mod tests {
         pick(&mut z, Target::NewSub, "Beta");
         z.pick_builtin(Target::NewSub, 1);
         pick(&mut z, Target::NewSub, "Alpha");
-        assert_eq!(names(&z), ["SVS", "Beta", "Trench Wars", "Alpha"]);
+        assert_eq!(names(&z), ["svs", "beta", "trench", "alpha"]);
         // Adding subarenas keeps the folder open for the next one.
         assert_eq!((z.target, z.folder), (Some(Target::NewSub), Some(0)));
     }
@@ -594,13 +608,13 @@ mod tests {
         pick(&mut z, Target::NewSub, "Alpha");
         z.pick_builtin(Target::NewSub, 1);
         pick(&mut z, Target::Replace(Slot::Sub(0)), "Beta");
-        assert_eq!(names(&z), ["SVS", "Beta", "Trench Wars"]);
+        assert_eq!(names(&z), ["svs", "beta", "trench"]);
         z.browse(Target::Replace(Slot::Main));
         z.pick_builtin(Target::Replace(Slot::Main), 1);
         assert!(z.message.is_some(), "Trench Wars is already a subarena");
-        assert_eq!(names(&z), ["SVS", "Beta", "Trench Wars"]);
+        assert_eq!(names(&z), ["svs", "beta", "trench"]);
         pick(&mut z, Target::Replace(Slot::Main), "Alpha");
-        assert_eq!(names(&z), ["Alpha", "Beta", "Trench Wars"]);
+        assert_eq!(names(&z), ["alpha", "beta", "trench"]);
         assert_eq!(z.target, None);
         // Replacing a line by the same name is fine.
         pick(&mut z, Target::Replace(Slot::Sub(0)), "Beta");
@@ -620,7 +634,7 @@ mod tests {
         assert!(!has_choices(&z));
         assert!(z.columns()[1]
             .iter()
-            .any(|r| r.iter().any(|c| c.text == "Replace arena") && r[0].text == "  SVS"));
+            .any(|r| r.iter().any(|c| c.text == "Replace arena") && r[0].text == "  svs"));
         z.remove(Slot::Main);
         assert!(has_choices(&z));
         z.remove(Slot::Sub(0));
@@ -634,9 +648,9 @@ mod tests {
         z.pick_builtin(Target::NewSub, 0);
         assert_eq!(
             z.message.as_deref(),
-            Some("There's already an arena called SVS in this zone.")
+            Some("There's already an arena called svs in this zone.")
         );
-        assert_eq!(names(&z), ["SVS"]);
+        assert_eq!(names(&z), ["svs"]);
     }
 
     #[test]
@@ -733,6 +747,99 @@ mod tests {
     }
 
     #[test]
+    fn arena_names_are_lowercase_without_spaces() {
+        let d = scratch("names");
+        std::fs::write(
+            d.join("arenas/mine/Flag Rush.arena"),
+            pack::sample_bytes("x"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("arenas/mine/flagrush.arena"),
+            pack::sample_bytes("y"),
+        )
+        .unwrap();
+        let mut z = AddZone::new(&d);
+        pick(&mut z, Target::Main, "Flag Rush");
+        assert_eq!(names(&z), ["flagrush"]);
+        pick(&mut z, Target::NewSub, "flagrush");
+        assert_eq!(
+            z.message.as_deref(),
+            Some("There's already an arena called flagrush in this zone.")
+        );
+    }
+
+    #[test]
+    fn windows_device_names_are_refused() {
+        let mut z = AddZone::new(&scratch("device"));
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        for name in ["CON", "nul", "Com1", "lpt9", "aux", "PRN"] {
+            z.prompt = Some(name.into());
+            let e = z.export().unwrap_err();
+            assert!(e.contains("Windows"), "{name}: {e}");
+        }
+        z.prompt = Some("console".into());
+        assert!(z.export().is_ok());
+    }
+
+    #[test]
+    fn scroll_stays_in_range_when_a_column_shrinks() {
+        let mut z = AddZone::new(&scratch("shrink"));
+        z.rows_visible = 4;
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Alpha");
+        pick(&mut z, Target::NewSub, "Beta");
+        z.wheel(1, 50);
+        z.remove(Slot::Sub(1));
+        z.remove(Slot::Sub(0));
+        // 7 rows now: the last 4 show, none blank.
+        let v = z.visible(1);
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[3][0].text, "  Load .arena pack");
+    }
+
+    #[test]
+    fn a_pack_spoiled_after_opening_is_refused() {
+        let d = scratch("spoiled");
+        let mut z = AddZone::new(&d);
+        z.browse(Target::Main);
+        z.open_folder(0);
+        std::fs::write(d.join("arenas/mine/Alpha.arena"), b"junk").unwrap();
+        let i = z.folders[0]
+            .packs
+            .iter()
+            .position(|p| p.name == "Alpha")
+            .unwrap();
+        z.pick_pack(i);
+        assert!(z.main.is_none());
+        assert!(z
+            .message
+            .as_deref()
+            .unwrap()
+            .starts_with("Alpha can't be used: "));
+    }
+
+    #[test]
+    fn packs_are_checked_when_their_folder_opens() {
+        let z = AddZone::new(&scratch("lazy"));
+        assert!(
+            z.folders[0].packs.iter().all(|p| p.problem.is_none()),
+            "not read yet"
+        );
+        let mut z = z;
+        z.browse(Target::Main);
+        z.open_folder(0);
+        let broken: Vec<&str> = z.folders[0]
+            .packs
+            .iter()
+            .filter(|p| p.problem.is_some())
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(broken, ["Broken"]);
+    }
+
+    #[test]
     fn long_lists_scroll_with_the_wheel() {
         let mut z = AddZone::new(&scratch("wheel"));
         z.rows_visible = 4;
@@ -747,7 +854,7 @@ mod tests {
         assert_eq!(n, 11);
         z.wheel(1, 50);
         assert_eq!(z.visible(1).len(), 4);
-        assert_eq!(z.visible(1)[3][0].text, "  Beta");
+        assert_eq!(z.visible(1)[3][0].text, "  beta");
         z.wheel(1, -50);
         assert_eq!(z.visible(1)[0][0].text, "Main arena");
         z.wheel(9, 1);
