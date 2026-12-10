@@ -68,6 +68,9 @@ pub enum Out {
         team: u16,
     },
     RoundStarted,
+    /// A big line in the middle of the screen for a few seconds (Base Duel
+    /// round and match results).
+    Announce(String),
 }
 
 /// Continuum arena sound numbers the plugin used.

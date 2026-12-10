@@ -9,10 +9,13 @@
 pub mod baseduel;
 pub mod bdscan;
 pub mod compat;
+pub mod duel;
 pub mod pack;
+pub mod runner;
 pub mod turf;
 
-pub use turf::{Out, Runner, TurfRules};
+pub use runner::Runner;
+pub use turf::{Out, TurfRules};
 
 /// What kind of rules a mode file holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
