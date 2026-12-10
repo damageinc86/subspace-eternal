@@ -1394,6 +1394,9 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   too big shows all nines. Slots sit on the picture's dark "8"s (tested).
 - The "Game mode details" button sits just right of the energy bar at the
   top, in every game.
+- Blue and green LEDs made bolder (as bright as the red); the arena
+  builder's first window is 75 % of the screen each way, centred (owner,
+  2026-12-09: full screen covered too much).
 - King of the Hill (crowns, `[King]`, ASSS `koth.c`): later, as a module a
   zone admin can run in a zone or as a standalone game mode with its own
   arena. Some day the server should run ASSS-style modules (all of ASSS's

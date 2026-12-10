@@ -269,7 +269,10 @@ impl Picker {
     /// Size the window for a UI layer `w` x `h`: nearly all of it (owner,
     /// 2026-12-09: much larger, the lists get long).
     pub fn fit_screen(&mut self, w: f32, h: f32) {
-        self.size = ((w - 16.0).max(600.0).min(w), (h - 40.0).max(340.0).min(h));
+        // 75 % of the space each way (owner, 2026-12-09: the full-screen
+        // window covered too much), never below 600 x 340.
+        let fit = |space: f32, least: f32, all: f32| (space * 0.75).floor().max(least).min(all);
+        self.size = (fit(w - 16.0, 600.0, w), fit(h - 40.0, 340.0, h));
     }
 
     #[cfg(test)]
@@ -1441,7 +1444,9 @@ mod tests {
         p.fit_screen(1920.0, 1080.0);
         let big = p.size();
         assert!(small.0 <= 640.0 && small.1 <= 480.0, "{small:?}");
-        assert!(big.0 >= 1800.0 && big.1 >= 1000.0, "{big:?}");
+        // 25 % smaller each way than the screen-filling size (owner,
+        // 2026-12-09): 1904 x 1040 -> 1428 x 780.
+        assert_eq!(big, (1428.0, 780.0));
         let shown_big = p
             .lines()
             .iter()

@@ -44,7 +44,9 @@ Also stored, layouts to be confirmed when they are wired in: `bullets`, `bombs`,
 
 `ledblue.bm2` and `ledgreen.bm2` are the owner's blue and green LED digits
 (2026-12-09, sent as JPEGs): rebuilt pixel for pixel on `led.bm2`'s shape
-with the owner's three colours each, so the JPEG blur is gone. Blue shows
+with the owner's colours, so the JPEG blur is gone; the lit segments were
+then made bolder, as bright and saturated as the red ones (owner,
+2026-12-09). Blue shows
 the frequency, green the flags, red (`led.bm2`) the bounty on `disp.bm2`.
 
 `nightwasp.png` comes from the owner's archive `old125ships/ships.bm2`
