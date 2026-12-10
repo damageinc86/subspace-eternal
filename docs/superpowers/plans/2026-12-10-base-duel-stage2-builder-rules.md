@@ -240,7 +240,7 @@ Behaviour:
 
 **Files:**
 - Create: `crates/client/src/mode_builder/mod.rs` (state and logic, tested), `crates/client/src/mode_builder/draw.rs` (window drawing and input)
-- Modify: `crates/client/src/hangar/panels.rs` (Engineering list: `"Game mode builder"` **replaces** `"Game mode editor"` on line 2 (owner, 2026-12-10); `opens_mode_editor` becomes `opens_mode_builder`; Bot editor stays line 3; tests), `crates/client/src/hangar/mod.rs` (`HangarEvent::OpenModeEditor` becomes `OpenModeBuilder`; the Game mode editor stays in the code, reachable only by `SSR_MODE_EDITOR=1`), `crates/client/src/join.rs` (`Join::mode_builder(ship)`, `is_mode_builder()`), `crates/client/src/main.rs` (state `mode_builder: Option<mode_builder::ModeBuilder>`; Joining builds `Game::with(TileMap::empty(), ship, None)`; window input/draw; `SSR_MODE_BUILDER=1` opens it, `=<folder>/<map>` also scans), `crates/client/src/main.rs` `mod mode_builder;`
+- Modify: `crates/client/src/hangar/panels.rs` (Engineering list: `"Game mode builder"` inserted after `"Arena builder"`; `opens_mode_builder` line 2; the following entries' line numbers shift: Game mode editor 3, Bot editor 4; tests), `crates/client/src/hangar/mod.rs` (`HangarEvent::OpenModeBuilder`), `crates/client/src/join.rs` (`Join::mode_builder(ship)`, `is_mode_builder()`), `crates/client/src/main.rs` (state `mode_builder: Option<mode_builder::ModeBuilder>`; Joining builds `Game::with(TileMap::empty(), ship, None)`; window input/draw; `SSR_MODE_BUILDER=1` opens it, `=<folder>/<map>` also scans), `crates/client/src/main.rs` `mod mode_builder;`
 
 **Interfaces:**
 - Consumes: `arena_builder::maps::folders(base)`, `bdscan::scan`, `baseduel::{mode_text, crc32, BaseDuelRules}`, `mode_editor::files::{create, valid_name}`, `Game::arena`-like construction (use `arena_builder::Start` with the built-in SVS settings text and the scanned mode text, then `Game::arena(&start, ship)`).
@@ -257,7 +257,7 @@ Window (left panel, wheel scrolls each list; exact strings):
 - `[ Save mode ]` asks `Name of the new mode:` (default `default_name()` = `"Base Duel - <map name>"`), Enter saves via `files::create` (its naming rules and messages), status `Saved <name>.`; `[ Exit ]` back to the hangar; leaving with a scan not saved asks `Leave without saving this mode?` Yes/No.
 - Log: `mode builder scan <map>: <n> bases, <w> warnings` and each warning; `mode builder saved <name>`.
 
-- [ ] **Step 1: Failing tests** in `mode_builder/mod.rs` (temp program dir with `maps/bd/bdeg.lvl`): `scan_then_fly_then_save` (choose folder `bd` map `bdeg`; `start_scan(0.0)`; `update(0.2)` → None; `update(0.6)` → `Some(start)` with `start.map_name == "bdeg.lvl"` and `modes::parse(&start.mode_text)` a `BaseDuel` with 48 bases; second `update` → None; `save(base, "BD test")` writes `library/modes/BD test.mode` that parses to the same rules; saving again → Err "already exists"); `no_bases_cannot_be_saved` (built-in `svs` map → `Done` with 0 bases; `save` → Err `"No base duel warp-in/tag points found on this map."`); in `hangar/panels.rs` — entries order test updated (`station_entries(0)[2] == "Game mode builder"`, `[3] == "Bot editor"`, no `"Game mode editor"` entry).
+- [ ] **Step 1: Failing tests** in `mode_builder/mod.rs` (temp program dir with `maps/bd/bdeg.lvl`): `scan_then_fly_then_save` (choose folder `bd` map `bdeg`; `start_scan(0.0)`; `update(0.2)` → None; `update(0.6)` → `Some(start)` with `start.map_name == "bdeg.lvl"` and `modes::parse(&start.mode_text)` a `BaseDuel` with 48 bases; second `update` → None; `save(base, "BD test")` writes `library/modes/BD test.mode` that parses to the same rules; saving again → Err "already exists"); `no_bases_cannot_be_saved` (built-in `svs` map → `Done` with 0 bases; `save` → Err `"No base duel warp-in/tag points found on this map."`); in `hangar/panels.rs` — entries order test updated (`station_entries(0)[2] == "Game mode builder"`, `[3] == "Game mode editor"`, `[4] == "Bot editor"`).
 - [ ] **Step 2: Run** `cargo test -p client` → FAIL.
 - [ ] **Step 3: Implement** logic, then drawing/input and the main.rs wiring.
 - [ ] **Step 4: Run** `cargo test --workspace` → PASS. Check by eye: `mkdir -p target/debug/maps/bd && cp testdata/bdeg/bdeg.lvl target/debug/maps/bd/`; `SSR_MODE_BUILDER=bd/bdeg SSR_SCREENSHOT=/tmp/mb.png,300 xvfb-run -a target/debug/subspace-reborn` → the window lists 48 bases beside the map; then `SSR_MODE_BUILDER=bd/bdeg SSR_CHAT=".startbd" SSR_SCREENSHOT=/tmp/mb2.png,1300` → the ship sits on a base pad, score line `Base N   0 - 0` top right.
@@ -266,7 +266,7 @@ Window (left panel, wheel scrolls each list; exact strings):
 ### Task 6: Docs
 
 **Files:**
-- Modify: `docs/DESIGN.md` (section "Base Duel and the Game mode builder" with the builder, scan rule, mode file, arena builder rules, round/match rules, `SSR_MODE_BUILDER`; Engineering: Game mode builder replaces Game mode editor, owner 2026-12-10), `docs/PROGRESS.md` (Stage 2 entry; next: Stage 3 stats)
+- Modify: `docs/DESIGN.md` (section "Base Duel and the Game mode builder" with the builder, scan rule, mode file, arena builder rules, round/match rules, `SSR_MODE_BUILDER`; Engineering order note), `docs/PROGRESS.md` (Stage 2 entry; next: Stage 3 stats)
 
 - [ ] **Step 1:** Write both (plain language).
 - [ ] **Step 2:** `cargo test --workspace` → PASS.

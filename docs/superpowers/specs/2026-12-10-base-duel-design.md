@@ -197,11 +197,8 @@ ASSS, as CLAUDE.md requires; an arena can set it lower).
 
 ## The builder (owner's flow, 2026-12-10)
 
-1. Engineering → **Game mode builder**, replacing the Game mode editor's
-   line, just below Arena builder (owner, 2026-12-10). The Game mode
-   editor's code stays (developer option `SSR_MODE_EDITOR=1`) but leaves
-   the menu; renaming, re-describing and deleting own modes can move into
-   the builder later (Claude's call). The same loading screen as the arena builder.
+1. Engineering → **Game mode builder** (its own line; Claude's call: just
+   below Arena builder). The same loading screen as the arena builder.
 2. The player arrives with their ship **in empty space**: nothing loaded
    yet (a map with no tiles).
 3. A window (Claude's call on layout, as the arena builder's first window):
@@ -217,7 +214,8 @@ ASSS, as CLAUDE.md requires; an arena can set it lower).
 6. **Save mode**: asks a name (default "Base Duel - <map name>"); writes a
    `.mode` file to `library/modes` (same naming rules as the Game mode
    editor: unique, no Windows device names). Exit asks about unsaved
-   results as the arena builder does.
+   results as the arena builder does. Saved built modes show in the Game
+   mode editor (description editable; rename/delete as other own modes).
 
 ```
 ┌ Game mode builder ─────────────────────────────────┐
