@@ -1165,6 +1165,8 @@ async fn main() {
         {
             None
         } else {
+            // The Arenas list: this zone's arenas (a zone of several).
+            menu.state.arenas = arena_rows(&game);
             menu.update(menu_keys)
         };
         // Left/Right move along the open menu bar instead of turning.
@@ -1250,6 +1252,7 @@ async fn main() {
                     None,
                 );
             }
+            Some(ui::Action::AddZone) => {}
             Some(ui::Action::OpenLocalVs) => {}
             None => {}
         }
@@ -2298,15 +2301,26 @@ fn apply_command(
 /// `?arena` in a zone of several arenas: its arenas, the main one first,
 /// each with how many players are in it (only ours runs: the others 0).
 fn arena_list_text(game: &Game) -> String {
-    let here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
-    let n = game.world.players.len();
-    let names: Vec<String> = game
-        .arena_names()
+    let names: Vec<String> = arena_rows(game)
         .iter()
-        .enumerate()
-        .map(|(i, a)| format!("{a} ({})", if i == here { n } else { 0 }))
+        .map(|a| format!("{} ({})", a.name, a.count))
         .collect();
     format!("Arenas: {}", names.join(", "))
+}
+
+/// The Arenas list's lines: this zone's arenas and how many players are
+/// in each (only ours runs in single player: the others 0).
+fn arena_rows(game: &Game) -> Vec<ui::ArenaRow> {
+    let here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
+    let n = game.world.players.len() as u32;
+    game.arena_names()
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| ui::ArenaRow {
+            name,
+            count: if i == here { n } else { 0 },
+        })
+        .collect()
 }
 
 /// Where `?go NAME` goes: an arena of this zone first, else a Local Zone.

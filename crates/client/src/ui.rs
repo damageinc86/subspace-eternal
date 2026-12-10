@@ -163,8 +163,9 @@ pub enum Action {
     /// Enter the zone at this index in the zone list (`BarState::zones`).
     EnterZone(usize),
     /// Enter this arena of the zone we're in (a zone of several arenas).
-    #[allow(dead_code)] // the Arenas list sends it (plan task 5)
     EnterArena(usize),
+    /// "Add Zone" beside Local Zones: open the Add Zone window.
+    AddZone,
     OpenLocalVs,
     Spectate,
     Quit,
@@ -172,6 +173,29 @@ pub enum Action {
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 const SHIP_LINES: usize = 11;
+/// Arena lines that fit in the Arenas pop-up.
+pub const ARENA_ROWS: usize = 6;
+
+/// A line of the Arenas list: an arena of the zone we're in and how many
+/// players are in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArenaRow {
+    pub name: String,
+    pub count: u32,
+}
+
+/// Where the "Add Zone" text sits: on the "- Local Zones" line `line`,
+/// three letters right of its text (owner, 2026-12-09).
+pub fn add_zone_rect(line: Rect) -> Rect {
+    let end = line.x + 4.0 + "- Local Zones".len() as f32 * BitmapFont::W;
+    Rect::new(
+        end + 24.0,
+        line.y,
+        "Add Zone".len() as f32 * BitmapFont::W,
+        line.h,
+    )
+}
+
 /// Zone-list lines that fit in the Zones frame (y 44 to 332 of its art).
 pub const ZONE_ROWS: usize = 24;
 
@@ -308,6 +332,11 @@ pub struct BarState {
     /// The first zone-list line shown (the list scrolls past
     /// [`ZONE_ROWS`]).
     pub zone_scroll: usize,
+    /// The Arenas list (a zone of several arenas; empty otherwise), the
+    /// chosen line and the first line shown.
+    pub arenas: Vec<ArenaRow>,
+    pub arena_line: usize,
+    pub arena_scroll: usize,
     pub mode: BarMode,
     /// A button kept lit while its window shows (the hangar's Local VS.).
     pub held: Option<Menu>,
@@ -333,6 +362,9 @@ impl BarState {
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
             zones_open: true,
             zone_scroll: 0,
+            arenas: Vec::new(),
+            arena_line: 0,
+            arena_scroll: 0,
             mode,
             held: None,
         }
@@ -342,6 +374,23 @@ impl BarState {
     pub fn visible_zone_rows(&self) -> std::ops::Range<usize> {
         let n = self.zone_rows().len();
         self.zone_scroll..(self.zone_scroll + ZONE_ROWS).min(n)
+    }
+
+    /// The Arenas lines in view (indexes into `arenas`).
+    pub fn visible_arena_rows(&self) -> std::ops::Range<usize> {
+        self.arena_scroll..(self.arena_scroll + ARENA_ROWS).min(self.arenas.len())
+    }
+
+    /// Keep the chosen arena line in view.
+    fn follow_arena_line(&mut self) {
+        let n = self.arenas.len();
+        self.arena_line = self.arena_line.min(n.saturating_sub(1));
+        if self.arena_line < self.arena_scroll {
+            self.arena_scroll = self.arena_line;
+        } else if self.arena_line >= self.arena_scroll + ARENA_ROWS {
+            self.arena_scroll = self.arena_line + 1 - ARENA_ROWS;
+        }
+        self.arena_scroll = self.arena_scroll.min(n.saturating_sub(ARENA_ROWS));
     }
 
     /// Keep the chosen zone line in view.
@@ -367,6 +416,10 @@ impl BarState {
                 self.follow_zone_line();
             }
             Some(Menu::Ships) => self.ship_line = step(self.ship_line, SHIP_LINES),
+            Some(Menu::Arenas) if !self.arenas.is_empty() => {
+                self.arena_line = step(self.arena_line, self.arenas.len());
+                self.follow_arena_line();
+            }
             _ => {}
         }
     }
@@ -506,6 +559,19 @@ impl BarState {
                     action = Some(self.choose_zone_row(self.zone_line)?);
                 }
             }
+            Some(Menu::Arenas) if !self.arenas.is_empty() => {
+                if k.up {
+                    self.arena_line = self.arena_line.saturating_sub(1);
+                }
+                if k.down {
+                    self.arena_line += 1;
+                }
+                self.follow_arena_line();
+                if k.enter {
+                    self.open = None;
+                    action = Some(Action::EnterArena(self.arena_line));
+                }
+            }
             Some(Menu::Hangar) => {
                 if k.up {
                     self.hangar_yes = true;
@@ -612,6 +678,25 @@ impl MenuBar {
             360.0,
             BitmapFont::H,
         )
+    }
+
+    /// Where "Add Zone" is, while the Zones list shows its Local Zones line.
+    fn add_zone_at(&self) -> Option<Rect> {
+        (self.open == Some(Menu::Zones) && self.visible_zone_rows().contains(&0))
+            .then(|| add_zone_rect(self.zone_line_rect(0)))
+    }
+
+    /// Where arena line `i` sits in the open Arenas list.
+    fn arena_line_rect(&self, i: usize) -> Option<Rect> {
+        let slot = slots(self.mode).iter().find(|s| s.menu == Menu::Arenas)?;
+        let r = self.popup_rect(slot);
+        let row = i.checked_sub(self.arena_scroll)? as f32;
+        Some(Rect::new(
+            r.x + 3.0,
+            r.y + 6.0 + 18.0 + row * BitmapFont::H - 1.0,
+            r.w - 6.0,
+            BitmapFont::H,
+        ))
     }
 
     /// Keyboard, gamepad and mouse handling. Returns what the player chose.
@@ -726,6 +811,24 @@ impl MenuBar {
                 if r.contains(p) && (0.0..SHIP_LINES as f32).contains(&line) {
                     action = Some(BarState::ship_choice(line as usize));
                     self.open = None;
+                }
+            } else if self.add_zone_at().is_some_and(|a| a.contains(p)) {
+                self.open = None;
+                action = Some(Action::AddZone);
+            } else if self.open == Some(Menu::Arenas) && !self.arenas.is_empty() {
+                // A click on an arena enters it.
+                let hit = self
+                    .visible_arena_rows()
+                    .find(|&i| self.arena_line_rect(i).is_some_and(|r| r.contains(p)));
+                if let Some(i) = hit {
+                    self.arena_line = i;
+                    self.open = None;
+                    action = Some(Action::EnterArena(i));
+                } else if let Some(slot) = slots(self.mode).iter().find(|s| s.menu == Menu::Arenas)
+                {
+                    if !self.popup_rect(slot).contains(p) {
+                        self.open = None;
+                    }
                 }
             } else if self.open == Some(Menu::Zones) {
                 // A click picks a zone line; a second click on it (double
@@ -867,6 +970,23 @@ impl MenuBar {
                 };
                 self.font.draw(&text, x, lr.y, colour);
             }
+            if let Some(a) = self.add_zone_at() {
+                let (mx, my) = view::ui_mouse();
+                let hover = a.contains(vec2(mx, my));
+                if hover {
+                    draw_rectangle(a.x - 2.0, a.y - 1.0, a.w + 4.0, a.h, BAR_LIT);
+                }
+                self.font.draw(
+                    "Add Zone",
+                    a.x,
+                    a.y,
+                    if hover {
+                        TextColour::White
+                    } else {
+                        TextColour::Yellow
+                    },
+                );
+            }
             return;
         }
         let b = self.button_rect(slot);
@@ -898,6 +1018,31 @@ impl MenuBar {
                 self.font
                     .draw("Arena-name     Count", tx, ty, TextColour::Green);
                 draw_rectangle(r.x + 3.0, ty + BitmapFont::H + 2.0, r.w - 6.0, 1.0, TUBE[2]);
+                if !self.arenas.is_empty() {
+                    // This zone's arenas, the main one first (owner,
+                    // 2026-12-09); the wheel and arrows move through them.
+                    for i in self.visible_arena_rows() {
+                        let a = &self.arenas[i];
+                        let Some(lr) = self.arena_line_rect(i) else {
+                            continue;
+                        };
+                        let lit = i == self.arena_line;
+                        if lit {
+                            draw_rectangle(lr.x, lr.y, lr.w, lr.h, BAR_LIT);
+                        }
+                        let name: String = a.name.chars().take(14).collect();
+                        let colour = if lit {
+                            TextColour::Yellow
+                        } else {
+                            TextColour::White
+                        };
+                        self.font.draw(&name, tx, lr.y + 1.0, colour);
+                        let count = a.count.to_string();
+                        let cx = tx + 20.0 * BitmapFont::W - count.len() as f32 * BitmapFont::W;
+                        self.font.draw(&count, cx, lr.y + 1.0, colour);
+                    }
+                    return;
+                }
                 self.font
                     .draw("(Arenas appear", tx, ty + 18.0, TextColour::Yellow);
                 self.font.draw(
@@ -1109,6 +1254,50 @@ mod tests {
             });
         }
         assert_eq!(b.visible_zone_rows(), 2..2 + ZONE_ROWS);
+    }
+
+    #[test]
+    fn add_zone_sits_right_of_local_zones() {
+        let line = Rect::new(100.0, 200.0, 360.0, BitmapFont::H);
+        let r = add_zone_rect(line);
+        let text_end = line.x + 4.0 + "- Local Zones".len() as f32 * BitmapFont::W;
+        assert_eq!(r.x, text_end + 24.0);
+        assert_eq!((r.y, r.h), (line.y, line.h));
+        assert_eq!(r.w, "Add Zone".len() as f32 * BitmapFont::W);
+    }
+
+    #[test]
+    fn arenas_list_keys_and_wheel() {
+        let mut b = BarState::new(BarMode::Game);
+        b.arenas = (0..10)
+            .map(|i| ArenaRow {
+                name: format!("A{i}"),
+                count: 0,
+            })
+            .collect();
+        b.open = Some(Menu::Arenas);
+        let down = MenuKeys {
+            down: true,
+            ..Default::default()
+        };
+        for _ in 0..7 {
+            b.keys(down);
+        }
+        assert_eq!(b.arena_line, 7);
+        assert_eq!(b.visible_arena_rows(), 2..2 + ARENA_ROWS);
+        let enter = MenuKeys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(b.keys(enter), Some(Action::EnterArena(7)));
+        b.open = Some(Menu::Arenas);
+        b.wheel(50);
+        assert_eq!(b.arena_line, 9);
+        b.wheel(-50);
+        assert_eq!((b.arena_line, b.visible_arena_rows().start), (0, 0));
+        // No arenas (a one-arena zone): nothing to choose.
+        b.arenas.clear();
+        assert_eq!(b.keys(enter), None);
     }
 
     #[test]
