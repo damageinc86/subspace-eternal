@@ -962,7 +962,7 @@ async fn main() {
                     if let Some(ed) = &mode_editor {
                         ed.draw(&menu.font);
                     }
-                    if let Some(p) = &arena_picker {
+                    if let Some(p) = &mut arena_picker {
                         p.draw(&menu.font);
                     }
                 }
@@ -1833,6 +1833,12 @@ fn arena_picker_input(
                 return Some(r);
             }
         }
+    }
+    // The mouse wheel scrolls the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        let (x, y) = view::ui_mouse();
+        p.wheel(x, y, if wheel < 0.0 { 3 } else { -3 });
     }
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = view::ui_mouse();

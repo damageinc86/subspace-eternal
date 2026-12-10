@@ -985,6 +985,10 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
 (plan: `docs/superpowers/plans/2026-12-09-arena-builder.md`).
 
 - Engineering → **Arena builder** (its own line, above Game mode editor).
+  The window grows with the screen (nearly all of it, owner 2026-12-09:
+  the lists get long); settings files show as folders then files (every
+  `.conf` of each `conf\` folder, owner), like map folders and maps; the
+  mouse wheel scrolls the column under it.
   First window (`client/src/arena_builder/picker.rs`): Game modes |
   Settings files (Compatible / Incompatible with the reason and "[Create
   new compatible copy?]": type a name, Enter; only the failing values
@@ -1023,7 +1027,7 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
 - Maps: the game reads any tile records, as Continuum does; a map shows
   red only when the reader refuses it.
 - Developer options: `SSR_ARENA_PICKER=1` opens the first window;
-  `SSR_ARENA_BUILDER=<mode key>,<settings>,<folder>/<map>` starts inside.
+  `SSR_ARENA_BUILDER=<mode key>,<folder>/<settings>,<folder>/<map>` starts inside.
 - Later (owner): bots in packs; zone crates of several arenas; playing
   arenas from the Zones list; checks that need map and mode together (a
   turf mode on a map with no flag tiles).
