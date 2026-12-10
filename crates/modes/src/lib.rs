@@ -7,6 +7,7 @@
 //! ([`turf`]).
 
 pub mod baseduel;
+pub mod bdscan;
 pub mod compat;
 pub mod pack;
 pub mod turf;
