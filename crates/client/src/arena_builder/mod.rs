@@ -49,7 +49,15 @@ fn graphics_files(p: &crate::library::PackFiles) -> BTreeMap<String, Vec<u8>> {
 
 /// What the builder starts with for an opened pack: its own copies.
 pub fn start_from_pack(path: &Path) -> Result<Start, String> {
-    let p = pack::read(path)?;
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    start_from_bytes(&bytes, Some(path))
+}
+
+/// [`start_from_pack`] for a pack's bytes (a pack inside a zone crate:
+/// `path` None).
+pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, String> {
+    let p = pack::read_bytes(bytes)?;
     sim::map::TileMap::from_lvl(&p.map)
         .map_err(|_| format!("The map {} in this .arena can't be read.", p.map_name))?;
     modes::parse(&p.mode).map_err(|e| {
@@ -76,7 +84,7 @@ pub fn start_from_pack(path: &Path) -> Result<Start, String> {
         settings_text: p.settings,
         map_name: p.map_name,
         map: p.map,
-        pack: Some(path.to_owned()),
+        pack: path.map(Path::to_owned),
         graphics,
         from: p.from,
     })
