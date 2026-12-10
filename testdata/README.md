@@ -27,3 +27,8 @@ Real files from the original game, used by automated tests.
   31 sections a zone sends to players (no `[Cost]`, `[King]`, `[Owner]`, ...).
   Used by `crates/sim/tests/zones.rs`, which flies every ship of every file
   here on `svs/svs.lvl`.
+- `bdeg/bdeg.lvl`: a Base Duel map from the owner's zone, supplied by the
+  owner (2026-12-10, allowed in the repo). Its eLVL section has 98 DCME
+  regions (`EG1_0` .. `EG48_1`, one tile each, plus `SKIP_...` and
+  `STYLE_BDEG` with no tiles), five `DCWT` wall-tile sets and a `DCID`.
+  Used by the region tests (`sim::elvl`, `sim::map`).
