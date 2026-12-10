@@ -393,6 +393,14 @@ impl BarState {
         self.arena_scroll = self.arena_scroll.min(n.saturating_sub(ARENA_ROWS));
     }
 
+    /// Open the Zones list with zone `i` (of `zones`) chosen and in view.
+    pub fn show_zone(&mut self, i: usize) {
+        self.zones_open = true;
+        self.open = Some(Menu::Zones);
+        self.zone_line = i + 1;
+        self.follow_zone_line();
+    }
+
     /// Keep the chosen zone line in view.
     fn follow_zone_line(&mut self) {
         let n = self.zone_rows().len();

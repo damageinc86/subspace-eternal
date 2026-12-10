@@ -237,8 +237,11 @@ fn new_game(
         }
     }
     freeze_log::event(format_args!(
-        "game started zone={} ship={:?} bots_in_lineup={} players={}",
+        "game started zone={} arena={} ship={:?} bots_in_lineup={} players={}",
         zones.get(zone).map_or("built-in", |z| z.0.as_str()),
+        game.zone_arenas
+            .as_ref()
+            .map_or("-", |z| z.zone.arenas[z.current].name.as_str()),
         kind,
         game.bots.lineup.bots.len(),
         game.world.players.len(),
@@ -354,6 +357,15 @@ async fn main() {
         .ok()
         .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<Editor> = None;
+    // Zones > Add Zone's window (hangar or game). SSR_ADD_ZONE=1 opens it
+    // at start; SSR_ADD_ZONE=demo with a zone half made (screenshots).
+    let mut add_zone: Option<add_zone::AddZone> = std::env::var("SSR_ADD_ZONE").ok().map(|v| {
+        let mut z = add_zone::AddZone::new(&bot_files::program_dir());
+        if v == "demo" {
+            z.demo();
+        }
+        z
+    });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
     let mut arena_picker: Option<arena_builder::picker::Picker> =
@@ -584,7 +596,26 @@ async fn main() {
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
+        // Add Zone has the keyboard and mouse while open: input it first
+        // (a zone written opens the Zones list with it chosen).
+        let add_zone_was_open = add_zone.is_some();
+        if let Some(z) = &mut add_zone {
+            match add_zone_input(z, &keyboard) {
+                Some(add_zone::Done::Close) => add_zone = None,
+                Some(add_zone::Done::Exported(key)) => {
+                    add_zone = None;
+                    freeze_log::event(format_args!("Add Zone exported {key}"));
+                    library = library::Library::load().0;
+                    zones = zone_crates(&library);
+                    zone_index = zone_index.min(zones.len().saturating_sub(1));
+                    menu.state.zones = zone_entries(&zones);
+                    show_new_zone(&mut menu.state, &zones, &key);
+                }
+                None => {}
+            }
+        }
         let settings_was_open = settings.open
+            || add_zone_was_open
             || banner_was_open
             || shipset.open
             || graphics_pack.open
@@ -952,6 +983,10 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::AddZone) => {
+                            freeze_log::event("Add Zone opened");
+                            add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
+                        }
                         Some(hangar::HangarEvent::OpenArenaBuilder) => {
                             arena_picker = Some(arena_builder::picker::Picker::new(
                                 &bot_files::program_dir(),
@@ -991,6 +1026,9 @@ async fn main() {
                     }
                     if let Some(p) = &mut arena_picker {
                         p.draw(&menu.font);
+                    }
+                    if let Some(z) = &mut add_zone {
+                        z.draw(&menu.font);
                     }
                 }
                 Screen::Joining(j, behind) => {
@@ -1253,7 +1291,10 @@ async fn main() {
                     None,
                 );
             }
-            Some(ui::Action::AddZone) => {}
+            Some(ui::Action::AddZone) => {
+                freeze_log::event("Add Zone opened");
+                add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
+            }
             Some(ui::Action::OpenLocalVs) => {}
             None => {}
         }
@@ -1616,6 +1657,9 @@ async fn main() {
             );
         }
         banner.draw(&menu.font);
+        if let Some(z) = &mut add_zone {
+            z.draw(&menu.font);
+        }
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);
@@ -1915,6 +1959,33 @@ fn arena_picker_input(
         let (x, y) = view::ui_mouse();
         if let Some(hit) = p.hit(x, y) {
             return p.choose(hit);
+        }
+    }
+    None
+}
+
+/// Keys, clicks and the wheel for the Add Zone window.
+fn add_zone_input(z: &mut add_zone::AddZone, kb: &controls::Keyboard) -> Option<add_zone::Done> {
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    let mut keys = add_zone::Keys::default();
+    while let Some(c) = get_char_pressed() {
+        keys.text.push(c);
+    }
+    keys.backspace = pressed(KeyCode::Backspace);
+    keys.enter = pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter);
+    keys.esc = pressed(KeyCode::Escape);
+    if let Some(d) = z.keys(&keys) {
+        return Some(d);
+    }
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        z.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(hit) = z.hit(x, y) {
+            return z.click(hit);
         }
     }
     None
@@ -2296,6 +2367,18 @@ fn apply_command(
             let _ = options.save();
             say(chat, "Macros are kept in your settings (Settings, Macros).");
         }
+    }
+}
+
+/// After Add Zone exported zone `key`: the Zones list opens with it
+/// chosen (owner, 2026-12-09).
+fn show_new_zone(
+    bar: &mut ui::BarState,
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    key: &str,
+) {
+    if let Some(i) = zones.iter().position(|(f, _)| f == key) {
+        bar.show_zone(i);
     }
 }
 
@@ -3249,6 +3332,22 @@ mod tests {
         assert_eq!(c.arenas.len(), 2);
         let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
         assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
+    }
+
+    #[test]
+    fn export_highlights_the_new_zone() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let mut bar = ui::BarState::new(ui::BarMode::Game);
+        bar.zones = zone_entries(&zones);
+        show_new_zone(&mut bar, &zones, "aaa");
+        assert_eq!(bar.open, Some(ui::Menu::Zones));
+        assert!(bar.zones_open);
+        assert_eq!(
+            bar.zone_line, 3,
+            "the group line, SVS, Trench Wars, then it"
+        );
+        assert!(bar.visible_zone_rows().contains(&3));
     }
 
     #[test]

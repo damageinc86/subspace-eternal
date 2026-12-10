@@ -42,6 +42,8 @@ pub enum HangarEvent {
     OpenModeEditor,
     /// Engineering > Arena builder.
     OpenArenaBuilder,
+    /// Zones > Add Zone.
+    AddZone,
     Quit,
 }
 
@@ -530,6 +532,7 @@ impl Hangar {
             }
             Action::EnterZone(zone) => Some(HangarEvent::Depart(self.picked, zone)),
             Action::OpenSettings => Some(HangarEvent::OpenSettings),
+            Action::AddZone => Some(HangarEvent::AddZone),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
             Action::OpenLocalVs => {
                 self.panel = Some(Panel::LocalVs);

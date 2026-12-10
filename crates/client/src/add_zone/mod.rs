@@ -5,9 +5,6 @@
 //! and "Export zone .crate file" at the bottom. The zone file carries its
 //! own copy of every pack (`zonecrate::write_zone`).
 
-// Wired into the game in plan task 7.
-#![allow(dead_code)]
-
 mod draw;
 
 use crate::arena_builder::pack::{self, PackFolder};
@@ -296,6 +293,26 @@ impl AddZone {
             fail(e)
         })?;
         Ok(file.to_lowercase())
+    }
+
+    /// Developer option `SSR_ADD_ZONE=demo` (screenshots): a zone half
+    /// made, SVS main, the first good pack of the last folder and Trench
+    /// Wars as subarenas, that folder still open.
+    pub fn demo(&mut self) {
+        self.name = "My zone".into();
+        self.pick_builtin(Target::Main, 0);
+        self.pick_builtin(Target::NewSub, 1);
+        if let Some(f) = self.folders.len().checked_sub(1) {
+            self.browse(Target::NewSub);
+            self.open_folder(f);
+            if let Some(p) = self.folders[f]
+                .packs
+                .iter()
+                .position(|p| p.problem.is_none())
+            {
+                self.pick_pack(p);
+            }
+        }
     }
 
     /// A filled arena line: its name and the two clickable texts.
