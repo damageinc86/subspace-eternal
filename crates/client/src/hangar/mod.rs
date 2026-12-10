@@ -44,6 +44,8 @@ pub enum HangarEvent {
     OpenArenaBuilder,
     /// Zones > Add Zone.
     AddZone,
+    /// Zones > Remove Zone, answered Yes (zone list index).
+    RemoveZone(usize),
     Quit,
 }
 
@@ -533,6 +535,7 @@ impl Hangar {
             Action::EnterZone(zone) => Some(HangarEvent::Depart(self.picked, zone)),
             Action::OpenSettings => Some(HangarEvent::OpenSettings),
             Action::AddZone => Some(HangarEvent::AddZone),
+            Action::RemoveZone(i) => Some(HangarEvent::RemoveZone(i)),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
             Action::OpenLocalVs => {
                 self.panel = Some(Panel::LocalVs);

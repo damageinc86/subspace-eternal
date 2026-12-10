@@ -132,6 +132,8 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
                 .filter(|f| !lib.crates.contains_key(*f))
                 .map(|f| (f, true)),
         )
+        // "Remove Zone" took these off the list (their files stay).
+        .filter(|(f, _)| !lib.removed.contains(*f))
         .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
@@ -157,12 +159,17 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
 fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec<ui::ZoneEntry> {
     zones
         .iter()
-        .map(|(file, c)| match c {
-            Ok(c) => ui::ZoneEntry::ok(&c.name),
-            Err(e) => ui::ZoneEntry {
-                name: file.clone(),
-                problem: Some(e.clone()),
-            },
+        .map(|(file, c)| {
+            let mut e = match c {
+                Ok(c) => ui::ZoneEntry::ok(&c.name),
+                Err(e) => ui::ZoneEntry {
+                    name: file.clone(),
+                    problem: Some(e.clone()),
+                    removable: false,
+                },
+            };
+            e.removable = !zonecrate::BUILTIN_ARENAS.iter().any(|(k, _)| k == file);
+            e
         })
         .collect()
 }
@@ -990,6 +997,14 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::RemoveZone(i)) => {
+                            remove_zone(i, &zones);
+                            library = library::Library::load().0;
+                            zones = zone_crates(&library);
+                            zone_index = zone_index.min(zones.len().saturating_sub(1));
+                            menu.state.zones = zone_entries(&zones);
+                            menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                        }
                         Some(hangar::HangarEvent::AddZone) => {
                             freeze_log::event("Add Zone opened");
                             add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
@@ -1298,6 +1313,14 @@ async fn main() {
                     join::Join::local_arena(game.kind(), zone_index, arena),
                     None,
                 );
+            }
+            Some(ui::Action::RemoveZone(i)) => {
+                remove_zone(i, &zones);
+                library = library::Library::load().0;
+                zones = zone_crates(&library);
+                zone_index = zone_index_of(&zones, &game, zone_index);
+                menu.state.zones = zone_entries(&zones);
+                menu.state.zone_line = menu.state.zone_line.min(zones.len());
             }
             Some(ui::Action::AddZone) => {
                 freeze_log::event("Add Zone opened");
@@ -2395,6 +2418,18 @@ fn zone_index_of(
         .unwrap_or_else(|| old.min(zones.len().saturating_sub(1)))
 }
 
+/// "Remove Zone" answered Yes: take zone `i` off the list (its file
+/// stays; Add Zone can put it back).
+fn remove_zone(i: usize, zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) {
+    let Some((key, _)) = zones.get(i) else {
+        return;
+    };
+    match library::set_removed(&bot_files::program_dir(), key, true) {
+        Ok(()) => freeze_log::event(format_args!("zone {key} taken off the list")),
+        Err(e) => freeze_log::event(format_args!("ERROR {e}")),
+    }
+}
+
 /// After Add Zone exported zone `key`: the Zones list opens with it
 /// chosen (owner, 2026-12-09).
 fn show_new_zone(
@@ -3354,6 +3389,20 @@ mod tests {
 
     fn plain_game(lib: &library::Library) -> Game {
         new_game(&zone_crates(lib), 0, 0, lib, ShipKind::Warbird, None)
+    }
+
+    #[test]
+    fn removed_zones_leave_the_list() {
+        let mut lib = zone_lib();
+        lib.removed.insert("aaa".into());
+        let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
+        assert_eq!(names, ["svs", "trench"]);
+        let entries = zone_entries(&zone_crates(&zone_lib()));
+        assert_eq!(
+            entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
+            [false, false, true],
+            "the built-in zones always stay"
+        );
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub struct Library {
     /// File name (without `.crate`) -> a zone of several arenas (a zip,
     /// `zonecrate::read_zone`).
     pub zone_files: BTreeMap<String, Vec<u8>>,
+    /// Zones taken off the Local Zones list (`crates/removed.txt`); their
+    /// files stay.
+    pub removed: std::collections::BTreeSet<String>,
     /// Picture packs game modes show on the screen.
     pub packs: BTreeMap<String, PackFiles>,
 }
@@ -36,6 +39,38 @@ pub struct Library {
 pub struct PackFiles {
     pub pack: modes::pack::Pack,
     pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// The zones taken off the Local Zones list ("Remove Zone", owner
+/// 2026-12-09): `crates/removed.txt` under `dir`, one zone file name per
+/// line (lowercase). Their `.crate` files stay where they are.
+pub fn removed_zones(dir: &Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_to_string(dir.join("crates").join("removed.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with(';'))
+        .collect()
+}
+
+/// Take zone file `key` off the list (`removed`), or put it back.
+pub fn set_removed(dir: &Path, key: &str, removed: bool) -> Result<(), String> {
+    let mut all = removed_zones(dir);
+    let key = key.trim().to_lowercase();
+    if removed {
+        all.insert(key);
+    } else {
+        all.remove(&key);
+    }
+    let mut text = String::from("; Zones taken off the Local Zones list (their files stay).\n");
+    for k in &all {
+        text += k;
+        text += "\n";
+    }
+    let crates = dir.join("crates");
+    std::fs::create_dir_all(&crates)
+        .and_then(|()| std::fs::write(crates.join("removed.txt"), text))
+        .map_err(|e| format!("Couldn't save the zone list: {e}"))
 }
 
 /// The Trench Wars timer pack that comes with the game (read in from the
@@ -203,6 +238,7 @@ impl Library {
                 l.crates.insert(n, text(b));
             }
         });
+        l.removed = removed_zones(dir);
         // Picture packs: folders, and .lvz files read in.
         let mut pack_msgs = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir.join("library/packs")) {
@@ -395,5 +431,18 @@ mod tests {
             msgs[0].contains("c.lvz") && msgs[0].contains("can't be read"),
             "{msgs:?}"
         );
+    }
+
+    #[test]
+    fn removed_zones_are_remembered_and_put_back() {
+        let d = std::env::temp_dir().join(format!("ssr-removed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(removed_zones(&d).is_empty());
+        set_removed(&d, "My Zone", true).unwrap();
+        set_removed(&d, "other", true).unwrap();
+        let (lib, _) = Library::load_from(&d);
+        assert_eq!(lib.removed.iter().collect::<Vec<_>>(), ["my zone", "other"]);
+        set_removed(&d, "my zone", false).unwrap();
+        assert_eq!(removed_zones(&d).into_iter().collect::<Vec<_>>(), ["other"]);
     }
 }
