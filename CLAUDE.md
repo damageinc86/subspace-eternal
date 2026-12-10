@@ -34,6 +34,8 @@ owner (damageinc86). Keep it up to date when decisions change.
   (owner, 2026-12-08; see "Session log in every build" in `docs/DESIGN.md`).
   Keep it, add events for new systems, and ask for the log when
   troubleshooting.
+- Every list in every menu moves with the mouse wheel (owner,
+  2026-12-09): any new menu or list gets wheel scrolling from the start.
 - Builds reach the owner via GitHub releases: see "Delivery routine" in
   `docs/PROGRESS.md`.
 

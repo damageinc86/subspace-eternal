@@ -25,6 +25,13 @@ const MAX_SIMULATION_PER_FRAME: std::time::Duration = std::time::Duration::from_
 /// is 480 in the original speed unit (pixels per 10 s).
 pub const BOUNCE_SOUND_SPEED: i64 = 3 * 16 * 10;
 
+/// `n` as `count` LED digits with leading zeros (1 -> 0001); a number too
+/// big for the digits shows as all nines.
+pub fn led_digits(n: u32, count: u32) -> Vec<u32> {
+    let n = n.min(10u32.pow(count) - 1);
+    (0..count).rev().map(|i| n / 10u32.pow(i) % 10).collect()
+}
+
 /// The local game: one arena ([`World`]) with our player in it, stepped at
 /// exactly 100 ticks per second.
 pub struct Game {
@@ -706,6 +713,36 @@ impl Game {
         game
     }
 
+    /// The arena builder's game (owner, 2026-12-09): the arena as it would
+    /// play live, with every setting in force and the mode running; no bots.
+    /// Also returns warnings about the mode on this map.
+    pub fn arena(
+        start: &crate::arena_builder::Start,
+        kind: ShipKind,
+    ) -> Result<(Self, Vec<String>), String> {
+        let map = TileMap::from_lvl(&start.map)
+            .map_err(|_| format!("The map {} can't be read.", start.map_name))?;
+        let cfg = sim::cfg::Cfg::parse(&start.settings_text);
+        let mut mode = modes::parse(&start.mode_text)
+            .map_err(|e| format!("The game mode {} can't be read: {e}", start.mode_name))?;
+        let warnings = crate::arena_builder::drop_blocked_warps(&mut mode, &map);
+        let mut world = World::new(map);
+        world.apply_cfg(&cfg);
+        let mut g = Self::build(world, kind, None);
+        g.cfg = cfg;
+        g.mode = modes::Runner::new(&mode);
+        g.mode_info = mode;
+        Ok((g, warnings))
+    }
+
+    /// Start the flag game, the mode and the scores again (the arena
+    /// builder, after a change to the kind of flag game).
+    pub fn restart_flag_game(&mut self) {
+        self.recycle();
+        self.mode = modes::Runner::new(&self.mode_info);
+        self.mode_out.clear();
+    }
+
     /// `?recycle`: restart the arena (scores, flag game, everyone back to a
     /// start position).
     pub fn recycle(&mut self) {
@@ -792,6 +829,34 @@ impl Game {
             .then(|| format!("{:.1}", p.enter_delay as f32 / 100.0))
     }
 
+    /// The numbers on the top-right display (`disp.bm2`, owner 2026-12-09):
+    /// our frequency, the flags we carry, the flags our whole frequency
+    /// carries, and our bounty.
+    pub fn display_numbers(&self) -> [u32; 4] {
+        let me = self.player();
+        let team: u32 = self
+            .world
+            .players
+            .iter()
+            .filter(|p| p.frequency == me.frequency)
+            .map(|p| p.ship.flags as u32)
+            .sum();
+        [
+            me.frequency as u32,
+            me.ship.flags as u32,
+            team,
+            me.ship.bounty as u32,
+        ]
+    }
+
+    /// While we carry flags: the seconds left on our flag drop timer, as
+    /// Continuum shows them top right beside the spinning flag (nullspace
+    /// `ShipController::RenderIndicators`: "%.1f", dark red, y 117).
+    pub fn flag_timer_text(&self) -> Option<String> {
+        let t = self.player().ship.flag_timer;
+        (t > 0).then(|| format!("{:.1}", t as f32 / 100.0))
+    }
+
     /// Whether we are watching instead of playing.
     pub fn spectating(&self) -> bool {
         self.player().spectating
@@ -856,6 +921,56 @@ mod tests {
     const SVS_TEXT: &str = include_str!("../../../assets/ships/svs.conf");
 
     /// Run ticks until the player is alive and in game again.
+    fn trench_start() -> crate::arena_builder::Start {
+        crate::arena_builder::Start {
+            mode_name: "trench-turf.mode".into(),
+            mode_text: include_str!("../../../assets/modes/trench-turf.mode").into(),
+            settings_name: "trench.conf".into(),
+            settings_text: include_str!("../../../assets/ships/trench.conf").into(),
+            map_name: "trench.lvl".into(),
+            map: include_bytes!("../../../assets/maps/trench.lvl").to_vec(),
+            pack: None,
+            graphics: None,
+            from: Default::default(),
+        }
+    }
+
+    #[test]
+    fn arena_game_runs_the_mode_without_bots() {
+        let (mut g, warnings) = Game::arena(&trench_start(), ShipKind::Warbird).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(g.mode_info.name, "Trench Wars turf");
+        assert!(g.zone.is_none());
+        let me = g.me;
+        run_until_alive(&mut g, me);
+        assert_eq!(
+            g.world.players.iter().filter(|p| !p.left).count(),
+            1,
+            "no bots"
+        );
+        assert_eq!(
+            g.cfg.number("Flag", "FlagMode"),
+            Some(2),
+            "every setting in force"
+        );
+    }
+
+    #[test]
+    fn restarting_the_flag_game_clears_scores() {
+        let (mut g, _) = Game::arena(&trench_start(), ShipKind::Warbird).unwrap();
+        g.player_mut().points = 500;
+        g.restart_flag_game();
+        assert_eq!(g.player().points, 0);
+        assert_eq!(
+            g.mode.status(),
+            Game::arena(&trench_start(), ShipKind::Warbird)
+                .unwrap()
+                .0
+                .mode
+                .status()
+        );
+    }
+
     fn run_until_alive(g: &mut Game, id: u16) {
         for _ in 0..2000 {
             g.run_tick(Input::NONE);
@@ -1318,6 +1433,42 @@ mod tests {
             (x - 300).abs() <= 6 && (y - 600).abs() <= 6,
             "at ({x}, {y})"
         );
+    }
+
+    #[test]
+    fn the_display_shows_freq_flags_team_flags_and_bounty() {
+        let mut g = svs_game();
+        let me = g.me as usize;
+        let freq = g.player().frequency;
+        g.world.add_player(ShipKind::Warbird, freq);
+        g.world.add_player(ShipKind::Warbird, freq + 1);
+        g.player_mut().ship.flags = 2;
+        g.player_mut().ship.bounty = 34;
+        let mate = (0..g.world.players.len()).find(|&i| i != me).unwrap();
+        g.world.players[mate].frequency = freq;
+        g.world.players[mate].ship.flags = 3;
+        for (i, p) in g.world.players.iter_mut().enumerate() {
+            if i != me && i != mate {
+                p.frequency = freq + 1;
+                p.ship.flags = 5;
+            }
+        }
+        let d = g.display_numbers();
+        assert_eq!(d, [freq as u32, 2, 5, 34]);
+        assert_eq!(led_digits(1, 4), [0, 0, 0, 1]);
+        assert_eq!(led_digits(34, 4), [0, 0, 3, 4]);
+        assert_eq!(led_digits(5, 2), [0, 5]);
+        assert_eq!(led_digits(123, 2), [9, 9], "too big: all nines");
+    }
+
+    #[test]
+    fn the_flag_drop_timer_shows_in_seconds_while_running() {
+        let mut g = svs_game();
+        assert_eq!(g.flag_timer_text(), None, "no flags");
+        g.player_mut().ship.flag_timer = 22_680;
+        assert_eq!(g.flag_timer_text().as_deref(), Some("226.8"));
+        g.player_mut().ship.flag_timer = 7;
+        assert_eq!(g.flag_timer_text().as_deref(), Some("0.1"));
     }
 
     #[test]

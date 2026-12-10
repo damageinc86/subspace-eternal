@@ -1,0 +1,667 @@
+//! Engineering > Arena builder (owner, 2026-12-09): choose a game mode, a
+//! compatible settings file and a map, fly the arena live with the mode
+//! running, adjust its arena settings, and build an `.arena` pack holding
+//! its own copies of the three.
+//! Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`.
+
+pub mod maps;
+pub mod pack;
+pub mod picker;
+pub mod zip;
+
+use crate::game::Game;
+use crate::mode_editor::compat;
+use crate::settings_panel::{Field, Host, Panel};
+use crate::ship_editor::conf_doc::ConfDoc;
+use crate::ship_editor::info::Owner;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// What the arena builder goes into the map with: the mode, the settings
+/// and the map (copies), and the pack when one was opened.
+#[derive(Clone, Debug)]
+pub struct Start {
+    /// File names as they go into the pack ("vie-turf.mode", "pub.conf",
+    /// "jav.lvl") and their contents.
+    pub mode_name: String,
+    pub mode_text: String,
+    pub settings_name: String,
+    pub settings_text: String,
+    pub map_name: String,
+    pub map: Vec<u8>,
+    /// The pack these came from, if one was opened.
+    pub pack: Option<PathBuf>,
+    /// The mode's picture pack, when it came in a pack.
+    pub graphics: Option<(String, crate::library::PackFiles)>,
+    /// Where the settings, map and mode were copied from.
+    pub from: [String; 3],
+}
+
+/// The picture pack's files as they go into an `.arena` (pack.txt first).
+fn graphics_files(p: &crate::library::PackFiles) -> BTreeMap<String, Vec<u8>> {
+    let mut out = p.files.clone();
+    out.insert(
+        "pack.txt".into(),
+        modes::pack::write_pack(&p.pack).into_bytes(),
+    );
+    out
+}
+
+/// What the builder starts with for an opened pack: its own copies.
+pub fn start_from_pack(path: &Path) -> Result<Start, String> {
+    let p = pack::read(path)?;
+    sim::map::TileMap::from_lvl(&p.map)
+        .map_err(|_| format!("The map {} in this .arena can't be read.", p.map_name))?;
+    modes::parse(&p.mode).map_err(|e| {
+        format!(
+            "The game mode {} in this .arena can't be read: {e}",
+            p.mode_name
+        )
+    })?;
+    let graphics = match p.graphics {
+        Some((name, mut files)) => {
+            let txt = files
+                .remove("pack.txt")
+                .ok_or("The pictures in this .arena have no pack.txt.")?;
+            let pack = modes::pack::parse_pack(&String::from_utf8_lossy(&txt))
+                .map_err(|e| format!("The pictures in this .arena: pack.txt {e}"))?;
+            Some((name, crate::library::PackFiles { pack, files }))
+        }
+        None => None,
+    };
+    Ok(Start {
+        mode_name: p.mode_name,
+        mode_text: p.mode,
+        settings_name: p.settings_name,
+        settings_text: p.settings,
+        map_name: p.map_name,
+        map: p.map,
+        pack: Some(path.to_owned()),
+        graphics,
+        from: p.from,
+    })
+}
+
+/// Settings that change the kind of flag game: editing one restarts it.
+const RESTARTS: [&str; 3] = ["FlagMode", "MaxFlags", "CarryFlags"];
+
+/// The arena builder inside the map: the shared panel (arena sections),
+/// the arena's mode, and its pack once built or opened.
+pub struct ArenaBuilder {
+    pub panel: Panel,
+    pub start: Start,
+    pub mode: modes::Mode,
+    /// The pack being edited (set by Build arena pack or by opening one).
+    pub pack: Option<PathBuf>,
+    pub warnings: Vec<String>,
+    /// The program folder (`arenas\` lives there).
+    base: PathBuf,
+    /// The name being typed is the new arena's (not a settings file's).
+    naming_pack: bool,
+}
+
+impl std::ops::Deref for ArenaBuilder {
+    type Target = Panel;
+    fn deref(&self) -> &Panel {
+        &self.panel
+    }
+}
+
+impl std::ops::DerefMut for ArenaBuilder {
+    fn deref_mut(&mut self) -> &mut Panel {
+        &mut self.panel
+    }
+}
+
+impl ArenaBuilder {
+    /// Open the builder on `start` (`warnings` from [`Game::arena`]);
+    /// `base` is the program folder.
+    pub fn open(start: Start, warnings: Vec<String>, base: &Path) -> ArenaBuilder {
+        let mode = modes::parse(&start.mode_text).unwrap_or_else(|_| modes::Mode::none());
+        let stem = start
+            .settings_name
+            .strip_suffix(".conf")
+            .unwrap_or(&start.settings_name)
+            .to_owned();
+        let mut panel = Panel::new(stem, ConfDoc::parse(&start.settings_text), Owner::Arena);
+        panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic"]));
+        let first = panel.section_list().first().map_or(0, |r| r.index);
+        panel.select(first);
+        crate::freeze_log::event(format_args!(
+            "arena builder opened: mode {}, settings {}, map {}{}",
+            start.mode_name,
+            start.settings_name,
+            start.map_name,
+            start
+                .pack
+                .as_ref()
+                .map(|p| format!(", pack {}", p.display()))
+                .unwrap_or_default()
+        ));
+        let mut b = ArenaBuilder {
+            panel,
+            start,
+            mode,
+            pack: None,
+            warnings,
+            base: base.to_owned(),
+            naming_pack: false,
+        };
+        b.pack = b.start.pack.clone();
+        let mut notes = b.warnings.clone();
+        if let Err(e) = b.fits() {
+            notes.insert(0, e);
+        }
+        if !notes.is_empty() {
+            b.panel.status = Some(notes.join(" "));
+        }
+        b
+    }
+
+    /// Whether the settings fit the arena's mode; the reason if not.
+    pub fn fits(&self) -> Result<(), String> {
+        match compat::summary(&compat::problems(&self.mode.kind, &self.panel.doc)) {
+            None => Ok(()),
+            Some(r) => Err(format!("These settings don't fit {}: {r}.", self.mode.name)),
+        }
+    }
+
+    fn to_pack(&self, name: &str) -> pack::ArenaPack {
+        pack::ArenaPack {
+            name: name.to_owned(),
+            settings_name: self.start.settings_name.clone(),
+            settings: self.panel.doc.text(),
+            map_name: self.start.map_name.clone(),
+            map: self.start.map.clone(),
+            mode_name: self.start.mode_name.clone(),
+            mode: self.start.mode_text.clone(),
+            graphics: self
+                .start
+                .graphics
+                .as_ref()
+                .map(|(n, p)| (n.clone(), graphics_files(p))),
+            from: self.start.from.clone(),
+        }
+    }
+
+    /// The pack's name (its folder's).
+    fn pack_name(&self) -> String {
+        self.pack
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Build a new pack `name` in `arenas\`.
+    pub fn build(&mut self, name: &str) -> Result<PathBuf, String> {
+        crate::ship_editor::sets::valid_name(name)
+            .map_err(|e| e.replace("the set", "the arena"))?;
+        let low = name.to_lowercase();
+        if pack::list(&self.base)
+            .iter()
+            .any(|e| e.name.to_lowercase() == low)
+            || pack::arenas_dir(&self.base)
+                .read_dir()
+                .map(|rd| {
+                    rd.flatten()
+                        .any(|e| e.file_name().to_string_lossy().to_lowercase() == low)
+                })
+                .unwrap_or(false)
+        {
+            return Err("An arena with that name already exists.".into());
+        }
+        self.fits()?;
+        let path = pack::path_for(&self.base, name);
+        let p = self.to_pack(name);
+        pack::write(&path, &p)?;
+        self.log_pack("built", &path, &p);
+        self.pack = Some(path.clone());
+        self.panel.mark_saved();
+        self.panel.status = Some(format!("Built the arena pack {name}."));
+        Ok(path)
+    }
+
+    fn log_pack(&self, what: &str, path: &Path, p: &pack::ArenaPack) {
+        crate::freeze_log::event(format_args!(
+            "arena pack {what}: {} ({}, {}, {}{})",
+            path.display(),
+            p.settings_name,
+            p.map_name,
+            p.mode_name,
+            p.graphics
+                .as_ref()
+                .map(|(g, _)| format!(", pictures {g}"))
+                .unwrap_or_default()
+        ));
+    }
+
+    /// Rewrite the open pack.
+    fn rewrite(&mut self) -> Result<(), String> {
+        let path = self.pack.clone().ok_or("No arena pack is open.")?;
+        self.fits()?;
+        let p = self.to_pack(&self.pack_name());
+        pack::write(&path, &p)?;
+        self.log_pack("saved", &path, &p);
+        self.panel.mark_saved();
+        Ok(())
+    }
+}
+
+impl Host for ArenaBuilder {
+    fn panel(&self) -> &Panel {
+        &self.panel
+    }
+
+    fn panel_mut(&mut self) -> &mut Panel {
+        &mut self.panel
+    }
+
+    fn extra_buttons(&self) -> Vec<(u8, &'static str, bool)> {
+        Vec::new()
+    }
+
+    /// The arena's game mode, on the strip's second line.
+    fn extra_label(&self) -> String {
+        if self.pack.is_some() {
+            format!("Game mode: {} (in this pack)", self.mode.name)
+        } else {
+            format!("Game mode: {}", self.mode.name)
+        }
+    }
+
+    fn extra_pressed(&mut self, _game: &mut Game, _id: u8) {}
+
+    fn save_label(&self) -> &'static str {
+        if self.pack.is_some() {
+            "Save pack"
+        } else {
+            "Build arena pack"
+        }
+    }
+
+    fn save_as_label(&self) -> &'static str {
+        "Save as new settings file"
+    }
+
+    fn name_prompt(&self) -> &'static str {
+        if self.naming_pack {
+            "Name of the arena:"
+        } else {
+            "Name of the new settings file (kept in the arena pack):"
+        }
+    }
+
+    /// The mode's limits for its flag values.
+    fn limits(&self, section: &str, key: &str) -> Option<(i64, i64)> {
+        compat::SECTIONS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(section))
+            .then(|| compat::limits(&self.mode.kind, section, key))
+    }
+
+    fn changed(&mut self, game: &mut Game, section: &str, key: &str, old: &str, new: &str) {
+        game.set_setting(section, key, new);
+        crate::freeze_log::event(format_args!(
+            "arena builder edit {section} {key} {old} -> {new}"
+        ));
+        if section.eq_ignore_ascii_case("Flag")
+            && RESTARTS.iter().any(|k| k.eq_ignore_ascii_case(key))
+        {
+            game.restart_flag_game();
+            self.panel.status = Some("Flag game restarted.".into());
+            crate::freeze_log::event("arena builder: flag game restarted");
+        }
+    }
+
+    fn section_chosen(&mut self, _game: &mut Game, _section: &str) {}
+
+    /// Save pack, or (a new arena) ask for its name first.
+    fn save(&mut self) -> Result<(), String> {
+        if let Err(e) = self.fits() {
+            self.panel.status = Some(e.clone());
+            return Err(e);
+        }
+        if self.pack.is_none() {
+            self.naming_pack = true;
+            let leaving = self.panel.prompt.is_some();
+            self.panel.typing = Some(Field::SaveAs(String::new()));
+            self.panel.leave_after_save_as = leaving;
+            let e = "Type a name for the arena.".to_owned();
+            self.panel.status = Some(e.clone());
+            return Err(e);
+        }
+        match self.rewrite() {
+            Ok(()) => {
+                self.panel.status = Some("Saved the arena pack.".into());
+                Ok(())
+            }
+            Err(e) => {
+                self.panel.status = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// The arena's name (after Build arena pack), or a new name for the
+    /// arena's settings file, kept inside the pack (owner, 2026-12-09:
+    /// never written to `conf\`).
+    fn save_as(&mut self, name: &str) -> Result<(), String> {
+        let result = if std::mem::take(&mut self.naming_pack) {
+            self.build(name).map(|_| ())
+        } else {
+            crate::ship_editor::sets::valid_name(name).and_then(|()| {
+                let old = std::mem::replace(&mut self.start.settings_name, format!("{name}.conf"));
+                self.panel.name = name.to_owned();
+                crate::freeze_log::event(format_args!(
+                    "arena builder: settings file {old} saved as {name}.conf in the pack"
+                ));
+                if self.pack.is_some() {
+                    self.rewrite()?;
+                    self.panel.status =
+                        Some(format!("The arena's settings file is now {name}.conf."));
+                } else {
+                    // A new arena has no pack to keep it in yet: name the
+                    // arena next, and build it (nothing is lost on leaving).
+                    self.naming_pack = true;
+                    self.panel.typing = Some(Field::SaveAs(String::new()));
+                    self.panel.status = Some(format!(
+                        "The settings file will be {name}.conf. Now type a name for the arena."
+                    ));
+                }
+                Ok(())
+            })
+        };
+        if let Err(e) = &result {
+            self.panel.status = Some(e.clone());
+        }
+        result
+    }
+
+    fn reverted(&mut self, _game: &mut Game, _changed: &[(String, String)]) {
+        crate::freeze_log::event("arena builder reverted");
+    }
+
+    /// Save as names the settings file, whatever was typed before.
+    fn save_as_started(&mut self) {
+        self.naming_pack = false;
+    }
+}
+
+/// Take out the mode's warp spots that aren't open space on `map`, so
+/// nobody is warped into a wall (Claude's call); one warning per spot.
+pub fn drop_blocked_warps(mode: &mut modes::Mode, map: &sim::map::TileMap) -> Vec<String> {
+    let modes::ModeKind::Turf(rules) = &mut mode.kind else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for list in [&mut rules.first_warp, &mut rules.start_warp] {
+        list.retain(|&(_, x, y)| {
+            let open = !map.is_solid(x, y);
+            if !open {
+                warnings.push(format!("warp spot {x}, {y} is inside a wall on this map"));
+            }
+            open
+        });
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::settings_panel::panel::{self, PanelAction};
+    use crate::settings_panel::{Host, Row};
+    use sim::settings::ShipKind;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ssr-ab-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn svs_start() -> Start {
+        Start {
+            mode_name: "vie-flags.mode".into(),
+            mode_text: include_str!("../../../../assets/modes/vie-flags.mode").into(),
+            settings_name: "pub.conf".into(),
+            settings_text: include_str!("../../../../assets/ships/svs.conf").into(),
+            map_name: "svs.lvl".into(),
+            map: include_bytes!("../../../../assets/maps/svs.lvl").to_vec(),
+            pack: None,
+            graphics: None,
+            from: [
+                "conf/pub/pub.conf".into(),
+                "Built-in/svs".into(),
+                "Standard VIE flag game".into(),
+            ],
+        }
+    }
+
+    fn open(start: Start, base: &std::path::Path) -> (Game, ArenaBuilder) {
+        let (g, w) = Game::arena(&start, ShipKind::Warbird).unwrap();
+        (g, ArenaBuilder::open(start, w, base))
+    }
+
+    #[test]
+    fn flag_values_stay_inside_the_mode() {
+        let d = scratch("limits");
+        let (mut g, mut b) = open(svs_start(), &d);
+        b.set_value_in(&mut g, "Flag", "MaxFlags", "0").unwrap();
+        b.set_value_in(&mut g, "Flag", "FlagMode", "2").unwrap();
+        assert_eq!(b.panel.doc.get("Flag", "MaxFlags"), Some("1"));
+        assert_eq!(b.panel.doc.get("Flag", "FlagMode"), Some("0"));
+        assert_eq!(b.fits(), Ok(()));
+        assert!(b
+            .set_value_in(&mut g, "Warbird", "MaximumSpeed", "1")
+            .is_err());
+    }
+
+    #[test]
+    fn building_a_pack_copies_and_leaves_originals() {
+        let d = scratch("build");
+        let (mut g, mut b) = open(svs_start(), &d);
+        assert_eq!(b.save_label(), "Build arena pack");
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        let path = b.build("My arena").unwrap();
+        assert_eq!(path, pack::path_for(&d, "My arena"));
+        let p = pack::read(&path).unwrap();
+        assert_eq!(p.name, "My arena");
+        assert!(p.settings.contains("DoorMode=3"));
+        assert_eq!(p.settings_name, "pub.conf");
+        assert_eq!(p.map, svs_start().map);
+        assert_eq!(p.mode, svs_start().mode_text);
+        assert!(!b.panel.dirty());
+        assert_eq!(b.save_label(), "Save pack");
+        let (_, mut other) = open(svs_start(), &d);
+        assert_eq!(
+            other.build("my ARENA"),
+            Err("An arena with that name already exists.".into())
+        );
+        assert!(other.build("a/b").is_err());
+    }
+
+    #[test]
+    fn save_as_new_settings_file_stays_in_the_pack() {
+        let d = scratch("saveas");
+        let (_, mut b) = open(svs_start(), &d);
+        b.build("A").unwrap();
+        b.save_as("pub turf").unwrap();
+        assert_eq!(
+            pack::read(&pack::path_for(&d, "A")).unwrap().settings_name,
+            "pub turf.conf"
+        );
+        assert!(!d.join("conf").exists(), "conf\\ is never written");
+        assert!(b.save_as("bad/name").is_err());
+    }
+
+    #[test]
+    fn saving_an_opened_pack_rewrites_it() {
+        let d = scratch("reopen");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        let start = start_from_pack(&path).unwrap();
+        assert_eq!(start.pack.as_deref(), Some(path.as_path()));
+        let (mut g2, mut b2) = open(start, &d);
+        b2.set_value_in(&mut g2, "Misc", "BounceFactor", "20")
+            .unwrap();
+        b2.save().unwrap();
+        assert!(pack::read(&path)
+            .unwrap()
+            .settings
+            .contains("BounceFactor=20"));
+        let _ = (&mut g, &mut b);
+    }
+
+    #[test]
+    fn unfit_reopened_pack_refuses_to_save() {
+        let d = scratch("unfit");
+        let mut start = svs_start();
+        start.settings_text = start.settings_text.replace("FlagMode=0", "FlagMode=1");
+        start.pack = Some(pack::path_for(&d, "A"));
+        let (_, mut b) = open(start, &d);
+        assert!(b
+            .panel
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("FlagMode is 1, needs 0"));
+        let e = b.save().unwrap_err();
+        assert!(e.contains("FlagMode is 1, needs 0"), "{e}");
+    }
+
+    fn type_name(b: &mut ArenaBuilder, g: &mut Game, name: &str) -> PanelAction {
+        let chars: Vec<char> = name.chars().collect();
+        panel::type_keys(b, g, &chars, false, true, false)
+    }
+
+    #[test]
+    fn save_as_after_a_cancelled_build_names_the_settings_file() {
+        let d = scratch("stale");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let _ = b.save(); // Build arena pack: asks the arena's name...
+        panel::type_keys(&mut b, &mut g, &[], false, false, true); // ...Esc
+        panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
+        assert_eq!(
+            b.name_prompt(),
+            "Name of the new settings file (kept in the arena pack):"
+        );
+        type_name(&mut b, &mut g, "newset");
+        assert_eq!(b.start.settings_name, "newset.conf");
+        assert!(!pack::arenas_dir(&d).exists(), "no arena was built");
+        // A new arena has no pack yet: next it asks the arena's name.
+        assert_eq!(b.name_prompt(), "Name of the arena:");
+    }
+
+    #[test]
+    fn save_as_on_leaving_a_new_arena_keeps_the_edits() {
+        let d = scratch("leave-saveas");
+        let (mut g, mut b) = open(svs_start(), &d);
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        assert!(!b.panel.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSaveAs);
+        assert_eq!(
+            type_name(&mut b, &mut g, "s2"),
+            PanelAction::None,
+            "not gone yet"
+        );
+        assert_eq!(b.name_prompt(), "Name of the arena:");
+        assert_eq!(type_name(&mut b, &mut g, "A"), PanelAction::Exit);
+        let p = pack::read(&pack::path_for(&d, "A")).unwrap();
+        assert_eq!(p.settings_name, "s2.conf");
+        assert!(p.settings.contains("DoorMode=3"));
+    }
+
+    #[test]
+    fn packs_with_a_bad_mode_or_map_show_why() {
+        let d = scratch("badparts");
+        let (_, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        let mut p = pack::read(&path).unwrap();
+        p.mode = "kind = racing\n".into();
+        pack::write(&path, &p).unwrap();
+        let e = start_from_pack(&path).unwrap_err();
+        assert!(e.contains("game mode"), "{e}");
+        assert!(pack::list(&d)[0].problem.is_some());
+        p.mode = svs_start().mode_text;
+        p.map = b"BM\xff\xff\xff\x7f".to_vec();
+        pack::write(&path, &p).unwrap();
+        assert!(start_from_pack(&path).unwrap_err().contains("map"));
+    }
+
+    #[test]
+    fn mode_label_and_order() {
+        let d = scratch("label");
+        let (_, b) = open(svs_start(), &d);
+        let list = b.panel.section_list();
+        assert!(
+            list[0].label.starts_with("Game mode - Flag"),
+            "{}",
+            list[0].label
+        );
+        assert!(
+            list[1].label.starts_with("Game mode - Periodic"),
+            "{}",
+            list[1].label
+        );
+        assert!(list[0].label.chars().count() <= 24, "fits the section list");
+        assert_eq!(b.extra_label(), "Game mode: Standard VIE flag game");
+        assert_eq!(b.panel.section_name(), "Flag");
+        let mut start = svs_start();
+        start.pack = Some(pack::path_for(&d, "A"));
+        let (_, b) = open(start, &d);
+        assert_eq!(
+            b.extra_label(),
+            "Game mode: Standard VIE flag game (in this pack)"
+        );
+        assert!(b
+            .panel
+            .rows()
+            .iter()
+            .any(|r| matches!(r, Row::Value { locked: None, .. })));
+    }
+
+    #[test]
+    fn changing_max_flags_restarts_the_flag_game() {
+        let d = scratch("restart");
+        let (mut g, mut b) = open(svs_start(), &d);
+        g.player_mut().points = 300;
+        b.set_value_in(&mut g, "Flag", "FlagReward", "2000")
+            .unwrap();
+        assert_eq!(g.player().points, 300, "other values don't restart");
+        b.set_value_in(&mut g, "Flag", "MaxFlags", "5").unwrap();
+        assert_eq!(g.player().points, 0);
+        assert_eq!(b.panel.status.as_deref(), Some("Flag game restarted."));
+    }
+
+    /// A map: a wall tile at (1, 1), nothing else.
+    fn wall_map() -> sim::map::TileMap {
+        let v: u32 = 1 | (1 << 12) | (1 << 24);
+        sim::map::TileMap::from_lvl(&v.to_le_bytes()).unwrap()
+    }
+
+    #[test]
+    fn warps_in_walls_are_dropped_with_a_warning() {
+        let mut m = modes::parse(
+            "kind = turf\nfirst warp 0 = 1 1\nfirst warp 1 = 5 5\nstart warp 0 = 5 6\nstart warp 1 = 1 1\n",
+        )
+        .unwrap();
+        let w = drop_blocked_warps(&mut m, &wall_map());
+        assert_eq!(
+            w,
+            [
+                "warp spot 1, 1 is inside a wall on this map",
+                "warp spot 1, 1 is inside a wall on this map"
+            ]
+        );
+        let modes::ModeKind::Turf(r) = &m.kind else {
+            panic!()
+        };
+        assert_eq!(r.first_warp, [(1, 5, 5)]);
+        assert_eq!(r.start_warp, [(0, 5, 6)]);
+        let mut none = modes::Mode::none();
+        assert!(drop_blocked_warps(&mut none, &wall_map()).is_empty());
+    }
+}

@@ -750,6 +750,20 @@ impl SettingsScreen {
         }
     }
 
+    /// The mouse wheel over the left-hand list: `rows` lines down
+    /// (negative: up), stopping at the ends (owner, 2026-12-09).
+    fn wheel_side(&mut self, rows: i32) {
+        let lines = self.side_lines();
+        let at = lines
+            .iter()
+            .position(|l| *l == self.side_line())
+            .unwrap_or(0);
+        let to = (at as i64 + rows as i64).clamp(0, lines.len() as i64 - 1) as usize;
+        if to != at {
+            self.choose_side(lines[to]);
+        }
+    }
+
     /// Tab / Shift+Tab: the next (previous) line of the list.
     fn step_side(&mut self, back: bool) {
         let lines = self.side_lines();
@@ -1269,6 +1283,12 @@ impl SettingsScreen {
                 (self.scroll + 3).min(max)
             };
         }
+        if wheel != 0.0
+            && (0.0..DIVIDER_X).contains(&x)
+            && (0.0..LIST_ROWS as f32 * ROW).contains(&(y - FIRST_ROW_Y))
+        {
+            self.wheel_side(if wheel > 0.0 { -1 } else { 1 });
+        }
         if !is_mouse_button_pressed(MouseButton::Left) {
             return;
         }
@@ -1618,6 +1638,21 @@ mod tests {
         s.fold(za, false);
         s.fold(SideLine::Admin(Page::BotSettings), false);
         assert_eq!(names(&s).len(), 15);
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_down_and_up_the_left_list() {
+        let mut s = SettingsScreen {
+            admin_visible: true,
+            ..Default::default()
+        };
+        let lines = s.side_lines();
+        s.wheel_side(2);
+        assert_eq!(s.side_line(), lines[2]);
+        s.wheel_side(-5);
+        assert_eq!(s.side_line(), lines[0], "stops at the top");
+        s.wheel_side(99);
+        assert_eq!(s.side_line(), *lines.last().unwrap(), "stops at the bottom");
     }
 
     #[test]

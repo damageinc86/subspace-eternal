@@ -200,6 +200,23 @@ pub fn table_sections() -> Vec<&'static str> {
     out
 }
 
+/// Which editor edits a section (owner, 2026-12-09).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// Ship settings: the ships, weapons and abilities (bricks included).
+    Ships,
+    /// The arena builder: everything else.
+    Arena,
+}
+
+/// Which editor edits `section`.
+pub fn owner_of(section: &str) -> Owner {
+    match group_of(section) {
+        Group::Ships | Group::Weapons | Group::Abilities => Owner::Ships,
+        _ => Owner::Arena,
+    }
+}
+
 /// The value the game uses when a file leaves `key` out: what
 /// SubSpace/Continuum uses (owner, 2026-12-08), as `sim` reads it. Client
 /// settings are 0; the server-side ones below are ASSS's defaults.

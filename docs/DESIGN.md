@@ -915,6 +915,8 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   zones take no part: zones never read `conf\`.
 - Developer option `SSR_SHIP_EDITOR=<set>` starts in the editor
   (screenshots).
+- Renamed **Ship settings editor** (owner, 2026-12-09): only ships,
+  weapons and abilities (bricks included) are listed and edited here.
 
 - **Live edits (owner, 2026-12-08):** an edit changes only what it names.
   A starting value or limit (Initial*, *Max, *Status, energy, recharge,
@@ -955,6 +957,80 @@ Design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`
   `[PrizeWeight]`, as in nullspace/zero; a roll landing on an item at its max
   is used up. With the owner's Trench Wars file every ship gets MultiFire on
   about 88% of spawns; nothing in the references guarantees it.
+
+## Game mode editor (owner, 2026-12-09)
+
+Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`
+(plans in `docs/superpowers/plans/2026-12-09-game-mode-editor*.md`).
+
+- Engineering → **Game mode editor**, directly under the settings editor.
+  **Strictly for designing game modes** (owner, 2026-12-09): Bot editor
+  style; modes on the left (Free play, Standard VIE flag game, Warzone, VIE
+  turf, Trench Wars turf, then the player's own, "+ New mode"); on the
+  right the mode's name ("built in" / "yours"), [ Delete mode ] for own
+  modes, its type and its description.
+- New modes copy an existing one; own modes can be renamed (file renamed;
+  every crate naming it is updated, owner), re-described and deleted (a
+  warning lists crates that use it). Every file in `library/modes` is the
+  player's own; deleting one that replaces a built-in brings that back (it
+  can't be renamed: make a new mode instead). A name can't match another
+  mode's file name or shown name.
+- New mode kinds `carry`, `warzone`, `turf flags` add no rules at run time:
+  the arena's settings play those games.
+- Developer option `SSR_MODE_EDITOR=1` opens it in the hangar.
+
+## Arena builder (owner, 2026-12-09; built on branch `arena-builder`)
+
+Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
+(plan: `docs/superpowers/plans/2026-12-09-arena-builder.md`).
+
+- Engineering → **Arena builder** (its own line, above Game mode editor).
+  The window grows with the screen (nearly all of it, owner 2026-12-09:
+  the lists get long); settings files show as folders then files (every
+  `.conf` of each `conf\` folder, owner), like map folders and maps; the
+  mouse wheel scrolls the column under it.
+  First window (`client/src/arena_builder/picker.rs`): Game modes |
+  Settings files (Compatible / Incompatible with the reason and "[Create
+  new compatible copy?]": type a name, Enter; only the failing values
+  change, and it says which) | Map folders ("Built-in", then the
+  subfolders of `maps\` next to the game) | Maps. "[ Edit the arena
+  settings of this map with this mode and settings file? ]" lights up when
+  all are chosen; Yes goes in through the loading screen. "[ Open/edit
+  existing .arena pack ]" lists `arenas\`.
+- In the map (`Game::arena`): the arena **as it would play live** (owner):
+  every setting in force, the mode running with its pictures, no bots.
+  A mode's warp spot inside a wall on this map is dropped with a warning.
+  Changing `FlagMode`, `MaxFlags` or `CarryFlags` restarts the flag game,
+  the mode and the scores.
+- The panel is the **shared settings panel** (`client/src/settings_panel/`,
+  owner chose one panel for both editors). The arena builder owns every
+  section except ships, weapons and abilities, and lists only its own
+  (owner, 2026-12-09: the other editor's lines would confuse); "Game mode - Flag" and
+  "Game mode - Periodic" come first, held inside the mode's limits; the
+  strip shows "Game mode: <name>". The mode and the settings file are
+  chosen before going in (owner); edits are optional.
+- Buttons: **Build arena pack** (asks the arena's name) / **Save pack**
+  (an opened pack), **Save as new settings file** (a new name for the
+  settings file kept inside the pack; never written to `conf\`, owner),
+  Revert, Exit (unsaved changes: Save / Save as / Discard / Cancel). A pack
+  can't be saved while its settings don't fit its mode.
+- **Packs** (`client/src/arena_builder/pack.rs`, `zip.rs`):
+  `arenas\<name>\<name>.arena`, a standard zip holding `arena.txt`
+  (`name`, `settings`, `map`, `mode`, `graphics`, `from settings/map/mode`),
+  the settings file, the `.lvl`, the `.mode`, and `graphics/<pack>/` (the
+  mode's pictures). Written to a temporary file first. Packs zipped by
+  Windows (deflated) open too. A pack keeps its own copies: changing the
+  originals never touches it.
+- **Ship settings editor** (renamed): lists only ships, weapons and
+  abilities (bricks included); the arena sections aren't shown (owner,
+  2026-12-09). Search only finds what the editor edits.
+- Maps: the game reads any tile records, as Continuum does; a map shows
+  red only when the reader refuses it.
+- Developer options: `SSR_ARENA_PICKER=1` opens the first window;
+  `SSR_ARENA_BUILDER=<mode key>,<folder>/<settings>,<folder>/<map>` starts inside.
+- Later (owner): bots in packs; zone crates of several arenas; playing
+  arenas from the Zones list; checks that need map and mode together (a
+  turf mode on a map with no flag tiles).
 
 ## Session log in every build (owner, 2026-12-08)
 
@@ -1298,6 +1374,47 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   the arena), given to each playing member outside safe zones (unless
   `IncludeSafeZones`). Trench Wars: 200 per flag every 150 s. SVS has
   `RewardDelay=0` (off).
+- Claiming a turf flag plays the flag sound (`flag.wa2`) for the player
+  who claimed it, or for whoever is spectating that player, as C nullspace's
+  `Game::OnFlagClaim` does (owner, 2026-12-09: replicate it).
+- The flag drop timer shows while you carry flags (owner, 2026-12-09, with
+  a Continuum screenshot): the spinning `dropflag.bm2` flag at the top
+  right, centred on y 117, and the seconds left ("226.8") in dark red to
+  its left (nullspace `RenderTimedIndicator`). When it runs out your flags
+  drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
+  N-1 (owner tested `CarryFlags=1` for unlimited).
+
+## Mouse wheel in every menu (owner, 2026-12-09)
+
+"Every menu we have in the entire game should have mouse wheel scroll
+enabled to move up and down lists of anything." Done for: the menu bar's
+Zones list (24 lines show, the rest scroll) and Ships list, the hangar
+stations' lists (Engineering...), the Settings window's left list and
+right pane, Zone Admin's bot list, the ship settings picker, the settings
+panel, the Bot editor, the Game mode editor, the arena builder's columns,
+and the banner, ship set, graphics and sound pack pickers. Lists that
+choose a line move the chosen line (as the arrow keys); long lists scroll
+3 lines a notch. New lists get it from the start (CLAUDE.md).
+
+## Top-right display and the Game mode details button (owner, 2026-12-09)
+
+- `disp.bm2` sits flush right under the energy number in every game
+  (`client::display`). LED digits fill its slots: blue (`ledblue.bm2`,
+  the owner's) = our frequency, 4 digits (0001); green (`ledgreen.bm2`)
+  left pair = flags we carry, right pair = flags our frequency carries;
+  red (`led.bm2`) = our bounty, 4 digits (0034). Leading zeros; a number
+  too big shows all nines. Slots sit on the picture's dark "8"s (tested).
+- The "Game mode details" button sits just right of the energy bar at the
+  top, in every game.
+- Blue and green LEDs made bolder (as bright as the red); the arena
+  builder's first window is 75 % of the screen each way, centred (owner,
+  2026-12-09: full screen covered too much).
+- King of the Hill (crowns, `[King]`, ASSS `koth.c`): later, as a module a
+  zone admin can run in a zone or as a standalone game mode with its own
+  arena. Some day the server should run ASSS-style modules (all of ASSS's
+  and our own) for any zone crate.
+- The spinning shield (`ssshield.bm2`): left alone; the owner saw it in
+  some zones and never in others, tied to nothing visible.
 
 ## Keys and ? commands (owner, 2026-12-02; built v0.0.27)
 

@@ -1,0 +1,9 @@
+; The standard VIE flag game (as in the SVS zone): the arena's [Flag]
+; settings run it (FlagMode 0).
+name = Standard VIE flag game
+kind = carry
+
+[Details]
+Flags: flags appear around the map once the game starts. Fly over one to pick it up.
+Carrying: you keep the flags you pick up. If you are killed, your killer takes them; entering a safe zone or changing ship drops them.
+Winning: when one team carries every flag, every member of that team gets the flag reward, and a new game starts.

@@ -1,0 +1,9 @@
+; VIE turf: static turf flags on the map's flag tiles, with points paid
+; out every so often ([Flag] FlagMode 2 and [Periodic]).
+name = VIE turf
+kind = turf flags
+
+[Details]
+Flags: the flags stay where the map puts them. Touch a flag your team does not own to claim it.
+Points: every so often, each team gets points for every flag it owns.
+There is no winner: hold as many flags as you can for as long as you can.

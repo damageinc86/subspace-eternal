@@ -1,4 +1,4 @@
-//! Engineering > Ship/arena settings editor's first window, in the hangar: the
+//! Engineering > Ship settings editor's first window, in the hangar: the
 //! settings sets in `conf\`, and "New set..." (start from the built-in SVS
 //! or Trench Wars settings or a copy of a set, then type a name).
 
@@ -39,6 +39,8 @@ pub struct Picker {
     sets: Vec<SetEntry>,
     page: Page,
     line: usize,
+    /// Rows scrolled past (the mouse wheel, or following the chosen line).
+    scroll: usize,
     problem: Option<String>,
 }
 
@@ -51,7 +53,36 @@ impl Picker {
             sets: sets::list(dir),
             page: Page::Sets,
             line: 0,
+            scroll: 0,
             problem: None,
+        }
+    }
+
+    /// Rows that fit in the window.
+    pub fn visible_rows() -> usize {
+        ((Self::H - 30.0 - Self::ROWS_TOP) / Self::ROW_H) as usize
+    }
+
+    /// The first row shown.
+    #[cfg(test)]
+    pub fn first_visible(&self) -> usize {
+        self.scroll
+    }
+
+    /// The mouse wheel: scroll `rows` (down when positive), within the list
+    /// (owner, 2026-12-09: every list scrolls with the wheel).
+    pub fn wheel(&mut self, rows: i32) {
+        let max = self.rows().len().saturating_sub(Self::visible_rows()) as i64;
+        self.scroll = (self.scroll as i64 + rows as i64).clamp(0, max) as usize;
+    }
+
+    /// Keep the chosen line in view.
+    fn follow(&mut self) {
+        let v = Self::visible_rows();
+        if self.line < self.scroll {
+            self.scroll = self.line;
+        } else if self.line >= self.scroll + v {
+            self.scroll = self.line + 1 - v;
         }
     }
 
@@ -135,6 +166,7 @@ impl Picker {
                     };
                     if rows[i].choosable {
                         self.line = i;
+                        self.follow();
                         return None;
                     }
                 }
@@ -153,6 +185,8 @@ impl Picker {
                         self.line = source;
                     }
                 }
+                self.scroll = 0;
+                self.follow();
                 None
             }
             _ => None,
@@ -170,6 +204,7 @@ impl Picker {
                 None => {
                     self.page = Page::Sources;
                     self.line = 0;
+                    self.scroll = 0;
                     None
                 }
             },
@@ -255,6 +290,10 @@ impl Picker {
             return None;
         }
         let i = ((y - Self::ROWS_TOP) / Self::ROW_H) as usize;
+        if i >= Self::visible_rows() {
+            return None;
+        }
+        let i = i + self.scroll;
         (i < self.rows().len()).then_some(i)
     }
 
@@ -278,11 +317,14 @@ impl Picker {
         let line_c = Color::from_rgba(132, 132, 132, 255);
         draw_rectangle(ox + 3.0, oy + 21.0, Self::W - 6.0, 1.0, line_c);
         let hl = Color::from_rgba(24, 57, 16, 255);
-        for (i, r) in self.rows().iter().enumerate() {
-            let y = Self::ROWS_TOP + i as f32 * Self::ROW_H;
-            if y + Self::ROW_H > Self::H - 30.0 {
-                break;
-            }
+        for (i, r) in self
+            .rows()
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(Self::visible_rows())
+        {
+            let y = Self::ROWS_TOP + (i - self.scroll) as f32 * Self::ROW_H;
             if r.selected {
                 draw_rectangle(ox + 6.0, oy + y - 2.0, Self::W - 12.0, Self::ROW_H, hl);
             }
@@ -346,6 +388,35 @@ mod tests {
         std::fs::write(d.join("a").join("a.conf"), "[Warbird]\n").unwrap();
         std::fs::create_dir_all(d.join("b")).unwrap();
         d
+    }
+
+    #[test]
+    fn long_set_lists_scroll() {
+        let d = scratch("scroll");
+        for i in 0..30 {
+            std::fs::create_dir_all(d.join(format!("s{i:02}"))).unwrap();
+            std::fs::write(
+                d.join(format!("s{i:02}")).join(format!("s{i:02}.conf")),
+                "[Warbird]\n",
+            )
+            .unwrap();
+        }
+        let mut p = Picker::new(&d);
+        let v = Picker::visible_rows();
+        let n = p.rows().len();
+        assert!(v < n, "more rows than fit");
+        assert_eq!(p.first_visible(), 0);
+        p.wheel(5);
+        assert_eq!(p.first_visible(), 5, "the mouse wheel scrolls");
+        p.wheel(-50);
+        assert_eq!(p.first_visible(), 0, "stops at the top");
+        p.wheel(500);
+        assert_eq!(p.first_visible(), n - v, "stops at the end");
+        p.wheel(-500);
+        for _ in 0..25 {
+            p.handle(EditorKey::Down);
+        }
+        assert!(p.first_visible() + v > 25, "the chosen line stays in view");
     }
 
     fn texts(p: &Picker) -> Vec<String> {

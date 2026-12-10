@@ -8,6 +8,7 @@
 // No extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arena_builder;
 mod art;
 mod banner;
 mod bot_editor;
@@ -16,6 +17,7 @@ mod chat;
 mod combat;
 mod commands;
 mod controls;
+mod display;
 mod freeze_log;
 mod fullscreen;
 mod game;
@@ -28,8 +30,10 @@ mod library;
 mod lighting;
 mod lvz;
 mod mode_details;
+mod mode_editor;
 mod options;
 mod radar;
+mod settings_panel;
 mod settings_screen;
 mod ship_editor;
 mod shipset;
@@ -320,10 +324,24 @@ async fn main() {
     });
     let mut bot_library = bot_files::library().0;
     let mut bot_editor: Option<bot_editor::BotEditor> = None;
-    // Engineering > Ship/arena settings editor's set picker (in the hangar), and
+    // Engineering > Ship settings editor's set picker (in the hangar), and
     // the editor itself while its preview arena is the game.
     let mut ship_picker: Option<ship_editor::picker::Picker> = None;
-    let mut ship_editor: Option<ship_editor::ShipEditor> = None;
+    // Engineering > Game mode editor (in the hangar). SSR_MODE_EDITOR=1
+    // opens it at start (screenshots).
+    let mut mode_editor: Option<mode_editor::ModeEditor> = std::env::var("SSR_MODE_EDITOR")
+        .ok()
+        .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
+    let mut ship_editor: Option<Editor> = None;
+    // Engineering > Arena builder's first window (in the hangar).
+    // SSR_ARENA_PICKER=1 opens it at start (screenshots).
+    let mut arena_picker: Option<arena_builder::picker::Picker> =
+        std::env::var("SSR_ARENA_PICKER").ok().map(|_| {
+            arena_builder::picker::Picker::new(
+                &bot_files::program_dir(),
+                &ship_editor::sets::conf_dir(),
+            )
+        });
     // What to do once the editor may close (asked about unsaved changes).
     let mut editor_leave: Option<ui::Action> = None;
     // Developer option SSR_BOT_EDITOR=1: start in the Workshop's Bot editor.
@@ -357,8 +375,8 @@ async fn main() {
         .filter(|i| (1..=ShipKind::ALL.len()).contains(i))
         .map_or(ShipKind::Warbird, |i| ShipKind::ALL[i - 1]);
     // The library of maps, ship settings, modes and zone crates.
-    let (library, library_notes) = library::Library::load();
-    let zones = zone_crates(&library);
+    let (mut library, library_notes) = library::Library::load();
+    let mut zones = zone_crates(&library);
     // SSR_ZONE=n: start in zone n of the list (screenshots).
     let mut zone_index = std::env::var("SSR_ZONE")
         .ok()
@@ -416,13 +434,26 @@ async fn main() {
         match file.and_then(|f| ship_editor::sets::read(&f).map(|d| (f, d))) {
             Ok((file, doc)) => {
                 game = Game::preview(&doc.text(), game.kind());
-                ship_editor = Some(ship_editor::ShipEditor::open(name, file, doc, &mut game));
+                ship_editor = Some(Editor::Ship(Box::new(ship_editor::ShipEditor::open(
+                    name, file, doc, &mut game,
+                ))));
                 tiles_tex = texture(&art::tileset_for(ship_editor::arena_map::BYTES));
                 menu.set_mode(ui::BarMode::Editor);
             }
             Err(e) => freeze_log::event(format_args!("ERROR SSR_SHIP_EDITOR: {e}")),
         }
     }
+    // Developer option SSR_ARENA_BUILDER=<mode>,<settings>,<folder>/<map>:
+    // start inside the arena builder (screenshots).
+    let dev_arena = std::env::var("SSR_ARENA_BUILDER").ok().and_then(|spec| {
+        let mut p = arena_builder::picker::Picker::new(
+            &bot_files::program_dir(),
+            &ship_editor::sets::conf_dir(),
+        );
+        p.dev_start(&spec)
+            .map_err(|e| freeze_log::event(format_args!("ERROR SSR_ARENA_BUILDER: {e}")))
+            .ok()
+    });
     let screen_var = std::env::var("SSR_SCREEN").unwrap_or_default();
     let dev_game = [
         "SSR_START",
@@ -435,6 +466,10 @@ async fn main() {
     .any(|v| std::env::var(v).is_ok());
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
+        _ if dev_arena.is_some() => Screen::Joining(
+            join::Join::arena(kind, dev_arena.clone().expect("checked")),
+            None,
+        ),
         "game" => Screen::Playing,
         "join" => Screen::Joining(join::Join::local(kind, 0), None),
         _ if dev_game => Screen::Playing,
@@ -780,7 +815,38 @@ async fn main() {
             match &mut screen {
                 Screen::Hangar(h) => {
                     // Workshop > Bot editor takes the keyboard while open.
-                    let editor_was_open = bot_editor.is_some() || ship_picker.is_some();
+                    let editor_was_open = bot_editor.is_some()
+                        || ship_picker.is_some()
+                        || mode_editor.is_some()
+                        || arena_picker.is_some();
+                    if let Some(p) = &mut arena_picker {
+                        match arena_picker_input(p, &keyboard) {
+                            Some(arena_builder::picker::PickerResult::Close) => arena_picker = None,
+                            Some(arena_builder::picker::PickerResult::Launch(start)) => {
+                                arena_picker = None;
+                                freeze_log::event(format_args!(
+                                    "arena builder going in: {}, {}, {}",
+                                    start.mode_name, start.settings_name, start.map_name
+                                ));
+                                next = Some(Screen::Joining(
+                                    join::Join::arena(game.kind(), *start),
+                                    None,
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
+                    if let Some(ed) = &mut mode_editor {
+                        if mode_editor_input(ed, &keyboard) == mode_editor::Outcome::Close {
+                            mode_editor = None;
+                            // New or renamed modes and updated crates show
+                            // in Local Zones.
+                            library = library::Library::load().0;
+                            zones = zone_crates(&library);
+                            zone_index = zone_index.min(zones.len().saturating_sub(1));
+                            menu.state.zones = zone_entries(&zones);
+                        }
+                    }
                     if let Some(ed) = &mut bot_editor {
                         if bot_editor_keys(ed, &keyboard, &mut bot_library) {
                             bot_editor = None;
@@ -835,6 +901,11 @@ async fn main() {
                         screen: (screen_width(), screen_height()),
                         ui_scale: view::ui_scale(),
                         busy: settings_was_open,
+                        wheel: match mouse_wheel().1 {
+                            y if y > 0.0 && !settings_was_open => -1,
+                            y if y < 0.0 && !settings_was_open => 1,
+                            _ => 0,
+                        },
                         bar_step,
                         click,
                         bar_mouse: if settings_was_open {
@@ -860,6 +931,16 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::OpenArenaBuilder) => {
+                            arena_picker = Some(arena_builder::picker::Picker::new(
+                                &bot_files::program_dir(),
+                                &ship_editor::sets::conf_dir(),
+                            ));
+                        }
+                        Some(hangar::HangarEvent::OpenModeEditor) => {
+                            mode_editor =
+                                Some(mode_editor::ModeEditor::new(&bot_files::program_dir()));
+                        }
                         Some(hangar::HangarEvent::OpenShipSettings) => {
                             ship_picker = Some(ship_editor::picker::Picker::new(
                                 &ship_editor::sets::conf_dir(),
@@ -884,6 +965,12 @@ async fn main() {
                     if let Some(p) = &ship_picker {
                         p.draw(&menu.font);
                     }
+                    if let Some(ed) = &mode_editor {
+                        ed.draw(&menu.font);
+                    }
+                    if let Some(p) = &mut arena_picker {
+                        p.draw(&menu.font);
+                    }
                 }
                 Screen::Joining(j, behind) => {
                     sounds.hold(sound::Sfx::Reverse, false);
@@ -898,16 +985,35 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         ship_editor = None;
-                        game = match j.ship_settings_file() {
-                            Some((name, file)) => match ship_editor::sets::read(file) {
+                        let arena_start = j.arena_start().cloned();
+                        game = match (j.ship_settings_file(), arena_start) {
+                            (_, Some(start)) => match Game::arena(&start, j.ship()) {
+                                Ok((g, warnings)) => {
+                                    ship_editor = Some(Editor::Arena(Box::new(
+                                        arena_builder::ArenaBuilder::open(
+                                            start,
+                                            warnings,
+                                            &bot_files::program_dir(),
+                                        ),
+                                    )));
+                                    g
+                                }
+                                Err(e) => {
+                                    freeze_log::event(format_args!("ERROR arena builder: {e}"));
+                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                }
+                            },
+                            (Some((name, file)), None) => match ship_editor::sets::read(file) {
                                 Ok(doc) => {
                                     let mut g = Game::preview(&doc.text(), j.ship());
-                                    ship_editor = Some(ship_editor::ShipEditor::open(
-                                        name.to_owned(),
-                                        file.to_path_buf(),
-                                        doc,
-                                        &mut g,
-                                    ));
+                                    ship_editor = Some(Editor::Ship(Box::new(
+                                        ship_editor::ShipEditor::open(
+                                            name.to_owned(),
+                                            file.to_path_buf(),
+                                            doc,
+                                            &mut g,
+                                        ),
+                                    )));
                                     g
                                 }
                                 Err(e) => {
@@ -915,12 +1021,20 @@ async fn main() {
                                     new_game(&zones, zone_index, &library, j.ship(), None)
                                 }
                             },
-                            None => new_game(&zones, zone_index, &library, j.ship(), None),
+                            (None, None) => new_game(&zones, zone_index, &library, j.ship(), None),
                         };
                         // The zone's own tileset and radar picture (the
                         // editor's arena carries its own tileset).
                         let bytes = match &game.zone {
-                            _ if ship_editor.is_some() => ship_editor::arena_map::BYTES,
+                            _ if matches!(ship_editor, Some(Editor::Ship(_))) => {
+                                ship_editor::arena_map::BYTES
+                            }
+                            _ if matches!(ship_editor, Some(Editor::Arena(_))) => {
+                                match &ship_editor {
+                                    Some(Editor::Arena(a)) => &a.start.map[..],
+                                    _ => MAP_BYTES,
+                                }
+                            }
                             Some((_, c)) => &library.maps[&c.map][..],
                             None => MAP_BYTES,
                         };
@@ -999,7 +1113,7 @@ async fn main() {
             // are its own.
             || ship_editor
                 .as_ref()
-                .is_some_and(|e| e.typing.is_some() || e.prompt.is_some())
+                .is_some_and(|e| e.panel().typing.is_some() || e.panel().prompt.is_some())
         {
             None
         } else {
@@ -1018,24 +1132,27 @@ async fn main() {
                 chosen,
                 Some(ui::Action::Quit | ui::Action::ReturnToHangar | ui::Action::EnterZone(_))
             );
-            if leaving && !ed.request_leave() {
+            if leaving && !ed.host().panel_mut().request_leave() {
                 editor_leave = chosen.take();
             }
         }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
-                let action =
-                    editor_panel(ed, &mut game, &keyboard, menu.selectable() || settings.open);
-                if action != ship_editor::panel::PanelAction::None {
-                    if action == ship_editor::panel::PanelAction::ExitDiscard {
-                        ed.revert(&mut game);
+                let blocked = menu.selectable() || settings.open;
+                let action = match ed {
+                    Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
+                    Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),
+                };
+                if action != settings_panel::panel::PanelAction::None {
+                    if action == settings_panel::panel::PanelAction::ExitDiscard {
+                        ed.host().revert(&mut game);
                     }
                     chosen = Some(editor_leave.take().unwrap_or(ui::Action::ReturnToHangar));
                 }
             }
         }
         if let Some(ed) = &ship_editor {
-            if ed.typing.is_some() || ed.prompt.is_some() {
+            if ed.panel().typing.is_some() || ed.panel().prompt.is_some() {
                 input = sim::ship::Input::NONE;
                 pressed = sim::ship::Input::NONE;
             }
@@ -1045,7 +1162,7 @@ async fn main() {
             Some(ui::Action::Quit | ui::Action::ReturnToHangar | ui::Action::EnterZone(_))
         ) && ship_editor.take().is_some()
         {
-            freeze_log::event("ship editor closed");
+            freeze_log::event("settings editor closed");
         }
         match chosen {
             Some(ui::Action::OpenSettings) => settings.show(),
@@ -1055,7 +1172,8 @@ async fn main() {
                 break;
             }
             Some(ui::Action::Spectate) => game.toggle_spectate(),
-            Some(ui::Action::ChangeShip(kind)) => match ship_editor.as_mut() {
+            Some(ui::Action::ChangeShip(kind)) => match ship_editor.as_mut().and_then(Editor::ship)
+            {
                 // The settings panel follows the ship you pick.
                 Some(ed) => ed.select_ship(&mut game, kind),
                 None => game.change_ship(kind),
@@ -1114,11 +1232,11 @@ async fn main() {
         freeze_log::counts(game.world.players.len(), game.world.weapons.list.len());
         freeze_log::map_state(game.world.map.doors_closed, game.world.map.bricks.len());
         freeze_log.stage("simulation", game.tick);
-        if let Some(ed) = &mut ship_editor {
+        if let Some(ed) = ship_editor.as_mut().and_then(Editor::ship) {
             ed.targets.before_frame(&mut game);
         }
         let ticks = game.advance(dt, input, pressed);
-        if let Some(ed) = &mut ship_editor {
+        if let Some(ed) = ship_editor.as_mut().and_then(Editor::ship) {
             ed.targets.after_frame(&mut game);
         }
         log_kills(&game);
@@ -1157,7 +1275,16 @@ async fn main() {
         if hud_pictures.name != game.mode_info.graphics {
             hud_pictures = hud_graphics::HudGraphics::none();
             if let Some(name) = game.mode_info.graphics.clone() {
-                match library.pack(&name) {
+                let carried = match &ship_editor {
+                    Some(Editor::Arena(a)) => a
+                        .start
+                        .graphics
+                        .as_ref()
+                        .filter(|(n, _)| *n == name)
+                        .map(|(_, p)| p),
+                    _ => None,
+                };
+                match carried.map_or_else(|| library.pack(&name), Ok) {
                     Ok(files) => {
                         let (g, notices) = hud_graphics::HudGraphics::new(&name, files);
                         hud_pictures = g;
@@ -1269,7 +1396,7 @@ async fn main() {
         );
         freeze_log.stage("world_render", game.tick);
         draw_objects(&game, &art, &object_tex, cam);
-        if let Some(ed) = &ship_editor {
+        if let Some(ed) = ship_editor.as_ref().and_then(Editor::ship_ref) {
             ed.targets
                 .draw(&game, &menu.font, |x, y| to_screen(cam, x, y));
         }
@@ -1303,6 +1430,7 @@ async fn main() {
             draw_hud(&game, &art, &font);
         }
         draw_energy(&game, &art, &effect_tex);
+        display::draw(&game, &art, &effect_tex);
         hud_pictures.draw(game.tick);
         // Items line up with the editor's panel edge (owner, 2026-12-08).
         let items_left = if ship_editor.is_some() {
@@ -1311,6 +1439,7 @@ async fn main() {
             0.0
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
+        draw_flag_timer(&game, &art, &effect_tex, &menu.font);
         if help.page.is_some() {
             help.draw(&menu.font);
         } else if ship_editor.is_some() {
@@ -1390,7 +1519,12 @@ async fn main() {
             game.tick,
         );
         if let Some(ed) = &ship_editor {
-            ship_editor::panel::draw(ed, editor_layout(), &menu.font, view::ui_mouse());
+            settings_panel::panel::draw(
+                ed.host_ref(),
+                editor_layout(),
+                &menu.font,
+                view::ui_mouse(),
+            );
         }
         menu.draw(settings.open);
         if options.frame_rate {
@@ -1544,8 +1678,52 @@ fn full_loadout(s: &sim::settings::ShipSettings, ship: &mut sim::ship::Ship) {
 /// to save. Returns true when it closes.
 /// The ship settings editor's panel size on the UI layer (above the menu
 /// bar).
-fn editor_layout() -> ship_editor::panel::Layout {
-    ship_editor::panel::Layout {
+/// The settings editor open in the game: Ship settings or the arena
+/// builder (both show the shared settings panel).
+enum Editor {
+    Ship(Box<ship_editor::ShipEditor>),
+    Arena(Box<arena_builder::ArenaBuilder>),
+}
+
+impl Editor {
+    fn panel(&self) -> &settings_panel::Panel {
+        match self {
+            Editor::Ship(e) => &e.panel,
+            Editor::Arena(a) => &a.panel,
+        }
+    }
+
+    fn host(&mut self) -> &mut dyn settings_panel::Host {
+        match self {
+            Editor::Ship(e) => e.as_mut(),
+            Editor::Arena(a) => a.as_mut(),
+        }
+    }
+
+    fn host_ref(&self) -> &dyn settings_panel::Host {
+        match self {
+            Editor::Ship(e) => e.as_ref(),
+            Editor::Arena(a) => a.as_ref(),
+        }
+    }
+
+    fn ship(&mut self) -> Option<&mut ship_editor::ShipEditor> {
+        match self {
+            Editor::Ship(e) => Some(e.as_mut()),
+            Editor::Arena(_) => None,
+        }
+    }
+
+    fn ship_ref(&self) -> Option<&ship_editor::ShipEditor> {
+        match self {
+            Editor::Ship(e) => Some(e.as_ref()),
+            Editor::Arena(_) => None,
+        }
+    }
+}
+
+fn editor_layout() -> settings_panel::panel::Layout {
+    settings_panel::panel::Layout {
         w: ship_editor::ShipEditor::panel_width(view::ui_w()).min(view::ui_w()),
         h: (view::ui_h() - 26.0).max(100.0),
     }
@@ -1554,14 +1732,14 @@ fn editor_layout() -> ship_editor::panel::Layout {
 /// One frame of the ship settings editor's panel: typing, the
 /// unsaved-changes prompt, clicks, slider drags and the mouse wheel.
 /// `blocked`: a menu or the Settings window has the keyboard and mouse.
-fn editor_panel(
-    ed: &mut ship_editor::ShipEditor,
+fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_panel::Panel>>(
+    ed: &mut H,
     game: &mut Game,
     kb: &controls::Keyboard,
     blocked: bool,
-) -> ship_editor::panel::PanelAction {
+) -> settings_panel::panel::PanelAction {
     use options::KeyState;
-    use ship_editor::panel::{self, Hit, PanelAction};
+    use settings_panel::panel::{self, Hit, PanelAction};
     if blocked {
         ed.drag = None;
         return PanelAction::None;
@@ -1633,6 +1811,109 @@ fn editor_panel(
 }
 
 /// Keys and clicks for the ship settings editor's set picker.
+/// Keys and clicks for the arena builder's first window.
+fn arena_picker_input(
+    p: &mut arena_builder::picker::Picker,
+    kb: &controls::Keyboard,
+) -> Option<arena_builder::picker::PickerResult> {
+    use bot_editor::EditorKey;
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    while let Some(c) = get_char_pressed() {
+        p.type_char(c);
+    }
+    if pressed(KeyCode::Backspace) {
+        p.backspace();
+    }
+    let keys = [
+        (KeyCode::Up, EditorKey::Up),
+        (KeyCode::Down, EditorKey::Down),
+        (KeyCode::Left, EditorKey::Left),
+        (KeyCode::Right, EditorKey::Right),
+        (KeyCode::Enter, EditorKey::Enter),
+        (KeyCode::KpEnter, EditorKey::Enter),
+        (KeyCode::Tab, EditorKey::Tab),
+        (KeyCode::Escape, EditorKey::Back),
+    ];
+    for (code, key) in keys {
+        if pressed(code) {
+            if let Some(r) = p.handle(key) {
+                return Some(r);
+            }
+        }
+    }
+    // The mouse wheel scrolls the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        let (x, y) = view::ui_mouse();
+        p.wheel(x, y, if wheel < 0.0 { 3 } else { -3 });
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(hit) = p.hit(x, y) {
+            return p.choose(hit);
+        }
+    }
+    None
+}
+
+/// Keys and clicks for the Game mode editor.
+fn mode_editor_input(
+    ed: &mut mode_editor::ModeEditor,
+    kb: &controls::Keyboard,
+) -> mode_editor::Outcome {
+    use bot_editor::EditorKey;
+    use mode_editor::Outcome;
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    let ctrl = kb.down(options::Key::Ctrl);
+    while let Some(c) = get_char_pressed() {
+        if !ctrl {
+            ed.type_char(c);
+        }
+    }
+    if pressed(KeyCode::Backspace) {
+        ed.backspace();
+    }
+    let keys = [
+        (KeyCode::Up, EditorKey::Up),
+        (KeyCode::Down, EditorKey::Down),
+        (KeyCode::Left, EditorKey::Left),
+        (KeyCode::Right, EditorKey::Right),
+        (KeyCode::Enter, EditorKey::Enter),
+        (KeyCode::KpEnter, EditorKey::Enter),
+        (KeyCode::Tab, EditorKey::Tab),
+        (KeyCode::Delete, EditorKey::Delete),
+        (KeyCode::Escape, EditorKey::Back),
+    ];
+    let mut todo: Vec<EditorKey> = keys
+        .iter()
+        .filter(|(k, _)| pressed(*k))
+        .map(|(_, e)| *e)
+        .collect();
+    if ctrl && pressed(KeyCode::S) {
+        todo = vec![EditorKey::Save];
+    }
+    for key in todo {
+        if ed.handle(key) == Outcome::Close {
+            return Outcome::Close;
+        }
+    }
+    // The mouse wheel moves through the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        let (x, y) = view::ui_mouse();
+        ed.wheel(x, y, if wheel < 0.0 { 3 } else { -3 });
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(hit) = ed.hit(x, y) {
+            return ed.click(hit);
+        }
+    }
+    Outcome::Stay
+}
+
 fn ship_picker_input(
     p: &mut ship_editor::picker::Picker,
     kb: &controls::Keyboard,
@@ -1660,6 +1941,11 @@ fn ship_picker_input(
             }
         }
     }
+    // The mouse wheel scrolls the list (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        p.wheel(if wheel < 0.0 { 3 } else { -3 });
+    }
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = view::ui_mouse();
         if let Some(row) = p.row_at(x, y) {
@@ -1682,6 +1968,11 @@ fn bot_editor_keys(
         if !ctrl {
             ed.type_char(c);
         }
+    }
+    // The mouse wheel scrolls the list under it (owner, 2026-12-09).
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        ed.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
     }
     if pressed(KeyCode::Backspace) {
         ed.backspace();
@@ -2231,7 +2522,7 @@ fn tile_to_draw(map: &TileMap, tx: i64, ty: i64, layer: TileLayer) -> Option<u8>
     (drawn && over == (layer == TileLayer::OverShips)).then_some(id)
 }
 
-fn draw_sub(tex: &Texture2D, x: f32, y: f32, rect: (u32, u32, u32, u32)) {
+pub(crate) fn draw_sub(tex: &Texture2D, x: f32, y: f32, rect: (u32, u32, u32, u32)) {
     let (sx, sy, w, h) = rect;
     draw_texture_ex(
         tex,
@@ -2678,6 +2969,32 @@ fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
         font.populate_font_cache(&letters, size);
     }
     font
+}
+
+/// Carrying flags: the spinning `dropflag.bm2` flag at the top right,
+/// centred on y 117, with the seconds left before our flags drop in dark
+/// red, right-aligned against it (nullspace `RenderTimedIndicator`; the
+/// owner's Continuum screenshot, 2026-12-09).
+fn draw_flag_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
+    let Some(t) = game.flag_timer_text() else {
+        return;
+    };
+    let sheet = art.effect(Effect::DropFlag);
+    let (fw, fh) = sheet.frame_size();
+    let frame = art::animation_frame(game.tick, 10, 100);
+    let x = view::ui_w() - fw as f32;
+    let y = (117.0 - fh as f32 / 2.0).floor();
+    let i = Effect::ALL
+        .iter()
+        .position(|e| *e == Effect::DropFlag)
+        .unwrap();
+    draw_sub(&effects[i], x, y, sheet.frame_rect(frame));
+    font.draw(
+        &t,
+        x - t.len() as f32 * ui::BitmapFont::W,
+        y + 4.0,
+        ui::TextColour::Crimson,
+    );
 }
 
 fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, color: Color) {

@@ -43,10 +43,20 @@ pub struct ModeDetails {
 }
 
 impl ModeDetails {
-    /// Where the button sits (HUD pixels): top right, under the energy.
+    /// Where the button sits (HUD pixels): just right of the energy bar
+    /// at the top, in every game (owner, 2026-12-09).
     pub fn button_rect() -> Rect {
+        Self::button_rect_for(crate::view::ui_w())
+    }
+
+    /// [`Self::button_rect`] on a HUD `ui_w` pixels wide. The bars are
+    /// 35 % of the width, centred (`draw_energy`).
+    pub fn button_rect_for(ui_w: f32) -> Rect {
         let w = LABEL.len() as f32 * BitmapFont::W + 10.0;
-        Rect::new(crate::view::ui_w() - w - 6.0, 26.0, w, BitmapFont::H + 6.0)
+        let half = (ui_w as u32 / 2) as f32;
+        let bar = (ui_w * 0.35) as u32 as f32;
+        let right = half + (bar / 2.0).floor();
+        Rect::new(right + 8.0, 6.0, w, BitmapFont::H + 6.0)
     }
 
     /// A click at `p` (HUD pixels): the button opens or closes the window,
@@ -99,6 +109,18 @@ impl ModeDetails {
 mod tests {
     use super::*;
     use sim::settings::ShipKind;
+
+    #[test]
+    fn the_button_sits_just_right_of_the_energy_bar() {
+        // ui 1024 wide: the bars run 35 % of it, centred (to x 691).
+        let b = ModeDetails::button_rect_for(1024.0);
+        assert_eq!(b.x, 691.0 + 8.0);
+        assert!(b.y + b.h <= 24.0, "level with the bar, above the display");
+        assert!(
+            b.x + b.w <= 1024.0 - 4.0 * 16.0,
+            "clear of the energy number"
+        );
+    }
 
     #[test]
     fn game_mode_details_shows_mode_text() {

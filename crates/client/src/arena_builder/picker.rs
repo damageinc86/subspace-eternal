@@ -1,0 +1,1524 @@
+//! The arena builder's first window, in the hangar (owner, 2026-12-09):
+//! choose a game mode, a folder of settings files and a file that fits the
+//! mode (incompatible ones show why, and can be copied into a compatible
+//! one), a map folder and a map; then "Edit the arena settings of this map
+//! with this mode and settings file?" Yes goes into the map. "Open/edit
+//! existing .arena pack" lists the packs in `arenas\`. The window grows with
+//! the screen, and the mouse wheel scrolls any column (owner: every list in
+//! every menu scrolls with the wheel).
+
+use super::maps::{self, MapFolder};
+use super::pack::{self, PackEntry};
+use super::Start;
+use crate::bot_editor::EditorKey;
+use crate::mode_editor::compat;
+use crate::mode_editor::files::{self as mode_files, ModeEntry};
+use crate::ship_editor::conf_doc::ConfDoc;
+use crate::ship_editor::sets;
+use crate::ui::{self, BitmapFont, TextColour};
+use macroquad::prelude::*;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const ROW_H: f32 = 14.0;
+const TOP: f32 = 28.0;
+const EDIT: &str = "[ Edit the arena settings of this map with this mode and settings file? ]";
+const OPEN: &str = "[ Open/edit existing .arena pack ]";
+/// The columns' shares of the window's width.
+const SHARES: [f32; 5] = [0.17, 0.14, 0.33, 0.15, 0.21];
+const BUILT_IN: &str = "Built-in";
+
+/// What the hangar must do.
+#[derive(Clone, Debug)]
+pub enum PickerResult {
+    Launch(Box<Start>),
+    Close,
+}
+
+/// A settings file the window offers: a `.conf` in a folder of `conf\`, or
+/// one of the game's own (folder "Built-in", `file` is `None`).
+#[derive(Clone, Debug)]
+pub struct SetRef {
+    /// Shown name: the file name without `.conf`.
+    pub name: String,
+    pub folder: String,
+    /// Its file name in the pack ("pub.conf", "svs.conf").
+    pub file_name: String,
+    pub file: Option<PathBuf>,
+    pub doc: ConfDoc,
+}
+
+/// Which column has the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Modes,
+    SetFolders,
+    Sets,
+    Folders,
+    Maps,
+    /// The two buttons at the bottom.
+    Buttons,
+}
+
+const ORDER: [Column; 6] = [
+    Column::Modes,
+    Column::SetFolders,
+    Column::Sets,
+    Column::Folders,
+    Column::Maps,
+    Column::Buttons,
+];
+
+/// What the window shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Main,
+    /// Naming a compatible copy of set `set`.
+    Name {
+        set: usize,
+        text: String,
+    },
+    /// "Edit the arena settings...?" Yes / No.
+    Confirm {
+        yes: bool,
+    },
+    /// The packs in `arenas\`.
+    Packs {
+        pick: usize,
+    },
+}
+
+/// What a click (or Enter) on a line does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Mode(usize),
+    SetFolder(usize),
+    Set(usize),
+    Copy(usize),
+    Folder(usize),
+    Map(usize),
+    Edit,
+    OpenPack,
+    /// Yes (0) / No (1).
+    Choice(usize),
+    Pack(usize),
+    Key(EditorKey),
+}
+
+/// A piece of text in the window (window coordinates).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub colour: TextColour,
+    pub dim: bool,
+    pub highlight: Option<f32>,
+    pub hit: Option<Hit>,
+}
+
+fn line(x: f32, y: f32, text: impl Into<String>, colour: TextColour) -> Line {
+    Line {
+        x,
+        y,
+        text: text.into(),
+        colour,
+        dim: false,
+        highlight: None,
+        hit: None,
+    }
+}
+
+fn fit(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn wrap(s: &str, n: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in s.split_whitespace() {
+        let last = lines.last_mut().expect("one line");
+        if !last.is_empty() && last.chars().count() + 1 + word.chars().count() > n {
+            lines.push(fit(word, n));
+        } else {
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(word);
+        }
+    }
+    lines
+}
+
+/// A row of the settings-files column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetRow {
+    Heading(&'static str),
+    Set(usize),
+    /// The reason under an incompatible set.
+    Reason(usize),
+    Copy(usize),
+}
+
+/// A column's row: text, colour, what a click does, chosen, dimmed.
+type Item = (String, TextColour, Option<Hit>, bool, bool);
+
+pub struct Picker {
+    base: PathBuf,
+    conf: PathBuf,
+    pub modes: Vec<ModeEntry>,
+    pub sets: Vec<SetRef>,
+    pub folders: Vec<MapFolder>,
+    pub packs: Vec<PackEntry>,
+    /// Picture packs by name (for modes that show pictures).
+    pictures: BTreeMap<String, crate::library::PackFiles>,
+    pub column: Column,
+    /// Chosen mode, settings folder, settings file, map folder, map.
+    pub mode: usize,
+    pub set_folder: usize,
+    pub set: Option<usize>,
+    pub folder: usize,
+    pub map: Option<usize>,
+    /// The line with the keys in each column (choosable rows only).
+    pub cursor: [usize; 6],
+    /// Rows scrolled past in each column (and the packs list).
+    pub scroll: [usize; 6],
+    pub page: Page,
+    pub status: Option<String>,
+    /// The window's size (it grows with the screen).
+    size: (f32, f32),
+}
+
+/// The built-in settings, then every `.conf` of every folder in `conf`.
+fn load_sets(conf: &Path) -> Vec<SetRef> {
+    let mut out: Vec<SetRef> = sets::templates()
+        .iter()
+        .zip([("SVS", "svs.conf"), ("Trench Wars", "trench.conf")])
+        .map(|((_, text), (name, file_name))| SetRef {
+            name: name.to_owned(),
+            folder: BUILT_IN.to_owned(),
+            file_name: file_name.to_owned(),
+            file: None,
+            doc: ConfDoc::parse(text),
+        })
+        .collect();
+    for e in sets::list(conf) {
+        let dir = conf.join(&e.name);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|f| f.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .is_some_and(|x| x.eq_ignore_ascii_case("conf"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        for file in files {
+            let Ok(doc) = sets::read(&file) else { continue };
+            let file_name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let name = file
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push(SetRef {
+                name,
+                folder: e.name.clone(),
+                file_name,
+                file: Some(file),
+                doc,
+            });
+        }
+    }
+    out
+}
+
+impl Picker {
+    /// `base`: the program folder (modes, maps, arenas); `conf`: the sets.
+    pub fn new(base: &Path, conf: &Path) -> Picker {
+        crate::freeze_log::event("arena builder: first window opened");
+        let mut p = Picker {
+            base: base.to_owned(),
+            conf: conf.to_owned(),
+            modes: mode_files::list(base),
+            sets: load_sets(conf),
+            folders: maps::folders(base),
+            packs: pack::list(base),
+            pictures: crate::library::Library::load_from(base).0.packs,
+            column: Column::Modes,
+            mode: 0,
+            set_folder: 0,
+            set: None,
+            folder: 0,
+            map: None,
+            cursor: [0; 6],
+            scroll: [0; 6],
+            page: Page::Main,
+            status: None,
+            size: (0.0, 0.0),
+        };
+        p.fit_screen(1280.0, 720.0);
+        p
+    }
+
+    /// Size the window for a UI layer `w` x `h`: nearly all of it (owner,
+    /// 2026-12-09: much larger, the lists get long).
+    pub fn fit_screen(&mut self, w: f32, h: f32) {
+        // 75 % of the space each way (owner, 2026-12-09: the full-screen
+        // window covered too much), never below 600 x 340.
+        let fit = |space: f32, least: f32, all: f32| (space * 0.75).floor().max(least).min(all);
+        self.size = (fit(w - 16.0, 600.0, w), fit(h - 40.0, 340.0, h));
+    }
+
+    #[cfg(test)]
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    /// Where the column lists end (the buttons follow).
+    fn list_bottom(&self) -> f32 {
+        self.size.1 - 102.0
+    }
+
+    /// Rows a column shows below its title.
+    fn visible_rows(&self) -> usize {
+        (((self.list_bottom() - TOP) / ROW_H) as usize)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    /// Column `col`'s x and the letters that fit in it.
+    fn col_geometry(&self, col: usize) -> (f32, usize) {
+        let inner = self.size.0 - 16.0;
+        let x = 8.0 + SHARES[..col].iter().sum::<f32>() * inner;
+        let w = SHARES[col] * inner;
+        (x.floor(), ((w - 8.0) / 8.0).max(4.0) as usize)
+    }
+
+    /// A column's left edge.
+    #[cfg(test)]
+    pub fn column_x(&self, c: Column) -> f32 {
+        self.col_geometry(Self::col_index(c).min(4)).0
+    }
+
+    /// Letters that fit across the window.
+    fn wide(&self) -> usize {
+        ((self.size.0 - 16.0) / 8.0) as usize
+    }
+
+    fn kind(&self) -> Option<&modes::ModeKind> {
+        self.modes.get(self.mode).and_then(|m| m.kind.as_ref())
+    }
+
+    /// The settings folders: "Built-in", then the folders of `conf\`.
+    pub fn set_folders(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.sets {
+            if !out.contains(&s.folder) {
+                out.push(s.folder.clone());
+            }
+        }
+        out
+    }
+
+    fn in_folder(&self) -> Vec<usize> {
+        let folders = self.set_folders();
+        let Some(f) = folders.get(self.set_folder) else {
+            return Vec::new();
+        };
+        (0..self.sets.len())
+            .filter(|&i| self.sets[i].folder == *f)
+            .collect()
+    }
+
+    /// Files of the open folder that fit the chosen mode.
+    pub fn compatible(&self) -> Vec<usize> {
+        let Some(kind) = self.kind() else {
+            return Vec::new();
+        };
+        self.in_folder()
+            .into_iter()
+            .filter(|&i| compat::problems(kind, &self.sets[i].doc).is_empty())
+            .collect()
+    }
+
+    /// Files of the open folder that don't, with the reason.
+    pub fn incompatible(&self) -> Vec<(usize, String)> {
+        let Some(kind) = self.kind() else {
+            return Vec::new();
+        };
+        self.in_folder()
+            .into_iter()
+            .filter_map(|i| {
+                compat::summary(&compat::problems(kind, &self.sets[i].doc)).map(|r| (i, r))
+            })
+            .collect()
+    }
+
+    /// Why set `i` doesn't fit the chosen mode.
+    fn misfit(&self, i: usize) -> Option<String> {
+        let kind = self.kind()?;
+        compat::summary(&compat::problems(kind, &self.sets.get(i)?.doc))
+    }
+
+    fn set_rows(&self) -> Vec<SetRow> {
+        let mut out = vec![SetRow::Heading("Compatible")];
+        out.extend(self.compatible().into_iter().map(SetRow::Set));
+        let inc = self.incompatible();
+        if !inc.is_empty() {
+            out.push(SetRow::Heading("Incompatible"));
+        }
+        for (i, _) in inc {
+            out.extend([SetRow::Set(i), SetRow::Reason(i), SetRow::Copy(i)]);
+        }
+        out
+    }
+
+    fn maps(&self) -> &[maps::MapEntry] {
+        self.folders
+            .get(self.folder)
+            .map_or(&[][..], |f| f.maps.as_slice())
+    }
+
+    fn col_index(c: Column) -> usize {
+        ORDER.iter().position(|x| *x == c).unwrap_or(0)
+    }
+
+    /// Column `col`'s rows.
+    fn items(&self, col: Column) -> Vec<Item> {
+        let red_or = |bad: bool| {
+            if bad {
+                TextColour::Red
+            } else {
+                TextColour::Green
+            }
+        };
+        match col {
+            Column::Modes => self
+                .modes
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let c = red_or(m.problem.is_some());
+                    (m.name.clone(), c, Some(Hit::Mode(i)), i == self.mode, false)
+                })
+                .collect(),
+            Column::SetFolders => self
+                .set_folders()
+                .into_iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let c = TextColour::Green;
+                    (f, c, Some(Hit::SetFolder(i)), i == self.set_folder, false)
+                })
+                .collect(),
+            Column::Sets => {
+                let inc = self.incompatible();
+                self.set_rows()
+                    .into_iter()
+                    .map(|r| match r {
+                        SetRow::Heading(h) => (h.to_owned(), TextColour::Pink, None, false, false),
+                        SetRow::Set(i) => (
+                            format!("  {}", self.sets[i].name),
+                            TextColour::Green,
+                            Some(Hit::Set(i)),
+                            self.set == Some(i),
+                            inc.iter().any(|(s, _)| *s == i),
+                        ),
+                        SetRow::Reason(i) => (
+                            format!(
+                                "    {}",
+                                inc.iter()
+                                    .find(|(s, _)| *s == i)
+                                    .map_or("", |r| r.1.as_str())
+                            ),
+                            TextColour::White,
+                            None,
+                            false,
+                            true,
+                        ),
+                        SetRow::Copy(i) => (
+                            "  [Create new compatible copy?]".to_owned(),
+                            TextColour::Green,
+                            Some(Hit::Copy(i)),
+                            false,
+                            false,
+                        ),
+                    })
+                    .collect()
+            }
+            Column::Folders => self
+                .folders
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let c = TextColour::Green;
+                    (
+                        f.name.clone(),
+                        c,
+                        Some(Hit::Folder(i)),
+                        i == self.folder,
+                        false,
+                    )
+                })
+                .collect(),
+            Column::Maps => self
+                .maps()
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let c = red_or(m.problem.is_some());
+                    (
+                        m.name.clone(),
+                        c,
+                        Some(Hit::Map(i)),
+                        self.map == Some(i),
+                        false,
+                    )
+                })
+                .collect(),
+            Column::Buttons => Vec::new(),
+        }
+    }
+
+    /// The choosable lines of `column`, as hits.
+    fn column_hits(&self, column: Column) -> Vec<Hit> {
+        match column {
+            Column::Buttons => vec![Hit::Edit, Hit::OpenPack],
+            c => self.items(c).into_iter().filter_map(|it| it.2).collect(),
+        }
+    }
+
+    /// Keep the key's line of `c` in view.
+    fn follow(&mut self, c: Column) {
+        let at = Self::col_index(c);
+        let Some(h) = self.column_hits(c).get(self.cursor[at]).copied() else {
+            return;
+        };
+        let Some(row) = self.items(c).iter().position(|it| it.2 == Some(h)) else {
+            return;
+        };
+        let v = self.visible_rows();
+        if row < self.scroll[at] {
+            self.scroll[at] = row;
+        } else if row >= self.scroll[at] + v {
+            self.scroll[at] = row + 1 - v;
+        }
+    }
+
+    fn focus(&mut self, c: Column) {
+        self.column = c;
+        let n = self.column_hits(c).len();
+        let i = Self::col_index(c);
+        self.cursor[i] = self.cursor[i].min(n.saturating_sub(1));
+        self.follow(c);
+    }
+
+    /// A mode, a settings file that fits it, and a map are chosen.
+    pub fn ready(&self) -> bool {
+        self.set.is_some_and(|s| self.misfit(s).is_none())
+            && self
+                .map
+                .and_then(|m| self.maps().get(m))
+                .is_some_and(|m| m.problem.is_none())
+    }
+
+    /// A compatible copy of set `set` named `name`, made as a new set in
+    /// `conf\`: only the values that don't fit change (owner, 2026-12-09).
+    pub fn copy_compatible(&mut self, set: usize, name: &str) -> Result<(), String> {
+        let kind = self.kind().ok_or("This game mode can't be read.")?.clone();
+        let source = self.sets.get(set).ok_or("Choose a settings file.")?;
+        let (doc, changes) = compat::make_compatible(&kind, &source.doc);
+        let source_name = source.name.clone();
+        sets::create(&self.conf, name, &doc.text())?;
+        crate::freeze_log::event(format_args!(
+            "arena builder: compatible copy {name} of {source_name}: {}",
+            if changes.is_empty() {
+                "no changes".into()
+            } else {
+                changes.join(", ")
+            }
+        ));
+        self.sets = load_sets(&self.conf);
+        self.set = self
+            .sets
+            .iter()
+            .position(|s| s.folder == name && s.name == name);
+        if let Some(f) = self.set_folders().iter().position(|f| f == name) {
+            self.set_folder = f;
+            self.scroll[Self::col_index(Column::SetFolders)] = 0;
+            self.scroll[Self::col_index(Column::Sets)] = 0;
+        }
+        self.status = Some(if changes.is_empty() {
+            format!("Made {name}.")
+        } else {
+            format!("Made {name}: {}.", changes.join(", "))
+        });
+        self.focus(Column::Folders);
+        Ok(())
+    }
+
+    /// What going in starts with.
+    fn start(&self) -> Option<Start> {
+        let m = self.modes.get(self.mode)?;
+        let s = self.sets.get(self.set?)?;
+        let folder = self.folders.get(self.folder)?;
+        let map = folder.maps.get(self.map?)?;
+        let graphics = modes::parse(&m.text).ok().and_then(|md| {
+            let g = md.graphics?;
+            self.pictures.get(&g).map(|p| (g, p.clone()))
+        });
+        let mode_name = match &m.own {
+            Some(p) => p.file_name().map_or(format!("{}.mode", m.key), |n| {
+                n.to_string_lossy().into_owned()
+            }),
+            None => format!("{}.mode", m.key),
+        };
+        Some(Start {
+            mode_name,
+            mode_text: m.text.clone(),
+            settings_name: s.file_name.clone(),
+            settings_text: s.doc.text(),
+            map_name: map.file.clone(),
+            map: map.bytes.clone(),
+            pack: None,
+            graphics,
+            from: [
+                s.file
+                    .as_ref()
+                    .map_or(format!("{} (built in)", s.name), |f| {
+                        f.display().to_string()
+                    }),
+                format!("{}/{}", folder.name, map.file),
+                match &m.own {
+                    Some(p) => p.display().to_string(),
+                    None => format!("{} (built in)", m.name),
+                },
+            ],
+        })
+    }
+
+    /// Choose `hit` (a click, or Enter on it).
+    pub fn choose(&mut self, hit: Hit) -> Option<PickerResult> {
+        self.status = None;
+        match hit {
+            Hit::Mode(i) => {
+                if let Some(m) = self.modes.get(i) {
+                    if let Some(p) = &m.problem {
+                        self.status = Some(format!("{} can't be read: {p}", m.name));
+                        return None;
+                    }
+                    let name = m.name.clone();
+                    self.mode = i;
+                    self.cursor[0] = i;
+                    if self.set.is_some_and(|s| self.misfit(s).is_some()) {
+                        self.set = None;
+                    }
+                    crate::freeze_log::event(format_args!("arena builder: mode {name}"));
+                    self.focus(Column::SetFolders);
+                }
+            }
+            Hit::SetFolder(i) => {
+                if i < self.set_folders().len() {
+                    self.set_folder = i;
+                    self.cursor[1] = i;
+                    self.scroll[2] = 0;
+                    self.cursor[2] = 0;
+                    self.focus(Column::Sets);
+                }
+            }
+            Hit::Set(i) => {
+                if let Some(r) = self.misfit(i) {
+                    self.status = Some(format!(
+                        "{} doesn't fit this game mode: {r}. Make a compatible copy of it.",
+                        self.sets[i].name
+                    ));
+                } else if i < self.sets.len() {
+                    self.set = Some(i);
+                    crate::freeze_log::event(format_args!(
+                        "arena builder: settings {}/{}",
+                        self.sets[i].folder, self.sets[i].name
+                    ));
+                    self.focus(Column::Folders);
+                }
+            }
+            Hit::Copy(i) => {
+                self.page = Page::Name {
+                    set: i,
+                    text: String::new(),
+                }
+            }
+            Hit::Folder(i) => {
+                if i < self.folders.len() {
+                    if self.folder != i {
+                        self.map = None;
+                        self.scroll[4] = 0;
+                        self.cursor[4] = 0;
+                    }
+                    self.folder = i;
+                    self.cursor[3] = i;
+                    self.focus(Column::Maps);
+                }
+            }
+            Hit::Map(i) => {
+                if let Some(m) = self.maps().get(i) {
+                    if let Some(p) = &m.problem {
+                        self.status = Some(format!("{}: {p}", m.name));
+                    } else {
+                        crate::freeze_log::event(format_args!("arena builder: map {}", m.file));
+                        self.map = Some(i);
+                        self.cursor[4] = i;
+                        self.focus(Column::Buttons);
+                    }
+                }
+            }
+            Hit::Edit => {
+                if self.ready() {
+                    self.page = Page::Confirm { yes: true };
+                } else {
+                    self.status = Some(
+                        "Choose a game mode, a settings file that fits it, and a map first.".into(),
+                    );
+                }
+            }
+            Hit::OpenPack => {
+                self.packs = pack::list(&self.base);
+                if self.packs.is_empty() {
+                    self.status = Some("There are no arena packs in the arenas folder yet.".into());
+                } else {
+                    self.scroll[5] = 0;
+                    self.page = Page::Packs { pick: 0 };
+                }
+            }
+            Hit::Choice(c) => match &self.page {
+                Page::Confirm { .. } if c == 0 => {
+                    if let Some(s) = self.start() {
+                        return Some(PickerResult::Launch(Box::new(s)));
+                    }
+                }
+                Page::Confirm { .. } => self.page = Page::Main,
+                _ => {}
+            },
+            Hit::Pack(i) => {
+                let e = self.packs.get(i)?;
+                if let Some(p) = &e.problem {
+                    self.status = Some(format!("{} can't be opened: {p}", e.name));
+                    return None;
+                }
+                match super::start_from_pack(&e.path) {
+                    Ok(s) => {
+                        crate::freeze_log::event(format_args!(
+                            "arena builder: pack {}",
+                            e.path.display()
+                        ));
+                        return Some(PickerResult::Launch(Box::new(s)));
+                    }
+                    Err(err) => self.status = Some(err),
+                }
+            }
+            Hit::Key(k) => return self.handle(k),
+        }
+        None
+    }
+
+    /// One key.
+    pub fn handle(&mut self, key: EditorKey) -> Option<PickerResult> {
+        match self.page.clone() {
+            Page::Main => {}
+            Page::Name { set, text } => {
+                match key {
+                    EditorKey::Enter => {
+                        self.status = None;
+                        match self.copy_compatible(set, &text) {
+                            Ok(()) => self.page = Page::Main,
+                            Err(e) => self.status = Some(e),
+                        }
+                    }
+                    EditorKey::Back => self.page = Page::Main,
+                    _ => {}
+                }
+                return None;
+            }
+            Page::Confirm { yes } => {
+                match key {
+                    EditorKey::Left | EditorKey::Right => self.page = Page::Confirm { yes: !yes },
+                    EditorKey::Enter => {
+                        return self.choose(Hit::Choice(if yes { 0 } else { 1 }));
+                    }
+                    EditorKey::Back => self.page = Page::Main,
+                    _ => {}
+                }
+                return None;
+            }
+            Page::Packs { pick } => {
+                let v = self.visible_rows();
+                match key {
+                    EditorKey::Up => {
+                        let pick = pick.saturating_sub(1);
+                        self.scroll[5] = self.scroll[5].min(pick);
+                        self.page = Page::Packs { pick };
+                    }
+                    EditorKey::Down => {
+                        let pick = (pick + 1).min(self.packs.len().saturating_sub(1));
+                        if pick >= self.scroll[5] + v {
+                            self.scroll[5] = pick + 1 - v;
+                        }
+                        self.page = Page::Packs { pick };
+                    }
+                    EditorKey::Enter => return self.choose(Hit::Pack(pick)),
+                    EditorKey::Back => self.page = Page::Main,
+                    _ => {}
+                }
+                return None;
+            }
+        }
+        self.status = None;
+        let at = Self::col_index(self.column);
+        let n = self.column_hits(self.column).len();
+        match key {
+            EditorKey::Up => {
+                self.cursor[at] = self.cursor[at].saturating_sub(1);
+                self.follow(self.column);
+            }
+            EditorKey::Down => {
+                self.cursor[at] = (self.cursor[at] + 1).min(n.saturating_sub(1));
+                self.follow(self.column);
+            }
+            EditorKey::Tab | EditorKey::Right => self.focus(ORDER[(at + 1) % ORDER.len()]),
+            EditorKey::Left => self.focus(ORDER[(at + ORDER.len() - 1) % ORDER.len()]),
+            EditorKey::Enter => {
+                if let Some(h) = self.column_hits(self.column).get(self.cursor[at]).copied() {
+                    return self.choose(h);
+                }
+            }
+            EditorKey::Back => {
+                if self.column == Column::Modes {
+                    return Some(PickerResult::Close);
+                }
+                self.focus(ORDER[at - 1]);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The mouse wheel at window point `(x, y)`: scroll the list under it
+    /// by `rows` (down when positive).
+    pub fn wheel_local(&mut self, x: f32, _y: f32, rows: i32) {
+        let v = self.visible_rows();
+        let (slot, total) = match &self.page {
+            Page::Packs { .. } => (5, self.packs.len()),
+            Page::Main => {
+                let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) else {
+                    return;
+                };
+                (col, self.items(ORDER[col]).len())
+            }
+            _ => return,
+        };
+        let max = total.saturating_sub(v) as i64;
+        self.scroll[slot] = (self.scroll[slot] as i64 + rows as i64).clamp(0, max) as usize;
+    }
+
+    /// The mouse wheel at UI point `(x, y)`.
+    pub fn wheel(&mut self, x: f32, y: f32, rows: i32) {
+        let (ox, oy) = self.origin();
+        self.wheel_local(x - ox, y - oy, rows);
+    }
+
+    /// Developer option `SSR_ARENA_BUILDER=<mode key>,<folder>/<settings>,<folder>/<map>`
+    /// (screenshots): what choosing those and Yes would start.
+    pub fn dev_start(&mut self, spec: &str) -> Result<Start, String> {
+        let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+        let [mode, set, map] = parts[..] else {
+            return Err("expected <mode>,<folder>/<settings>,<folder>/<map>".into());
+        };
+        let (set_folder, set) = set.split_once('/').ok_or("expected <folder>/<settings>")?;
+        let (folder, map) = map.split_once('/').ok_or("expected <folder>/<map>")?;
+        let i = self
+            .modes
+            .iter()
+            .position(|m| m.key.eq_ignore_ascii_case(mode))
+            .ok_or(format!("no mode {mode}"))?;
+        self.choose(Hit::Mode(i));
+        let i = self
+            .set_folders()
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(set_folder))
+            .ok_or(format!("no settings folder {set_folder}"))?;
+        self.choose(Hit::SetFolder(i));
+        let i = self
+            .sets
+            .iter()
+            .position(|s| {
+                s.folder.eq_ignore_ascii_case(set_folder) && s.name.eq_ignore_ascii_case(set)
+            })
+            .ok_or(format!("no settings {set}"))?;
+        self.choose(Hit::Set(i));
+        let i = self
+            .folders
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(folder))
+            .ok_or(format!("no map folder {folder}"))?;
+        self.choose(Hit::Folder(i));
+        let i = self
+            .maps()
+            .iter()
+            .position(|m| m.name.eq_ignore_ascii_case(map))
+            .ok_or(format!("no map {map}"))?;
+        self.choose(Hit::Map(i));
+        if !self.ready() {
+            return Err(self.status.clone().unwrap_or_else(|| "not ready".into()));
+        }
+        self.start().ok_or_else(|| "not ready".into())
+    }
+
+    pub fn type_char(&mut self, c: char) {
+        if let Page::Name { text, .. } = &mut self.page {
+            if !c.is_control() && text.chars().count() < 40 {
+                text.push(c);
+            }
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if let Page::Name { text, .. } = &mut self.page {
+            text.pop();
+        }
+    }
+
+    pub fn help_line(&self) -> String {
+        match &self.page {
+            Page::Name { .. } => "Type the new file's name, then Enter. Esc cancels.".into(),
+            Page::Confirm { .. } => "Left/Right: Yes or No, then Enter.".into(),
+            Page::Packs { .. } => {
+                "Up/Down or the mouse wheel, Enter opens the arena. Esc goes back.".into()
+            }
+            Page::Main => match self.column {
+                Column::Modes => {
+                    "Choose a game mode: Up/Down, Enter. The mouse wheel scrolls any list. Esc: back to the hangar."
+                }
+                Column::SetFolders => "Choose a folder of settings files (the folders in conf).",
+                Column::Sets => {
+                    "Choose a settings file that fits the mode, or make a compatible copy."
+                }
+                Column::Folders => "Choose a map folder (add your own in the maps folder).",
+                Column::Maps => "Choose a map.",
+                Column::Buttons => "Left/Right/Tab: columns and buttons. Enter chooses.",
+            }
+            .into(),
+        }
+    }
+
+    /// Column `col`'s title and rows, scrolled.
+    fn column_lines(&self, col: usize, title: &str, items: Vec<Item>, scroll: usize) -> Vec<Line> {
+        let (x, n) = self.col_geometry(col);
+        let w = n as f32 * 8.0 + 4.0;
+        let mut out = vec![line(x, TOP, fit(title, n), TextColour::Crimson)];
+        let cursor = (self.page == Page::Main && Self::col_index(self.column) == col)
+            .then(|| self.column_hits(self.column).get(self.cursor[col]).copied())
+            .flatten();
+        let v = self.visible_rows();
+        let skip = scroll.min(items.len().saturating_sub(v));
+        for (i, (text, colour, hit, chosen, dim)) in
+            items.into_iter().enumerate().skip(skip).take(v)
+        {
+            let on = cursor.is_some() && hit == cursor;
+            out.push(Line {
+                highlight: (on || chosen).then_some(w),
+                hit,
+                dim,
+                colour: if on {
+                    TextColour::Yellow
+                } else if chosen {
+                    TextColour::White
+                } else {
+                    colour
+                },
+                ..line(
+                    x,
+                    TOP + (i - skip + 1) as f32 * ROW_H,
+                    fit(&text, n),
+                    colour,
+                )
+            });
+        }
+        out
+    }
+
+    /// Every piece of text in the window and what a click on it does.
+    pub fn lines(&self) -> Vec<Line> {
+        self.lines_with(false)
+    }
+
+    fn lines_with(&self, cursor_on: bool) -> Vec<Line> {
+        let wide = self.wide();
+        let bottom = self.list_bottom();
+        match &self.page {
+            Page::Name { set, text } => {
+                let name = self.sets.get(*set).map_or("", |s| s.name.as_str());
+                let mut v: Vec<Line> =
+                    wrap(&format!("Name of the new compatible copy of {name}:"), wide)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, l)| line(8.0, TOP + i as f32 * ROW_H, l, TextColour::Crimson))
+                        .collect();
+                let cursor = if cursor_on { "_" } else { " " };
+                v.push(line(
+                    8.0,
+                    TOP + 3.0 * ROW_H,
+                    format!("{text}{cursor}"),
+                    TextColour::Yellow,
+                ));
+                v.push(Line {
+                    hit: Some(Hit::Key(EditorKey::Enter)),
+                    ..line(8.0, TOP + 5.0 * ROW_H, "[ Save ]", TextColour::Green)
+                });
+                v.push(Line {
+                    hit: Some(Hit::Key(EditorKey::Back)),
+                    ..line(88.0, TOP + 5.0 * ROW_H, "[ Cancel ]", TextColour::Green)
+                });
+                v
+            }
+            Page::Confirm { yes } => {
+                let (Some(s), Some(m)) = (self.start(), self.modes.get(self.mode)) else {
+                    return Vec::new();
+                };
+                let mut v: Vec<Line> = wrap(
+                    &format!(
+                        "Edit the arena settings of map {} with game mode {} and settings file {}?",
+                        s.from[1],
+                        m.name,
+                        self.set.map_or("", |i| self.sets[i].name.as_str())
+                    ),
+                    wide,
+                )
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| line(8.0, TOP + i as f32 * ROW_H, l, TextColour::White))
+                .collect();
+                let y = TOP + (v.len() + 1) as f32 * ROW_H;
+                for (i, (label, x)) in [("[ Yes ]", 8.0), ("[ No ]", 80.0)].into_iter().enumerate()
+                {
+                    let on = (i == 0) == *yes;
+                    v.push(Line {
+                        highlight: on.then_some(label.len() as f32 * 8.0),
+                        hit: Some(Hit::Choice(i)),
+                        ..line(
+                            x,
+                            y,
+                            label,
+                            if on {
+                                TextColour::Yellow
+                            } else {
+                                TextColour::Green
+                            },
+                        )
+                    });
+                }
+                v
+            }
+            Page::Packs { pick } => {
+                let items = self
+                    .packs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let colour = if e.problem.is_some() {
+                            TextColour::Red
+                        } else {
+                            TextColour::Green
+                        };
+                        (
+                            e.name.clone(),
+                            colour,
+                            Some(Hit::Pack(i)),
+                            i == *pick,
+                            false,
+                        )
+                    })
+                    .collect();
+                let mut v = self.column_lines(0, "Arena packs", items, self.scroll[5]);
+                if let Some(p) = self.packs.get(*pick).and_then(|e| e.problem.as_ref()) {
+                    let (x, _) = self.col_geometry(1);
+                    let n = ((self.size.0 - x - 8.0) / 8.0) as usize;
+                    for (i, l) in wrap(p, n).into_iter().enumerate().take(4) {
+                        v.push(line(x, TOP + (i + 1) as f32 * ROW_H, l, TextColour::Red));
+                    }
+                }
+                v.push(Line {
+                    hit: Some(Hit::Key(EditorKey::Back)),
+                    ..line(8.0, bottom + ROW_H, "[ Back ]", TextColour::Green)
+                });
+                v
+            }
+            Page::Main => {
+                let mut v = Vec::new();
+                let titles = [
+                    "Game modes",
+                    "Settings folders",
+                    "Settings files",
+                    "Map folders",
+                    "Maps",
+                ];
+                for (c, title) in titles.iter().enumerate() {
+                    v.extend(self.column_lines(c, title, self.items(ORDER[c]), self.scroll[c]));
+                }
+                let on = |h: Hit| {
+                    self.column == Column::Buttons
+                        && self.column_hits(Column::Buttons).get(self.cursor[5]) == Some(&h)
+                };
+                let ready = self.ready();
+                v.push(Line {
+                    highlight: on(Hit::Edit).then_some(EDIT.len() as f32 * 8.0),
+                    hit: Some(Hit::Edit),
+                    dim: !ready,
+                    ..line(
+                        8.0,
+                        bottom,
+                        fit(EDIT, wide),
+                        if ready {
+                            TextColour::Yellow
+                        } else {
+                            TextColour::Green
+                        },
+                    )
+                });
+                v.push(Line {
+                    highlight: on(Hit::OpenPack).then_some(OPEN.len() as f32 * 8.0),
+                    hit: Some(Hit::OpenPack),
+                    ..line(
+                        8.0,
+                        bottom + ROW_H,
+                        OPEN,
+                        if on(Hit::OpenPack) {
+                            TextColour::Yellow
+                        } else {
+                            TextColour::Green
+                        },
+                    )
+                });
+                v
+            }
+        }
+    }
+
+    /// What is at window point `(x, y)`.
+    pub fn hit_local(&self, x: f32, y: f32) -> Option<Hit> {
+        self.lines().into_iter().find_map(|l| {
+            let w = l
+                .highlight
+                .unwrap_or(l.text.chars().count() as f32 * 8.0)
+                .max(8.0);
+            let inside = (l.x..l.x + w).contains(&x) && (l.y - 1.0..l.y + ROW_H - 1.0).contains(&y);
+            inside.then_some(l.hit).flatten()
+        })
+    }
+
+    fn origin(&self) -> (f32, f32) {
+        (
+            ((crate::view::ui_w() - self.size.0) / 2.0).floor().max(0.0),
+            ((crate::view::ui_h() - self.size.1) / 2.0).floor().max(0.0),
+        )
+    }
+
+    /// What is at UI point `(x, y)`.
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        let (ox, oy) = self.origin();
+        self.hit_local(x - ox, y - oy)
+    }
+
+    /// Draw the window in the middle of the screen (UI coordinates), sized
+    /// for the screen.
+    pub fn draw(&mut self, font: &BitmapFont) {
+        self.fit_screen(crate::view::ui_w(), crate::view::ui_h());
+        let (w, h) = self.size;
+        let (ox, oy) = self.origin();
+        let fill =
+            |x: f32, y: f32, fw: f32, fh: f32, c: Color| draw_rectangle(ox + x, oy + y, fw, fh, c);
+        let line_c = Color::from_rgba(132, 132, 132, 255);
+        let hl = Color::from_rgba(24, 57, 16, 255);
+        fill(3.0, 3.0, w, h, BLACK);
+        ui::tube_frame(Rect::new(ox, oy, w, h), Color::from_rgba(10, 25, 10, 255));
+        let title = "-= Engineering: Arena Builder =-";
+        font.draw(
+            title,
+            ox + ((w - title.len() as f32 * 8.0) / 2.0).floor(),
+            oy + 7.0,
+            TextColour::Green,
+        );
+        fill(3.0, 21.0, w - 6.0, 1.0, line_c);
+        fill(3.0, h - 60.0, w - 6.0, 1.0, line_c);
+        let blink = (get_time() * 2.0) as i64 % 2 == 0;
+        for l in self.lines_with(blink) {
+            if let Some(hw) = l.highlight {
+                fill(l.x - 2.0, l.y - 1.0, hw, ROW_H, hl);
+            }
+            let alpha = if l.dim { 0.45 } else { 1.0 };
+            font.draw_faded(&l.text, ox + l.x, oy + l.y, l.colour, alpha);
+        }
+        let (bottom, colour) = match &self.status {
+            Some(s) => (s.clone(), TextColour::Yellow),
+            None => (self.help_line(), TextColour::Green),
+        };
+        for (i, l) in wrap(&bottom, self.wide()).iter().take(3).enumerate() {
+            font.draw(l, ox + 8.0, oy + h - 53.0 + i as f32 * ROW_H, colour);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot_editor::EditorKey;
+    use crate::ship_editor::sets;
+    use std::path::PathBuf;
+
+    /// A program folder: `conf\pub\pub.conf` (SVS), `conf\tw\tw.conf`
+    /// (Trench Wars) and `conf\tw\tw-vie.conf` (SVS), `maps\jav\a.lvl`.
+    fn setup(name: &str) -> (PathBuf, PathBuf, Picker) {
+        let d = std::env::temp_dir().join(format!("ssr-abp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let conf = d.join("conf");
+        std::fs::create_dir_all(&conf).unwrap();
+        let [(_, svs), (_, trench)] = sets::templates();
+        sets::create(&conf, "pub", svs).unwrap();
+        sets::create(&conf, "tw", trench).unwrap();
+        std::fs::write(conf.join("tw").join("tw-vie.conf"), svs).unwrap();
+        std::fs::create_dir_all(d.join("maps/jav")).unwrap();
+        std::fs::write(
+            d.join("maps/jav/a.lvl"),
+            include_bytes!("../../../../assets/maps/trench.lvl"),
+        )
+        .unwrap();
+        let p = Picker::new(&d, &conf);
+        (d, conf, p)
+    }
+
+    fn names(p: &Picker, list: &[usize]) -> Vec<String> {
+        list.iter().map(|&i| p.sets[i].name.clone()).collect()
+    }
+
+    fn choose_mode(p: &mut Picker, name: &str) {
+        let i = p.modes.iter().position(|m| m.name == name).unwrap();
+        p.choose(Hit::Mode(i));
+    }
+
+    fn open_folder(p: &mut Picker, folder: &str) {
+        let i = p.set_folders().iter().position(|f| f == folder).unwrap();
+        p.choose(Hit::SetFolder(i));
+    }
+
+    fn set(p: &Picker, folder: &str, name: &str) -> usize {
+        p.sets
+            .iter()
+            .position(|s| s.folder == folder && s.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn every_conf_in_a_folder_is_listed() {
+        let (_, _, mut p) = setup("folders");
+        assert_eq!(p.set_folders(), ["Built-in", "pub", "tw"]);
+        open_folder(&mut p, "tw");
+        let mut all = names(&p, &p.compatible());
+        all.extend(
+            p.incompatible()
+                .into_iter()
+                .map(|(i, _)| p.sets[i].name.clone()),
+        );
+        all.sort();
+        assert_eq!(all, ["tw", "tw-vie"]);
+    }
+
+    #[test]
+    fn sets_split_by_the_chosen_mode() {
+        let (_, _, mut p) = setup("split");
+        choose_mode(&mut p, "Standard VIE flag game");
+        open_folder(&mut p, "Built-in");
+        assert_eq!(names(&p, &p.compatible()), ["SVS"]);
+        let inc: Vec<(String, String)> = p
+            .incompatible()
+            .into_iter()
+            .map(|(i, r)| (p.sets[i].name.clone(), r))
+            .collect();
+        assert_eq!(
+            inc,
+            [(
+                "Trench Wars".to_owned(),
+                "FlagMode is 2, needs 0 (+2 more)".to_owned()
+            )]
+        );
+        open_folder(&mut p, "tw");
+        assert_eq!(names(&p, &p.compatible()), ["tw-vie"]);
+    }
+
+    #[test]
+    fn choosing_everything_lights_the_button() {
+        let (_, _, mut p) = setup("all");
+        assert!(!p.ready());
+        choose_mode(&mut p, "VIE turf");
+        open_folder(&mut p, "tw");
+        p.choose(Hit::Set(set(&p, "tw", "tw")));
+        let jav = p.folders.iter().position(|f| f.name == "jav").unwrap();
+        p.choose(Hit::Folder(jav));
+        assert!(!p.ready());
+        p.choose(Hit::Map(0));
+        assert!(p.ready());
+        assert!(p
+            .lines()
+            .iter()
+            .any(|l| l.text.contains("Edit the arena settings of this map")
+                && l.colour == TextColour::Yellow));
+        assert!(p.choose(Hit::Edit).is_none(), "asks Yes / No first");
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
+            panic!("Yes launches")
+        };
+        assert_eq!(s.mode_name, "vie-turf.mode");
+        assert_eq!(s.settings_name, "tw.conf");
+        assert!(s.settings_text.contains("FlagMode=2"));
+        assert_eq!(s.map_name, "a.lvl");
+        assert!(s.pack.is_none());
+        assert_eq!(s.from[1], "jav/a.lvl");
+    }
+
+    #[test]
+    fn trench_turf_brings_its_pictures() {
+        let (_, _, mut p) = setup("pics");
+        choose_mode(&mut p, "Trench Wars turf");
+        open_folder(&mut p, "Built-in");
+        p.choose(Hit::Set(set(&p, "Built-in", "Trench Wars")));
+        p.choose(Hit::Folder(0));
+        p.choose(Hit::Map(1));
+        p.choose(Hit::Edit);
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
+            panic!()
+        };
+        assert_eq!(s.graphics.as_ref().map(|g| g.0.as_str()), Some("trench"));
+        assert_eq!(
+            (s.settings_name.as_str(), s.map_name.as_str()),
+            ("trench.conf", "trench.lvl")
+        );
+    }
+
+    #[test]
+    fn incompatible_files_cannot_be_chosen() {
+        let (_, _, mut p) = setup("incompatible");
+        choose_mode(&mut p, "Standard VIE flag game");
+        open_folder(&mut p, "tw");
+        p.choose(Hit::Set(set(&p, "tw", "tw")));
+        assert_eq!(p.set, None);
+        assert!(p
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("FlagMode is 2, needs 0"));
+    }
+
+    #[test]
+    fn compatible_copy_from_the_first_window() {
+        let (_, conf, mut p) = setup("copy");
+        choose_mode(&mut p, "Standard VIE flag game");
+        open_folder(&mut p, "tw");
+        p.choose(Hit::Copy(set(&p, "tw", "tw")));
+        assert!(matches!(p.page, Page::Name { .. }));
+        for c in "tw vie".chars() {
+            p.type_char(c);
+        }
+        p.handle(EditorKey::Enter);
+        assert_eq!(
+            p.status.as_deref(),
+            Some("Made tw vie: FlagMode 2 -> 0, MaxFlags 0 -> 1, CarryFlags 0 -> 1.")
+        );
+        let chosen = p
+            .set
+            .map(|i| (p.sets[i].folder.clone(), p.sets[i].name.clone()));
+        assert_eq!(chosen, Some(("tw vie".to_owned(), "tw vie".to_owned())));
+        assert_eq!(
+            p.set_folders()[p.set_folder],
+            "tw vie",
+            "its folder is open"
+        );
+        let tw = set(&p, "tw", "tw");
+        assert_eq!(
+            p.copy_compatible(tw, "pub"),
+            Err("A set with that name already exists.".into())
+        );
+        assert!(p.copy_compatible(tw, "").is_err());
+        assert_eq!(sets::list(&conf).len(), 3);
+    }
+
+    #[test]
+    fn opening_a_pack_launches_with_its_copies() {
+        let (d, _, _) = setup("open");
+        let pack = super::super::pack::ArenaPack {
+            name: "A".into(),
+            settings_name: "x.conf".into(),
+            settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
+            map_name: "m.lvl".into(),
+            map: include_bytes!("../../../../assets/maps/trench.lvl").to_vec(),
+            mode_name: "vie-turf.mode".into(),
+            mode: include_str!("../../../../assets/modes/vie-turf.mode").into(),
+            graphics: None,
+            from: Default::default(),
+        };
+        let path = super::super::pack::path_for(&d, "A");
+        super::super::pack::write(&path, &pack).unwrap();
+        std::fs::create_dir_all(d.join("arenas/bad")).unwrap();
+        std::fs::write(d.join("arenas/bad/bad.arena"), b"junk").unwrap();
+        let mut p = Picker::new(&d, &d.join("conf"));
+        assert!(p.choose(Hit::OpenPack).is_none());
+        assert!(matches!(p.page, Page::Packs { .. }));
+        assert_eq!(p.packs[1].name, "bad", "sorted by name");
+        assert!(p.choose(Hit::Pack(1)).is_none(), "bad can't be opened");
+        assert!(p.status.is_some());
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Pack(0)) else {
+            panic!()
+        };
+        assert_eq!(s.pack.as_deref(), Some(path.as_path()));
+        assert_eq!(s.settings_name, "x.conf");
+    }
+
+    #[test]
+    fn keys_walk_the_columns() {
+        let (_, _, mut p) = setup("keys");
+        p.handle(EditorKey::Down); // Standard VIE flag game
+        p.handle(EditorKey::Enter);
+        assert_eq!(p.modes[p.mode].name, "Standard VIE flag game");
+        assert_eq!(p.column, Column::SetFolders);
+        p.handle(EditorKey::Enter); // Built-in
+        assert_eq!(p.column, Column::Sets);
+        p.handle(EditorKey::Enter); // first compatible: SVS
+        assert_eq!(
+            p.set.map(|i| p.sets[i].name.clone()).as_deref(),
+            Some("SVS")
+        );
+        assert_eq!(p.column, Column::Folders);
+        p.handle(EditorKey::Enter); // Built-in maps
+        p.handle(EditorKey::Enter); // svs
+        assert!(p.ready());
+        assert!(p.handle(EditorKey::Back).is_none());
+        assert!(p.handle(EditorKey::Back).is_none());
+    }
+
+    #[test]
+    fn dev_start_picks_by_names() {
+        let (_, _, mut p) = setup("dev");
+        let s = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
+        assert_eq!(
+            (
+                s.mode_name.as_str(),
+                s.settings_name.as_str(),
+                s.map_name.as_str()
+            ),
+            ("vie-turf.mode", "tw.conf", "a.lvl")
+        );
+        assert!(
+            p.dev_start("vie-flags,tw/tw,jav/a").is_err(),
+            "tw doesn't fit"
+        );
+        assert!(p.dev_start("nonsense").is_err());
+    }
+
+    #[test]
+    fn the_window_grows_with_the_screen() {
+        let (_, conf, _) = setup("grow");
+        let [(_, svs), _] = sets::templates();
+        for i in 0..40 {
+            std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
+        }
+        let mut p = Picker::new(conf.parent().unwrap(), &conf);
+        open_folder(&mut p, "pub");
+        p.fit_screen(640.0, 480.0);
+        let small = p.size();
+        let shown_small = p
+            .lines()
+            .iter()
+            .filter(|l| matches!(l.hit, Some(Hit::Set(_))))
+            .count();
+        p.fit_screen(1920.0, 1080.0);
+        let big = p.size();
+        assert!(small.0 <= 640.0 && small.1 <= 480.0, "{small:?}");
+        // 25 % smaller each way than the screen-filling size (owner,
+        // 2026-12-09): 1904 x 1040 -> 1428 x 780.
+        assert_eq!(big, (1428.0, 780.0));
+        let shown_big = p
+            .lines()
+            .iter()
+            .filter(|l| matches!(l.hit, Some(Hit::Set(_))))
+            .count();
+        assert!(shown_big > shown_small * 2, "{shown_small} -> {shown_big}");
+        assert!(
+            shown_big >= 41,
+            "every file fits on a big screen: {shown_big}"
+        );
+    }
+
+    #[test]
+    fn the_mouse_wheel_scrolls_a_long_column() {
+        let (_, conf, _) = setup("wheel");
+        let [(_, svs), _] = sets::templates();
+        for i in 0..40 {
+            std::fs::write(conf.join("pub").join(format!("extra{i:02}.conf")), svs).unwrap();
+        }
+        let mut p = Picker::new(conf.parent().unwrap(), &conf);
+        p.fit_screen(640.0, 480.0);
+        open_folder(&mut p, "pub");
+        let first = |p: &Picker| {
+            p.lines()
+                .into_iter()
+                .find_map(|l| match l.hit {
+                    Some(Hit::Set(i)) => Some(p.sets[i].name.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(first(&p), "extra00");
+        let x = p.column_x(Column::Sets) + 10.0;
+        p.wheel_local(x, 100.0, 5);
+        assert_eq!(
+            first(&p),
+            "extra04",
+            "five rows: the heading and four files"
+        );
+        p.wheel_local(x, 100.0, -50);
+        assert_eq!(first(&p), "extra00", "stops at the top");
+        p.wheel_local(x, 100.0, 500);
+        let last = p
+            .lines()
+            .into_iter()
+            .rev()
+            .find_map(|l| match l.hit {
+                Some(Hit::Set(i)) => Some(p.sets[i].name.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last, "pub", "stops at the end");
+        // The other columns don't move.
+        assert!(p.lines().iter().any(|l| l.hit == Some(Hit::Mode(0))));
+    }
+
+    #[test]
+    fn every_line_fits_the_window() {
+        let (_, _, mut p) = setup("fit");
+        for (w, h) in [(640.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            p.fit_screen(w, h);
+            let (ww, wh) = p.size();
+            for f in 0..p.set_folders().len() {
+                p.choose(Hit::SetFolder(f));
+                for i in 0..p.modes.len() {
+                    p.choose(Hit::Mode(i));
+                    for l in p.lines() {
+                        assert!(l.x + l.text.chars().count() as f32 * 8.0 <= ww, "{l:?}");
+                        assert!(l.y >= 26.0 && l.y + 14.0 <= wh - 58.0, "{l:?}");
+                    }
+                }
+            }
+        }
+    }
+}

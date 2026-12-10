@@ -98,7 +98,9 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 /// A new set `name` in `dir` holding `text`; its file's path.
 pub fn create(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
     valid_name(name)?;
-    let taken = list(dir).iter().any(|e| e.name.eq_ignore_ascii_case(name));
+    // Windows file names ignore case, accented letters included.
+    let low = name.to_lowercase();
+    let taken = list(dir).iter().any(|e| e.name.to_lowercase() == low);
     if taken {
         return Err("A set with that name already exists.".into());
     }
@@ -132,6 +134,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn names_differing_only_in_case_are_taken() {
+        let d = scratch("case");
+        create(&d, "ärger", "[Flag]\n").unwrap();
+        assert!(create(&d, "Ärger", "[Warbird]\n").is_err());
+        assert!(create(&d, "ÄRGER", "[Warbird]\n").is_err());
     }
 
     #[test]

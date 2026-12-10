@@ -8,8 +8,7 @@
 //! Layout and hit-testing are plain functions of the panel's size, so they
 //! can be tested without a window.
 
-use super::targets::TargetMode;
-use super::{Field, Prompt, Row, ShipEditor, ValueId};
+use super::{Field, Host, Panel, Prompt, Row, ValueId};
 use crate::game::Game;
 
 /// What the game must do after the panel's input.
@@ -56,7 +55,8 @@ pub const PROMPT_BUTTONS: [(&str, Hit); 4] = [
 /// Something under the mouse.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
-    Mode(TargetMode),
+    /// One of the host's extra buttons (e.g. a target mode).
+    Extra(u8),
     Revert,
     Save,
     SaveAs,
@@ -76,33 +76,34 @@ pub enum Hit {
 }
 
 const MODE_X: f32 = 8.0;
-const MODE_W: [f32; 3] = [48.0, 96.0, 40.0];
-const BUTTONS: [(&str, f32); 4] = [
-    ("Revert", 56.0),
-    ("Save", 40.0),
-    ("Save as", 64.0),
-    ("Exit", 40.0),
-];
+
+/// A button's width for its label.
+fn button_w(label: &str) -> f32 {
+    label.chars().count() as f32 * 8.0 + 16.0
+}
 
 impl Layout {
     /// The top strip's buttons: (hit, x, y, w, label).
-    pub fn buttons(&self) -> Vec<(Hit, f32, f32, f32, &'static str)> {
+    pub fn buttons(&self, host: &dyn Host) -> Vec<(Hit, f32, f32, f32, &'static str)> {
         let mut out = Vec::new();
-        let mut x = MODE_X + 64.0;
-        for (i, m) in TargetMode::ALL.into_iter().enumerate() {
-            out.push((Hit::Mode(m), x, 22.0, MODE_W[i], m.label()));
-            x += MODE_W[i] + 4.0;
+        let label_w = host.extra_label().chars().count() as f32 * 8.0;
+        let mut x = MODE_X + label_w + 8.0;
+        for (id, label, _) in host.extra_buttons() {
+            let w = button_w(label);
+            out.push((Hit::Extra(id), x, 22.0, w, label));
+            x += w + 4.0;
         }
         let mut x = self.w - 8.0;
-        for (label, w) in BUTTONS.iter().rev() {
+        let list = [
+            (Hit::Revert, "Revert"),
+            (Hit::Save, host.save_label()),
+            (Hit::SaveAs, host.save_as_label()),
+            (Hit::Exit, "Exit"),
+        ];
+        for (hit, label) in list.into_iter().rev() {
+            let w = button_w(label);
             x -= w;
-            let hit = match *label {
-                "Revert" => Hit::Revert,
-                "Save" => Hit::Save,
-                "Save as" => Hit::SaveAs,
-                _ => Hit::Exit,
-            };
-            out.push((hit, x, 4.0, *w, label));
+            out.push((hit, x, 4.0, w, label));
             x -= 4.0;
         }
         out
@@ -168,7 +169,10 @@ impl Layout {
         for (i, r) in rows.iter().enumerate().skip(scroll) {
             let h = match r {
                 Row::Heading(_) => HEADING_H,
-                Row::Value { missing: true, .. } => VALUE_H + NOTE_H,
+                Row::Value { missing: true, .. }
+                | Row::Value {
+                    locked: Some(_), ..
+                } => VALUE_H + NOTE_H,
                 Row::Value { .. } => VALUE_H,
             };
             if y + h > self.h - 4.0 {
@@ -181,7 +185,8 @@ impl Layout {
     }
 
     /// What is at `(x, y)` (panel coordinates).
-    pub fn hit(&self, ed: &ShipEditor, x: f32, y: f32) -> Option<Hit> {
+    pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
+        let ed = host.panel();
         if ed.prompt.is_some() {
             return PROMPT_BUTTONS
                 .iter()
@@ -192,7 +197,7 @@ impl Layout {
                 })
                 .map(|(_, (_, hit))| hit.clone());
         }
-        for (hit, bx, by, bw, _) in self.buttons() {
+        for (hit, bx, by, bw, _) in self.buttons(host) {
             if (bx..bx + bw).contains(&x) && (by..by + 14.0).contains(&y) {
                 return Some(hit);
             }
@@ -223,11 +228,19 @@ impl Layout {
                 section,
                 key,
                 slider,
+                locked,
                 ..
             } = &rows[i]
             else {
                 continue;
             };
+            // Edited in the other editor: nothing here takes a click.
+            if locked.is_some() {
+                if (ry..ry + VALUE_H).contains(&y) {
+                    return None;
+                }
+                continue;
+            }
             let id = || (section.clone(), key.clone());
             if !(ry..ry + VALUE_H).contains(&y) {
                 continue;
@@ -259,7 +272,7 @@ pub fn slider_value(range: (i32, i32), fraction: f32) -> i64 {
 }
 
 /// The shown value row for `id`.
-fn row_of(ed: &ShipEditor, id: &ValueId) -> Option<Row> {
+fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
     ed.rows()
         .into_iter()
         .find(|r| matches!(r, Row::Value { section, key, .. } if *section == id.0 && *key == id.1))
@@ -267,43 +280,49 @@ fn row_of(ed: &ShipEditor, id: &ValueId) -> Option<Row> {
 
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
-pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
-    ed.status = None;
-    if !matches!(hit, Hit::Search | Hit::ValueBox(_) | Hit::SaveAs) {
-        ed.typing = None;
+pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
+    {
+        let ed = host.panel_mut();
+        ed.status = None;
+        if !matches!(hit, Hit::Search | Hit::ValueBox(_) | Hit::SaveAs) {
+            ed.typing = None;
+        }
     }
     match hit {
-        Hit::Mode(m) => ed.targets.set_mode(game, m),
-        Hit::Revert => ed.revert(game),
+        Hit::Extra(id) => host.extra_pressed(game, id),
+        Hit::Revert => host.revert(game),
         Hit::Save => {
-            let _ = ed.save();
+            let _ = host.save();
         }
-        Hit::SaveAs => ed.typing = Some(Field::SaveAs(String::new())),
+        Hit::SaveAs => {
+            host.save_as_started();
+            host.panel_mut().typing = Some(Field::SaveAs(String::new()));
+        }
         Hit::Exit => {
-            if ed.request_leave() {
+            if host.panel_mut().request_leave() {
                 return PanelAction::Exit;
             }
         }
-        Hit::Search => ed.typing = Some(Field::Search),
-        Hit::Section(i) => ed.select_section(game, i),
+        Hit::Search => host.panel_mut().typing = Some(Field::Search),
+        Hit::Section(i) => host.select_section(game, i),
         Hit::ValueBox(id) => {
             // Typing replaces the value (shown dimmed until then).
-            if row_of(ed, &id).is_some() {
-                ed.typing = Some(Field::Value(id, String::new()));
+            if row_of(host.panel(), &id).is_some() {
+                host.panel_mut().typing = Some(Field::Value(id, String::new()));
             }
         }
         Hit::Step(id, d) => {
-            if let Some(Row::Value { value, .. }) = row_of(ed, &id) {
-                if let Some(words) = super::info::choices(&id.0, &id.1) {
+            if let Some(Row::Value { value, .. }) = row_of(host.panel(), &id) {
+                if let Some(words) = crate::ship_editor::info::choices(&id.0, &id.1) {
                     // A word setting: the next or previous choice.
                     let at = words
                         .iter()
                         .position(|w| w.eq_ignore_ascii_case(value.trim()))
                         .unwrap_or(0) as i64;
                     let next = (at + d).rem_euclid(words.len() as i64) as usize;
-                    let _ = ed.set_value_in(game, &id.0, &id.1, words[next]);
+                    let _ = host.set_value_in(game, &id.0, &id.1, words[next]);
                 } else if let Ok(n) = value.trim().parse::<i64>() {
-                    let _ = ed.set_value_in(game, &id.0, &id.1, &(n + d).to_string());
+                    let _ = host.set_value_in(game, &id.0, &id.1, &(n + d).to_string());
                 }
             }
         }
@@ -311,30 +330,32 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
             if let Some(Row::Value {
                 slider: Some(range),
                 ..
-            }) = row_of(ed, &id)
+            }) = row_of(host.panel(), &id)
             {
-                let _ = ed.set_value_in(game, &id.0, &id.1, &slider_value(range, f).to_string());
-                ed.drag = Some(id);
+                let _ = host.set_value_in(game, &id.0, &id.1, &slider_value(range, f).to_string());
+                host.panel_mut().drag = Some(id);
             }
         }
         Hit::PromptSave => {
-            if ed.save().is_ok() {
-                ed.prompt = None;
+            let ok = host.save().is_ok();
+            host.panel_mut().prompt = None;
+            if ok {
                 return PanelAction::Exit;
             }
-            ed.prompt = None;
         }
         Hit::PromptSaveAs => {
             // Name a new set; Enter saves it and leaves, Esc comes back.
+            host.save_as_started();
+            let ed = host.panel_mut();
             ed.prompt = None;
             ed.typing = Some(Field::SaveAs(String::new()));
             ed.leave_after_save_as = true;
         }
         Hit::PromptDiscard => {
-            ed.prompt = None;
+            host.panel_mut().prompt = None;
             return PanelAction::ExitDiscard;
         }
-        Hit::PromptCancel => ed.prompt = None,
+        Hit::PromptCancel => host.panel_mut().prompt = None,
     }
     PanelAction::None
 }
@@ -342,16 +363,18 @@ pub fn apply(ed: &mut ShipEditor, game: &mut Game, hit: Hit) -> PanelAction {
 /// Keys while typing: `typed` characters, Backspace, Enter (commit), Esc
 /// (cancel). `Exit` when a Save as chosen on leaving has saved.
 pub fn type_keys(
-    ed: &mut ShipEditor,
+    host: &mut dyn Host,
     game: &mut Game,
     typed: &[char],
     backspace: bool,
     enter: bool,
     escape: bool,
 ) -> PanelAction {
+    let ed = host.panel_mut();
     let Some(field) = ed.typing.as_mut() else {
         return PanelAction::None;
     };
+    let searching = matches!(field, Field::Search);
     let text = match field {
         Field::Search => &mut ed.search,
         Field::Value(_, t) | Field::SaveAs(t) => t,
@@ -364,7 +387,7 @@ pub fn type_keys(
     if backspace {
         text.pop();
     }
-    if matches!(field, Field::Search) {
+    if searching {
         ed.section_scroll = 0;
         ed.scroll = 0;
     }
@@ -378,18 +401,24 @@ pub fn type_keys(
     } else if enter {
         match ed.typing.take() {
             Some(Field::Value(id, t)) if !t.is_empty() => {
-                if let Err(e) = ed.set_value_in(game, &id.0, &id.1, &t) {
-                    ed.status = Some(e);
+                if let Err(e) = host.set_value_in(game, &id.0, &id.1, &t) {
+                    host.panel_mut().status = Some(e);
                 }
             }
             Some(Field::SaveAs(name)) => {
-                let saved = ed.save_as(&name).is_ok();
+                let saved = host.save_as(&name).is_ok();
+                if host.panel().typing.is_some() {
+                    // The editor asked for another name next (the arena
+                    // builder: the new arena's): keep going.
+                    host.panel_mut().leave_after_save_as = leaving;
+                    return PanelAction::None;
+                }
                 if leaving {
                     if saved {
                         return PanelAction::Exit;
                     }
                     // A bad name: the reason shows; ask again.
-                    ed.prompt = Some(Prompt::Unsaved);
+                    host.panel_mut().prompt = Some(Prompt::Unsaved);
                 }
             }
             _ => {}
@@ -403,14 +432,14 @@ pub fn type_keys(
 /// Keys while the unsaved-changes prompt is open: S save, A save as,
 /// D discard, Esc cancel.
 pub fn prompt_keys(
-    ed: &mut ShipEditor,
+    ed: &mut dyn Host,
     game: &mut Game,
     s: bool,
     a: bool,
     d: bool,
     esc: bool,
 ) -> PanelAction {
-    if ed.prompt != Some(Prompt::Unsaved) {
+    if ed.panel().prompt != Some(Prompt::Unsaved) {
         return PanelAction::None;
     }
     let hit = if s {
@@ -428,7 +457,9 @@ pub fn prompt_keys(
 }
 
 /// Draw the panel at the UI layer's top-left, `layout` big.
-pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
+pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
+    let name_prompt = host.name_prompt();
+    let ed = host.panel();
     use crate::ui::TextColour;
     use macroquad::prelude::*;
     let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, x, y, c);
@@ -443,9 +474,15 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
     // Top strip.
     let dirty = if ed.dirty() { " *" } else { "" };
     text(&format!("{}{dirty}", ed.name), 8.0, 6.0, TextColour::Yellow);
-    text("Targets:", MODE_X, 24.0, TextColour::Green);
-    for (hit, x, y, bw, label) in layout.buttons() {
-        let on = matches!(hit, Hit::Mode(m) if m == ed.targets.mode());
+    text(&host.extra_label(), MODE_X, 24.0, TextColour::Green);
+    let lit: Vec<u8> = host
+        .extra_buttons()
+        .into_iter()
+        .filter(|b| b.2)
+        .map(|b| b.0)
+        .collect();
+    for (hit, x, y, bw, label) in layout.buttons(host) {
+        let on = matches!(hit, Hit::Extra(id) if lit.contains(&id));
         draw_rectangle(x, y - 2.0, bw, 14.0, if on { hl } else { field_bg });
         draw_rectangle_lines(x, y - 2.0, bw, 14.0, 1.0, line_c);
         let tx = x + ((bw - label.len() as f32 * 8.0) / 2.0).floor();
@@ -462,7 +499,7 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
     }
     if let Some(s) = &ed.status {
         let x = layout
-            .buttons()
+            .buttons(host)
             .iter()
             .map(|b| b.1 + b.3)
             .fold(0.0, f32::max)
@@ -543,11 +580,16 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                 changed,
                 missing,
                 saved,
+                locked,
             } => {
                 // Settings the file lacks are dimmed (owner, 2026-12-08).
                 let this = |k: &ValueId| k.0 == *section && k.1 == *key;
                 let editing = matches!(&ed.typing, Some(Field::Value(k, _)) if this(k));
-                let alpha = if *missing && !editing { 0.45 } else { 1.0 };
+                let alpha = if (*missing || locked.is_some()) && !editing {
+                    0.45
+                } else {
+                    1.0
+                };
                 let text =
                     |s: &str, x: f32, y: f32, c: TextColour| font.draw_faded(s, x, y, c, alpha);
                 let name_c = if *changed {
@@ -568,6 +610,14 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     y + 14.0,
                     TextColour::Green,
                 );
+                if let Some(note) = locked {
+                    // Gray, no slider, box or steps (owner, 2026-12-09).
+                    text(value, bx + 4.0, y + 4.0, TextColour::White);
+                    let fit = ((w - vx) / 8.0) as usize;
+                    let note: String = note.chars().take(fit).collect();
+                    text(&note, vx, y + VALUE_H - 2.0, TextColour::White);
+                    continue;
+                }
                 if let (Some((lo, hi)), Ok(n)) = (slider, value.trim().parse::<f32>()) {
                     let f = if hi > lo {
                         ((n - *lo as f32) / (*hi - *lo) as f32).clamp(0.0, 1.0)
@@ -638,12 +688,7 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(
-            "Save as (new set name):",
-            px + 10.0,
-            py + 10.0,
-            TextColour::Green,
-        );
+        text(name_prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
             &format!("{name}_"),
             px + 10.0,
@@ -685,6 +730,9 @@ pub fn draw(ed: &ShipEditor, layout: Layout, font: &crate::ui::BitmapFont, mouse
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_panel::Host;
+    use crate::ship_editor::targets::TargetMode;
+    use crate::ship_editor::{sets, ShipEditor};
 
     fn jav(key: &str) -> ValueId {
         ("Javelin".to_owned(), key.to_owned())
@@ -696,8 +744,8 @@ mod tests {
     fn open(name: &str) -> (Game, ShipEditor) {
         let d = std::env::temp_dir().join(format!("ssr-panel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let file = super::super::sets::create(&d, "t", SVS).unwrap();
-        let doc = super::super::sets::read(&file).unwrap();
+        let file = sets::create(&d, "t", SVS).unwrap();
+        let doc = sets::read(&file).unwrap();
         let mut g = Game::preview(SVS, ShipKind::Warbird);
         let ed = ShipEditor::open("t".into(), file, doc, &mut g);
         (g, ed)
@@ -708,13 +756,10 @@ mod tests {
     #[test]
     fn buttons_are_found() {
         let (mut g, mut ed) = open("buttons");
-        let b = L.buttons();
-        let (_, x, y, w, _) = b
-            .iter()
-            .find(|b| b.0 == Hit::Mode(TargetMode::Bots))
-            .unwrap();
+        let b = L.buttons(&ed);
+        let (_, x, y, w, _) = b.iter().find(|b| b.0 == Hit::Extra(2)).unwrap();
         let hit = L.hit(&ed, x + w / 2.0, *y + 4.0).unwrap();
-        assert_eq!(hit, Hit::Mode(TargetMode::Bots));
+        assert_eq!(hit, Hit::Extra(2));
         apply(&mut ed, &mut g, hit);
         assert_eq!(ed.targets.mode(), TargetMode::Bots);
         let (_, x, y, _, _) = b.iter().find(|b| b.0 == Hit::Exit).unwrap();

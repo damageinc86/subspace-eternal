@@ -1100,3 +1100,65 @@ Open questions:
   versions can't have a leading zero). Builds are now
   `subspace-reborn-v0.0.1-...`; count up from here (0.0.2, 0.0.3...).
   Older folders on the owner's PC are named up to v0.0.37.
+
+## 2026-12-09 — Game mode editor (branch `game-mode-editor`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  Engineering → Game mode editor (`client/src/mode_editor/`), mode kinds
+  `carry` / `warzone` / `turf flags` and their requirements
+  (`modes::compat`), built-in modes "Standard VIE flag game", "Warzone",
+  "VIE turf"; compatibility lists with reasons, compatible copies, the flag
+  panel, own modes (new / rename with crate updates / description /
+  delete); `[Flag]`/`[Periodic]` grayed out in the settings editor.
+- Branch added to the CI packaging lines for test builds.
+- Review fixes (reviewer, then tests first): numbers read as the game
+  reads them, safe renames, case-only renames, a Delete button, Local Zones
+  refresh on close.
+- Owner's new idea the same afternoon: the Game mode editor is strictly
+  for designing modes; compatibility, compatible copies and flag values
+  move to an **arena builder** (pick settings + map, go in, one panel,
+  then make a `.arena` holding copies of settings, map and mode). Trimmed
+  the editor to modes only (compatibility rules kept, tested, for the
+  arena builder); `[Flag]`/`[Periodic]` editable again in the settings
+  editor until then. Branch `arena-builder` started from this point
+  (owner); `game-mode-editor` stays as it is.
+- Next: design the arena builder with the owner (DESIGN "Arena builder").
+- Deferred minors from the review: Windows reserved names (CON, NUL...)
+  accepted as names; a failed crate write leaves a rename half done; a
+  broken mode's problem is cut at 51 letters; editing a broken mode's
+  description starts blank; 17+ modes scroll over the list heading;
+  `set_name`/`set_details` turn CRLF into LF.
+- Open: `[Territory]` is in old settings files but nothing in the
+  references reads it; left in the settings editor for now.
+
+## 2026-12-09 — Arena builder (branch `arena-builder`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  the shared settings panel (`settings_panel/`), the Ship settings editor
+  rename and section split, `.arena` packs (zip), the `maps` folder, the
+  arena's live game (`Game::arena`), the arena builder panel host and its
+  first window, Engineering entry and wiring. Screenshots checked on a
+  virtual screen.
+- Next: the owner tries a test build; then bots for arenas, zone crates of
+  several arenas, and playing arenas from the Zones list.
+
+
+### 2026-12-09 (evening) — flag timer, wheel scrolling
+
+- Mouse wheel scrolls every list in the settings picker, Bot editor, Game
+  mode editor and arena builder (owner's rule: every list in every menu).
+  Zones menu popup still to do.
+- Flag drop timer drawn top right (DESIGN "Turf flags and periodic
+  rewards"). Owner confirmed `CarryFlags=1` = carry any number.
+- Asked the owner: crowns (King of the Hill, `[King]`, ASSS `koth.c`) are
+  not in our build yet; the spinning shield (`ssshield.bm2`) - when does
+  Continuum show it? Not found in the references.
+- Top-right display (`disp.bm2` + blue/green/red LED digits) and the
+  Game mode details button moved right of the energy bar (DESIGN "Top-right
+  display"). KOTH and modules later; spinning shield left alone (owner).
+- Mouse wheel sweep finished: Zones and Ships lists on the menu bar, the
+  hangar station lists, the Settings window's left list (DESIGN "Mouse
+  wheel in every menu"); the rule is in CLAUDE.md. Bolder blue/green LEDs;
+  arena builder window 75 % of the screen.
+- Next: whatever the owner picks; open ideas: King of the Hill as a
+  module, ASSS-style modules on the server, bots for arenas.

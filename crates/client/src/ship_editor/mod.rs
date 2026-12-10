@@ -1,32 +1,21 @@
-//! Engineering > Ship/arena settings editor: edit a settings set from
+//! Engineering > Ship settings editor: edit a settings set from
 //! `conf\<name>\<name>.conf` live, flying the edited ship in a small preview
 //! arena (design: `docs/superpowers/specs/2026-12-08-ship-settings-live-arena-design.md`).
+//! The panel itself is shared with the arena builder (`settings_panel`).
 
 pub mod arena_map;
 pub mod conf_doc;
 pub mod info;
-pub mod panel;
 pub mod picker;
 pub mod sets;
 pub mod targets;
 
 use crate::game::Game;
+use crate::settings_panel::{Host, Panel};
 use conf_doc::ConfDoc;
 use sim::settings::ShipKind;
 use std::path::PathBuf;
-use targets::Targets;
-
-/// The file's sections, then the table's other sections it lacks, so their
-/// settings can be added (owner, 2026-12-08). Ship sections are the
-/// file's choice and are not added.
-fn with_known_sections(mut sections: Vec<String>) -> Vec<String> {
-    for s in info::table_sections() {
-        if !sections.iter().any(|x| x.eq_ignore_ascii_case(s)) {
-            sections.push(s.to_owned());
-        }
-    }
-    sections
-}
+use targets::{TargetMode, Targets};
 
 /// The ship a section is for, if it is a ship section.
 fn ship_kind(section: &str) -> Option<ShipKind> {
@@ -35,287 +24,48 @@ fn ship_kind(section: &str) -> Option<ShipKind> {
         .find(|k| k.section_name().eq_ignore_ascii_case(section))
 }
 
-/// What is being typed into.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Field {
-    Search,
-    /// A value box: which value, and the text typed so far.
-    Value(ValueId, String),
-    /// Save as: the new set's name so far.
-    SaveAs(String),
-}
-
-/// A value of the file: (section, key).
-pub type ValueId = (String, String);
-
-/// A question the editor is asking.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prompt {
-    /// Leaving with unsaved changes: Save / Discard / Cancel.
-    Unsaved,
-}
-
-/// A line of the section list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SectionRow {
-    /// e.g. "Ships - Warbird (84)".
-    pub label: String,
-    /// Index into the file's sections.
-    pub index: usize,
-    /// False when a search is typed and nothing in the section matches.
-    pub matches: bool,
-}
-
-/// A line of the chosen section.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    Heading(String),
-    Value {
-        /// The section the value is in (search shows several).
-        section: String,
-        key: String,
-        friendly: String,
-        value: String,
-        unit: &'static str,
-        slider: Option<(i32, i32)>,
-        changed: bool,
-        /// Not in the file: `value` is what the game uses meanwhile.
-        missing: bool,
-        /// The file's value, shown on hover when changed.
-        saved: Option<String>,
-    },
-}
-
-/// An open ship settings editor.
+/// An open ship settings editor: the shared panel, the set's file, and the
+/// target ships of the preview arena.
 pub struct ShipEditor {
-    pub name: String,
+    pub panel: Panel,
     pub file: PathBuf,
-    pub doc: ConfDoc,
-    saved: ConfDoc,
-    sections: Vec<String>,
-    pub section: usize,
-    pub search: String,
-    pub typing: Option<Field>,
-    pub status: Option<String>,
     pub targets: Targets,
-    pub prompt: Option<Prompt>,
-    /// Rows scrolled past in the value list.
-    pub scroll: usize,
-    /// Rows scrolled past in the section list.
-    pub section_scroll: usize,
-    /// The value whose slider is being dragged.
-    pub drag: Option<ValueId>,
-    /// Save as was chosen on leaving: once saved, leave.
-    pub leave_after_save_as: bool,
+}
+
+impl std::ops::Deref for ShipEditor {
+    type Target = Panel;
+    fn deref(&self) -> &Panel {
+        &self.panel
+    }
+}
+
+impl std::ops::DerefMut for ShipEditor {
+    fn deref_mut(&mut self) -> &mut Panel {
+        &mut self.panel
+    }
 }
 
 impl ShipEditor {
     pub fn open(name: String, file: PathBuf, doc: ConfDoc, game: &mut Game) -> ShipEditor {
         let targets = Targets::spawn(game);
-        let sections = with_known_sections(doc.sections());
-        let first_ship = sections
+        let panel = Panel::new(name, doc, info::Owner::Ships);
+        let first_ship = panel
+            .sections()
             .iter()
             .position(|s| info::group_of(s) == info::Group::Ships)
             .unwrap_or(0);
         crate::freeze_log::event(format_args!(
-            "ship editor opened {name} ({})",
+            "ship editor opened {} ({})",
+            panel.name,
             file.display()
         ));
         let mut ed = ShipEditor {
-            name,
+            panel,
             file,
-            saved: doc.clone(),
-            sections,
-            doc,
-            section: 0,
-            search: String::new(),
-            typing: None,
-            status: None,
             targets,
-            prompt: None,
-            scroll: 0,
-            section_scroll: 0,
-            drag: None,
-            leave_after_save_as: false,
         };
         ed.select_section(game, first_ship);
         ed
-    }
-
-    pub fn section_name(&self) -> &str {
-        &self.sections[self.section]
-    }
-
-    /// The sections, ordered by group and then as in the file.
-    pub fn section_list(&self) -> Vec<SectionRow> {
-        let query = self.search.trim().to_lowercase();
-        let mut rows: Vec<(info::Group, SectionRow)> = self
-            .sections
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                let group = info::group_of(name);
-                let keys = self.doc.keys(name);
-                let matches = query.is_empty()
-                    || name.to_lowercase().contains(&query)
-                    || self.keys_with_missing(name).iter().any(|(k, _, _)| {
-                        k.to_lowercase().contains(&query)
-                            || info::key_info(name, k)
-                                .is_some_and(|i| i.friendly.to_lowercase().contains(&query))
-                    });
-                let shown = if name.is_empty() {
-                    "(top of file)"
-                } else {
-                    name
-                };
-                let label = format!("{} - {shown} ({})", group.label(), keys.len());
-                (
-                    group,
-                    SectionRow {
-                        label,
-                        index,
-                        matches,
-                    },
-                )
-            })
-            .collect();
-        rows.sort_by_key(|(g, r)| (*g, r.index));
-        rows.into_iter().map(|(_, r)| r).collect()
-    }
-
-    /// The right column: with a search typed, every matching value of
-    /// every section under its section's name (owner, 2026-12-08); else the
-    /// chosen section's values under their headings (ship sections by the
-    /// table's headings, others under the section's name; keys the table
-    /// doesn't know last, under "Other").
-    pub fn rows(&self) -> Vec<Row> {
-        let query = self.search.trim().to_lowercase();
-        if !query.is_empty() {
-            return self.search_rows(&query);
-        }
-        let section = self.section_name().to_owned();
-        let ship = info::group_of(&section) == info::Group::Ships;
-        let heading_of = |key: &str| -> &'static str {
-            match info::key_info(&section, key) {
-                Some(i) if ship => i.heading,
-                Some(_) => "",
-                None => "Other",
-            }
-        };
-        let order: Vec<&str> = if ship {
-            info::SHIP_HEADINGS.to_vec()
-        } else {
-            vec!["", "Other"]
-        };
-        let mut keys = self.keys_with_missing(&section);
-        if ship {
-            // The table's order (the owner's screenshot: Top Speed first);
-            // unknown keys keep the file's order after them.
-            keys.sort_by_key(|(k, _, _)| info::table_order(&section, k).unwrap_or(usize::MAX));
-        }
-        let mut rows = Vec::new();
-        for heading in order {
-            let mut first = true;
-            for (key, value, missing) in keys.iter().filter(|(k, _, _)| heading_of(k) == heading) {
-                if first {
-                    let title = if heading.is_empty() {
-                        section.clone()
-                    } else {
-                        heading.to_owned()
-                    };
-                    rows.push(Row::Heading(title));
-                    first = false;
-                }
-                rows.push(self.value_row(&section, key, value, *missing));
-            }
-        }
-        rows
-    }
-
-    /// The file's keys of `section`, then the table's keys it lacks with
-    /// the value the game uses (owner, 2026-12-08): (key, value, missing).
-    fn keys_with_missing(&self, section: &str) -> Vec<(String, String, bool)> {
-        let mut keys: Vec<(String, String, bool)> = self
-            .doc
-            .keys(section)
-            .into_iter()
-            .map(|(k, v)| (k, v, false))
-            .collect();
-        for key in info::table_keys(section) {
-            if !keys.iter().any(|(k, _, _)| k.eq_ignore_ascii_case(key)) {
-                let value = info::default_value(section, key).to_owned();
-                keys.push((key.to_owned(), value, true));
-            }
-        }
-        keys
-    }
-
-    /// Every value whose key, friendly name or section matches `query`,
-    /// section by section in the list's order.
-    fn search_rows(&self, query: &str) -> Vec<Row> {
-        let mut rows = Vec::new();
-        for entry in self.section_list() {
-            let section = &self.sections[entry.index];
-            let whole = section.to_lowercase().contains(query);
-            let mut keys = self.keys_with_missing(section);
-            keys.sort_by_key(|(k, _, _)| info::table_order(section, k).unwrap_or(usize::MAX));
-            let mut first = true;
-            for (key, value, missing) in keys {
-                let friendly = info::key_info(section, &key).map(|i| i.friendly.to_lowercase());
-                let hit = whole
-                    || key.to_lowercase().contains(query)
-                    || friendly.is_some_and(|f| f.contains(query));
-                if !hit {
-                    continue;
-                }
-                if first {
-                    // The list's label without the count: "Ships - Warbird".
-                    let label = entry
-                        .label
-                        .rsplit_once(" (")
-                        .map_or(entry.label.as_str(), |(l, _)| l);
-                    rows.push(Row::Heading(label.to_owned()));
-                    first = false;
-                }
-                rows.push(self.value_row(section, &key, &value, missing));
-            }
-        }
-        rows
-    }
-
-    fn value_row(&self, section: &str, key: &str, value: &str, missing: bool) -> Row {
-        let info = info::key_info(section, key);
-        let saved = self.saved.get(section, key);
-        let changed = !missing && saved != Some(value);
-        Row::Value {
-            section: section.to_owned(),
-            key: key.to_owned(),
-            friendly: info.map_or(key.to_owned(), |i| i.friendly.to_owned()),
-            value: value.to_owned(),
-            unit: info.map_or("", |i| i.unit),
-            slider: info.filter(|i| !i.text).map(|i| (i.min, i.max)),
-            changed,
-            missing,
-            saved: changed.then(|| saved.unwrap_or("").to_owned()),
-        }
-    }
-
-    /// Open section `index`; a ship section makes the user that ship.
-    pub fn select_section(&mut self, game: &mut Game, index: usize) {
-        if index >= self.sections.len() {
-            return;
-        }
-        self.section = index;
-        self.scroll = 0;
-        self.typing = None;
-        // Choosing a section shows it, not search results.
-        self.search.clear();
-        self.section_scroll = 0;
-        if let Some(kind) = ship_kind(&self.sections[index]) {
-            if game.player().kind != kind {
-                game.change_ship(kind);
-            }
-        }
     }
 
     /// The player switched ship (Esc + number, the Ships menu): open that
@@ -323,7 +73,7 @@ impl ShipEditor {
     /// has no section for is still flown; the panel stays where it is.
     pub fn select_ship(&mut self, game: &mut Game, kind: ShipKind) {
         match self
-            .sections
+            .sections()
             .iter()
             .position(|s| ship_kind(s) == Some(kind))
         {
@@ -332,77 +82,98 @@ impl ShipEditor {
         }
     }
 
-    /// Set `key` of the open section (see [`Self::set_value_in`]).
+    /// Set `key` of the open section (see [`Host::set_value_in`]).
     #[cfg(test)]
     pub fn set_value(&mut self, game: &mut Game, key: &str, text: &str) -> Result<(), String> {
         let section = self.section_name().to_owned();
         self.set_value_in(game, &section, key, text)
     }
 
-    /// Set `key` of `section` (a search result can be in any section) from
-    /// typed `text`: a whole number, clamped to what the game can read for
-    /// the key, unless the file holds text there. Applied to the running
-    /// arena at once.
-    pub fn set_value_in(
-        &mut self,
-        game: &mut Game,
-        section: &str,
-        key: &str,
-        text: &str,
-    ) -> Result<(), String> {
-        let section = section.to_owned();
-        let old = self.doc.get(&section, key).unwrap_or("").to_owned();
-        let numeric = info::key_info(&section, key).is_some_and(|i| !i.text)
-            || old.trim().parse::<i64>().is_ok();
-        let value = if numeric {
-            let n: i64 = text
-                .trim()
-                .parse()
-                .map_err(|_| "Type a whole number.".to_owned())?;
-            let (lo, hi) = info::value_limits(&section, key);
-            n.clamp(lo as i64, hi as i64).to_string()
-        } else {
-            text.replace(['\r', '\n'], " ")
-        };
-        if value == old {
-            return Ok(());
+    /// How wide the panel is on a screen `screen_w` pixels wide.
+    pub fn panel_width(screen_w: f32) -> f32 {
+        Panel::width(screen_w)
+    }
+}
+
+impl Host for ShipEditor {
+    fn panel(&self) -> &Panel {
+        &self.panel
+    }
+
+    fn panel_mut(&mut self) -> &mut Panel {
+        &mut self.panel
+    }
+
+    fn extra_buttons(&self) -> Vec<(u8, &'static str, bool)> {
+        TargetMode::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| (i as u8, m.label(), m == self.targets.mode()))
+            .collect()
+    }
+
+    fn extra_label(&self) -> String {
+        "Targets:".into()
+    }
+
+    fn extra_pressed(&mut self, game: &mut Game, id: u8) {
+        if let Some(m) = TargetMode::ALL.get(id as usize) {
+            self.targets.set_mode(game, *m);
         }
-        self.doc.set(&section, key, &value);
-        game.set_setting(&section, key, &value);
+    }
+
+    fn save_label(&self) -> &'static str {
+        "Save"
+    }
+
+    fn save_as_label(&self) -> &'static str {
+        "Save as"
+    }
+
+    fn limits(&self, _section: &str, _key: &str) -> Option<(i64, i64)> {
+        None
+    }
+
+    fn changed(&mut self, game: &mut Game, section: &str, key: &str, old: &str, new: &str) {
+        game.set_setting(section, key, new);
         // Starting values (items, energy...) only apply when a ship enters:
         // give ships of this kind the changed one now (owner, 2026-12-08:
         // Thors set here couldn't be fired), keeping what they picked up.
         // And what a prize unlocks comes with that prize (owner, 2026-12-08).
-        match ship_kind(&section) {
+        match ship_kind(section) {
             Some(kind) => {
                 game.apply_start_value(kind, key);
                 game.grant_for_setting(kind, key);
             }
-            None => game.grant_for_arena_setting(&section, key),
+            None => game.grant_for_arena_setting(section, key),
         }
         crate::freeze_log::event(format_args!(
-            "ship editor edit {section} {key} {old} -> {value}"
+            "ship editor edit {section} {key} {old} -> {new}"
         ));
-        Ok(())
     }
 
-    pub fn dirty(&self) -> bool {
-        self.doc != self.saved
+    /// A ship section makes the user that ship.
+    fn section_chosen(&mut self, game: &mut Game, section: &str) {
+        if let Some(kind) = ship_kind(section) {
+            if game.player().kind != kind {
+                game.change_ship(kind);
+            }
+        }
     }
 
     /// Write the file; on failure the edits stay unsaved and `status` says
     /// why.
-    pub fn save(&mut self) -> Result<(), String> {
-        match sets::save(&self.file, &self.doc) {
+    fn save(&mut self) -> Result<(), String> {
+        match sets::save(&self.file, &self.panel.doc) {
             Ok(()) => {
-                self.saved = self.doc.clone();
-                self.status = Some("Saved.".into());
+                self.panel.mark_saved();
+                self.panel.status = Some("Saved.".into());
                 crate::freeze_log::event(format_args!("ship editor saved {}", self.file.display()));
                 Ok(())
             }
             Err(e) => {
                 crate::freeze_log::event(format_args!("ERROR {e}"));
-                self.status = Some(e.clone());
+                self.panel.status = Some(e.clone());
                 Err(e)
             }
         }
@@ -410,73 +181,43 @@ impl ShipEditor {
 
     /// Save as a new set `name` next to this one; the editor then edits
     /// the new set.
-    pub fn save_as(&mut self, name: &str) -> Result<(), String> {
+    fn save_as(&mut self, name: &str) -> Result<(), String> {
         let dir = self
             .file
             .parent()
             .and_then(|p| p.parent())
             .map_or_else(sets::conf_dir, PathBuf::from);
-        match sets::create(&dir, name, &self.doc.text()) {
+        match sets::create(&dir, name, &self.panel.doc.text()) {
             Ok(file) => {
                 crate::freeze_log::event(format_args!("ship editor saved as {}", file.display()));
-                self.name = name.to_owned();
+                self.panel.name = name.to_owned();
                 self.file = file;
-                self.saved = self.doc.clone();
-                self.status = Some(format!("Saved as {name}."));
+                self.panel.mark_saved();
+                self.panel.status = Some(format!("Saved as {name}."));
                 Ok(())
             }
             Err(e) => {
-                self.status = Some(e.clone());
+                self.panel.status = Some(e.clone());
                 Err(e)
             }
         }
     }
 
-    /// Drop unsaved edits: the file's values again, in the arena too.
-    pub fn revert(&mut self, game: &mut Game) {
-        // The keys that differ, to undo their starting values too.
-        let changed: Vec<(String, String)> = self
-            .sections
-            .iter()
-            .flat_map(|sec| {
-                self.doc
-                    .keys(sec)
-                    .into_iter()
-                    .filter(|(k, v)| self.saved.get(sec, k) != Some(v.as_str()))
-                    .map(|(k, _)| (sec.clone(), k))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        self.doc = self.saved.clone();
-        game.load_settings(&self.doc.text());
+    /// Starting values of reverted ship keys are taken back too.
+    fn reverted(&mut self, game: &mut Game, changed: &[(String, String)]) {
         for (section, key) in changed {
-            if let Some(kind) = ship_kind(&section) {
-                game.apply_start_value(kind, &key);
+            if let Some(kind) = ship_kind(section) {
+                game.apply_start_value(kind, key);
             }
         }
-        self.status = Some("Changes undone.".into());
         crate::freeze_log::event("ship editor reverted");
-    }
-
-    /// Whether the editor may close now; with unsaved edits it asks first.
-    pub fn request_leave(&mut self) -> bool {
-        if self.dirty() {
-            self.prompt = Some(Prompt::Unsaved);
-            false
-        } else {
-            true
-        }
-    }
-
-    /// How wide the panel is on a screen `screen_w` pixels wide.
-    pub fn panel_width(screen_w: f32) -> f32 {
-        (screen_w * 0.42).clamp(420.0, 760.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_panel::{Host, Prompt, Row};
     use sim::settings::ShipKind;
 
     const SVS: &str = include_str!("../../../../assets/ships/svs.conf");
@@ -554,16 +295,18 @@ mod tests {
     fn section_list_order_and_labels() {
         let (_, ed) = open("list");
         let list = ed.section_list();
-        assert_eq!(list.len(), 40);
+        // Ships, weapons and abilities only (owner, 2026-12-09).
+        assert_eq!(list.len(), 17);
         assert_eq!(list[0].label, "Ships - Warbird (84)");
-        let first_server = list
+        let first_ability = list
             .iter()
-            .position(|r| r.label.starts_with("Server"))
+            .position(|r| r.label.starts_with("Abilities"))
             .unwrap();
-        assert!(list[first_server..]
+        assert!(list[first_ability..]
             .iter()
-            .all(|r| r.label.starts_with("Server")));
-        assert!(list.iter().any(|r| r.label == "Prizes - PrizeWeight (28)"));
+            .all(|r| r.label.starts_with("Abilities")));
+        assert!(list.iter().any(|r| r.label.starts_with("Weapons - Bomb")));
+        assert!(!list.iter().any(|r| r.label.starts_with("Prizes")));
     }
 
     #[test]
@@ -578,7 +321,7 @@ mod tests {
                 .matches
         };
         assert!(m("Warbird"));
-        assert!(!m("Latency"));
+        assert!(!m("Burst"));
         // Friendly names count too ("Top Speed" is MaximumSpeed).
         ed.search = "top speed".into();
         assert!(
@@ -621,7 +364,7 @@ mod tests {
         assert_eq!(ed.doc.get("Brick", "BrickSpan"), Some("9"));
         assert_eq!(ed.section_name(), "Warbird");
         // Choosing a section clears the search and shows that section.
-        let bomb = ed.sections.iter().position(|s| s == "Bomb").unwrap();
+        let bomb = ed.sections().iter().position(|s| s == "Bomb").unwrap();
         ed.select_section(&mut g, bomb);
         assert!(ed.search.is_empty());
         assert!(matches!(&ed.rows()[0], Row::Heading(h) if h == "Bomb"));
@@ -666,7 +409,7 @@ mod tests {
         let (mut g, mut ed) = open_text("missing", &text);
         // A whole missing section is still in the list.
         let brick = ed
-            .sections
+            .sections()
             .iter()
             .position(|s| s == "Brick")
             .expect("Brick listed");
@@ -693,7 +436,7 @@ mod tests {
             sim::settings::BrickMode::Cage
         );
         // Missing ship keys show too, and search finds missing ones.
-        let wb = ed.sections.iter().position(|s| s == "Warbird").unwrap();
+        let wb = ed.sections().iter().position(|s| s == "Warbird").unwrap();
         ed.select_section(&mut g, wb);
         assert_eq!(
             missing_row(&ed.rows(), "ThorMax"),
@@ -744,20 +487,6 @@ mod tests {
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("65535"));
         ed.set_value(&mut g, "Gravity", "-40000").unwrap();
         assert_eq!(ed.doc.get("Warbird", "Gravity"), Some("-32768"));
-    }
-
-    #[test]
-    fn text_values_stay_text() {
-        let trench = include_str!("../../../../assets/ships/trench.conf");
-        let (mut g, mut ed) = open_text("text", trench);
-        let misc = ed.sections.iter().position(|s| s == "Misc").unwrap();
-        ed.select_section(&mut g, misc);
-        assert_eq!(ed.section_name(), "Misc");
-        assert!(ed.doc.get("Misc", "GreetMessage").is_some());
-        ed.set_value(&mut g, "GreetMessage", "Hello pilots")
-            .unwrap();
-        assert_eq!(ed.doc.get("Misc", "GreetMessage"), Some("Hello pilots"));
-        assert!(ed.dirty());
     }
 
     #[test]
@@ -814,7 +543,7 @@ mod tests {
     #[test]
     fn choosing_a_ship_section_changes_your_ship() {
         let (mut g, mut ed) = open("ship");
-        let jav = ed.sections.iter().position(|s| s == "Javelin").unwrap();
+        let jav = ed.sections().iter().position(|s| s == "Javelin").unwrap();
         ed.select_section(&mut g, jav);
         assert_eq!(ed.section_name(), "Javelin");
         for _ in 0..20 {
@@ -822,7 +551,7 @@ mod tests {
         }
         assert_eq!(g.player().kind, ShipKind::Javelin);
         // A non-ship section keeps the ship.
-        let bomb = ed.sections.iter().position(|s| s == "Bomb").unwrap();
+        let bomb = ed.sections().iter().position(|s| s == "Bomb").unwrap();
         ed.select_section(&mut g, bomb);
         g.run_tick(sim::ship::Input::NONE);
         assert_eq!(g.player().kind, ShipKind::Javelin);
@@ -869,7 +598,7 @@ mod tests {
         ed.set_value(&mut g, "CloakEnergy", "10").unwrap();
         assert_eq!(g.player().ship.capability & sim::ship::flags::CLOAK, 0);
         // Arena-wide proximity distance gives you proximity bombs.
-        let bomb = ed.sections.iter().position(|s| s == "Bomb").unwrap();
+        let bomb = ed.sections().iter().position(|s| s == "Bomb").unwrap();
         ed.select_section(&mut g, bomb);
         ed.set_value(&mut g, "ProximityDistance", "4").unwrap();
         assert!(g.player().ship.capability & sim::ship::flags::PROXIMITY != 0);

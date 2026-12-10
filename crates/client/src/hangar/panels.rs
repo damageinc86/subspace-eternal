@@ -10,7 +10,9 @@ use macroquad::prelude::*;
 pub fn station_entries(station: usize) -> &'static [&'static str] {
     const ENTRIES: [&[&str]; 4] = [
         &[
-            "Ship/arena settings editor",
+            "Ship settings editor",
+            "Arena builder",
+            "Game mode editor",
             "Bot editor",
             "Map editor",
             "Tileset editor",
@@ -53,16 +55,32 @@ pub enum PanelResult {
     QuitGame,
     /// Workshop > Bot editor was chosen.
     OpenBotEditor,
-    /// Engineering > Ship/arena settings editor was chosen.
+    /// Engineering > Ship settings editor was chosen.
     OpenShipSettings,
+    /// Engineering > Game mode editor was chosen.
+    OpenModeEditor,
+    /// Engineering > Arena builder was chosen.
+    OpenArenaBuilder,
 }
 
 /// Whether an entry opens a real tool (not "Coming soon.").
 fn opens_bot_editor(station: usize, line: usize) -> bool {
+    station == 0 && line == 3
+}
+
+/// Whether an entry is Engineering > Arena builder (owner, 2026-12-09:
+/// above the Game mode editor).
+fn opens_arena_builder(station: usize, line: usize) -> bool {
     station == 0 && line == 1
 }
 
-/// Whether an entry is Engineering > Ship/arena settings editor.
+/// Whether an entry is Engineering > Game mode editor (owner, 2026-12-09:
+/// directly under the settings editor).
+fn opens_mode_editor(station: usize, line: usize) -> bool {
+    station == 0 && line == 2
+}
+
+/// Whether an entry is Engineering > Ship settings editor.
 fn opens_ship_settings(station: usize, line: usize) -> bool {
     station == 0 && line == 0
 }
@@ -76,6 +94,19 @@ impl Panel {
             index,
             line: 0,
             soon: false,
+        }
+    }
+
+    /// The mouse wheel moves a station's chosen line `rows` down
+    /// (negative: up), as the arrow keys do (owner, 2026-12-09).
+    pub fn wheel(&mut self, rows: i32) {
+        if let Panel::Station { index, line, soon } = self {
+            let n = station_entries(*index).len() as i64;
+            let to = (*line as i64 + rows as i64).clamp(0, n - 1) as usize;
+            if to != *line {
+                *line = to;
+                *soon = false;
+            }
         }
     }
 
@@ -101,6 +132,12 @@ impl Panel {
                     }
                     if opens_ship_settings(*index, *line) {
                         return PanelResult::OpenShipSettings;
+                    }
+                    if opens_mode_editor(*index, *line) {
+                        return PanelResult::OpenModeEditor;
+                    }
+                    if opens_arena_builder(*index, *line) {
+                        return PanelResult::OpenArenaBuilder;
                     }
                     *soon = !*soon;
                 }
@@ -136,6 +173,12 @@ impl Panel {
                 }
                 if opens_ship_settings(*index, clicked) {
                     return PanelResult::OpenShipSettings;
+                }
+                if opens_mode_editor(*index, clicked) {
+                    return PanelResult::OpenModeEditor;
+                }
+                if opens_arena_builder(*index, clicked) {
+                    return PanelResult::OpenArenaBuilder;
                 }
                 if clicked < station_entries(*index).len() {
                     *soon = *line != clicked || !*soon;
@@ -236,19 +279,56 @@ mod tests {
     }
 
     #[test]
-    fn bot_editor_entry_opens_editor() {
+    fn engineering_order_settings_arena_modes_bots() {
+        assert_eq!(
+            &station_entries(0)[..4],
+            [
+                "Ship settings editor",
+                "Arena builder",
+                "Game mode editor",
+                "Bot editor"
+            ]
+        );
         let mut p = Panel::station(0);
         p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true));
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenModeEditor
+        );
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(2), PanelResult::OpenModeEditor);
+    }
+
+    #[test]
+    fn arena_builder_entry_opens_it() {
+        let mut p = Panel::station(0);
+        p.update(&keys(|k| k.down = true));
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenArenaBuilder
+        );
+        let mut p = Panel::station(0);
+        assert_eq!(p.click_line(1), PanelResult::OpenArenaBuilder);
+    }
+
+    #[test]
+    fn bot_editor_entry_opens_editor() {
+        let mut p = Panel::station(0);
+        for _ in 0..3 {
+            p.update(&keys(|k| k.down = true));
+        }
         assert_eq!(
             p.update(&keys(|k| k.enter = true)),
             PanelResult::OpenBotEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(1), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(3), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
-        p.update(&keys(|k| k.down = true));
-        p.update(&keys(|k| k.down = true));
+        for _ in 0..4 {
+            p.update(&keys(|k| k.down = true));
+        }
         assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
     }
 
@@ -268,15 +348,16 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 8, "Engineering holds every tool");
+        assert_eq!(station_entries(0).len(), 10, "Engineering holds every tool");
         assert!(
             (0..4)
                 .flat_map(station_entries)
                 .all(|e| !e.contains("Stellar")),
             "Stellar Frontier set aside (owner, 2026-12-01)"
         );
-        assert_eq!(station_entries(0)[1], "Bot editor");
-        assert_eq!(station_entries(0)[2], "Map editor");
+        assert_eq!(station_entries(0)[2], "Game mode editor");
+        assert_eq!(station_entries(0)[3], "Bot editor");
+        assert_eq!(station_entries(0)[4], "Map editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Crates"]);
@@ -343,5 +424,24 @@ mod tests {
             Panel::LocalVs.update(&keys(|k| k.back = true)),
             PanelResult::Close
         );
+    }
+
+    #[test]
+    fn the_mouse_wheel_moves_a_station_list() {
+        let mut p = Panel::station(0);
+        p.wheel(3);
+        assert_eq!(
+            p,
+            Panel::Station {
+                index: 0,
+                line: 3,
+                soon: false
+            }
+        );
+        p.wheel(-9);
+        assert!(matches!(p, Panel::Station { line: 0, .. }));
+        p.wheel(99);
+        let n = station_entries(0).len();
+        assert!(matches!(p, Panel::Station { line, .. } if line == n - 1));
     }
 }

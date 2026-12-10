@@ -1,0 +1,9 @@
+; Warzone flagging: the arena's [Flag] settings run it (FlagMode 1).
+name = Warzone
+kind = warzone
+
+[Details]
+Flags: flags appear around the map once the game starts. Fly over one to pick it up.
+Bases: flags you drop stay your team's. Take them to your base and guard them.
+Flaggers: carrying flags can make you stronger, depending on the arena's settings.
+Winning: when your team owns every flag on the map, every member gets the flag reward, and a new game starts.

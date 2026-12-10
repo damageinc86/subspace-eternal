@@ -211,6 +211,9 @@ impl Effects {
                 // a flag from the map; victory music for the winners when
                 // `Misc:VictoryMusic` is on).
                 Event::FlagTaken { player, .. } if player == me => sounds.play(Sfx::Flag),
+                Event::FlagClaimed { .. } if flag_claim_sound(game, &event) => {
+                    sounds.play(Sfx::Flag)
+                }
                 Event::FlagGameWon { frequency, points } => {
                     let mine = frequency == game.player().frequency;
                     if mine && game.world.arena.victory_music {
@@ -839,8 +842,44 @@ fn bomb_icon(s: &sim::ship::Ship) -> Option<u32> {
     Some(i + s.bombs as u32 - 1)
 }
 
+/// Whether a turf flag claim sounds for us: the flag sound plays when the
+/// player we see the game as (ourselves, or the one we're spectating)
+/// claims a turf flag, as in C nullspace's `Game::OnFlagClaim` (owner,
+/// 2026-12-09: replicate it).
+fn flag_claim_sound(game: &Game, e: &sim::world::Event) -> bool {
+    let sim::world::Event::FlagClaimed { player, .. } = *e else {
+        return false;
+    };
+    let viewer = if game.spectating() {
+        game.watched.unwrap_or(game.me)
+    } else {
+        game.me
+    };
+    player == viewer
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claiming_a_turf_flag_plays_the_flag_sound() {
+        use sim::world::Event;
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        let other = g.world.add_player(sim::settings::ShipKind::Warbird, 1);
+        let me = g.me;
+        let claim = |player| Event::FlagClaimed {
+            flag: 0,
+            player,
+            team: 0,
+        };
+        assert!(super::flag_claim_sound(&g, &claim(me)));
+        assert!(!super::flag_claim_sound(&g, &claim(other)));
+        // Spectating: the player you watch (C nullspace's spectated player).
+        g.toggle_spectate();
+        g.watched = Some(other);
+        assert!(super::flag_claim_sound(&g, &claim(other)));
+        assert!(!super::flag_claim_sound(&g, &claim(me)));
+    }
+
     #[test]
     fn cloaked_enemy_drawn_only_with_xradar() {
         use sim::ship::flags;

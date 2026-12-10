@@ -50,6 +50,12 @@ const BUTTONS: [&str; 3] = ["Add bot", "Copy", "Remove"];
 /// Bot columns: Name, Ship, Freq, Skill, Behaviour.
 const COLUMNS: usize = 5;
 const MAX_SET_NAME: usize = 30;
+/// The window's width, and where the sets list ends.
+const W: f32 = 592.0;
+const DIVIDER: f32 = 165.0;
+/// Lines of the sets list and of the bots list that fit.
+const SET_LINES: usize = 18;
+const BOT_LINES: usize = 14;
 
 /// The editor's state.
 #[derive(Clone, Debug)]
@@ -72,6 +78,10 @@ pub struct BotEditor {
     /// Digits are being typed into a frequency (the first one typed
     /// replaces the number).
     typing: bool,
+    /// Lines scrolled past in the sets list and the bots list (the mouse
+    /// wheel, or following the chosen line).
+    pub set_scroll: usize,
+    pub bot_scroll: usize,
 }
 
 fn cycle<T: Copy + PartialEq>(all: &[T], now: T, up: bool) -> T {
@@ -102,6 +112,44 @@ impl BotEditor {
             warned: false,
             typing: false,
             status: None,
+            set_scroll: 0,
+            bot_scroll: 0,
+        }
+    }
+
+    /// The mouse wheel over the sets list (`left`) or the bots list:
+    /// scroll `rows` (down when positive), within the list (owner,
+    /// 2026-12-09: every list scrolls with the wheel).
+    pub fn wheel(&mut self, left: bool, rows: i32) {
+        let (scroll, total, lines) = if left {
+            (&mut self.set_scroll, self.sets.len() + 1, SET_LINES)
+        } else {
+            let n = self.sets.get(self.set).map_or(0, |s| s.bots.len());
+            (&mut self.bot_scroll, n, BOT_LINES)
+        };
+        let max = total.saturating_sub(lines) as i64;
+        *scroll = (*scroll as i64 + rows as i64).clamp(0, max) as usize;
+    }
+
+    /// The mouse wheel at UI-layer x `x`: the list on that side scrolls.
+    pub fn wheel_at(&mut self, x: f32, rows: i32) {
+        let ox = ((crate::view::ui_w() - W) / 2.0).floor();
+        self.wheel(x - ox < DIVIDER, rows);
+    }
+
+    /// Keep the chosen set and bot in view.
+    fn follow(&mut self) {
+        if self.set < self.set_scroll {
+            self.set_scroll = self.set;
+        } else if self.set >= self.set_scroll + SET_LINES {
+            self.set_scroll = self.set + 1 - SET_LINES;
+        }
+        if let (true, Row::Bot(i)) = (self.in_bots, self.current()) {
+            if i < self.bot_scroll {
+                self.bot_scroll = i;
+            } else if i >= self.bot_scroll + BOT_LINES {
+                self.bot_scroll = i + 1 - BOT_LINES;
+            }
         }
     }
 
@@ -189,6 +237,16 @@ impl BotEditor {
     }
 
     pub fn handle(&mut self, key: EditorKey) -> EditorResult {
+        let before = self.set;
+        let r = self.handle_key(key);
+        if self.set != before {
+            self.bot_scroll = 0;
+        }
+        self.follow();
+        r
+    }
+
+    fn handle_key(&mut self, key: EditorKey) -> EditorResult {
         self.status = None;
         self.typing = false;
         match key {
@@ -441,9 +499,7 @@ impl BotEditor {
 
     /// Draw the editor in the middle of the screen (UI coordinates).
     pub fn draw(&self, font: &BitmapFont) {
-        const W: f32 = 592.0;
         const H: f32 = 358.0;
-        const DIVIDER: f32 = 165.0;
         const ROW_H: f32 = 14.0;
         const COLS: [f32; 5] = [172.0, 276.0, 364.0, 404.0, 460.0];
         let ox = ((crate::view::ui_w() - W) / 2.0).floor();
@@ -468,11 +524,8 @@ impl BotEditor {
 
         // Left: the library.
         text("Saved bot sets", 10.0, 28.0, TextColour::Crimson);
-        for i in 0..=self.sets.len() {
-            let y = 42.0 + i as f32 * ROW_H;
-            if y > 284.0 {
-                break;
-            }
+        for i in (0..=self.sets.len()).skip(self.set_scroll).take(SET_LINES) {
+            let y = 42.0 + (i - self.set_scroll) as f32 * ROW_H;
             let chosen = i == self.set;
             if chosen {
                 fill(8.0, y - 1.0, DIVIDER - 11.0, ROW_H, hl);
@@ -520,13 +573,12 @@ impl BotEditor {
                 text(h, x, y, TextColour::Crimson);
             }
             y += ROW_H;
-            // Up to 14 bot lines; scroll to keep the chosen one in view.
-            const LINES: usize = 14;
-            let first = match selected {
-                Some(Row::Bot(i)) if i >= LINES => i + 1 - LINES,
-                _ => 0,
-            };
-            for (i, b) in set.bots.iter().enumerate().skip(first).take(LINES) {
+            // Up to BOT_LINES bot lines, scrolled by the wheel or to keep
+            // the chosen one in view.
+            let first = self
+                .bot_scroll
+                .min(set.bots.len().saturating_sub(BOT_LINES));
+            for (i, b) in set.bots.iter().enumerate().skip(first).take(BOT_LINES) {
                 row_bg(Row::Bot(i), y);
                 let is_sel = selected == Some(Row::Bot(i));
                 let cursor = if is_sel && self.column == 0 && (get_time() * 2.0) as i64 % 2 == 0 {
@@ -623,6 +675,44 @@ mod tests {
         e.set = i;
         e.handle(EditorKey::Enter);
         assert!(e.in_bots);
+    }
+
+    #[test]
+    fn long_lists_scroll_with_the_wheel() {
+        let base = builtin_sets();
+        let mut many = Vec::new();
+        for i in 0..30 {
+            let mut s = base[0].clone();
+            s.name = format!("Set {i:02}");
+            many.push(s);
+        }
+        let mut e = BotEditor::new(many);
+        e.wheel(true, 5);
+        assert_eq!(e.set_scroll, 5, "the sets list scrolls");
+        e.wheel(true, -50);
+        assert_eq!(e.set_scroll, 0);
+        e.wheel(true, 500);
+        assert_eq!(e.set_scroll, 31 - SET_LINES, "stops at + New set");
+        e.wheel(true, -500);
+        for _ in 0..25 {
+            e.handle(EditorKey::Down);
+        }
+        assert!(
+            e.set_scroll + SET_LINES > 25,
+            "the chosen set stays in view"
+        );
+        // A set with many bots: the bot list scrolls too.
+        let mut big = base[0].clone();
+        while big.bots.len() < 40 {
+            let b = big.bots[0].clone();
+            big.bots.push(b);
+        }
+        let mut e = BotEditor::new(vec![big]);
+        open_set(&mut e, 0);
+        e.wheel(false, 7);
+        assert_eq!(e.bot_scroll, 7);
+        e.wheel(false, 500);
+        assert_eq!(e.bot_scroll, 40 - BOT_LINES);
     }
 
     #[test]
