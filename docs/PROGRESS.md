@@ -1162,3 +1162,14 @@ Open questions:
   arena builder window 75 % of the screen.
 - Next: whatever the owner picks; open ideas: King of the Hill as a
   module, ASSS-style modules on the server, bots for arenas.
+
+## 2026-12-09 (night) — Add Zone (branch `add-zone`, from `arena-builder`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  packs read from bytes and pack folders; zip zone crates of several
+  arenas; playing a zone's arenas; joining arenas, `?go`/`?arena`; the
+  menu bar's "Add Zone" text and Arenas list; the Add Zone window.
+  Checked on a virtual screen (window empty and half made; Arenas list;
+  `?go duel` entered the pack arena).
+- Next: the owner tries a test build. Later: bots for pack arenas, editing
+  an exported zone, online zones.

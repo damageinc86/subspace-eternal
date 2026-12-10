@@ -1384,6 +1384,27 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
   N-1 (owner tested `CarryFlags=1` for unlimited).
 
+## Add Zone and zones of several arenas (owner, 2026-12-09; `client/src/add_zone/`)
+
+Spec: `docs/superpowers/specs/2026-12-09-add-zone-design.md`.
+- "Add Zone": clickable text right of "- Local Zones" in the Zones menu
+  (local zones only; online zones come later with a directory-server
+  section and "Download zones"). Opens the Add Zone window (hangar or
+  game): zone name (left); "Main arena" with SVS, Trench Wars, "Load
+  .arena pack", then "Select subarenas" with the same, then the subarenas
+  (middle); the packs of `arenas\`, folder by folder (right). Each filled
+  line has "Replace arena" and "Remove arena". "Export zone .crate file"
+  asks for a file name; the zone shows chosen in Local Zones at once.
+- The `.crate` is self-contained (a zip: `zone.txt` + `arenas/NAME.arena`
+  copies; built-ins by name, `builtin:svs`). Old text crates are unchanged.
+  Never overwrites a crate; names unique in a zone.
+- In such a zone the Arenas menu lists its arenas (main first, counts:
+  your arena counts you + bots, the others 0); choosing one or `?go NAME`
+  enters it from a fresh start (Continuum); `?arena` lists them. Built-in
+  arenas bring their bots; packs play as in the arena builder. Saving bot
+  lineups isn't available in these zones yet.
+- `SSR_ADD_ZONE=1` / `=demo` opens the window (screenshots).
+
 ## Mouse wheel in every menu (owner, 2026-12-09)
 
 "Every menu we have in the entire game should have mouse wheel scroll
