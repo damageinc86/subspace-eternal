@@ -612,9 +612,13 @@ async fn main() {
         if let Some(z) = &mut add_zone {
             match add_zone_input(z, &keyboard) {
                 Some(add_zone::Done::Close) => add_zone = None,
-                Some(add_zone::Done::Exported(key)) => {
+                Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
                     add_zone = None;
-                    freeze_log::event(format_args!("Add Zone exported {key}"));
+                    freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
+                    // On the list (again), even if it was removed before.
+                    if let Err(e) = library::set_removed(&bot_files::program_dir(), &key, false) {
+                        freeze_log::event(format_args!("ERROR {e}"));
+                    }
                     library = library::Library::load().0;
                     zones = zone_crates(&library);
                     // The zone we're in may have moved in the list.

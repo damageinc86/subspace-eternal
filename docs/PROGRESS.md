@@ -1178,3 +1178,6 @@ Open questions:
   Arenas list on the current arena, packs re-checked when picked and read
   only when their folder opens, dev start tileset). Open: should the arena
   builder also make pack names lowercase without spaces?
+- Remove Zone (asks first; file stays) and the Add Zone window's
+  "Existing Zone Crate files" (load to change, or Redeploy); "Add Zone"
+  heading over "Zone name" (DESIGN "Add Zone ...").

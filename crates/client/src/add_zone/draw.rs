@@ -10,7 +10,7 @@ const TOP: f32 = 28.0;
 /// The part of the window below the lists (export, prompt, message).
 const BOTTOM: f32 = 64.0;
 /// Each column's share of the width: name, arenas, packs.
-const SHARES: [f32; 3] = [0.22, 0.40, 0.38];
+const SHARES: [f32; 3] = [0.27, 0.38, 0.35];
 /// Space between the pieces of a row.
 const GAP: f32 = 16.0;
 

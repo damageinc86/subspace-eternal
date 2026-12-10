@@ -1412,6 +1412,19 @@ Spec: `docs/superpowers/specs/2026-12-09-add-zone-design.md`.
   opens), and again when picked. The Arenas list opens on the arena you're
   in. File names Windows keeps for devices (CON, NUL, COM1...) are refused
   (zone and mode names).
+- **Remove Zone** (owner, 2026-12-09): red text right of "Add Zone"
+  while a zone the player made is chosen. It asks "Are you sure you want
+  to remove this zone from your list? (.crate file remains in
+  directory)"; Yes (Enter) takes it off the list (`crates/removed.txt`),
+  the file stays. The built-in zones (SVS, Trench Wars) can never be
+  removed: they are examples of SubSpace/Continuum's core game modes.
+- The Add Zone window's left column (owner, 2026-12-09): "Existing Zone
+  Crate files" (the zone files in `crates\`) on top; clicking one loads
+  its name and arenas to change them (exporting under its own name then
+  replaces that file; other names are still never overwritten);
+  "Redeploy" puts it back on Local Zones unchanged. Below: "Add Zone",
+  then "Zone name" and the name being typed. Exporting or redeploying a
+  removed zone puts it back on the list.
 - `SSR_ADD_ZONE=1` / `=demo` opens the window (screenshots).
 
 ## Mouse wheel in every menu (owner, 2026-12-09)

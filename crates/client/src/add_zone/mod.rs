@@ -43,6 +43,10 @@ pub enum Hit {
     Back,
     Remove(Slot),
     Export,
+    /// Existing zone file `n`: load it to change its arenas.
+    Existing(usize),
+    /// Existing zone file `n`: back on the Local Zones list as it is.
+    Redeploy(usize),
 }
 
 /// One piece of text on a row (pieces of a row sit left to right).
@@ -60,7 +64,42 @@ pub type Row = Vec<Cell>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Done {
     Exported(String),
+    /// An existing zone file goes back on the list unchanged (its key).
+    Redeploy(String),
     Close,
+}
+
+/// A zone file already in `crates\` (one Add Zone made).
+#[derive(Clone, Debug)]
+pub struct Existing {
+    /// The file's name without `.crate`, as on disk.
+    pub file: String,
+    pub zone: Result<crate::zonecrate::ZoneCrate, String>,
+}
+
+/// The zone files (zips) in `base`'s `crates\`, by name.
+fn existing(base: &Path) -> Vec<Existing> {
+    let Ok(rd) = std::fs::read_dir(base.join("crates")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Existing> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
+        })
+        .filter_map(|p| {
+            let bytes = std::fs::read(&p).ok()?;
+            let file = p.file_stem()?.to_string_lossy().into_owned();
+            crate::zonecrate::is_zip(&bytes).then(|| Existing {
+                file,
+                zone: crate::zonecrate::read_zone(&bytes),
+            })
+        })
+        .collect();
+    out.sort_by_key(|e| e.file.to_lowercase());
+    out
 }
 
 /// The keys of one frame.
@@ -74,6 +113,9 @@ pub struct Keys {
 
 pub struct AddZone {
     base: PathBuf,
+    pub existing: Vec<Existing>,
+    /// The zone file loaded for changing (exporting may replace it).
+    pub editing: Option<String>,
     pub name: String,
     pub main: Option<ZoneArena>,
     pub subs: Vec<ZoneArena>,
@@ -109,6 +151,8 @@ impl AddZone {
     pub fn new(base: &Path) -> Self {
         Self {
             base: base.to_owned(),
+            existing: existing(base),
+            editing: None,
             name: String::new(),
             main: None,
             subs: Vec::new(),
@@ -251,6 +295,29 @@ impl AddZone {
         self.message = None;
     }
 
+    /// Load existing zone file `i` to change it.
+    pub fn load(&mut self, i: usize) {
+        let Some(e) = self.existing.get(i) else {
+            return;
+        };
+        match &e.zone {
+            Ok(c) => {
+                self.name = c.name.clone();
+                self.main = c.arenas.first().cloned();
+                self.subs = c.arenas.iter().skip(1).cloned().collect();
+                self.editing = Some(e.file.clone());
+                self.target = None;
+                self.folder = None;
+                self.prompt = None;
+                self.message = Some(format!(
+                    "Changing {}: export it again to save (or Redeploy to keep it as it was).",
+                    e.file
+                ));
+            }
+            Err(why) => self.message = Some(format!("{} can't be read: {why}", e.file)),
+        }
+    }
+
     /// A zone needs a name and a main arena to be exported.
     pub fn can_export(&self) -> bool {
         !self.name.trim().is_empty() && self.main.is_some()
@@ -259,7 +326,11 @@ impl AddZone {
     /// "Export zone .crate file": ask for the file's name.
     pub fn start_export(&mut self) {
         if self.can_export() {
-            self.prompt = Some(self.name.trim().to_owned());
+            self.prompt = Some(
+                self.editing
+                    .clone()
+                    .unwrap_or_else(|| self.name.trim().to_owned()),
+            );
             self.message = None;
         } else {
             self.message = Some("Type the zone's name and choose its main arena first.".into());
@@ -290,15 +361,20 @@ impl AddZone {
             ));
         }
         let dir = self.base.join("crates");
-        let taken = std::fs::read_dir(&dir).ok().is_some_and(|rd| {
-            rd.flatten().any(|e| {
-                let p = e.path();
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
-                    && p.file_stem()
-                        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&file))
-            })
-        });
+        let own = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(&file));
+        let taken = !own
+            && std::fs::read_dir(&dir).ok().is_some_and(|rd| {
+                rd.flatten().any(|e| {
+                    let p = e.path();
+                    p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
+                        && p.file_stem()
+                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&file))
+                })
+            });
         if taken {
             return Err(format!(
                 "A zone file called {file} already exists. Pick another name."
@@ -307,7 +383,11 @@ impl AddZone {
         let bytes = crate::zonecrate::write_zone(self.name.trim(), &self.arenas());
         let fail = |e: std::io::Error| format!("Couldn't save {file}.crate: {e}");
         std::fs::create_dir_all(&dir).map_err(fail)?;
-        let path = dir.join(format!("{file}.crate"));
+        // Changing a loaded zone writes over its own file (any case).
+        let path = match (&self.editing, own) {
+            (Some(e), true) => dir.join(format!("{e}.crate")),
+            _ => dir.join(format!("{file}.crate")),
+        };
         let tmp = dir.join(format!("{file}.crate.tmp"));
         std::fs::write(&tmp, bytes).map_err(fail)?;
         std::fs::rename(&tmp, &path).map_err(|e| {
@@ -391,14 +471,30 @@ impl AddZone {
         let head = |t: &str| vec![cell(t, TextColour::Pink, None)];
         let blank = || vec![cell("", TextColour::White, None)];
         let typing_name = self.prompt.is_none();
-        let name = vec![
-            head("Zone name"),
-            vec![cell(
-                format!("{}{}", self.name, if typing_name { "_" } else { "" }),
-                TextColour::Yellow,
-                Some(Hit::Name),
-            )],
-        ];
+        // Zone files made before (owner, 2026-12-09), then the new zone.
+        let mut name = vec![head("Existing Zone Crate files")];
+        if self.existing.is_empty() {
+            name.push(vec![cell("  (none yet)", TextColour::White, None)]);
+        }
+        for (i, e) in self.existing.iter().enumerate() {
+            let colour = match (&e.zone, self.editing.as_deref() == Some(e.file.as_str())) {
+                (Err(_), _) => TextColour::Red,
+                (Ok(_), true) => TextColour::Yellow,
+                (Ok(_), false) => TextColour::Green,
+            };
+            name.push(vec![
+                cell(format!("  {}", e.file), colour, Some(Hit::Existing(i))),
+                cell("Redeploy", TextColour::Blue, Some(Hit::Redeploy(i))),
+            ]);
+        }
+        name.push(blank());
+        name.push(head("Add Zone"));
+        name.push(vec![cell("Zone name", TextColour::White, None)]);
+        name.push(vec![cell(
+            format!("{}{}", self.name, if typing_name { "_" } else { "" }),
+            TextColour::Yellow,
+            Some(Hit::Name),
+        )]);
         let mut arenas = vec![head("Main arena")];
         if self.main.is_some() {
             arenas.push(self.filled(Slot::Main));
@@ -512,6 +608,12 @@ impl AddZone {
             Hit::Back => self.back(),
             Hit::Remove(s) => self.remove(s),
             Hit::Export => self.start_export(),
+            Hit::Existing(i) => self.load(i),
+            Hit::Redeploy(i) => {
+                if let Some(e) = self.existing.get(i) {
+                    return Some(Done::Redeploy(e.file.to_lowercase()));
+                }
+            }
         }
         None
     }
@@ -837,6 +939,81 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(broken, ["Broken"]);
+    }
+
+    /// A zone file "Old one.crate" (svs + Alpha) and an old text crate.
+    fn with_existing(name: &str) -> PathBuf {
+        let d = scratch(name);
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        let alpha = ZoneArena {
+            name: "alpha".into(),
+            source: ArenaSource::Pack(pack::sample_bytes("alpha")),
+        };
+        let svs = ZoneArena {
+            name: "svs".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        };
+        std::fs::write(
+            d.join("crates/Old one.crate"),
+            crate::zonecrate::write_zone("Old zone", &[svs, alpha]),
+        )
+        .unwrap();
+        std::fs::write(d.join("crates/text.crate"), "name = T\nmap = svs\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn existing_zone_files_show_above_add_zone() {
+        let z = AddZone::new(&with_existing("listed"));
+        let left: Vec<String> = z.columns()[0].iter().map(|r| r[0].text.clone()).collect();
+        assert_eq!(
+            left,
+            [
+                "Existing Zone Crate files",
+                "  Old one",
+                "",
+                "Add Zone",
+                "Zone name",
+                "_"
+            ]
+        );
+        let row = &z.columns()[0][1];
+        assert_eq!(row[0].hit, Some(Hit::Existing(0)));
+        assert_eq!(row[1].text, "Redeploy");
+        assert_eq!(row[1].hit, Some(Hit::Redeploy(0)));
+    }
+
+    #[test]
+    fn a_zone_file_loads_for_editing() {
+        let mut z = AddZone::new(&with_existing("load"));
+        z.click(Hit::Existing(0));
+        assert_eq!(z.name, "Old zone");
+        assert_eq!(names(&z), ["svs", "alpha"]);
+        assert_eq!(z.editing.as_deref(), Some("Old one"));
+        // Export puts it back in the same file (it is the zone being edited).
+        z.pick_builtin(Target::NewSub, 1);
+        z.start_export();
+        assert_eq!(z.prompt.as_deref(), Some("Old one"));
+        let enter = Keys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(z.keys(&enter), Some(Done::Exported("old one".into())));
+        let bytes = std::fs::read(z.base.join("crates/Old one.crate")).unwrap();
+        let c = crate::zonecrate::read_zone(&bytes).unwrap();
+        assert_eq!(c.arenas.len(), 3);
+        // Another file's name is still refused.
+        z.prompt = Some("text".into());
+        assert!(z.export().is_err());
+    }
+
+    #[test]
+    fn redeploy_puts_a_zone_back_unchanged() {
+        let mut z = AddZone::new(&with_existing("redeploy"));
+        assert_eq!(
+            z.click(Hit::Redeploy(0)),
+            Some(Done::Redeploy("old one".into()))
+        );
     }
 
     #[test]
