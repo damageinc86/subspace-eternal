@@ -58,12 +58,15 @@ fn base_of(name: &str) -> Option<Result<(String, u32, u16), String>> {
     }
 }
 
+/// A base's two warp-in tiles as found so far (freq 0, freq 1).
+type Pair = [Option<(i64, i64)>; 2];
+
 /// Scan `map`'s regions for Base Duel bases.
 pub fn scan(map: &TileMap) -> Scan {
     use std::collections::BTreeMap;
     let mut out = Scan::default();
     // Base number -> (prefix, freq) -> warp-in tile.
-    let mut found: BTreeMap<u32, BTreeMap<String, [Option<(i64, i64)>; 2]>> = BTreeMap::new();
+    let mut found: BTreeMap<u32, BTreeMap<String, Pair>> = BTreeMap::new();
     for r in map.regions() {
         let (prefix, number, freq) = match base_of(&r.name) {
             None => continue,
