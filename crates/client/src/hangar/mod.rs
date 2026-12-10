@@ -583,7 +583,7 @@ impl Hangar {
         );
         // Animations over the stars, behind the hangar (owner, 2026-12-01).
         for (a, frames) in &t.anims {
-            let f = &frames[logic::anim_frame(self.tick, a.fps_tenths, frames.len())];
+            let f = &frames[logic::anim_frame(self.tick, a.fps_milli, frames.len())];
             let (w, h) = (
                 f.width() * a.scale as f32 * s,
                 f.height() * a.scale as f32 * s,

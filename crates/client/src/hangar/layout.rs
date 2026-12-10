@@ -48,8 +48,8 @@ pub struct Anim {
     pub scale: u32,
     /// 0-100.
     pub opacity: u32,
-    /// Frames a second, in tenths (75 = 7.5 a second).
-    pub fps_tenths: u32,
+    /// Frames a second, in thousandths (7500 = 7.5 a second).
+    pub fps_milli: u32,
 }
 
 /// A parking spot: a ship's centre and facing.
@@ -156,8 +156,8 @@ pub fn parse(text: &str) -> Result<Layout, String> {
                     .and_then(|w| w.parse().ok())
                     .filter(|f: &f64| f.is_finite())
                     .ok_or_else(|| err("expected frames a second, e.g. 7.5"))?;
-                let fps_tenths = (fps * 10.0).round();
-                if fps_tenths < 1.0 {
+                let fps_milli = (fps * 1000.0).round();
+                if fps_milli < 1.0 {
                     return Err(err("frames a second must be above 0"));
                 }
                 l.anims.push(Anim {
@@ -166,7 +166,7 @@ pub fn parse(text: &str) -> Result<Layout, String> {
                     y: num(2)?,
                     scale: num(3)?.clamp(1, 8) as u32,
                     opacity: opacity as u32,
-                    fps_tenths: fps_tenths.min(10_000.0) as u32,
+                    fps_milli: fps_milli.min(1_000_000.0) as u32,
                 });
             }
             _ => return Err(err("unknown item")),
@@ -189,6 +189,18 @@ station "Engineering" 450 180 250 340 580 540
 "#;
 
     #[test]
+    fn the_planet_and_nebula_turn_15_percent_slower() {
+        // Owner, 2026-12-09: 7.5 and 6.4 frames a second, 15 % slower.
+        let l = parse(include_str!("../../../../assets/hangar/layout.txt")).unwrap();
+        let fps: Vec<(&str, u32)> = l
+            .anims
+            .iter()
+            .map(|a| (a.folder.as_str(), a.fps_milli))
+            .collect();
+        assert_eq!(fps, [("neptune", 6375), ("nebula", 5440)]);
+    }
+
+    #[test]
     fn parses_backdrop_and_animations() {
         let l = parse("backdrop \"space.png\" 90\nanim \"neptune\" 250 230 2 55 7.5\n").unwrap();
         assert_eq!(
@@ -206,15 +218,15 @@ station "Engineering" 450 180 250 340 580 540
                 y: 230,
                 scale: 2,
                 opacity: 55,
-                fps_tenths: 75
+                fps_milli: 7500
             }]
         );
         assert!(parse("backdrop \"a.png\" 120").is_err(), "brightness 0-100");
         assert!(parse("anim neptune 1 2 3 4 5").is_err(), "folder in quotes");
         assert!(parse("anim \"n\" 1 2 3 40 0").is_err(), "fps above 0");
         assert_eq!(
-            parse("anim \"n\" 1 2 3 40 8").unwrap().anims[0].fps_tenths,
-            80
+            parse("anim \"n\" 1 2 3 40 8").unwrap().anims[0].fps_milli,
+            8000
         );
         assert!(parse("anim \"n\" 1 2 3 40 fast").is_err());
     }

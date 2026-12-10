@@ -217,24 +217,18 @@ pub fn remove_zone_rect(line: Rect) -> Rect {
 /// The "Remove Zone" question: the window and its Yes and No (HUD pixels
 /// on a `w` x `h` HUD).
 pub fn confirm_rects(w: f32, h: f32) -> (Rect, Rect, Rect) {
+    // As wide as the longest line, with room at both sides.
+    let longest = CONFIRM_REMOVE.iter().map(|l| l.len()).max().unwrap_or(0) as f32;
+    let ww = longest * BitmapFont::W + 32.0;
     let win = Rect::new(
-        ((w - 440.0) / 2.0).floor(),
+        ((w - ww) / 2.0).floor(),
         ((h - 76.0) / 2.0).floor(),
-        440.0,
+        ww,
         76.0,
     );
-    let yes = Rect::new(
-        win.x + 150.0,
-        win.y + 52.0,
-        5.0 * BitmapFont::W,
-        BitmapFont::H,
-    );
-    let no = Rect::new(
-        win.x + 250.0,
-        win.y + 52.0,
-        4.0 * BitmapFont::W,
-        BitmapFont::H,
-    );
+    let mid = win.x + (ww / 2.0).floor();
+    let yes = Rect::new(mid - 70.0, win.y + 52.0, 5.0 * BitmapFont::W, BitmapFont::H);
+    let no = Rect::new(mid + 30.0, win.y + 52.0, 4.0 * BitmapFont::W, BitmapFont::H);
     (win, yes, no)
 }
 
@@ -1445,6 +1439,16 @@ mod tests {
         let r = remove_zone_rect(line);
         assert_eq!((r.x, r.y), (a.x + a.w + 24.0, line.y));
         assert_eq!(r.w, "Remove Zone".len() as f32 * BitmapFont::W);
+    }
+
+    #[test]
+    fn the_remove_question_fits_its_window() {
+        let (win, yes, no) = confirm_rects(1280.0, 720.0);
+        for l in CONFIRM_REMOVE {
+            assert!(l.len() as f32 * BitmapFont::W + 24.0 <= win.w, "{l}");
+        }
+        assert!(win.contains(yes.point()) && win.contains(no.point()));
+        assert!((win.x + win.w / 2.0 - 640.0).abs() <= 1.0, "centred");
     }
 
     #[test]

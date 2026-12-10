@@ -1181,3 +1181,4 @@ Open questions:
 - Remove Zone (asks first; file stays) and the Add Zone window's
   "Existing Zone Crate files" (load to change, or Redeploy); "Add Zone"
   heading over "Zone name" (DESIGN "Add Zone ...").
+- Remove Zone question window sized to its text; hangar planet and nebula 15% slower (6.375 and 5.44 frames a second; speeds now kept in thousandths).
