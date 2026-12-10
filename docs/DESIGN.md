@@ -1443,6 +1443,38 @@ and the banner, ship set, graphics and sound pack pickers. Lists that
 choose a line move the chosen line (as the arrow keys); long lists scroll
 3 lines a notch. New lists get it from the start (CLAUDE.md).
 
+## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
+
+Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 1 of
+Base Duel and the Game mode builder; plan
+`docs/superpowers/plans/2026-12-10-base-duel-stage1-regions.md`).
+
+- The game reads everything DCME stores in a `.lvl` (`sim::elvl`, as ASSS
+  `mapdata.c` and DCME `eLVLdata.cls`): map attributes, regions (name,
+  tiles, colour and every setting), `TILE` tiles (added to the map),
+  wall-tile sets, text tiles, bookmarks, LVZ links, DCME's ID, and any
+  unknown chunk (kept). A broken part is left out and logged; the map
+  still loads. Maps without this data play exactly as before.
+- Regions act as on an ASSS zone (owner said yes, 2026-12-10;
+  `sim::region`): every `Misc:RegionCheckInterval` ticks (default 100, as
+  ASSS) the game sees which regions each ship is in and tells game modes
+  (`RegionEntered`/`RegionLeft`). No antiwarp: the ship's antiwarp stops
+  nobody (it still pays for it). No weapons: shots cost energy and show to
+  the shooter only, but hit nobody. No receive antiwarp: others' antiwarp
+  doesn't stop the ship. No receive weapons: weapons fired while the ship
+  is inside never hit it (decided when fired). Auto-warp: to a spot (a
+  negative coordinate keeps the ship's), or to another arena of the zone
+  (bots leave the arena). "Is a base" and "no flag drops" do nothing (as
+  ASSS); region script code is kept, never run.
+- Players never see regions (Continuum doesn't draw them). Developer
+  option `SSR_SHOW_REGIONS=1` tints them in their editor colour with their
+  names.
+- The session log lists each map's eLVL data and regions on load, and
+  every region entry, exit and auto-warp.
+- Test map: `testdata/bdeg/bdeg.lvl`, the owner's Base Duel map (98
+  regions: `EG1_0`..`EG48_1` one tile each, plus `SKIP_...` and
+  `STYLE_BDEG`).
+
 ## Top-right display and the Game mode details button (owner, 2026-12-09)
 
 - `disp.bm2` sits flush right under the energy number in every game

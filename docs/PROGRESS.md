@@ -1183,3 +1183,15 @@ Open questions:
   heading over "Zone name" (DESIGN "Add Zone ...").
 - Remove Zone question window sized to its text; hangar planet and nebula 15% slower (6.375 and 5.44 frames a second; speeds now kept in thousandths).
 - Welcome line "Welcome to Subspace: Eternal! ..." and build zips named subspace-eternal-vX-<platform> (owner, 2026-12-09); the program inside is still subspace-reborn.exe.
+
+## 2026-12-10 — Base Duel, Stage 1: map regions (branch `game-mode-builder-base-duel`)
+
+- Designed Base Duel and the Game mode builder with the owner (spec
+  `docs/superpowers/specs/2026-12-10-base-duel-design.md`, three stages).
+- Stage 1 built (plan `docs/superpowers/plans/2026-12-10-base-duel-stage1-regions.md`):
+  eLVL reader, regions kept with the map, region checks and events,
+  auto-warp, the ASSS region effects on antiwarp and weapons, the session
+  log lines, `SSR_SHOW_REGIONS`. Checked on a virtual screen with the
+  owner's `bdeg.lvl` (EG1_0 tinted and named).
+- Next: Stage 2 plan (Game mode builder, Base Duel rules), then Stage 3
+  (stats), then one review of the whole branch and a test build.
