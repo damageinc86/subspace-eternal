@@ -25,6 +25,13 @@ const MAX_SIMULATION_PER_FRAME: std::time::Duration = std::time::Duration::from_
 /// is 480 in the original speed unit (pixels per 10 s).
 pub const BOUNCE_SOUND_SPEED: i64 = 3 * 16 * 10;
 
+/// `n` as `count` LED digits with leading zeros (1 -> 0001); a number too
+/// big for the digits shows as all nines.
+pub fn led_digits(n: u32, count: u32) -> Vec<u32> {
+    let n = n.min(10u32.pow(count) - 1);
+    (0..count).rev().map(|i| n / 10u32.pow(i) % 10).collect()
+}
+
 /// The local game: one arena ([`World`]) with our player in it, stepped at
 /// exactly 100 ticks per second.
 pub struct Game {
@@ -822,6 +829,26 @@ impl Game {
             .then(|| format!("{:.1}", p.enter_delay as f32 / 100.0))
     }
 
+    /// The numbers on the top-right display (`disp.bm2`, owner 2026-12-09):
+    /// our frequency, the flags we carry, the flags our whole frequency
+    /// carries, and our bounty.
+    pub fn display_numbers(&self) -> [u32; 4] {
+        let me = self.player();
+        let team: u32 = self
+            .world
+            .players
+            .iter()
+            .filter(|p| p.frequency == me.frequency)
+            .map(|p| p.ship.flags as u32)
+            .sum();
+        [
+            me.frequency as u32,
+            me.ship.flags as u32,
+            team,
+            me.ship.bounty as u32,
+        ]
+    }
+
     /// While we carry flags: the seconds left on our flag drop timer, as
     /// Continuum shows them top right beside the spinning flag (nullspace
     /// `ShipController::RenderIndicators`: "%.1f", dark red, y 117).
@@ -1406,6 +1433,32 @@ mod tests {
             (x - 300).abs() <= 6 && (y - 600).abs() <= 6,
             "at ({x}, {y})"
         );
+    }
+
+    #[test]
+    fn the_display_shows_freq_flags_team_flags_and_bounty() {
+        let mut g = svs_game();
+        let me = g.me as usize;
+        let freq = g.player().frequency;
+        g.world.add_player(ShipKind::Warbird, freq);
+        g.world.add_player(ShipKind::Warbird, freq + 1);
+        g.player_mut().ship.flags = 2;
+        g.player_mut().ship.bounty = 34;
+        let mate = (0..g.world.players.len()).find(|&i| i != me).unwrap();
+        g.world.players[mate].frequency = freq;
+        g.world.players[mate].ship.flags = 3;
+        for (i, p) in g.world.players.iter_mut().enumerate() {
+            if i != me && i != mate {
+                p.frequency = freq + 1;
+                p.ship.flags = 5;
+            }
+        }
+        let d = g.display_numbers();
+        assert_eq!(d, [freq as u32, 2, 5, 34]);
+        assert_eq!(led_digits(1, 4), [0, 0, 0, 1]);
+        assert_eq!(led_digits(34, 4), [0, 0, 3, 4]);
+        assert_eq!(led_digits(5, 2), [0, 5]);
+        assert_eq!(led_digits(123, 2), [9, 9], "too big: all nines");
     }
 
     #[test]

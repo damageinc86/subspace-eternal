@@ -17,6 +17,7 @@ mod chat;
 mod combat;
 mod commands;
 mod controls;
+mod display;
 mod freeze_log;
 mod fullscreen;
 mod game;
@@ -1424,6 +1425,7 @@ async fn main() {
             draw_hud(&game, &art, &font);
         }
         draw_energy(&game, &art, &effect_tex);
+        display::draw(&game, &art, &effect_tex);
         hud_pictures.draw(game.tick);
         // Items line up with the editor's panel edge (owner, 2026-12-08).
         let items_left = if ship_editor.is_some() {
@@ -2515,7 +2517,7 @@ fn tile_to_draw(map: &TileMap, tx: i64, ty: i64, layer: TileLayer) -> Option<u8>
     (drawn && over == (layer == TileLayer::OverShips)).then_some(id)
 }
 
-fn draw_sub(tex: &Texture2D, x: f32, y: f32, rect: (u32, u32, u32, u32)) {
+pub(crate) fn draw_sub(tex: &Texture2D, x: f32, y: f32, rect: (u32, u32, u32, u32)) {
     let (sx, sy, w, h) = rect;
     draw_texture_ex(
         tex,

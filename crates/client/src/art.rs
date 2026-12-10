@@ -247,6 +247,12 @@ pub enum Effect {
     /// `dropflag.bm2`: the spinning flag beside the flag drop timer, 10
     /// frames.
     DropFlag,
+    /// `disp.bm2`: the display under the energy number, top right.
+    Disp,
+    /// `led.bm2` (red), `ledblue.bm2`, `ledgreen.bm2`: digits 0-9, 7 x 10.
+    LedRed,
+    LedBlue,
+    LedGreen,
     /// `exhaust.bm2`: engine exhaust puff, 19 frames (row 0 used).
     Exhaust,
     /// `rocket.bm2`: rocket flame, 26 frames.
@@ -262,7 +268,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Effect; 27] = [
+    pub const ALL: [Effect; 31] = [
         Effect::EnergyFont,
         Effect::HealthBar,
         Effect::Gradient,
@@ -285,6 +291,10 @@ impl Effect {
         Effect::Super,
         Effect::Shield,
         Effect::DropFlag,
+        Effect::Disp,
+        Effect::LedRed,
+        Effect::LedBlue,
+        Effect::LedGreen,
         Effect::Exhaust,
         Effect::Rocket,
         Effect::Prizes,
@@ -424,6 +434,30 @@ impl Effect {
             Effect::DropFlag => (
                 "dropflag.bm2",
                 include_bytes!("../../../assets/graphics/dropflag.bm2"),
+                10,
+                1,
+            ),
+            Effect::Disp => (
+                "disp.bm2",
+                include_bytes!("../../../assets/graphics/disp.bm2"),
+                1,
+                1,
+            ),
+            Effect::LedRed => (
+                "led.bm2",
+                include_bytes!("../../../assets/graphics/led.bm2"),
+                10,
+                1,
+            ),
+            Effect::LedBlue => (
+                "ledblue.bm2",
+                include_bytes!("../../../assets/graphics/ledblue.bm2"),
+                10,
+                1,
+            ),
+            Effect::LedGreen => (
+                "ledgreen.bm2",
+                include_bytes!("../../../assets/graphics/ledgreen.bm2"),
                 10,
                 1,
             ),

@@ -1153,3 +1153,8 @@ Open questions:
 - Asked the owner: crowns (King of the Hill, `[King]`, ASSS `koth.c`) are
   not in our build yet; the spinning shield (`ssshield.bm2`) - when does
   Continuum show it? Not found in the references.
+- Top-right display (`disp.bm2` + blue/green/red LED digits) and the
+  Game mode details button moved right of the energy bar (DESIGN "Top-right
+  display"). KOTH and modules later; spinning shield left alone (owner).
+- Still to do: wheel scrolling in the Zones menu popup; push for a test
+  build when the owner asks.

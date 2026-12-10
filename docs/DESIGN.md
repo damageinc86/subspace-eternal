@@ -1384,6 +1384,23 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
   N-1 (owner tested `CarryFlags=1` for unlimited).
 
+## Top-right display and the Game mode details button (owner, 2026-12-09)
+
+- `disp.bm2` sits flush right under the energy number in every game
+  (`client::display`). LED digits fill its slots: blue (`ledblue.bm2`,
+  the owner's) = our frequency, 4 digits (0001); green (`ledgreen.bm2`)
+  left pair = flags we carry, right pair = flags our frequency carries;
+  red (`led.bm2`) = our bounty, 4 digits (0034). Leading zeros; a number
+  too big shows all nines. Slots sit on the picture's dark "8"s (tested).
+- The "Game mode details" button sits just right of the energy bar at the
+  top, in every game.
+- King of the Hill (crowns, `[King]`, ASSS `koth.c`): later, as a module a
+  zone admin can run in a zone or as a standalone game mode with its own
+  arena. Some day the server should run ASSS-style modules (all of ASSS's
+  and our own) for any zone crate.
+- The spinning shield (`ssshield.bm2`): left alone; the owner saw it in
+  some zones and never in others, tied to nothing visible.
+
 ## Keys and ? commands (owner, 2026-12-02; built v0.0.27)
 
 Owner: every Continuum key and every Continuum ? command should exist, so
