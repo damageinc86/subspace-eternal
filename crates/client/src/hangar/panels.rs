@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn bot_editor_entry_opens_editor() {
         let mut p = Panel::station(0);
-        for _ in 0..3 {
+        for _ in 0..4 {
             p.update(&keys(|k| k.down = true));
         }
         assert_eq!(
@@ -343,10 +343,10 @@ mod tests {
             PanelResult::OpenBotEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(3), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(4), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
-        for _ in 0..4 {
+        for _ in 0..5 {
             p.update(&keys(|k| k.down = true));
         }
         assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
