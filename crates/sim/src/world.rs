@@ -601,6 +601,8 @@ impl World {
                 }
             }
             if let Some(kind) = self.fire(i, input, &s) {
+                let harmless = self.regions.get(i).is_some_and(|r| r.no_weapons);
+                let first = self.weapons.list.len();
                 let p = &self.players[i];
                 let (x, y) = (
                     p.ship.x / UNITS_PER_PIXEL * UNITS_PER_PIXEL,
@@ -618,6 +620,11 @@ impl World {
                     p.ship.direction(),
                     kind,
                 );
+                let tick = self.tick;
+                for w in &mut self.weapons.list[first..] {
+                    w.harmless = harmless;
+                    w.fired_tick = tick;
+                }
                 self.events.push(Event::Fired { player: id, kind });
             }
         }
@@ -771,6 +778,10 @@ impl World {
                     alive: p.in_game && !p.is_dead(),
                     safe: p.in_game && p.ship.safe,
                     gravity: s.weapons.gravity,
+                    shield: self
+                        .regions
+                        .get(p.id as usize)
+                        .map_or([(0, 0); 4], |r| r.no_recv_weapons),
                 }
             })
             .collect()
@@ -791,9 +802,16 @@ impl World {
         if me.ship.fake_antiwarp_ticks > 0 {
             return true;
         }
+        // Regions (ASSS `game.c`): a ship in a no-receive-antiwarp region
+        // isn't stopped; one in a no-antiwarp region stops nobody.
+        let region = |j: usize| self.regions.get(j).cloned().unwrap_or_default();
+        if region(i).no_recv_antiwarp {
+            return false;
+        }
         let px = self.arena.weapons.antiwarp_pixels as i64;
         self.players.iter().any(|p| {
             p.frequency != me.frequency
+                && !region(p.id as usize).no_antiwarp
                 && p.in_game
                 && !p.is_dead()
                 && p.ship.status & flags::ANTIWARP != 0
@@ -1360,6 +1378,16 @@ impl World {
             .players
             .get(e.owner as usize)
             .map(|p| (p.ship.x, p.ship.y, p.in_game));
+        // Region rules (ASSS): a harmless weapon, or one fired while this
+        // ship was in a no-receive-weapons region, never reaches it.
+        if e.harmless
+            || self
+                .regions
+                .get(i)
+                .is_some_and(|r| r.shielded_at(e.fired_tick))
+        {
+            return;
+        }
         let p = &mut self.players[i];
         if !p.in_game || p.is_dead() || p.ship.energy == 0 {
             return;
@@ -1687,6 +1715,8 @@ mod tests {
             frequency: 0,
             hit_player: None,
             remaining_ticks: 100,
+            harmless: false,
+            fired_tick: 0,
         };
         w.apply_damage(0, &e);
         assert_eq!(w.players[0].ship.energy, 1000);
@@ -1708,6 +1738,8 @@ mod tests {
             frequency: 1,
             hit_player: None,
             remaining_ticks: 100,
+            harmless: false,
+            fired_tick: 0,
         };
         w.events.clear();
         w.apply_damage(0, &e);
@@ -1736,6 +1768,8 @@ mod tests {
             frequency: 1,
             hit_player: Some(0),
             remaining_ticks: 100,
+            harmless: false,
+            fired_tick: 0,
         };
         w.apply_damage(0, &shot(1));
         // BulletDamageLevel 200 + BulletDamageUpgrade 100 x level 1.
@@ -1765,6 +1799,8 @@ mod tests {
             frequency: 1,
             hit_player: Some(0),
             remaining_ticks: 100,
+            harmless: false,
+            fired_tick: 0,
         };
         w.events.clear();
         w.apply_damage(0, &shot);
@@ -2114,5 +2150,224 @@ mod tests {
         w.players[0].ship.x += 1;
         w.step(&[Input::NONE]);
         assert!(w.greens.list.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod region_effect_tests {
+    use super::*;
+    use crate::elvl::Region;
+    use crate::region::world_with;
+    use crate::weapon::BombWeapon;
+
+    fn flagged(f: impl Fn(&mut Region)) -> Region {
+        let mut r = Region::rect("R", 595, 595, 605, 605);
+        f(&mut r);
+        r
+    }
+
+    /// Run until the next region check.
+    fn to_check(w: &mut World) {
+        loop {
+            w.step(&[]);
+            if w.tick.is_multiple_of(w.arena.region_check_interval) {
+                return;
+            }
+        }
+    }
+
+    /// Me (0, freq 0) at (600, 600) and an enemy (1, freq 1) at `enemy`.
+    fn duel(regions: Vec<Region>, enemy: (i64, i64)) -> World {
+        let mut w = world_with(regions);
+        w.add_player(ShipKind::Warbird, 1);
+        w.step(&[]);
+        w.warp_to_tile(1, enemy.0, enemy.1, false);
+        w.warp_to_tile(0, 600, 600, false);
+        to_check(&mut w);
+        w
+    }
+
+    #[test]
+    fn no_antiwarp_region_stops_nobody() {
+        for (region, stopped) in [(true, false), (false, true)] {
+            let regions = if region {
+                vec![Region {
+                    no_antiwarp: true,
+                    ..Region::rect("N", 610, 600, 610, 600)
+                }]
+            } else {
+                vec![]
+            };
+            let mut w = duel(regions, (610, 600));
+            w.players[1].ship.status |= flags::ANTIWARP;
+            assert_eq!(w.antiwarped(0), stopped, "region {region}");
+        }
+    }
+
+    #[test]
+    fn no_receive_antiwarp_lets_me_warp() {
+        let mut w = duel(vec![flagged(|r| r.no_recv_antiwarp = true)], (610, 600));
+        w.players[1].ship.status |= flags::ANTIWARP;
+        assert!(!w.antiwarped(0));
+        w.players[0].ship.fake_antiwarp_ticks = 5;
+        assert!(w.antiwarped(0), "the settle after a warp still applies");
+    }
+
+    fn damaged(w: &World, who: u16) -> bool {
+        w.events
+            .iter()
+            .any(|e| matches!(e, Event::Damaged { player, .. } if *player == who))
+    }
+
+    #[test]
+    fn shots_from_no_weapons_region_cost_energy_and_never_hit() {
+        for (region, hits) in [(true, false), (false, true)] {
+            let regions = if region {
+                vec![flagged(|r| r.no_weapons = true)]
+            } else {
+                vec![]
+            };
+            // The enemy straight ahead (ships start facing up).
+            let mut w = duel(regions, (600, 585));
+            let before = w.players[0].ship.energy;
+            let fire = Input {
+                bullet: true,
+                ..Input::NONE
+            };
+            w.step(&[fire]);
+            assert!(w.players[0].ship.energy < before, "the shot costs energy");
+            let shot = w.weapons.list.iter().find(|x| x.owner == 0).copied();
+            assert_eq!(shot.map(|s| s.harmless), Some(region));
+            let mut hit = false;
+            for _ in 0..150 {
+                w.step(&[]);
+                hit |= damaged(&w, 1);
+            }
+            assert_eq!(hit, hits, "region {region}");
+        }
+    }
+
+    fn bomb_on(w: &World, target: usize, fired_tick: u32) -> Explosion {
+        let t = w.players[target].ship;
+        Explosion {
+            kind: WeaponKind::Bomb(BombWeapon::new(2, false, false, 0)),
+            x: t.x,
+            y: t.y,
+            owner: 0,
+            frequency: 0,
+            hit_player: None,
+            remaining_ticks: 100,
+            harmless: false,
+            fired_tick,
+        }
+    }
+
+    #[test]
+    fn shot_fired_before_entering_still_hits() {
+        let mut w = duel(vec![], (600, 585));
+        let fired = w.tick;
+        w.step(&[]);
+        w.regions[1].set_shielded(true, w.tick);
+        let e = bomb_on(&w, 1, fired);
+        w.events.clear();
+        w.apply_damage(1, &e);
+        assert!(damaged(&w, 1) || w.players[1].is_dead());
+    }
+
+    #[test]
+    fn shot_fired_while_shielded_never_hits_even_after_leaving() {
+        let mut w = duel(vec![], (600, 585));
+        w.regions[1].set_shielded(true, w.tick);
+        let fired = w.tick;
+        w.step(&[]);
+        w.regions[1].set_shielded(false, w.tick);
+        let e = bomb_on(&w, 1, fired);
+        w.events.clear();
+        w.apply_damage(1, &e);
+        assert!(!damaged(&w, 1) && !w.players[1].is_dead());
+    }
+
+    #[test]
+    fn shielded_targets_are_not_detected_by_bullets() {
+        for (region, hits) in [(true, false), (false, true)] {
+            let regions = if region {
+                vec![flagged(|r| r.no_recv_weapons = true)]
+            } else {
+                vec![]
+            };
+            let mut w = duel(regions, (600, 600));
+            // Me (inside) shielded; the enemy shoots me from above.
+            w.warp_to_tile(1, 600, 585, false);
+            w.players[1].ship.rotation = 20_000; // facing down
+            let fire = Input {
+                bullet: true,
+                ..Input::NONE
+            };
+            w.step(&[Input::NONE, fire]);
+            let mut hit = false;
+            for _ in 0..150 {
+                w.step(&[]);
+                hit |= w
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Explosion(x) if x.hit_player == Some(0)));
+            }
+            assert_eq!(hit, hits, "region {region}");
+        }
+    }
+
+    #[test]
+    fn harmless_explosions_damage_nobody() {
+        let w0 = duel(vec![], (600, 585));
+        let mut w = w0;
+        let mut e = bomb_on(&w, 1, w.tick);
+        e.harmless = true;
+        w.events.clear();
+        w.apply_damage(1, &e);
+        assert!(!damaged(&w, 1) && !w.players[1].is_dead());
+    }
+
+    #[test]
+    fn overlapping_regions_keep_the_other_effect() {
+        let big = Region {
+            no_weapons: true,
+            ..Region::rect("big", 580, 580, 620, 620)
+        };
+        let small = Region {
+            no_weapons: true,
+            ..Region::rect("small", 598, 598, 602, 602)
+        };
+        let mut w = world_with(vec![big, small]);
+        to_check(&mut w);
+        assert_eq!(w.regions[0].inside, vec![0, 1]);
+        w.warp_to_tile(0, 610, 610, false);
+        to_check(&mut w);
+        assert_eq!(w.regions[0].inside, vec![0]);
+        assert!(w.regions[0].no_weapons);
+    }
+
+    #[test]
+    fn deterministic_on_bdeg() {
+        let run = || {
+            let map = TileMap::from_lvl(include_bytes!("../../../testdata/bdeg/bdeg.lvl")).unwrap();
+            let mut w = World::new(map);
+            w.arena.region_check_interval = 7;
+            w.add_player(ShipKind::Warbird, 0);
+            w.step(&[]);
+            w.warp_to_tile(0, 128, 44, false);
+            let mut log = Vec::new();
+            for t in 0..1500u32 {
+                let i = Input {
+                    forward: t % 300 < 30,
+                    right: t % 70 < 20,
+                    bullet: t % 5 == 0,
+                    ..Input::NONE
+                };
+                w.step(&[i]);
+                log.push((w.players[0].ship, w.weapons.list.len(), w.events.clone()));
+            }
+            log
+        };
+        assert_eq!(run(), run());
     }
 }

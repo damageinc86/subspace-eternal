@@ -150,6 +150,12 @@ pub struct Weapon {
     pub remaining_ticks: u32,
     /// Ticks it has been simulated.
     pub age: u32,
+    /// Fired from a no-weapons region: it flies, but hits and damages
+    /// nobody (ASSS never sends it to other players).
+    pub harmless: bool,
+    /// The world tick it was fired on (no-receive-weapons regions decide by
+    /// it).
+    pub fired_tick: u32,
 }
 
 /// How a weapon shows on a viewer's radar (zubspace `render/radar`).
@@ -201,6 +207,10 @@ pub struct Explosion {
     /// The ship it hit directly (bullets, shrapnel, bursts, prox).
     pub hit_player: Option<u16>,
     pub remaining_ticks: u32,
+    /// From a harmless weapon: damages nobody.
+    pub harmless: bool,
+    /// When its weapon was fired.
+    pub fired_tick: u32,
 }
 
 /// What the weapons need to know about one player each tick.
@@ -218,6 +228,18 @@ pub struct Target {
     pub safe: bool,
     /// The ship's `Gravity` (pulls its bombs toward wormholes).
     pub gravity: i16,
+    /// Its stays in no-receive-weapons regions, (start, end) ticks
+    /// (`crate::region::PlayerRegions::no_recv_weapons`).
+    pub shield: [(u32, u32); 4],
+}
+
+impl Target {
+    /// Whether a weapon fired at `tick` can't hit this ship.
+    pub fn shielded(&self, tick: u32) -> bool {
+        self.shield
+            .iter()
+            .any(|&(start, end)| start <= tick && tick < end)
+    }
 }
 
 /// A player pushed by a repel this tick: new velocity.
@@ -425,6 +447,8 @@ impl Weapons {
                     frequency: w.frequency,
                     hit_player: hit,
                     remaining_ticks: w.remaining_ticks,
+                    harmless: w.harmless,
+                    fired_tick: w.fired_tick,
                 });
                 // Only a ship hit takes the linked bullets with it.
                 if hit.is_some() {
@@ -453,6 +477,8 @@ impl Weapons {
                         frequency: w.frequency,
                         hit_player: None,
                         remaining_ticks: w.remaining_ticks,
+                        harmless: w.harmless,
+                        fired_tick: w.fired_tick,
                     });
                     self.list.swap_remove(i);
                     continue;
@@ -514,8 +540,10 @@ impl Weapons {
                 return Outcome::Continue;
             }
             WeaponKind::Repel => {
-                let (rx, ry, freq) = (w.x, w.y, w.frequency);
-                self.repel(rx, ry, freq, arena, targets, repelled);
+                let from = *w;
+                if !from.harmless {
+                    self.repel(from, arena, targets, repelled);
+                }
                 return Outcome::Continue;
             }
             _ => {}
@@ -529,7 +557,7 @@ impl Weapons {
             _ => WEAPON_RADIUS,
         };
         for t in targets {
-            if t.frequency == w.frequency || !t.alive {
+            if t.frequency == w.frequency || !t.alive || w.harmless || t.shielded(w.fired_tick) {
                 continue;
             }
             let r = radius + t.radius * UNITS_PER_PIXEL;
@@ -555,13 +583,12 @@ impl Weapons {
     /// away at `RepelSpeed`; mines it pushes become bombs.
     fn repel(
         &mut self,
-        rx: i64,
-        ry: i64,
-        freq: u16,
+        from: Weapon,
         arena: &ArenaSettings,
         targets: &[Target],
         repelled: &mut Vec<Repelled>,
     ) {
+        let (rx, ry, freq, fired_tick) = (from.x, from.y, from.frequency, from.fired_tick);
         let r = arena.weapons.repel_distance as i64 * UNITS_PER_PIXEL;
         let speed = arena.weapons.repel_speed as i64;
         let inside = |x: i64, y: i64| x > rx - r && x < rx + r && y > ry - r && y < ry + r;
@@ -582,7 +609,12 @@ impl Weapons {
             }
         }
         for t in targets {
-            if t.frequency == freq || !t.alive || t.safe || !inside(t.x, t.y) {
+            if t.frequency == freq
+                || !t.alive
+                || t.safe
+                || t.shielded(fired_tick)
+                || !inside(t.x, t.y)
+            {
                 continue;
             }
             let (vx, vy) = push(t.x - rx, t.y - ry);
@@ -705,6 +737,8 @@ fn make(
         frequency,
         remaining_ticks: life as u32,
         age: 0,
+        harmless: false,
+        fired_tick: 0,
     }
 }
 
@@ -834,6 +868,8 @@ fn explode(w: &Weapon, arena: &ArenaSettings, out: &mut Vec<Weapon>) {
             frequency: w.frequency,
             remaining_ticks: a.bullet_alive_time as u32,
             age: 0,
+            harmless: w.harmless,
+            fired_tick: w.fired_tick,
         });
     }
 }
@@ -855,6 +891,7 @@ mod tests {
             alive: true,
             safe: false,
             gravity: 0,
+            shield: [(0, 0); 4],
         }
     }
 
@@ -1074,6 +1111,8 @@ mod tests {
             frequency: 0,
             remaining_ticks: 10,
             age: 0,
+            harmless: false,
+            fired_tick: 0,
         };
         let mut out = Vec::new();
         explode(&w, &arena, &mut out);
@@ -1152,6 +1191,8 @@ mod tests {
             frequency: 1,
             remaining_ticks: 5000,
             age: 0,
+            harmless: false,
+            fired_tick: 0,
         };
         w.list.push(enemy_mine);
         w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, WeaponKind::Repel);
@@ -1223,6 +1264,8 @@ mod tests {
             frequency: 1,
             remaining_ticks: 100,
             age: 0,
+            harmless: false,
+            fired_tick: 0,
         };
         // SeeBombLevel 0: no bombs; 1: all; 2: L2 and L3; 3: L3 only.
         assert_eq!(bomb(2, false).radar_dot(0, 0, true), None);
