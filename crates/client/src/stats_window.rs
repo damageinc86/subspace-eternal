@@ -1,0 +1,293 @@
+//! "Stats for last round" (owner, 2026-12-10): a button just left of the
+//! energy bar (mirroring "Game mode details" on its right) opens a window
+//! with Base Duel's stats, laid out as the legacy end-of-match readout, so
+//! chat can't scroll them away. Tabs: Last round, This match, Last match.
+
+use crate::ui::{tube_frame, BitmapFont, TextColour};
+use macroquad::prelude::*;
+use modes::stats::{Line, Recorder, Table};
+
+const LABEL: &str = "Stats for last round";
+pub const TABS: [&str; 3] = ["Last round", "This match", "Last match"];
+/// Rows shown at once (the wheel scrolls the rest).
+const ROWS: usize = 30;
+
+pub const HEADER: &str = "| Player       | ST |   K |   D | TK | KS |KS# |KSE |    R |  KPM |        Time |     DG |     DT | Att |AtBy | Rep |Brst";
+pub const KEY: &str = "Key: *S = left the fight,  *D = left the arena (either is a loss)";
+pub const NO_STATS: &str = "No stats yet: they show when a round ends.";
+pub const NO_MATCH: &str = "No match running.";
+
+/// One row of the table.
+fn row(l: &Line, period: u32) -> String {
+    let mut name = l.name.clone();
+    if l.left_arena {
+        name.push_str(" *D");
+    } else if l.left_fight {
+        name.push_str(" *S");
+    }
+    let name: String = name.chars().take(12).collect();
+    format!(
+        "| {name:<12} | {:>2} | {:>3} | {:>3} | {:>2} | {:>2} |{:>3} |{:>3} | {:>4} | {:>4} | {:>11} | {:>6} | {:>6} | {:>3} |{:>4} | {:>3} |{:>4}",
+        l.st,
+        l.k,
+        l.d,
+        l.tk,
+        l.ks,
+        l.ks_count,
+        l.kse,
+        l.rating(),
+        l.kpm(),
+        l.time(period),
+        l.dg,
+        l.dt,
+        l.att,
+        l.atby,
+        l.rep,
+        l.brst
+    )
+}
+
+/// A table's rows: the header, each team (winner first) with its players
+/// and total, the highlights and the key.
+fn table_rows(t: &Table) -> Vec<String> {
+    let mut out = vec![HEADER.to_owned()];
+    let teams: [u16; 2] = match t.winner {
+        Some(w) => [w, 1 - w.min(1)],
+        None => [0, 1],
+    };
+    let sorted = t.sorted();
+    for team in teams {
+        if !t.lines.iter().any(|l| l.team == team) {
+            continue;
+        }
+        out.push(match t.winner {
+            Some(w) if w == team => format!("Winner: Freq {team}"),
+            Some(_) => format!("Loser: Freq {team}"),
+            None => format!("Freq {team}"),
+        });
+        for l in sorted.iter().filter(|l| l.team == team) {
+            out.push(row(l, t.ticks));
+        }
+        out.push(row(&t.team_total(team), t.ticks * t.team_size(team)));
+    }
+    out.push("Highlights ====".into());
+    out.extend(t.highlights());
+    out.push(KEY.into());
+    out
+}
+
+/// The window's text for tab `tab`.
+pub fn rows(r: &Recorder, tab: usize) -> Vec<String> {
+    let table = match tab {
+        0 => r.last_round.as_ref(),
+        1 => match &r.this_match {
+            Some(t) => Some(t),
+            None => return vec![NO_MATCH.into()],
+        },
+        _ => r.last_match.as_ref(),
+    };
+    match table {
+        Some(t) => table_rows(t),
+        None => vec![NO_STATS.into()],
+    }
+}
+
+/// The button and its window.
+#[derive(Default)]
+pub struct StatsWindow {
+    pub open: bool,
+    pub tab: usize,
+    pub scroll: usize,
+}
+
+impl StatsWindow {
+    /// The button on a HUD `ui_w` pixels wide: its right edge 8 pixels left
+    /// of the energy bar (35 % of the width, centred).
+    pub fn button_rect_for(ui_w: f32) -> Rect {
+        let w = LABEL.len() as f32 * BitmapFont::W + 10.0;
+        let half = (ui_w as u32 / 2) as f32;
+        let bar = (ui_w * 0.35) as u32 as f32;
+        let left = half - (bar / 2.0).floor();
+        Rect::new(left - 8.0 - w, 6.0, w, BitmapFont::H + 6.0)
+    }
+
+    fn button_rect() -> Rect {
+        Self::button_rect_for(crate::view::ui_w())
+    }
+
+    /// The window's frame for `rows` rows.
+    fn frame(rows: usize) -> Rect {
+        let w = (HEADER.len() as f32 + 2.0) * BitmapFont::W;
+        let h = (rows.min(ROWS) as f32 + 3.0) * BitmapFont::H + 8.0;
+        let x = ((crate::view::ui_w() - w) / 2.0).max(4.0);
+        Rect::new(x, 60.0, w, h)
+    }
+
+    /// The tabs' rectangles inside the frame `f`.
+    fn tab_rects(f: Rect) -> [Rect; 3] {
+        let mut x = f.x + 6.0;
+        TABS.map(|t| {
+            let w = (t.len() as f32 + 2.0) * BitmapFont::W;
+            let r = Rect::new(x, f.y + 4.0, w, BitmapFont::H + 2.0);
+            x += w + 8.0;
+            r
+        })
+    }
+
+    /// A click at `p` (HUD pixels): the button opens or closes the window;
+    /// a tab is chosen. The window stays open otherwise (owner: until it is
+    /// closed). Returns whether the click was used.
+    pub fn click(&mut self, p: (f32, f32), r: &Recorder) -> bool {
+        let at = vec2(p.0, p.1);
+        if Self::button_rect().contains(at) {
+            self.open = !self.open;
+            return true;
+        }
+        if !self.open {
+            return false;
+        }
+        let f = Self::frame(rows(r, self.tab).len());
+        for (i, t) in Self::tab_rects(f).iter().enumerate() {
+            if t.contains(at) {
+                self.tab = i;
+                self.scroll = 0;
+                return true;
+            }
+        }
+        f.contains(at)
+    }
+
+    /// The mouse wheel over the window scrolls its rows.
+    pub fn wheel(&mut self, p: (f32, f32), r: &Recorder, rows_by: i32) {
+        if !self.open {
+            return;
+        }
+        let n = rows(r, self.tab).len();
+        if Self::frame(n).contains(vec2(p.0, p.1)) {
+            let max = n.saturating_sub(ROWS) as i32;
+            self.scroll = (self.scroll as i32 + rows_by).clamp(0, max) as usize;
+        }
+    }
+
+    pub fn draw(&self, r: &Recorder, font: &BitmapFont) {
+        let b = Self::button_rect();
+        let (mx, my) = crate::view::ui_mouse();
+        let lit = self.open || b.contains(vec2(mx, my));
+        tube_frame(
+            b,
+            if lit {
+                Color::new(0.10, 0.35, 0.12, 0.95)
+            } else {
+                Color::new(0.02, 0.08, 0.03, 0.85)
+            },
+        );
+        font.draw(LABEL, b.x + 5.0, b.y + 3.0, TextColour::Green);
+        if !self.open {
+            return;
+        }
+        let text = rows(r, self.tab);
+        let f = Self::frame(text.len());
+        tube_frame(f, Color::new(0.02, 0.06, 0.03, 0.95));
+        for (i, (t, rect)) in TABS.iter().zip(Self::tab_rects(f)).enumerate() {
+            let c = if i == self.tab {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            };
+            font.draw(&format!("[{t}]"), rect.x, rect.y, c);
+        }
+        for (n, line) in text.iter().skip(self.scroll).take(ROWS).enumerate() {
+            let y = f.y + 8.0 + (n as f32 + 1.5) * BitmapFont::H;
+            let c = if line.starts_with("Winner") || line.starts_with("Loser") {
+                TextColour::Yellow
+            } else if line.starts_with("Highlights") {
+                TextColour::Pink
+            } else {
+                TextColour::Green
+            };
+            font.draw(line, f.x + 6.0, y, c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use modes::stats::Table;
+
+    fn line(id: u16, name: &str, team: u16, k: u32) -> Line {
+        Line {
+            id,
+            name: name.into(),
+            team,
+            k,
+            ticks: 6000,
+            ..Line::default()
+        }
+    }
+
+    fn recorder() -> Recorder {
+        let round = Table {
+            lines: vec![
+                line(0, "Ann", 0, 1),
+                line(1, "Bob", 1, 3),
+                line(2, "A very long pilot name indeed", 1, 0),
+            ],
+            ticks: 6000,
+            winner: Some(1),
+        };
+        let mut r = Recorder::default();
+        r.last_round = Some(round.clone());
+        r.this_match = Some(round);
+        r
+    }
+
+    #[test]
+    fn button_sits_just_left_of_the_energy_bar() {
+        let b = StatsWindow::button_rect_for(1024.0);
+        assert_eq!(b.x + b.w, 333.0 - 8.0);
+        assert!(b.y + b.h <= 24.0);
+    }
+
+    #[test]
+    fn rows_show_winner_first_and_the_key() {
+        let r = rows(&recorder(), 0);
+        assert_eq!(r[0], HEADER);
+        assert_eq!(r[1], "Winner: Freq 1");
+        assert!(r[2].starts_with("| Bob "), "{}", r[2]);
+        assert!(r.iter().any(|l| l == "Loser: Freq 0"));
+        assert!(r.iter().any(|l| l.starts_with("| Team ")));
+        assert!(r.iter().any(|l| l == "Highlights ===="));
+        assert_eq!(r.last().unwrap(), KEY);
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        let r = rows(&recorder(), 0);
+        let players: Vec<&String> = r.iter().filter(|l| l.starts_with("| ")).collect();
+        assert!(
+            players.iter().all(|l| l.len() == HEADER.len()),
+            "{players:#?}"
+        );
+        assert!(r.iter().any(|l| l.starts_with("| A very long  |")));
+    }
+
+    #[test]
+    fn empty_tabs_say_why() {
+        assert_eq!(rows(&Recorder::default(), 0), [NO_STATS]);
+        assert_eq!(rows(&Recorder::default(), 1), [NO_MATCH]);
+        assert_eq!(rows(&Recorder::default(), 2), [NO_STATS]);
+        assert!(rows(&recorder(), 1)[0] == HEADER);
+    }
+
+    #[test]
+    fn left_players_are_marked() {
+        let mut r = recorder();
+        let t = r.last_round.as_mut().unwrap();
+        t.lines[0].left_fight = true;
+        t.lines[1].left_arena = true;
+        let text = rows(&r, 0);
+        assert!(text.iter().any(|l| l.starts_with("| Ann *S ")));
+        assert!(text.iter().any(|l| l.starts_with("| Bob *D ")));
+    }
+}

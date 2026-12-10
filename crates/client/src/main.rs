@@ -43,6 +43,7 @@ mod sound;
 mod sound_pack;
 mod stars;
 mod statbox;
+mod stats_window;
 mod ui;
 mod view;
 mod zone_admin;
@@ -571,6 +572,14 @@ async fn main() {
     // The "Game mode details" button and window, and the game mode's
     // countdown number (shown until the time given).
     let mut details = mode_details::ModeDetails::default();
+    // Base Duel's "Stats for last round" (SSR_STATS_OPEN=1 opens it,
+    // =match on the This match tab; screenshots).
+    let stats_open = std::env::var("SSR_STATS_OPEN").ok();
+    let mut stats_window = stats_window::StatsWindow {
+        open: stats_open.is_some(),
+        tab: usize::from(stats_open.as_deref() == Some("match")),
+        ..Default::default()
+    };
     let mut countdown: Option<(u32, f64)> = None;
     // A game mode's big announcement (Base Duel results) and until when.
     let mut announce: Option<(String, f64)> = None;
@@ -835,10 +844,23 @@ async fn main() {
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             if is_mouse_button_pressed(MouseButton::Left) {
-                details.click(view::ui_mouse());
+                let used = game
+                    .mode
+                    .stats()
+                    .is_some_and(|r| stats_window.click(view::ui_mouse(), r));
+                if !used {
+                    details.click(view::ui_mouse());
+                }
+            }
+            if let Some(r) = game.mode.stats() {
+                let wheel = mouse_wheel().1;
+                if wheel != 0.0 {
+                    stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
+                }
             }
             if actions.pressed(A::Menu) {
                 details.open = false;
+                stats_window.open = false;
             }
         }
         if dev.autopilot {
@@ -1371,6 +1393,10 @@ async fn main() {
                         if std::env::var_os("SSR_STARTBD").is_some() {
                             game.mode_command(".startbd");
                         }
+                        if let Some(v) = stats_open.as_deref() {
+                            stats_window.open = true;
+                            stats_window.tab = usize::from(v == "match");
+                        }
                     }
                     Err(e) => b.status = Some(e),
                 }
@@ -1759,7 +1785,15 @@ async fn main() {
                 banner.active.as_ref(),
             );
         }
+        // The Game mode builder's panel, under the two windows above it.
+        if let Some(b) = &mode_builder {
+            mode_builder::draw::draw(b, &menu.font, get_time());
+        }
         details.draw(&game, &menu.font);
+        match game.mode.stats() {
+            Some(r) => stats_window.draw(r, &menu.font),
+            None => stats_window.open = false,
+        }
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -1780,9 +1814,6 @@ async fn main() {
                     ui::TextColour::White,
                 );
             }
-        }
-        if let Some(b) = &mode_builder {
-            mode_builder::draw::draw(b, &menu.font, get_time());
         }
         // A game mode's announcement (Base Duel's round and match results).
         if let Some((t, until)) = &announce {
