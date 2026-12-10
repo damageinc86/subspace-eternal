@@ -45,6 +45,9 @@ pub struct Duel {
     /// The current base's two regions (map region indices), when the map
     /// has them.
     pads: Option<[u16; 2]>,
+    /// Players who were dead at the warp-in: warped in when they come back,
+    /// and counted as in the base until then (no free point at the warp).
+    pending: Vec<u16>,
 }
 
 impl Duel {
@@ -56,6 +59,7 @@ impl Duel {
             base: None,
             round: 0,
             pads: None,
+            pending: Vec::new(),
         }
     }
 
@@ -153,10 +157,15 @@ impl Duel {
             (Some(a), Some(c)) => Some([a, c]),
             _ => None,
         };
+        self.pending.clear();
         for f in 0..2u16 {
             let (x, y) = b.warp[f as usize];
             for id in team(world, f) {
-                world.warp_to_tile(id, x, y, true);
+                if alive(world, id) {
+                    world.warp_to_tile(id, x, y, true);
+                } else {
+                    self.pending.push(id);
+                }
             }
         }
         self.state = State::Playing;
@@ -169,6 +178,23 @@ impl Duel {
 
     /// A round on: a tag first, else a wipe.
     fn play(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
+        // Players dead at the warp-in go in as soon as they are back.
+        if let Some(b) = self.base.map(|i| self.rules.bases[i].clone()) {
+            let mut still = Vec::new();
+            for id in std::mem::take(&mut self.pending) {
+                let p = &world.players[id as usize];
+                if p.left || p.spectating || p.frequency > 1 {
+                    continue;
+                }
+                if alive(world, id) {
+                    let (x, y) = b.warp[p.frequency as usize];
+                    world.warp_to_tile(id, x, y, true);
+                } else {
+                    still.push(id);
+                }
+            }
+            self.pending = still;
+        }
         let tagged = self.pads.and_then(|pads| {
             (0..2u16).find_map(|f| {
                 let theirs = &world.map.regions()[pads[1 - f as usize] as usize];
@@ -191,11 +217,11 @@ impl Duel {
         }
         for loser in 0..2u16 {
             let players = team(world, loser);
-            if !players.is_empty()
-                && players
-                    .iter()
-                    .all(|&id| !alive(world, id) || home(world, id))
-            {
+            // Out of the base: dead or home, unless still waiting to be
+            // warped in after the warp found him dead.
+            let out_of_base =
+                |id: &u16| !self.pending.contains(id) && (!alive(world, *id) || home(world, *id));
+            if !players.is_empty() && players.iter().all(out_of_base) {
                 let w = 1 - loser;
                 self.point(w, world, out, |s| {
                     format!("Freq {loser} was wiped out. Freq {w} wins the round. {s}")
@@ -494,6 +520,33 @@ mod tests {
             Runner::new(&Mode::none()).stats().is_none(),
             "Base Duel only"
         );
+    }
+
+    #[test]
+    fn a_team_dead_at_the_warp_joins_when_it_respawns() {
+        let (mut w, mut r) = (world(), runner());
+        r.command(&mut w, 0, ".startbd", &name).unwrap();
+        run(&mut w, &mut r, 990);
+        w.kill(0, 1);
+        let out = run(&mut w, &mut r, 10);
+        assert_eq!(started(&out), 1);
+        assert!(wins(&out).is_empty(), "no free point at the warp");
+        let mut out = Vec::new();
+        for _ in 0..600 {
+            out.extend(run(&mut w, &mut r, 1));
+            if w.players[0].in_game && !w.players[0].is_dead() {
+                break;
+            }
+        }
+        out.extend(run(&mut w, &mut r, 1));
+        assert!(wins(&out).is_empty(), "{out:?}");
+        let b = r.score_line().unwrap();
+        let pad = if b.starts_with("Base 1 ") {
+            (100, 100)
+        } else {
+            (300, 300)
+        };
+        assert_eq!(tile(&w, 0), pad, "warped in once back");
     }
 
     #[test]

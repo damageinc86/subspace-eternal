@@ -265,6 +265,13 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont, now: f64) {
     }
 }
 
+/// Whether the window may take the mouse this frame: only in the game,
+/// with no Settings screen, menu bar or other window (stats, details) open
+/// over it.
+pub fn takes_mouse(playing: bool, settings_open: bool, menu_open: bool, window_over: bool) -> bool {
+    playing && !settings_open && !menu_open && !window_over
+}
+
 /// The click at `(mx, my)`, if any.
 pub fn hit(b: &ModeBuilder, now: f64, (mx, my): (f32, f32)) -> Option<Click> {
     let (lines, _) = lines(b, now);
@@ -388,6 +395,15 @@ mod tests {
             Some(Click::Scan)
         );
         assert_eq!(hit(&b, 0.0, (X + W + 50.0, scan.1 + 4.0)), None);
+    }
+
+    #[test]
+    fn other_windows_keep_the_mouse() {
+        assert!(takes_mouse(true, false, false, false));
+        assert!(!takes_mouse(false, false, false, false), "not in the game");
+        assert!(!takes_mouse(true, true, false, false), "Settings open");
+        assert!(!takes_mouse(true, false, true, false), "menu bar open");
+        assert!(!takes_mouse(true, false, false, true), "a window on top");
     }
 
     #[test]

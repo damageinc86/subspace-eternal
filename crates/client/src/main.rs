@@ -1364,11 +1364,17 @@ async fn main() {
                 input = sim::ship::Input::NONE;
                 pressed = sim::ship::Input::NONE;
             }
+            let mouse_ok = mode_builder::draw::takes_mouse(
+                matches!(screen, Screen::Playing),
+                settings_was_open || settings.open,
+                menu.selectable(),
+                stats_window.open || details.open,
+            );
             let wheel = mouse_wheel().1;
-            if wheel != 0.0 {
+            if wheel != 0.0 && mouse_ok {
                 mode_builder::draw::wheel(b, now, mouse, if wheel < 0.0 { 3 } else { -3 });
             }
-            if is_mouse_button_pressed(MouseButton::Left) {
+            if is_mouse_button_pressed(MouseButton::Left) && mouse_ok {
                 if let Some(c) = mode_builder::draw::hit(b, now, mouse) {
                     if mode_builder::draw::click(b, c, now) == mode_builder::draw::Outcome::Exit
                         && chosen.is_none()

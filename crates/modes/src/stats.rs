@@ -237,7 +237,7 @@ impl Recorder {
     /// Change player `id`'s line in both tables.
     fn each(&mut self, id: u16, f: impl Fn(&mut Line)) {
         for t in self.tables() {
-            if let Some(l) = t.lines.iter_mut().find(|l| l.id == id) {
+            if let Some(l) = t.lines.iter_mut().find(|l| l.id == id && !l.left_arena) {
                 f(l);
             }
         }
@@ -245,22 +245,28 @@ impl Recorder {
 
     /// Time, bounty, lines for new players, and who left.
     fn sweep(&mut self, world: &World, name: &dyn Fn(u16) -> String) {
+        let mut gone = Vec::new();
         for t in self.tables() {
             t.ticks += 1;
             for p in &world.players {
                 let playing = !p.left && !p.spectating && p.frequency <= 1;
-                match t.lines.iter_mut().find(|l| l.id == p.id) {
+                // A line closes when its player leaves; a slot reused by
+                // someone new (another name) closes it too.
+                if let Some(l) = t
+                    .lines
+                    .iter_mut()
+                    .find(|l| l.id == p.id && !l.left_arena && (p.left || l.name != name(p.id)))
+                {
+                    l.left_arena = true;
+                    gone.push(p.id);
+                    continue;
+                }
+                match t.lines.iter_mut().find(|l| l.id == p.id && !l.left_arena) {
                     Some(l) if playing && !l.left_arena => {
                         l.ticks += 1;
                         l.bounty = l.bounty.max(p.ship.bounty);
                     }
-                    Some(l) => {
-                        if p.left {
-                            l.left_arena = true;
-                        } else {
-                            l.left_fight = true;
-                        }
-                    }
+                    Some(l) => l.left_fight = true,
                     None if playing => t.lines.push(Line {
                         id: p.id,
                         name: name(p.id),
@@ -272,6 +278,10 @@ impl Recorder {
                     None => {}
                 }
             }
+        }
+        // A new player in that slot starts without the old one's run.
+        for id in gone {
+            self.runs.remove(&id);
         }
     }
 
@@ -517,6 +527,26 @@ mod tests {
         assert!(line(t, 3).left_arena);
         let total = t.team_total(0);
         assert_eq!((total.name.as_str(), total.ticks), ("Team", 101 + 101 + 51));
+    }
+
+    #[test]
+    fn a_new_player_in_a_reused_slot_gets_his_own_line() {
+        let (mut w, mut r) = started();
+        for _ in 0..5 {
+            feed(&mut r, &mut w, vec![kill(1, 3)], &[]);
+        }
+        w.remove_player(3);
+        feed(&mut r, &mut w, vec![], &[]);
+        let id = w.add_player(ShipKind::Warbird, 0);
+        assert_eq!(id, 3, "the slot is reused");
+        w.step(&[]);
+        feed(&mut r, &mut w, vec![kill(1, 3)], &[]);
+        let t = r.this_match.as_ref().unwrap();
+        let lines: Vec<&Line> = t.lines.iter().filter(|l| l.id == 3).collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].left_arena && lines[0].k == 5 && lines[0].team == 1);
+        assert!(!lines[1].left_arena && lines[1].k == 1 && lines[1].team == 0);
+        assert_eq!(lines[1].ks, 1, "no streak carried over");
     }
 
     #[test]
