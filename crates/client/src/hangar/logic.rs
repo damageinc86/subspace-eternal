@@ -39,12 +39,12 @@ pub fn spot_at(l: &Layout, p: (i32, i32)) -> Option<usize> {
 }
 
 /// Which frame of an `n`-frame loop shows at hangar tick `tick` (100 a
-/// second) when it runs at `fps_tenths` tenths of a frame a second.
-pub fn anim_frame(tick: u32, fps_tenths: u32, n: usize) -> usize {
+/// second) when it runs at `fps_milli` thousandths of a frame a second.
+pub fn anim_frame(tick: u32, fps_milli: u32, n: usize) -> usize {
     if n == 0 {
         return 0;
     }
-    (tick as u64 * fps_tenths as u64 / 1000 % n as u64) as usize
+    (tick as u64 * fps_milli as u64 / 100_000 % n as u64) as usize
 }
 
 /// Scale and top-left that make a `size` picture fill the whole `window`
@@ -109,18 +109,22 @@ pub fn label_hit(r: (f32, f32, f32, f32), p: (f32, f32)) -> bool {
 mod tests {
     #[test]
     fn animation_frames_loop_at_their_speed() {
-        // Speeds in tenths of a frame a second: 100 = 10 a second.
-        assert_eq!(super::anim_frame(0, 100, 32), 0);
+        // Speeds in thousandths of a frame a second: 10_000 = 10 a second.
+        assert_eq!(super::anim_frame(0, 10_000, 32), 0);
         assert_eq!(
-            super::anim_frame(9, 100, 32),
+            super::anim_frame(9, 10_000, 32),
             0,
             "10 a second: 10 ticks each"
         );
-        assert_eq!(super::anim_frame(10, 100, 32), 1);
-        assert_eq!(super::anim_frame(320, 100, 32), 0, "loops after 32 frames");
-        assert_eq!(super::anim_frame(5, 100, 0), 0, "no frames: no crash");
+        assert_eq!(super::anim_frame(10, 10_000, 32), 1);
+        assert_eq!(
+            super::anim_frame(320, 10_000, 32),
+            0,
+            "loops after 32 frames"
+        );
+        assert_eq!(super::anim_frame(5, 10_000, 0), 0, "no frames: no crash");
         // 7.5 a second: frame 3 after 0.4 s (3 frames), not yet 4.
-        assert_eq!(super::anim_frame(40, 75, 32), 3);
+        assert_eq!(super::anim_frame(40, 7500, 32), 3);
     }
 
     #[test]

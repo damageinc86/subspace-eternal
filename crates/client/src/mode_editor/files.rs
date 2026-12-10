@@ -114,6 +114,17 @@ fn read_text(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Names Windows keeps for devices (CON, NUL, COM1...): a file can't have
+/// them, whatever its extension.
+fn windows_device(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    matches!(n.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((n.starts_with("COM") || n.starts_with("LPT"))
+            && n.len() == 4
+            && n.as_bytes()[3].is_ascii_digit()
+            && n.as_bytes()[3] != b'0')
+}
+
 /// Whether `name` can be a mode's name and file name, with the reason if
 /// not.
 pub fn valid_name(name: &str) -> Result<(), String> {
@@ -124,6 +135,10 @@ pub fn valid_name(name: &str) -> Result<(), String> {
         Err("Use 40 letters or fewer.".into())
     } else if !name.chars().all(ok) || name.trim() != name {
         Err("Use only letters, digits, spaces, - and _ (no spaces at the ends).".into())
+    } else if windows_device(name) {
+        Err(format!(
+            "{name} is a name Windows keeps for itself. Pick another name."
+        ))
     } else {
         Ok(())
     }

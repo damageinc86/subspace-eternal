@@ -42,6 +42,10 @@ pub enum HangarEvent {
     OpenModeEditor,
     /// Engineering > Arena builder.
     OpenArenaBuilder,
+    /// Zones > Add Zone.
+    AddZone,
+    /// Zones > Remove Zone, answered Yes (zone list index).
+    RemoveZone(usize),
     Quit,
 }
 
@@ -530,6 +534,8 @@ impl Hangar {
             }
             Action::EnterZone(zone) => Some(HangarEvent::Depart(self.picked, zone)),
             Action::OpenSettings => Some(HangarEvent::OpenSettings),
+            Action::AddZone => Some(HangarEvent::AddZone),
+            Action::RemoveZone(i) => Some(HangarEvent::RemoveZone(i)),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
             Action::OpenLocalVs => {
                 self.panel = Some(Panel::LocalVs);
@@ -577,7 +583,7 @@ impl Hangar {
         );
         // Animations over the stars, behind the hangar (owner, 2026-12-01).
         for (a, frames) in &t.anims {
-            let f = &frames[logic::anim_frame(self.tick, a.fps_tenths, frames.len())];
+            let f = &frames[logic::anim_frame(self.tick, a.fps_milli, frames.len())];
             let (w, h) = (
                 f.width() * a.scale as f32 * s,
                 f.height() * a.scale as f32 * s,

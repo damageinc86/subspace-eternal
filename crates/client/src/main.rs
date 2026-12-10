@@ -8,6 +8,7 @@
 // No extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod add_zone;
 mod arena_builder;
 mod art;
 mod banner;
@@ -120,18 +121,35 @@ const SPECTATE_INFO_Y: f32 = 72.0;
 /// The zone crates for the zone list: file name and the crate, or why it
 /// can't be entered. The SVS and Trench Wars crates first.
 fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCrate, String>)> {
-    let mut files: Vec<&String> = lib.crates.keys().collect();
+    // Old text crates and zones of several arenas (Add Zone) together.
+    let mut files: Vec<(&String, bool)> = lib
+        .crates
+        .keys()
+        .map(|f| (f, false))
+        .chain(
+            lib.zone_files
+                .keys()
+                .filter(|f| !lib.crates.contains_key(*f))
+                .map(|f| (f, true)),
+        )
+        // "Remove Zone" took these off the list (their files stay).
+        .filter(|(f, _)| !lib.removed.contains(*f))
+        .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
         "trench" => 1,
         _ => 2,
     };
-    files.sort_by_key(|f| (rank(f), f.to_string()));
+    files.sort_by_key(|(f, _)| (rank(f), f.to_string()));
     files
         .into_iter()
-        .map(|f| {
-            let c = zonecrate::parse(&lib.crates[f])
-                .and_then(|c| zonecrate::check(&c, lib).map(|()| c));
+        .map(|(f, zip)| {
+            let c = if zip {
+                zonecrate::read_zone(&lib.zone_files[f])
+            } else {
+                zonecrate::parse(&lib.crates[f])
+            }
+            .and_then(|c| zonecrate::check(&c, lib).map(|()| c));
             (f.clone(), c)
         })
         .collect()
@@ -141,12 +159,17 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
 fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec<ui::ZoneEntry> {
     zones
         .iter()
-        .map(|(file, c)| match c {
-            Ok(c) => ui::ZoneEntry::ok(&c.name),
-            Err(e) => ui::ZoneEntry {
-                name: file.clone(),
-                problem: Some(e.clone()),
-            },
+        .map(|(file, c)| {
+            let mut e = match c {
+                Ok(c) => ui::ZoneEntry::ok(&c.name),
+                Err(e) => ui::ZoneEntry {
+                    name: file.clone(),
+                    problem: Some(e.clone()),
+                    removable: false,
+                },
+            };
+            e.removable = !zonecrate::BUILTIN_ARENAS.iter().any(|(k, _)| k == file);
+            e
         })
         .collect()
 }
@@ -155,13 +178,18 @@ fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec
 fn new_game(
     zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
     zone: usize,
+    arena: usize,
     lib: &library::Library,
     kind: ShipKind,
     start: Option<(i64, i64)>,
 ) -> Game {
     let built = zones.get(zone).and_then(|(file, c)| {
         let c = c.as_ref().ok()?;
-        Some(Game::from_crate(file, c, lib, kind, start))
+        Some(if c.arenas.is_empty() {
+            Game::from_crate(file, c, lib, kind, start)
+        } else {
+            Game::from_zone_arena(file, c, arena, lib, kind)
+        })
     });
     let mut game = match built {
         Some(Ok(g)) => g,
@@ -216,8 +244,11 @@ fn new_game(
         }
     }
     freeze_log::event(format_args!(
-        "game started zone={} ship={:?} bots_in_lineup={} players={}",
+        "game started zone={} arena={} ship={:?} bots_in_lineup={} players={}",
         zones.get(zone).map_or("built-in", |z| z.0.as_str()),
+        game.zone_arenas
+            .as_ref()
+            .map_or("-", |z| z.zone.arenas[z.current].name.as_str()),
         kind,
         game.bots.lineup.bots.len(),
         game.world.players.len(),
@@ -333,6 +364,15 @@ async fn main() {
         .ok()
         .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<Editor> = None;
+    // Zones > Add Zone's window (hangar or game). SSR_ADD_ZONE=1 opens it
+    // at start; SSR_ADD_ZONE=demo with a zone half made (screenshots).
+    let mut add_zone: Option<add_zone::AddZone> = std::env::var("SSR_ADD_ZONE").ok().map(|v| {
+        let mut z = add_zone::AddZone::new(&bot_files::program_dir());
+        if v == "demo" {
+            z.demo();
+        }
+        z
+    });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
     let mut arena_picker: Option<arena_builder::picker::Picker> =
@@ -384,8 +424,11 @@ async fn main() {
         .filter(|&i| i < zones.len())
         .unwrap_or(0);
     let _ = map;
-    let mut game = new_game(&zones, zone_index, &library, kind, dev.start);
-    if let Some((_, c)) = &game.zone {
+    let mut game = new_game(&zones, zone_index, 0, &library, kind, dev.start);
+    // The zone's tileset (a pack arena carries its own map).
+    if let Some(start) = &game.carried {
+        tiles_tex = texture(&art::tileset_for(&start.map));
+    } else if let Some((_, c)) = &game.zone {
         tiles_tex = texture(&art::tileset_for(&library.maps[&c.map]));
     }
     game.bot_notices
@@ -398,11 +441,7 @@ async fn main() {
     );
     menu.state.zones = zone_entries(&zones);
     let mut chat = chat::Chat::default();
-    chat.add(
-        chat::Kind::Arena,
-        "",
-        "Welcome to Subspace Reborn! Press Esc for the menus; type to chat.",
-    );
+
     // Developer options for screenshots: SSR_CHAT="line|line" sends lines,
     // SSR_TYPING="text" leaves text on the input line.
     for line in std::env::var("SSR_CHAT")
@@ -494,6 +533,13 @@ async fn main() {
             Screen::Hangar(Box::new(h))
         }
     };
+    // Starting straight in a zone (developer options): its greeting.
+    // Otherwise each zone greets when it's entered.
+    if matches!(screen, Screen::Playing) && ship_editor.is_none() {
+        if let Some(w) = welcome_for(&zones, zone_index) {
+            chat.add(chat::Kind::Arena, "", w);
+        }
+    }
     menu.open = dev.menu;
     // SSR_HANGAR_BAR=1 opens the hangar bar's Zones menu (screenshots).
     if std::env::var("SSR_HANGAR_BAR").is_ok() {
@@ -563,7 +609,31 @@ async fn main() {
         let keyboard = controls::Keyboard::now();
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
+        // Add Zone has the keyboard and mouse while open: input it first
+        // (a zone written opens the Zones list with it chosen).
+        let add_zone_was_open = add_zone.is_some();
+        if let Some(z) = &mut add_zone {
+            match add_zone_input(z, &keyboard) {
+                Some(add_zone::Done::Close) => add_zone = None,
+                Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
+                    add_zone = None;
+                    freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
+                    // On the list (again), even if it was removed before.
+                    if let Err(e) = library::set_removed(&bot_files::program_dir(), &key, false) {
+                        freeze_log::event(format_args!("ERROR {e}"));
+                    }
+                    library = library::Library::load().0;
+                    zones = zone_crates(&library);
+                    // The zone we're in may have moved in the list.
+                    zone_index = zone_index_of(&zones, &game, zone_index);
+                    menu.state.zones = zone_entries(&zones);
+                    show_new_zone(&mut menu.state, &zones, &key);
+                }
+                None => {}
+            }
+        }
         let settings_was_open = settings.open
+            || add_zone_was_open
             || banner_was_open
             || shipset.open
             || graphics_pack.open
@@ -639,6 +709,9 @@ async fn main() {
             // Left/Right on a Settings window reached by arrowing along
             // the bar: it closed itself; the bar moves on below.
             bar_step = settings.bar_step.take();
+            actions = controls::Actions::default();
+        } else if add_zone_was_open {
+            // Add Zone is typing: no flying, firing or macros.
             actions = controls::Actions::default();
         } else if !menu.selectable() && matches!(screen, Screen::Playing) {
             run_macros(&options, &keyboard, &mut chat);
@@ -931,6 +1004,18 @@ async fn main() {
                             ed.show_problems(&problems);
                             bot_editor = Some(ed);
                         }
+                        Some(hangar::HangarEvent::RemoveZone(i)) => {
+                            remove_zone(i, &zones);
+                            library = library::Library::load().0;
+                            zones = zone_crates(&library);
+                            zone_index = zone_index.min(zones.len().saturating_sub(1));
+                            menu.state.zones = zone_entries(&zones);
+                            menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                        }
+                        Some(hangar::HangarEvent::AddZone) => {
+                            freeze_log::event("Add Zone opened");
+                            add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
+                        }
                         Some(hangar::HangarEvent::OpenArenaBuilder) => {
                             arena_picker = Some(arena_builder::picker::Picker::new(
                                 &bot_files::program_dir(),
@@ -971,6 +1056,9 @@ async fn main() {
                     if let Some(p) = &mut arena_picker {
                         p.draw(&menu.font);
                     }
+                    if let Some(z) = &mut add_zone {
+                        z.draw(&menu.font);
+                    }
                 }
                 Screen::Joining(j, behind) => {
                     sounds.hold(sound::Sfx::Reverse, false);
@@ -985,6 +1073,9 @@ async fn main() {
                     if j.update(ticks) {
                         zone_index = j.zone();
                         ship_editor = None;
+                        // Each arena loads its own pictures (two arenas'
+                        // packs may share a name).
+                        hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
                         game = match (j.ship_settings_file(), arena_start) {
                             (_, Some(start)) => match Game::arena(&start, j.ship()) {
@@ -1000,7 +1091,14 @@ async fn main() {
                                 }
                                 Err(e) => {
                                     freeze_log::event(format_args!("ERROR arena builder: {e}"));
-                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                    new_game(
+                                        &zones,
+                                        zone_index,
+                                        j.arena_index(),
+                                        &library,
+                                        j.ship(),
+                                        None,
+                                    )
                                 }
                             },
                             (Some((name, file)), None) => match ship_editor::sets::read(file) {
@@ -1018,14 +1116,32 @@ async fn main() {
                                 }
                                 Err(e) => {
                                     freeze_log::event(format_args!("ERROR {e}"));
-                                    new_game(&zones, zone_index, &library, j.ship(), None)
+                                    new_game(
+                                        &zones,
+                                        zone_index,
+                                        j.arena_index(),
+                                        &library,
+                                        j.ship(),
+                                        None,
+                                    )
                                 }
                             },
-                            (None, None) => new_game(&zones, zone_index, &library, j.ship(), None),
+                            (None, None) => new_game(
+                                &zones,
+                                zone_index,
+                                j.arena_index(),
+                                &library,
+                                j.ship(),
+                                None,
+                            ),
                         };
                         // The zone's own tileset and radar picture (the
                         // editor's arena carries its own tileset).
                         let bytes = match &game.zone {
+                            // A pack arena of a zone carries its own map.
+                            _ if game.carried.is_some() => {
+                                game.carried.as_ref().map_or(MAP_BYTES, |c| &c.map[..])
+                            }
                             _ if matches!(ship_editor, Some(Editor::Ship(_))) => {
                                 ship_editor::arena_map::BYTES
                             }
@@ -1047,6 +1163,13 @@ async fn main() {
                             ui::BarMode::Game
                         });
                         next = Some(Screen::Playing);
+                        // The built-in zones greet; the player's own zones
+                        // say nothing until they set a welcome message.
+                        if ship_editor.is_none() {
+                            if let Some(w) = welcome_for(&zones, zone_index) {
+                                chat.add(chat::Kind::Arena, "", w);
+                            }
+                        }
                         sounds.hold(sound::Sfx::Thrust, false);
                     }
                     view::ui_layer();
@@ -1117,6 +1240,9 @@ async fn main() {
         {
             None
         } else {
+            // The Arenas list: this zone's arenas (a zone of several).
+            menu.state.arenas = arena_rows(&game);
+            menu.state.arena_here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
             menu.update(menu_keys)
         };
         // Left/Right move along the open menu bar instead of turning.
@@ -1138,7 +1264,7 @@ async fn main() {
         }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
-                let blocked = menu.selectable() || settings.open;
+                let blocked = menu.selectable() || settings.open || add_zone_was_open;
                 let action = match ed {
                     Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
                     Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),
@@ -1191,6 +1317,29 @@ async fn main() {
                 sounds.hold(sound::Sfx::Thrust, false);
                 screen = Screen::Joining(join::Join::local(game.kind(), zone), None);
             }
+            // An arena of this zone (Arenas menu): leave this one, enter it
+            // from a fresh start, as Continuum does.
+            Some(ui::Action::EnterArena(arena)) => {
+                let file = game.zone_arenas.as_ref().map_or("?", |z| z.file.as_str());
+                freeze_log::event(format_args!("entering arena {arena} of zone {file}"));
+                sounds.hold(sound::Sfx::Thrust, false);
+                screen = Screen::Joining(
+                    join::Join::local_arena(game.kind(), zone_index, arena),
+                    None,
+                );
+            }
+            Some(ui::Action::RemoveZone(i)) => {
+                remove_zone(i, &zones);
+                library = library::Library::load().0;
+                zones = zone_crates(&library);
+                zone_index = zone_index_of(&zones, &game, zone_index);
+                menu.state.zones = zone_entries(&zones);
+                menu.state.zone_line = menu.state.zone_line.min(zones.len());
+            }
+            Some(ui::Action::AddZone) => {
+                freeze_log::event("Add Zone opened");
+                add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
+            }
             Some(ui::Action::OpenLocalVs) => {}
             None => {}
         }
@@ -1214,6 +1363,7 @@ async fn main() {
                 &mut options,
                 &mut screen,
                 &menu.state.zones,
+                zone_index,
             );
         }
 
@@ -1275,15 +1425,14 @@ async fn main() {
         if hud_pictures.name != game.mode_info.graphics {
             hud_pictures = hud_graphics::HudGraphics::none();
             if let Some(name) = game.mode_info.graphics.clone() {
-                let carried = match &ship_editor {
-                    Some(Editor::Arena(a)) => a
-                        .start
-                        .graphics
-                        .as_ref()
-                        .filter(|(n, _)| *n == name)
-                        .map(|(_, p)| p),
-                    _ => None,
+                let start = match &ship_editor {
+                    Some(Editor::Arena(a)) => Some(&a.start),
+                    _ => game.carried.as_deref(),
                 };
+                let carried = start
+                    .and_then(|s| s.graphics.as_ref())
+                    .filter(|(n, _)| *n == name)
+                    .map(|(_, p)| p);
                 match carried.map_or_else(|| library.pack(&name), Ok) {
                     Ok(files) => {
                         let (g, notices) = hud_graphics::HudGraphics::new(&name, files);
@@ -1553,6 +1702,9 @@ async fn main() {
             );
         }
         banner.draw(&menu.font);
+        if let Some(z) = &mut add_zone {
+            z.draw(&menu.font);
+        }
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);
@@ -1852,6 +2004,33 @@ fn arena_picker_input(
         let (x, y) = view::ui_mouse();
         if let Some(hit) = p.hit(x, y) {
             return p.choose(hit);
+        }
+    }
+    None
+}
+
+/// Keys, clicks and the wheel for the Add Zone window.
+fn add_zone_input(z: &mut add_zone::AddZone, kb: &controls::Keyboard) -> Option<add_zone::Done> {
+    use options::KeyState;
+    let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
+    let mut keys = add_zone::Keys::default();
+    while let Some(c) = get_char_pressed() {
+        keys.text.push(c);
+    }
+    keys.backspace = pressed(KeyCode::Backspace);
+    keys.enter = pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter);
+    keys.esc = pressed(KeyCode::Escape);
+    if let Some(d) = z.keys(&keys) {
+        return Some(d);
+    }
+    let wheel = mouse_wheel().1;
+    if wheel != 0.0 {
+        z.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
+    }
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (x, y) = view::ui_mouse();
+        if let Some(hit) = z.hit(x, y) {
+            return z.click(hit);
         }
     }
     None
@@ -2168,6 +2347,7 @@ fn apply_command(
     options: &mut options::Options,
     screen: &mut Screen,
     zones: &[ui::ZoneEntry],
+    zone_index: usize,
 ) {
     use commands::Effect as E;
     let say = |chat: &mut chat::Chat, t: &str| chat.add(chat::Kind::Arena, "", t);
@@ -2214,9 +2394,19 @@ fn apply_command(
                 Err(e) => say(chat, &format!("Could not log: {e}")),
             }
         }
+        E::ListZones if game.zone_arenas.is_some() => say(chat, &arena_list_text(game)),
         E::ListZones => say(chat, &zone_list_text(zones)),
-        E::GoZone(name) => match find_zone(zones, &name) {
-            Some(i) => *screen = Screen::Joining(join::Join::local(game.kind(), i), None),
+        E::GoZone(name) => match go_target(game, zones, &name) {
+            Some(GoTo::Arena(i)) => {
+                *screen = Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None)
+            }
+            Some(GoTo::Zone(i)) => {
+                *screen = Screen::Joining(join::Join::local(game.kind(), i), None)
+            }
+            None if name.trim().is_empty() => say(chat, &zone_list_text(zones)),
+            None if game.zone_arenas.is_some() => {
+                say(chat, &format!("No arena or Local Zone called {name}."))
+            }
             None => say(chat, &format!("No Local Zone called {name}.")),
         },
         E::SaveMacros | E::LoadMacros => {
@@ -2224,6 +2414,106 @@ fn apply_command(
             say(chat, "Macros are kept in your settings (Settings, Macros).");
         }
     }
+}
+
+/// Where the zone `game` is in sits in a reloaded zone list (its file
+/// name); `old` if it can't be found (the built-in test zone).
+fn zone_index_of(
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    game: &Game,
+    old: usize,
+) -> usize {
+    let file = match (&game.zone_arenas, &game.zone) {
+        (Some(z), _) => Some(z.file.as_str()),
+        (None, Some((f, _))) => Some(f.as_str()),
+        _ => None,
+    };
+    file.and_then(|f| zones.iter().position(|(k, _)| k == f))
+        .unwrap_or_else(|| old.min(zones.len().saturating_sub(1)))
+}
+
+/// The built-in zones' greeting (owner, 2026-12-09).
+const WELCOME: &str = "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat.";
+
+/// The greeting on entering zone `i`: the built-in zones greet; zones the
+/// player made say nothing until they set a welcome message (a setting
+/// still to come, owner 2026-12-09).
+fn welcome_for(
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    i: usize,
+) -> Option<&'static str> {
+    let (key, _) = zones.get(i)?;
+    zonecrate::BUILTIN_ARENAS
+        .iter()
+        .any(|(k, _)| k == key)
+        .then_some(WELCOME)
+}
+
+/// "Remove Zone" answered Yes: take zone `i` off the list (its file
+/// stays; Add Zone can put it back).
+fn remove_zone(i: usize, zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) {
+    let Some((key, _)) = zones.get(i) else {
+        return;
+    };
+    match library::set_removed(&bot_files::program_dir(), key, true) {
+        Ok(()) => freeze_log::event(format_args!("zone {key} taken off the list")),
+        Err(e) => freeze_log::event(format_args!("ERROR {e}")),
+    }
+}
+
+/// After Add Zone exported zone `key`: the Zones list opens with it
+/// chosen (owner, 2026-12-09).
+fn show_new_zone(
+    bar: &mut ui::BarState,
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    key: &str,
+) {
+    if let Some(i) = zones.iter().position(|(f, _)| f == key) {
+        bar.show_zone(i);
+    }
+}
+
+/// `?arena` in a zone of several arenas: its arenas, the main one first,
+/// each with how many players are in it (only ours runs: the others 0).
+fn arena_list_text(game: &Game) -> String {
+    let names: Vec<String> = arena_rows(game)
+        .iter()
+        .map(|a| format!("{} ({})", a.name, a.count))
+        .collect();
+    format!("Arenas: {}", names.join(", "))
+}
+
+/// The Arenas list's lines: this zone's arenas and how many players are
+/// in each (only ours runs in single player: the others 0).
+fn arena_rows(game: &Game) -> Vec<ui::ArenaRow> {
+    let here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
+    let n = game.world.players.len() as u32;
+    game.arena_names()
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| ui::ArenaRow {
+            name,
+            count: if i == here { n } else { 0 },
+        })
+        .collect()
+}
+
+/// Where `?go NAME` goes: an arena of this zone first, else a Local Zone.
+#[derive(Debug, PartialEq, Eq)]
+enum GoTo {
+    Arena(usize),
+    Zone(usize),
+}
+
+fn go_target(game: &Game, zones: &[ui::ZoneEntry], name: &str) -> Option<GoTo> {
+    // `?go` alone: the main arena (owner, 2026-12-09); outside a zone of
+    // arenas it lists the zones.
+    if name.trim().is_empty() {
+        return game.zone_arenas.as_ref().map(|_| GoTo::Arena(0));
+    }
+    game.find_arena(name)
+        .map(GoTo::Arena)
+        .or_else(|| find_zone(zones, name).map(GoTo::Zone))
 }
 
 /// `?arena`: the Local Zones.
@@ -3108,6 +3398,125 @@ mod tests {
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
         assert_eq!(find_zone(&zones, "nowhere"), None);
+    }
+
+    fn zone_lib() -> library::Library {
+        use zonecrate::{write_zone, ArenaSource, ZoneArena};
+        let mut lib = library::Library::builtin();
+        let arenas = [
+            ZoneArena {
+                name: "SVS".into(),
+                source: ArenaSource::Builtin("svs".into()),
+            },
+            ZoneArena {
+                name: "Mine".into(),
+                source: ArenaSource::Pack(arena_builder::pack::sample_bytes("Mine")),
+            },
+        ];
+        lib.zone_files
+            .insert("aaa".into(), write_zone("All mine", &arenas));
+        lib
+    }
+
+    fn plain_game(lib: &library::Library) -> Game {
+        new_game(&zone_crates(lib), 0, 0, lib, ShipKind::Warbird, None)
+    }
+
+    #[test]
+    fn only_built_in_zones_greet() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        assert_eq!(welcome_for(&zones, 0), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 1), Some(WELCOME));
+        assert_eq!(welcome_for(&zones, 2), None, "a zone the player made");
+        assert_eq!(welcome_for(&zones, 9), None);
+        assert_eq!(
+            WELCOME,
+            "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat."
+        );
+    }
+
+    #[test]
+    fn removed_zones_leave_the_list() {
+        let mut lib = zone_lib();
+        lib.removed.insert("aaa".into());
+        let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
+        assert_eq!(names, ["svs", "trench"]);
+        let entries = zone_entries(&zone_crates(&zone_lib()));
+        assert_eq!(
+            entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
+            [false, false, true],
+            "the built-in zones always stay"
+        );
+    }
+
+    #[test]
+    fn the_zone_list_holds_zones_of_several_arenas() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(names, ["svs", "trench", "aaa"]);
+        let c = zones[2].1.as_ref().unwrap();
+        assert_eq!(c.arenas.len(), 2);
+        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        assert_eq!(g.zone_arenas.as_ref().unwrap().current, 1);
+    }
+
+    #[test]
+    fn export_highlights_the_new_zone() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let mut bar = ui::BarState::new(ui::BarMode::Game);
+        bar.zones = zone_entries(&zones);
+        show_new_zone(&mut bar, &zones, "aaa");
+        assert_eq!(bar.open, Some(ui::Menu::Zones));
+        assert!(bar.zones_open);
+        assert_eq!(
+            bar.zone_line, 3,
+            "the group line, SVS, Trench Wars, then it"
+        );
+        assert!(bar.visible_zone_rows().contains(&3));
+    }
+
+    #[test]
+    fn the_zone_we_are_in_is_found_again_after_a_reload() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let mut lib2 = zone_lib();
+        lib2.zone_files
+            .insert("aa0".into(), lib2.zone_files["aaa"].clone());
+        let reloaded = zone_crates(&lib2);
+        assert_eq!(reloaded[2].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 2), 3);
+        let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
+        assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
+    }
+
+    #[test]
+    fn arena_list_and_go_in_a_zone_of_arenas() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let entries = zone_entries(&zones);
+        let g = new_game(&zones, 2, 0, &lib, ShipKind::Warbird, None);
+        let n = g.world.players.len();
+        assert_eq!(arena_list_text(&g), format!("Arenas: svs ({n}), mine (0)"));
+        assert_eq!(go_target(&g, &entries, "mine"), Some(GoTo::Arena(1)));
+        assert_eq!(go_target(&g, &entries, "trench"), Some(GoTo::Zone(1)));
+        assert_eq!(go_target(&g, &entries, "nowhere"), None);
+        // ?go alone: back to the main arena (owner, 2026-12-09).
+        assert_eq!(go_target(&g, &entries, ""), Some(GoTo::Arena(0)));
+        assert_eq!(
+            go_target(&plain_game(&lib), &entries, ""),
+            None,
+            "lists zones"
+        );
+        let plain = new_game(&zones, 0, 0, &lib, ShipKind::Warbird, None);
+        assert_eq!(
+            go_target(&plain, &entries, "mine"),
+            Some(GoTo::Zone(2)),
+            "no arenas here: the zone \"All mine\""
+        );
     }
 
     #[test]

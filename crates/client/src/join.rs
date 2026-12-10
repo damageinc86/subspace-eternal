@@ -37,6 +37,8 @@ pub struct Join {
     ship_settings: Option<(String, std::path::PathBuf)>,
     /// Going into the arena builder with this (Engineering > Arena builder).
     arena: Option<Box<crate::arena_builder::Start>>,
+    /// Which arena of a zone of several arenas (0: the main arena).
+    arena_index: usize,
 }
 
 impl Join {
@@ -52,7 +54,21 @@ impl Join {
             puff_cooldown: 0,
             ship_settings: None,
             arena: None,
+            arena_index: 0,
         }
+    }
+
+    /// Joining arena `arena` of zone `zone` (a zone of several arenas).
+    pub fn local_arena(ship: ShipKind, zone: usize, arena: usize) -> Self {
+        Self {
+            arena_index: arena,
+            ..Self::local(ship, zone)
+        }
+    }
+
+    /// Which arena of the zone this joins.
+    pub fn arena_index(&self) -> usize {
+        self.arena_index
     }
 
     /// Going to the ship settings editor's preview arena for set `name`.

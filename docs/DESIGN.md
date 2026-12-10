@@ -680,7 +680,7 @@ Windows PC is linked through the desktop app, with a command line there.
 CI artifacts can't be fetched from it (GitHub's artifact storage is
 blocked and needs a sign-in), but **release downloads work**: the owner
 publishes a release, then Claude downloads
-`subspace-reborn-vX-windows-x86_64.zip` from the release into the owner's
+`subspace-eternal-vX-windows-x86_64.zip` (named `subspace-reborn-...` before 2026-12-09) from the release into the owner's
 `Documents\subspace-eternal` folder and unzips it there.
 
 **Test builds without a release (2026-11-28):** every push to `main`
@@ -1383,6 +1383,53 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
   its left (nullspace `RenderTimedIndicator`). When it runs out your flags
   drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
   N-1 (owner tested `CarryFlags=1` for unlimited).
+
+## Add Zone and zones of several arenas (owner, 2026-12-09; `client/src/add_zone/`)
+
+Spec: `docs/superpowers/specs/2026-12-09-add-zone-design.md`.
+- "Add Zone": clickable text right of "- Local Zones" in the Zones menu
+  (local zones only; online zones come later with a directory-server
+  section and "Download zones"). Opens the Add Zone window (hangar or
+  game): zone name (left); "Main arena" with SVS, Trench Wars, "Load
+  .arena pack", then "Select subarenas" with the same, then the subarenas
+  (middle); the packs of `arenas\`, folder by folder (right). Each filled
+  line has "Replace arena" and "Remove arena". "Export zone .crate file"
+  asks for a file name; the zone shows chosen in Local Zones at once.
+- The `.crate` is self-contained (a zip: `zone.txt` + `arenas/NAME.arena`
+  copies; built-ins by name, `builtin:svs`). Old text crates are unchanged.
+  Never overwrites a crate; names unique in a zone.
+- In such a zone the Arenas menu lists its arenas (main first, counts:
+  your arena counts you + bots, the others 0); choosing one or `?go NAME`
+  enters it from a fresh start (Continuum); `?arena` lists them. Built-in
+  arenas bring their bots; packs play as in the arena builder. Saving bot
+  lineups isn't available in these zones yet.
+- Arena names follow Continuum (owner, 2026-12-09): all lowercase, no
+  spaces. A pack "Flag Rush" is arena "flagrush"; the built-ins are "svs"
+  and "trench". Older zone files show their names the new way.
+- `?go` alone returns to the main arena (owner, 2026-12-09); outside a
+  zone of arenas it lists the Local Zones.
+- Packs are read when their folder is opened (not when the window
+  opens), and again when picked. The Arenas list opens on the arena you're
+  in. File names Windows keeps for devices (CON, NUL, COM1...) are refused
+  (zone and mode names).
+- **Remove Zone** (owner, 2026-12-09): red text right of "Add Zone"
+  while a zone the player made is chosen. It asks "Are you sure you want
+  to remove this zone from your list? (.crate file remains in
+  directory)"; Yes (Enter) takes it off the list (`crates/removed.txt`),
+  the file stays. The built-in zones (SVS, Trench Wars) can never be
+  removed: they are examples of SubSpace/Continuum's core game modes.
+- The Add Zone window's left column (owner, 2026-12-09): "Existing Zone
+  Crate files" (the zone files in `crates\`) on top; clicking one loads
+  its name and arenas to change them (exporting under its own name then
+  replaces that file; other names are still never overwritten);
+  "Redeploy" puts it back on Local Zones unchanged. Below: "Add Zone",
+  then "Zone name" and the name being typed. Exporting or redeploying a
+  removed zone puts it back on the list.
+- Welcome message (owner, 2026-12-09): the built-in zones greet with
+  "Welcome to Subspace: Eternal! Press Esc for the menus; type to chat."
+  each time they're entered; zones the player made say nothing until
+  they set a welcome message (a setting still to come).
+- `SSR_ADD_ZONE=1` / `=demo` opens the window (screenshots).
 
 ## Mouse wheel in every menu (owner, 2026-12-09)
 

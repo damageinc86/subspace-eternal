@@ -34,7 +34,8 @@ station "Deployment" 1190 860 230 220 1300 965
 # not in it: put them in the `hangar` folder next to the program (missing
 # ones are simply not drawn). Backdrop: solid, brightness in percent;
 # animations: opacity in percent, then frames a second (owner: Neptune
-# 25% slower than 10, nebula 20% slower than 8).
+# 25% slower than 10, nebula 20% slower than 8; then both 15% slower,
+# owner 2026-12-09: 7.5 -> 6.375, 6.4 -> 5.44).
 backdrop "backdrop.png" 50                 # blue_purple, under the stars
-anim "neptune" 210 210 2 45 7.5            # upper left (Pixel Space: neptune_001)
-anim "nebula" 1735 540 3 45 6.4            # right, middle (Pixel Space: filament_nebula)
+anim "neptune" 210 210 2 45 6.375           # upper left (Pixel Space: neptune_001)
+anim "nebula" 1735 540 3 45 5.44           # right, middle (Pixel Space: filament_nebula)

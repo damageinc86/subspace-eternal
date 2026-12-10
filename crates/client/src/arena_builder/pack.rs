@@ -77,10 +77,16 @@ pub fn write(path: &Path, p: &ArenaPack) -> Result<(), String> {
 }
 
 /// Read the pack at `path`.
+#[cfg(test)]
 pub fn read(path: &Path) -> Result<ArenaPack, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-    let entries = super::zip::read(&bytes)?;
+    read_bytes(&bytes)
+}
+
+/// Read a pack from its file's bytes (a pack copied into a zone crate).
+pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
+    let entries = super::zip::read(bytes)?;
     let get = |name: &str| {
         entries
             .iter()
@@ -162,6 +168,81 @@ pub fn list(base: &Path) -> Vec<PackEntry> {
     out
 }
 
+/// A folder in `arenas\` holding packs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackFolder {
+    pub name: String,
+    pub packs: Vec<PackEntry>,
+}
+
+/// Every folder in `arenas\` holding at least one `.arena` file, with all
+/// the packs in it (the arena builder's one-pack folders and folders the
+/// player fills with several). Folders and packs sorted by name.
+pub fn folders(base: &Path) -> Vec<PackFolder> {
+    let Ok(rd) = std::fs::read_dir(arenas_dir(base)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PackFolder> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let mut packs: Vec<PackEntry> = std::fs::read_dir(e.path())
+                .ok()?
+                .flatten()
+                .map(|f| f.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("arena"))
+                })
+                .map(|path| PackEntry {
+                    name: path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    problem: None,
+                    path,
+                })
+                .collect();
+            if packs.is_empty() {
+                return None;
+            }
+            packs.sort_by_key(|p| p.name.to_lowercase());
+            Some(PackFolder {
+                name: e.file_name().to_string_lossy().into_owned(),
+                packs,
+            })
+        })
+        .collect();
+    out.sort_by_key(|f| f.name.to_lowercase());
+    out
+}
+
+/// Read every pack of `f` and note why any can't be played.
+pub fn check_packs(f: &mut PackFolder) {
+    for p in &mut f.packs {
+        p.problem = super::start_from_pack(&p.path).err();
+    }
+}
+
+/// A pack the game can play (the SVS map and settings, the VIE flags
+/// mode), as a `.arena` file's bytes, named `name`.
+#[cfg(test)]
+pub fn sample_bytes(name: &str) -> Vec<u8> {
+    let p = ArenaPack {
+        name: name.into(),
+        settings_name: "svs.conf".into(),
+        settings: crate::ship_editor::sets::templates()[0].1.into(),
+        map_name: "svs.lvl".into(),
+        map: include_bytes!("../../../../assets/maps/svs.lvl").to_vec(),
+        mode_name: "vie-flags.mode".into(),
+        mode: include_str!("../../../../assets/modes/vie-flags.mode").into(),
+        graphics: None,
+        from: Default::default(),
+    };
+    super::zip::write(&files(&p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +275,48 @@ mod tests {
                 "VIE turf (built in)".into(),
             ],
         }
+    }
+
+    #[test]
+    fn read_bytes_reads_what_write_wrote() {
+        let d = scratch("bytes");
+        let path = path_for(&d, "b");
+        write(&path, &sample("b")).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(read_bytes(&bytes).unwrap(), sample("b"));
+        assert!(read_bytes(b"junk").is_err());
+    }
+
+    #[test]
+    fn folders_list_every_pack_in_each_folder() {
+        let d = scratch("folders");
+        let good = sample_bytes("a");
+        std::fs::create_dir_all(d.join("arenas/mine")).unwrap();
+        std::fs::write(d.join("arenas/mine/b.arena"), &good).unwrap();
+        std::fs::write(d.join("arenas/mine/a.arena"), &good).unwrap();
+        std::fs::write(d.join("arenas/mine/c.arena"), b"junk").unwrap();
+        std::fs::create_dir_all(d.join("arenas/x")).unwrap();
+        std::fs::write(d.join("arenas/x/x.arena"), &good).unwrap();
+        std::fs::create_dir_all(d.join("arenas/empty")).unwrap();
+        std::fs::write(d.join("arenas/empty/notes.txt"), b"hi").unwrap();
+        let f = folders(&d);
+        let names: Vec<(&str, Vec<&str>)> = f
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.packs.iter().map(|p| p.name.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(names, [("mine", vec!["a", "b", "c"]), ("x", vec!["x"])]);
+        // Read only when asked (a folder opened), so listing is quick.
+        assert!(f[0].packs.iter().all(|p| p.problem.is_none()));
+        let mut mine = f[0].clone();
+        check_packs(&mut mine);
+        let probs: Vec<bool> = mine.packs.iter().map(|p| p.problem.is_some()).collect();
+        assert_eq!(probs, [false, false, true]);
+        assert!(folders(&d.join("nowhere")).is_empty());
     }
 
     #[test]

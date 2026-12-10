@@ -47,7 +47,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          dir="subspace-reborn-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          dir="subspace-eternal-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir "$dir"
           for b in subspace-reborn subspace-server subspace-directory; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
@@ -60,7 +60,7 @@ jobs:
           fi
       - uses: softprops/action-gh-release@v2
         with:
-          files: subspace-reborn-*.zip
+          files: subspace-eternal-*.zip
           body: |
             Test build for Windows. Download the zip, unzip it, and run `subspace-reborn`.
             Arrow keys fly, Shift is the afterburner, Esc then 1-9 changes ship, and typing chats.

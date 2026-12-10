@@ -463,7 +463,7 @@ great"; waiting to hear whether NVIDIA recording works in fullscreen now.
 
 Delivery routine that works (desktop app, Windows PC linked): push to
 `main`, CI green, owner publishes a release `v0.0.N`, then on the PC's
-command line download `subspace-reborn-v0.0.N-windows-x86_64.zip` (repo now
+command line download `subspace-eternal-v0.0.N-windows-x86_64.zip` (was `subspace-reborn-...` before 2026-12-09) (repo now
 `damageinc86/subspace-eternum`) from the
 release into the folder, unzip, and copy `settings.cfg` from the newest
 older version folder. Bump `Cargo.toml` before each release.
@@ -1162,3 +1162,24 @@ Open questions:
   arena builder window 75 % of the screen.
 - Next: whatever the owner picks; open ideas: King of the Hill as a
   module, ASSS-style modules on the server, bots for arenas.
+
+## 2026-12-09 (night) — Add Zone (branch `add-zone`, from `arena-builder`)
+
+- Designed with the owner (spec and plan in `docs/superpowers/`), built:
+  packs read from bytes and pack folders; zip zone crates of several
+  arenas; playing a zone's arenas; joining arenas, `?go`/`?arena`; the
+  menu bar's "Add Zone" text and Arenas list; the Add Zone window.
+  Checked on a virtual screen (window empty and half made; Arenas list;
+  `?go duel` entered the pack arena).
+- Next: the owner tries a test build. Later: bots for pack arenas, editing
+  an exported zone, online zones.
+- Follow-ups (owner): `?go` alone = main arena; arena names lowercase
+  without spaces; all review minors fixed (device names, scroll clamp,
+  Arenas list on the current arena, packs re-checked when picked and read
+  only when their folder opens, dev start tileset). Open: should the arena
+  builder also make pack names lowercase without spaces?
+- Remove Zone (asks first; file stays) and the Add Zone window's
+  "Existing Zone Crate files" (load to change, or Redeploy); "Add Zone"
+  heading over "Zone name" (DESIGN "Add Zone ...").
+- Remove Zone question window sized to its text; hangar planet and nebula 15% slower (6.375 and 5.44 frames a second; speeds now kept in thousandths).
+- Welcome line "Welcome to Subspace: Eternal! ..." and build zips named subspace-eternal-vX-<platform> (owner, 2026-12-09); the program inside is still subspace-reborn.exe.

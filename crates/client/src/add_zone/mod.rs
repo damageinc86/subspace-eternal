@@ -1,0 +1,1039 @@
+//! "Add Zone" (owner, 2026-12-09): beside Local Zones in the Zones menu, a
+//! window to put a local zone together from arenas: its name (left), one
+//! main arena and any number of subarenas (middle: the built-in arenas or
+//! "Load .arena pack"), the packs of `arenas\` folder by folder (right),
+//! and "Export zone .crate file" at the bottom. The zone file carries its
+//! own copy of every pack (`zonecrate::write_zone`).
+
+mod draw;
+
+use crate::arena_builder::pack::{self, PackFolder};
+use crate::ui::TextColour;
+use crate::zonecrate::{arena_name, ArenaSource, ZoneArena, BUILTIN_ARENAS};
+use std::path::{Path, PathBuf};
+
+/// A filled arena line: the main arena or subarena `n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Main,
+    Sub(usize),
+}
+
+/// What the next arena picked becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Main,
+    NewSub,
+    Replace(Slot),
+}
+
+/// What a click on a piece of text does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// The zone name box (typing goes there).
+    Name,
+    /// Built-in arena `n` of [`BUILTIN_ARENAS`] for `Target`.
+    Builtin(Target, usize),
+    /// "Load .arena pack" (or "Replace arena"): the right column offers
+    /// the packs for `Target`.
+    Browse(Target),
+    Folder(usize),
+    Pack(usize),
+    /// Back from a folder's packs to the folders.
+    Back,
+    Remove(Slot),
+    Export,
+    /// Existing zone file `n`: load it to change its arenas.
+    Existing(usize),
+    /// Existing zone file `n`: back on the Local Zones list as it is.
+    Redeploy(usize),
+}
+
+/// One piece of text on a row (pieces of a row sit left to right).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub text: String,
+    pub colour: TextColour,
+    pub hit: Option<Hit>,
+}
+
+/// A row of a column.
+pub type Row = Vec<Cell>;
+
+/// The window closed: a zone was written (its library key), or nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Done {
+    Exported(String),
+    /// An existing zone file goes back on the list unchanged (its key).
+    Redeploy(String),
+    Close,
+}
+
+/// A zone file already in `crates\` (one Add Zone made).
+#[derive(Clone, Debug)]
+pub struct Existing {
+    /// The file's name without `.crate`, as on disk.
+    pub file: String,
+    pub zone: Result<crate::zonecrate::ZoneCrate, String>,
+}
+
+/// The zone files (zips) in `base`'s `crates\`, by name.
+fn existing(base: &Path) -> Vec<Existing> {
+    let Ok(rd) = std::fs::read_dir(base.join("crates")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Existing> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
+        })
+        .filter_map(|p| {
+            let bytes = std::fs::read(&p).ok()?;
+            let file = p.file_stem()?.to_string_lossy().into_owned();
+            crate::zonecrate::is_zip(&bytes).then(|| Existing {
+                file,
+                zone: crate::zonecrate::read_zone(&bytes),
+            })
+        })
+        .collect();
+    out.sort_by_key(|e| e.file.to_lowercase());
+    out
+}
+
+/// The keys of one frame.
+#[derive(Clone, Debug, Default)]
+pub struct Keys {
+    pub text: Vec<char>,
+    pub backspace: bool,
+    pub enter: bool,
+    pub esc: bool,
+}
+
+pub struct AddZone {
+    base: PathBuf,
+    pub existing: Vec<Existing>,
+    /// The zone file loaded for changing (exporting may replace it).
+    pub editing: Option<String>,
+    pub name: String,
+    pub main: Option<ZoneArena>,
+    pub subs: Vec<ZoneArena>,
+    pub target: Option<Target>,
+    folders: Vec<PackFolder>,
+    /// The folder whose packs the right column shows.
+    pub folder: Option<usize>,
+    /// Typing the zone file's name (Export); Enter writes it.
+    pub prompt: Option<String>,
+    /// The last thing to tell the player (a refusal, a problem).
+    pub message: Option<String>,
+    /// First row shown in each column, and how many rows fit (the drawing
+    /// sets it).
+    scroll: [usize; 3],
+    pub rows_visible: usize,
+    /// Window size (drawing).
+    size: (f32, f32),
+}
+
+/// Longest zone name.
+const NAME_MAX: usize = 40;
+
+fn cell(text: impl Into<String>, colour: TextColour, hit: Option<Hit>) -> Cell {
+    Cell {
+        text: text.into(),
+        colour,
+        hit,
+    }
+}
+
+impl AddZone {
+    /// The window, with the packs in `base`'s `arenas\` folder.
+    pub fn new(base: &Path) -> Self {
+        Self {
+            base: base.to_owned(),
+            existing: existing(base),
+            editing: None,
+            name: String::new(),
+            main: None,
+            subs: Vec::new(),
+            target: None,
+            folders: pack::folders(base),
+            folder: None,
+            prompt: None,
+            message: None,
+            scroll: [0; 3],
+            rows_visible: 10,
+            size: (600.0, 340.0),
+        }
+    }
+
+    fn arena_at(&self, s: Slot) -> Option<&ZoneArena> {
+        match s {
+            Slot::Main => self.main.as_ref(),
+            Slot::Sub(i) => self.subs.get(i),
+        }
+    }
+
+    /// Put `a` where `target` says; a name another line already has is
+    /// refused (the line being replaced doesn't count).
+    fn place(&mut self, target: Target, a: ZoneArena) {
+        let except = match target {
+            Target::Replace(s) => Some(s),
+            Target::Main => Some(Slot::Main),
+            Target::NewSub => None,
+        };
+        let taken = self
+            .main
+            .iter()
+            .map(|m| (Slot::Main, m))
+            .chain(self.subs.iter().enumerate().map(|(i, s)| (Slot::Sub(i), s)))
+            .any(|(s, x)| Some(s) != except && x.name.to_lowercase() == a.name.to_lowercase());
+        if taken {
+            self.message = Some(format!(
+                "There's already an arena called {} in this zone.",
+                a.name
+            ));
+            return;
+        }
+        self.message = None;
+        match target {
+            Target::Main | Target::Replace(Slot::Main) => self.main = Some(a),
+            Target::NewSub => self.subs.push(a),
+            Target::Replace(Slot::Sub(i)) => {
+                if let Some(s) = self.subs.get_mut(i) {
+                    *s = a;
+                }
+            }
+        }
+        // Adding subarenas keeps the packs open for the next one.
+        if target != Target::NewSub {
+            self.target = None;
+            self.folder = None;
+        }
+    }
+
+    /// Built-in arena `n` for `target`.
+    pub fn pick_builtin(&mut self, target: Target, n: usize) {
+        if let Some((key, name)) = BUILTIN_ARENAS.get(n) {
+            self.place(
+                target,
+                ZoneArena {
+                    name: (*name).into(),
+                    source: ArenaSource::Builtin((*key).into()),
+                },
+            );
+        }
+    }
+
+    /// Pack `n` of the open folder for the current target.
+    pub fn pick_pack(&mut self, n: usize) {
+        let (Some(target), Some(f)) = (self.target, self.folder) else {
+            return;
+        };
+        let Some(p) = self.folders.get(f).and_then(|f| f.packs.get(n)).cloned() else {
+            return;
+        };
+        if let Some(why) = p.problem {
+            self.message = Some(format!("{} can't be used: {why}", p.name));
+            return;
+        }
+        // Read and checked now: the file may have changed since the folder
+        // was opened.
+        let bytes = match std::fs::read(&p.path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.message = Some(format!("Couldn't read {}: {e}", p.name));
+                return;
+            }
+        };
+        if let Err(why) = crate::arena_builder::start_from_bytes(&bytes, None) {
+            self.folders[f].packs[n].problem = Some(why.clone());
+            self.message = Some(format!("{} can't be used: {why}", p.name));
+            return;
+        }
+        self.place(
+            target,
+            ZoneArena {
+                name: arena_name(&p.name),
+                source: ArenaSource::Pack(bytes),
+            },
+        );
+    }
+
+    /// The right column offers the packs (and, replacing, the built-ins).
+    pub fn browse(&mut self, t: Target) {
+        self.target = Some(t);
+        self.folder = None;
+        self.scroll[2] = 0;
+        self.message = None;
+    }
+
+    pub fn open_folder(&mut self, i: usize) {
+        if let Some(f) = self.folders.get_mut(i) {
+            pack::check_packs(f);
+            self.folder = Some(i);
+            self.scroll[2] = 0;
+        }
+    }
+
+    pub fn back(&mut self) {
+        self.folder = None;
+        self.scroll[2] = 0;
+    }
+
+    /// Empty a line: the main arena's choices come back; a subarena goes.
+    pub fn remove(&mut self, s: Slot) {
+        match s {
+            Slot::Main => self.main = None,
+            Slot::Sub(i) if i < self.subs.len() => {
+                self.subs.remove(i);
+            }
+            Slot::Sub(_) => {}
+        }
+        self.target = None;
+        self.folder = None;
+        self.message = None;
+    }
+
+    /// Load existing zone file `i` to change it.
+    pub fn load(&mut self, i: usize) {
+        let Some(e) = self.existing.get(i) else {
+            return;
+        };
+        match &e.zone {
+            Ok(c) => {
+                self.name = c.name.clone();
+                self.main = c.arenas.first().cloned();
+                self.subs = c.arenas.iter().skip(1).cloned().collect();
+                self.editing = Some(e.file.clone());
+                self.target = None;
+                self.folder = None;
+                self.prompt = None;
+                self.message = Some(format!(
+                    "Changing {}: export it again to save (or Redeploy to keep it as it was).",
+                    e.file
+                ));
+            }
+            Err(why) => self.message = Some(format!("{} can't be read: {why}", e.file)),
+        }
+    }
+
+    /// A zone needs a name and a main arena to be exported.
+    pub fn can_export(&self) -> bool {
+        !self.name.trim().is_empty() && self.main.is_some()
+    }
+
+    /// "Export zone .crate file": ask for the file's name.
+    pub fn start_export(&mut self) {
+        if self.can_export() {
+            self.prompt = Some(
+                self.editing
+                    .clone()
+                    .unwrap_or_else(|| self.name.trim().to_owned()),
+            );
+            self.message = None;
+        } else {
+            self.message = Some("Type the zone's name and choose its main arena first.".into());
+        }
+    }
+
+    /// The zone's arenas, main first.
+    pub fn arenas(&self) -> Vec<ZoneArena> {
+        self.main.iter().chain(&self.subs).cloned().collect()
+    }
+
+    /// Write `crates\<file name>.crate`; never over an existing file.
+    /// Returns the zone's library key.
+    pub fn export(&mut self) -> Result<String, String> {
+        let file = self.prompt.clone().unwrap_or_default();
+        if file.trim().is_empty() {
+            return Err("Type a name for the zone file.".into());
+        }
+        crate::mode_editor::files::valid_name(&file)?;
+        // The built-in zones' crate names belong to them (a saved SVS
+        // lineup is written as crates\svs.crate).
+        if crate::library::Library::builtin()
+            .crates
+            .contains_key(&file.to_lowercase())
+        {
+            return Err(format!(
+                "{file} is a built-in zone's name. Pick another name."
+            ));
+        }
+        let dir = self.base.join("crates");
+        let own = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(&file));
+        let taken = !own
+            && std::fs::read_dir(&dir).ok().is_some_and(|rd| {
+                rd.flatten().any(|e| {
+                    let p = e.path();
+                    p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
+                        && p.file_stem()
+                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&file))
+                })
+            });
+        if taken {
+            return Err(format!(
+                "A zone file called {file} already exists. Pick another name."
+            ));
+        }
+        let bytes = crate::zonecrate::write_zone(self.name.trim(), &self.arenas());
+        let fail = |e: std::io::Error| format!("Couldn't save {file}.crate: {e}");
+        std::fs::create_dir_all(&dir).map_err(fail)?;
+        // Changing a loaded zone writes over its own file (any case).
+        let path = match (&self.editing, own) {
+            (Some(e), true) => dir.join(format!("{e}.crate")),
+            _ => dir.join(format!("{file}.crate")),
+        };
+        let tmp = dir.join(format!("{file}.crate.tmp"));
+        std::fs::write(&tmp, bytes).map_err(fail)?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            fail(e)
+        })?;
+        Ok(file.to_lowercase())
+    }
+
+    /// Developer option `SSR_ADD_ZONE=demo` (screenshots): a zone half
+    /// made, SVS main, the first good pack of the last folder and Trench
+    /// Wars as subarenas, that folder still open.
+    pub fn demo(&mut self) {
+        self.name = "My zone".into();
+        self.pick_builtin(Target::Main, 0);
+        self.pick_builtin(Target::NewSub, 1);
+        if let Some(f) = self.folders.len().checked_sub(1) {
+            self.browse(Target::NewSub);
+            self.open_folder(f);
+            if let Some(p) = self.folders[f]
+                .packs
+                .iter()
+                .position(|p| p.problem.is_none())
+            {
+                self.pick_pack(p);
+            }
+        }
+    }
+
+    /// A filled arena line: its name and the two clickable texts.
+    fn filled(&self, s: Slot) -> Row {
+        let a = self.arena_at(s).expect("filled line");
+        let lit = self.target == Some(Target::Replace(s));
+        vec![
+            cell(
+                format!("  {}", a.name),
+                if lit {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+                None,
+            ),
+            cell(
+                "Replace arena",
+                TextColour::Blue,
+                Some(Hit::Browse(Target::Replace(s))),
+            ),
+            cell("Remove arena", TextColour::Red, Some(Hit::Remove(s))),
+        ]
+    }
+
+    /// The choices for `t`: the built-ins and "Load .arena pack".
+    fn choices(&self, t: Target) -> Vec<Row> {
+        let mut rows: Vec<Row> = BUILTIN_ARENAS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, n))| {
+                vec![cell(
+                    format!("  {n}"),
+                    TextColour::White,
+                    Some(Hit::Builtin(t, i)),
+                )]
+            })
+            .collect();
+        let lit = self.target == Some(t);
+        rows.push(vec![cell(
+            "  Load .arena pack",
+            if lit {
+                TextColour::Yellow
+            } else {
+                TextColour::White
+            },
+            Some(Hit::Browse(t)),
+        )]);
+        rows
+    }
+
+    /// Each column's rows (0 name, 1 arenas, 2 packs).
+    pub fn columns(&self) -> [Vec<Row>; 3] {
+        let head = |t: &str| vec![cell(t, TextColour::Pink, None)];
+        let blank = || vec![cell("", TextColour::White, None)];
+        let typing_name = self.prompt.is_none();
+        // Zone files made before (owner, 2026-12-09), then the new zone.
+        let mut name = vec![head("Existing Zone Crate files")];
+        if self.existing.is_empty() {
+            name.push(vec![cell("  (none yet)", TextColour::White, None)]);
+        }
+        for (i, e) in self.existing.iter().enumerate() {
+            let colour = match (&e.zone, self.editing.as_deref() == Some(e.file.as_str())) {
+                (Err(_), _) => TextColour::Red,
+                (Ok(_), true) => TextColour::Yellow,
+                (Ok(_), false) => TextColour::Green,
+            };
+            name.push(vec![
+                cell(format!("  {}", e.file), colour, Some(Hit::Existing(i))),
+                cell("Redeploy", TextColour::Blue, Some(Hit::Redeploy(i))),
+            ]);
+        }
+        name.push(blank());
+        name.push(head("Add Zone"));
+        name.push(vec![cell("Zone name", TextColour::White, None)]);
+        name.push(vec![cell(
+            format!("{}{}", self.name, if typing_name { "_" } else { "" }),
+            TextColour::Yellow,
+            Some(Hit::Name),
+        )]);
+        let mut arenas = vec![head("Main arena")];
+        if self.main.is_some() {
+            arenas.push(self.filled(Slot::Main));
+        } else {
+            arenas.extend(self.choices(Target::Main));
+        }
+        arenas.push(blank());
+        arenas.push(head("Select subarenas"));
+        arenas.extend(self.choices(Target::NewSub));
+        if !self.subs.is_empty() {
+            arenas.push(blank());
+            arenas.push(head("Subarenas"));
+            for i in 0..self.subs.len() {
+                arenas.push(self.filled(Slot::Sub(i)));
+            }
+        }
+        let mut packs = Vec::new();
+        match self.target {
+            None => {
+                packs.push(head("Your arenas"));
+                packs.push(vec![cell(
+                    "Click Load .arena pack",
+                    TextColour::White,
+                    None,
+                )]);
+            }
+            Some(t) => {
+                let title = match t {
+                    Target::Main => "Choose the main arena".to_owned(),
+                    Target::NewSub => "Add a subarena".to_owned(),
+                    Target::Replace(s) => format!(
+                        "Replace {} with",
+                        self.arena_at(s).map_or("", |a| a.name.as_str())
+                    ),
+                };
+                packs.push(head(&title));
+                if let Target::Replace(_) = t {
+                    packs.extend(self.choices(t).into_iter().take(BUILTIN_ARENAS.len()));
+                }
+                match self.folder.and_then(|f| self.folders.get(f)) {
+                    None if self.folders.is_empty() => packs.push(vec![cell(
+                        "No packs in the arenas folder",
+                        TextColour::Red,
+                        None,
+                    )]),
+                    None => {
+                        for (i, f) in self.folders.iter().enumerate() {
+                            packs.push(vec![cell(
+                                format!("  [{}]", f.name),
+                                TextColour::Green,
+                                Some(Hit::Folder(i)),
+                            )]);
+                        }
+                    }
+                    Some(f) => {
+                        packs.push(vec![cell(
+                            "  < Back to folders",
+                            TextColour::Blue,
+                            Some(Hit::Back),
+                        )]);
+                        for (i, p) in f.packs.iter().enumerate() {
+                            packs.push(match &p.problem {
+                                None => vec![cell(
+                                    format!("  {}", p.name),
+                                    TextColour::White,
+                                    Some(Hit::Pack(i)),
+                                )],
+                                Some(why) => vec![cell(
+                                    format!("  {} ({why})", p.name),
+                                    TextColour::Red,
+                                    Some(Hit::Pack(i)),
+                                )],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        [name, arenas, packs]
+    }
+
+    /// The rows of column `c` in view.
+    pub fn visible(&self, c: usize) -> Vec<Row> {
+        let all = &self.columns()[c];
+        // A column that got shorter keeps its last rows in view.
+        let first = self.scroll[c].min(all.len().saturating_sub(self.rows_visible));
+        all.iter()
+            .skip(first)
+            .take(self.rows_visible)
+            .cloned()
+            .collect()
+    }
+
+    /// The mouse wheel over column `c`: `rows` down (negative: up).
+    pub fn wheel(&mut self, c: usize, rows: i32) {
+        let Some(n) = self.columns().get(c).map(Vec::len) else {
+            return;
+        };
+        let max = n.saturating_sub(self.rows_visible);
+        self.scroll[c] = (self.scroll[c] as i64 + rows as i64).clamp(0, max as i64) as usize;
+    }
+
+    /// A click on `h`.
+    pub fn click(&mut self, h: Hit) -> Option<Done> {
+        match h {
+            Hit::Name => self.prompt = None,
+            Hit::Builtin(t, i) => self.pick_builtin(t, i),
+            Hit::Browse(t) => self.browse(t),
+            Hit::Folder(i) => self.open_folder(i),
+            Hit::Pack(i) => self.pick_pack(i),
+            Hit::Back => self.back(),
+            Hit::Remove(s) => self.remove(s),
+            Hit::Export => self.start_export(),
+            Hit::Existing(i) => self.load(i),
+            Hit::Redeploy(i) => {
+                if let Some(e) = self.existing.get(i) {
+                    return Some(Done::Redeploy(e.file.to_lowercase()));
+                }
+            }
+        }
+        None
+    }
+
+    /// One frame of keys: typing the name or the file name, Enter, Esc.
+    pub fn keys(&mut self, k: &Keys) -> Option<Done> {
+        let typing = match &mut self.prompt {
+            Some(p) => p,
+            None => &mut self.name,
+        };
+        for &c in &k.text {
+            if !c.is_control() && typing.chars().count() < NAME_MAX {
+                typing.push(c);
+            }
+        }
+        if k.backspace {
+            typing.pop();
+        }
+        if k.esc {
+            if self.prompt.is_some() {
+                self.prompt = None;
+            } else if self.target.is_some() {
+                self.target = None;
+                self.folder = None;
+            } else {
+                return Some(Done::Close);
+            }
+        }
+        if k.enter {
+            if self.prompt.is_some() {
+                match self.export() {
+                    Ok(key) => return Some(Done::Exported(key)),
+                    Err(e) => self.message = Some(e),
+                }
+            } else {
+                self.start_export();
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ssr-addzone-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("arenas/mine")).unwrap();
+        for p in ["Alpha", "Beta"] {
+            std::fs::write(
+                d.join(format!("arenas/mine/{p}.arena")),
+                pack::sample_bytes(p),
+            )
+            .unwrap();
+        }
+        std::fs::write(d.join("arenas/mine/Broken.arena"), b"junk").unwrap();
+        d
+    }
+
+    fn names(z: &AddZone) -> Vec<String> {
+        z.arenas().into_iter().map(|a| a.name).collect()
+    }
+
+    /// Pack `name` of the folder "mine" for `t`.
+    fn pick(z: &mut AddZone, t: Target, name: &str) {
+        z.browse(t);
+        z.open_folder(0);
+        let i = z.folders[0]
+            .packs
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap();
+        z.pick_pack(i);
+    }
+
+    #[test]
+    fn main_then_subarenas_in_order() {
+        let mut z = AddZone::new(&scratch("order"));
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Beta");
+        z.pick_builtin(Target::NewSub, 1);
+        pick(&mut z, Target::NewSub, "Alpha");
+        assert_eq!(names(&z), ["svs", "beta", "trench", "alpha"]);
+        // Adding subarenas keeps the folder open for the next one.
+        assert_eq!((z.target, z.folder), (Some(Target::NewSub), Some(0)));
+    }
+
+    #[test]
+    fn replace_keeps_the_place() {
+        let mut z = AddZone::new(&scratch("replace"));
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Alpha");
+        z.pick_builtin(Target::NewSub, 1);
+        pick(&mut z, Target::Replace(Slot::Sub(0)), "Beta");
+        assert_eq!(names(&z), ["svs", "beta", "trench"]);
+        z.browse(Target::Replace(Slot::Main));
+        z.pick_builtin(Target::Replace(Slot::Main), 1);
+        assert!(z.message.is_some(), "Trench Wars is already a subarena");
+        assert_eq!(names(&z), ["svs", "beta", "trench"]);
+        pick(&mut z, Target::Replace(Slot::Main), "Alpha");
+        assert_eq!(names(&z), ["alpha", "beta", "trench"]);
+        assert_eq!(z.target, None);
+        // Replacing a line by the same name is fine.
+        pick(&mut z, Target::Replace(Slot::Sub(0)), "Beta");
+        assert_eq!(z.message, None);
+    }
+
+    #[test]
+    fn remove_main_brings_back_the_choices() {
+        let mut z = AddZone::new(&scratch("remove"));
+        z.pick_builtin(Target::Main, 0);
+        z.pick_builtin(Target::NewSub, 1);
+        let has_choices = |z: &AddZone| {
+            z.columns()[1]
+                .iter()
+                .any(|r| r[0].hit == Some(Hit::Browse(Target::Main)))
+        };
+        assert!(!has_choices(&z));
+        assert!(z.columns()[1]
+            .iter()
+            .any(|r| r.iter().any(|c| c.text == "Replace arena") && r[0].text == "  svs"));
+        z.remove(Slot::Main);
+        assert!(has_choices(&z));
+        z.remove(Slot::Sub(0));
+        assert!(z.arenas().is_empty());
+    }
+
+    #[test]
+    fn duplicate_names_are_refused() {
+        let mut z = AddZone::new(&scratch("dupes"));
+        z.pick_builtin(Target::Main, 0);
+        z.pick_builtin(Target::NewSub, 0);
+        assert_eq!(
+            z.message.as_deref(),
+            Some("There's already an arena called svs in this zone.")
+        );
+        assert_eq!(names(&z), ["svs"]);
+    }
+
+    #[test]
+    fn broken_packs_cant_be_picked() {
+        let mut z = AddZone::new(&scratch("broken"));
+        pick(&mut z, Target::Main, "Broken");
+        assert!(z.main.is_none());
+        assert!(z
+            .message
+            .as_deref()
+            .unwrap()
+            .starts_with("Broken can't be used: "));
+        let rows = &z.columns()[2];
+        assert!(rows
+            .iter()
+            .any(|r| r[0].colour == TextColour::Red && r[0].text.starts_with("  Broken (")));
+    }
+
+    #[test]
+    fn export_needs_a_name_and_a_main_arena() {
+        let mut z = AddZone::new(&scratch("needs"));
+        z.start_export();
+        assert!(z.prompt.is_none() && z.message.is_some());
+        z.keys(&Keys {
+            text: "My zone".chars().collect(),
+            ..Default::default()
+        });
+        assert!(!z.can_export());
+        z.pick_builtin(Target::Main, 0);
+        assert!(z.can_export());
+        z.start_export();
+        assert_eq!(z.prompt.as_deref(), Some("My zone"));
+    }
+
+    #[test]
+    fn export_writes_a_zone_that_reads_back() {
+        let d = scratch("export");
+        let mut z = AddZone::new(&d);
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Alpha");
+        z.start_export();
+        let done = z.keys(&Keys {
+            enter: true,
+            ..Default::default()
+        });
+        assert_eq!(done, Some(Done::Exported("my zone".into())));
+        let bytes = std::fs::read(d.join("crates/My zone.crate")).unwrap();
+        let c = crate::zonecrate::read_zone(&bytes).unwrap();
+        assert_eq!(c.name, "My zone");
+        assert_eq!(c.arenas, z.arenas());
+        assert!(!d.join("crates/My zone.crate.tmp").exists());
+    }
+
+    #[test]
+    fn export_never_overwrites() {
+        let d = scratch("overwrite");
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        std::fs::write(d.join("crates/MY ZONE.crate"), b"name = old\n").unwrap();
+        let mut z = AddZone::new(&d);
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        z.start_export();
+        let enter = Keys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(z.keys(&enter), None);
+        assert_eq!(
+            z.message.as_deref(),
+            Some("A zone file called My zone already exists. Pick another name.")
+        );
+        assert_eq!(
+            std::fs::read(d.join("crates/MY ZONE.crate")).unwrap(),
+            b"name = old\n"
+        );
+        // A bad name is refused too, and the prompt stays.
+        z.prompt = Some("bad/name".into());
+        assert_eq!(z.keys(&enter), None);
+        assert!(z.prompt.is_some() && z.message.is_some());
+    }
+
+    #[test]
+    fn built_in_zone_names_are_refused() {
+        let d = scratch("builtin-name");
+        let mut z = AddZone::new(&d);
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        for name in ["SVS", "trench"] {
+            z.prompt = Some(name.into());
+            assert!(z.export().is_err(), "{name}");
+        }
+        assert!(!d.join("crates/SVS.crate").exists());
+    }
+
+    #[test]
+    fn arena_names_are_lowercase_without_spaces() {
+        let d = scratch("names");
+        std::fs::write(
+            d.join("arenas/mine/Flag Rush.arena"),
+            pack::sample_bytes("x"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("arenas/mine/flagrush.arena"),
+            pack::sample_bytes("y"),
+        )
+        .unwrap();
+        let mut z = AddZone::new(&d);
+        pick(&mut z, Target::Main, "Flag Rush");
+        assert_eq!(names(&z), ["flagrush"]);
+        pick(&mut z, Target::NewSub, "flagrush");
+        assert_eq!(
+            z.message.as_deref(),
+            Some("There's already an arena called flagrush in this zone.")
+        );
+    }
+
+    #[test]
+    fn windows_device_names_are_refused() {
+        let mut z = AddZone::new(&scratch("device"));
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        for name in ["CON", "nul", "Com1", "lpt9", "aux", "PRN"] {
+            z.prompt = Some(name.into());
+            let e = z.export().unwrap_err();
+            assert!(e.contains("Windows"), "{name}: {e}");
+        }
+        z.prompt = Some("console".into());
+        assert!(z.export().is_ok());
+    }
+
+    #[test]
+    fn scroll_stays_in_range_when_a_column_shrinks() {
+        let mut z = AddZone::new(&scratch("shrink"));
+        z.rows_visible = 4;
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Alpha");
+        pick(&mut z, Target::NewSub, "Beta");
+        z.wheel(1, 50);
+        z.remove(Slot::Sub(1));
+        z.remove(Slot::Sub(0));
+        // 7 rows now: the last 4 show, none blank.
+        let v = z.visible(1);
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[3][0].text, "  Load .arena pack");
+    }
+
+    #[test]
+    fn a_pack_spoiled_after_opening_is_refused() {
+        let d = scratch("spoiled");
+        let mut z = AddZone::new(&d);
+        z.browse(Target::Main);
+        z.open_folder(0);
+        std::fs::write(d.join("arenas/mine/Alpha.arena"), b"junk").unwrap();
+        let i = z.folders[0]
+            .packs
+            .iter()
+            .position(|p| p.name == "Alpha")
+            .unwrap();
+        z.pick_pack(i);
+        assert!(z.main.is_none());
+        assert!(z
+            .message
+            .as_deref()
+            .unwrap()
+            .starts_with("Alpha can't be used: "));
+    }
+
+    #[test]
+    fn packs_are_checked_when_their_folder_opens() {
+        let z = AddZone::new(&scratch("lazy"));
+        assert!(
+            z.folders[0].packs.iter().all(|p| p.problem.is_none()),
+            "not read yet"
+        );
+        let mut z = z;
+        z.browse(Target::Main);
+        z.open_folder(0);
+        let broken: Vec<&str> = z.folders[0]
+            .packs
+            .iter()
+            .filter(|p| p.problem.is_some())
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(broken, ["Broken"]);
+    }
+
+    /// A zone file "Old one.crate" (svs + Alpha) and an old text crate.
+    fn with_existing(name: &str) -> PathBuf {
+        let d = scratch(name);
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        let alpha = ZoneArena {
+            name: "alpha".into(),
+            source: ArenaSource::Pack(pack::sample_bytes("alpha")),
+        };
+        let svs = ZoneArena {
+            name: "svs".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        };
+        std::fs::write(
+            d.join("crates/Old one.crate"),
+            crate::zonecrate::write_zone("Old zone", &[svs, alpha]),
+        )
+        .unwrap();
+        std::fs::write(d.join("crates/text.crate"), "name = T\nmap = svs\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn existing_zone_files_show_above_add_zone() {
+        let z = AddZone::new(&with_existing("listed"));
+        let left: Vec<String> = z.columns()[0].iter().map(|r| r[0].text.clone()).collect();
+        assert_eq!(
+            left,
+            [
+                "Existing Zone Crate files",
+                "  Old one",
+                "",
+                "Add Zone",
+                "Zone name",
+                "_"
+            ]
+        );
+        let row = &z.columns()[0][1];
+        assert_eq!(row[0].hit, Some(Hit::Existing(0)));
+        assert_eq!(row[1].text, "Redeploy");
+        assert_eq!(row[1].hit, Some(Hit::Redeploy(0)));
+    }
+
+    #[test]
+    fn a_zone_file_loads_for_editing() {
+        let mut z = AddZone::new(&with_existing("load"));
+        z.click(Hit::Existing(0));
+        assert_eq!(z.name, "Old zone");
+        assert_eq!(names(&z), ["svs", "alpha"]);
+        assert_eq!(z.editing.as_deref(), Some("Old one"));
+        // Export puts it back in the same file (it is the zone being edited).
+        z.pick_builtin(Target::NewSub, 1);
+        z.start_export();
+        assert_eq!(z.prompt.as_deref(), Some("Old one"));
+        let enter = Keys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(z.keys(&enter), Some(Done::Exported("old one".into())));
+        let bytes = std::fs::read(z.base.join("crates/Old one.crate")).unwrap();
+        let c = crate::zonecrate::read_zone(&bytes).unwrap();
+        assert_eq!(c.arenas.len(), 3);
+        // Another file's name is still refused.
+        z.prompt = Some("text".into());
+        assert!(z.export().is_err());
+    }
+
+    #[test]
+    fn redeploy_puts_a_zone_back_unchanged() {
+        let mut z = AddZone::new(&with_existing("redeploy"));
+        assert_eq!(
+            z.click(Hit::Redeploy(0)),
+            Some(Done::Redeploy("old one".into()))
+        );
+    }
+
+    #[test]
+    fn long_lists_scroll_with_the_wheel() {
+        let mut z = AddZone::new(&scratch("wheel"));
+        z.rows_visible = 4;
+        z.pick_builtin(Target::Main, 0);
+        for _ in 0..3 {
+            pick(&mut z, Target::NewSub, "Alpha");
+            pick(&mut z, Target::NewSub, "Beta");
+        }
+        // Main arena, its line, blank, heading, 3 choices, blank, heading,
+        // 2 subarenas (the rest were refused as duplicates).
+        let n = z.columns()[1].len();
+        assert_eq!(n, 11);
+        z.wheel(1, 50);
+        assert_eq!(z.visible(1).len(), 4);
+        assert_eq!(z.visible(1)[3][0].text, "  beta");
+        z.wheel(1, -50);
+        assert_eq!(z.visible(1)[0][0].text, "Main arena");
+        z.wheel(9, 1);
+    }
+}

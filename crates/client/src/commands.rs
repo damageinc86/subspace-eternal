@@ -79,7 +79,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?team", Offline, "the teammates of the ticked player"),
     ("?scorereset", Offline, "resets your score"),
     ("?arena", Offline, "lists the Local Zones"),
-    ("?go", Offline, "?go NAME: enter a Local Zone"),
+    (
+        "?go",
+        Offline,
+        "?go NAME: enter an arena of this zone or a Local Zone; ?go alone: the main arena",
+    ),
     (
         "?savemap",
         Offline,
@@ -459,10 +463,8 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             say(chat, "Your score is reset.");
         }
         "?arena" => return Effect::ListZones,
-        "?go" => match arg(line) {
-            Some(name) => return Effect::GoZone(name.to_owned()),
-            None => return Effect::ListZones,
-        },
+        // `?go` alone goes back to the main arena (owner, 2026-12-09).
+        "?go" => return Effect::GoZone(arg(line).unwrap_or("").to_owned()),
         "?savemap" => {
             let file = arg(line).unwrap_or("map.bmp").to_owned();
             return Effect::SaveMap(file);
