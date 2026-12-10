@@ -1195,3 +1195,15 @@ Open questions:
   owner's `bdeg.lvl` (EG1_0 tinted and named).
 - Next: Stage 2 plan (Game mode builder, Base Duel rules), then Stage 3
   (stats), then one review of the whole branch and a test build.
+
+## 2026-12-10 — Base Duel, Stage 2: Game mode builder and rules
+
+- Built (plan `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`):
+  the Base Duel mode file and map fingerprint, the `_0`/`_1` scan (48 bases
+  on `bdeg.lvl`), the rules engine (`.startbd`, tags, wipes, 5 by 2), the
+  arena builder's map filter and pack check, and Engineering → Game mode
+  builder. Checked on a virtual screen: scan listed 48 bases; `.startbd`
+  warped the ship onto base 38's pad with "Base 38   0 - 0" top right.
+- Owner: Game mode editor stays in Engineering (builder inserted above it).
+- Next: Stage 3 (stats recorder and the "Stats for last round" window),
+  then the whole-branch review and a test build.

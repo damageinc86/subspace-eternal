@@ -1443,6 +1443,46 @@ and the banner, ship set, graphics and sound pack pickers. Lists that
 choose a line move the chosen line (as the arrow keys); long lists scroll
 3 lines a notch. New lists get it from the start (CLAUDE.md).
 
+## Base Duel and the Game mode builder (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
+
+Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 2
+plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
+
+- Engineering → **Game mode builder**, just under Arena builder (Game mode
+  editor and the rest moved down a line; owner, 2026-12-10). Same loading
+  screen as the arena builder; you arrive in empty space with your ship and
+  a window on the left: Game mode (Base Duel), Map folders, Maps (as the
+  arena builder lists them), [ Scan map ] with the bar "Scanning map region
+  tiles for base duel warp-in/tag points", the bases found and any
+  warnings. Then the map loads beside the window and Base Duel runs, so
+  `.startbd` can be tried. [ Save mode ] asks a name ("Base Duel - <map>")
+  and writes `library/modes/<name>.mode`; [ Exit ] asks first if the scan
+  isn't saved.
+- **Scan rule** (owner): only regions ending `_0` (freq 0) or `_1` (freq
+  1); the number before is the base number, the text before that a prefix
+  (`EG7_1`, `2NR35_1`); everything else (`SKIP_...`, `STYLE_BDEG`) is
+  ignored. Lone halves, two bases with one number, empty regions and names
+  without a number are warnings and left out; a pad inside a wall is a
+  warning only. A pad of several tiles: any tile is a tag, the warp-in is
+  the tile nearest its middle.
+- **Mode file**: `kind = base duel`, `map`, `map size`, `map check`
+  (CRC-32), and `base N = PREFIX x0 y0 x1 y1` per base. It fits only its
+  own map: the arena builder takes any settings file for it (no flag
+  checks) but offers only that map, and a pack whose map doesn't match is
+  refused.
+- **Rules** (owner): `.startbd` (anyone; one team alone may start) → 10 s
+  countdown → random base (never the last) → freq 0 to `_0`, freq 1 to
+  `_1`, ships reset. A round is won by a **tag** (touching the other
+  team's tile in that base, checked every tick) or a **wipe** (every
+  player of a team dead or on a safe tile that is no base pad, i.e. back
+  in the middle; empty teams never wipe). Result shown ~3 s (big text and
+  chat), 5 s countdown, next base, warped from wherever they are. Match:
+  first to **5**, ahead by **2**; then everyone back to a start position
+  for the next `.startbd`. Score and base show at the top right. Bots on
+  freq 0/1 count as players (they don't know Base Duel yet).
+- Developer options: `SSR_MODE_BUILDER=1` or `=<folder>/<map>` (pick and
+  scan), `SSR_STARTBD=1` (type `.startbd` once the map is in).
+
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 
 Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 1 of
