@@ -267,6 +267,16 @@ impl AddZone {
             return Err("Type a name for the zone file.".into());
         }
         crate::mode_editor::files::valid_name(&file)?;
+        // The built-in zones' crate names belong to them (a saved SVS
+        // lineup is written as crates\svs.crate).
+        if crate::library::Library::builtin()
+            .crates
+            .contains_key(&file.to_lowercase())
+        {
+            return Err(format!(
+                "{file} is a built-in zone's name. Pick another name."
+            ));
+        }
         let dir = self.base.join("crates");
         let taken = std::fs::read_dir(&dir).ok().is_some_and(|rd| {
             rd.flatten().any(|e| {
@@ -707,6 +717,19 @@ mod tests {
         z.prompt = Some("bad/name".into());
         assert_eq!(z.keys(&enter), None);
         assert!(z.prompt.is_some() && z.message.is_some());
+    }
+
+    #[test]
+    fn built_in_zone_names_are_refused() {
+        let d = scratch("builtin-name");
+        let mut z = AddZone::new(&d);
+        z.name = "My zone".into();
+        z.pick_builtin(Target::Main, 0);
+        for name in ["SVS", "trench"] {
+            z.prompt = Some(name.into());
+            assert!(z.export().is_err(), "{name}");
+        }
+        assert!(!d.join("crates/SVS.crate").exists());
     }
 
     #[test]

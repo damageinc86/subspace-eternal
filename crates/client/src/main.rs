@@ -607,7 +607,8 @@ async fn main() {
                     freeze_log::event(format_args!("Add Zone exported {key}"));
                     library = library::Library::load().0;
                     zones = zone_crates(&library);
-                    zone_index = zone_index.min(zones.len().saturating_sub(1));
+                    // The zone we're in may have moved in the list.
+                    zone_index = zone_index_of(&zones, &game, zone_index);
                     menu.state.zones = zone_entries(&zones);
                     show_new_zone(&mut menu.state, &zones, &key);
                 }
@@ -691,6 +692,9 @@ async fn main() {
             // Left/Right on a Settings window reached by arrowing along
             // the bar: it closed itself; the bar moves on below.
             bar_step = settings.bar_step.take();
+            actions = controls::Actions::default();
+        } else if add_zone_was_open {
+            // Add Zone is typing: no flying, firing or macros.
             actions = controls::Actions::default();
         } else if !menu.selectable() && matches!(screen, Screen::Playing) {
             run_macros(&options, &keyboard, &mut chat);
@@ -1227,7 +1231,7 @@ async fn main() {
         }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
-                let blocked = menu.selectable() || settings.open;
+                let blocked = menu.selectable() || settings.open || add_zone_was_open;
                 let action = match ed {
                     Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
                     Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),
@@ -2370,6 +2374,22 @@ fn apply_command(
     }
 }
 
+/// Where the zone `game` is in sits in a reloaded zone list (its file
+/// name); `old` if it can't be found (the built-in test zone).
+fn zone_index_of(
+    zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
+    game: &Game,
+    old: usize,
+) -> usize {
+    let file = match (&game.zone_arenas, &game.zone) {
+        (Some(z), _) => Some(z.file.as_str()),
+        (None, Some((f, _))) => Some(f.as_str()),
+        _ => None,
+    };
+    file.and_then(|f| zones.iter().position(|(k, _)| k == f))
+        .unwrap_or_else(|| old.min(zones.len().saturating_sub(1)))
+}
+
 /// After Add Zone exported zone `key`: the Zones list opens with it
 /// chosen (owner, 2026-12-09).
 fn show_new_zone(
@@ -3348,6 +3368,21 @@ mod tests {
             "the group line, SVS, Trench Wars, then it"
         );
         assert!(bar.visible_zone_rows().contains(&3));
+    }
+
+    #[test]
+    fn the_zone_we_are_in_is_found_again_after_a_reload() {
+        let lib = zone_lib();
+        let zones = zone_crates(&lib);
+        let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
+        let mut lib2 = zone_lib();
+        lib2.zone_files
+            .insert("aa0".into(), lib2.zone_files["aaa"].clone());
+        let reloaded = zone_crates(&lib2);
+        assert_eq!(reloaded[2].0, "aa0", "a new zone sorts in before ours");
+        assert_eq!(zone_index_of(&reloaded, &g, 2), 3);
+        let plain = new_game(&zones, 1, 0, &lib, ShipKind::Warbird, None);
+        assert_eq!(zone_index_of(&reloaded, &plain, 0), 1, "Trench Wars");
     }
 
     #[test]
