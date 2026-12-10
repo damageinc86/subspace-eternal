@@ -57,7 +57,6 @@ pub fn is_zip(bytes: &[u8]) -> bool {
 /// A zone of several arenas as a `.crate` file: a zip holding `zone.txt`
 /// (`name`, `main`, `subarena` lines: `builtin:svs` or `pack:NAME`) and
 /// the zone's own copy of each pack as `arenas/NAME.arena`.
-#[allow(dead_code)] // wired in by plan tasks 4 and 6
 pub fn write_zone(name: &str, arenas: &[ZoneArena]) -> Vec<u8> {
     let mut txt = format!("; A zone of several arenas (Add Zone).\nname = {name}\n");
     let mut files = Vec::new();

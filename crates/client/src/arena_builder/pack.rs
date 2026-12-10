@@ -178,7 +178,6 @@ pub struct PackFolder {
 /// Every folder in `arenas\` holding at least one `.arena` file, with all
 /// the packs in it (the arena builder's one-pack folders and folders the
 /// player fills with several). Folders and packs sorted by name.
-#[allow(dead_code)] // used by the Add Zone window (plan task 6)
 pub fn folders(base: &Path) -> Vec<PackFolder> {
     let Ok(rd) = std::fs::read_dir(arenas_dir(base)) else {
         return Vec::new();
