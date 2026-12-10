@@ -822,6 +822,14 @@ impl Game {
             .then(|| format!("{:.1}", p.enter_delay as f32 / 100.0))
     }
 
+    /// While we carry flags: the seconds left on our flag drop timer, as
+    /// Continuum shows them top right beside the spinning flag (nullspace
+    /// `ShipController::RenderIndicators`: "%.1f", dark red, y 117).
+    pub fn flag_timer_text(&self) -> Option<String> {
+        let t = self.player().ship.flag_timer;
+        (t > 0).then(|| format!("{:.1}", t as f32 / 100.0))
+    }
+
     /// Whether we are watching instead of playing.
     pub fn spectating(&self) -> bool {
         self.player().spectating
@@ -1398,6 +1406,16 @@ mod tests {
             (x - 300).abs() <= 6 && (y - 600).abs() <= 6,
             "at ({x}, {y})"
         );
+    }
+
+    #[test]
+    fn the_flag_drop_timer_shows_in_seconds_while_running() {
+        let mut g = svs_game();
+        assert_eq!(g.flag_timer_text(), None, "no flags");
+        g.player_mut().ship.flag_timer = 22_680;
+        assert_eq!(g.flag_timer_text().as_deref(), Some("226.8"));
+        g.player_mut().ship.flag_timer = 7;
+        assert_eq!(g.flag_timer_text().as_deref(), Some("0.1"));
     }
 
     #[test]

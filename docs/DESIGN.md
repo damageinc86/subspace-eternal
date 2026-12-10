@@ -1377,6 +1377,12 @@ closed ones (no rebuild when doors change; routes re-plan every 0.5 s).
 - Claiming a turf flag plays the flag sound (`flag.wa2`) for the player
   who claimed it, or for whoever is spectating that player, as C nullspace's
   `Game::OnFlagClaim` does (owner, 2026-12-09: replicate it).
+- The flag drop timer shows while you carry flags (owner, 2026-12-09, with
+  a Continuum screenshot): the spinning `dropflag.bm2` flag at the top
+  right, centred on y 117, and the seconds left ("226.8") in dark red to
+  its left (nullspace `RenderTimedIndicator`). When it runs out your flags
+  drop. `CarryFlags` counts as in Continuum: 0 none, 1 any number, N means
+  N-1 (owner tested `CarryFlags=1` for unlimited).
 
 ## Keys and ? commands (owner, 2026-12-02; built v0.0.27)
 

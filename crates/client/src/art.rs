@@ -244,6 +244,9 @@ pub enum Effect {
     IconFont,
     Super,
     Shield,
+    /// `dropflag.bm2`: the spinning flag beside the flag drop timer, 10
+    /// frames.
+    DropFlag,
     /// `exhaust.bm2`: engine exhaust puff, 19 frames (row 0 used).
     Exhaust,
     /// `rocket.bm2`: rocket flame, 26 frames.
@@ -259,7 +262,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Effect; 26] = [
+    pub const ALL: [Effect; 27] = [
         Effect::EnergyFont,
         Effect::HealthBar,
         Effect::Gradient,
@@ -281,6 +284,7 @@ impl Effect {
         Effect::IconFont,
         Effect::Super,
         Effect::Shield,
+        Effect::DropFlag,
         Effect::Exhaust,
         Effect::Rocket,
         Effect::Prizes,
@@ -414,6 +418,12 @@ impl Effect {
             Effect::Shield => (
                 "shield.bm2",
                 include_bytes!("../../../assets/graphics/shield.bm2"),
+                10,
+                1,
+            ),
+            Effect::DropFlag => (
+                "dropflag.bm2",
+                include_bytes!("../../../assets/graphics/dropflag.bm2"),
                 10,
                 1,
             ),

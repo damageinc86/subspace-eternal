@@ -1142,3 +1142,14 @@ Open questions:
 - Next: the owner tries a test build; then bots for arenas, zone crates of
   several arenas, and playing arenas from the Zones list.
 
+
+### 2026-12-09 (evening) — flag timer, wheel scrolling
+
+- Mouse wheel scrolls every list in the settings picker, Bot editor, Game
+  mode editor and arena builder (owner's rule: every list in every menu).
+  Zones menu popup still to do.
+- Flag drop timer drawn top right (DESIGN "Turf flags and periodic
+  rewards"). Owner confirmed `CarryFlags=1` = carry any number.
+- Asked the owner: crowns (King of the Hill, `[King]`, ASSS `koth.c`) are
+  not in our build yet; the spinning shield (`ssshield.bm2`) - when does
+  Continuum show it? Not found in the references.

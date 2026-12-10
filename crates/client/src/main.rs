@@ -1432,6 +1432,7 @@ async fn main() {
             0.0
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
+        draw_flag_timer(&game, &art, &effect_tex, &menu.font);
         if help.page.is_some() {
             help.draw(&menu.font);
         } else if ship_editor.is_some() {
@@ -2961,6 +2962,32 @@ fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
         font.populate_font_cache(&letters, size);
     }
     font
+}
+
+/// Carrying flags: the spinning `dropflag.bm2` flag at the top right,
+/// centred on y 117, with the seconds left before our flags drop in dark
+/// red, right-aligned against it (nullspace `RenderTimedIndicator`; the
+/// owner's Continuum screenshot, 2026-12-09).
+fn draw_flag_timer(game: &Game, art: &Art, effects: &[Texture2D], font: &ui::BitmapFont) {
+    let Some(t) = game.flag_timer_text() else {
+        return;
+    };
+    let sheet = art.effect(Effect::DropFlag);
+    let (fw, fh) = sheet.frame_size();
+    let frame = art::animation_frame(game.tick, 10, 100);
+    let x = view::ui_w() - fw as f32;
+    let y = (117.0 - fh as f32 / 2.0).floor();
+    let i = Effect::ALL
+        .iter()
+        .position(|e| *e == Effect::DropFlag)
+        .unwrap();
+    draw_sub(&effects[i], x, y, sheet.frame_rect(frame));
+    font.draw(
+        &t,
+        x - t.len() as f32 * ui::BitmapFont::W,
+        y + 4.0,
+        ui::TextColour::Crimson,
+    );
 }
 
 fn text(font: &Font, s: &str, x: f32, y: f32, size: u16, color: Color) {
