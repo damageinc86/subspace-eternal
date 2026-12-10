@@ -9,6 +9,8 @@ use sim::world::World;
 pub struct Runner {
     turf: turf::Runner,
     duel: Option<Duel>,
+    /// Base Duel's stats.
+    stats: Option<crate::stats::Recorder>,
 }
 
 impl Runner {
@@ -19,6 +21,7 @@ impl Runner {
         };
         Runner {
             turf: turf::Runner::new(mode),
+            stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
             duel,
         }
     }
@@ -27,7 +30,13 @@ impl Runner {
     /// `World::step`).
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
         match &mut self.duel {
-            Some(d) => d.tick(world, name),
+            Some(d) => {
+                let out = d.tick(world, name);
+                if let Some(s) = &mut self.stats {
+                    s.tick(world, &out, name);
+                }
+                out
+            }
             None => self.turf.tick(world, name),
         }
     }
@@ -42,6 +51,11 @@ impl Runner {
         name: &dyn Fn(u16) -> String,
     ) -> Option<Vec<Out>> {
         self.duel.as_mut()?.command(world, player, text, name)
+    }
+
+    /// Base Duel's stats (rounds and matches); `None` for other modes.
+    pub fn stats(&self) -> Option<&crate::stats::Recorder> {
+        self.stats.as_ref()
     }
 
     /// Base Duel's "Base 7   2 - 1" while a match runs.

@@ -479,6 +479,24 @@ mod tests {
     }
 
     #[test]
+    fn the_runner_records_stats() {
+        let (mut w, mut r) = (world(), runner());
+        assert!(r.stats().is_some_and(|s| s.last_round.is_none()));
+        let b = start(&mut w, &mut r);
+        tag(&mut w, 0, b);
+        run(&mut w, &mut r, 1);
+        let s = r.stats().unwrap();
+        let round = s.last_round.as_ref().unwrap();
+        assert_eq!(round.winner, Some(0));
+        assert_eq!(round.lines.iter().find(|l| l.id == 0).unwrap().st, 1);
+        assert_eq!(round.lines.iter().find(|l| l.id == 0).unwrap().name, "P0");
+        assert!(
+            Runner::new(&Mode::none()).stats().is_none(),
+            "Base Duel only"
+        );
+    }
+
+    #[test]
     fn startbd_spelling() {
         let (mut w, mut r) = (world(), runner());
         assert!(r.command(&mut w, 0, ".startbdx", &name).is_none());

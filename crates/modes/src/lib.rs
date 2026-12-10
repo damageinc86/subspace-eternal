@@ -12,6 +12,7 @@ pub mod compat;
 pub mod duel;
 pub mod pack;
 pub mod runner;
+pub mod stats;
 pub mod turf;
 
 pub use runner::Runner;
