@@ -1480,8 +1480,20 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   first to **5**, ahead by **2**; then everyone back to a start position
   for the next `.startbd`. Score and base show at the top right. Bots on
   freq 0/1 count as players (they don't know Base Duel yet).
+- **Stats** (owner, 2026-12-10; `modes::stats`): every round and match
+  records, per player and team, the legacy readout's columns ST (safe
+  touches = tags) K D TK KS KS# KSE R KPM Time DG DT Att AtBy Rep Brst and
+  its highlights (Highest rated ... Most field time). Kill streak = 5 kills
+  without dying. R = (K - TK) / (D + 1) (worked out from the owner's
+  screenshot, it gives every number in it); KPM = K / minutes in play.
+  `*S` left the fight, `*D` left the arena. A **"Stats for last round"**
+  button just left of the energy bar opens a window (stays until the
+  button or Esc) with tabs Last round, This match, Last match: winners
+  first, team rows, highlights, the key. Base Duel only for now; built so
+  other modes can use it. `Event::Damaged` carries who fired (`by`).
 - Developer options: `SSR_MODE_BUILDER=1` or `=<folder>/<map>` (pick and
-  scan), `SSR_STARTBD=1` (type `.startbd` once the map is in).
+  scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
+  `SSR_STATS_OPEN=1` or `=match` (open the stats window).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 

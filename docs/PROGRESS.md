@@ -1207,3 +1207,15 @@ Open questions:
 - Owner: Game mode editor stays in Engineering (builder inserted above it).
 - Next: Stage 3 (stats recorder and the "Stats for last round" window),
   then the whole-branch review and a test build.
+
+## 2026-12-10 — Base Duel, Stage 3: stats
+
+- Built (plan `docs/superpowers/plans/2026-12-10-base-duel-stage3-stats.md`):
+  damage events carry the shooter; the duel reports tags and match wins;
+  the stats recorder (rounds and matches, every legacy column, highlights;
+  R and KPM check against the owner's screenshot); the "Stats for last
+  round" button and window with three tabs. Checked on a virtual screen.
+- CI: GitHub's clippy is newer than this workspace's (which can't update);
+  it flagged `chunks_exact`, fixed. Builds on the branch pass.
+- Next: one fresh review of the whole branch, fixes, then the owner's test
+  build.
