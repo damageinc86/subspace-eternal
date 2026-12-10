@@ -93,8 +93,12 @@ main arena is first in that list.
    by "SVS" and "Trench Wars". Names must differ within a zone (a second
    pick of the same name is refused with a message); `?go` matches names
    ignoring case.
-3. **Removing a pick:** clicking a subarena in the zone's list removes
-   it; picking another main arena replaces the main one.
+3. **Replace and remove (owner, 2026-12-09):** every filled arena line
+   (the main arena and each subarena) shows two clickable texts at its
+   right: "Replace arena" (pick another built-in or pack for that same
+   line, keeping its place in the order) and "Remove arena" (empty the
+   line). After removing the main arena, the normal main-arena choices
+   work again; subarenas are added with "Select subarenas" as before.
 4. **Export rules:** the name prompt starts with the zone's name; the
    file goes to `crates\<name>.crate`; if that file exists the game says
    so and asks for another name (no overwrite). The button is grayed
