@@ -52,7 +52,38 @@ const COLUMNS: usize = 5;
 const MAX_SET_NAME: usize = 30;
 /// The window's width, and where the sets list ends.
 const W: f32 = 592.0;
+const H: f32 = 358.0;
 const DIVIDER: f32 = 165.0;
+const ROW_H: f32 = 14.0;
+const COLS: [f32; 5] = [172.0, 276.0, 364.0, 404.0, 460.0];
+const SET_Y: f32 = 42.0;
+const NAME_Y: f32 = 28.0;
+const BOT_Y: f32 = 63.0;
+const BUTTON_Y: f32 = 280.0;
+const FOOTER_Y: f32 = 336.0;
+const FOOTER: [(&str, EditorKey, f32); 2] = [
+    ("[ Save ]", EditorKey::Save, 8.0),
+    ("[ Back ]", EditorKey::Back, 520.0),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Set(usize),
+    Name,
+    Bot(usize, usize),
+    Button(usize),
+    Key(EditorKey),
+}
+
+fn button_positions() -> impl Iterator<Item = (usize, &'static str, f32, f32)> {
+    let mut x = COLS[0];
+    BUTTONS.iter().enumerate().map(move |(i, &label)| {
+        let w = (label.len() as f32 + 4.0) * 8.0;
+        let at = x;
+        x += w + 8.0;
+        (i, label, at, w)
+    })
+}
 /// Lines of the sets list and of the bots list that fit.
 const SET_LINES: usize = 18;
 const BOT_LINES: usize = 14;
@@ -133,8 +164,117 @@ impl BotEditor {
 
     /// The mouse wheel at UI-layer x `x`: the list on that side scrolls.
     pub fn wheel_at(&mut self, x: f32, rows: i32) {
-        let ox = ((crate::view::ui_w() - W) / 2.0).floor();
-        self.wheel(x - ox < DIVIDER, rows);
+        self.wheel(x - Self::origin().0 < DIVIDER, rows);
+    }
+
+    fn origin() -> (f32, f32) {
+        (
+            ((crate::view::ui_w() - W) / 2.0).floor(),
+            ((crate::view::ui_h() - H) / 2.0).floor().max(0.0),
+        )
+    }
+
+    fn first_bot(&self, set: &BotSet) -> usize {
+        self.bot_scroll.min(set.bots.len().saturating_sub(BOT_LINES))
+    }
+
+    fn hit_local(&self, x: f32, y: f32) -> Option<Hit> {
+        let on_row = |at: f32| (at - 1.0..at - 1.0 + ROW_H).contains(&y);
+        for (label, key, bx) in FOOTER {
+            if on_row(FOOTER_Y) && (bx..bx + label.len() as f32 * 8.0).contains(&x) {
+                return Some(Hit::Key(key));
+            }
+        }
+        if (8.0..DIVIDER - 3.0).contains(&x) {
+            for i in (0..=self.sets.len()).skip(self.set_scroll).take(SET_LINES) {
+                if on_row(SET_Y + (i - self.set_scroll) as f32 * ROW_H) {
+                    return Some(Hit::Set(i));
+                }
+            }
+        }
+        let set = self.sets.get(self.set)?;
+        if !(DIVIDER + 3.0..W - 6.0).contains(&x) {
+            return None;
+        }
+        if on_row(NAME_Y) {
+            return Some(Hit::Name);
+        }
+        for (i, _, bx, bw) in button_positions() {
+            if on_row(BUTTON_Y) && (bx..bx + bw).contains(&x) {
+                return Some(Hit::Button(i));
+            }
+        }
+        let first = self.first_bot(set);
+        for i in (first..set.bots.len()).take(BOT_LINES) {
+            if on_row(BOT_Y + (i - first) as f32 * ROW_H) {
+                let column = COLS.iter().rposition(|&cx| x >= cx).unwrap_or(0);
+                return Some(Hit::Bot(i, column));
+            }
+        }
+        None
+    }
+
+    /// Like Zone Admin: click a cell to select it, again to cycle it.
+    /// Right click cycles backwards.
+    pub fn click(&mut self, x: f32, y: f32, reverse: bool) -> EditorResult {
+        let (ox, oy) = Self::origin();
+        self.click_local(x - ox, y - oy, reverse)
+    }
+
+    fn click_local(&mut self, x: f32, y: f32, reverse: bool) -> EditorResult {
+        let Some(hit) = self.hit_local(x, y) else {
+            return EditorResult::None;
+        };
+        self.status = None;
+        self.typing = false;
+        match hit {
+            Hit::Key(key) if !reverse => return self.handle(key),
+            Hit::Set(i) if !reverse => {
+                if self.set != i {
+                    self.bot_scroll = 0;
+                    self.last_bot = None;
+                }
+                self.set = i;
+                self.in_bots = false;
+                return self.handle(EditorKey::Enter);
+            }
+            Hit::Name => {
+                self.in_bots = true;
+                self.row = 0;
+                self.column = 0;
+            }
+            Hit::Bot(i, c) => {
+                let again = self.in_bots && self.current() == Row::Bot(i) && self.column == c;
+                self.in_bots = true;
+                self.row = i + 1;
+                self.column = c;
+                self.last_bot = Some(i);
+                if c != 0 && (again || reverse) {
+                    return self.handle(if reverse {
+                        EditorKey::Left
+                    } else {
+                        EditorKey::Right
+                    });
+                }
+            }
+            Hit::Button(c) if !reverse => {
+                self.in_bots = true;
+                self.row = self.rows().len() - 1;
+                self.column = c;
+                let before = self.sets[self.set].bots.len();
+                let result = self.handle(EditorKey::Enter);
+                if self.sets[self.set].bots.len() > before {
+                    self.row = before + 1;
+                    self.column = 1;
+                    self.last_bot = Some(before);
+                    self.follow();
+                }
+                return result;
+            }
+            _ => {}
+        }
+        self.follow();
+        EditorResult::None
     }
 
     /// Keep the chosen set and bot in view.
@@ -241,6 +381,7 @@ impl BotEditor {
         let r = self.handle_key(key);
         if self.set != before {
             self.bot_scroll = 0;
+            self.last_bot = None;
         }
         self.follow();
         r
@@ -406,11 +547,11 @@ impl BotEditor {
                     s.bots.push(copy);
                     self.changed();
                 }
-                None => self.status = Some("First press Enter on a bot's row, then Copy.".into()),
+                None => self.status = Some("First select a bot's row, then Copy.".into()),
             },
             _ => match self.last_bot {
                 Some(i) => self.remove(i),
-                None => self.status = Some("First press Enter on a bot's row, then Remove.".into()),
+                None => self.status = Some("First select a bot's row, then Remove.".into()),
             },
         }
     }
@@ -473,14 +614,14 @@ impl BotEditor {
         }
         if !self.in_bots {
             return if self.set == self.sets.len() {
-                "Enter makes a new set.".into()
+                "Click + New set or press Enter to make a set.".into()
             } else {
-                "Enter (or Tab) opens the set. Sets go to any arena from Zone Admin in game.".into()
+                "Click a set to edit it. Saved sets are available in Zone Admin in any arena.".into()
             };
         }
         match self.current() {
             Row::Bot(i) => self.sets[self.set].bots[i].behaviour.help().to_string(),
-            Row::Name => "Type to rename the set.".into(),
+            Row::Name => "Type to rename the set; Backspace erases.".into(),
             Row::Buttons if self.column > 0 => {
                 match self.last_bot.and_then(|i| self.sets[self.set].bots.get(i)) {
                     Some(b) => format!(
@@ -488,22 +629,18 @@ impl BotEditor {
                         BUTTONS[self.column], b.name
                     ),
                     None => format!(
-                        "{}: first press Enter on a bot's row, then come back here.",
+                        "{}: first select a bot's row, then click this button.",
                         BUTTONS[self.column]
                     ),
                 }
             }
-            Row::Buttons => "Enter presses the button. Del on a bot removes it.".into(),
+            Row::Buttons => "Click Add bot, Copy or Remove. Del on a bot removes it.".into(),
         }
     }
 
     /// Draw the editor in the middle of the screen (UI coordinates).
     pub fn draw(&self, font: &BitmapFont) {
-        const H: f32 = 358.0;
-        const ROW_H: f32 = 14.0;
-        const COLS: [f32; 5] = [172.0, 276.0, 364.0, 404.0, 460.0];
-        let ox = ((crate::view::ui_w() - W) / 2.0).floor();
-        let oy = ((crate::view::ui_h() - H) / 2.0).floor().max(0.0);
+        let (ox, oy) = Self::origin();
         let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
         let fill =
             |x: f32, y: f32, w: f32, h: f32, c: Color| draw_rectangle(ox + x, oy + y, w, h, c);
@@ -511,7 +648,7 @@ impl BotEditor {
         let hl = Color::from_rgba(24, 57, 16, 255);
         fill(3.0, 3.0, W, H, BLACK);
         ui::tube_frame(Rect::new(ox, oy, W, H), Color::from_rgba(10, 25, 10, 255));
-        let title = "-= Workshop: Bot Editor =-";
+        let title = "-= Engineering: Bot Editor =-";
         text(
             title,
             ((W - title.len() as f32 * 8.0) / 2.0).floor(),
@@ -525,7 +662,7 @@ impl BotEditor {
         // Left: the library.
         text("Saved bot sets", 10.0, 28.0, TextColour::Crimson);
         for i in (0..=self.sets.len()).skip(self.set_scroll).take(SET_LINES) {
-            let y = 42.0 + (i - self.set_scroll) as f32 * ROW_H;
+            let y = SET_Y + (i - self.set_scroll) as f32 * ROW_H;
             let chosen = i == self.set;
             if chosen {
                 fill(8.0, y - 1.0, DIVIDER - 11.0, ROW_H, hl);
@@ -546,7 +683,7 @@ impl BotEditor {
         // Right: the chosen set.
         if let Some(set) = self.sets.get(self.set) {
             let selected = self.in_bots.then(|| self.current());
-            let mut y = 28.0;
+            let mut y = NAME_Y;
             let row_bg = |r: Row, y: f32| {
                 if selected == Some(r) {
                     fill(DIVIDER + 3.0, y - 1.0, W - DIVIDER - 9.0, ROW_H, hl);
@@ -572,12 +709,10 @@ impl BotEditor {
             {
                 text(h, x, y, TextColour::Crimson);
             }
-            y += ROW_H;
+            y = BOT_Y;
             // Up to BOT_LINES bot lines, scrolled by the wheel or to keep
             // the chosen one in view.
-            let first = self
-                .bot_scroll
-                .min(set.bots.len().saturating_sub(BOT_LINES));
+            let first = self.first_bot(set);
             for (i, b) in set.bots.iter().enumerate().skip(first).take(BOT_LINES) {
                 row_bg(Row::Bot(i), y);
                 let is_sel = selected == Some(Row::Bot(i));
@@ -603,10 +738,9 @@ impl BotEditor {
                 }
                 y += ROW_H;
             }
-            let by = 280.0;
+            let by = BUTTON_Y;
             row_bg(Row::Buttons, by);
-            let mut bx = COLS[0];
-            for (c, label) in BUTTONS.iter().enumerate() {
+            for (c, label, bx, _) in button_positions() {
                 let on = selected == Some(Row::Buttons) && self.column == c;
                 text(
                     &format!("[ {label} ]"),
@@ -618,19 +752,30 @@ impl BotEditor {
                         TextColour::Green
                     },
                 );
-                bx += (label.len() as f32 + 5.0) * 8.0;
             }
         }
 
         for (i, l) in wrap(&self.help_line(), 71).iter().take(2).enumerate() {
             text(l, 8.0, 305.0 + i as f32 * ROW_H, TextColour::Green);
         }
-        let footer = "Tab = Sets/Bots   Enter = Next   Ctrl+S = Save   Esc = Back to hangar";
+        for (label, key, x) in FOOTER {
+            text(
+                label,
+                x,
+                FOOTER_Y,
+                if key == EditorKey::Save && self.dirty() {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Green
+                },
+            );
+        }
+        let footer = "Click again: cycle | Right click: reverse | Ctrl+S";
         text(
             footer,
             ((W - footer.len() as f32 * 8.0) / 2.0).floor(),
-            336.0,
-            TextColour::Yellow,
+            FOOTER_Y,
+            TextColour::White,
         );
     }
 }
@@ -713,6 +858,79 @@ mod tests {
         assert_eq!(e.bot_scroll, 7);
         e.wheel(false, 500);
         assert_eq!(e.bot_scroll, 40 - BOT_LINES);
+    }
+
+    #[test]
+    fn mouse_edits_and_saves_roster_for_zone_admin() {
+        let mut e = BotEditor::new(Vec::new());
+        e.click_local(10.0, SET_Y, false);
+        assert_eq!(e.sets.len(), 1);
+        e.click_local(220.0, NAME_Y, false);
+        for _ in 0..20 {
+            e.backspace();
+        }
+        for c in "Sniper roster".chars() {
+            e.type_char(c);
+        }
+        let ship_x = COLS[1] + 2.0;
+        e.click_local(ship_x, BOT_Y, false);
+        e.click_local(ship_x, BOT_Y, false);
+        assert_eq!(e.sets[0].bots[0].ship, ShipKind::Javelin);
+        e.click_local(ship_x, BOT_Y, true);
+        assert_eq!(e.sets[0].bots[0].ship, ShipKind::Warbird);
+        let freq_x = COLS[2] + 2.0;
+        e.click_local(freq_x, BOT_Y, false);
+        e.click_local(freq_x, BOT_Y, false);
+        assert_eq!(e.sets[0].bots[0].freq, Freq::Fixed(0));
+        e.type_char('7');
+        assert_eq!(e.sets[0].bots[0].freq, Freq::Fixed(7));
+        let buttons: Vec<_> = button_positions().collect();
+        e.click_local(buttons[0].2 + 2.0, BUTTON_Y, false);
+        assert_eq!(e.sets[0].bots.len(), 2);
+        assert_eq!(e.current(), Row::Bot(1));
+        e.click_local(ship_x, BOT_Y + ROW_H, false);
+        e.click_local(ship_x, BOT_Y + ROW_H, false);
+        assert_eq!(e.sets[0].bots[1].ship, ShipKind::Spider);
+        e.click_local(buttons[1].2 + 2.0, BUTTON_Y, false);
+        assert_eq!(e.sets[0].bots.len(), 3);
+        e.click_local(buttons[2].2 + 2.0, BUTTON_Y, false);
+        assert_eq!(e.sets[0].bots.len(), 2);
+        assert_eq!(
+            e.click_local(10.0, FOOTER_Y, false),
+            EditorResult::Save(vec![0])
+        );
+        let dir = std::env::temp_dir().join(format!("ssr-mouse-roster-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::bot_files::save_set_in(&dir, &e.sets[0]).unwrap();
+        let (library, problems) = crate::bot_files::library_in(&dir);
+        assert!(problems.is_empty());
+        let roster = library.iter().find(|s| s.name == "Sniper roster").unwrap();
+        assert_eq!(roster, &e.sets[0]);
+        let mut lineup = bots::lineup::Lineup::default();
+        assert_eq!(crate::zone_admin::load_into(&mut lineup, roster, crate::zone_admin::Page::Bots, true), 2);
+        assert_eq!(lineup.bots[0].spec.freq, Freq::Fixed(7));
+        assert_eq!(lineup.bots[1].spec.ship, ShipKind::Spider);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mouse_hits_scrolled_bot_and_set_rows() {
+        let mut set = builtin_sets()[0].clone();
+        while set.bots.len() < 30 {
+            set.bots.push(set.bots[0].clone());
+        }
+        let mut e = BotEditor::new(vec![set; 25]);
+        e.wheel(true, 7);
+        e.click_local(10.0, SET_Y, false);
+        assert_eq!(e.set, 7);
+        e.wheel(false, 5);
+        e.click_local(COLS[1] + 2.0, BOT_Y, false);
+        assert_eq!(e.current(), Row::Bot(5));
+        let old = e.sets[7].bots[5].ship;
+        e.click_local(COLS[1] + 2.0, BOT_Y, false);
+        assert_ne!(e.sets[7].bots[5].ship, old);
+        assert!(!e.changed_sets[0]);
+        assert!(e.changed_sets[7]);
     }
 
     #[test]

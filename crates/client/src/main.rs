@@ -2475,8 +2475,18 @@ fn bot_editor_keys(
     if ctrl && pressed(KeyCode::S) {
         todo = vec![EditorKey::Save];
     }
+    let mut results = Vec::new();
+    let (mx, my) = view::ui_mouse();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        results.push(ed.click(mx, my, false));
+    } else if is_mouse_button_pressed(MouseButton::Right) {
+        results.push(ed.click(mx, my, true));
+    }
     for key in todo {
-        match ed.handle(key) {
+        results.push(ed.handle(key));
+    }
+    for result in results {
+        match result {
             EditorResult::Close => {
                 *library = bot_files::library().0;
                 return true;
@@ -2485,16 +2495,19 @@ fn bot_editor_keys(
                 let mut done = Vec::new();
                 let mut error = None;
                 for i in which {
-                    // A renamed set: its old file goes, so it isn't listed twice.
-                    if let Some(old) = ed.old_file(i) {
-                        let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
-                    }
+                    // Write the replacement before removing the old file.
                     match bot_files::save_set(&ed.sets[i]) {
-                        Ok(()) => done.push(i),
+                        Ok(()) => {
+                            if let Some(old) = ed.old_file(i) {
+                                let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
+                            }
+                            done.push(i);
+                        }
                         Err(e) => error = Some(e),
                     }
                 }
                 ed.saved(&done);
+                *library = bot_files::library().0;
                 if let Some(e) = error {
                     ed.set_status(e);
                 }
