@@ -1451,13 +1451,17 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
 - Engineering → **Game mode builder**, just under Arena builder (Game mode
   editor and the rest moved down a line; owner, 2026-12-10). Same loading
   screen as the arena builder; you arrive in empty space with your ship and
-  a window on the left: Game mode (Base Duel), Map folders, Maps (as the
-  arena builder lists them), [ Scan map ] with the bar "Scanning map region
-  tiles for base duel warp-in/tag points", the bases found and any
-  warnings. Then the map loads beside the window and Base Duel runs, so
-  `.startbd` can be tried. [ Save mode ] asks a name ("Base Duel - <map>")
-  and writes `library/modes/<name>.mode`; [ Exit ] asks first if the scan
-  isn't saved.
+  a window of three columns (owner, after the first test build): game
+  modes (Base Duel) | settings folders and their `.conf` files | map
+  folders and their maps. [ Scan map ] (all three chosen) shows the bar
+  "Scanning map region tiles for base duel warp-in/tag points"; then the map
+  loads **with the chosen settings file** (its spawns: `bdeg.conf` starts
+  you in the middle safe zone) and the window shrinks to a left panel:
+  map, settings, bases found, warnings, [ Save mode as... ] (owner's
+  wording; asks a name, default "Base Duel - <map>", writes
+  `library/modes/<name>.mode`), [ Change ] (back to the columns), [ Exit ]
+  (asks first if the scan isn't saved). The settings file isn't saved in
+  the mode: the arena builder pairs them in a pack.
 - **Scan rule** (owner): only regions ending `_0` (freq 0) or `_1` (freq
   1); the number before is the base number, the text before that a prefix
   (`EG7_1`, `2NR35_1`); everything else (`SKIP_...`, `STYLE_BDEG`) is
@@ -1491,8 +1495,8 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   button or Esc) with tabs Last round, This match, Last match: winners
   first, team rows, highlights, the key. Base Duel only for now; built so
   other modes can use it. `Event::Damaged` carries who fired (`by`).
-- Developer options: `SSR_MODE_BUILDER=1` or `=<folder>/<map>` (pick and
-  scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
+- Developer options: `SSR_MODE_BUILDER=1` or
+  `=[<conf folder>/<set>,]<maps folder>/<map>` (pick and scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
   `SSR_STATS_OPEN=1` or `=match` (open the stats window).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)

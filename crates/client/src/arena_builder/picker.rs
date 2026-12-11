@@ -189,7 +189,7 @@ pub struct Picker {
 }
 
 /// The built-in settings, then every `.conf` of every folder in `conf`.
-fn load_sets(conf: &Path) -> Vec<SetRef> {
+pub(crate) fn load_sets(conf: &Path) -> Vec<SetRef> {
     let mut out: Vec<SetRef> = sets::templates()
         .iter()
         .zip([("SVS", "svs.conf"), ("Trench Wars", "trench.conf")])

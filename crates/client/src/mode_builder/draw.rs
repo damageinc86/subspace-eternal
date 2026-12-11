@@ -10,11 +10,16 @@ use macroquad::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
     Kind(usize),
+    SetFolder(usize),
+    /// A settings file (index in `sets`).
+    Set(usize),
     Folder(usize),
     Map(usize),
     Scan,
     Save,
     Exit,
+    /// Back to the three columns.
+    Change,
     Yes,
     No,
 }
@@ -27,123 +32,169 @@ pub enum Outcome {
     Exit,
 }
 
-/// Rows shown in each list (folders, maps, results).
-const ROWS: [usize; 3] = [5, 8, 12];
+/// Rows shown in each list: maps folders, maps, results, settings
+/// folders, settings files (same order as `ModeBuilder::scroll`).
+const ROWS: [usize; 5] = [6, 14, 16, 6, 14];
 const X: f32 = 8.0;
 const Y: f32 = 70.0;
+/// The panel beside the map, and the three columns' width.
 const W: f32 = 330.0;
+const COL: f32 = 240.0;
 
 /// The window's lines: (x, y, text, colour, click).
 struct Line(f32, f32, String, TextColour, Option<Click>);
 
-/// The lines of the window now, top to bottom, and where the lists sit
-/// (y and row count of each list) for the wheel.
-fn lines(b: &ModeBuilder, now: f64) -> (Vec<Line>, [(f32, f32); 3]) {
+/// A clickable list of `rows` (text, chosen, click), scrolled by `scroll`
+/// and showing `shown` rows from `y`, at column `x`.
+fn list(
+    out: &mut Vec<Line>,
+    x: f32,
+    y: f32,
+    rows: Vec<(String, bool, Click)>,
+    scroll: usize,
+    shown: usize,
+) {
+    for (n, (t, on, c)) in rows.into_iter().skip(scroll).take(shown).enumerate() {
+        let colour = if on {
+            TextColour::Green
+        } else {
+            TextColour::Blue
+        };
+        out.push(Line(
+            x,
+            y + n as f32 * BitmapFont::H,
+            format!("  {t}"),
+            colour,
+            Some(c),
+        ));
+    }
+}
+
+/// The window's width now.
+fn width(b: &ModeBuilder) -> f32 {
+    if b.choosing {
+        COL * 3.0 + 16.0
+    } else {
+        W
+    }
+}
+
+/// The window's lines now, top to bottom, and where the lists sit (y and
+/// row count, `ModeBuilder::scroll` order) for the wheel.
+fn lines(b: &ModeBuilder, now: f64) -> (Vec<Line>, [(f32, f32, f32); 5]) {
     let h = BitmapFont::H;
     let mut out = Vec::new();
-    let mut y = Y + 6.0;
-    let mut lists = [(0.0, 0.0); 3];
-    let put = |out: &mut Vec<Line>, y: &mut f32, t: String, c, click| {
-        out.push(Line(X + 8.0, *y, t, c, click));
-        *y += h;
-    };
-    put(
-        &mut out,
-        &mut y,
+    let mut lists = [(0.0, 0.0, 0.0); 5];
+    let top = Y + 6.0;
+    out.push(Line(
+        X + 8.0,
+        top,
         "Game mode builder".into(),
         TextColour::Yellow,
         None,
-    );
-    y += 4.0;
-    put(
-        &mut out,
-        &mut y,
-        "Game mode:".into(),
-        TextColour::White,
-        None,
-    );
-    for (i, k) in KINDS.iter().enumerate() {
-        let c = if i == b.kind {
-            TextColour::Green
+    ));
+    let mut y = top + h + 4.0;
+    if b.choosing {
+        // Left: game modes. Middle: settings. Right: maps.
+        let (c0, c1, c2) = (X + 8.0, X + 8.0 + COL, X + 8.0 + COL * 2.0);
+        out.push(Line(c0, y, "Game modes:".into(), TextColour::White, None));
+        out.push(Line(
+            c1,
+            y,
+            "Settings folders:".into(),
+            TextColour::White,
+            None,
+        ));
+        out.push(Line(c2, y, "Map folders:".into(), TextColour::White, None));
+        y += h;
+        let kinds = KINDS
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.to_string(), i == b.kind, Click::Kind(i)))
+            .collect();
+        list(&mut out, c0, y, kinds, 0, KINDS.len());
+        let set_folders = b
+            .set_folders()
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, i == b.set_folder, Click::SetFolder(i)))
+            .collect();
+        lists[3] = (c1, y, ROWS[3] as f32);
+        list(&mut out, c1, y, set_folders, b.scroll[3], ROWS[3]);
+        let map_folders = b
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.clone(), i == b.folder, Click::Folder(i)))
+            .collect();
+        lists[0] = (c2, y, ROWS[0] as f32);
+        list(&mut out, c2, y, map_folders, b.scroll[0], ROWS[0]);
+        y += ROWS[0] as f32 * h + 6.0;
+        out.push(Line(
+            c1,
+            y,
+            "Settings files:".into(),
+            TextColour::White,
+            None,
+        ));
+        out.push(Line(c2, y, "Maps:".into(), TextColour::White, None));
+        y += h;
+        let sets = b
+            .sets_in_folder()
+            .into_iter()
+            .map(|i| (b.sets[i].name.clone(), b.set == Some(i), Click::Set(i)))
+            .collect();
+        lists[4] = (c1, y, ROWS[4] as f32);
+        list(&mut out, c1, y, sets, b.scroll[4], ROWS[4]);
+        let maps = b
+            .folders
+            .get(b.folder)
+            .map(|f| {
+                f.maps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (m.name.clone(), b.map == Some(i), Click::Map(i)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        lists[1] = (c2, y, ROWS[1] as f32);
+        list(&mut out, c2, y, maps, b.scroll[1], ROWS[1]);
+        y += ROWS[1] as f32 * h + 8.0;
+        let ready = b.map.is_some() && b.set.is_some();
+        let lit = if ready {
+            TextColour::Yellow
         } else {
             TextColour::Blue
         };
-        put(&mut out, &mut y, format!("  {k}"), c, Some(Click::Kind(i)));
+        out.push(Line(c0, y, "[ Scan map ]".into(), lit, Some(Click::Scan)));
+        out.push(Line(
+            c2,
+            y,
+            "[ Exit ]".into(),
+            TextColour::Yellow,
+            Some(Click::Exit),
+        ));
+        y += h;
     }
-    y += 4.0;
-    put(
-        &mut out,
-        &mut y,
-        "Map folders:".into(),
-        TextColour::White,
-        None,
-    );
-    lists[0] = (y, ROWS[0] as f32);
-    for (i, f) in b.folders.iter().enumerate().skip(b.scroll[0]).take(ROWS[0]) {
-        let c = if i == b.folder {
-            TextColour::Green
-        } else {
-            TextColour::Blue
-        };
-        put(
-            &mut out,
-            &mut y,
-            format!("  {}", f.name),
-            c,
-            Some(Click::Folder(i)),
-        );
-    }
-    y = lists[0].0 + ROWS[0] as f32 * h + 4.0;
-    put(&mut out, &mut y, "Maps:".into(), TextColour::White, None);
-    lists[1] = (y, ROWS[1] as f32);
-    if let Some(f) = b.folders.get(b.folder) {
-        for (i, m) in f.maps.iter().enumerate().skip(b.scroll[1]).take(ROWS[1]) {
-            let c = if m.problem.is_some() {
-                TextColour::Red
-            } else if b.map == Some(i) {
-                TextColour::Green
-            } else {
-                TextColour::Blue
-            };
-            put(
-                &mut out,
-                &mut y,
-                format!("  {}", m.name),
-                c,
-                Some(Click::Map(i)),
-            );
-        }
-    }
-    y = lists[1].0 + ROWS[1] as f32 * h + 6.0;
-    let lit = if b.map.is_some() {
-        TextColour::Yellow
-    } else {
-        TextColour::Blue
+    let put = |out: &mut Vec<Line>, y: &mut f32, t: String, c| {
+        out.push(Line(X + 8.0, *y, t, c, None));
+        *y += h;
     };
-    put(
-        &mut out,
-        &mut y,
-        "[ Scan map ]".into(),
-        lit,
-        Some(Click::Scan),
-    );
-    y += 4.0;
     match &b.scan {
         ScanState::NotYet => {}
         ScanState::Running { .. } => {
+            y += 4.0;
             put(
                 &mut out,
                 &mut y,
                 "Scanning map region tiles for".into(),
                 TextColour::White,
-                None,
             );
             put(
                 &mut out,
                 &mut y,
                 "base duel warp-in/tag points".into(),
                 TextColour::White,
-                None,
             );
             let filled = (b.progress(now) * 30.0).round() as usize;
             put(
@@ -151,11 +202,25 @@ fn lines(b: &ModeBuilder, now: f64) -> (Vec<Line>, [(f32, f32); 3]) {
                 &mut y,
                 format!("[{}{}]", "#".repeat(filled), ".".repeat(30 - filled)),
                 TextColour::Green,
-                None,
             );
         }
-        ScanState::Done(scan) => {
-            lists[2] = (y, ROWS[2] as f32);
+        ScanState::Done(scan) if !b.choosing => {
+            if let (Some(m), Some(set)) = (b.chosen(), b.set.and_then(|i| b.sets.get(i))) {
+                put(
+                    &mut out,
+                    &mut y,
+                    format!("Map: {}", m.name),
+                    TextColour::White,
+                );
+                put(
+                    &mut out,
+                    &mut y,
+                    format!("Settings: {}/{}", set.folder, set.name),
+                    TextColour::White,
+                );
+                y += 4.0;
+            }
+            lists[2] = (X, y, ROWS[2] as f32);
             let mut rows: Vec<(String, TextColour)> = Vec::new();
             if scan.bases.is_empty() {
                 rows.push((NO_BASES.into(), TextColour::Red));
@@ -174,82 +239,79 @@ fn lines(b: &ModeBuilder, now: f64) -> (Vec<Line>, [(f32, f32); 3]) {
                 rows.push((w.clone(), TextColour::Yellow));
             }
             for (t, c) in rows.into_iter().skip(b.scroll[2]).take(ROWS[2]) {
-                put(&mut out, &mut y, t, c, None);
+                put(&mut out, &mut y, t, c);
             }
-            y = lists[2].0 + ROWS[2] as f32 * h + 4.0;
+            y = lists[2].1 + ROWS[2] as f32 * h + 4.0;
         }
+        ScanState::Done(_) => {}
     }
-    y += 4.0;
-    if let Some(name) = &b.naming {
-        put(
-            &mut out,
-            &mut y,
-            "Name of the new mode:".into(),
-            TextColour::White,
-            None,
-        );
-        put(
-            &mut out,
-            &mut y,
-            format!("{name}_"),
-            TextColour::Yellow,
-            None,
-        );
-        put(
-            &mut out,
-            &mut y,
-            "Enter saves, Esc cancels.".into(),
-            TextColour::White,
-            None,
-        );
-    } else if b.leaving {
-        put(
-            &mut out,
-            &mut y,
-            "Leave without saving this mode?".into(),
-            TextColour::White,
-            None,
-        );
-        out.push(Line(
-            X + 8.0,
-            y,
-            "[ Yes ]".into(),
-            TextColour::Yellow,
-            Some(Click::Yes),
-        ));
-        out.push(Line(
-            X + 80.0,
-            y,
-            "[ No ]".into(),
-            TextColour::Yellow,
-            Some(Click::No),
-        ));
-        y += h;
-    } else {
-        let save = if matches!(&b.scan, ScanState::Done(s) if !s.bases.is_empty()) {
-            TextColour::Yellow
+    if !b.choosing {
+        y += 4.0;
+        if let Some(name) = &b.naming {
+            put(&mut out, &mut y, "Save mode as:".into(), TextColour::White);
+            put(&mut out, &mut y, format!("{name}_"), TextColour::Yellow);
+            put(
+                &mut out,
+                &mut y,
+                "Enter saves, Esc cancels.".into(),
+                TextColour::White,
+            );
+        } else if b.leaving {
+            put(
+                &mut out,
+                &mut y,
+                "Leave without saving this mode?".into(),
+                TextColour::White,
+            );
+            out.push(Line(
+                X + 8.0,
+                y,
+                "[ Yes ]".into(),
+                TextColour::Yellow,
+                Some(Click::Yes),
+            ));
+            out.push(Line(
+                X + 80.0,
+                y,
+                "[ No ]".into(),
+                TextColour::Yellow,
+                Some(Click::No),
+            ));
+            y += h;
         } else {
-            TextColour::Blue
-        };
-        out.push(Line(
-            X + 8.0,
-            y,
-            "[ Save mode ]".into(),
-            save,
-            Some(Click::Save),
-        ));
-        out.push(Line(
-            X + 140.0,
-            y,
-            "[ Exit ]".into(),
-            TextColour::Yellow,
-            Some(Click::Exit),
-        ));
-        y += h;
+            let save = if matches!(&b.scan, ScanState::Done(s) if !s.bases.is_empty()) {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            };
+            out.push(Line(
+                X + 8.0,
+                y,
+                "[ Save mode as... ]".into(),
+                save,
+                Some(Click::Save),
+            ));
+            out.push(Line(
+                X + 176.0,
+                y,
+                "[ Change ]".into(),
+                TextColour::Yellow,
+                Some(Click::Change),
+            ));
+            y += h;
+            out.push(Line(
+                X + 8.0,
+                y,
+                "[ Exit ]".into(),
+                TextColour::Yellow,
+                Some(Click::Exit),
+            ));
+            y += h;
+        }
     }
     if let Some(s) = &b.status {
         y += 4.0;
-        put(&mut out, &mut y, s.clone(), TextColour::Green, None);
+        put(&mut out, &mut y, s.clone(), TextColour::Green);
     }
     (out, lists)
 }
@@ -258,8 +320,9 @@ fn lines(b: &ModeBuilder, now: f64) -> (Vec<Line>, [(f32, f32); 3]) {
 pub fn draw(b: &ModeBuilder, font: &BitmapFont, now: f64) {
     let (lines, _) = lines(b, now);
     let bottom = lines.last().map_or(Y + 100.0, |l| l.1) + BitmapFont::H + 8.0;
-    draw_rectangle(X, Y, W, bottom - Y, Color::new(0.0, 0.0, 0.0, 0.85));
-    draw_rectangle_lines(X, Y, W, bottom - Y, 1.0, Color::new(0.3, 0.6, 0.3, 1.0));
+    let w = width(b);
+    draw_rectangle(X, Y, w, bottom - Y, Color::new(0.0, 0.0, 0.0, 0.85));
+    draw_rectangle_lines(X, Y, w, bottom - Y, 1.0, Color::new(0.3, 0.6, 0.3, 1.0));
     for Line(x, y, t, c, _) in &lines {
         font.draw(t, *x, *y, *c);
     }
@@ -293,12 +356,15 @@ pub fn wheel(b: &mut ModeBuilder, now: f64, (mx, my): (f32, f32), rows: i32) {
             ScanState::Done(s) => 1 + s.bases.len().div_ceil(12) + s.warnings.len(),
             _ => 0,
         },
+        b.set_folders().len(),
+        b.sets_in_folder().len(),
     ];
-    if !(X..X + W).contains(&mx) {
-        return;
-    }
-    for (i, (top, n)) in lists.iter().enumerate() {
-        if *n > 0.0 && (*top..*top + n * BitmapFont::H).contains(&my) {
+    let col = if b.choosing { COL } else { W };
+    for (i, (x, top, n)) in lists.iter().enumerate() {
+        if *n > 0.0
+            && (*x..*x + col).contains(&mx)
+            && (*top..*top + n * BitmapFont::H).contains(&my)
+        {
             let max = lens[i].saturating_sub(ROWS[i]);
             let s = &mut b.scroll[i];
             *s = (*s as i32 + rows).clamp(0, max as i32) as usize;
@@ -310,6 +376,18 @@ pub fn wheel(b: &mut ModeBuilder, now: f64, (mx, my): (f32, f32), rows: i32) {
 pub fn click(b: &mut ModeBuilder, c: Click, now: f64) -> Outcome {
     match c {
         Click::Kind(i) => b.kind = i,
+        Click::SetFolder(i) => {
+            if b.set_folder != i {
+                b.set_folder = i;
+                b.scroll[4] = 0;
+            }
+        }
+        Click::Set(i) => b.choose_set(i),
+        Click::Change => {
+            b.choosing = true;
+            b.naming = None;
+            b.leaving = false;
+        }
         Click::Folder(i) => {
             if b.folder != i {
                 b.folder = i;
@@ -395,6 +473,20 @@ mod tests {
             Some(Click::Scan)
         );
         assert_eq!(hit(&b, 0.0, (X + W + 50.0, scan.1 + 4.0)), None);
+    }
+
+    #[test]
+    fn flying_panel_saves_as_and_changes() {
+        let mut b = builder();
+        b.choosing = false;
+        let (panel, _) = lines(&b, 0.0);
+        assert!(panel.iter().any(|l| l.2 == "[ Save mode as... ]"));
+        assert!(panel.iter().any(|l| l.4 == Some(Click::Change)));
+        assert_eq!(click(&mut b, Click::Change, 0.0), Outcome::Stay);
+        assert!(b.choosing);
+        let (cols, _) = lines(&b, 0.0);
+        assert!(cols.iter().any(|l| l.2 == "Settings folders:"));
+        assert!(cols.iter().any(|l| l.2 == "Map folders:"));
     }
 
     #[test]

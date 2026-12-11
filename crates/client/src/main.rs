@@ -511,8 +511,9 @@ async fn main() {
     ]
     .iter()
     .any(|v| std::env::var(v).is_ok());
-    // Developer option SSR_MODE_BUILDER=1 (or =<folder>/<map>: also pick
-    // that map and scan it): start in the Game mode builder.
+    // Developer option SSR_MODE_BUILDER=1 (or =[<conf folder>/<set>,]<maps
+    // folder>/<map>: also pick them and scan): start in the Game mode
+    // builder.
     let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
@@ -1123,18 +1124,31 @@ async fn main() {
                             _ if j.is_mode_builder() => {
                                 let mut b =
                                     mode_builder::ModeBuilder::new(&bot_files::program_dir());
-                                if let Some((f, m)) = dev_builder
-                                    .take()
-                                    .as_deref()
-                                    .and_then(|v| v.split_once('/'))
-                                {
-                                    let fi = b.folders.iter().position(|x| x.name == f);
-                                    let mi = fi.and_then(|fi| {
-                                        b.folders[fi].maps.iter().position(|x| x.name == m)
-                                    });
-                                    if let (Some(fi), Some(mi)) = (fi, mi) {
-                                        b.choose_map(fi, mi);
-                                        b.start_scan(get_time());
+                                // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
+                                // folder>/<map>: pick them and scan.
+                                if let Some(v) = dev_builder.take() {
+                                    let (set, map) = match v.split_once(',') {
+                                        Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
+                                        None => (None, v.clone()),
+                                    };
+                                    let (sf, sn) = set
+                                        .as_deref()
+                                        .and_then(|s| s.split_once('/'))
+                                        .unwrap_or(("Built-in", "SVS"));
+                                    if let Some(i) =
+                                        b.sets.iter().position(|s| s.folder == sf && s.name == sn)
+                                    {
+                                        b.choose_set(i);
+                                    }
+                                    if let Some((f, m)) = map.split_once('/') {
+                                        let fi = b.folders.iter().position(|x| x.name == f);
+                                        let mi = fi.and_then(|fi| {
+                                            b.folders[fi].maps.iter().position(|x| x.name == m)
+                                        });
+                                        if let (Some(fi), Some(mi)) = (fi, mi) {
+                                            b.choose_map(fi, mi);
+                                            b.start_scan(get_time());
+                                        }
                                     }
                                 }
                                 mode_builder = Some(b);

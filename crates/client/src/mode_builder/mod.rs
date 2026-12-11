@@ -5,6 +5,7 @@
 pub mod draw;
 
 use crate::arena_builder::maps::{self, MapFolder};
+use crate::arena_builder::picker::SetRef;
 use crate::arena_builder::Start;
 use modes::bdscan::Scan;
 use std::path::{Path, PathBuf};
@@ -31,13 +32,21 @@ pub enum ScanState {
 /// The Game mode builder's window.
 pub struct ModeBuilder {
     pub kind: usize,
+    /// Settings files (Built-in, then `conf\` folders), as the arena
+    /// builder lists them; the chosen one is in force while flying.
+    pub sets: Vec<SetRef>,
+    pub set_folder: usize,
+    pub set: Option<usize>,
+    /// The three columns are showing (else the panel beside the map).
+    pub choosing: bool,
     pub folders: Vec<MapFolder>,
     pub folder: usize,
     pub map: Option<usize>,
     pub scan: ScanState,
     pub status: Option<String>,
-    /// Rows scrolled past: maps folders, maps, results.
-    pub scroll: [usize; 3],
+    /// Rows scrolled past: maps folders, maps, results, settings folders,
+    /// settings files.
+    pub scroll: [usize; 5],
     /// The name being typed for Save mode.
     pub naming: Option<String>,
     /// Exit asked "Leave without saving this mode?".
@@ -51,15 +60,56 @@ impl ModeBuilder {
     pub fn new(base: &Path) -> ModeBuilder {
         ModeBuilder {
             kind: 0,
+            sets: crate::arena_builder::picker::load_sets(&base.join("conf")),
+            set_folder: 0,
+            set: None,
+            choosing: true,
             folders: maps::folders(base),
             folder: 0,
             map: None,
             scan: ScanState::NotYet,
             status: None,
-            scroll: [0; 3],
+            scroll: [0; 5],
             naming: None,
             leaving: false,
             saved: false,
+        }
+    }
+
+    /// The settings folders, in list order.
+    pub fn set_folders(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.sets {
+            if !out.contains(&s.folder) {
+                out.push(s.folder.clone());
+            }
+        }
+        out
+    }
+
+    /// The settings files of the open settings folder (indices in `sets`).
+    pub fn sets_in_folder(&self) -> Vec<usize> {
+        let folders = self.set_folders();
+        let Some(f) = folders.get(self.set_folder) else {
+            return Vec::new();
+        };
+        (0..self.sets.len())
+            .filter(|&i| self.sets[i].folder == *f)
+            .collect()
+    }
+
+    /// Choose settings file `i` (flown with the next scan).
+    pub fn choose_set(&mut self, i: usize) {
+        if let Some(s) = self.sets.get(i) {
+            crate::freeze_log::event(format_args!(
+                "mode builder settings {}/{}",
+                s.folder, s.name
+            ));
+            if let Some(f) = self.set_folders().iter().position(|f| *f == s.folder) {
+                self.set_folder = f;
+            }
+            self.set = Some(i);
+            self.status = None;
         }
     }
 
@@ -88,8 +138,8 @@ impl ModeBuilder {
 
     /// Start scanning the chosen map at time `now` (seconds).
     pub fn start_scan(&mut self, now: f64) {
-        let Some(m) = self.chosen() else {
-            self.status = Some("Choose a map to scan.".into());
+        let (Some(m), Some(_)) = (self.chosen(), self.set) else {
+            self.status = Some("Choose a settings file and a map first.".into());
             return;
         };
         let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
@@ -136,19 +186,21 @@ impl ModeBuilder {
             return None;
         }
         self.scan = ScanState::Done(result.clone());
+        self.choosing = false;
         let m = self.chosen()?;
+        let set = self.sets.get(self.set?)?;
         let name = self.default_name();
         Some(Start {
             mode_name: format!("{name}.mode"),
             mode_text: self.mode_text(&name)?,
-            settings_name: "svs.conf".into(),
-            settings_text: include_str!("../../../../assets/ships/svs.conf").into(),
+            settings_name: set.file_name.clone(),
+            settings_text: set.doc.text(),
             map_name: m.file.clone(),
             map: m.bytes.clone(),
             pack: None,
             graphics: None,
             from: [
-                "Built-in/svs".into(),
+                format!("{}/{}", set.folder, set.name),
                 format!("{}/{}", self.folders[self.folder].name, m.name),
                 name,
             ],
@@ -215,6 +267,7 @@ mod tests {
     }
 
     fn pick(b: &mut ModeBuilder, folder: &str, map: &str) {
+        pick_set(b, "Built-in", "SVS");
         let f = b.folders.iter().position(|f| f.name == folder).unwrap();
         let m = b.folders[f]
             .maps
@@ -222,6 +275,47 @@ mod tests {
             .position(|m| m.name == map)
             .unwrap();
         b.choose_map(f, m);
+    }
+
+    fn pick_set(b: &mut ModeBuilder, folder: &str, name: &str) {
+        let i = b
+            .sets
+            .iter()
+            .position(|s| s.folder == folder && s.name == name)
+            .unwrap();
+        b.choose_set(i);
+    }
+
+    #[test]
+    fn flies_with_the_chosen_settings() {
+        let d = base("set");
+        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
+        let text = "[Spawn]\nTeam0-X=512\nTeam0-Y=512\n";
+        std::fs::write(d.join("conf/bd/bdeg.conf"), text).unwrap();
+        let mut b = ModeBuilder::new(&d);
+        assert!(b.set_folders().contains(&"bd".to_owned()));
+        pick(&mut b, "bd", "bdeg");
+        pick_set(&mut b, "bd", "bdeg");
+        b.start_scan(0.0);
+        let start = b.update(1.0).unwrap();
+        assert_eq!(start.settings_name, "bdeg.conf");
+        assert!(start.settings_text.contains("Team0-X=512"));
+        assert!(!b.choosing, "the panel while flying");
+    }
+
+    #[test]
+    fn scan_needs_settings_and_a_map() {
+        let d = base("needs");
+        let mut b = ModeBuilder::new(&d);
+        assert!(b.choosing);
+        let f = b.folders.iter().position(|f| f.name == "bd").unwrap();
+        b.choose_map(f, 0);
+        b.start_scan(0.0);
+        assert_eq!(b.scan, ScanState::NotYet);
+        assert_eq!(
+            b.status.as_deref(),
+            Some("Choose a settings file and a map first.")
+        );
     }
 
     #[test]
@@ -276,7 +370,10 @@ mod tests {
         let mut b = ModeBuilder::new(&d);
         b.start_scan(0.0);
         assert_eq!(b.scan, ScanState::NotYet);
-        assert_eq!(b.status.as_deref(), Some("Choose a map to scan."));
+        assert_eq!(
+            b.status.as_deref(),
+            Some("Choose a settings file and a map first.")
+        );
         pick(&mut b, "bd", "bdeg");
         b.start_scan(0.0);
         b.update(1.0);
