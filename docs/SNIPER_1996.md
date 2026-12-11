@@ -56,6 +56,7 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
 - Randomized SuperPower/Shields durations; no refresh while active.
   SuperPower snapshots upgrades and equipment and restores them on expiry.
   Exact inventory and energy interactions still require verification.
+- Safe-zone timeout: the executable initializes a 720000-tick timer on entering tile 152, clears it outside safety, and sends a session-teardown message on expiry. Eternal uses the same timer and returns the local player to the existing hangar; other local players become spectators. `Misc:SafetyLimit=0` disables it for custom arenas.
 - Glue immobilization with existing 1000/3000 tick durations.
 - Original 16-case damage downgrade jump table and original common baseline floors, with bounty loss only when an upgrade is lost. Probability factor 8 is configurable.
 - Ghost (Shift+End): independent capability, energy drain, original timer/offset RNG draw order and pixel displacement for enemy ships without X-Radar. Real hitboxes and radar stay unchanged; the original per-observer RNG interleaving remains unverified. Slot 20 of the existing prize table is reused for Ghost, with a provisional weight.
@@ -65,7 +66,7 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
 
 Exact Ghost collision behavior and per-observer RNG interleaving; exact
 prize generation/negative prize weights; remaining damage eligibility edge cases; shrapnel damage; mine possession; precise afterburner,
-repeller and self-bomb behavior; safe-zone time limit; scoring/bounty;
+repeller and self-bomb behavior; scoring/bounty;
 original spawn rules; exact special tiles; multiplayer parity. The
 legacy preset has explicitly marked compatibility values for unresolved
 settings, not claims of original settings. Some engine behaviors remain

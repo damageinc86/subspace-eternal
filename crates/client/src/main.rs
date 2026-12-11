@@ -1375,6 +1375,9 @@ async fn main() {
         // Leaving the editor's arena (Quit, the hangar, another zone) asks
         // first about unsaved changes; the panel's answer comes back below.
         let mut chosen = chosen;
+        if game.world.arena.sniper_1996 && game.player().sniper_safe_expired {
+            chosen = Some(ui::Action::ReturnToHangar);
+        }
         if let Some(ed) = &mut ship_editor {
             let leaving = matches!(
                 chosen,

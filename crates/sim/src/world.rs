@@ -553,6 +553,8 @@ impl World {
             }
         }
 
+        self.sniper_safe_timeout();
+
         // Map regions, every `RegionCheckInterval` ticks.
         self.update_regions();
 
@@ -712,6 +714,29 @@ impl World {
 
         // 6. The flag game.
         self.flag_tick();
+    }
+
+    /// Original Sniper leaves the session after two uninterrupted hours in
+    /// safety. In the local world a timed-out player stops flying; the
+    /// client returns its local player to the existing hangar.
+    fn sniper_safe_timeout(&mut self) {
+        if !self.arena.sniper_1996 || self.arena.sniper_safe_limit == 0 {
+            return;
+        }
+        let limit = self.arena.sniper_safe_limit;
+        for i in 0..self.players.len() {
+            let p = &mut self.players[i];
+            if p.left || p.spectating || !p.in_game || p.is_dead() || !p.ship.safe {
+                p.sniper_safe_ticks = 0;
+                continue;
+            }
+            p.sniper_safe_ticks = p.sniper_safe_ticks.saturating_add(1);
+            if p.sniper_safe_ticks >= limit {
+                p.sniper_safe_expired = true;
+                self.spectate(i as u16, true);
+                self.notice(i, "Sniper: safe-zone time limit reached.");
+            }
+        }
     }
 
     /// Check which regions each ship is in (ASSS `update_regions`, every
@@ -1712,6 +1737,28 @@ mod tests {
         assert_eq!(w.players[id].ship.speed, original.speed);
         w.take_prize(id, Prize::Shields as i32);
         assert_eq!(w.players[id].ship.shield_ticks, 11701);
+    }
+
+    #[test]
+    fn sniper_safe_timeout_resets_when_leaving_safety() {
+        let mut w = World::new(TileMap::empty());
+        w.arena.sniper_1996 = true;
+        w.arena.sniper_safe_limit = 3;
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        w.players[id].in_game = true;
+        w.players[id].ship.safe = true;
+        w.sniper_safe_timeout();
+        w.sniper_safe_timeout();
+        assert_eq!(w.players[id].sniper_safe_ticks, 2);
+        w.players[id].ship.safe = false;
+        w.sniper_safe_timeout();
+        assert_eq!(w.players[id].sniper_safe_ticks, 0);
+        w.players[id].ship.safe = true;
+        for _ in 0..3 {
+            w.sniper_safe_timeout();
+        }
+        assert!(w.players[id].sniper_safe_expired);
+        assert!(w.players[id].spectating);
     }
 
     #[test]

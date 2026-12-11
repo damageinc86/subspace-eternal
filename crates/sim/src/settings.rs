@@ -401,6 +401,7 @@ pub struct ArenaSettings {
     pub sniper_fifth_ship: bool,
     pub sniper_ghost_energy: u16,
     pub sniper_damage_loss_factor: u16,
+    pub sniper_safe_limit: u32,
     /// `Misc:BounceFactor`: on hitting a wall, velocity is multiplied by
     /// `16 / BounceFactor` (16 = no speed lost; higher = less bouncy).
     /// 0 is treated as 16. Signed, as in the original: a negative value
@@ -754,6 +755,7 @@ impl ArenaSettings {
                 .number("Sniper", "DamageLossFactor")
                 .unwrap_or(8)
                 .clamp(0, 65535) as u16,
+            sniper_safe_limit: cfg.number("Misc", "SafetyLimit").unwrap_or(720000).max(0) as u32,
             bounce_factor: cfg.i16("Misc", "BounceFactor"),
             enter_delay: cfg.i16("Kill", "EnterDelay"),
             engine_shutdown_time: cfg.i16("Prize", "EngineShutdownTime"),
