@@ -2380,7 +2380,11 @@ mod tests {
         w.greens.tick(&[], &w.arena, &w.map, 1);
         assert_eq!(w.greens.list[0].age_ticks, 1);
         w.kill(enemy, 0);
-        assert_eq!(w.greens.list.len(), 1, "no duplicate bonus on the same tile");
+        assert_eq!(
+            w.greens.list.len(),
+            1,
+            "no duplicate bonus on the same tile"
+        );
         w.greens.list.clear();
         w.map.set(500, 520, 1);
         w.kill(enemy, 0);
