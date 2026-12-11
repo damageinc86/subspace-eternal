@@ -199,6 +199,8 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Separate deterministic combat RNG; normal modes never consume it.
+    sniper_rng: crate::sniper::SniperRng,
 }
 
 impl World {
@@ -220,6 +222,7 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            sniper_rng: crate::sniper::SniperRng(1),
         }
     }
 
@@ -283,10 +286,19 @@ impl World {
     /// Use the arena and ship settings of a settings file (a zone's ship
     /// settings, or after `?set`).
     pub fn apply_cfg(&mut self, cfg: &crate::cfg::Cfg) {
+        let was_sniper = self.arena.sniper_1996;
         self.arena = ArenaSettings::from_cfg(cfg);
+        if self.arena.sniper_1996 && !was_sniper {
+            self.sniper_rng = crate::sniper::SniperRng(cfg.number("Sniper", "Seed").unwrap_or(1) as u32);
+        }
         // The Nightwasp takes the zone's `[Spider]` unless it has its own
         // (it was using the SVS Spider's values in every zone).
         self.ships = ShipSettings::all_from_cfg(cfg);
+    }
+
+    /// Sniper has four flyable ships, regardless of absent-section SVS defaults.
+    pub fn allows_ship(&self, kind: ShipKind) -> bool {
+        !self.arena.sniper_1996 || kind.index() < 4
     }
 
     /// Add a player about to enter in `kind` on team `frequency`; returns
@@ -295,6 +307,7 @@ impl World {
     /// The lowest slot of a player who left is reused (same id), so ids of
     /// everyone else never change.
     pub fn add_player(&mut self, kind: ShipKind, frequency: u16) -> u16 {
+        let kind = if self.allows_ship(kind) { kind } else { ShipKind::Warbird };
         let free = self.players.iter().position(|p| p.left);
         let id = free.unwrap_or(self.players.len()) as u16;
         let mut p = Player::new(kind, frequency, &self.ships[kind.index()]);
@@ -338,6 +351,7 @@ impl World {
     /// Change a player's ship: its weapons vanish and the new ship appears
     /// at a start position next tick.
     pub fn change_ship(&mut self, id: u16, kind: ShipKind) {
+        if !self.allows_ship(kind) { return; }
         // Flags drop, belonging to nobody (ASSS: "neut").
         self.drop_flags(id as usize, false);
         self.weapons.clear_owner(id);
@@ -1387,6 +1401,7 @@ impl World {
     fn apply_damage(&mut self, i: usize, e: &Explosion) {
         let a = self.arena.weapons;
         let tick = self.tick;
+        let sniper = self.arena.sniper_1996;
         let shooter = self
             .players
             .get(e.owner as usize)
@@ -1413,7 +1428,11 @@ impl World {
 
         let mut damage: i64 = match &e.kind {
             WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) if hit_me => {
-                a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64
+                if sniper {
+                    self.sniper_rng.bullet_damage(b.level, a.bullet_damage_level.saturating_add(1000))
+                } else {
+                    a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64
+                }
             }
             WeaponKind::Shrapnel { level, .. } if hit_me => {
                 let alive = a.bullet_alive_time as i64 - e.remaining_ticks as i64;
@@ -1440,7 +1459,9 @@ impl World {
                 }
                 let pixels = a.bomb_explode_pixels as i64 * (1 + level);
                 let dist = (mx - e.x).abs().max((my - e.y).abs()) / UNITS_PER_PIXEL;
-                if pixels > 0 && dist < pixels {
+                if sniper {
+                    crate::sniper::bomb_damage(full, pixels, mx - e.x, my - e.y)
+                } else if pixels > 0 && dist < pixels {
                     let mut d = (pixels - dist) * (full / pixels);
                     // The shooter's own closeness takes off half (when not
                     // hitting itself).
@@ -1467,10 +1488,13 @@ impl World {
             _ => 0,
         };
 
-        if damage > 0 && p.ship.shield_ticks > 0 && s.weapons.shield_time > 0 {
-            damage -= damage * p.ship.shield_ticks as i64 / s.weapons.shield_time as i64;
+        if damage > 0 && p.ship.shield_ticks > 0 {
+            if sniper { damage = 0; }
+            else if s.weapons.shield_time > 0 {
+                damage -= damage * p.ship.shield_ticks as i64 / s.weapons.shield_time as i64;
+            }
         }
-        if !a.exact_damage && damage > 0 {
+        if !sniper && !a.exact_damage && damage > 0 {
             if let WeaponKind::Bullet(_)
             | WeaponKind::BouncingBullet(_)
             | WeaponKind::Burst { .. } = e.kind
@@ -1521,7 +1545,8 @@ impl World {
 
         // A hit may knock a prize off a ship with bounty.
         let factor = s.weapons.damage_factor as i64;
-        if p.ship.bounty > 0 && factor > 0 {
+        // Original downgrade branch eligibility is not fully recovered.
+        if !sniper && p.ship.bounty > 0 && factor > 0 {
             let chance = ((factor * 200_000) / damage + 1) as u32;
             let mut rng = VieRng::xorshift((mx as i32 ^ my as i32 ^ tick as i32) as u32);
             if chance > 0 && rng.is_multiple_of(chance) {
