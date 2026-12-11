@@ -422,3 +422,25 @@ the settings tables.
 - Region checks on ASSS's 1-second default interval.
 - DESIGN.md gets a "Base Duel and the Game mode builder" section when
   building; PROGRESS.md at the end of each session.
+
+# Change 2026-12-10 (owner, after trying the test build): three columns
+
+Why: the builder flew every map with the built-in SVS settings, so on
+`bdeg.lvl` the owner didn't spawn in the middle safe zone; his `bdeg.conf`
+has the arena spawn settings for it.
+
+- Choosing: the builder opens as a wide window with three columns, like the
+  arena builder's first window: **left** game modes (Base Duel); **middle**
+  settings folders, then that folder's `.conf` files ("Built-in" SVS and
+  Trench Wars first, then the `conf\` folders); **right** maps folders, then
+  that folder's maps. `[ Scan map ]` lights up when all three are chosen.
+- Flying: the map loads with **the chosen settings file** in force. The
+  window shrinks to the left panel (bases found, warnings,
+  `[ Save mode as... ]`, `[ Exit ]`) plus `[ Change ]`, which reopens the
+  three columns.
+- `[ Save mode ]` is renamed **`[ Save mode as... ]`** (owner).
+- The mode file stays tied only to its map; the settings file is not saved
+  in it (the arena builder pairs a settings file with a mode for a pack).
+  Approaches: only one sensible way (the arena builder's picker layout,
+  reusing its settings list); building it as a new screen would duplicate
+  the picker.
