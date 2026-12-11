@@ -79,6 +79,11 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
   This is a compatibility decision, not a recovered 1996 server rule.
 - Original 16-case damage downgrade jump table and original common baseline floors, with bounty loss only when an upgrade is lost. Probability factor 8 is configurable.
 - Ghost (Shift+End): independent capability, energy drain, original timer/offset RNG draw order and pixel displacement for enemy ships without X-Radar. Real hitboxes and radar stay unchanged; the original per-observer RNG interleaving remains unverified. Slot 20 of the existing prize table is reused for Ghost, with a provisional weight.
+- Repel uses one outward velocity assignment at construction (0x412c2b–
+  0x412de6), a strict 512-pixel square, 50-tick visual, and skips normal
+  speed limiting for 150 ticks (0x406299). Repelled mines retain their type
+  and lifetime. Integer normalization replaces original x87 trigonometry;
+  exact rounding and frame ordering are not yet verified.
 - Legacy BMP geometry, optional fifth slot, map loading via existing library.
 - Original gold bonus animation (0x412b20) and conditional kill-event bonus
   placement (0x404680): moving victim, empty tile, fewer than 16 bonuses,

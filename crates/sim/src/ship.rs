@@ -591,7 +591,10 @@ impl Ship {
         if pulled {
             speed = (speed as u32).wrapping_add_signed(s.weapons.gravity_top_speed as i32) as i64;
         }
-        cap_speed(self, speed);
+        // Sniper 0x406299 skips the speed clamp until the repel timer ends.
+        if !arena.sniper_1996 || self.repel_effect_ticks == 0 {
+            cap_speed(self, speed);
+        }
         if arena.sniper_1996 && self.shutdown_ticks > 0 {
             self.vx = 0;
             self.vy = 0;
@@ -1234,6 +1237,21 @@ mod tests {
         assert_eq!(ship.max_energy, 1_000_000);
         assert_eq!(ship.repels, 2);
         assert!(ship.sniper_super.is_none());
+    }
+
+    #[test]
+    fn sniper_repel_suppresses_normal_speed_cap_until_expiry() {
+        let s = settings();
+        let mut arena = ArenaSettings::svs();
+        arena.sniper_1996 = true;
+        let map = TileMap::empty();
+        let mut ship = Ship::spawn(&s, CENTER, CENTER);
+        ship.vx = 5100;
+        ship.repel_effect_ticks = 2;
+        ship.control(Input::NONE, &s, &arena, &map);
+        assert_eq!(ship.vx, 5100);
+        ship.control(Input::NONE, &s, &arena, &map);
+        assert_eq!(ship.vx, i64::from(ship.speed));
     }
 
     #[test]
