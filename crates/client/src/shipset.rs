@@ -144,6 +144,21 @@ pub struct Picker {
 }
 
 impl Picker {
+    /// Arena-local Sniper sheet. Does not modify the global selection file.
+    pub fn apply_sniper(art: &mut Art, fallback: &Rgba) -> bool {
+        let sheet = folders(&folder()).into_iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Sniper")))
+            .and_then(|p| Sheet::load(&p))
+            .filter(|s| s.count == 4);
+        if let Some(sheet) = sheet {
+            sheet.apply(art, fallback);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn restore(art: &mut Art, fallback: &Rgba) {
         if let Ok(name) = std::fs::read_to_string(selection_file()) {
             if let Some(dir) = folders(&folder())
