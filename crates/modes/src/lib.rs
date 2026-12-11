@@ -6,11 +6,17 @@
 //! deterministic too. The first one is the Trench Wars turf rounds
 //! ([`turf`]).
 
+pub mod baseduel;
+pub mod bdscan;
 pub mod compat;
+pub mod duel;
 pub mod pack;
+pub mod runner;
+pub mod stats;
 pub mod turf;
 
-pub use turf::{Out, Runner, TurfRules};
+pub use runner::Runner;
+pub use turf::{Out, TurfRules};
 
 /// What kind of rules a mode file holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +34,8 @@ pub enum ModeKind {
     TurfFlags,
     /// Turf flag rounds: claim the flag room, hold it to win.
     Turf(TurfRules),
+    /// Base Duel, built from one map's regions (`baseduel`).
+    BaseDuel(baseduel::BaseDuelRules),
 }
 
 impl ModeKind {
@@ -39,6 +47,7 @@ impl ModeKind {
             ModeKind::Warzone => "Own all flags (FlagMode 1)",
             ModeKind::TurfFlags => "Turf flags (FlagMode 2)",
             ModeKind::Turf(_) => "Turf rounds (FlagMode 2)",
+            ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
         }
     }
 }
@@ -133,6 +142,13 @@ impl Mode {
         self.details.clone()
     }
 
+    /// Whether the mode turns the flag game off whatever the settings say,
+    /// and warping to a random spot (Warp key, Warp prize): Base Duel
+    /// (owner, 2026-12-10).
+    pub fn no_flags_no_warp(&self) -> bool {
+        matches!(self.kind, ModeKind::BaseDuel(_))
+    }
+
     /// Whether the mode needs static flags on the map.
     pub fn needs_flags(&self) -> bool {
         matches!(self.kind, ModeKind::Turf(_))
@@ -149,6 +165,11 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut details = Vec::new();
     let mut graphics = None;
     let mut in_details = false;
+    // Base Duel: the map and its bases.
+    let mut bd_map = None;
+    let mut bd_size = None;
+    let mut bd_check = None;
+    let mut bases = Vec::new();
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim_start_matches('\u{feff}').trim();
         let err = |m: &str| format!("line {}: {m}", n + 1);
@@ -185,8 +206,30 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                     "warzone" => "warzone",
                     "turf flags" => "turf flags",
                     "turf" => "turf",
-                    _ => return Err(err("kind must be none, carry, warzone, turf flags or turf")),
+                    "base duel" => "base duel",
+                    _ => {
+                        return Err(err(
+                            "kind must be none, carry, warzone, turf flags, turf or base duel",
+                        ))
+                    }
                 })
+            }
+            "map" => bd_map = Some(value.to_owned()),
+            "map size" => {
+                bd_size = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| err("map size must be a whole number"))?,
+                )
+            }
+            "map check" => {
+                bd_check = Some(
+                    u32::from_str_radix(value, 16)
+                        .map_err(|_| err("map check must be 8 hex digits"))?,
+                )
+            }
+            k if k.starts_with("base ") => {
+                bases.push(baseduel::parse_base(k, value).map_err(|e| err(&e))?)
             }
             "claim delay" => turf.claim_delay = secs()?,
             "hold time" => turf.hold = secs()?.max(1),
@@ -232,6 +275,13 @@ pub fn parse(text: &str) -> Result<Mode, String> {
         Some("carry") => ModeKind::Carry,
         Some("warzone") => ModeKind::Warzone,
         Some("turf flags") => ModeKind::TurfFlags,
+        Some("base duel") => ModeKind::BaseDuel(baseduel::BaseDuelRules {
+            map: bd_map
+                .ok_or("missing \"map = ...\" (the map this Base Duel mode was built for)")?,
+            map_size: bd_size.ok_or("missing \"map size = ...\"")?,
+            map_check: bd_check.ok_or("missing \"map check = ...\"")?,
+            bases,
+        }),
         Some(_) => ModeKind::None,
         None => return Err("missing \"kind = ...\"".into()),
     };
@@ -291,7 +341,7 @@ mod tests {
         );
         assert_eq!(
             parse("kind = racing\n"),
-            Err("line 1: kind must be none, carry, warzone, turf flags or turf".into())
+            Err("line 1: kind must be none, carry, warzone, turf flags, turf or base duel".into())
         );
         assert!(
             !parse("kind = turf flags\n").unwrap().needs_flags(),

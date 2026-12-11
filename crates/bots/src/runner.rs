@@ -262,6 +262,17 @@ impl Runner {
             .map(|i| self.lineup.bots[i].spec.name.as_str())
     }
 
+    /// Bot `id` leaves the arena for another (a region's auto-warp): out
+    /// now, and held until deployed again.
+    pub fn send_away(&mut self, world: &mut World, id: u16) {
+        let Some(i) = self.lineup.bot_of(id) else {
+            return;
+        };
+        self.lineup.bots[i].held = true;
+        self.leave(world, id);
+        self.lineup.left(i);
+    }
+
     /// Every bot out now, and held until deployed again.
     pub fn recall_all(&mut self, world: &mut World) {
         self.lineup.deploy_all = false;
@@ -326,6 +337,17 @@ mod tests {
         assert_eq!(r.lineup.in_play(), 0);
         r.manage(&mut w, &[me]);
         assert!(w.players[1..].iter().all(|p| p.left), "held bots stay out");
+    }
+
+    #[test]
+    fn a_bot_sent_away_leaves_and_stays_out() {
+        let (mut w, me, mut r) = deployed(0);
+        r.send_away(&mut w, 2);
+        assert!(w.players[2].left);
+        assert!(r.name_of(2).is_none());
+        r.manage(&mut w, &[me]);
+        assert!(w.players[2].left, "it went to another arena");
+        assert!(!w.players[1].left, "others stay");
     }
 
     #[test]

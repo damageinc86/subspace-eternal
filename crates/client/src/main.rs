@@ -30,6 +30,7 @@ mod join;
 mod library;
 mod lighting;
 mod lvz;
+mod mode_builder;
 mod mode_details;
 mod mode_editor;
 mod options;
@@ -42,6 +43,7 @@ mod sound;
 mod sound_pack;
 mod stars;
 mod statbox;
+mod stats_window;
 mod ui;
 mod view;
 mod zone_admin;
@@ -174,6 +176,11 @@ fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec
         .collect()
 }
 
+/// Developer option SSR_SEED=n: one fixed greens seed (screenshots).
+fn dev_seed() -> Option<i32> {
+    std::env::var("SSR_SEED").ok().and_then(|v| v.parse().ok())
+}
+
 /// A new game in zone `zone` of the list, in this ship.
 fn new_game(
     zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
@@ -231,18 +238,7 @@ fn new_game(
     // Greens: the server will send the seeds. Until then a local stand-in
     // starts from the clock and changes the seed every minute, as a server
     // does. Developer option SSR_SEED=n: one fixed seed (screenshots).
-    match std::env::var("SSR_SEED").ok().and_then(|v| v.parse().ok()) {
-        Some(seed) => game.world.greens.set_seed(seed),
-        None => {
-            let start = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.as_millis() as i32);
-            game.world.seed_source = Some(sim::greens::SeedSource::new(
-                start,
-                sim::greens::SeedSource::INTERVAL_TICKS,
-            ));
-        }
-    }
+    game.start_greens(dev_seed());
     freeze_log::event(format_args!(
         "game started zone={} arena={} ship={:?} bots_in_lineup={} players={}",
         zones.get(zone).map_or("built-in", |z| z.0.as_str()),
@@ -375,6 +371,8 @@ async fn main() {
     });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
+    // Engineering > Game mode builder: its window, over its own game.
+    let mut mode_builder: Option<mode_builder::ModeBuilder> = None;
     let mut arena_picker: Option<arena_builder::picker::Picker> =
         std::env::var("SSR_ARENA_PICKER").ok().map(|_| {
             arena_builder::picker::Picker::new(
@@ -425,6 +423,10 @@ async fn main() {
         .unwrap_or(0);
     let _ = map;
     let mut game = new_game(&zones, zone_index, 0, &library, kind, dev.start);
+    // Where a region's auto-warp puts us in the arena it sends us to.
+    let mut arena_warp_spot: Option<(i16, i16)> = None;
+    // Developer option: draw the map's regions.
+    let show_regions = std::env::var_os("SSR_SHOW_REGIONS").is_some();
     // The zone's tileset (a pack arena carries its own map).
     if let Some(start) = &game.carried {
         tiles_tex = texture(&art::tileset_for(&start.map));
@@ -503,8 +505,13 @@ async fn main() {
     ]
     .iter()
     .any(|v| std::env::var(v).is_ok());
+    // Developer option SSR_MODE_BUILDER=1 (or =[<conf folder>/<set>,]<maps
+    // folder>/<map>: also pick them and scan): start in the Game mode
+    // builder.
+    let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
+        _ if dev_builder.is_some() => Screen::Joining(join::Join::mode_builder(kind), None),
         _ if dev_arena.is_some() => Screen::Joining(
             join::Join::arena(kind, dev_arena.clone().expect("checked")),
             None,
@@ -560,7 +567,17 @@ async fn main() {
     // The "Game mode details" button and window, and the game mode's
     // countdown number (shown until the time given).
     let mut details = mode_details::ModeDetails::default();
+    // Base Duel's "Stats for last round" (SSR_STATS_OPEN=1 opens it,
+    // =match on the This match tab; screenshots).
+    let stats_open = std::env::var("SSR_STATS_OPEN").ok();
+    let mut stats_window = stats_window::StatsWindow {
+        open: stats_open.is_some(),
+        tab: usize::from(stats_open.as_deref() == Some("match")),
+        ..Default::default()
+    };
     let mut countdown: Option<(u32, f64)> = None;
+    // A game mode's big announcement (Base Duel results) and until when.
+    let mut announce: Option<(String, f64)> = None;
     // The game mode's screen pictures (round timer, chevrons, ...).
     let mut hud_pictures = hud_graphics::HudGraphics::none();
     // The Graphics key (F8) hides the starfield and light effects.
@@ -822,10 +839,23 @@ async fn main() {
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             if is_mouse_button_pressed(MouseButton::Left) {
-                details.click(view::ui_mouse());
+                let used = game
+                    .mode
+                    .stats()
+                    .is_some_and(|r| stats_window.click(view::ui_mouse(), r));
+                if !used {
+                    details.click(view::ui_mouse());
+                }
+            }
+            if let Some(r) = game.mode.stats() {
+                let wheel = mouse_wheel().1;
+                if wheel != 0.0 {
+                    stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
+                }
             }
             if actions.pressed(A::Menu) {
                 details.open = false;
+                stats_window.open = false;
             }
         }
         if dev.autopilot {
@@ -1016,6 +1046,11 @@ async fn main() {
                             freeze_log::event("Add Zone opened");
                             add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
                         }
+                        Some(hangar::HangarEvent::OpenModeBuilder) => {
+                            freeze_log::event("game mode builder opened");
+                            next =
+                                Some(Screen::Joining(join::Join::mode_builder(game.kind()), None));
+                        }
                         Some(hangar::HangarEvent::OpenArenaBuilder) => {
                             arena_picker = Some(arena_builder::picker::Picker::new(
                                 &bot_files::program_dir(),
@@ -1077,9 +1112,46 @@ async fn main() {
                         // packs may share a name).
                         hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
+                        mode_builder = None;
                         game = match (j.ship_settings_file(), arena_start) {
+                            // The Game mode builder starts in empty space.
+                            _ if j.is_mode_builder() => {
+                                let mut b =
+                                    mode_builder::ModeBuilder::new(&bot_files::program_dir());
+                                // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
+                                // folder>/<map>: pick them and scan.
+                                if let Some(v) = dev_builder.take() {
+                                    let (set, map) = match v.split_once(',') {
+                                        Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
+                                        None => (None, v.clone()),
+                                    };
+                                    let (sf, sn) = set
+                                        .as_deref()
+                                        .and_then(|s| s.split_once('/'))
+                                        .unwrap_or(("Built-in", "SVS"));
+                                    if let Some(i) =
+                                        b.sets.iter().position(|s| s.folder == sf && s.name == sn)
+                                    {
+                                        b.choose_set(i);
+                                    }
+                                    if let Some((f, m)) = map.split_once('/') {
+                                        let fi = b.folders.iter().position(|x| x.name == f);
+                                        let mi = fi.and_then(|fi| {
+                                            b.folders[fi].maps.iter().position(|x| x.name == m)
+                                        });
+                                        if let (Some(fi), Some(mi)) = (fi, mi) {
+                                            b.choose_map(fi, mi);
+                                            b.start_scan(get_time());
+                                        }
+                                    }
+                                }
+                                mode_builder = Some(b);
+                                Game::with(TileMap::empty(), j.ship(), None)
+                            }
                             (_, Some(start)) => match Game::arena(&start, j.ship()) {
-                                Ok((g, warnings)) => {
+                                Ok((mut g, warnings)) => {
+                                    // The arena as it plays live: greens too.
+                                    g.start_greens(dev_seed());
                                     ship_editor = Some(Editor::Arena(Box::new(
                                         arena_builder::ArenaBuilder::open(
                                             start,
@@ -1135,6 +1207,18 @@ async fn main() {
                                 None,
                             ),
                         };
+                        if let Some((x, y)) = arena_warp_spot.take() {
+                            let s = *game.ship();
+                            let tx = if x < 0 { s.x / 16_000 } else { x as i64 };
+                            let ty = if y < 0 { s.y / 16_000 } else { y as i64 };
+                            let me = game.me;
+                            game.world.warp_to_tile(
+                                me,
+                                tx.clamp(0, 1023),
+                                ty.clamp(0, 1023),
+                                false,
+                            );
+                        }
                         // The zone's own tileset and radar picture (the
                         // editor's arena carries its own tileset).
                         let bytes = match &game.zone {
@@ -1232,6 +1316,10 @@ async fn main() {
             || shipset.open
             || graphics_pack.open
             || sound_pack.open
+            // The Game mode builder is asking for a name or about leaving.
+            || mode_builder
+                .as_ref()
+                .is_some_and(|b| b.naming.is_some() || b.leaving)
             // The ship settings editor is typing or asking: Esc and Enter
             // are its own.
             || ship_editor
@@ -1262,6 +1350,75 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
+        // The Game mode builder's window: its clicks, wheel and keys, and
+        // the scanned map once the scan's bar is full.
+        if let Some(b) = &mut mode_builder {
+            let now = get_time();
+            let mouse = view::ui_mouse();
+            // Only while naming: otherwise the letters are the chat's.
+            let typed: Vec<char> = if b.naming.is_some() {
+                std::iter::from_fn(get_char_pressed).collect()
+            } else {
+                Vec::new()
+            };
+            let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
+            let took = mode_builder::draw::keys(
+                b,
+                &bot_files::program_dir(),
+                &typed,
+                key(KeyCode::Backspace),
+                key(KeyCode::Enter) || key(KeyCode::KpEnter),
+                key(KeyCode::Escape),
+            );
+            if took {
+                input = sim::ship::Input::NONE;
+                pressed = sim::ship::Input::NONE;
+            }
+            let mouse_ok = mode_builder::draw::takes_mouse(
+                matches!(screen, Screen::Playing),
+                settings_was_open || settings.open,
+                menu.selectable(),
+                stats_window.open || details.open,
+            );
+            let wheel = mouse_wheel().1;
+            if wheel != 0.0 && mouse_ok {
+                mode_builder::draw::wheel(b, now, mouse, if wheel < 0.0 { 3 } else { -3 });
+            }
+            if is_mouse_button_pressed(MouseButton::Left) && mouse_ok {
+                if let Some(c) = mode_builder::draw::hit(b, now, mouse) {
+                    if mode_builder::draw::click(b, c, now) == mode_builder::draw::Outcome::Exit
+                        && chosen.is_none()
+                    {
+                        chosen = Some(ui::Action::ReturnToHangar);
+                    }
+                }
+            }
+            if let Some(start) = b.update(now) {
+                match Game::arena(&start, game.kind()) {
+                    Ok((mut g, _)) => {
+                        g.start_greens(dev_seed());
+                        freeze_log::event(format_args!(
+                            "game mode builder flying {}",
+                            start.map_name
+                        ));
+                        game = g;
+                        tiles_tex = texture(&art::tileset_for(&start.map));
+                        radar.forget();
+                        effects = combat::Effects::default();
+                        // Developer option SSR_STARTBD=1: type .startbd as
+                        // soon as the map is in (screenshots).
+                        if std::env::var_os("SSR_STARTBD").is_some() {
+                            game.mode_command(".startbd");
+                        }
+                        if let Some(v) = stats_open.as_deref() {
+                            stats_window.open = true;
+                            stats_window.tab = usize::from(v == "match");
+                        }
+                    }
+                    Err(e) => b.status = Some(e),
+                }
+            }
+        }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
                 let blocked = menu.selectable() || settings.open || add_zone_was_open;
@@ -1286,9 +1443,13 @@ async fn main() {
         if matches!(
             chosen,
             Some(ui::Action::Quit | ui::Action::ReturnToHangar | ui::Action::EnterZone(_))
-        ) && ship_editor.take().is_some()
-        {
-            freeze_log::event("settings editor closed");
+        ) {
+            if ship_editor.take().is_some() {
+                freeze_log::event("settings editor closed");
+            }
+            if mode_builder.take().is_some() {
+                freeze_log::event("game mode builder closed");
+            }
         }
         match chosen {
             Some(ui::Action::OpenSettings) => settings.show(),
@@ -1344,10 +1505,21 @@ async fn main() {
             None => {}
         }
         chat.update(
-            !menu_had_keyboard && !menu.selectable() && !settings.open && ship_editor.is_none(),
+            !menu_had_keyboard
+                && !menu.selectable()
+                && !settings.open
+                && ship_editor.is_none()
+                && mode_builder
+                    .as_ref()
+                    .is_none_or(|b| b.naming.is_none() && !b.leaving),
             "You",
         );
         for line in std::mem::take(&mut chat.sent) {
+            // The game mode's commands first (Base Duel's `.startbd`), as a
+            // zone bot heard them; the line still shows in chat.
+            if line.kind == chat::Kind::Public && game.mode_command(&line.text) {
+                continue;
+            }
             bots_hear(&mut game, &mut chat, &statbox, &line);
         }
         for command in std::mem::take(&mut chat.local_commands) {
@@ -1386,6 +1558,20 @@ async fn main() {
             ed.targets.before_frame(&mut game);
         }
         let ticks = game.advance(dt, input, pressed);
+        // A region's auto-warp to another arena of this zone: go there, as
+        // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
+        if let Some((name, x, y)) = game.pending_arena_warp.take() {
+            match game.find_arena(&name) {
+                Some(i) => {
+                    arena_warp_spot = Some((x, y));
+                    screen =
+                        Screen::Joining(join::Join::local_arena(game.kind(), zone_index, i), None);
+                }
+                None => freeze_log::event(format_args!(
+                    "region arena-warp to {name} ignored: no such arena in this zone"
+                )),
+            }
+        }
         if let Some(ed) = ship_editor.as_mut().and_then(Editor::ship) {
             ed.targets.after_frame(&mut game);
         }
@@ -1418,6 +1604,8 @@ async fn main() {
                 }
                 modes::Out::Countdown(n) => countdown = Some((n, get_time() + 1.0)),
                 modes::Out::RoundWon { .. } | modes::Out::RoundStarted => {}
+                modes::Out::Announce(t) => announce = Some((t, get_time() + 3.0)),
+                modes::Out::Tag { .. } | modes::Out::MatchWon { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -1514,6 +1702,9 @@ async fn main() {
             draw_stars(cam);
         }
         draw_tiles(game.map(), &tiles_tex, cam, TileLayer::UnderShips);
+        if show_regions {
+            draw_regions(game.map(), cam);
+        }
         // Settings > Video > Light effects: walls lit by weapons and effects.
         let light_strength = if show_graphics {
             options.lighting as f32 / 100.0
@@ -1589,6 +1780,15 @@ async fn main() {
         };
         combat::draw_indicators(&game, &art, &effect_tex, &font, items_left);
         draw_flag_timer(&game, &art, &effect_tex, &menu.font);
+        // Base Duel: the base and score, below the flag timer's place.
+        if let Some(line) = game.mode.score_line() {
+            menu.font.draw(
+                &line,
+                view::ui_w() - line.len() as f32 * ui::BitmapFont::W - 4.0,
+                134.0,
+                ui::TextColour::Yellow,
+            );
+        }
         if help.page.is_some() {
             help.draw(&menu.font);
         } else if ship_editor.is_some() {
@@ -1602,7 +1802,15 @@ async fn main() {
                 banner.active.as_ref(),
             );
         }
+        // The Game mode builder's panel, under the two windows above it.
+        if let Some(b) = &mode_builder {
+            mode_builder::draw::draw(b, &menu.font, get_time());
+        }
         details.draw(&game, &menu.font);
+        match game.mode.stats() {
+            Some(r) => stats_window.draw(r, &menu.font),
+            None => stats_window.open = false,
+        }
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -1622,6 +1830,22 @@ async fn main() {
                     SPECTATE_INFO_Y + i as f32 * ui::BitmapFont::H,
                     ui::TextColour::White,
                 );
+            }
+        }
+        // A game mode's announcement (Base Duel's round and match results).
+        if let Some((t, until)) = &announce {
+            if get_time() < *until {
+                let size = 48.0;
+                let d = measure_text(t, None, size as u16, 1.0);
+                draw_text(
+                    t,
+                    (view::ui_w() - d.width) / 2.0,
+                    view::ui_h() * 0.25,
+                    size,
+                    Color::new(1.0, 0.85, 0.2, 1.0),
+                );
+            } else {
+                announce = None;
             }
         }
         // The big countdown number, unless the mode's pictures show it.
@@ -2838,6 +3062,31 @@ fn visible_tiles(
         tx0..=tx0 + (sw / 16.0) as i64 + 1 + 2 * extra,
         ty0..=ty0 + (sh / 16.0) as i64 + 1 + 2 * extra,
     )
+}
+
+/// Developer option `SSR_SHOW_REGIONS`: each map region's tiles tinted
+/// with its map editor colour (magenta without one), its name at its first
+/// tile. Players never see regions (Continuum doesn't draw them).
+fn draw_regions(map: &TileMap, cam: (f32, f32)) {
+    let (w, h) = (view::world_w(), view::world_h());
+    for r in map.regions() {
+        let [cr, cg, cb] = r.color.unwrap_or([255, 0, 255]);
+        let colour = Color::from_rgba(cr, cg, cb, 90);
+        for s in &r.spans {
+            let (x0, y) = to_screen(cam, s.x0 as f32 * 16.0, s.y as f32 * 16.0);
+            let width = (s.x1 - s.x0 + 1) as f32 * 16.0;
+            if y < -16.0 || y > h || x0 > w || x0 + width < 0.0 {
+                continue;
+            }
+            draw_rectangle(x0, y, width, 16.0, colour);
+        }
+        if let Some(s) = r.spans.first() {
+            let (x, y) = to_screen(cam, s.x0 as f32 * 16.0, s.y as f32 * 16.0);
+            if (-200.0..w).contains(&x) && (0.0..h + 16.0).contains(&y) {
+                draw_text(&r.name, x, y - 2.0, 16.0, WHITE);
+            }
+        }
+    }
 }
 
 fn draw_tiles(map: &TileMap, tiles: &Texture2D, cam: (f32, f32), layer: TileLayer) {

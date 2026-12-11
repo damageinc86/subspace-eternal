@@ -36,6 +36,26 @@ pub fn can_fit(map: &TileMap, x: u16, y: u16, radius: i64) -> bool {
     (top..=bottom).all(|ty| (left..=right).all(|tx| !map.is_solid(tx, ty)))
 }
 
+/// Team `frequency`'s `[Spawn]` area as tiles: (centre x, centre y,
+/// radius), read as [`spawn_tile`] reads it (0 = the middle, negative counts
+/// from the far edge, team `frequency % count` of the areas set). `None`
+/// when no area is set.
+pub fn spawn_area(arena: &ArenaSettings, frequency: u16) -> Option<(i64, i64, i64)> {
+    let areas: Vec<_> = arena.spawns.iter().filter(|a| a.is_set()).collect();
+    if areas.is_empty() {
+        return None;
+    }
+    let area = areas[frequency as usize % areas.len()];
+    let centre = |c: i16| -> i64 {
+        match c {
+            0 => 512,
+            c if c < 0 => c as i64 + 1024,
+            c => c as i64,
+        }
+    };
+    Some((centre(area.x), centre(area.y), area.radius as i64))
+}
+
 /// The start tile for a ship. The ship is placed on that tile's top-left
 /// corner, as in the reference.
 pub fn spawn_tile(
@@ -129,6 +149,23 @@ mod tests {
 
     fn svs_map() -> TileMap {
         TileMap::from_lvl(include_bytes!("../../../testdata/svs/svs.lvl")).unwrap()
+    }
+
+    #[test]
+    fn spawn_area_reads_like_spawn_tile() {
+        let mut arena = ArenaSettings::svs();
+        assert_eq!(spawn_area(&arena, 0), None);
+        arena.spawns[0] = SpawnArea {
+            x: -512,
+            y: 509,
+            radius: 10,
+        };
+        assert_eq!(spawn_area(&arena, 0), Some((512, 509, 10)));
+        assert_eq!(
+            spawn_area(&arena, 1),
+            Some((512, 509, 10)),
+            "one area for all"
+        );
     }
 
     #[test]

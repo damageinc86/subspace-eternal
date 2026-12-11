@@ -1443,6 +1443,110 @@ and the banner, ship set, graphics and sound pack pickers. Lists that
 choose a line move the chosen line (as the arrow keys); long lists scroll
 3 lines a notch. New lists get it from the start (CLAUDE.md).
 
+## Base Duel and the Game mode builder (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
+
+Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 2
+plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
+
+- Engineering → **Game mode builder**, just under Arena builder (Game mode
+  editor and the rest moved down a line; owner, 2026-12-10). Same loading
+  screen as the arena builder; you arrive in empty space with your ship and
+  a window of three columns (owner, after the first test build): game
+  modes (Base Duel) | settings folders and their `.conf` files | map
+  folders and their maps. [ Scan map ] (all three chosen) shows the bar
+  "Scanning map region tiles for base duel warp-in/tag points"; then the map
+  loads **with the chosen settings file** (its spawns: `bdeg.conf` starts
+  you in the middle safe zone) and the window shrinks to a left panel:
+  map, settings, bases found, warnings, [ Save mode as... ] (owner's
+  wording; asks a name, default "Base Duel - <map>", writes
+  `library/modes/<name>.mode`), [ Change ] (back to the columns), [ Exit ]
+  (asks first if the scan isn't saved). The settings file isn't saved in
+  the mode: the arena builder pairs them in a pack.
+- **Scan rule** (owner): only regions ending `_0` (freq 0) or `_1` (freq
+  1); the number before is the base number, the text before that a prefix
+  (`EG7_1`, `2NR35_1`); everything else (`SKIP_...`, `STYLE_BDEG`) is
+  ignored. Lone halves, two bases with one number, empty regions and names
+  without a number are warnings and left out; a pad inside a wall is a
+  warning only. A pad of several tiles: any tile is a tag, the warp-in is
+  the tile nearest its middle.
+- **Mode file**: `kind = base duel`, `map`, `map size`, `map check`
+  (CRC-32), and `base N = PREFIX x0 y0 x1 y1` per base. It fits only its
+  own map: the arena builder takes any settings file for it (no flag
+  checks) but offers only that map, and a pack whose map doesn't match is
+  refused.
+- **Rules** (owner): `.startbd` (anyone; one team alone may start) → 10 s
+  countdown → random base (never the last) → freq 0 to `_0`, freq 1 to
+  `_1`, ships reset. A round is won by a **tag** (touching the other
+  team's tile in that base, checked every tick) or a **wipe** (every
+  player of a team dead or inside the team's `[Spawn]` area of the settings
+  file (owner, 2026-12-10: safe tiles round some maps' pads fooled the
+  safe-tile rule; the spawn bounds sit in the middle safe zone); with no
+  `[Spawn]` area set, a safe tile that is no base pad; empty teams never
+  wipe). Result shown ~3 s (big text and
+  chat), 5 s countdown, next base, warped from wherever they are. Match:
+  first to **5**, ahead by **2**; then everyone back to a start position
+  for the next `.startbd`. Score and base show at the top right. Bots on
+  freq 0/1 count as players (they don't know Base Duel yet).
+- Base Duel switches off (owner, 2026-12-10, after the test build): **the
+  flag game**, whatever the settings file's `[Flag]` says (no flags, no
+  turf flags, no periodic points; `World::flags_off`), and **warping**: the
+  Warp key (Insert) says "Warping is off in this game mode." and does
+  nothing, and the Warp prize no longer moves the ship (Claude's call: it
+  would also take a player out of the base) (`World::warp_off`).
+- Greens around the middle (owner, 2026-12-10): as in Continuum they come
+  from the settings file's `[Prize]` (a square around the map's centre,
+  `MinimumVirtual + UpgradeVirtual x players` tiles wide; at most
+  `PrizeFactor x players / 1000` of them; `PrizeDelay`, `PrizeHideCount`,
+  `PrizeMin/MaxExist`; `[PrizeWeight]` for which). The arena builder and
+  the Game mode builder now switch greens on too (`Game::start_greens`);
+  before, only zones did.
+- **Stats** (owner, 2026-12-10; `modes::stats`): every round and match
+  records, per player and team, the legacy readout's columns ST (safe
+  touches = tags) K D TK KS KS# KSE R KPM Time DG DT Att AtBy Rep Brst and
+  its highlights (Highest rated ... Most field time). Kill streak = 5 kills
+  without dying. R = (K - TK) / (D + 1) (worked out from the owner's
+  screenshot, it gives every number in it); KPM = K / minutes in play.
+  `*S` left the fight, `*D` left the arena. A **"Stats for last round"**
+  button just left of the energy bar opens a window (stays until the
+  button or Esc) with tabs Last round, This match, Last match: winners
+  first, team rows, highlights, the key. Base Duel only for now; built so
+  other modes can use it. `Event::Damaged` carries who fired (`by`).
+- Developer options: `SSR_MODE_BUILDER=1` or
+  `=[<conf folder>/<set>,]<maps folder>/<map>` (pick and scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
+  `SSR_STATS_OPEN=1` or `=match` (open the stats window).
+
+## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
+
+Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 1 of
+Base Duel and the Game mode builder; plan
+`docs/superpowers/plans/2026-12-10-base-duel-stage1-regions.md`).
+
+- The game reads everything DCME stores in a `.lvl` (`sim::elvl`, as ASSS
+  `mapdata.c` and DCME `eLVLdata.cls`): map attributes, regions (name,
+  tiles, colour and every setting), `TILE` tiles (added to the map),
+  wall-tile sets, text tiles, bookmarks, LVZ links, DCME's ID, and any
+  unknown chunk (kept). A broken part is left out and logged; the map
+  still loads. Maps without this data play exactly as before.
+- Regions act as on an ASSS zone (owner said yes, 2026-12-10;
+  `sim::region`): every `Misc:RegionCheckInterval` ticks (default 100, as
+  ASSS) the game sees which regions each ship is in and tells game modes
+  (`RegionEntered`/`RegionLeft`). No antiwarp: the ship's antiwarp stops
+  nobody (it still pays for it). No weapons: shots cost energy and show to
+  the shooter only, but hit nobody. No receive antiwarp: others' antiwarp
+  doesn't stop the ship. No receive weapons: weapons fired while the ship
+  is inside never hit it (decided when fired). Auto-warp: to a spot (a
+  negative coordinate keeps the ship's), or to another arena of the zone
+  (bots leave the arena). "Is a base" and "no flag drops" do nothing (as
+  ASSS); region script code is kept, never run.
+- Players never see regions (Continuum doesn't draw them). Developer
+  option `SSR_SHOW_REGIONS=1` tints them in their editor colour with their
+  names.
+- The session log lists each map's eLVL data and regions on load, and
+  every region entry, exit and auto-warp.
+- Test map: `testdata/bdeg/bdeg.lvl`, the owner's Base Duel map (98
+  regions: `EG1_0`..`EG48_1` one tile each, plus `SKIP_...` and
+  `STYLE_BDEG`).
+
 ## Top-right display and the Game mode details button (owner, 2026-12-09)
 
 - `disp.bm2` sits flush right under the energy number in every game

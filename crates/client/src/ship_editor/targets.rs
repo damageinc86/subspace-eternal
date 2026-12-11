@@ -492,11 +492,13 @@ mod tests {
             player: id,
             bomb: false,
             amount: 37,
+            by: 0,
         });
         g.events.push(Event::Damaged {
             player: g.me,
             bomb: false,
             amount: 5,
+            by: 0,
         });
         t.after_frame(&mut g);
         assert_eq!(t.numbers.len(), 1);

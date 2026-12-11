@@ -1,0 +1,88 @@
+//! The running game mode: the turf rounds or Base Duel, behind one face.
+
+use crate::duel::Duel;
+use crate::turf::{self, Out};
+use sim::world::World;
+
+/// A running mode.
+#[derive(Clone, Debug)]
+pub struct Runner {
+    turf: turf::Runner,
+    duel: Option<Duel>,
+    /// Base Duel's stats.
+    stats: Option<crate::stats::Recorder>,
+}
+
+impl Runner {
+    pub fn new(mode: &crate::Mode) -> Runner {
+        let duel = match &mode.kind {
+            crate::ModeKind::BaseDuel(r) => Some(Duel::new(r.clone())),
+            _ => None,
+        };
+        Runner {
+            turf: turf::Runner::new(mode),
+            stats: duel.as_ref().map(|_| crate::stats::Recorder::default()),
+            duel,
+        }
+    }
+
+    /// Run with this tick's world events (once per world tick, after
+    /// `World::step`).
+    pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
+        match &mut self.duel {
+            Some(d) => {
+                let out = d.tick(world, name);
+                if let Some(s) = &mut self.stats {
+                    s.tick(world, &out, name);
+                }
+                out
+            }
+            None => self.turf.tick(world, name),
+        }
+    }
+
+    /// A chat line typed by `player`; `None` if the mode has no such
+    /// command (`.startbd` for Base Duel).
+    pub fn command(
+        &mut self,
+        world: &mut World,
+        player: u16,
+        text: &str,
+        name: &dyn Fn(u16) -> String,
+    ) -> Option<Vec<Out>> {
+        self.duel.as_mut()?.command(world, player, text, name)
+    }
+
+    /// Base Duel's stats (rounds and matches); `None` for other modes.
+    pub fn stats(&self) -> Option<&crate::stats::Recorder> {
+        self.stats.as_ref()
+    }
+
+    /// Base Duel's "Base 7   2 - 1" while a match runs.
+    pub fn score_line(&self) -> Option<String> {
+        self.duel.as_ref()?.score_line()
+    }
+
+    /// Whether a turf round is being played.
+    pub fn playing(&self) -> bool {
+        self.turf.playing()
+    }
+
+    /// The team holding the flag room.
+    pub fn holder(&self) -> Option<u16> {
+        self.turf.holder()
+    }
+
+    /// One line for `?time` and the screen.
+    pub fn status(&self) -> String {
+        match &self.duel {
+            Some(d) => d.status(),
+            None => self.turf.status(),
+        }
+    }
+
+    /// The mode's screen pictures a viewer on `viewer_team` sees now.
+    pub fn screen_objects(&self, viewer_team: u16) -> Vec<u16> {
+        self.turf.screen_objects(viewer_team)
+    }
+}

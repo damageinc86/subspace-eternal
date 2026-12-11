@@ -94,6 +94,10 @@ pub struct Game {
     pressed: Input,
     accumulator: f64,
     trace_ticks: bool,
+    /// A region's auto-warp sent us to another arena of the zone: (arena
+    /// name, tile x, tile y; negative keeps that coordinate). The screen
+    /// takes it and goes there, as `?go`.
+    pub pending_arena_warp: Option<(String, i16, i16)>,
 }
 
 impl Game {
@@ -124,6 +128,7 @@ impl Game {
         crate::zonecrate::check(c, lib)?;
         let map = TileMap::from_lvl(&lib.maps[&c.map])
             .map_err(|_| format!("map \"{}\" can't be read", c.map))?;
+        log_map(&map, &c.map);
         let cfg = sim::cfg::Cfg::parse(&lib.ships[&c.ships]);
         let mode = lib.mode(&c.mode)?;
         let mut world = World::new(map);
@@ -132,6 +137,7 @@ impl Game {
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
         g.mode_info = mode;
+        g.apply_mode_rules();
         let (mut lineup, perms, problems) = match &c.lineup {
             Some(text) => crate::bot_files::parse_zone(text),
             None => (
@@ -289,6 +295,7 @@ impl Game {
             pressed: Input::NONE,
             accumulator: 0.0,
             trace_ticks: std::env::var_os("SSR_PERF_TICKS").is_some(),
+            pending_arena_warp: None,
         };
         // The ship appears on the first tick.
         game.run_tick(Input::NONE);
@@ -348,6 +355,17 @@ impl Game {
             Some(p) if !p.left => &p.ship,
             _ => self.roam.as_ref().unwrap_or_else(|| self.ship()),
         }
+    }
+
+    /// Whether the screen shows weapon `w`: a harmless shot (fired from a
+    /// no-weapons region) only to the player who fired it, as only his own
+    /// Continuum ever drew it.
+    pub fn sees_weapon(&self, w: &sim::weapon::Weapon) -> bool {
+        let viewer = match self.watched {
+            Some(id) if self.spectating() => id,
+            _ => self.me,
+        };
+        !w.harmless || w.owner == viewer
     }
 
     /// Spectator speed (nullspace `SpectateView::Update`): 30 tiles a
@@ -430,6 +448,11 @@ impl Game {
         let out = self.mode.tick(&mut self.world, &name);
         crate::freeze_log::tick_stage(5, tick);
         self.mode_out.extend(out);
+        let mut events = std::mem::take(&mut self.world.events);
+        self.region_events(&events);
+        // A bot sent away adds its own events.
+        events.append(&mut self.world.events);
+        self.world.events = events;
         self.events.extend(self.world.events.iter().cloned());
         let p = self.player();
         let ship = &p.ship;
@@ -483,6 +506,105 @@ impl Game {
 
     /// A player's name as shown: "You", a bot's or a target's name, else
     /// "Player n".
+    /// Greens on (the server will send the seeds): one fixed seed (the
+    /// developer option `SSR_SEED`), or else a local stand-in that starts
+    /// from the clock and changes the seed every minute, as a server does.
+    pub fn start_greens(&mut self, seed: Option<i32>) {
+        match seed {
+            Some(seed) => self.world.greens.set_seed(seed),
+            None => {
+                let start = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_millis() as i32);
+                self.world.seed_source = Some(sim::greens::SeedSource::new(
+                    start,
+                    sim::greens::SeedSource::INTERVAL_TICKS,
+                ));
+            }
+        }
+    }
+
+    /// The mode's rules for the world: Base Duel turns the flag game and
+    /// warping to a random spot off.
+    pub fn apply_mode_rules(&mut self) {
+        let off = self.mode_info.no_flags_no_warp();
+        self.world.flags_off = off;
+        self.world.warp_off = off;
+    }
+
+    /// A chat line we typed, offered to the game mode first (Base Duel's
+    /// `.startbd`). True if the mode took it; what it says goes to
+    /// `mode_out`.
+    pub fn mode_command(&mut self, text: &str) -> bool {
+        let bots = &self.bots;
+        let me = self.me;
+        let name = |id: u16| {
+            if id == me {
+                "You".to_owned()
+            } else {
+                bots.name_of(id).unwrap_or("Someone").to_owned()
+            }
+        };
+        match self.mode.command(&mut self.world, me, text, &name) {
+            Some(out) => {
+                crate::freeze_log::event(format_args!("mode command {}", text.trim()));
+                self.mode_out.extend(out);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Log region events; act on auto-warps to other arenas (ours waits in
+    /// `pending_arena_warp` for the screen; a bot leaves this arena).
+    pub fn region_events(&mut self, events: &[Event]) {
+        for e in events {
+            if let Some(line) = self.region_log_line(e) {
+                crate::freeze_log::event(&line);
+            }
+            if let Event::ArenaWarp {
+                player,
+                arena,
+                x,
+                y,
+            } = e
+            {
+                if *player == self.me {
+                    self.pending_arena_warp = Some((arena.clone(), *x, *y));
+                } else {
+                    self.bots.send_away(&mut self.world, *player);
+                }
+            }
+        }
+    }
+
+    /// The session log line for a region event, if `e` is one.
+    pub fn region_log_line(&self, e: &Event) -> Option<String> {
+        let (word, player, region) = match e {
+            Event::RegionEntered { player, region } => ("enter", *player, *region),
+            Event::RegionLeft { player, region } => ("leave", *player, *region),
+            Event::ArenaWarp { player, arena, .. } => {
+                return Some(format!(
+                    "region arena-warp {} to {arena}",
+                    self.player_name(*player)
+                ));
+            }
+            _ => return None,
+        };
+        let name = self
+            .world
+            .map
+            .regions()
+            .get(region as usize)
+            .map_or("?", |r| r.name.as_str());
+        let s = &self.world.players.get(player as usize)?.ship;
+        let (x, y) = (s.x / sim::UNITS_PER_TILE, s.y / sim::UNITS_PER_TILE);
+        Some(format!(
+            "region {word} {} {name} at {x},{y}",
+            self.player_name(player)
+        ))
+    }
+
     pub fn player_name(&self, id: u16) -> String {
         if id == self.me {
             return "You".into();
@@ -806,6 +928,7 @@ impl Game {
     ) -> Result<(Self, Vec<String>), String> {
         let map = TileMap::from_lvl(&start.map)
             .map_err(|_| format!("The map {} can't be read.", start.map_name))?;
+        log_map(&map, &start.map_name);
         let cfg = sim::cfg::Cfg::parse(&start.settings_text);
         let mut mode = modes::parse(&start.mode_text)
             .map_err(|e| format!("The game mode {} can't be read: {e}", start.mode_name))?;
@@ -816,6 +939,7 @@ impl Game {
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
         g.mode_info = mode;
+        g.apply_mode_rules();
         Ok((g, warnings))
     }
 
@@ -824,6 +948,7 @@ impl Game {
     pub fn restart_flag_game(&mut self) {
         self.recycle();
         self.mode = modes::Runner::new(&self.mode_info);
+        self.apply_mode_rules();
         self.mode_out.clear();
     }
 
@@ -978,6 +1103,49 @@ fn merge_pressed(a: Input, b: Input) -> Input {
 /// The open spot nearest to tile `near` with room for the ship.
 /// (Used only for the SSR_START developer option; normal starts use the
 /// original rules in `sim::spawn`.)
+/// Session log lines for a map's eLVL data: a summary, one line per
+/// region with its settings, and what couldn't be read.
+pub fn map_log_lines(map: &TileMap, name: &str) -> Vec<String> {
+    let e = &map.elvl;
+    let mut out = vec![format!("map {name} eLVL: {}", e.summary())];
+    for r in &e.regions {
+        let mut line = format!("region {}: {} tiles", r.name, r.tile_count());
+        for (on, word) in [
+            (r.is_base, " base"),
+            (r.no_antiwarp, " no-antiwarp"),
+            (r.no_weapons, " no-weapons"),
+            (r.no_flag_drops, " no-flag-drops"),
+            (r.no_recv_antiwarp, " no-recv-antiwarp"),
+            (r.no_recv_weapons, " no-recv-weapons"),
+        ] {
+            if on {
+                line.push_str(word);
+            }
+        }
+        if let Some(a) = &r.autowarp {
+            line.push_str(&format!(" autowarp {},{}", a.x, a.y));
+            if let Some(arena) = &a.arena {
+                line.push_str(&format!(" {arena}"));
+            }
+        }
+        if r.code.is_some() {
+            line.push_str(" code kept, not run");
+        }
+        out.push(line);
+    }
+    for p in &e.problems {
+        out.push(format!("map {name} eLVL problem: {p}"));
+    }
+    out
+}
+
+/// Write [`map_log_lines`] to the session log.
+pub fn log_map(map: &TileMap, name: &str) {
+    for line in map_log_lines(map, name) {
+        crate::freeze_log::event(&line);
+    }
+}
+
 pub fn spawn(map: &TileMap, settings: &ShipSettings, near: (i64, i64)) -> Ship {
     let r = (settings.radius_pixels() + 16) * UNITS_PER_PIXEL;
     for ring in 0i64..512 {
@@ -1667,5 +1835,186 @@ mod tests {
         g.run_tick(fwd);
         assert_eq!((g.kind(), g.speed()), (ShipKind::Javelin, 0));
         assert!(g.ship().is_max_energy());
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    const BDEG: &[u8] = include_bytes!("../../../testdata/bdeg/bdeg.lvl");
+
+    #[test]
+    fn map_log_lines_describe_the_regions() {
+        let map = TileMap::from_lvl(BDEG).unwrap();
+        let lines = map_log_lines(&map, "bdeg.lvl");
+        assert_eq!(
+            lines[0],
+            format!("map bdeg.lvl eLVL: {}", map.elvl.summary())
+        );
+        assert!(
+            lines.contains(&"region EG1_0: 1 tiles".to_owned()),
+            "{lines:?}"
+        );
+        assert!(lines.contains(&"region STYLE_BDEG: 0 tiles".to_owned()));
+        assert_eq!(lines.len(), 1 + 98);
+    }
+
+    #[test]
+    fn map_log_lines_name_every_setting_and_problem() {
+        let mut map = TileMap::empty();
+        let mut r = sim::elvl::Region::rect("Gate", 1, 1, 2, 2);
+        r.is_base = true;
+        r.no_antiwarp = true;
+        r.no_weapons = true;
+        r.no_flag_drops = true;
+        r.no_recv_antiwarp = true;
+        r.no_recv_weapons = true;
+        r.autowarp = Some(sim::elvl::AutoWarp {
+            x: 5,
+            y: -1,
+            arena: Some("duel".into()),
+        });
+        r.code = Some("x".into());
+        map.elvl = std::sync::Arc::new(sim::elvl::Elvl {
+            regions: vec![r],
+            problems: vec!["bad".into()],
+            ..Default::default()
+        });
+        let lines = map_log_lines(&map, "m");
+        assert_eq!(
+            lines[1],
+            "region Gate: 4 tiles base no-antiwarp no-weapons no-flag-drops \
+             no-recv-antiwarp no-recv-weapons autowarp 5,-1 duel code kept, not run"
+        );
+        assert_eq!(lines[2], "map m eLVL problem: bad");
+    }
+
+    #[test]
+    fn region_events_make_log_lines() {
+        let g = Game::new(TileMap::from_lvl(BDEG).unwrap());
+        let r = g.world.map.elvl.region_named("EG1_0").unwrap();
+        let s = g.world.players[g.me as usize].ship;
+        let (x, y) = (s.x / 16_000, s.y / 16_000);
+        assert_eq!(
+            g.region_log_line(&Event::RegionEntered {
+                player: g.me,
+                region: r
+            }),
+            Some(format!("region enter You EG1_0 at {x},{y}"))
+        );
+        assert_eq!(
+            g.region_log_line(&Event::RegionLeft {
+                player: g.me,
+                region: r
+            }),
+            Some(format!("region leave You EG1_0 at {x},{y}"))
+        );
+        assert_eq!(
+            g.region_log_line(&Event::ArenaWarp {
+                player: g.me,
+                arena: "duel".into(),
+                x: 1,
+                y: 2
+            }),
+            Some("region arena-warp You to duel".to_owned())
+        );
+        assert_eq!(g.region_log_line(&Event::DoorsChanged), None);
+    }
+
+    #[test]
+    fn harmless_shots_show_only_to_their_shooter() {
+        let mut g = Game::new(TileMap::empty());
+        let other = g.world.add_player(ShipKind::Warbird, 1);
+        g.run_tick(Input::NONE);
+        g.world.players[g.me as usize].ship.energy = 100_000;
+        g.run_tick(Input {
+            bullet: true,
+            ..Input::NONE
+        });
+        let mut w = *g.world.weapons.list.first().expect("a shot");
+        assert!(g.sees_weapon(&w));
+        w.harmless = true;
+        assert!(g.sees_weapon(&w), "my own harmless shot");
+        w.owner = other;
+        assert!(!g.sees_weapon(&w), "someone else's harmless shot");
+        w.harmless = false;
+        assert!(g.sees_weapon(&w));
+    }
+
+    fn base_duel_game() -> Game {
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: BDEG.len() as u64,
+            map_check: modes::baseduel::crc32(BDEG),
+            bases: modes::bdscan::scan(&TileMap::from_lvl(BDEG).unwrap()).bases,
+        };
+        let start = crate::arena_builder::Start {
+            mode_name: "bd.mode".into(),
+            mode_text: modes::baseduel::mode_text("BD", &rules),
+            settings_name: "svs.conf".into(),
+            settings_text: include_str!("../../../assets/ships/svs.conf").into(),
+            map_name: "bdeg.lvl".into(),
+            map: BDEG.to_vec(),
+            pack: None,
+            graphics: None,
+            from: Default::default(),
+        };
+        Game::arena(&start, ShipKind::Warbird).unwrap().0
+    }
+
+    #[test]
+    fn builder_games_get_greens_around_the_middle() {
+        let mut g = base_duel_game();
+        assert!(g.world.seed_source.is_none() && g.world.greens.seed.is_none());
+        g.start_greens(Some(7));
+        for _ in 0..1500 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(!g.world.greens.list.is_empty(), "a field of greens");
+        // svs.conf: MinimumVirtual 256 + UpgradeVirtual 6 per player, around
+        // the middle of the map.
+        let half = (256 + 6 * 2) / 2 + 1;
+        assert!(g
+            .world
+            .greens
+            .list
+            .iter()
+            .all(|p| (p.x - 512).abs() <= half && (p.y - 512).abs() <= half));
+        let mut clock = base_duel_game();
+        clock.start_greens(None);
+        assert!(clock.world.seed_source.is_some(), "seeds from the clock");
+    }
+
+    #[test]
+    fn base_duel_turns_off_flags_and_warping() {
+        let g = base_duel_game();
+        assert!(g.world.flags_off && g.world.warp_off);
+        let plain = Game::new(TileMap::from_lvl(BDEG).unwrap());
+        assert!(!plain.world.flags_off && !plain.world.warp_off);
+    }
+
+    #[test]
+    fn mode_command_starts_a_base_duel() {
+        let mut g = base_duel_game();
+        assert!(!g.mode_command("hi"));
+        assert!(g.mode_command(".startbd"));
+        assert!(g.mode_out.contains(&modes::Out::Countdown(10)));
+        for _ in 0..1000 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(g.mode.score_line().is_some_and(|l| l.ends_with("0 - 0")));
+    }
+
+    #[test]
+    fn my_arena_warp_waits_for_the_screen() {
+        let mut g = Game::new(TileMap::from_lvl(BDEG).unwrap());
+        g.region_events(&[Event::ArenaWarp {
+            player: g.me,
+            arena: "duel".into(),
+            x: 3,
+            y: -1,
+        }]);
+        assert_eq!(g.pending_arena_warp, Some(("duel".to_owned(), 3, -1)));
     }
 }

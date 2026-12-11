@@ -37,6 +37,8 @@ pub struct Join {
     ship_settings: Option<(String, std::path::PathBuf)>,
     /// Going into the arena builder with this (Engineering > Arena builder).
     arena: Option<Box<crate::arena_builder::Start>>,
+    /// Going to the Game mode builder (Engineering > Game mode builder).
+    mode_builder: bool,
     /// Which arena of a zone of several arenas (0: the main arena).
     arena_index: usize,
 }
@@ -55,7 +57,21 @@ impl Join {
             ship_settings: None,
             arena: None,
             arena_index: 0,
+            mode_builder: false,
         }
+    }
+
+    /// Going to the Game mode builder: an empty map with our ship.
+    pub fn mode_builder(ship: ShipKind) -> Self {
+        Self {
+            mode_builder: true,
+            ..Self::local(ship, 0)
+        }
+    }
+
+    /// Whether this goes to the Game mode builder.
+    pub fn is_mode_builder(&self) -> bool {
+        self.mode_builder
     }
 
     /// Joining arena `arena` of zone `zone` (a zone of several arenas).

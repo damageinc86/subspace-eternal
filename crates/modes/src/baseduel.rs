@@ -1,0 +1,213 @@
+//! Base Duel (owner, 2026-12-10): a mode built from one map by the Game
+//! mode builder. Each base has a warp-in tile per team (regions named
+//! `<prefix><number>_0` and `_1`); touching the other team's tile wins the
+//! round. The mode file names its map, with the map's size and CRC-32, so
+//! it is only ever played on that map.
+
+/// One base: its number, its region prefix and each team's warp-in tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    pub number: u32,
+    pub prefix: String,
+    /// `warp[f]`: freq f's warp-in tile.
+    pub warp: [(i64, i64); 2],
+}
+
+impl Base {
+    /// The name of freq `freq`'s region in this base (`EG7_1`).
+    pub fn region_name(&self, freq: u16) -> String {
+        format!("{}{}_{freq}", self.prefix, self.number)
+    }
+}
+
+/// What a Base Duel mode holds: its map and the bases found on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseDuelRules {
+    /// The map's file name (`bdeg.lvl`).
+    pub map: String,
+    pub map_size: u64,
+    pub map_check: u32,
+    pub bases: Vec<Base>,
+}
+
+impl BaseDuelRules {
+    /// Whether a map file is the one this mode was built for: same file
+    /// name (any case), size and CRC-32.
+    pub fn fits_map(&self, file: &str, bytes: &[u8]) -> bool {
+        file.eq_ignore_ascii_case(&self.map)
+            && bytes.len() as u64 == self.map_size
+            && crc32(bytes) == self.map_check
+    }
+}
+
+/// CRC-32 (IEEE 802.3, as zip uses).
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// The `[Details]` lines of a Base Duel mode.
+pub const DETAILS: [&str; 5] = [
+    "Teams: freq 0 and freq 1. Type .startbd to start a match.",
+    "Rounds: after a 10-second countdown both teams are warped into a base picked at random: freq 0 to its tile, freq 1 to its tile.",
+    "Winning a round: touch the other team's warp-in tile, or wipe them out (every player of a team dead or back in the middle). Each round won is a point.",
+    "Between rounds: the result shows, then a 5-second countdown, then everyone is warped into the next base.",
+    "Match: first team to 5 points, ahead by 2. Then everyone goes back to the middle for the next .startbd.",
+];
+
+/// The text of a Base Duel mode file.
+pub fn mode_text(name: &str, rules: &BaseDuelRules) -> String {
+    let mut t = String::from("; A Base Duel mode built by the Game mode builder for one map.\n");
+    t.push_str(&format!("name = {name}\nkind = base duel\n"));
+    t.push_str(&format!("map = {}\n", rules.map));
+    t.push_str(&format!("map size = {}\n", rules.map_size));
+    t.push_str(&format!("map check = {:08x}\n", rules.map_check));
+    for b in &rules.bases {
+        let [(x0, y0), (x1, y1)] = b.warp;
+        t.push_str(&format!(
+            "base {} = {} {x0} {y0} {x1} {y1}\n",
+            b.number, b.prefix
+        ));
+    }
+    t.push_str("\n[Details]\n");
+    for l in DETAILS {
+        t.push_str(l);
+        t.push('\n');
+    }
+    t
+}
+
+/// Read one `base N = PREFIX x0 y0 x1 y1` line (key already lower-cased).
+pub(crate) fn parse_base(key: &str, value: &str) -> Result<Base, String> {
+    let bad = || "expected base N = PREFIX x0 y0 x1 y1".to_owned();
+    let number: u32 = key
+        .strip_prefix("base ")
+        .and_then(|n| n.trim().parse().ok())
+        .ok_or_else(bad)?;
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let [prefix, rest @ ..] = &words[..] else {
+        return Err(bad());
+    };
+    let nums: Vec<i64> = rest
+        .iter()
+        .map(|w| w.parse::<i64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad())?;
+    let [x0, y0, x1, y1] = nums[..] else {
+        return Err(bad());
+    };
+    if [x0, y0, x1, y1].iter().any(|v| !(0..1024).contains(v)) {
+        return Err("tiles go from 0 to 1023".into());
+    }
+    Ok(Base {
+        number,
+        prefix: (*prefix).to_owned(),
+        warp: [(x0, y0), (x1, y1)],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn mode_text_round_trips() {
+        let r = BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: 569_164,
+            map_check: 0x0123_abcd,
+            bases: vec![
+                Base {
+                    number: 1,
+                    prefix: "EG".into(),
+                    warp: [(128, 42), (107, 83)],
+                },
+                Base {
+                    number: 35,
+                    prefix: "2NR".into(),
+                    warp: [(5, 6), (7, 8)],
+                },
+            ],
+        };
+        let text = mode_text("Base Duel - bdeg", &r);
+        assert!(text.contains("map check = 0123abcd\n"), "{text}");
+        assert!(text.contains("base 35 = 2NR 5 6 7 8\n"), "{text}");
+        let m = crate::parse(&text).unwrap();
+        assert_eq!(m.name, "Base Duel - bdeg");
+        assert_eq!(m.kind, crate::ModeKind::BaseDuel(r));
+        assert!(m.details[0].starts_with("Teams: freq 0 and freq 1."));
+        assert!(crate::compat::requirements(&m.kind).is_empty());
+        assert!(!m.needs_flags());
+    }
+
+    #[test]
+    fn bad_base_lines_name_the_line() {
+        let head = "kind = base duel\nmap = a.lvl\nmap size = 1\nmap check = 00000000\n";
+        assert_eq!(
+            crate::parse(&format!("{head}base 1 = EG 1 2 3\n")).unwrap_err(),
+            "line 5: expected base N = PREFIX x0 y0 x1 y1"
+        );
+        assert_eq!(
+            crate::parse(&format!("{head}base 1 = EG 1 2 3 1024\n")).unwrap_err(),
+            "line 5: tiles go from 0 to 1023"
+        );
+        assert_eq!(
+            crate::parse(&format!("{head}base x = EG 1 2 3 4\n")).unwrap_err(),
+            "line 5: expected base N = PREFIX x0 y0 x1 y1"
+        );
+        assert!(crate::parse("kind = base duel\n")
+            .unwrap_err()
+            .contains("map"));
+        assert!(
+            crate::parse("kind = base duel\nmap = a.lvl\nmap size = 1\nmap check = zz\n")
+                .unwrap_err()
+                .contains("line 4")
+        );
+    }
+
+    #[test]
+    fn fits_only_its_own_map() {
+        let bytes = b"abc".to_vec();
+        let r = BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: 3,
+            map_check: crc32(&bytes),
+            bases: vec![],
+        };
+        assert!(r.fits_map("BDEG.lvl", &bytes));
+        assert!(!r.fits_map("other.lvl", &bytes));
+        assert!(!r.fits_map("bdeg.lvl", b"abd"));
+        let b = Base {
+            number: 7,
+            prefix: "EG".into(),
+            warp: [(0, 0); 2],
+        };
+        assert_eq!(b.region_name(1), "EG7_1");
+    }
+
+    #[test]
+    fn label_names_the_kind() {
+        let k = crate::ModeKind::BaseDuel(BaseDuelRules {
+            map: String::new(),
+            map_size: 0,
+            map_check: 0,
+            bases: vec![],
+        });
+        assert_eq!(k.label(), "Base Duel (built from a map)");
+    }
+}

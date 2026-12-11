@@ -87,6 +87,8 @@ pub struct TileMap {
     /// Closed doors: bit n = door tile 162 + n closed (all closed until the
     /// first door change, `crate::doors`).
     pub doors_closed: u8,
+    /// The map's extended data (regions, map editor chunks), if any.
+    pub elvl: std::sync::Arc<crate::elvl::Elvl>,
 }
 
 impl core::fmt::Debug for TileMap {
@@ -145,7 +147,13 @@ impl TileMap {
             objects: Vec::new(),
             bricks: Vec::new(),
             doors_closed: 0xFF,
+            elvl: Default::default(),
         }
+    }
+
+    /// The map's regions (none for a map without eLVL data).
+    pub fn regions(&self) -> &[crate::elvl::Region] {
+        &self.elvl.regions
     }
 
     /// Load the tiles of a `.lvl` map file.
@@ -157,7 +165,9 @@ impl TileMap {
     /// client, a large asteroid, space station or wormhole fills its whole
     /// square (a wormhole's ring gets [`TILE_WEAPON_KILLER`], its centre
     /// keeps the wormhole id), and leftover bytes at the end are ignored.
-    /// The tileset and eLVL data are skipped here (the client reads them).
+    /// The eLVL data inside the bitmap is kept in [`TileMap::elvl`] (its
+    /// `TILE` chunks join the tiles); the tileset is skipped (the client
+    /// reads it).
     pub fn from_lvl(bytes: &[u8]) -> Result<Self, LvlError> {
         let mut offset = 0;
         if bytes.starts_with(b"BM") {
@@ -168,32 +178,43 @@ impl TileMap {
             }
         }
         let mut map = Self::empty();
+        let elvl = crate::elvl::Elvl::parse(bytes);
+        // Tiles kept in eLVL `TILE` chunks first, then the map's own.
+        for rec in elvl.tiles.as_chunks::<4>().0 {
+            map.place_record(u32::from_le_bytes(*rec));
+        }
         for rec in bytes[offset..].as_chunks::<4>().0 {
-            let v = u32::from_le_bytes(*rec);
-            let x = (v & 0xFFF) as i64;
-            let y = ((v >> 12) & 0xFFF) as i64;
-            let id = (v >> 24) as u8;
-            let size = object_size(id);
-            if size == 1 {
-                map.set(x, y, id);
-                continue;
-            }
-            map.objects.push(MapObject { x, y, id });
-            let fill = if id == TILE_WORMHOLE {
-                TILE_WEAPON_KILLER
-            } else {
-                id
-            };
-            for dy in 0..size {
-                for dx in 0..size {
-                    map.set(x + dx, y + dy, fill);
-                }
-            }
-            if id == TILE_WORMHOLE {
-                map.set(x + 2, y + 2, TILE_WORMHOLE);
+            map.place_record(u32::from_le_bytes(*rec));
+        }
+        map.elvl = std::sync::Arc::new(elvl);
+        Ok(map)
+    }
+
+    /// Place one 4-byte tile record (bits 0-11 x, 12-23 y, 24-31 id),
+    /// filling a big object's whole square.
+    fn place_record(&mut self, v: u32) {
+        let x = (v & 0xFFF) as i64;
+        let y = ((v >> 12) & 0xFFF) as i64;
+        let id = (v >> 24) as u8;
+        let size = object_size(id);
+        if size == 1 {
+            self.set(x, y, id);
+            return;
+        }
+        self.objects.push(MapObject { x, y, id });
+        let fill = if id == TILE_WORMHOLE {
+            TILE_WEAPON_KILLER
+        } else {
+            id
+        };
+        for dy in 0..size {
+            for dx in 0..size {
+                self.set(x + dx, y + dy, fill);
             }
         }
-        Ok(map)
+        if id == TILE_WORMHOLE {
+            self.set(x + 2, y + 2, TILE_WORMHOLE);
+        }
     }
 
     /// Number of non-empty tiles.
@@ -342,5 +363,41 @@ mod tests {
         assert!(!m.is_solid(1023, 1023));
         assert!(m.is_solid(-1, 5));
         assert!(m.is_solid(5, 1024));
+    }
+}
+
+#[cfg(test)]
+mod elvl_tests {
+    use super::*;
+
+    #[test]
+    fn bdeg_map_keeps_its_regions_and_tiles() {
+        let m = TileMap::from_lvl(include_bytes!("../../../testdata/bdeg/bdeg.lvl")).unwrap();
+        assert_eq!(m.regions().len(), 98);
+        assert_eq!(m.get(128, 42), TILE_SAFE);
+    }
+
+    #[test]
+    fn tile_chunk_tiles_join_the_map() {
+        let rec = (5u32 | (6 << 12) | (1 << 24)).to_le_bytes().to_vec();
+        let bytes = crate::elvl::lvl_with_chunks(&[(b"TILE", rec)], &[]);
+        let m = TileMap::from_lvl(&bytes).unwrap();
+        assert_eq!(m.get(5, 6), 1);
+        assert_eq!(m.tile_count(), 1);
+    }
+
+    #[test]
+    fn maps_without_regions_have_the_same_tiles() {
+        for bytes in [
+            &include_bytes!("../../../assets/maps/svs.lvl")[..],
+            &include_bytes!("../../../assets/maps/trench.lvl")[..],
+        ] {
+            let m = TileMap::from_lvl(bytes).unwrap();
+            assert!(m.regions().is_empty());
+            let mut plain = m.clone();
+            plain.elvl = Default::default();
+            assert_eq!(m.to_lvl(), plain.to_lvl());
+        }
+        assert!(TileMap::empty().regions().is_empty());
     }
 }

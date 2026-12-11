@@ -385,6 +385,9 @@ impl Effects {
         let crossed = |n: u64| to / n > from / n;
         let (bullets, bombs) = (crossed(2), crossed(5));
         for w in &game.world.weapons.list {
+            if !game.sees_weapon(w) {
+                continue;
+            }
             let (x, y) = ((w.x / 1000) as f32, (w.y / 1000) as f32);
             match &w.kind {
                 WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) if bullets => {
@@ -552,6 +555,9 @@ pub fn radar_marks(game: &Game, art: &Art) -> Vec<((i64, i64), Color)> {
     let me = game.player();
     let sees = &game.world.ships[me.kind.index()].weapons;
     for w in &game.world.weapons.list {
+        if !game.sees_weapon(w) {
+            continue;
+        }
         let colour = match w.radar_dot(me.frequency, sees.see_bomb_level, sees.see_mines) {
             Some(RadarDot::Bomb) => Color::from_rgba(245, 115, 65, 255),
             Some(RadarDot::Decoy { team: true }) => Color::from_rgba(255, 255, 57, 255),
@@ -598,6 +604,9 @@ pub fn draw_weapons(
 ) {
     let t = game.tick;
     for w in &game.world.weapons.list {
+        if !game.sees_weapon(w) {
+            continue;
+        }
         let (sx, sy) = to_screen(cam, (w.x / 1000) as f32, (w.y / 1000) as f32);
         if let Some((effect, frame)) = weapon_picture(w, t) {
             draw_effect(art, tex, effect, frame, sx, sy);

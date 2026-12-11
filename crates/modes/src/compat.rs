@@ -53,7 +53,8 @@ pub fn requirements(kind: &ModeKind) -> Vec<Requirement> {
     let r = |section, key, need| Requirement { section, key, need };
     let flag_mode = |n| r("Flag", "FlagMode", Need::Equals(n));
     match kind {
-        ModeKind::None => Vec::new(),
+        // Base Duel uses no flags; any settings file fits (owner).
+        ModeKind::None | ModeKind::BaseDuel(_) => Vec::new(),
         ModeKind::Carry | ModeKind::Warzone => vec![
             flag_mode(if *kind == ModeKind::Carry { 0 } else { 1 }),
             r("Flag", "MaxFlags", Need::AtLeast(1)),

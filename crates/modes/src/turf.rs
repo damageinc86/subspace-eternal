@@ -68,6 +68,18 @@ pub enum Out {
         team: u16,
     },
     RoundStarted,
+    /// A big line in the middle of the screen for a few seconds (Base Duel
+    /// round and match results).
+    Announce(String),
+    /// Base Duel: `player` touched the other team's warp-in tile (a safe
+    /// touch).
+    Tag {
+        player: u16,
+    },
+    /// Base Duel: team `team` won the match.
+    MatchWon {
+        team: u16,
+    },
 }
 
 /// Continuum arena sound numbers the plugin used.

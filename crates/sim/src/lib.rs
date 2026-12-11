@@ -29,11 +29,13 @@
 pub mod attach;
 pub mod cfg;
 pub mod doors;
+pub mod elvl;
 pub mod flaggame;
 pub mod greens;
 pub mod map;
 pub mod player;
 pub mod prize;
+pub mod region;
 pub mod rng;
 pub mod settings;
 pub mod ship;
