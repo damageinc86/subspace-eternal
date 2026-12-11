@@ -392,6 +392,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn five_strip_sheet_keeps_every_original_pixel() {
+        let mut art = Art::load_from(&[], &[]);
+        let fallback = art.nightwasp.clone();
+        let mut image = Rgba::new(320, 640);
+        for i in 0..5 {
+            image.put(0, i * 128, [i as u8 + 1, 20, 30, 255]);
+        }
+        let original = image.pixels.clone();
+        Sheet { image, count: 5, path: PathBuf::from("sniper.bmp") }.apply(&mut art, &fallback);
+        assert_eq!((art.ships.width, art.ships.height), (320, 1024));
+        assert_eq!(&art.ships.pixels[..original.len()], original.as_slice());
+        assert_eq!((art.nightwasp.width, art.nightwasp.height), (320, 128));
+    }
+
+    #[test]
     fn legacy_and_extended_sheet_geometry() {
         assert_eq!(ship_count(320, 512), Some(4));
         assert_eq!(ship_count(320, 640), Some(5));
