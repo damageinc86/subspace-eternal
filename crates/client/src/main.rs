@@ -3386,8 +3386,14 @@ fn draw_others(
         }
         // Around the view's centre (ours, or the watched player's).
         let view = game.view_ship();
-        let x = cx + (p.ship.x - view.x) as f32 / 1000.0;
-        let y = cy + (p.ship.y - view.y) as f32 / 1000.0;
+        let (gx, gy) = if game.world.arena.sniper_1996
+            && p.frequency != me.frequency
+            && p.ship.status & sim::ship::flags::GHOST != 0
+            && view.status & sim::ship::flags::XRADAR == 0
+            && p.explosion_ticks == 0
+        { p.ship.ghost_offset } else { (0, 0) };
+        let x = cx + (p.ship.x - view.x) as f32 / 1000.0 + f32::from(gx);
+        let y = cy + (p.ship.y - view.y) as f32 / 1000.0 + f32::from(gy);
         if x < -size || y < -size || x > vw + size || y > vh + size {
             continue;
         }
