@@ -13,6 +13,61 @@ impl SniperRng {
         ((self.next() as u64 * 1000) % modulus) as i64 * (i64::from(level) + 1)
     }
 }
+/// The exact 16-case damage-loss table at 0x414fe8 in the May 1996 EXE.
+/// Uses shared baseline floors, not the ship's higher starting stats.
+/// Return the original notice only if an upgrade actually changed.
+pub fn downgrade(ship: &mut crate::ship::Ship, choice: u32, s: &crate::settings::ShipSettings) -> Option<&'static str> {
+    use crate::ship::flags;
+    fn lower<T: Copy + Ord>(v: &mut T, floor: T, next: T) -> bool {
+        if *v <= floor { return false; }
+        *v = next.max(floor);
+        true
+    }
+    fn remove(ship: &mut crate::ship::Ship, flag: u8) -> bool {
+        if ship.capability & flag == 0 { return false; }
+        ship.capability &= !flag;
+        ship.status &= !flag;
+        true
+    }
+    let w = &s.weapons;
+    let (changed, message) = match choice {
+        0 => { let n = ship.recharge.saturating_sub(u32::from(s.upgrade_recharge)); (lower(&mut ship.recharge, 166, n), "Charge rate decreased.") },
+        1 => { let n = ship.max_energy.saturating_sub(u32::from(s.upgrade_energy) * 1000); (lower(&mut ship.max_energy, 1000000, n), "Maximum energy level decreased.") },
+        2 => { let n = ship.rotation_rate.saturating_sub(s.upgrade_rotation); (lower(&mut ship.rotation_rate, 160, n), "Rotation speed decreased.") },
+        3 => (remove(ship, flags::STEALTH), "Stealth lost."),
+        4 => (remove(ship, flags::CLOAK), "Cloak lost."),
+        5 => (remove(ship, flags::XRADAR), "X-Radar lost."),
+        6 => { let n = ship.guns.saturating_sub(1); (lower(&mut ship.guns, 1, n), "Guns downgraded.") },
+        7 => { let n = ship.bombs.saturating_sub(1); (lower(&mut ship.bombs, 0, n), "Bombs downgraded.") },
+        8 => (remove(ship, flags::BOUNCING_BULLETS), "Bouncing bullets lost."),
+        9 => { let lost = remove(ship, flags::MULTIFIRE); if lost { ship.multifire = false; } (lost, "MultiFire lost.") },
+        10 => { let n = ship.thrust.saturating_sub(s.upgrade_thrust); (lower(&mut ship.thrust, 10, n), "Thrusters downgraded.") },
+        11 => { let n = ship.speed.saturating_sub(s.upgrade_speed); (lower(&mut ship.speed, 2000, n), "Top speed reduced.") },
+        12 => (remove(ship, flags::PROXIMITY), "Proximity bombs lost."),
+        13 => { let n = ship.shrapnel.saturating_sub(w.shrapnel_rate); (lower(&mut ship.shrapnel, 0, n), "Shrapnel reduced.") },
+        14 => (remove(ship, flags::GHOST), "Ghosting lost."),
+        15 => { let n = ship.repels.saturating_sub(1); (lower(&mut ship.repels, 0, n), "Repeller lost.") },
+        _ => return None,
+    };
+    if changed {
+        ship.bounty = ship.bounty.saturating_sub(1);
+        Some(message)
+    } else { None }
+}
+
+impl SniperRng {
+    pub fn downgrade_choice(&mut self, damage: i64, bullet_modulus: i32, factor: u32) -> Option<u32> {
+        if damage <= 0 || factor == 0 { return None; }
+        let modulus = (i64::from(bullet_modulus.max(1)) * i64::from(factor) / damage + 1) as u64;
+        if u64::from(self.next()) % modulus == 0 { Some(self.next() % 16) } else { None }
+    }
+
+    /// Original draw order: timer, horizontal offset, vertical offset.
+    pub fn ghost_refresh(&mut self) -> (u32, i16, i16) {
+        (self.next() % 150, (self.next() % 128) as i16 - 64, (self.next() % 128) as i16 - 64)
+    }
+}
+
 /// Integer radial damage using a caller-selected radius and peak.
 pub fn bomb_damage(peak: i64, radius: i64, dx: i64, dy: i64) -> i64 {
     if radius <= 0 || peak <= 0 { return 0; }
