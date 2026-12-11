@@ -44,6 +44,8 @@ pub enum HangarEvent {
     OpenArenaBuilder,
     /// Engineering > Game mode builder.
     OpenModeBuilder,
+    /// Storage Depot > Zone crate builder.
+    OpenZoneCrateBuilder,
     /// Zones > Add Zone.
     AddZone,
     /// Zones > Remove Zone, answered Yes (zone list index).
@@ -494,6 +496,10 @@ impl Hangar {
                 PanelResult::OpenModeBuilder => {
                     self.panel = None;
                     Some(HangarEvent::OpenModeBuilder)
+                }
+                PanelResult::OpenZoneCrateBuilder => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenZoneCrateBuilder)
                 }
                 PanelResult::OpenArenaBuilder => {
                     self.panel = None;

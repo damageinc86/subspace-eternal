@@ -28,7 +28,7 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Screenshots",
             "Save recent gameplay video archive",
         ],
-        &["Crates"],
+        &["Zone crate builder"],
         &["Live deployment", "Export beacon"],
     ];
     ENTRIES.get(station).copied().unwrap_or(&[])
@@ -64,6 +64,8 @@ pub enum PanelResult {
     OpenArenaBuilder,
     /// Engineering > Game mode builder was chosen.
     OpenModeBuilder,
+    /// Storage Depot > Zone crate builder.
+    OpenZoneCrateBuilder,
 }
 
 /// Whether an entry opens a real tool (not "Coming soon.").
@@ -136,6 +138,9 @@ impl Panel {
                     *soon = false;
                 }
                 if k.enter {
+                    if *index == 2 && *line == 0 {
+                        return PanelResult::OpenZoneCrateBuilder;
+                    }
                     if opens_bot_editor(*index, *line) {
                         return PanelResult::OpenBotEditor;
                     }
@@ -180,6 +185,9 @@ impl Panel {
     pub fn click_line(&mut self, clicked: usize) -> PanelResult {
         match self {
             Panel::Station { index, line, soon } => {
+                if *index == 2 && clicked == 0 {
+                    return PanelResult::OpenZoneCrateBuilder;
+                }
                 if opens_bot_editor(*index, clicked) {
                     return PanelResult::OpenBotEditor;
                 }
@@ -381,9 +389,19 @@ mod tests {
         assert_eq!(station_entries(0)[5], "Map editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
-        assert_eq!(station_entries(2), ["Crates"]);
+        assert_eq!(station_entries(2), ["Zone crate builder"]);
         assert_eq!(station_entries(3), ["Live deployment", "Export beacon"]);
         assert!(station_entries(4).is_empty());
+    }
+
+    #[test]
+    fn storage_depot_opens_crate_builder_by_key_or_mouse() {
+        let mut p = Panel::station(2);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenZoneCrateBuilder
+        );
+        assert_eq!(p.click_line(0), PanelResult::OpenZoneCrateBuilder);
     }
 
     #[test]

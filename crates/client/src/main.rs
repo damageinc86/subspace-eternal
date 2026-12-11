@@ -676,6 +676,14 @@ async fn main() {
         if let Some(z) = &mut add_zone {
             match add_zone_input(z, &keyboard) {
                 Some(add_zone::Done::Close) => add_zone = None,
+                Some(add_zone::Done::Stored(key) | add_zone::Done::Deleted(key)) => {
+                    freeze_log::event(format_args!("Storage Depot changed crate {key}"));
+                    library = library::Library::load().0;
+                    zones = zone_crates(&library);
+                    zone_index = zone_index_of(&zones, &game, zone_index);
+                    menu.state.zones = zone_entries(&zones);
+                    menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                }
                 Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
                     add_zone = None;
                     freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
@@ -1085,6 +1093,10 @@ async fn main() {
                             zone_index = zone_index.min(zones.len().saturating_sub(1));
                             menu.state.zones = zone_entries(&zones);
                             menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                        }
+                        Some(hangar::HangarEvent::OpenZoneCrateBuilder) => {
+                            freeze_log::event("Storage Depot Zone crate builder opened");
+                            add_zone = Some(add_zone::AddZone::crate_builder(&bot_files::program_dir()));
                         }
                         Some(hangar::HangarEvent::AddZone) => {
                             freeze_log::event("Add Zone opened");
