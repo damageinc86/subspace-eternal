@@ -1221,7 +1221,7 @@ mod tests {
         let cfg = crate::cfg::Cfg::parse(include_str!(
             "../../../assets/ships/sniper.conf"
         ));
-        let settings = ShipSettings::from_cfg(&cfg, ShipKind::Warbird);
+        let settings = ShipSettings::from_cfg(&cfg, crate::settings::ShipKind::Warbird).unwrap();
         let mut ship = Ship::spawn(&settings, 100, 100);
         ship.energy = 412_345;
         ship.repels = 1;
