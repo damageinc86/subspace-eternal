@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The built-in game modes, in the order the Game mode editor lists them.
-pub const BUILTIN_MODES: [&str; 5] = ["none", "vie-flags", "warzone", "vie-turf", "trench-turf"];
+pub const BUILTIN_MODES: [&str; 6] = ["none", "vie-flags", "warzone", "vie-turf", "trench-turf", "sniper-1996"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Library {
@@ -186,6 +186,9 @@ impl Library {
             "trench".into(),
             include_str!("../../../assets/crates/trench.crate").into(),
         );
+        l.ships.insert("sniper".into(), include_str!("../../../assets/ships/sniper.conf").into());
+        l.modes.insert("sniper-1996".into(), include_str!("../../../assets/modes/sniper-1996.mode").into());
+        l.crates.insert("sniper-1996".into(), include_str!("../../../assets/crates/sniper-1996.crate").into());
         l.packs.insert("trench".into(), builtin_trench_pack());
         l
     }
@@ -357,7 +360,8 @@ mod tests {
                 "Standard VIE flag game",
                 "Warzone",
                 "VIE turf",
-                "Trench Wars turf"
+                "Trench Wars turf",
+                "Sniper 1996"
             ]
         );
     }
