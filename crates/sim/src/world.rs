@@ -1192,9 +1192,22 @@ impl World {
         let arena = self.arena;
         let tick = self.tick;
         let p = &mut self.players[i];
-        let Some(r) = apply_prize(&s, &arena, &mut p.ship, tick, id) else {
-            return;
+        let result = if arena.sniper_1996 && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields)) {
+            let prize = Prize::from_id(id).unwrap();
+            let active = if prize == Prize::Super { p.ship.super_ticks } else { p.ship.shield_ticks };
+            if active == 0 {
+                let duration = (self.sniper_rng.next() * 100) % 15000 + 1;
+                if prize == Prize::Super {
+                    p.ship.start_sniper_super(&s, duration);
+                } else {
+                    p.ship.shield_ticks = duration;
+                }
+            }
+            Some(crate::prize::PrizeResult { prize, negative: id < 0, at_limit: active != 0 })
+        } else {
+            apply_prize(&s, &arena, &mut p.ship, tick, id)
         };
+        let Some(r) = result else { return; };
         p.ship.bounty = p.ship.bounty.wrapping_add(1);
         if r.prize == Prize::Warp && !r.negative && !self.warp_off {
             let count = self.player_count();
@@ -1605,6 +1618,28 @@ mod tests {
         w.players[me as usize].frequency = 7;
         w.spectate(me, false);
         assert_eq!(w.players[me as usize].frequency, 7);
+    }
+
+    #[test]
+    fn sniper_powerups_restore_and_do_not_refresh() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf")));
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        w.step(&[]);
+        let original = w.players[id].ship;
+        w.take_prize(id, Prize::Super as i32);
+        assert_eq!(w.players[id].ship.super_ticks, 4101);
+        assert_eq!(w.players[id].ship.guns, 3);
+        assert_eq!(w.players[id].ship.max_energy, 2600000);
+        w.take_prize(id, Prize::Super as i32);
+        assert_eq!(w.players[id].ship.super_ticks, 4101);
+        w.players[id].ship.super_ticks = 1;
+        w.step(&[]);
+        assert_eq!(w.players[id].ship.guns, original.guns);
+        assert_eq!(w.players[id].ship.max_energy, original.max_energy);
+        assert_eq!(w.players[id].ship.speed, original.speed);
+        w.take_prize(id, Prize::Shields as i32);
+        assert_eq!(w.players[id].ship.shield_ticks, 11701);
     }
 
     #[test]
