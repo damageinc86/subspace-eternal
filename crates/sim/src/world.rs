@@ -296,9 +296,10 @@ impl World {
         self.ships = ShipSettings::all_from_cfg(cfg);
     }
 
-    /// Sniper has four flyable ships, regardless of absent-section SVS defaults.
+    /// Four verified ship profiles, plus an optional user-configured fifth slot.
     pub fn allows_ship(&self, kind: ShipKind) -> bool {
         !self.arena.sniper_1996 || kind.index() < 4
+            || (self.arena.sniper_fifth_ship && kind.index() == 4)
     }
 
     /// Add a player about to enter in `kind` on team `frequency`; returns
@@ -1604,6 +1605,24 @@ mod tests {
         w.players[me as usize].frequency = 7;
         w.spectate(me, false);
         assert_eq!(w.players[me as usize].frequency, 7);
+    }
+
+    #[test]
+    fn sniper_ship_slots_do_not_leak_into_normal_arenas() {
+        let mut w = World::new(TileMap::empty());
+        assert!(w.allows_ship(ShipKind::Shark));
+        w.apply_cfg(&crate::cfg::Cfg::parse("[Sniper]\nEnabled=1\n"));
+        assert!(w.allows_ship(ShipKind::Leviathan));
+        assert!(!w.allows_ship(ShipKind::Terrier));
+        let id = w.add_player(ShipKind::Shark, 0);
+        assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
+        w.change_ship(id, ShipKind::Shark);
+        assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
+        w.apply_cfg(&crate::cfg::Cfg::parse("[Sniper]\nEnabled=1\nEnableFifthShip=1\n[Terrier]\nInitialEnergy=1000\n"));
+        assert!(w.allows_ship(ShipKind::Terrier));
+        assert!(!w.allows_ship(ShipKind::Weasel));
+        w.apply_cfg(&crate::cfg::Cfg::parse(""));
+        assert!(w.allows_ship(ShipKind::Shark));
     }
 
     #[test]
