@@ -1212,6 +1212,8 @@ impl World {
         let tick = self.tick;
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
         let first_death = !self.players[i].is_dead();
+        let victim_bounty = self.players[i].ship.bounty;
+        let victim_frequency = self.players[i].frequency;
         self.flags_on_death(i, killer);
         self.unlink(i as u16);
         self.clear_regions(i as u16);
@@ -1239,6 +1241,11 @@ impl World {
         if arena.sniper_1996 && first_death && killer as usize != i {
             if let Some(k) = self.players.get_mut(killer as usize) {
                 k.ship.bounty = k.ship.bounty.saturating_add(5);
+                // Compatibility scoring (not recovered from Sniper's server):
+                // opponents award their pre-death bounty, as in SubSpace.
+                if k.frequency != victim_frequency {
+                    k.points = k.points.saturating_add(i64::from(victim_bounty));
+                }
             }
         }
         self.events.push(Event::Killed {
@@ -1814,6 +1821,32 @@ mod tests {
         let bounty = normal.players[0].ship.bounty;
         normal.take_prize(0, -(Prize::Energy as i32));
         assert_eq!(normal.players[0].ship.bounty, bounty + 1);
+    }
+
+    #[test]
+    fn sniper_kill_score_uses_victim_bounty_without_changing_other_modes() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let pilot = w.add_player(ShipKind::Warbird, 0) as usize;
+        let enemy = w.add_player(ShipKind::Javelin, 1) as usize;
+        let teammate = w.add_player(ShipKind::Spider, 0) as usize;
+        w.step(&[]);
+        w.players[enemy].ship.bounty = 37;
+        w.players[teammate].ship.bounty = 20;
+        w.kill(enemy, pilot as u16);
+        assert_eq!(w.players[pilot].points, 37);
+        assert_eq!(w.players[pilot].ship.bounty, 5);
+        w.kill(enemy, pilot as u16);
+        w.kill(teammate, pilot as u16);
+        w.kill(pilot, pilot as u16);
+        assert_eq!(w.players[pilot].points, 37);
+        let mut normal = world();
+        let enemy = normal.add_player(ShipKind::Javelin, 1) as usize;
+        normal.players[enemy].ship.bounty = 37;
+        normal.kill(enemy, 0);
+        assert_eq!(normal.players[0].points, 0);
     }
 
     #[test]

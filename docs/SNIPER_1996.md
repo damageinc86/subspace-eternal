@@ -69,7 +69,11 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
   no increase for negative prizes (0x4159c9). Negative Warp, SuperPower
   and Shields are no-ops (0x4151cb). Glue immediately stops motion and
   replaces the timer rather than extending it. Offline bots share these rules.
-  The server-supplied score award is not reconstructed.
+  The unavailable original server score is approximated deliberately using
+  SubSpace/Continuum-style scoring: an opponent's pre-death bounty is added
+  to the killer's existing arena points; no score for self-kills or teamkills.
+  Zero bounty awards zero points; the separate +5 kill bounty remains.
+  This is a compatibility decision, not a recovered 1996 server rule.
 - Original 16-case damage downgrade jump table and original common baseline floors, with bounty loss only when an upgrade is lost. Probability factor 8 is configurable.
 - Ghost (Shift+End): independent capability, energy drain, original timer/offset RNG draw order and pixel displacement for enemy ships without X-Radar. Real hitboxes and radar stay unchanged; the original per-observer RNG interleaving remains unverified. Slot 20 of the existing prize table is reused for Ghost, with a provisional weight.
 - Legacy BMP geometry, optional fifth slot, map loading via existing library.
@@ -83,7 +87,7 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
 
 Exact Ghost collision behavior and per-observer RNG interleaving; exact
 prize generation/negative prize weights; remaining damage eligibility edge cases; shrapnel damage; mine possession; precise afterburner,
-repeller and self-bomb behavior; exact score award;
+repeller and self-bomb behavior; original server score (compatibility rule used);
 original spawn rules; exact special tiles; multiplayer parity. The
 legacy preset has explicitly marked compatibility values for unresolved
 settings, not claims of original settings. Some engine behaviors remain
