@@ -109,7 +109,10 @@ impl AddZone {
         let (ox, oy) = self.origin();
         let p = vec2(x - ox, y - oy);
         if self.delete_prompt.is_some() {
-            return self.delete_buttons().into_iter().find(|(r, _, _)| r.contains(p))
+            return self
+                .delete_buttons()
+                .into_iter()
+                .find(|(r, _, _)| r.contains(p))
                 .map(|(_, yes, _)| Hit::ConfirmDelete(yes));
         }
         if self.export_rect().contains(p) && self.prompt.is_none() {
@@ -171,7 +174,16 @@ impl AddZone {
                 TextColour::Yellow,
             );
             for (r, yes, label) in self.delete_buttons() {
-                font.draw(label, ox + r.x, oy + r.y, if yes { TextColour::Red } else { TextColour::Yellow });
+                font.draw(
+                    label,
+                    ox + r.x,
+                    oy + r.y,
+                    if yes {
+                        TextColour::Red
+                    } else {
+                        TextColour::Yellow
+                    },
+                );
             }
             return;
         }
@@ -200,9 +212,11 @@ impl AddZone {
             Some(m) => (m.clone(), TextColour::Yellow),
             None => (
                 if self.storage_only {
-                    "Build and store crates here. Deploy them from Zones > Add Zone. Esc closes.".to_owned()
+                    "Build and store crates here. Deploy them from Zones > Add Zone. Esc closes."
+                        .to_owned()
                 } else {
-                    "Type the zone's name, choose its arenas, then export it. Esc closes.".to_owned()
+                    "Type the zone's name, choose its arenas, then export it. Esc closes."
+                        .to_owned()
                 },
                 TextColour::Green,
             ),

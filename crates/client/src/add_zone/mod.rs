@@ -200,7 +200,9 @@ impl AddZone {
     }
 
     fn delete_name(&self) -> Option<&str> {
-        self.existing.get(self.delete_prompt?).map(|e| e.file.as_str())
+        self.existing
+            .get(self.delete_prompt?)
+            .map(|e| e.file.as_str())
     }
 
     fn delete_confirmed(&mut self) -> Result<String, String> {
@@ -212,7 +214,11 @@ impl AddZone {
         }
         std::fs::remove_file(&entry.path)
             .map_err(|e| format!("Couldn't delete {}.crate: {e}", entry.file))?;
-        if self.editing.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(&entry.file)) {
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&entry.file))
+        {
             // Keep the current draft, but it no longer edits an existing file.
             self.editing = None;
         }
@@ -1141,15 +1147,25 @@ mod tests {
         assert!(z.name.is_empty() && z.main.is_none());
         let (lib, _) = crate::library::Library::load_from(&d);
         assert!(lib.zone_files.contains_key("stored zone"));
-        assert!(!crate::zone_crates(&lib).iter().any(|(k, _)| k == "stored zone"));
+        assert!(!crate::zone_crates(&lib)
+            .iter()
+            .any(|(k, _)| k == "stored zone"));
         assert!(z.existing.iter().any(|e| e.file == "Stored zone"));
-        assert!(z.columns()[0].iter().flatten().all(|c| !matches!(c.hit, Some(Hit::Redeploy(_)))));
+        assert!(z.columns()[0]
+            .iter()
+            .flatten()
+            .all(|c| !matches!(c.hit, Some(Hit::Redeploy(_)))));
         assert_eq!(z.click(Hit::Redeploy(0)), None);
         let mut add = AddZone::new(&d);
-        assert_eq!(add.click(Hit::Redeploy(0)), Some(Done::Redeploy("stored zone".into())));
+        assert_eq!(
+            add.click(Hit::Redeploy(0)),
+            Some(Done::Redeploy("stored zone".into()))
+        );
         crate::library::set_removed(&d, "stored zone", false).unwrap();
         let (lib, _) = crate::library::Library::load_from(&d);
-        assert!(crate::zone_crates(&lib).iter().any(|(k, _)| k == "stored zone"));
+        assert!(crate::zone_crates(&lib)
+            .iter()
+            .any(|(k, _)| k == "stored zone"));
     }
 
     #[test]
@@ -1165,10 +1181,16 @@ mod tests {
         z.click(Hit::ConfirmDelete(false));
         assert!(path.exists());
         z.click(Hit::Delete(0));
-        z.keys(&Keys { esc: true, ..Default::default() });
+        z.keys(&Keys {
+            esc: true,
+            ..Default::default()
+        });
         assert!(path.exists());
         z.click(Hit::Delete(0));
-        assert_eq!(z.click(Hit::ConfirmDelete(true)), Some(Done::Deleted("old one".into())));
+        assert_eq!(
+            z.click(Hit::ConfirmDelete(true)),
+            Some(Done::Deleted("old one".into()))
+        );
         assert!(!path.exists());
         assert!(z.existing.is_empty());
         assert!(d.join("crates/text.crate").exists());

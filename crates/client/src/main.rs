@@ -1096,7 +1096,8 @@ async fn main() {
                         }
                         Some(hangar::HangarEvent::OpenZoneCrateBuilder) => {
                             freeze_log::event("Storage Depot Zone crate builder opened");
-                            add_zone = Some(add_zone::AddZone::crate_builder(&bot_files::program_dir()));
+                            add_zone =
+                                Some(add_zone::AddZone::crate_builder(&bot_files::program_dir()));
                         }
                         Some(hangar::HangarEvent::AddZone) => {
                             freeze_log::event("Add Zone opened");
