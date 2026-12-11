@@ -494,6 +494,10 @@ impl Game {
     /// Switch ship (Esc then 1-9): the new ship appears at a start
     /// position on the next tick, with full energy.
     pub fn change_ship(&mut self, kind: ShipKind) {
+        if !self.world.allows_ship(kind) {
+            self.bot_notices.push("Sniper 1996: choose Warbird, Javelin, Spider or Leviathan.".into());
+            return;
+        }
         self.world.spectate(self.me, false);
         self.world.change_ship(self.me, kind);
     }
@@ -528,7 +532,7 @@ impl Game {
     /// warping to a random spot off.
     pub fn apply_mode_rules(&mut self) {
         let off = self.mode_info.no_flags_no_warp();
-        self.world.flags_off = off;
+        self.world.flags_off = off || self.world.arena.sniper_1996;
         self.world.warp_off = off;
     }
 
@@ -892,6 +896,7 @@ impl Game {
     /// Put `cfg` into the world, keeping the zone's own team spawns.
     fn apply_settings(&mut self) {
         self.world.apply_cfg(&self.cfg);
+        self.apply_mode_rules();
         if let Some(s) = self.spawn_override {
             self.world.arena.spawns = s;
         }
