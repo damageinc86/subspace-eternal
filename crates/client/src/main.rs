@@ -554,6 +554,9 @@ async fn main() {
     }
     let mut banner = banner::Picker::load();
     let mut shipset = shipset::Picker::default();
+    // Keep the player's normal shipset outside the Sniper arena.
+    let mut sniper_art_backup: Option<(art::Rgba, art::Rgba, art::Source)> = None;
+    let mut sniper_art_checked = false;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
@@ -588,6 +591,31 @@ async fn main() {
 
     loop {
         let frame_started = std::time::Instant::now();
+        let wants_sniper_art = matches!(screen, Screen::Playing)
+            && game.world.arena.sniper_1996;
+        if wants_sniper_art && !sniper_art_checked {
+            sniper_art_checked = true;
+            let backup = (art.ships.clone(), art.nightwasp.clone(), art.ships_source.clone());
+            if shipset::Picker::apply_sniper(&mut art, &default_nightwasp) {
+                sniper_art_backup = Some(backup);
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+            } else {
+                game.bot_notices.push("Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp.".into());
+            }
+        } else if !wants_sniper_art && sniper_art_checked {
+            sniper_art_checked = false;
+            if let Some((ships, nightwasp, source)) = sniper_art_backup.take() {
+                art.ships = ships;
+                art.nightwasp = nightwasp;
+                art.ships_source = source;
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+                if let Screen::Hangar(h) = &mut screen {
+                    h.refresh_shipset(&art);
+                }
+            }
+        }
         freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
         view::set(
