@@ -608,6 +608,20 @@ impl World {
             if !controlled {
                 continue;
             }
+            if self.arena.sniper_1996 {
+                let ship = &mut self.players[i].ship;
+                if ship.status & flags::GHOST != 0 {
+                    ship.ghost_ticks = ship.ghost_ticks.saturating_sub(1);
+                    if ship.ghost_ticks == 0 {
+                        let (ticks, x, y) = self.sniper_rng.ghost_refresh();
+                        ship.ghost_ticks = ticks;
+                        ship.ghost_offset = (x, y);
+                    }
+                } else {
+                    ship.ghost_ticks = 0;
+                    ship.ghost_offset = (0, 0);
+                }
+            }
             let id = i as u16;
             let sh = self.players[i].ship;
             if sh.multifire != multi {
@@ -1192,7 +1206,20 @@ impl World {
         let arena = self.arena;
         let tick = self.tick;
         let p = &mut self.players[i];
-        let result = if arena.sniper_1996 && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields)) {
+        let result = if arena.sniper_1996 && Prize::from_id(id) == Some(Prize::Antiwarp) {
+            // The existing prize slot and Shift+End key are reused only as
+            // transport for Ghost; it never grants actual antiwarp.
+            let had = p.ship.capability & flags::GHOST != 0;
+            if id < 0 {
+                p.ship.capability &= !flags::GHOST;
+                p.ship.status &= !flags::GHOST;
+            } else {
+                p.ship.capability |= flags::GHOST;
+            }
+            self.events.push(Event::Notice { player: i as u16, text: if id < 0 { "Ghosting lost.".into() } else { "Ghost device.".into() } });
+            if (id >= 0) != had { p.ship.bounty = p.ship.bounty.wrapping_add(1); }
+            return;
+        } else if arena.sniper_1996 && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields)) {
             let prize = Prize::from_id(id).unwrap();
             let active = if prize == Prize::Super { p.ship.super_ticks } else { p.ship.shield_ticks };
             if active == 0 {
@@ -1559,8 +1586,13 @@ impl World {
 
         // A hit may knock a prize off a ship with bounty.
         let factor = s.weapons.damage_factor as i64;
-        // Original downgrade branch eligibility is not fully recovered.
-        if !sniper && p.ship.bounty > 0 && factor > 0 {
+        if sniper {
+            if let Some(choice) = self.sniper_rng.downgrade_choice(damage, a.bullet_damage_level.saturating_add(1000), u32::from(self.arena.sniper_damage_loss_factor)) {
+                if let Some(message) = crate::sniper::downgrade(&mut p.ship, choice, &s) {
+                    self.events.push(Event::Notice { player: me, text: format!("DAMAGE: {message}") });
+                }
+            }
+        } else if p.ship.bounty > 0 && factor > 0 {
             let chance = ((factor * 200_000) / damage + 1) as u32;
             let mut rng = VieRng::xorshift((mx as i32 ^ my as i32 ^ tick as i32) as u32);
             if chance > 0 && rng.is_multiple_of(chance) {
