@@ -2168,7 +2168,19 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if ed.prompt.is_some() {
+    if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
+        let hit = if pressed(KeyCode::Y) {
+            Some(Hit::OverwriteYes)
+        } else if pressed(KeyCode::N) || pressed(KeyCode::Escape) || pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter) {
+            Some(Hit::OverwriteNo)
+        } else {
+            None
+        };
+        while get_char_pressed().is_some() {}
+        if let Some(hit) = hit {
+            return panel::apply(ed, game, hit);
+        }
+    } else if ed.prompt.is_some() {
         let action = panel::prompt_keys(
             ed,
             game,
@@ -2210,7 +2222,12 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
     if inside && is_mouse_button_pressed(MouseButton::Left) {
         match layout.hit(ed, mx, my) {
             Some(hit) => return panel::apply(ed, game, hit),
-            None if ed.prompt.is_none() => ed.typing = None,
+            None if ed.prompt.is_none() => {
+                if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
+                    return panel::type_keys(ed, game, &[], false, false, true);
+                }
+                ed.typing = None;
+            }
             None => {}
         }
     }

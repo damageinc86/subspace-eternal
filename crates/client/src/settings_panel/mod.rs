@@ -42,6 +42,8 @@ pub type ValueId = (String, String);
 pub enum Prompt {
     /// Leaving with unsaved changes: Save / Discard / Cancel.
     Unsaved,
+    /// A typed arena pack or settings name already exists.
+    Overwrite,
 }
 
 /// A line of the section list.
@@ -417,6 +419,20 @@ pub trait Host {
     fn extra_pressed(&mut self, game: &mut Game, id: u8);
     fn save_label(&self) -> &'static str;
     fn save_as_label(&self) -> &'static str;
+    /// Long arena-specific save label has its own row.
+    fn separate_save_as(&self) -> bool {
+        false
+    }
+    fn overwrite_question(&self) -> &'static str {
+        "Overwrite existing file?"
+    }
+    fn confirm_overwrite(&mut self, _name: &str) -> Result<(), String> {
+        Err("Overwrite is not supported here.".into())
+    }
+    /// Arena name cancellation returns directly to the live editor.
+    fn cancel_name_to_editor(&self) -> bool {
+        false
+    }
     /// The words above the name box when a name is typed (Save as).
     fn name_prompt(&self) -> &'static str {
         "Save as (new set name):"
