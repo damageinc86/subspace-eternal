@@ -438,7 +438,10 @@ impl Weapons {
                 Outcome::WallExplosion | Outcome::PlayerExplosion(_)
             ) {
                 let w = self.list[i];
-                explode(&w, arena, &mut shrapnel);
+                let fragments = w.kind.bomb().map_or(0, |b| b.shrapnel_count as usize);
+                if !arena.sniper_1996 || self.list.len() + shrapnel.len() + fragments < 512 {
+                    explode(&w, arena, &mut shrapnel);
+                }
                 explosions.push(Explosion {
                     kind: w.kind,
                     x: w.x,
@@ -529,7 +532,7 @@ impl Weapons {
                     };
                     let highest = highest_delta(w.x, w.y, t.x, t.y);
                     prox.sensor_ticks = prox.sensor_ticks.saturating_sub(1);
-                    if highest > prox.highest_offset || prox.sensor_ticks == 0 {
+                    if (!arena.sniper_1996 && highest > prox.highest_offset) || prox.sensor_ticks == 0 {
                         return Outcome::PlayerExplosion(t.id);
                     }
                     prox.highest_offset = highest;
@@ -551,6 +554,9 @@ impl Weapons {
 
         let radius = match &w.kind {
             // +2: the base one-tile sensor, and level 0 is L1.
+            WeaponKind::ProximityBomb(b) if arena.sniper_1996 => {
+                (b.level as i64 + i64::from(arena.weapons.proximity_distance)) * UNITS_PER_TILE
+            }
             WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
                 (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
             }
@@ -560,7 +566,11 @@ impl Weapons {
             if t.frequency == w.frequency || !t.alive || w.harmless || t.shielded(w.fired_tick) {
                 continue;
             }
-            let r = radius + t.radius * UNITS_PER_PIXEL;
+            let r = if arena.sniper_1996 && matches!(w.kind, WeaponKind::ProximityBomb(_)) {
+                radius
+            } else {
+                radius + t.radius * UNITS_PER_PIXEL
+            };
             let inside = t.x > w.x - r && t.x < w.x + r && t.y > w.y - r && t.y < w.y + r;
             if !inside {
                 continue;
