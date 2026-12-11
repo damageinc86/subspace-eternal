@@ -18,6 +18,7 @@ mod chat;
 mod combat;
 mod commands;
 mod controls;
+mod counter_digits;
 mod display;
 mod freeze_log;
 mod fullscreen;
@@ -576,6 +577,9 @@ async fn main() {
         ..Default::default()
     };
     let mut countdown: Option<(u32, f64)> = None;
+    // The Trench Wars counter digits (Base Duel's countdowns and round
+    // clock, owner 2026-12-10).
+    let counter = counter_digits::CounterDigits::load();
     // A game mode's big announcement (Base Duel results) and until when.
     let mut announce: Option<(String, f64)> = None;
     // The game mode's screen pictures (round timer, chevrons, ...).
@@ -1788,6 +1792,12 @@ async fn main() {
                 134.0,
                 ui::TextColour::Yellow,
             );
+            // The round's running time just under it (owner's mark).
+            if let Some(clock) = game.mode.round_clock() {
+                let scale = 0.5;
+                let w = clock.len() as f32 * counter_digits::ADVANCE * scale;
+                counter.draw(&clock, view::ui_w() - 4.0 - w / 2.0, 150.0, scale);
+            }
         }
         if help.page.is_some() {
             help.draw(&menu.font);
@@ -1849,9 +1859,20 @@ async fn main() {
             }
         }
         // The big countdown number, unless the mode's pictures show it.
+        let base_duel = matches!(game.mode_info.kind, modes::ModeKind::BaseDuel(_));
         if let Some((n, until)) = countdown {
             if hud_pictures.name.is_some() {
                 countdown = None;
+            } else if base_duel && get_time() < until {
+                // Base Duel: the counter digits in yellow (owner).
+                let scale = 2.0;
+                let top = view::ui_h() * 0.35 - 34.0 * scale;
+                counter.draw(
+                    &counter_digits::countdown_text(n),
+                    view::ui_w() / 2.0,
+                    top,
+                    scale,
+                );
             } else if get_time() < until {
                 let t = n.to_string();
                 let size = 72.0;
