@@ -574,6 +574,7 @@ async fn main() {
     let mut stats_window = stats_window::StatsWindow {
         open: stats_open.is_some(),
         tab: usize::from(stats_open.as_deref() == Some("match")),
+        auto_until: None,
         ..Default::default()
     };
     let mut countdown: Option<(u32, f64)> = None;
@@ -1609,7 +1610,9 @@ async fn main() {
                 modes::Out::Countdown(n) => countdown = Some((n, get_time() + 1.0)),
                 modes::Out::RoundWon { .. } | modes::Out::RoundStarted => {}
                 modes::Out::Announce(t) => announce = Some((t, get_time() + 3.0)),
-                modes::Out::Tag { .. } | modes::Out::MatchWon { .. } => {}
+                // A match won: its full stats show for 5 seconds (owner).
+                modes::Out::MatchWon { .. } => stats_window.auto_show(get_time()),
+                modes::Out::Tag { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -1817,6 +1820,7 @@ async fn main() {
             mode_builder::draw::draw(b, &menu.font, get_time());
         }
         details.draw(&game, &menu.font);
+        stats_window.update(get_time());
         match game.mode.stats() {
             Some(r) => stats_window.draw(r, &menu.font),
             None => stats_window.open = false,
