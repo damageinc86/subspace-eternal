@@ -1225,7 +1225,12 @@ impl World {
             generate_prize_id(&arena, &mut rng, false)
         };
         if moving {
-            self.greens.drop_death_green(x, y, prize, &arena);
+            if arena.sniper_1996 {
+                self.greens
+                    .drop_sniper_death_green(x, y, prize, &arena, &self.map);
+            } else {
+                self.greens.drop_death_green(x, y, prize, &arena);
+            }
         }
         self.events.push(Event::Killed {
             player: i as u16,
@@ -2351,6 +2356,40 @@ mod tests {
         w.players[0].ship.vy = 0;
         w.kill(0, 0);
         assert!(w.greens.list.is_empty());
+    }
+
+    #[test]
+    fn sniper_moving_enemy_drops_a_tile_aligned_bonus() {
+        let mut w = world();
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let enemy = w.add_player(ShipKind::Javelin, 1) as usize;
+        let (x, y) = (500 * UNITS_PER_TILE + 3456, 520 * UNITS_PER_TILE + 7890);
+        w.players[enemy].ship.x = x;
+        w.players[enemy].ship.y = y;
+        w.players[enemy].ship.vx = 300;
+        w.kill(enemy, 0);
+        assert_eq!(w.greens.list.len(), 1);
+        let g = w.greens.list[0];
+        assert_eq!((g.x, g.y), (500, 520));
+        assert_eq!((g.px, g.py), (500 * UNITS_PER_TILE, 520 * UNITS_PER_TILE));
+        assert_eq!(g.remaining_ticks, 800);
+        assert_eq!(g.age_ticks, 0);
+        assert!(g.prize_id > 0);
+        w.greens.tick(&[], &w.arena, &w.map, 1);
+        assert_eq!(w.greens.list[0].age_ticks, 1);
+        w.kill(enemy, 0);
+        assert_eq!(w.greens.list.len(), 1, "no duplicate bonus on the same tile");
+        w.greens.list.clear();
+        w.map.set(500, 520, 1);
+        w.kill(enemy, 0);
+        assert!(w.greens.list.is_empty(), "no bonus on an occupied tile");
+        w.map.set(500, 520, 0);
+        w.players[enemy].ship.vx = 0;
+        w.players[enemy].ship.vy = 0;
+        w.kill(enemy, 0);
+        assert!(w.greens.list.is_empty(), "stationary ship drops nothing");
     }
 
     #[test]

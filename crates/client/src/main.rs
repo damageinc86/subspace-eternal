@@ -557,6 +557,7 @@ async fn main() {
     // Keep the player's normal shipset outside the Sniper arena.
     let mut sniper_art_backup: Option<(art::Rgba, art::Rgba, art::Source)> = None;
     let mut sniper_art_checked = false;
+    let mut sniper_bonus_tex: Option<Texture2D> = None;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
@@ -594,6 +595,14 @@ async fn main() {
         let wants_sniper_art = matches!(screen, Screen::Playing) && game.world.arena.sniper_1996;
         if wants_sniper_art && !sniper_art_checked {
             sniper_art_checked = true;
+            let bonus_path = bot_files::program_dir().join("shipsets/Sniper/prizes.bmp");
+            sniper_bonus_tex = art::sniper_bonus_sheet(&bonus_path).map(|img| texture(&img));
+            if sniper_bonus_tex.is_none() {
+                game.bot_notices.push(
+                    "Sniper: original bonus artwork missing or invalid; add shipsets/Sniper/prizes.bmp."
+                        .into(),
+                );
+            }
             let backup = (
                 art.ships.clone(),
                 art.nightwasp.clone(),
@@ -611,6 +620,7 @@ async fn main() {
             }
         } else if !wants_sniper_art && sniper_art_checked {
             sniper_art_checked = false;
+            sniper_bonus_tex = None;
             if let Some((ships, nightwasp, source)) = sniper_art_backup.take() {
                 art.ships = ships;
                 art.nightwasp = nightwasp;
@@ -1779,7 +1789,7 @@ async fn main() {
         }
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
-        combat::draw_greens(&game, &art, &effect_tex, cam);
+        combat::draw_greens(&game, &art, &effect_tex, cam, sniper_bonus_tex.as_ref());
         lighting.glow(&lights, light_strength, |x, y| to_screen(cam, x, y));
         effects.draw_exhaust(&art, &effect_tex, cam);
         effects.draw(&game, &art, &effect_tex, cam, false);

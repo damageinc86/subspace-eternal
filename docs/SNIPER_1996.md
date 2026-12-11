@@ -17,6 +17,10 @@ Use these paths beside the executable to override the built-ins:
 - `shipsets/Sniper/ships.bmp`: original 320 x 640 BMP, or a four-strip
   sheet with 10 columns and 16 rows of square frames. The 20-row original
   is accepted with all five strips preserved. The file is never rewritten.
+- `shipsets/Sniper/prizes.bmp`: optional original resource 142, ten 16x16
+  gold bonus frames (160x16 BMP). Loaded separately from the graphics pack;
+  every bonus animates from its own placement time, 12 ticks per frame.
+  Missing or invalid artwork falls back to the normal Eternal prize sprite.
 - `crates/sniper-1996.crate`: select the map by filename stem:
 
 ```ini
@@ -63,6 +67,11 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
 - Original 16-case damage downgrade jump table and original common baseline floors, with bounty loss only when an upgrade is lost. Probability factor 8 is configurable.
 - Ghost (Shift+End): independent capability, energy drain, original timer/offset RNG draw order and pixel displacement for enemy ships without X-Radar. Real hitboxes and radar stay unchanged; the original per-observer RNG interleaving remains unverified. Slot 20 of the existing prize table is reused for Ghost, with a provisional weight.
 - Legacy BMP geometry, optional fifth slot, map loading via existing library.
+- Original gold bonus animation (0x412b20) and conditional kill-event bonus
+  placement (0x404680): moving victim, empty tile, fewer than 16 bonuses,
+  800 tick lifetime. Ordinary bonuses share the cap and tile occupancy.
+  Offline kill bonus IDs are chosen from configured provisional weights;
+  original server selection and offline suppression frequency are unknown.
 
 ## Not historical yet
 

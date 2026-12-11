@@ -728,7 +728,13 @@ impl ArenaWeapons {
             upgrade_virtual: i("Prize", "UpgradeVirtual"),
             prize_min_exist: i("Prize", "PrizeMinExist"),
             prize_max_exist: i("Prize", "PrizeMaxExist"),
-            death_prize_time: i("Prize", "DeathPrizeTime"),
+            death_prize_time: if cfg.number("Sniper", "Enabled") == Some(1) {
+                cfg.number("Prize", "DeathPrizeTime")
+                    .unwrap_or(800)
+                    .clamp(0, i16::MAX as i64) as i16
+            } else {
+                i("Prize", "DeathPrizeTime")
+            },
             use_teamkill_prize: i("Prize", "UseTeamkillPrize") != 0,
             teamkill_prize: i("Prize", "TeamkillPrize"),
         }

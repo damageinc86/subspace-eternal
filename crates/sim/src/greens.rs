@@ -37,6 +37,8 @@ pub struct Green {
     /// Prize id; negative = the bad version.
     pub prize_id: i32,
     pub remaining_ticks: u32,
+    /// Elapsed ticks since placement (Sniper animates each bonus independently).
+    pub age_ticks: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,6 +93,7 @@ impl Greens {
         }
         for g in &mut self.list {
             g.remaining_ticks = g.remaining_ticks.saturating_sub(1);
+            g.age_ticks = g.age_ticks.wrapping_add(1);
         }
         self.list.retain(|g| g.remaining_ticks > 0);
         self.spawn(arena, map, player_count);
@@ -102,6 +105,7 @@ impl Greens {
         let a = &arena.weapons;
         self.counter = self.counter.wrapping_add(1);
         let max = (a.prize_factor.max(0) as u32 * player_count / 1000) as usize;
+        let max = if arena.sniper_1996 { max.min(16) } else { max };
         if a.prize_delay <= 0 || self.counter < a.prize_delay as u32 {
             return;
         }
@@ -117,7 +121,11 @@ impl Greens {
             let range = (a.prize_max_exist as i32 - a.prize_min_exist as i32).max(0) as u32;
             let duration = rng.next() % (range + 1) + a.prize_min_exist as u32;
             // Prize 0 (all weights zero) places nothing, as in the reference.
-            if prize_id != 0 && self.list.len() < max && map.get(x, y) == 0 {
+            if prize_id != 0
+                && self.list.len() < max
+                && map.get(x, y) == 0
+                && (!arena.sniper_1996 || !self.list.iter().any(|g| g.x == x && g.y == y))
+            {
                 self.list.push(Green {
                     x,
                     y,
@@ -125,6 +133,7 @@ impl Greens {
                     py: y * UNITS_PER_TILE,
                     prize_id,
                     remaining_ticks: duration,
+                    age_ticks: 0,
                 });
             }
         }
@@ -133,6 +142,28 @@ impl Greens {
 }
 
 impl Greens {
+    /// Sniper's kill-event bonus occupies an empty tile, like ordinary
+    /// bonuses. The original client limits both kinds to 16 total.
+    pub fn drop_sniper_death_green(
+        &mut self,
+        x: i64,
+        y: i64,
+        prize_id: i32,
+        arena: &ArenaSettings,
+        map: &TileMap,
+    ) {
+        let (tx, ty) = (x.div_euclid(UNITS_PER_TILE), y.div_euclid(UNITS_PER_TILE));
+        if self.list.len() >= 16
+            || !(0..1024).contains(&tx)
+            || !(0..1024).contains(&ty)
+            || map.get(tx, ty) != 0
+            || self.list.iter().any(|g| g.x == tx && g.y == ty)
+        {
+            return;
+        }
+        self.drop_death_green(tx * UNITS_PER_TILE, ty * UNITS_PER_TILE, prize_id, arena);
+    }
+
     /// A death green: dropped where a ship died, at its exact position,
     /// for `DeathPrizeTime` ticks (C nullspace `SpawnDeathGreen`; the
     /// server picks the prize).
@@ -148,6 +179,7 @@ impl Greens {
             py: y,
             prize_id,
             remaining_ticks: time as u32,
+            age_ticks: 0,
         });
     }
 }
@@ -291,6 +323,7 @@ mod tests {
             py: 500 * UNITS_PER_TILE,
             prize_id: 8,
             remaining_ticks: 100,
+            age_ticks: 0,
         });
         // A ship (radius 14) whose edge is just short of the tile: nothing.
         let far = Collector {
