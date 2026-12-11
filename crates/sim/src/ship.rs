@@ -118,6 +118,8 @@ pub mod flags {
     pub const CLOAK: u8 = 2;
     pub const XRADAR: u8 = 4;
     pub const ANTIWARP: u8 = 8;
+    /// Sniper-only device; separate from modern antiwarp.
+    pub const GHOST: u8 = 128;
     /// Capability only.
     pub const MULTIFIRE: u8 = 16;
     pub const PROXIMITY: u8 = 32;
@@ -207,6 +209,8 @@ pub struct Ship {
     pub emp_ticks: u32,
     pub super_ticks: u32,
     pub sniper_super: Option<SniperSuperSnapshot>,
+    pub ghost_ticks: u32,
+    pub ghost_offset: (i16, i16),
     pub shield_ticks: u32,
     pub portal_ticks: u32,
     pub fake_antiwarp_ticks: u32,
@@ -269,6 +273,8 @@ impl Ship {
             emp_ticks: 0,
             super_ticks: 0,
             sniper_super: None,
+            ghost_ticks: 0,
+            ghost_offset: (0, 0),
             shield_ticks: 0,
             portal_ticks: 0,
             fake_antiwarp_ticks: 0,
@@ -334,6 +340,8 @@ impl Ship {
         self.emp_ticks = 0;
         self.super_ticks = 0;
         self.sniper_super = None;
+        self.ghost_ticks = 0;
+        self.ghost_offset = (0, 0);
         self.shield_ticks = 0;
         self.portal_ticks = 0;
         self.fake_antiwarp_ticks = 0;
@@ -590,7 +598,7 @@ impl Ship {
             (input.stealth, flags::STEALTH),
             (input.cloak, flags::CLOAK),
             (input.xradar, flags::XRADAR),
-            (input.antiwarp, flags::ANTIWARP),
+            (input.antiwarp, if arena.sniper_1996 { flags::GHOST } else { flags::ANTIWARP }),
         ] {
             if pressed && self.capability & flag != 0 {
                 self.status ^= flag;
@@ -605,7 +613,11 @@ impl Ship {
         if self.tick_status(flags::CLOAK, w.cloak_energy as u32) {
             self.status |= flags::FLASH;
         }
-        self.tick_status(flags::ANTIWARP, w.antiwarp_energy as u32);
+        if arena.sniper_1996 {
+            self.tick_status(flags::GHOST, u32::from(arena.sniper_ghost_energy));
+        } else {
+            self.tick_status(flags::ANTIWARP, w.antiwarp_energy as u32);
+        }
     }
 
     /// Pay for a switched-on toggle; returns true if it just ran out.
