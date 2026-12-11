@@ -355,6 +355,7 @@ mod tests {
             py: gy * UNITS_PER_TILE,
             prize_id: 1,
             remaining_ticks: 100_000,
+            age_ticks: 0,
         });
         let g = (gx * UNITS_PER_TILE, gy * UNITS_PER_TILE);
         let before = dist(pos(&w, 0), g);
