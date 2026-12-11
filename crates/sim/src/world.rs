@@ -1737,7 +1737,8 @@ mod tests {
         assert_eq!(w.players[id].ship.max_energy, original.max_energy);
         assert_eq!(w.players[id].ship.speed, original.speed);
         w.take_prize(id, Prize::Shields as i32);
-        assert_eq!(w.players[id].ship.shield_ticks, 11701);
+        // Second RNG draw is 18467: (18467 * 100) % 15000 + 1.
+        assert_eq!(w.players[id].ship.shield_ticks, 1701);
     }
 
     #[test]
