@@ -457,7 +457,7 @@ impl Ship {
         let bx = move_axis(self, Axis::X, radius, bounce, map);
         let by = move_axis(self, Axis::Y, radius, bounce, map);
         self.bounced = bx || by;
-        self.safe = self.tile(map) == TILE_SAFE;
+        self.safe = map.is_safe_tile(self.tile(map));
     }
 
     /// The tile id under the ship's centre.
