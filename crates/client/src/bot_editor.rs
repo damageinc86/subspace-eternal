@@ -175,7 +175,8 @@ impl BotEditor {
     }
 
     fn first_bot(&self, set: &BotSet) -> usize {
-        self.bot_scroll.min(set.bots.len().saturating_sub(BOT_LINES))
+        self.bot_scroll
+            .min(set.bots.len().saturating_sub(BOT_LINES))
     }
 
     fn hit_local(&self, x: f32, y: f32) -> Option<Hit> {
@@ -616,7 +617,8 @@ impl BotEditor {
             return if self.set == self.sets.len() {
                 "Click + New set or press Enter to make a set.".into()
             } else {
-                "Click a set to edit it. Saved sets are available in Zone Admin in any arena.".into()
+                "Click a set to edit it. Saved sets are available in Zone Admin in any arena."
+                    .into()
             };
         }
         match self.current() {
@@ -907,7 +909,10 @@ mod tests {
         let roster = library.iter().find(|s| s.name == "Sniper roster").unwrap();
         assert_eq!(roster, &e.sets[0]);
         let mut lineup = bots::lineup::Lineup::default();
-        assert_eq!(crate::zone_admin::load_into(&mut lineup, roster, crate::zone_admin::Page::Bots, true), 2);
+        assert_eq!(
+            crate::zone_admin::load_into(&mut lineup, roster, crate::zone_admin::Page::Bots, true),
+            2
+        );
         assert_eq!(lineup.bots[0].spec.freq, Freq::Fixed(7));
         assert_eq!(lineup.bots[1].spec.ship, ShipKind::Spider);
         let _ = std::fs::remove_dir_all(dir);
