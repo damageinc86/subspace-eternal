@@ -321,11 +321,16 @@ fn touches(world: &World, id: u16, region: &sim::elvl::Region) -> bool {
     (y0..=y1).any(|y| (x0..=x1).any(|x| region.contains(x, y)))
 }
 
-/// Whether ship `id` is home: on a safe tile that is no base's pad (in
-/// practice, back in the middle).
+/// Whether ship `id` is home: inside its team's `[Spawn]` area (owner,
+/// 2026-12-10: the settings file's spawn bounds, which a Base Duel zone puts
+/// in the middle safe zone), one tile of slack for the ship's size. With no
+/// `[Spawn]` area set: on a safe tile that is no base's pad.
 fn home(world: &World, id: u16) -> bool {
-    let s = &world.players[id as usize].ship;
-    let (x, y) = (s.x / UNITS_PER_TILE, s.y / UNITS_PER_TILE);
+    let p = &world.players[id as usize];
+    let (x, y) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+    if let Some((cx, cy, r)) = sim::spawn::spawn_area(&world.arena, p.frequency) {
+        return (x - cx).abs() <= r + 1 && (y - cy).abs() <= r + 1;
+    }
     world.map.get(x, y) == TILE_SAFE
         && !world
             .map
@@ -618,6 +623,24 @@ mod tests {
         assert!(wins(&run(&mut w, &mut r, 500)).is_empty());
         // Back in the middle: wiped.
         w.send_to_start(1, false);
+        assert_eq!(wins(&run(&mut w, &mut r, 1)), vec![0]);
+    }
+
+    #[test]
+    fn safe_tiles_near_a_pad_are_not_home() {
+        let (mut w, mut r) = (world(), runner());
+        let b = start(&mut w, &mut r);
+        // A safe tile next to freq 1's pad, outside its region.
+        let (x, y) = rules().bases[b as usize - 1].warp[1];
+        w.map.set(x + 2, y, TILE_SAFE);
+        let s = &mut w.players[1].ship;
+        s.x = (x + 2) * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        s.y = y * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        assert!(wins(&run(&mut w, &mut r, 300)).is_empty());
+        // Inside the [Spawn] area (510, 510, radius 3): home, so wiped.
+        let s = &mut w.players[1].ship;
+        s.x = 512 * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+        s.y = 508 * UNITS_PER_TILE + UNITS_PER_TILE / 2;
         assert_eq!(wins(&run(&mut w, &mut r, 1)), vec![0]);
     }
 

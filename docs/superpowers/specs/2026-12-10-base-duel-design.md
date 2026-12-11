@@ -452,3 +452,11 @@ has the arena spawn settings for it.
 - The Warp key (Insert) is off in Base Duel: it would put a player in space
   outside every base (owner). The Warp prize's random warp is off too
   (Claude's call, same reason).
+
+# Change 2026-12-10 (owner): wipe = the team is in its spawn area
+
+On another Base Duel map, safe tiles around a warp-in pad made the game
+think a team was wiped. A wipe is now: every player of the team dead or
+inside the team's `[Spawn]` area of the settings file (`sim::spawn::spawn_area`,
+read as start positions read it; one tile of slack). Only with no `[Spawn]`
+area set does the old safe-tile rule apply.

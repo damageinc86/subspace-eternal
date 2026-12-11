@@ -1478,8 +1478,11 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   countdown → random base (never the last) → freq 0 to `_0`, freq 1 to
   `_1`, ships reset. A round is won by a **tag** (touching the other
   team's tile in that base, checked every tick) or a **wipe** (every
-  player of a team dead or on a safe tile that is no base pad, i.e. back
-  in the middle; empty teams never wipe). Result shown ~3 s (big text and
+  player of a team dead or inside the team's `[Spawn]` area of the settings
+  file (owner, 2026-12-10: safe tiles round some maps' pads fooled the
+  safe-tile rule; the spawn bounds sit in the middle safe zone); with no
+  `[Spawn]` area set, a safe tile that is no base pad; empty teams never
+  wipe). Result shown ~3 s (big text and
   chat), 5 s countdown, next base, warped from wherever they are. Match:
   first to **5**, ahead by **2**; then everyone back to a start position
   for the next `.startbd`. Score and base show at the top right. Bots on
