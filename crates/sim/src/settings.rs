@@ -395,6 +395,8 @@ impl SpawnArea {
 /// Arena-wide settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaSettings {
+    /// Opt-in historical Sniper rules; other arenas keep Continuum behavior.
+    pub sniper_1996: bool,
     /// `Misc:BounceFactor`: on hitting a wall, velocity is multiplied by
     /// `16 / BounceFactor` (16 = no speed lost; higher = less bouncy).
     /// 0 is treated as 16. Signed, as in the original: a negative value
@@ -737,6 +739,7 @@ impl ArenaSettings {
             radius: cfg.u16("Spawn", &format!("Team{t}-Radius")),
         };
         Self {
+            sniper_1996: cfg.number("Sniper", "Enabled").unwrap_or(0) == 1,
             bounce_factor: cfg.i16("Misc", "BounceFactor"),
             enter_delay: cfg.i16("Kill", "EnterDelay"),
             engine_shutdown_time: cfg.i16("Prize", "EngineShutdownTime"),
