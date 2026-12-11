@@ -41,7 +41,7 @@ Raw LVLs without a bitmap use the existing fallback tileset. To match the
 original Sniper map artwork, a local copy may prepend its 304x128 tileset
 (padded to the 304x160 Continuum convention). Special tile IDs 216–219
 still use the modern map decoder's interpretations; exact original
-collision sizes and special object graphics are not verified.
+collision sizes and special object graphics are not verified. The exact LOCAL.LVL record stream is recognized by length and FNV-1a; tile 152 is treated as a safe zone without rewriting map artwork or records. Other maps retain their normal tile meanings.
 
 ## Implemented in this branch (source, pending compile/runtime verification)
 
@@ -57,13 +57,14 @@ collision sizes and special object graphics are not verified.
   SuperPower snapshots upgrades and equipment and restores them on expiry.
   Exact inventory and energy interactions still require verification.
 - Glue immobilization with existing 1000/3000 tick durations.
+- Original 16-case damage downgrade jump table and original common baseline floors, with bounty loss only when an upgrade is lost. Probability factor 8 is configurable.
+- Ghost (Shift+End): independent capability, energy drain, original timer/offset RNG draw order and pixel displacement for enemy ships without X-Radar. Real hitboxes and radar stay unchanged; the original per-observer RNG interleaving remains unverified. Slot 20 of the existing prize table is reused for Ghost, with a provisional weight.
 - Legacy BMP geometry, optional fifth slot, map loading via existing library.
 
 ## Not historical yet
 
-Ghost (actual/displayed position, offset scale and collisions); exact
-prize generation/negative prize weights; exact downgrade eligibility
-and mapping; shrapnel damage; mine possession; precise afterburner,
+Exact Ghost collision behavior and per-observer RNG interleaving; exact
+prize generation/negative prize weights; remaining damage eligibility edge cases; shrapnel damage; mine possession; precise afterburner,
 repeller and self-bomb behavior; safe-zone time limit; scoring/bounty;
 original spawn rules; exact special tiles; multiplayer parity. The
 legacy preset has explicitly marked compatibility values for unresolved
