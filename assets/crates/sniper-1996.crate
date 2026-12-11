@@ -1,0 +1,5 @@
+name = Sniper 1996
+map = svs
+ships = sniper
+mode = sniper-1996
+bots =
