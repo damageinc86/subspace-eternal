@@ -31,6 +31,8 @@ Use the existing Zones menu to enter. Leaving the arena restores the
 previously selected shipset. If the local Sniper artwork is absent, the
 normal artwork remains and the client records a notice.
 
+Solo play uses explicitly provisional prize density (ten greens per player), a 256-tile base placement area, and a 1-in-20 negative prize chance until the original spawning algorithm is recovered. These are not historical values.
+
 The historical roster is four ships. The fifth graphic is preserved, but
 its historical name and settings are not verified. It is not assumed to
 be a Terrier. Custom arenas may explicitly use engine slot 5 (the

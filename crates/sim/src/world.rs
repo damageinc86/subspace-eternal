@@ -904,7 +904,8 @@ impl World {
         let a = self.arena.weapons;
         let in_safe = {
             let sh = &self.players[i].ship;
-            self.map.get(sh.x / UNITS_PER_TILE, sh.y / UNITS_PER_TILE) == crate::map::TILE_SAFE
+            self.map
+                .is_safe_tile(self.map.get(sh.x / UNITS_PER_TILE, sh.y / UNITS_PER_TILE))
         };
         let afterburner = self.players[i].ship.afterburner;
         let can_fast_shoot = !afterburner || !w.disable_fast_shooting;
@@ -2058,6 +2059,18 @@ mod tests {
         w.step(&[press(|i| i.bullet = true)]);
         assert!(w.weapons.list.is_empty());
         assert_eq!(w.players[0].ship.vx, 0);
+    }
+
+    #[test]
+    fn original_sniper_safe_tile_blocks_firing() {
+        let mut w = world();
+        w.arena.sniper_1996 = true;
+        w.map.sniper_safe_tiles = true;
+        let (x, y) = (w.players[0].ship.x, w.players[0].ship.y);
+        w.map.set(x / UNITS_PER_TILE, y / UNITS_PER_TILE, 152);
+        w.step(&[press(|i| i.bullet = true)]);
+        assert!(w.players[0].ship.safe);
+        assert!(w.weapons.list.is_empty());
     }
 
     #[test]

@@ -226,6 +226,22 @@ mod tests {
     }
 
     #[test]
+    fn sniper_preset_generates_prizes_in_solo_play() {
+        let cfg = crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf"));
+        let arena = ArenaSettings::from_cfg(&cfg);
+        let map = TileMap::empty();
+        let mut g = Greens::default();
+        g.set_seed(1234);
+        for _ in 0..100 {
+            g.tick(&[], &arena, &map, 1);
+        }
+        assert_eq!(g.list.len(), 1);
+        let green = g.list[0];
+        assert!((381..643).contains(&green.x));
+        assert!((381..643).contains(&green.y));
+    }
+
+    #[test]
     fn more_players_more_greens_and_they_expire() {
         let mut arena = ArenaSettings::svs();
         arena.weapons.prize_min_exist = 500;
