@@ -1299,7 +1299,7 @@ Added 2026-12-01 (scanned that day):
 | `Images/Hangar 18.png` (1920x1080, see-through background) + `Hangar 18.psd` | **The owner's new hangar art:** a top-down hangar deck, blue energy barrier along the top (open to space), doors on the right side and bottom | owner's own | The hangar screen (owner's request 2026-12-01) |
 | `Images/Pixel Art Sci-Fi Hangar 18.png`, `Bay Doors.psd`, `Program Startup top/bottom panel.png` | Earlier hangar art, bay doors, a start-up screen in two panels | owner's own | Start-up screen ideas |
 | `Images/hugefont.png`, `shrtfont.png` | Continuum fonts | Continuum's | Fonts |
-| `Raptor_Hangar_Font_&_Character_Sheet/` | "Raptor Hangar" font (`.ttf` and mono) with sheets in gold, neon green, orange, red, silver | to check with the owner before shipping | Hangar menu lettering |
+| `Raptor_Hangar_Font_&_Character_Sheet/` | "Raptor Hangar" font (`.ttf` and mono) with sheets in gold, neon green, orange, red, silver | the project's own (owner, 2026-12-10: ship in-game) | `assets/fonts/RaptorHangar.ttf`: Base Duel announcements |
 
 Facts already taken from the official server's text files (for M3):
 
@@ -1493,6 +1493,15 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   Warp key (Insert) says "Warping is off in this game mode." and does
   nothing, and the Warp prize no longer moves the ship (Claude's call: it
   would also take a player out of the base) (`World::warp_off`).
+- Base Duel's screen (owner, 2026-12-10, branch `base-duel-game-mode-timer`):
+  the 10- and 5-second countdowns in the Trench Wars counter digits, tinted
+  yellow, where the countdown number was; the round's running time (MM:SS,
+  half size) under "Base N   a - b"; the winner announcements
+  "Frequency N Wins the round!" / "Frequency N Wins the Match!" large and
+  gold in the project's Raptor Hangar font. The stats button is now
+  **"Stats for last match"**, its tabs Last match (opens first), This match,
+  Last round; after a match is won the window opens on Last match by itself
+  for 5 seconds, then closes (a click in it keeps it open).
 - Greens around the middle (owner, 2026-12-10): as in Continuum they come
   from the settings file's `[Prize]` (a square around the map's centre,
   `MinimumVirtual + UpgradeVirtual x players` tiles wide; at most

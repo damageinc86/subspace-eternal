@@ -1219,3 +1219,13 @@ Open questions:
   it flagged `chunks_exact`, fixed. Builds on the branch pass.
 - Next: one fresh review of the whole branch, fixes, then the owner's test
   build.
+
+## 2026-12-10 (evening) — Base Duel merged; HUD follow-ups (branch `base-duel-game-mode-timer`)
+
+- `game-mode-builder-base-duel` merged into main (#11). After the owner's
+  tests: three-column builder with settings files, no flags / no warping in
+  Base Duel, greens in both builders, wipe = whole team in its `[Spawn]`
+  area.
+- New branch: counter-digit countdowns (yellow), round clock under the score,
+  Raptor Hangar announcements, "Stats for last match" (Last match first,
+  shown 5 s after a match).

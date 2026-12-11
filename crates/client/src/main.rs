@@ -59,6 +59,9 @@ use sim::ship::Input;
 
 const MAP_BYTES: &[u8] = include_bytes!("../../../assets/maps/svs.lvl");
 const MENU_FONT: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
+/// The project's own Raptor Hangar font (owner, 2026-12-10): Base Duel's
+/// winner announcements.
+const RAPTOR_FONT: &[u8] = include_bytes!("../../../assets/fonts/RaptorHangar.ttf");
 /// The thin font for the big radar's sector names.
 const THIN_FONT: &[u8] = include_bytes!("../../../assets/fonts/JuliusSansOne-Regular.ttf");
 
@@ -581,6 +584,7 @@ async fn main() {
     // The Trench Wars counter digits (Base Duel's countdowns and round
     // clock, owner 2026-12-10).
     let counter = counter_digits::CounterDigits::load();
+    let raptor = ttf_font(RAPTOR_FONT, &[ANNOUNCE_SIZE]);
     // A game mode's big announcement (Base Duel results) and until when.
     let mut announce: Option<(String, f64)> = None;
     // The game mode's screen pictures (round timer, chevrons, ...).
@@ -1849,15 +1853,7 @@ async fn main() {
         // A game mode's announcement (Base Duel's round and match results).
         if let Some((t, until)) = &announce {
             if get_time() < *until {
-                let size = 48.0;
-                let d = measure_text(t, None, size as u16, 1.0);
-                draw_text(
-                    t,
-                    (view::ui_w() - d.width) / 2.0,
-                    view::ui_h() * 0.25,
-                    size,
-                    Color::new(1.0, 0.85, 0.2, 1.0),
-                );
+                draw_announcement(&raptor, t);
             } else {
                 announce = None;
             }
@@ -3526,6 +3522,34 @@ fn draw_energy(game: &Game, art: &Art, effects: &[Texture2D]) {
 /// it is drawn at. (macroquad grows a font's letter store when it fills up;
 /// growing it in the middle of a frame made all text in that font vanish,
 /// e.g. the HUD and ship names in some parts of the map.)
+/// The announcement's letter size (HUD pixels).
+const ANNOUNCE_SIZE: u16 = 44;
+
+/// A game mode's announcement ("Frequency 0 Wins the Match!"): large, gold,
+/// in the Raptor Hangar font, centred a quarter of the way down, over a
+/// dark shadow so it reads on any background.
+fn draw_announcement(font: &Font, t: &str) {
+    let d = measure_text(t, Some(font), ANNOUNCE_SIZE, 1.0);
+    let x = ((view::ui_w() - d.width) / 2.0).round();
+    let y = (view::ui_h() * 0.25).round();
+    for (dx, dy, colour) in [
+        (3.0, 3.0, Color::new(0.15, 0.08, 0.0, 0.9)),
+        (0.0, 0.0, Color::new(1.0, 0.76, 0.22, 1.0)),
+    ] {
+        draw_text_ex(
+            t,
+            x + dx,
+            y + dy,
+            TextParams {
+                font: Some(font),
+                font_size: ANNOUNCE_SIZE,
+                color: colour,
+                ..Default::default()
+            },
+        );
+    }
+}
+
 fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
     let font = load_ttf_font_from_bytes(bytes).expect("built-in font is valid");
     let letters: Vec<char> = (' '..='~').collect();
