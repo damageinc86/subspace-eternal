@@ -176,6 +176,11 @@ fn zone_entries(zones: &[(String, Result<zonecrate::ZoneCrate, String>)]) -> Vec
         .collect()
 }
 
+/// Developer option SSR_SEED=n: one fixed greens seed (screenshots).
+fn dev_seed() -> Option<i32> {
+    std::env::var("SSR_SEED").ok().and_then(|v| v.parse().ok())
+}
+
 /// A new game in zone `zone` of the list, in this ship.
 fn new_game(
     zones: &[(String, Result<zonecrate::ZoneCrate, String>)],
@@ -233,18 +238,7 @@ fn new_game(
     // Greens: the server will send the seeds. Until then a local stand-in
     // starts from the clock and changes the seed every minute, as a server
     // does. Developer option SSR_SEED=n: one fixed seed (screenshots).
-    match std::env::var("SSR_SEED").ok().and_then(|v| v.parse().ok()) {
-        Some(seed) => game.world.greens.set_seed(seed),
-        None => {
-            let start = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.as_millis() as i32);
-            game.world.seed_source = Some(sim::greens::SeedSource::new(
-                start,
-                sim::greens::SeedSource::INTERVAL_TICKS,
-            ));
-        }
-    }
+    game.start_greens(dev_seed());
     freeze_log::event(format_args!(
         "game started zone={} arena={} ship={:?} bots_in_lineup={} players={}",
         zones.get(zone).map_or("built-in", |z| z.0.as_str()),
@@ -1155,7 +1149,9 @@ async fn main() {
                                 Game::with(TileMap::empty(), j.ship(), None)
                             }
                             (_, Some(start)) => match Game::arena(&start, j.ship()) {
-                                Ok((g, warnings)) => {
+                                Ok((mut g, warnings)) => {
+                                    // The arena as it plays live: greens too.
+                                    g.start_greens(dev_seed());
                                     ship_editor = Some(Editor::Arena(Box::new(
                                         arena_builder::ArenaBuilder::open(
                                             start,
@@ -1399,7 +1395,8 @@ async fn main() {
             }
             if let Some(start) = b.update(now) {
                 match Game::arena(&start, game.kind()) {
-                    Ok((g, _)) => {
+                    Ok((mut g, _)) => {
+                        g.start_greens(dev_seed());
                         freeze_log::event(format_args!(
                             "game mode builder flying {}",
                             start.map_name

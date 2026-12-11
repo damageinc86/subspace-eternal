@@ -1490,6 +1490,13 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   Warp key (Insert) says "Warping is off in this game mode." and does
   nothing, and the Warp prize no longer moves the ship (Claude's call: it
   would also take a player out of the base) (`World::warp_off`).
+- Greens around the middle (owner, 2026-12-10): as in Continuum they come
+  from the settings file's `[Prize]` (a square around the map's centre,
+  `MinimumVirtual + UpgradeVirtual x players` tiles wide; at most
+  `PrizeFactor x players / 1000` of them; `PrizeDelay`, `PrizeHideCount`,
+  `PrizeMin/MaxExist`; `[PrizeWeight]` for which). The arena builder and
+  the Game mode builder now switch greens on too (`Game::start_greens`);
+  before, only zones did.
 - **Stats** (owner, 2026-12-10; `modes::stats`): every round and match
   records, per player and team, the legacy readout's columns ST (safe
   touches = tags) K D TK KS KS# KSE R KPM Time DG DT Att AtBy Rep Brst and

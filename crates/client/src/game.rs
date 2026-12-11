@@ -506,6 +506,24 @@ impl Game {
 
     /// A player's name as shown: "You", a bot's or a target's name, else
     /// "Player n".
+    /// Greens on (the server will send the seeds): one fixed seed (the
+    /// developer option `SSR_SEED`), or else a local stand-in that starts
+    /// from the clock and changes the seed every minute, as a server does.
+    pub fn start_greens(&mut self, seed: Option<i32>) {
+        match seed {
+            Some(seed) => self.world.greens.set_seed(seed),
+            None => {
+                let start = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_millis() as i32);
+                self.world.seed_source = Some(sim::greens::SeedSource::new(
+                    start,
+                    sim::greens::SeedSource::INTERVAL_TICKS,
+                ));
+            }
+        }
+    }
+
     /// The mode's rules for the world: Base Duel turns the flag game and
     /// warping to a random spot off.
     pub fn apply_mode_rules(&mut self) {
@@ -1943,6 +1961,29 @@ mod region_tests {
             from: Default::default(),
         };
         Game::arena(&start, ShipKind::Warbird).unwrap().0
+    }
+
+    #[test]
+    fn builder_games_get_greens_around_the_middle() {
+        let mut g = base_duel_game();
+        assert!(g.world.seed_source.is_none() && g.world.greens.seed.is_none());
+        g.start_greens(Some(7));
+        for _ in 0..1500 {
+            g.run_tick(Input::NONE);
+        }
+        assert!(!g.world.greens.list.is_empty(), "a field of greens");
+        // svs.conf: MinimumVirtual 256 + UpgradeVirtual 6 per player, around
+        // the middle of the map.
+        let half = (256 + 6 * 2) / 2 + 1;
+        assert!(g
+            .world
+            .greens
+            .list
+            .iter()
+            .all(|p| (p.x - 512).abs() <= half && (p.y - 512).abs() <= half));
+        let mut clock = base_duel_game();
+        clock.start_greens(None);
+        assert!(clock.world.seed_source.is_some(), "seeds from the clock");
     }
 
     #[test]
