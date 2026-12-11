@@ -61,7 +61,10 @@ collision sizes and special object graphics are not verified. The exact LOCAL.LV
   fixed fuse, shrapnel count guard, full shielding.
 - Randomized SuperPower/Shields durations; no refresh while active.
   SuperPower snapshots upgrades and equipment and restores them on expiry.
-  Exact inventory and energy interactions still require verification.
+  The original restores saved current energy (0x4157b1–0x4157c6,
+  0x4141ef) rather than clamping remaining energy, and never snapshots or
+  grants repellers (offset 0xdc). Other inventory and device-state details
+  still require verification.
 - Safe-zone timeout: the executable initializes a 720000-tick timer on entering tile 152, clears it outside safety, and sends a session-teardown message on expiry. Eternal uses the same timer and returns the local player to the existing hangar; other local players become spectators. `Misc:SafetyLimit=0` disables it for custom arenas.
 - Glue immobilization with existing 1000/3000 tick durations.
 - Original bounty accounting: +5 for a distinct killer (0x4047cf, local

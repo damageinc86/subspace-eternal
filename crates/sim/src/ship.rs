@@ -135,11 +135,11 @@ pub struct SniperSuperSnapshot {
     thrust: u16,
     speed: u16,
     max_energy: u32,
+    energy: u32,
     recharge: u32,
     guns: u8,
     bombs: u8,
     shrapnel: u8,
-    repels: u8,
     capability: u8,
     status: u8,
     multifire: bool,
@@ -407,11 +407,11 @@ impl Ship {
             thrust: self.thrust,
             speed: self.speed,
             max_energy: self.max_energy,
+            energy: self.energy,
             recharge: self.recharge,
             guns: self.guns,
             bombs: self.bombs,
             shrapnel: self.shrapnel,
-            repels: self.repels,
             capability: self.capability,
             status: self.status,
             multifire: self.multifire,
@@ -426,7 +426,7 @@ impl Ship {
         self.guns = w.max_guns;
         self.bombs = w.max_bombs;
         self.shrapnel = w.shrapnel_max;
-        self.repels = w.max_repel;
+        // The original snapshot excludes the repel inventory at 0xdc.
         self.capability |= flags::MULTIFIRE | flags::PROXIMITY | flags::BOUNCING_BULLETS;
         for (available, flag) in [
             (w.stealth_status, flags::STEALTH),
@@ -446,12 +446,12 @@ impl Ship {
             self.thrust = saved.thrust;
             self.speed = saved.speed;
             self.max_energy = saved.max_energy;
-            self.energy = self.energy.min(saved.max_energy);
+            // Original 0x4141ef restores the pre-SuperPower energy (0x5c).
+            self.energy = saved.energy;
             self.recharge = saved.recharge;
             self.guns = saved.guns;
             self.bombs = saved.bombs;
             self.shrapnel = saved.shrapnel;
-            self.repels = saved.repels;
             self.capability = saved.capability;
             self.status = saved.status;
             self.multifire = saved.multifire;
@@ -1214,6 +1214,28 @@ mod tests {
         // Never above the ship's maximum.
         run(&mut ship, NONE, 5000, &s, &map);
         assert_eq!(ship.energy, ship.max_energy);
+    }
+
+    #[test]
+    fn sniper_super_restores_exact_energy_without_resetting_repellers() {
+        let cfg = crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        ));
+        let settings = ShipSettings::from_cfg(&cfg, ShipKind::Warbird);
+        let mut ship = Ship::spawn(&settings, 100, 100);
+        ship.energy = 412_345;
+        ship.repels = 1;
+        ship.start_sniper_super(&settings, 10);
+        assert_eq!(ship.energy, ship.max_energy);
+        assert_eq!(ship.repels, 1);
+        ship.energy = 2_000_000;
+        ship.repels = 2;
+        ship.super_ticks = 0;
+        ship.finish_sniper_super();
+        assert_eq!(ship.energy, 412_345);
+        assert_eq!(ship.max_energy, 1_000_000);
+        assert_eq!(ship.repels, 2);
+        assert!(ship.sniper_super.is_none());
     }
 
     #[test]
