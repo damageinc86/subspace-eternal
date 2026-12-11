@@ -58,6 +58,11 @@ impl Runner {
         self.stats.as_ref()
     }
 
+    /// Base Duel's round clock ("MM:SS") while a round is on.
+    pub fn round_clock(&self) -> Option<String> {
+        self.duel.as_ref()?.round_clock()
+    }
+
     /// Base Duel's "Base 7   2 - 1" while a match runs.
     pub fn score_line(&self) -> Option<String> {
         self.duel.as_ref()?.score_line()
