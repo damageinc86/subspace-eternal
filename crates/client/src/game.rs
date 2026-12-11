@@ -137,6 +137,7 @@ impl Game {
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
         g.mode_info = mode;
+        g.apply_mode_rules();
         let (mut lineup, perms, problems) = match &c.lineup {
             Some(text) => crate::bot_files::parse_zone(text),
             None => (
@@ -505,6 +506,14 @@ impl Game {
 
     /// A player's name as shown: "You", a bot's or a target's name, else
     /// "Player n".
+    /// The mode's rules for the world: Base Duel turns the flag game and
+    /// warping to a random spot off.
+    pub fn apply_mode_rules(&mut self) {
+        let off = self.mode_info.no_flags_no_warp();
+        self.world.flags_off = off;
+        self.world.warp_off = off;
+    }
+
     /// A chat line we typed, offered to the game mode first (Base Duel's
     /// `.startbd`). True if the mode took it; what it says goes to
     /// `mode_out`.
@@ -912,6 +921,7 @@ impl Game {
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
         g.mode_info = mode;
+        g.apply_mode_rules();
         Ok((g, warnings))
     }
 
@@ -920,6 +930,7 @@ impl Game {
     pub fn restart_flag_game(&mut self) {
         self.recycle();
         self.mode = modes::Runner::new(&self.mode_info);
+        self.apply_mode_rules();
         self.mode_out.clear();
     }
 
@@ -1932,6 +1943,14 @@ mod region_tests {
             from: Default::default(),
         };
         Game::arena(&start, ShipKind::Warbird).unwrap().0
+    }
+
+    #[test]
+    fn base_duel_turns_off_flags_and_warping() {
+        let g = base_duel_game();
+        assert!(g.world.flags_off && g.world.warp_off);
+        let plain = Game::new(TileMap::from_lvl(BDEG).unwrap());
+        assert!(!plain.world.flags_off && !plain.world.warp_off);
     }
 
     #[test]

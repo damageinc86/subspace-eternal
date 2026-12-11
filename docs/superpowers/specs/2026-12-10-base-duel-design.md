@@ -444,3 +444,11 @@ has the arena spawn settings for it.
   Approaches: only one sensible way (the arena builder's picker layout,
   reusing its settings list); building it as a new screen would duplicate
   the picker.
+
+# Change 2026-12-10 (owner): no flags, no warping
+
+- Base Duel ignores every flag setting of the settings file: no flag game,
+  no turf flags (owner saw flags scattered on `bdeg.lvl`).
+- The Warp key (Insert) is off in Base Duel: it would put a player in space
+  outside every base (owner). The Warp prize's random warp is off too
+  (Claude's call, same reason).

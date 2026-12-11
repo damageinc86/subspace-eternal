@@ -192,6 +192,13 @@ pub struct World {
     pub events: Vec<Event>,
     /// Each player's map regions (index = player id).
     pub regions: Vec<crate::region::PlayerRegions>,
+    /// A game mode turned the flag game off, whatever the settings say
+    /// (Base Duel, owner 2026-12-10: no flags on its maps).
+    pub flags_off: bool,
+    /// A game mode turned warping to a random spot off: the Warp key
+    /// (Insert) and the Warp prize (Base Duel: it would take a player out of
+    /// the base).
+    pub warp_off: bool,
 }
 
 impl World {
@@ -211,6 +218,8 @@ impl World {
             tick: 0,
             events: Vec::new(),
             regions: Vec::new(),
+            flags_off: false,
+            warp_off: false,
         }
     }
 
@@ -934,7 +943,9 @@ impl World {
             self.events.push(Event::PortalPlaced { player: i as u16 });
         }
 
-        if input.warp && !self.antiwarped(i) {
+        if input.warp && self.warp_off {
+            self.notice(i, "Warping is off in this game mode.");
+        } else if input.warp && !self.antiwarped(i) {
             self.warp(i, &mut cd_bomb, &mut cd_item, &mut cd_bullet);
         }
 
@@ -1170,7 +1181,7 @@ impl World {
             return;
         };
         p.ship.bounty = p.ship.bounty.wrapping_add(1);
-        if r.prize == Prize::Warp && !r.negative {
+        if r.prize == Prize::Warp && !r.negative && !self.warp_off {
             let count = self.player_count();
             let (tx, ty) = spawn_tile(
                 &self.arena,
@@ -2374,5 +2385,51 @@ mod region_effect_tests {
             log
         };
         assert_eq!(run(), run());
+    }
+}
+
+#[cfg(test)]
+mod mode_rule_tests {
+    use super::*;
+
+    #[test]
+    fn flags_off_means_no_flag_game() {
+        for turf in [false, true] {
+            let mut w = World::new(TileMap::empty());
+            w.map.set(500, 500, 170); // a flag tile
+            w.arena.flags.flag_mode = if turf { 2 } else { 0 };
+            w.arena.flags.max_flags = 5;
+            w.flags_off = true;
+            w.add_player(ShipKind::Warbird, 0);
+            for _ in 0..20_000 {
+                w.step(&[]);
+            }
+            assert!(w.flag_game.flags.is_empty(), "turf {turf}");
+            assert!(!w
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::FlagsAppeared { .. })));
+        }
+    }
+
+    #[test]
+    fn warp_off_stops_the_warp_key_and_the_warp_prize() {
+        let mut w = World::new(TileMap::empty());
+        w.add_player(ShipKind::Warbird, 0);
+        w.step(&[]);
+        w.warp_off = true;
+        let before = (w.players[0].ship.x, w.players[0].ship.y);
+        let warp = Input {
+            warp: true,
+            ..Input::NONE
+        };
+        w.step(&[warp]);
+        assert!(!w.events.iter().any(|e| matches!(e, Event::Warped { .. })));
+        assert!(w.events.iter().any(
+            |e| matches!(e, Event::Notice { text, .. } if text == "Warping is off in this game mode.")
+        ));
+        w.take_prize(0, crate::prize::Prize::Warp as i32);
+        let s = w.players[0].ship;
+        assert_eq!((s.x / 1000, s.y / 1000), (before.0 / 1000, before.1 / 1000));
     }
 }

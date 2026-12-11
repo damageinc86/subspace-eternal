@@ -140,6 +140,9 @@ impl World {
         for p in &mut self.players {
             p.flagging_delay = p.flagging_delay.saturating_sub(1);
         }
+        if self.flags_off {
+            return;
+        }
         self.periodic_reward();
         if fs.flag_mode == 2 {
             self.turf_tick();

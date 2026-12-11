@@ -142,6 +142,13 @@ impl Mode {
         self.details.clone()
     }
 
+    /// Whether the mode turns the flag game off whatever the settings say,
+    /// and warping to a random spot (Warp key, Warp prize): Base Duel
+    /// (owner, 2026-12-10).
+    pub fn no_flags_no_warp(&self) -> bool {
+        matches!(self.kind, ModeKind::BaseDuel(_))
+    }
+
     /// Whether the mode needs static flags on the map.
     pub fn needs_flags(&self) -> bool {
         matches!(self.kind, ModeKind::Turf(_))

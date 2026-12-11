@@ -1484,6 +1484,12 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   first to **5**, ahead by **2**; then everyone back to a start position
   for the next `.startbd`. Score and base show at the top right. Bots on
   freq 0/1 count as players (they don't know Base Duel yet).
+- Base Duel switches off (owner, 2026-12-10, after the test build): **the
+  flag game**, whatever the settings file's `[Flag]` says (no flags, no
+  turf flags, no periodic points; `World::flags_off`), and **warping**: the
+  Warp key (Insert) says "Warping is off in this game mode." and does
+  nothing, and the Warp prize no longer moves the ship (Claude's call: it
+  would also take a player out of the base) (`World::warp_off`).
 - **Stats** (owner, 2026-12-10; `modes::stats`): every round and match
   records, per player and team, the legacy readout's columns ST (safe
   touches = tags) K D TK KS KS# KSE R KPM Time DG DT Att AtBy Rep Brst and
