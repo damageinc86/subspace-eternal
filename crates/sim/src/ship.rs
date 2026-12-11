@@ -1218,9 +1218,7 @@ mod tests {
 
     #[test]
     fn sniper_super_restores_exact_energy_without_resetting_repellers() {
-        let cfg = crate::cfg::Cfg::parse(include_str!(
-            "../../../assets/ships/sniper.conf"
-        ));
+        let cfg = crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf"));
         let settings = ShipSettings::from_cfg(&cfg, crate::settings::ShipKind::Warbird).unwrap();
         let mut ship = Ship::spawn(&settings, 100, 100);
         ship.energy = 412_345;
