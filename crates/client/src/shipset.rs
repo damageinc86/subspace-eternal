@@ -56,9 +56,8 @@ fn ship_count(w: u32, h: u32) -> Option<u32> {
     }
     let frame = w / 10;
     match h {
-        // The Sniper resource includes a fifth, unidentified strip. Only the
-        // four historically flyable ships belong in the picker.
-        h if h == frame * 16 || h == frame * 20 => Some(4),
+        h if h == frame * 16 => Some(4),
+        h if h == frame * 20 => Some(5),
         h if h == frame * 32 => Some(8),
         h if h == frame * 36 => Some(9),
         _ => None,
@@ -85,15 +84,15 @@ impl Sheet {
         let width = self.image.width;
         let split = (width * frame * 32 * 4) as usize;
         let mut pixels = self.image.pixels;
-        if self.count == 4 {
+        if self.count < 8 {
             // Keep the normal eight-slot renderer layout. Preserve the other
             // slots from the current artwork, resampling only those slots.
-            pixels.truncate((width * frame * 16 * 4) as usize);
-            let mut tail = Rgba::new(width, frame * 16);
+            let rows = self.count * 4;
+            let mut tail = Rgba::new(width, frame * (32 - rows));
             for y in 0..tail.height {
                 for x in 0..width {
                     tail.put(x, y, art.ships.get(x * art.ships.width / width,
-                        art.ships.height / 2 + y * (art.ships.height / 2) / tail.height));
+                        (rows * art.ships.height / 32) + y * art.ships.height / (frame * 32)));
                 }
             }
             pixels.extend(tail.pixels);
@@ -150,7 +149,7 @@ impl Picker {
             .find(|p| p.file_name().and_then(|n| n.to_str())
                 .is_some_and(|n| n.eq_ignore_ascii_case("Sniper")))
             .and_then(|p| Sheet::load(&p))
-            .filter(|s| s.count == 4);
+            .filter(|s| s.count == 4 || s.count == 5);
         if let Some(sheet) = sheet {
             sheet.apply(art, fallback);
             true
@@ -372,7 +371,7 @@ impl Picker {
                         ..Default::default()
                     },
                 );
-                let name = names[i as usize];
+                let name = if *count == 5 && i == 4 { "Ship 5" } else { names[i as usize] };
                 text(
                     name,
                     cx + (84.0 - name.len() as f32 * 8.0) / 2.0,
@@ -395,7 +394,7 @@ mod tests {
     #[test]
     fn legacy_and_extended_sheet_geometry() {
         assert_eq!(ship_count(320, 512), Some(4));
-        assert_eq!(ship_count(320, 640), Some(4));
+        assert_eq!(ship_count(320, 640), Some(5));
         assert_eq!(ship_count(360, 1152), Some(8));
         assert_eq!(ship_count(360, 1296), Some(9));
         assert_eq!(ship_count(400, 1280), Some(8));
