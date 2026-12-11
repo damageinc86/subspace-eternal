@@ -87,6 +87,8 @@ pub struct TileMap {
     /// Closed doors: bit n = door tile 162 + n closed (all closed until the
     /// first door change, `crate::doors`).
     pub doors_closed: u8,
+    /// Original May 1996 LOCAL.LVL uses tile 152 as a safe tile.
+    pub sniper_safe_tiles: bool,
     /// The map's extended data (regions, map editor chunks), if any.
     pub elvl: std::sync::Arc<crate::elvl::Elvl>,
 }
@@ -147,6 +149,7 @@ impl TileMap {
             objects: Vec::new(),
             bricks: Vec::new(),
             doors_closed: 0xFF,
+            sniper_safe_tiles: false,
             elvl: Default::default(),
         }
     }
@@ -178,6 +181,12 @@ impl TileMap {
             }
         }
         let mut map = Self::empty();
+        // Recognize the archived LOCAL.LVL record stream, whether raw or
+        // preceded by a tileset. Never infer legacy tile semantics from
+        // the arena rules alone: other Continuum maps can use tile 152 as a wall.
+        let records = &bytes[offset..];
+        map.sniper_safe_tiles = records.len() == 121848
+            && records.iter().fold(2166136261u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(16777619)) == 0x0b4f3b41;
         let elvl = crate::elvl::Elvl::parse(bytes);
         // Tiles kept in eLVL `TILE` chunks first, then the map's own.
         for rec in elvl.tiles.as_chunks::<4>().0 {
@@ -242,10 +251,16 @@ impl TileMap {
         }
     }
 
+    /// Logical safe zone, without changing the tile's original artwork.
+    pub fn is_safe_tile(&self, id: u8) -> bool {
+        id == TILE_SAFE || (self.sniper_safe_tiles && id == 152)
+    }
+
     /// Whether the tile blocks ships. Outside the map is always solid.
     pub fn is_solid(&self, x: i64, y: i64) -> bool {
         match Self::index(x, y) {
             Some(i) => match self.tiles[i] {
+                id if self.is_safe_tile(id) => false,
                 id @ 162..=169 => self.doors_closed >> (id - 162) & 1 != 0,
                 id => tile_is_solid(id),
             },
@@ -354,6 +369,18 @@ mod tests {
         // A cut-off last record is ignored, like the reference client.
         assert_eq!(TileMap::from_lvl(&bytes[..13]).unwrap().tile_count(), 0);
         assert_eq!(TileMap::from_lvl(b"BM\xff\xff"), Err(LvlError::Truncated));
+    }
+
+    #[test]
+    fn sniper_safe_tile_does_not_change_continuum_maps() {
+        let mut map = TileMap::empty();
+        map.set(10, 10, 152);
+        assert!(map.is_solid(10, 10));
+        assert!(!map.is_safe_tile(152));
+        map.sniper_safe_tiles = true;
+        assert!(!map.is_solid(10, 10));
+        assert!(map.is_safe_tile(152));
+        assert_eq!(map.get(10, 10), 152);
     }
 
     #[test]
