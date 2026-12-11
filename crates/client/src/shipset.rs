@@ -37,7 +37,7 @@ fn sheet_path(dir: &Path) -> Option<PathBuf> {
         .filter(|p| {
             p.is_file()
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.eq_ignore_ascii_case("ships.bm2") || n.eq_ignore_ascii_case("ships.bmp")
+                    n.eq_ignore_ascii_case("ships.bm2") || n.eq_ignore_ascii_case("ships.bmp") || n.eq_ignore_ascii_case("sniper.bmp")
                 })
         })
         .collect();
@@ -56,6 +56,9 @@ fn ship_count(w: u32, h: u32) -> Option<u32> {
     }
     let frame = w / 10;
     match h {
+        // The Sniper resource includes a fifth, unidentified strip. Only the
+        // four historically flyable ships belong in the picker.
+        h if h == frame * 16 || h == frame * 20 => Some(4),
         h if h == frame * 32 => Some(8),
         h if h == frame * 36 => Some(9),
         _ => None,
@@ -82,6 +85,19 @@ impl Sheet {
         let width = self.image.width;
         let split = (width * frame * 32 * 4) as usize;
         let mut pixels = self.image.pixels;
+        if self.count == 4 {
+            // Keep the normal eight-slot renderer layout. Preserve the other
+            // slots from the current artwork, resampling only those slots.
+            pixels.truncate((width * frame * 16 * 4) as usize);
+            let mut tail = Rgba::new(width, frame * 16);
+            for y in 0..tail.height {
+                for x in 0..width {
+                    tail.put(x, y, art.ships.get(x * art.ships.width / width,
+                        art.ships.height / 2 + y * (art.ships.height / 2) / tail.height));
+                }
+            }
+            pixels.extend(tail.pixels);
+        }
         art.nightwasp = if self.count == 9 {
             Rgba {
                 width,
@@ -166,7 +182,7 @@ impl Picker {
         self.status = if self.dirs.is_empty() {
             "Add folders containing ships.bmp or ships.bm2.".into()
         } else if self.preview.is_none() {
-            "Invalid sheet: expected 10 columns, 32 or 36 rows.".into()
+            "Invalid sheet: expected 10 columns, 16/20/32/36 rows.".into()
         } else {
             "Hover a ship to rotate. Select Set to apply.".into()
         };
@@ -363,6 +379,8 @@ mod tests {
 
     #[test]
     fn legacy_and_extended_sheet_geometry() {
+        assert_eq!(ship_count(320, 512), Some(4));
+        assert_eq!(ship_count(320, 640), Some(4));
         assert_eq!(ship_count(360, 1152), Some(8));
         assert_eq!(ship_count(360, 1296), Some(9));
         assert_eq!(ship_count(400, 1280), Some(8));
