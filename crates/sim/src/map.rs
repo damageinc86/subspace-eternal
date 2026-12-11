@@ -186,7 +186,9 @@ impl TileMap {
         // the arena rules alone: other Continuum maps can use tile 152 as a wall.
         let records = &bytes[offset..];
         map.sniper_safe_tiles = records.len() == 121848
-            && records.iter().fold(2166136261u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(16777619)) == 0x0b4f3b41;
+            && records.iter().fold(2166136261u32, |h, b| {
+                (h ^ u32::from(*b)).wrapping_mul(16777619)
+            }) == 0x0b4f3b41;
         let elvl = crate::elvl::Elvl::parse(bytes);
         // Tiles kept in eLVL `TILE` chunks first, then the map's own.
         for rec in elvl.tiles.as_chunks::<4>().0 {

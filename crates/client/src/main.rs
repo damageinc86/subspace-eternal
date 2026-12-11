@@ -591,17 +591,23 @@ async fn main() {
 
     loop {
         let frame_started = std::time::Instant::now();
-        let wants_sniper_art = matches!(screen, Screen::Playing)
-            && game.world.arena.sniper_1996;
+        let wants_sniper_art = matches!(screen, Screen::Playing) && game.world.arena.sniper_1996;
         if wants_sniper_art && !sniper_art_checked {
             sniper_art_checked = true;
-            let backup = (art.ships.clone(), art.nightwasp.clone(), art.ships_source.clone());
+            let backup = (
+                art.ships.clone(),
+                art.nightwasp.clone(),
+                art.ships_source.clone(),
+            );
             if shipset::Picker::apply_sniper(&mut art, &default_nightwasp) {
                 sniper_art_backup = Some(backup);
                 ships_tex = texture(&art.ships);
                 nightwasp_tex = texture(&art.nightwasp);
             } else {
-                game.bot_notices.push("Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp.".into());
+                game.bot_notices.push(
+                    "Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp."
+                        .into(),
+                );
             }
         } else if !wants_sniper_art && sniper_art_checked {
             sniper_art_checked = false;
@@ -3391,7 +3397,11 @@ fn draw_others(
             && p.ship.status & sim::ship::flags::GHOST != 0
             && view.status & sim::ship::flags::XRADAR == 0
             && p.explosion_ticks == 0
-        { p.ship.ghost_offset } else { (0, 0) };
+        {
+            p.ship.ghost_offset
+        } else {
+            (0, 0)
+        };
         let x = cx + (p.ship.x - view.x) as f32 / 1000.0 + f32::from(gx);
         let y = cy + (p.ship.y - view.y) as f32 / 1000.0 + f32::from(gy);
         if x < -size || y < -size || x > vw + size || y > vh + size {

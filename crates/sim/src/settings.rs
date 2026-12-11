@@ -746,8 +746,14 @@ impl ArenaSettings {
             sniper_1996: cfg.number("Sniper", "Enabled").unwrap_or(0) == 1,
             sniper_fifth_ship: cfg.number("Sniper", "EnableFifthShip").unwrap_or(0) == 1
                 && cfg.has_section("Terrier"),
-            sniper_ghost_energy: cfg.number("Sniper", "GhostEnergy").unwrap_or(500).clamp(0, 65535) as u16,
-            sniper_damage_loss_factor: cfg.number("Sniper", "DamageLossFactor").unwrap_or(8).clamp(0, 65535) as u16,
+            sniper_ghost_energy: cfg
+                .number("Sniper", "GhostEnergy")
+                .unwrap_or(500)
+                .clamp(0, 65535) as u16,
+            sniper_damage_loss_factor: cfg
+                .number("Sniper", "DamageLossFactor")
+                .unwrap_or(8)
+                .clamp(0, 65535) as u16,
             bounce_factor: cfg.i16("Misc", "BounceFactor"),
             enter_delay: cfg.i16("Kill", "EnterDelay"),
             engine_shutdown_time: cfg.i16("Prize", "EngineShutdownTime"),

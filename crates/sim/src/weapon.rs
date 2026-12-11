@@ -532,7 +532,9 @@ impl Weapons {
                     };
                     let highest = highest_delta(w.x, w.y, t.x, t.y);
                     prox.sensor_ticks = prox.sensor_ticks.saturating_sub(1);
-                    if (!arena.sniper_1996 && highest > prox.highest_offset) || prox.sensor_ticks == 0 {
+                    if (!arena.sniper_1996 && highest > prox.highest_offset)
+                        || prox.sensor_ticks == 0
+                    {
                         return Outcome::PlayerExplosion(t.id);
                     }
                     prox.highest_offset = highest;

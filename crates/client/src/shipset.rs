@@ -37,7 +37,9 @@ fn sheet_path(dir: &Path) -> Option<PathBuf> {
         .filter(|p| {
             p.is_file()
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.eq_ignore_ascii_case("ships.bm2") || n.eq_ignore_ascii_case("ships.bmp") || n.eq_ignore_ascii_case("sniper.bmp")
+                    n.eq_ignore_ascii_case("ships.bm2")
+                        || n.eq_ignore_ascii_case("ships.bmp")
+                        || n.eq_ignore_ascii_case("sniper.bmp")
                 })
         })
         .collect();
@@ -91,8 +93,14 @@ impl Sheet {
             let mut tail = Rgba::new(width, frame * (32 - rows));
             for y in 0..tail.height {
                 for x in 0..width {
-                    tail.put(x, y, art.ships.get(x * art.ships.width / width,
-                        (rows * art.ships.height / 32) + y * art.ships.height / (frame * 32)));
+                    tail.put(
+                        x,
+                        y,
+                        art.ships.get(
+                            x * art.ships.width / width,
+                            (rows * art.ships.height / 32) + y * art.ships.height / (frame * 32),
+                        ),
+                    );
                 }
             }
             pixels.extend(tail.pixels);
@@ -145,9 +153,13 @@ pub struct Picker {
 impl Picker {
     /// Arena-local Sniper sheet. Does not modify the global selection file.
     pub fn apply_sniper(art: &mut Art, fallback: &Rgba) -> bool {
-        let sheet = folders(&folder()).into_iter()
-            .find(|p| p.file_name().and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("Sniper")))
+        let sheet = folders(&folder())
+            .into_iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Sniper"))
+            })
             .and_then(|p| Sheet::load(&p))
             .filter(|s| s.count == 4 || s.count == 5);
         if let Some(sheet) = sheet {
@@ -371,7 +383,11 @@ impl Picker {
                         ..Default::default()
                     },
                 );
-                let name = if *count == 5 && i == 4 { "Ship 5" } else { names[i as usize] };
+                let name = if *count == 5 && i == 4 {
+                    "Ship 5"
+                } else {
+                    names[i as usize]
+                };
                 text(
                     name,
                     cx + (84.0 - name.len() as f32 * 8.0) / 2.0,
@@ -400,7 +416,12 @@ mod tests {
             image.put(0, i * 128, [i as u8 + 1, 20, 30, 255]);
         }
         let original = image.pixels.clone();
-        Sheet { image, count: 5, path: PathBuf::from("sniper.bmp") }.apply(&mut art, &fallback);
+        Sheet {
+            image,
+            count: 5,
+            path: PathBuf::from("sniper.bmp"),
+        }
+        .apply(&mut art, &fallback);
         assert_eq!((art.ships.width, art.ships.height), (320, 1024));
         assert_eq!(&art.ships.pixels[..original.len()], original.as_slice());
         assert_eq!((art.nightwasp.width, art.nightwasp.height), (320, 128));

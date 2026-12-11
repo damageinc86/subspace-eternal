@@ -495,7 +495,8 @@ impl Game {
     /// position on the next tick, with full energy.
     pub fn change_ship(&mut self, kind: ShipKind) {
         if !self.world.allows_ship(kind) {
-            self.bot_notices.push("Sniper 1996: that ship is not enabled in this arena's settings.".into());
+            self.bot_notices
+                .push("Sniper 1996: that ship is not enabled in this arena's settings.".into());
             return;
         }
         self.world.spectate(self.me, false);

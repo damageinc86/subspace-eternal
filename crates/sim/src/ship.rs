@@ -399,12 +399,21 @@ impl Ship {
     /// Sniper's temporary maximum upgrades. Exact inventory interactions
     /// still need runtime confirmation; never overwrite an active snapshot.
     pub fn start_sniper_super(&mut self, s: &ShipSettings, ticks: u32) {
-        if self.super_ticks != 0 || ticks == 0 { return; }
+        if self.super_ticks != 0 || ticks == 0 {
+            return;
+        }
         self.sniper_super = Some(SniperSuperSnapshot {
-            rotation: self.rotation_rate, thrust: self.thrust, speed: self.speed,
-            max_energy: self.max_energy, recharge: self.recharge,
-            guns: self.guns, bombs: self.bombs, shrapnel: self.shrapnel,
-            repels: self.repels, capability: self.capability, status: self.status,
+            rotation: self.rotation_rate,
+            thrust: self.thrust,
+            speed: self.speed,
+            max_energy: self.max_energy,
+            recharge: self.recharge,
+            guns: self.guns,
+            bombs: self.bombs,
+            shrapnel: self.shrapnel,
+            repels: self.repels,
+            capability: self.capability,
+            status: self.status,
             multifire: self.multifire,
         });
         self.rotation_rate = s.maximum_rotation;
@@ -419,9 +428,14 @@ impl Ship {
         self.shrapnel = w.shrapnel_max;
         self.repels = w.max_repel;
         self.capability |= flags::MULTIFIRE | flags::PROXIMITY | flags::BOUNCING_BULLETS;
-        for (available, flag) in [(w.stealth_status, flags::STEALTH),
-            (w.cloak_status, flags::CLOAK), (w.xradar_status, flags::XRADAR)] {
-            if available != 0 { self.capability |= flag; }
+        for (available, flag) in [
+            (w.stealth_status, flags::STEALTH),
+            (w.cloak_status, flags::CLOAK),
+            (w.xradar_status, flags::XRADAR),
+        ] {
+            if available != 0 {
+                self.capability |= flag;
+            }
         }
         self.super_ticks = ticks;
     }
@@ -488,7 +502,9 @@ impl Ship {
         ] {
             *t = t.saturating_sub(1);
         }
-        if self.super_ticks == 0 { self.finish_sniper_super(); }
+        if self.super_ticks == 0 {
+            self.finish_sniper_super();
+        }
         if self.portal_ticks > 0 {
             self.portal_ticks -= 1;
             if self.portal_ticks == 0 {
@@ -598,7 +614,14 @@ impl Ship {
             (input.stealth, flags::STEALTH),
             (input.cloak, flags::CLOAK),
             (input.xradar, flags::XRADAR),
-            (input.antiwarp, if arena.sniper_1996 { flags::GHOST } else { flags::ANTIWARP }),
+            (
+                input.antiwarp,
+                if arena.sniper_1996 {
+                    flags::GHOST
+                } else {
+                    flags::ANTIWARP
+                },
+            ),
         ] {
             if pressed && self.capability & flag != 0 {
                 self.status ^= flag;

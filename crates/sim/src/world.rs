@@ -289,7 +289,8 @@ impl World {
         let was_sniper = self.arena.sniper_1996;
         self.arena = ArenaSettings::from_cfg(cfg);
         if self.arena.sniper_1996 && !was_sniper {
-            self.sniper_rng = crate::sniper::SniperRng(cfg.number("Sniper", "Seed").unwrap_or(1) as u32);
+            self.sniper_rng =
+                crate::sniper::SniperRng(cfg.number("Sniper", "Seed").unwrap_or(1) as u32);
         }
         // The Nightwasp takes the zone's `[Spider]` unless it has its own
         // (it was using the SVS Spider's values in every zone).
@@ -298,7 +299,8 @@ impl World {
 
     /// Four verified ship profiles, plus an optional user-configured fifth slot.
     pub fn allows_ship(&self, kind: ShipKind) -> bool {
-        !self.arena.sniper_1996 || kind.index() < 4
+        !self.arena.sniper_1996
+            || kind.index() < 4
             || (self.arena.sniper_fifth_ship && kind.index() == 4)
     }
 
@@ -308,7 +310,11 @@ impl World {
     /// The lowest slot of a player who left is reused (same id), so ids of
     /// everyone else never change.
     pub fn add_player(&mut self, kind: ShipKind, frequency: u16) -> u16 {
-        let kind = if self.allows_ship(kind) { kind } else { ShipKind::Warbird };
+        let kind = if self.allows_ship(kind) {
+            kind
+        } else {
+            ShipKind::Warbird
+        };
         let free = self.players.iter().position(|p| p.left);
         let id = free.unwrap_or(self.players.len()) as u16;
         let mut p = Player::new(kind, frequency, &self.ships[kind.index()]);
@@ -352,7 +358,9 @@ impl World {
     /// Change a player's ship: its weapons vanish and the new ship appears
     /// at a start position next tick.
     pub fn change_ship(&mut self, id: u16, kind: ShipKind) {
-        if !self.allows_ship(kind) { return; }
+        if !self.allows_ship(kind) {
+            return;
+        }
         // Flags drop, belonging to nobody (ASSS: "neut").
         self.drop_flags(id as usize, false);
         self.weapons.clear_owner(id);
@@ -1216,12 +1224,27 @@ impl World {
             } else {
                 p.ship.capability |= flags::GHOST;
             }
-            self.events.push(Event::Notice { player: i as u16, text: if id < 0 { "Ghosting lost.".into() } else { "Ghost device.".into() } });
-            if (id >= 0) != had { p.ship.bounty = p.ship.bounty.wrapping_add(1); }
+            self.events.push(Event::Notice {
+                player: i as u16,
+                text: if id < 0 {
+                    "Ghosting lost.".into()
+                } else {
+                    "Ghost device.".into()
+                },
+            });
+            if (id >= 0) != had {
+                p.ship.bounty = p.ship.bounty.wrapping_add(1);
+            }
             return;
-        } else if arena.sniper_1996 && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields)) {
+        } else if arena.sniper_1996
+            && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields))
+        {
             let prize = Prize::from_id(id).unwrap();
-            let active = if prize == Prize::Super { p.ship.super_ticks } else { p.ship.shield_ticks };
+            let active = if prize == Prize::Super {
+                p.ship.super_ticks
+            } else {
+                p.ship.shield_ticks
+            };
             if active == 0 {
                 let duration = (self.sniper_rng.next() * 100) % 15000 + 1;
                 if prize == Prize::Super {
@@ -1230,11 +1253,17 @@ impl World {
                     p.ship.shield_ticks = duration;
                 }
             }
-            Some(crate::prize::PrizeResult { prize, negative: id < 0, at_limit: active != 0 })
+            Some(crate::prize::PrizeResult {
+                prize,
+                negative: id < 0,
+                at_limit: active != 0,
+            })
         } else {
             apply_prize(&s, &arena, &mut p.ship, tick, id)
         };
-        let Some(r) = result else { return; };
+        let Some(r) = result else {
+            return;
+        };
         p.ship.bounty = p.ship.bounty.wrapping_add(1);
         if r.prize == Prize::Warp && !r.negative && !self.warp_off {
             let count = self.player_count();
@@ -1470,7 +1499,8 @@ impl World {
         let mut damage: i64 = match &e.kind {
             WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) if hit_me => {
                 if sniper {
-                    self.sniper_rng.bullet_damage(b.level, a.bullet_damage_level.saturating_add(1000))
+                    self.sniper_rng
+                        .bullet_damage(b.level, a.bullet_damage_level.saturating_add(1000))
                 } else {
                     a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64
                 }
@@ -1530,8 +1560,9 @@ impl World {
         };
 
         if damage > 0 && p.ship.shield_ticks > 0 {
-            if sniper { damage = 0; }
-            else if s.weapons.shield_time > 0 {
+            if sniper {
+                damage = 0;
+            } else if s.weapons.shield_time > 0 {
                 damage -= damage * p.ship.shield_ticks as i64 / s.weapons.shield_time as i64;
             }
         }
@@ -1587,9 +1618,16 @@ impl World {
         // A hit may knock a prize off a ship with bounty.
         let factor = s.weapons.damage_factor as i64;
         if sniper {
-            if let Some(choice) = self.sniper_rng.downgrade_choice(damage, a.bullet_damage_level.saturating_add(1000), u32::from(self.arena.sniper_damage_loss_factor)) {
+            if let Some(choice) = self.sniper_rng.downgrade_choice(
+                damage,
+                a.bullet_damage_level.saturating_add(1000),
+                u32::from(self.arena.sniper_damage_loss_factor),
+            ) {
                 if let Some(message) = crate::sniper::downgrade(&mut p.ship, choice, &s) {
-                    self.events.push(Event::Notice { player: me, text: format!("DAMAGE: {message}") });
+                    self.events.push(Event::Notice {
+                        player: me,
+                        text: format!("DAMAGE: {message}"),
+                    });
                 }
             }
         } else if p.ship.bounty > 0 && factor > 0 {
@@ -1655,7 +1693,9 @@ mod tests {
     #[test]
     fn sniper_powerups_restore_and_do_not_refresh() {
         let mut w = World::new(TileMap::empty());
-        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf")));
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
         let id = w.add_player(ShipKind::Warbird, 0) as usize;
         w.step(&[]);
         let original = w.players[id].ship;
@@ -1685,7 +1725,9 @@ mod tests {
         assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
         w.change_ship(id, ShipKind::Shark);
         assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
-        w.apply_cfg(&crate::cfg::Cfg::parse("[Sniper]\nEnabled=1\nEnableFifthShip=1\n[Terrier]\nInitialEnergy=1000\n"));
+        w.apply_cfg(&crate::cfg::Cfg::parse(
+            "[Sniper]\nEnabled=1\nEnableFifthShip=1\n[Terrier]\nInitialEnergy=1000\n",
+        ));
         assert!(w.allows_ship(ShipKind::Terrier));
         assert!(!w.allows_ship(ShipKind::Weasel));
         w.apply_cfg(&crate::cfg::Cfg::parse(""));
