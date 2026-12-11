@@ -1478,6 +1478,10 @@ async fn main() {
                         ed.host().revert(&mut game);
                     }
                     chosen = Some(editor_leave.take().unwrap_or(ui::Action::ReturnToHangar));
+                } else if ed.panel().prompt.is_none() && !ed.panel().leave_after_save_as {
+                    // Cancelling a pending save/exit keeps flying; never reuse
+                    // that stale destination when the player later exits.
+                    editor_leave = None;
                 }
             }
         }
@@ -2171,7 +2175,11 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
     if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
         let hit = if pressed(KeyCode::Y) {
             Some(Hit::OverwriteYes)
-        } else if pressed(KeyCode::N) || pressed(KeyCode::Escape) || pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter) {
+        } else if pressed(KeyCode::N)
+            || pressed(KeyCode::Escape)
+            || pressed(KeyCode::Enter)
+            || pressed(KeyCode::KpEnter)
+        {
             Some(Hit::OverwriteNo)
         } else {
             None
@@ -2224,7 +2232,11 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
             Some(hit) => return panel::apply(ed, game, hit),
             None if ed.prompt.is_none() => {
                 if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
-                    return panel::type_keys(ed, game, &[], false, false, true);
+                    let (px, py, pw, ph) = layout.prompt();
+                    if !(px..px + pw).contains(&mx) || !(py..py + ph).contains(&my) {
+                        return panel::type_keys(ed, game, &[], false, false, true);
+                    }
+                    return PanelAction::None;
                 }
                 ed.typing = None;
             }

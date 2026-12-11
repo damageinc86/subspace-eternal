@@ -825,7 +825,9 @@ impl Picker {
                 self.cursor[at] = (self.cursor[at] + 1).min(n.saturating_sub(1));
                 self.follow(self.column);
             }
-            EditorKey::Left | EditorKey::Right if self.column == Column::Buttons && self.ready() => {
+            EditorKey::Left | EditorKey::Right
+                if self.column == Column::Buttons && self.ready() =>
+            {
                 self.cursor[at] = if key == EditorKey::Right {
                     (self.cursor[at] + 1) % n
                 } else {
@@ -1080,17 +1082,41 @@ impl Picker {
                 let ready = self.ready();
                 let question = self.question_rows();
                 for (i, label) in question.iter().enumerate() {
-                    v.push(line(8.0, bottom + i as f32 * ROW_H, label, TextColour::White));
+                    v.push(line(
+                        8.0,
+                        bottom + i as f32 * ROW_H,
+                        label,
+                        TextColour::White,
+                    ));
                 }
-                let choices_y = bottom + question.len() as f32 * ROW_H;
+                let mut choices_y = bottom + question.len() as f32 * ROW_H;
+                let mut choices_x = 8.0;
                 if ready {
-                    for (i, (label, x)) in [("[ Yes ]", 8.0), ("[ No ]", 80.0)].into_iter().enumerate() {
+                    let last_len = question.last().map_or(0, |s| s.chars().count());
+                    if last_len + 18 <= wide {
+                        choices_x += (last_len + 2) as f32 * 8.0;
+                        choices_y -= ROW_H;
+                    }
+                    for (i, (label, x)) in
+                        [("[ Yes ]", choices_x), ("[ No ]", choices_x + 72.0)]
+                            .into_iter()
+                            .enumerate()
+                    {
                         let hit = Hit::Choice(i);
                         let selected = on(hit);
                         v.push(Line {
                             highlight: selected.then_some(label.len() as f32 * 8.0),
                             hit: Some(hit),
-                            ..line(x, choices_y, label, if selected { TextColour::Yellow } else { TextColour::Green })
+                            ..line(
+                                x,
+                                choices_y,
+                                label,
+                                if selected {
+                                    TextColour::Yellow
+                                } else {
+                                    TextColour::Green
+                                },
+                            )
                         });
                     }
                 }
@@ -1280,7 +1306,10 @@ mod tests {
         let question = p.question_rows().join(" ");
         assert!(question.contains("Edit the arena-specific portion of tw.conf settings file"));
         assert!(question.contains("VIE turf game mode, in the a.lvl map?"));
-        let yes = lines.iter().find(|l| l.hit == Some(Hit::Choice(0))).unwrap();
+        let yes = lines
+            .iter()
+            .find(|l| l.hit == Some(Hit::Choice(0)))
+            .unwrap();
         assert_eq!(yes.colour, TextColour::Yellow);
         assert_eq!(p.hit_local(yes.x + 2.0, yes.y + 2.0), Some(Hit::Choice(0)));
         assert!(p.choose(Hit::Choice(1)).is_none());

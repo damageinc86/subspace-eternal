@@ -735,10 +735,22 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        let prompt: String = name_prompt.chars().take(((pw - 20.0) / 8.0) as usize).collect();
+        let prompt: String = name_prompt
+            .chars()
+            .take(((pw - 20.0) / 8.0) as usize)
+            .collect();
         text(&prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
-            &format!("{}_", name.chars().rev().take(((pw - 28.0) / 8.0) as usize).collect::<Vec<_>>().into_iter().rev().collect::<String>()),
+            &format!(
+                "{}_",
+                name.chars()
+                    .rev()
+                    .take(((pw - 28.0) / 8.0) as usize)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<String>()
+            ),
             px + 10.0,
             py + 28.0,
             TextColour::Yellow,
@@ -758,14 +770,24 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(host.overwrite_question(), px + 10.0, py + 10.0, TextColour::Yellow);
+        text(
+            host.overwrite_question(),
+            px + 10.0,
+            py + 10.0,
+            TextColour::Yellow,
+        );
         if let Some(Field::SaveAs(name)) = &ed.typing {
             text(name, px + 10.0, py + 28.0, TextColour::White);
         }
         for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
             let (bx, by, bw, bh) = layout.prompt_button(i + 2);
             draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
-            text(label, bx + (bw - label.len() as f32 * 8.0) / 2.0, by + (bh - 12.0) / 2.0, TextColour::White);
+            text(
+                label,
+                bx + (bw - label.len() as f32 * 8.0) / 2.0,
+                by + (bh - 12.0) / 2.0,
+                TextColour::White,
+            );
         }
     }
     if ed.prompt == Some(Prompt::Unsaved) {

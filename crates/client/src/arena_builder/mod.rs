@@ -298,7 +298,9 @@ impl ArenaBuilder {
             // player cancels this next dialog and resumes flying.
             self.naming_pack = true;
             self.panel.typing = Some(Field::SaveAs(String::new()));
-            self.panel.status = Some(format!("The settings file will be {name}.conf. Now type a name for the arena."));
+            self.panel.status = Some(format!(
+                "The settings file will be {name}.conf. Now type a name for the arena."
+            ));
         }
         Ok(())
     }
