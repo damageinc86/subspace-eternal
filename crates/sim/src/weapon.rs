@@ -438,7 +438,10 @@ impl Weapons {
                 Outcome::WallExplosion | Outcome::PlayerExplosion(_)
             ) {
                 let w = self.list[i];
-                explode(&w, arena, &mut shrapnel);
+                let fragments = w.kind.bomb().map_or(0, |b| b.shrapnel_count as usize);
+                if !arena.sniper_1996 || self.list.len() + shrapnel.len() + fragments < 512 {
+                    explode(&w, arena, &mut shrapnel);
+                }
                 explosions.push(Explosion {
                     kind: w.kind,
                     x: w.x,
@@ -529,7 +532,9 @@ impl Weapons {
                     };
                     let highest = highest_delta(w.x, w.y, t.x, t.y);
                     prox.sensor_ticks = prox.sensor_ticks.saturating_sub(1);
-                    if highest > prox.highest_offset || prox.sensor_ticks == 0 {
+                    if (!arena.sniper_1996 && highest > prox.highest_offset)
+                        || prox.sensor_ticks == 0
+                    {
                         return Outcome::PlayerExplosion(t.id);
                     }
                     prox.highest_offset = highest;
@@ -541,7 +546,9 @@ impl Weapons {
             }
             WeaponKind::Repel => {
                 let from = *w;
-                if !from.harmless {
+                // Sniper applies the push in the weapon constructor, not
+                // throughout the visible animation (0x412c2b–0x412de6).
+                if !from.harmless && (!arena.sniper_1996 || from.age == 0) {
                     self.repel(from, arena, targets, repelled);
                 }
                 return Outcome::Continue;
@@ -551,6 +558,9 @@ impl Weapons {
 
         let radius = match &w.kind {
             // +2: the base one-tile sensor, and level 0 is L1.
+            WeaponKind::ProximityBomb(b) if arena.sniper_1996 => {
+                (b.level as i64 + i64::from(arena.weapons.proximity_distance)) * UNITS_PER_TILE
+            }
             WeaponKind::ProximityBomb(b) | WeaponKind::Thor(b) => {
                 (b.level as i64 + 2) * UNITS_PER_TILE + WEAPON_RADIUS
             }
@@ -560,7 +570,11 @@ impl Weapons {
             if t.frequency == w.frequency || !t.alive || w.harmless || t.shielded(w.fired_tick) {
                 continue;
             }
-            let r = radius + t.radius * UNITS_PER_PIXEL;
+            let r = if arena.sniper_1996 && matches!(w.kind, WeaponKind::ProximityBomb(_)) {
+                radius
+            } else {
+                radius + t.radius * UNITS_PER_PIXEL
+            };
             let inside = t.x > w.x - r && t.x < w.x + r && t.y > w.y - r && t.y < w.y + r;
             if !inside {
                 continue;
@@ -580,7 +594,7 @@ impl Weapons {
     }
 
     /// A repel pushes enemy weapons and ships within `RepelDistance` pixels
-    /// away at `RepelSpeed`; mines it pushes become bombs.
+    /// away at `RepelSpeed`; only the later rules convert mines into bombs.
     fn repel(
         &mut self,
         from: Weapon,
@@ -601,10 +615,12 @@ impl Weapons {
                 continue;
             }
             (w.vx, w.vy) = push(w.x - rx, w.y - ry);
-            if let WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) = &mut w.kind {
-                if b.mine {
-                    b.mine = false;
-                    w.remaining_ticks = arena.weapons.bomb_alive_time as u32;
+            if !arena.sniper_1996 {
+                if let WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) = &mut w.kind {
+                    if b.mine {
+                        b.mine = false;
+                        w.remaining_ticks = arena.weapons.bomb_alive_time as u32;
+                    }
                 }
             }
         }
@@ -716,7 +732,7 @@ fn make(
             }
         }
         WeaponKind::Thor(_) => (w.bomb_speed as i64, a.bomb_alive_time, true),
-        WeaponKind::Repel => (0, 60, false),
+        WeaponKind::Repel => (0, if arena.sniper_1996 { 50 } else { 60 }, false),
         WeaponKind::Decoy { .. } => (0, a.decoy_alive_time, true),
         WeaponKind::Burst { .. } => (w.burst_speed as i64, a.bullet_alive_time, false),
         WeaponKind::Shrapnel { .. } => (0, 0, false),
@@ -1216,6 +1232,65 @@ mod tests {
         let m = w.list.iter().find(|w| w.owner == 1).unwrap();
         assert_eq!((m.vx, m.vy), (5000, 0));
         assert!(!m.kind.bomb().unwrap().mine);
+    }
+
+    #[test]
+    fn sniper_repel_pushes_once_preserves_mines_and_uses_strict_range() {
+        let s = ShipSettings::svs(ShipKind::Warbird);
+        let mut arena = ArenaSettings::svs();
+        arena.sniper_1996 = true;
+        arena.weapons.repel_distance = 512;
+        arena.weapons.repel_speed = 5000;
+        let map = TileMap::empty();
+        let mut w = Weapons::default();
+        w.list.push(Weapon {
+            kind: WeaponKind::Bomb(BombWeapon::new(0, true, false, 0)),
+            x: CENTER + 100 * UNITS_PER_PIXEL,
+            y: CENTER,
+            vx: 0,
+            vy: 0,
+            owner: 1,
+            frequency: 1,
+            remaining_ticks: 5000,
+            age: 0,
+            harmless: false,
+            fired_tick: 0,
+        });
+        w.spawn(0, 0, &s, &arena, CENTER, CENTER, 0, 0, 0, WeaponKind::Repel);
+        let target = enemy(CENTER, CENTER + 511 * UNITS_PER_PIXEL);
+        let boundary = Target {
+            id: 2,
+            ..enemy(CENTER + 512 * UNITS_PER_PIXEL, CENTER)
+        };
+        let mut pushed = Vec::new();
+        w.tick(
+            &map,
+            &arena,
+            &[me(CENTER, CENTER), target, boundary],
+            &mut Vec::new(),
+            &mut pushed,
+        );
+        assert_eq!(
+            pushed,
+            vec![Repelled {
+                player: 1,
+                vx: 0,
+                vy: 5000
+            }]
+        );
+        let mine = w.list.iter().find(|w| w.owner == 1).unwrap();
+        assert!(mine.kind.bomb().unwrap().mine);
+        assert_eq!(mine.remaining_ticks, 4999);
+        assert_eq!((mine.vx, mine.vy), (5000, 0));
+        pushed.clear();
+        w.tick(
+            &map,
+            &arena,
+            &[me(CENTER, CENTER), target, boundary],
+            &mut Vec::new(),
+            &mut pushed,
+        );
+        assert!(pushed.is_empty());
     }
 
     #[test]

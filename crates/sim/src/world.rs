@@ -199,6 +199,8 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Separate deterministic combat RNG; normal modes never consume it.
+    sniper_rng: crate::sniper::SniperRng,
 }
 
 impl World {
@@ -220,6 +222,7 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            sniper_rng: crate::sniper::SniperRng(1),
         }
     }
 
@@ -283,10 +286,22 @@ impl World {
     /// Use the arena and ship settings of a settings file (a zone's ship
     /// settings, or after `?set`).
     pub fn apply_cfg(&mut self, cfg: &crate::cfg::Cfg) {
+        let was_sniper = self.arena.sniper_1996;
         self.arena = ArenaSettings::from_cfg(cfg);
+        if self.arena.sniper_1996 && !was_sniper {
+            self.sniper_rng =
+                crate::sniper::SniperRng(cfg.number("Sniper", "Seed").unwrap_or(1) as u32);
+        }
         // The Nightwasp takes the zone's `[Spider]` unless it has its own
         // (it was using the SVS Spider's values in every zone).
         self.ships = ShipSettings::all_from_cfg(cfg);
+    }
+
+    /// Four verified ship profiles, plus an optional user-configured fifth slot.
+    pub fn allows_ship(&self, kind: ShipKind) -> bool {
+        !self.arena.sniper_1996
+            || kind.index() < 4
+            || (self.arena.sniper_fifth_ship && kind.index() == 4)
     }
 
     /// Add a player about to enter in `kind` on team `frequency`; returns
@@ -295,6 +310,11 @@ impl World {
     /// The lowest slot of a player who left is reused (same id), so ids of
     /// everyone else never change.
     pub fn add_player(&mut self, kind: ShipKind, frequency: u16) -> u16 {
+        let kind = if self.allows_ship(kind) {
+            kind
+        } else {
+            ShipKind::Warbird
+        };
         let free = self.players.iter().position(|p| p.left);
         let id = free.unwrap_or(self.players.len()) as u16;
         let mut p = Player::new(kind, frequency, &self.ships[kind.index()]);
@@ -338,6 +358,9 @@ impl World {
     /// Change a player's ship: its weapons vanish and the new ship appears
     /// at a start position next tick.
     pub fn change_ship(&mut self, id: u16, kind: ShipKind) {
+        if !self.allows_ship(kind) {
+            return;
+        }
         // Flags drop, belonging to nobody (ASSS: "neut").
         self.drop_flags(id as usize, false);
         self.weapons.clear_owner(id);
@@ -530,6 +553,8 @@ impl World {
             }
         }
 
+        self.sniper_safe_timeout();
+
         // Map regions, every `RegionCheckInterval` ticks.
         self.update_regions();
 
@@ -592,6 +617,20 @@ impl World {
                 self.players[i].control_tick(input, &s, &self.arena, &self.map, self.tick, count);
             if !controlled {
                 continue;
+            }
+            if self.arena.sniper_1996 {
+                let ship = &mut self.players[i].ship;
+                if ship.status & flags::GHOST != 0 {
+                    ship.ghost_ticks = ship.ghost_ticks.saturating_sub(1);
+                    if ship.ghost_ticks == 0 {
+                        let (ticks, x, y) = self.sniper_rng.ghost_refresh();
+                        ship.ghost_ticks = ticks;
+                        ship.ghost_offset = (x, y);
+                    }
+                } else {
+                    ship.ghost_ticks = 0;
+                    ship.ghost_offset = (0, 0);
+                }
             }
             let id = i as u16;
             let sh = self.players[i].ship;
@@ -675,6 +714,29 @@ impl World {
 
         // 6. The flag game.
         self.flag_tick();
+    }
+
+    /// Original Sniper leaves the session after two uninterrupted hours in
+    /// safety. In the local world a timed-out player stops flying; the
+    /// client returns its local player to the existing hangar.
+    fn sniper_safe_timeout(&mut self) {
+        if !self.arena.sniper_1996 || self.arena.sniper_safe_limit == 0 {
+            return;
+        }
+        let limit = self.arena.sniper_safe_limit;
+        for i in 0..self.players.len() {
+            let p = &mut self.players[i];
+            if p.left || p.spectating || !p.in_game || p.is_dead() || !p.ship.safe {
+                p.sniper_safe_ticks = 0;
+                continue;
+            }
+            p.sniper_safe_ticks = p.sniper_safe_ticks.saturating_add(1);
+            if p.sniper_safe_ticks >= limit {
+                p.sniper_safe_expired = true;
+                self.spectate(i as u16, true);
+                self.notice(i, "Sniper: safe-zone time limit reached.");
+            }
+        }
     }
 
     /// Check which regions each ship is in (ASSS `update_regions`, every
@@ -842,7 +904,8 @@ impl World {
         let a = self.arena.weapons;
         let in_safe = {
             let sh = &self.players[i].ship;
-            self.map.get(sh.x / UNITS_PER_TILE, sh.y / UNITS_PER_TILE) == crate::map::TILE_SAFE
+            self.map
+                .is_safe_tile(self.map.get(sh.x / UNITS_PER_TILE, sh.y / UNITS_PER_TILE))
         };
         let afterburner = self.players[i].ship.afterburner;
         let can_fast_shoot = !afterburner || !w.disable_fast_shooting;
@@ -1148,6 +1211,9 @@ impl World {
         let arena = self.arena;
         let tick = self.tick;
         let killer_freq = self.players.get(killer as usize).map(|k| k.frequency);
+        let first_death = !self.players[i].is_dead();
+        let victim_bounty = self.players[i].ship.bounty;
+        let victim_frequency = self.players[i].frequency;
         self.flags_on_death(i, killer);
         self.unlink(i as u16);
         self.clear_regions(i as u16);
@@ -1162,7 +1228,25 @@ impl World {
             generate_prize_id(&arena, &mut rng, false)
         };
         if moving {
-            self.greens.drop_death_green(x, y, prize, &arena);
+            if arena.sniper_1996 {
+                self.greens
+                    .drop_sniper_death_green(x, y, prize, &arena, &self.map);
+            } else {
+                self.greens.drop_death_green(x, y, prize, &arena);
+            }
+        }
+        // Sniper 0x4047ad–0x4047d5: a non-self kill adds the original
+        // 0x42826d constant (5) to the killer's bounty. Offline, each
+        // simulated pilot receives the same locally applied rule.
+        if arena.sniper_1996 && first_death && killer as usize != i {
+            if let Some(k) = self.players.get_mut(killer as usize) {
+                k.ship.bounty = k.ship.bounty.saturating_add(5);
+                // Compatibility scoring (not recovered from Sniper's server):
+                // opponents award their pre-death bounty, as in SubSpace.
+                if k.frequency != victim_frequency {
+                    k.points = k.points.saturating_add(i64::from(victim_bounty));
+                }
+            }
         }
         self.events.push(Event::Killed {
             player: i as u16,
@@ -1170,17 +1254,94 @@ impl World {
         });
     }
 
-    /// Player `i` picks up prize `id`: its effect, one more bounty, and the
-    /// Warp prize moves the ship to a start position.
+    /// Player `i` picks up prize `id`: its effect, bounty accounting, and
+    /// a move to a start position for Warp.
     pub fn take_prize(&mut self, i: usize, id: i32) {
         let s = self.settings_of(i);
         let arena = self.arena;
         let tick = self.tick;
         let p = &mut self.players[i];
-        let Some(r) = apply_prize(&s, &arena, &mut p.ship, tick, id) else {
+        // Original negative Warp, Super and Shields share the no-op
+        // jump-table entry 0x4151cb. They must not consume a RNG draw.
+        if arena.sniper_1996
+            && id < 0
+            && matches!(
+                Prize::from_id(id),
+                Some(Prize::Warp | Prize::Super | Prize::Shields)
+            )
+        {
+            return;
+        }
+        let result = if arena.sniper_1996 && Prize::from_id(id) == Some(Prize::Antiwarp) {
+            // The existing prize slot and Shift+End key are reused only as
+            // transport for Ghost; it never grants actual antiwarp.
+            if id < 0 {
+                p.ship.capability &= !flags::GHOST;
+                p.ship.status &= !flags::GHOST;
+            } else {
+                p.ship.capability |= flags::GHOST;
+            }
+            self.events.push(Event::Notice {
+                player: i as u16,
+                text: if id < 0 {
+                    "Ghosting lost.".into()
+                } else {
+                    "Ghost device.".into()
+                },
+            });
+            if id > 0 {
+                p.ship.bounty = p.ship.bounty.saturating_add(1);
+            }
+            return;
+        } else if arena.sniper_1996
+            && matches!(Prize::from_id(id), Some(Prize::Super | Prize::Shields))
+        {
+            let prize = Prize::from_id(id).unwrap();
+            let active = if prize == Prize::Super {
+                p.ship.super_ticks
+            } else {
+                p.ship.shield_ticks
+            };
+            if active == 0 {
+                let duration = (self.sniper_rng.next() * 100) % 15000 + 1;
+                if prize == Prize::Super {
+                    p.ship.start_sniper_super(&s, duration);
+                } else {
+                    p.ship.shield_ticks = duration;
+                }
+            }
+            Some(crate::prize::PrizeResult {
+                prize,
+                negative: id < 0,
+                at_limit: active != 0,
+            })
+        } else if arena.sniper_1996 && Prize::from_id(id) == Some(Prize::EngineShutdown) {
+            // Both original glue paths replace the timer and stop motion
+            // immediately (0x4152f2 and 0x415678), rather than extend it.
+            let multiplier = if id < 0 { 3 } else { 1 };
+            p.ship.shutdown_ticks = arena.engine_shutdown_time.max(0) as u32 * multiplier;
+            p.ship.vx = 0;
+            p.ship.vy = 0;
+            Some(crate::prize::PrizeResult {
+                prize: Prize::EngineShutdown,
+                negative: id < 0,
+                at_limit: false,
+            })
+        } else {
+            apply_prize(&s, &arena, &mut p.ship, tick, id)
+        };
+        let Some(r) = result else {
             return;
         };
-        p.ship.bounty = p.ship.bounty.wrapping_add(1);
+        // The original pickup routine increments bounty for positive IDs
+        // even at maximum upgrades (0x4159c9), never for negative IDs.
+        if arena.sniper_1996 {
+            if id > 0 {
+                p.ship.bounty = p.ship.bounty.saturating_add(1);
+            }
+        } else {
+            p.ship.bounty = p.ship.bounty.wrapping_add(1);
+        }
         if r.prize == Prize::Warp && !r.negative && !self.warp_off {
             let count = self.player_count();
             let (tx, ty) = spawn_tile(
@@ -1387,6 +1548,7 @@ impl World {
     fn apply_damage(&mut self, i: usize, e: &Explosion) {
         let a = self.arena.weapons;
         let tick = self.tick;
+        let sniper = self.arena.sniper_1996;
         let shooter = self
             .players
             .get(e.owner as usize)
@@ -1413,7 +1575,12 @@ impl World {
 
         let mut damage: i64 = match &e.kind {
             WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) if hit_me => {
-                a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64
+                if sniper {
+                    self.sniper_rng
+                        .bullet_damage(b.level, a.bullet_damage_level.saturating_add(1000))
+                } else {
+                    a.bullet_damage_level as i64 + a.bullet_damage_upgrade as i64 * b.level as i64
+                }
             }
             WeaponKind::Shrapnel { level, .. } if hit_me => {
                 let alive = a.bullet_alive_time as i64 - e.remaining_ticks as i64;
@@ -1440,7 +1607,9 @@ impl World {
                 }
                 let pixels = a.bomb_explode_pixels as i64 * (1 + level);
                 let dist = (mx - e.x).abs().max((my - e.y).abs()) / UNITS_PER_PIXEL;
-                if pixels > 0 && dist < pixels {
+                if sniper {
+                    crate::sniper::bomb_damage(full, pixels, mx - e.x, my - e.y)
+                } else if pixels > 0 && dist < pixels {
                     let mut d = (pixels - dist) * (full / pixels);
                     // The shooter's own closeness takes off half (when not
                     // hitting itself).
@@ -1467,10 +1636,14 @@ impl World {
             _ => 0,
         };
 
-        if damage > 0 && p.ship.shield_ticks > 0 && s.weapons.shield_time > 0 {
-            damage -= damage * p.ship.shield_ticks as i64 / s.weapons.shield_time as i64;
+        if damage > 0 && p.ship.shield_ticks > 0 {
+            if sniper {
+                damage = 0;
+            } else if s.weapons.shield_time > 0 {
+                damage -= damage * p.ship.shield_ticks as i64 / s.weapons.shield_time as i64;
+            }
         }
-        if !a.exact_damage && damage > 0 {
+        if !sniper && !a.exact_damage && damage > 0 {
             if let WeaponKind::Bullet(_)
             | WeaponKind::BouncingBullet(_)
             | WeaponKind::Burst { .. } = e.kind
@@ -1521,7 +1694,20 @@ impl World {
 
         // A hit may knock a prize off a ship with bounty.
         let factor = s.weapons.damage_factor as i64;
-        if p.ship.bounty > 0 && factor > 0 {
+        if sniper {
+            if let Some(choice) = self.sniper_rng.downgrade_choice(
+                damage,
+                a.bullet_damage_level.saturating_add(1000),
+                u32::from(self.arena.sniper_damage_loss_factor),
+            ) {
+                if let Some(message) = crate::sniper::downgrade(&mut p.ship, choice, &s) {
+                    self.events.push(Event::Notice {
+                        player: me,
+                        text: format!("DAMAGE: {message}"),
+                    });
+                }
+            }
+        } else if p.ship.bounty > 0 && factor > 0 {
             let chance = ((factor * 200_000) / damage + 1) as u32;
             let mut rng = VieRng::xorshift((mx as i32 ^ my as i32 ^ tick as i32) as u32);
             if chance > 0 && rng.is_multiple_of(chance) {
@@ -1579,6 +1765,159 @@ mod tests {
         w.players[me as usize].frequency = 7;
         w.spectate(me, false);
         assert_eq!(w.players[me as usize].frequency, 7);
+    }
+
+    #[test]
+    fn sniper_powerups_restore_and_do_not_refresh() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        w.step(&[]);
+        let original = w.players[id].ship;
+        w.take_prize(id, Prize::Super as i32);
+        assert_eq!(w.players[id].ship.super_ticks, 4101);
+        assert_eq!(w.players[id].ship.guns, 3);
+        assert_eq!(w.players[id].ship.max_energy, 2600000);
+        w.take_prize(id, Prize::Super as i32);
+        assert_eq!(w.players[id].ship.super_ticks, 4101);
+        w.players[id].ship.super_ticks = 1;
+        w.step(&[]);
+        assert_eq!(w.players[id].ship.guns, original.guns);
+        assert_eq!(w.players[id].ship.max_energy, original.max_energy);
+        assert_eq!(w.players[id].ship.speed, original.speed);
+        w.take_prize(id, Prize::Shields as i32);
+        // Second RNG draw is 18467: (18467 * 100) % 15000 + 1.
+        assert_eq!(w.players[id].ship.shield_ticks, 1701);
+    }
+
+    #[test]
+    fn sniper_bounty_and_negative_bonus_rules() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        let enemy = w.add_player(ShipKind::Javelin, 1) as usize;
+        w.step(&[]);
+        assert_eq!(w.players[id].ship.bounty, 0);
+        w.take_prize(id, Prize::Antiwarp as i32);
+        w.take_prize(id, Prize::Antiwarp as i32);
+        assert_eq!(w.players[id].ship.bounty, 2);
+        w.take_prize(id, -(Prize::Antiwarp as i32));
+        assert_eq!(w.players[id].ship.bounty, 2);
+        assert_eq!(w.players[id].ship.capability & flags::GHOST, 0);
+        w.take_prize(id, -(Prize::Energy as i32));
+        assert_eq!(w.players[id].ship.bounty, 2);
+        w.kill(enemy, id as u16);
+        assert_eq!(w.players[id].ship.bounty, 7);
+        w.kill(enemy, id as u16);
+        assert_eq!(w.players[id].ship.bounty, 7);
+        w.kill(id, id as u16);
+        assert_eq!(w.players[id].ship.bounty, 7);
+
+        let mut normal = world();
+        let bounty = normal.players[0].ship.bounty;
+        normal.take_prize(0, -(Prize::Energy as i32));
+        assert_eq!(normal.players[0].ship.bounty, bounty + 1);
+    }
+
+    #[test]
+    fn sniper_kill_score_uses_victim_bounty_without_changing_other_modes() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let pilot = w.add_player(ShipKind::Warbird, 0) as usize;
+        let enemy = w.add_player(ShipKind::Javelin, 1) as usize;
+        let teammate = w.add_player(ShipKind::Spider, 0) as usize;
+        w.step(&[]);
+        w.players[enemy].ship.bounty = 37;
+        w.players[teammate].ship.bounty = 20;
+        w.kill(enemy, pilot as u16);
+        assert_eq!(w.players[pilot].points, 37);
+        assert_eq!(w.players[pilot].ship.bounty, 5);
+        w.kill(enemy, pilot as u16);
+        w.kill(teammate, pilot as u16);
+        w.kill(pilot, pilot as u16);
+        assert_eq!(w.players[pilot].points, 37);
+        let mut normal = world();
+        let enemy = normal.add_player(ShipKind::Javelin, 1) as usize;
+        normal.players[enemy].ship.bounty = 37;
+        normal.kill(enemy, 0);
+        assert_eq!(normal.players[0].points, 0);
+    }
+
+    #[test]
+    fn sniper_negative_powerups_are_noops_and_glue_replaces_timer() {
+        let mut w = World::new(TileMap::empty());
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        w.step(&[]);
+        let original = w.players[id].ship;
+        for prize in [Prize::Warp, Prize::Super, Prize::Shields] {
+            w.take_prize(id, -(prize as i32));
+        }
+        assert_eq!(w.players[id].ship.energy, original.energy);
+        assert_eq!(w.players[id].ship.bounty, 0);
+        assert_eq!(w.players[id].ship.super_ticks, 0);
+        assert_eq!(w.players[id].ship.shield_ticks, 0);
+        w.take_prize(id, Prize::Shields as i32);
+        assert_eq!(w.players[id].ship.shield_ticks, 4101);
+        w.players[id].ship.vx = 100;
+        w.players[id].ship.vy = -200;
+        w.take_prize(id, -(Prize::EngineShutdown as i32));
+        assert_eq!(w.players[id].ship.shutdown_ticks, 3000);
+        assert_eq!((w.players[id].ship.vx, w.players[id].ship.vy), (0, 0));
+        assert_eq!(w.players[id].ship.bounty, 1);
+        w.take_prize(id, Prize::EngineShutdown as i32);
+        assert_eq!(w.players[id].ship.shutdown_ticks, 1000);
+        assert_eq!(w.players[id].ship.bounty, 2);
+    }
+
+    #[test]
+    fn sniper_safe_timeout_resets_when_leaving_safety() {
+        let mut w = World::new(TileMap::empty());
+        w.arena.sniper_1996 = true;
+        w.arena.sniper_safe_limit = 3;
+        let id = w.add_player(ShipKind::Warbird, 0) as usize;
+        w.players[id].in_game = true;
+        w.players[id].ship.safe = true;
+        w.sniper_safe_timeout();
+        w.sniper_safe_timeout();
+        assert_eq!(w.players[id].sniper_safe_ticks, 2);
+        w.players[id].ship.safe = false;
+        w.sniper_safe_timeout();
+        assert_eq!(w.players[id].sniper_safe_ticks, 0);
+        w.players[id].ship.safe = true;
+        for _ in 0..3 {
+            w.sniper_safe_timeout();
+        }
+        assert!(w.players[id].sniper_safe_expired);
+        assert!(w.players[id].spectating);
+    }
+
+    #[test]
+    fn sniper_ship_slots_do_not_leak_into_normal_arenas() {
+        let mut w = World::new(TileMap::empty());
+        assert!(w.allows_ship(ShipKind::Shark));
+        w.apply_cfg(&crate::cfg::Cfg::parse("[Sniper]\nEnabled=1\n"));
+        assert!(w.allows_ship(ShipKind::Leviathan));
+        assert!(!w.allows_ship(ShipKind::Terrier));
+        let id = w.add_player(ShipKind::Shark, 0);
+        assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
+        w.change_ship(id, ShipKind::Shark);
+        assert_eq!(w.players[id as usize].kind, ShipKind::Warbird);
+        w.apply_cfg(&crate::cfg::Cfg::parse(
+            "[Sniper]\nEnabled=1\nEnableFifthShip=1\n[Terrier]\nInitialEnergy=1000\n",
+        ));
+        assert!(w.allows_ship(ShipKind::Terrier));
+        assert!(!w.allows_ship(ShipKind::Weasel));
+        w.apply_cfg(&crate::cfg::Cfg::parse(""));
+        assert!(w.allows_ship(ShipKind::Shark));
     }
 
     #[test]
@@ -1861,6 +2200,18 @@ mod tests {
     }
 
     #[test]
+    fn original_sniper_safe_tile_blocks_firing() {
+        let mut w = world();
+        w.arena.sniper_1996 = true;
+        w.map.sniper_safe_tiles = true;
+        let (x, y) = (w.players[0].ship.x, w.players[0].ship.y);
+        w.map.set(x / UNITS_PER_TILE, y / UNITS_PER_TILE, 152);
+        w.step(&[press(|i| i.bullet = true)]);
+        assert!(w.players[0].ship.safe);
+        assert!(w.weapons.list.is_empty());
+    }
+
+    #[test]
     fn warp_needs_full_energy_portal_does_not() {
         let mut w = world();
         let warp = press(|i| i.warp = true);
@@ -2137,6 +2488,44 @@ mod tests {
         w.players[0].ship.vy = 0;
         w.kill(0, 0);
         assert!(w.greens.list.is_empty());
+    }
+
+    #[test]
+    fn sniper_moving_enemy_drops_a_tile_aligned_bonus() {
+        let mut w = world();
+        w.apply_cfg(&crate::cfg::Cfg::parse(include_str!(
+            "../../../assets/ships/sniper.conf"
+        )));
+        let enemy = w.add_player(ShipKind::Javelin, 1) as usize;
+        let (x, y) = (500 * UNITS_PER_TILE + 3456, 520 * UNITS_PER_TILE + 7890);
+        w.players[enemy].ship.x = x;
+        w.players[enemy].ship.y = y;
+        w.players[enemy].ship.vx = 300;
+        w.kill(enemy, 0);
+        assert_eq!(w.greens.list.len(), 1);
+        let g = w.greens.list[0];
+        assert_eq!((g.x, g.y), (500, 520));
+        assert_eq!((g.px, g.py), (500 * UNITS_PER_TILE, 520 * UNITS_PER_TILE));
+        assert_eq!(g.remaining_ticks, 800);
+        assert_eq!(g.age_ticks, 0);
+        assert!(g.prize_id > 0);
+        w.greens.tick(&[], &w.arena, &w.map, 1);
+        assert_eq!(w.greens.list[0].age_ticks, 1);
+        w.kill(enemy, 0);
+        assert_eq!(
+            w.greens.list.len(),
+            1,
+            "no duplicate bonus on the same tile"
+        );
+        w.greens.list.clear();
+        w.map.set(500, 520, 1);
+        w.kill(enemy, 0);
+        assert!(w.greens.list.is_empty(), "no bonus on an occupied tile");
+        w.map.set(500, 520, 0);
+        w.players[enemy].ship.vx = 0;
+        w.players[enemy].ship.vy = 0;
+        w.kill(enemy, 0);
+        assert!(w.greens.list.is_empty(), "stationary ship drops nothing");
     }
 
     #[test]

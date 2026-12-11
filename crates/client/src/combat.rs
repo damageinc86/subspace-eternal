@@ -492,12 +492,24 @@ pub fn draw_bricks(game: &Game, art: &Art, tex: &[Texture2D], cam: (f32, f32)) {
 }
 
 /// Greens on the map (animated; death greens where the ship died).
-pub fn draw_greens(game: &Game, art: &Art, tex: &[Texture2D], cam: (f32, f32)) {
+pub fn draw_greens(
+    game: &Game,
+    art: &Art,
+    tex: &[Texture2D],
+    cam: (f32, f32),
+    sniper_bonus: Option<&Texture2D>,
+) {
     let sheet = art.effect(Effect::Prizes);
     let frame = animation_frame(game.tick, 10, 100);
     for g in &game.world.greens.list {
         let (sx, sy) = to_screen(cam, (g.px / 1000) as f32, (g.py / 1000) as f32);
-        draw_sub(&tex[eidx(Effect::Prizes)], sx, sy, sheet.frame_rect(frame));
+        if let Some(bonus) = sniper_bonus.filter(|_| game.world.arena.sniper_1996) {
+            // Original executable 0x412b20: (age_ticks / 12) % 10.
+            let frame = (g.age_ticks / 12) % 10;
+            draw_sub(bonus, sx, sy, (frame * 16, 0, 16, 16));
+        } else {
+            draw_sub(&tex[eidx(Effect::Prizes)], sx, sy, sheet.frame_rect(frame));
+        }
     }
 }
 

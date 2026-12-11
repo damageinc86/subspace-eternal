@@ -37,7 +37,9 @@ fn sheet_path(dir: &Path) -> Option<PathBuf> {
         .filter(|p| {
             p.is_file()
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.eq_ignore_ascii_case("ships.bm2") || n.eq_ignore_ascii_case("ships.bmp")
+                    n.eq_ignore_ascii_case("ships.bm2")
+                        || n.eq_ignore_ascii_case("ships.bmp")
+                        || n.eq_ignore_ascii_case("sniper.bmp")
                 })
         })
         .collect();
@@ -56,6 +58,8 @@ fn ship_count(w: u32, h: u32) -> Option<u32> {
     }
     let frame = w / 10;
     match h {
+        h if h == frame * 16 => Some(4),
+        h if h == frame * 20 => Some(5),
         h if h == frame * 32 => Some(8),
         h if h == frame * 36 => Some(9),
         _ => None,
@@ -82,6 +86,25 @@ impl Sheet {
         let width = self.image.width;
         let split = (width * frame * 32 * 4) as usize;
         let mut pixels = self.image.pixels;
+        if self.count < 8 {
+            // Keep the normal eight-slot renderer layout. Preserve the other
+            // slots from the current artwork, resampling only those slots.
+            let rows = self.count * 4;
+            let mut tail = Rgba::new(width, frame * (32 - rows));
+            for y in 0..tail.height {
+                for x in 0..width {
+                    tail.put(
+                        x,
+                        y,
+                        art.ships.get(
+                            x * art.ships.width / width,
+                            (rows * art.ships.height / 32) + y * art.ships.height / (frame * 32),
+                        ),
+                    );
+                }
+            }
+            pixels.extend(tail.pixels);
+        }
         art.nightwasp = if self.count == 9 {
             Rgba {
                 width,
@@ -128,6 +151,25 @@ pub struct Picker {
 }
 
 impl Picker {
+    /// Arena-local Sniper sheet. Does not modify the global selection file.
+    pub fn apply_sniper(art: &mut Art, fallback: &Rgba) -> bool {
+        let sheet = folders(&folder())
+            .into_iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Sniper"))
+            })
+            .and_then(|p| Sheet::load(&p))
+            .filter(|s| s.count == 4 || s.count == 5);
+        if let Some(sheet) = sheet {
+            sheet.apply(art, fallback);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn restore(art: &mut Art, fallback: &Rgba) {
         if let Ok(name) = std::fs::read_to_string(selection_file()) {
             if let Some(dir) = folders(&folder())
@@ -166,7 +208,7 @@ impl Picker {
         self.status = if self.dirs.is_empty() {
             "Add folders containing ships.bmp or ships.bm2.".into()
         } else if self.preview.is_none() {
-            "Invalid sheet: expected 10 columns, 32 or 36 rows.".into()
+            "Invalid sheet: expected 10 columns, 16/20/32/36 rows.".into()
         } else {
             "Hover a ship to rotate. Select Set to apply.".into()
         };
@@ -341,7 +383,11 @@ impl Picker {
                         ..Default::default()
                     },
                 );
-                let name = names[i as usize];
+                let name = if *count == 5 && i == 4 {
+                    "Ship 5"
+                } else {
+                    names[i as usize]
+                };
                 text(
                     name,
                     cx + (84.0 - name.len() as f32 * 8.0) / 2.0,
@@ -362,7 +408,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn five_strip_sheet_keeps_every_original_pixel() {
+        let mut art = Art::load_from(&[], &[]);
+        let fallback = art.nightwasp.clone();
+        let mut image = Rgba::new(320, 640);
+        for i in 0..5 {
+            image.put(0, i * 128, [i as u8 + 1, 20, 30, 255]);
+        }
+        let original = image.pixels.clone();
+        Sheet {
+            image,
+            count: 5,
+            path: PathBuf::from("sniper.bmp"),
+        }
+        .apply(&mut art, &fallback);
+        assert_eq!((art.ships.width, art.ships.height), (320, 1024));
+        assert_eq!(&art.ships.pixels[..original.len()], original.as_slice());
+        assert_eq!((art.nightwasp.width, art.nightwasp.height), (320, 128));
+    }
+
+    #[test]
     fn legacy_and_extended_sheet_geometry() {
+        assert_eq!(ship_count(320, 512), Some(4));
+        assert_eq!(ship_count(320, 640), Some(5));
         assert_eq!(ship_count(360, 1152), Some(8));
         assert_eq!(ship_count(360, 1296), Some(9));
         assert_eq!(ship_count(400, 1280), Some(8));

@@ -1,8 +1,8 @@
 //! The arena builder's first window, in the hangar (owner, 2026-12-09):
 //! choose a game mode, a folder of settings files and a file that fits the
 //! mode (incompatible ones show why, and can be copied into a compatible
-//! one), a map folder and a map; then "Edit the arena settings of this map
-//! with this mode and settings file?" Yes goes into the map. "Open/edit
+//! one), a map folder and a map; the inline arena-specific settings question
+//! has Yes / No choices. Yes goes into the map. "Open/edit
 //! existing .arena pack" lists the packs in `arenas\`. The window grows with
 //! the screen, and the mouse wheel scrolls any column (owner: every list in
 //! every menu scrolls with the wheel).
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 const ROW_H: f32 = 14.0;
 const TOP: f32 = 28.0;
-const EDIT: &str = "[ Edit the arena settings of this map with this mode and settings file? ]";
+const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
 const SHARES: [f32; 5] = [0.17, 0.14, 0.33, 0.15, 0.21];
@@ -56,7 +56,7 @@ pub enum Column {
     Sets,
     Folders,
     Maps,
-    /// The two buttons at the bottom.
+    /// The inline Yes / No choices and the open-pack button.
     Buttons,
 }
 
@@ -78,10 +78,6 @@ pub enum Page {
         set: usize,
         text: String,
     },
-    /// "Edit the arena settings...?" Yes / No.
-    Confirm {
-        yes: bool,
-    },
     /// The packs in `arenas\`.
     Packs {
         pick: usize,
@@ -97,7 +93,6 @@ pub enum Hit {
     Copy(usize),
     Folder(usize),
     Map(usize),
-    Edit,
     OpenPack,
     /// Yes (0) / No (1).
     Choice(usize),
@@ -282,7 +277,22 @@ impl Picker {
 
     /// Where the column lists end (the buttons follow).
     fn list_bottom(&self) -> f32 {
-        self.size.1 - 102.0
+        self.size.1 - 60.0 - (self.question_rows().len() + 2) as f32 * ROW_H
+    }
+
+    /// The selected names are shown in the question, without another page.
+    fn question_rows(&self) -> Vec<String> {
+        let question = if self.ready() {
+            let set = &self.sets[self.set.expect("ready settings")];
+            let map = self.maps()[self.map.expect("ready map")];
+            format!(
+                "[ Edit the arena-specific portion of {} settings file with {} game mode, in the {} map? ]",
+                set.file_name, self.modes[self.mode].name, map.file
+            )
+        } else {
+            EDIT_WAIT.to_owned()
+        };
+        wrap(&question, self.wide().max(1))
     }
 
     /// Rows a column shows below its title.
@@ -530,7 +540,8 @@ impl Picker {
     /// The choosable lines of `column`, as hits.
     fn column_hits(&self, column: Column) -> Vec<Hit> {
         match column {
-            Column::Buttons => vec![Hit::Edit, Hit::OpenPack],
+            Column::Buttons if self.ready() => vec![Hit::Choice(0), Hit::Choice(1), Hit::OpenPack],
+            Column::Buttons => vec![Hit::OpenPack],
             c => self.items(c).into_iter().filter_map(|it| it.2).collect(),
         }
     }
@@ -719,17 +730,9 @@ impl Picker {
                         crate::freeze_log::event(format_args!("arena builder: map {}", m.file));
                         self.map = Some(i);
                         self.cursor[4] = i;
+                        self.cursor[5] = 0;
                         self.focus(Column::Buttons);
                     }
-                }
-            }
-            Hit::Edit => {
-                if self.ready() {
-                    self.page = Page::Confirm { yes: true };
-                } else {
-                    self.status = Some(
-                        "Choose a game mode, a settings file that fits it, and a map first.".into(),
-                    );
                 }
             }
             Hit::OpenPack => {
@@ -741,15 +744,13 @@ impl Picker {
                     self.page = Page::Packs { pick: 0 };
                 }
             }
-            Hit::Choice(c) => match &self.page {
-                Page::Confirm { .. } if c == 0 => {
-                    if let Some(s) = self.start() {
-                        return Some(PickerResult::Launch(Box::new(s)));
-                    }
+            Hit::Choice(0) if self.page == Page::Main && self.ready() => {
+                if let Some(s) = self.start() {
+                    return Some(PickerResult::Launch(Box::new(s)));
                 }
-                Page::Confirm { .. } => self.page = Page::Main,
-                _ => {}
-            },
+            }
+            Hit::Choice(1) if self.page == Page::Main => self.focus(Column::Maps),
+            Hit::Choice(_) => {}
             Hit::Pack(i) => {
                 let e = self.packs.get(i)?;
                 if let Some(p) = &e.problem {
@@ -790,17 +791,6 @@ impl Picker {
                 }
                 return None;
             }
-            Page::Confirm { yes } => {
-                match key {
-                    EditorKey::Left | EditorKey::Right => self.page = Page::Confirm { yes: !yes },
-                    EditorKey::Enter => {
-                        return self.choose(Hit::Choice(if yes { 0 } else { 1 }));
-                    }
-                    EditorKey::Back => self.page = Page::Main,
-                    _ => {}
-                }
-                return None;
-            }
             Page::Packs { pick } => {
                 let v = self.visible_rows();
                 match key {
@@ -834,6 +824,15 @@ impl Picker {
             EditorKey::Down => {
                 self.cursor[at] = (self.cursor[at] + 1).min(n.saturating_sub(1));
                 self.follow(self.column);
+            }
+            EditorKey::Left | EditorKey::Right
+                if self.column == Column::Buttons && self.ready() =>
+            {
+                self.cursor[at] = if key == EditorKey::Right {
+                    (self.cursor[at] + 1) % n
+                } else {
+                    (self.cursor[at] + n - 1) % n
+                };
             }
             EditorKey::Tab | EditorKey::Right => self.focus(ORDER[(at + 1) % ORDER.len()]),
             EditorKey::Left => self.focus(ORDER[(at + ORDER.len() - 1) % ORDER.len()]),
@@ -941,7 +940,6 @@ impl Picker {
     pub fn help_line(&self) -> String {
         match &self.page {
             Page::Name { .. } => "Type the new file's name, then Enter. Esc cancels.".into(),
-            Page::Confirm { .. } => "Left/Right: Yes or No, then Enter.".into(),
             Page::Packs { .. } => {
                 "Up/Down or the mouse wheel, Enter opens the arena. Esc goes back.".into()
             }
@@ -955,7 +953,7 @@ impl Picker {
                 }
                 Column::Folders => "Choose a map folder (add your own in the maps folder).",
                 Column::Maps => "Choose a map.",
-                Column::Buttons => "Left/Right/Tab: columns and buttons. Enter chooses.",
+                Column::Buttons => "Click Yes to edit, or No to change your selections. Enter chooses.",
             }
             .into(),
         }
@@ -1031,44 +1029,6 @@ impl Picker {
                 });
                 v
             }
-            Page::Confirm { yes } => {
-                let (Some(s), Some(m)) = (self.start(), self.modes.get(self.mode)) else {
-                    return Vec::new();
-                };
-                let mut v: Vec<Line> = wrap(
-                    &format!(
-                        "Edit the arena settings of map {} with game mode {} and settings file {}?",
-                        s.from[1],
-                        m.name,
-                        self.set.map_or("", |i| self.sets[i].name.as_str())
-                    ),
-                    wide,
-                )
-                .into_iter()
-                .enumerate()
-                .map(|(i, l)| line(8.0, TOP + i as f32 * ROW_H, l, TextColour::White))
-                .collect();
-                let y = TOP + (v.len() + 1) as f32 * ROW_H;
-                for (i, (label, x)) in [("[ Yes ]", 8.0), ("[ No ]", 80.0)].into_iter().enumerate()
-                {
-                    let on = (i == 0) == *yes;
-                    v.push(Line {
-                        highlight: on.then_some(label.len() as f32 * 8.0),
-                        hit: Some(Hit::Choice(i)),
-                        ..line(
-                            x,
-                            y,
-                            label,
-                            if on {
-                                TextColour::Yellow
-                            } else {
-                                TextColour::Green
-                            },
-                        )
-                    });
-                }
-                v
-            }
             Page::Packs { pick } => {
                 let items = self
                     .packs
@@ -1120,27 +1080,51 @@ impl Picker {
                         && self.column_hits(Column::Buttons).get(self.cursor[5]) == Some(&h)
                 };
                 let ready = self.ready();
-                v.push(Line {
-                    highlight: on(Hit::Edit).then_some(EDIT.len() as f32 * 8.0),
-                    hit: Some(Hit::Edit),
-                    dim: !ready,
-                    ..line(
+                let question = self.question_rows();
+                for (i, label) in question.iter().enumerate() {
+                    v.push(line(
                         8.0,
-                        bottom,
-                        fit(EDIT, wide),
-                        if ready {
-                            TextColour::Yellow
-                        } else {
-                            TextColour::Green
-                        },
-                    )
-                });
+                        bottom + i as f32 * ROW_H,
+                        label,
+                        TextColour::White,
+                    ));
+                }
+                let mut choices_y = bottom + question.len() as f32 * ROW_H;
+                let mut choices_x = 8.0;
+                if ready {
+                    let last_len = question.last().map_or(0, |s| s.chars().count());
+                    if last_len + 18 <= wide {
+                        choices_x += (last_len + 2) as f32 * 8.0;
+                        choices_y -= ROW_H;
+                    }
+                    for (i, (label, x)) in [("[ Yes ]", choices_x), ("[ No ]", choices_x + 72.0)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let hit = Hit::Choice(i);
+                        let selected = on(hit);
+                        v.push(Line {
+                            highlight: selected.then_some(label.len() as f32 * 8.0),
+                            hit: Some(hit),
+                            ..line(
+                                x,
+                                choices_y,
+                                label,
+                                if selected {
+                                    TextColour::Yellow
+                                } else {
+                                    TextColour::Green
+                                },
+                            )
+                        });
+                    }
+                }
                 v.push(Line {
                     highlight: on(Hit::OpenPack).then_some(OPEN.len() as f32 * 8.0),
                     hit: Some(Hit::OpenPack),
                     ..line(
                         8.0,
-                        bottom + ROW_H,
+                        choices_y + ROW_H,
                         OPEN,
                         if on(Hit::OpenPack) {
                             TextColour::Yellow
@@ -1316,12 +1300,21 @@ mod tests {
         assert!(!p.ready());
         p.choose(Hit::Map(0));
         assert!(p.ready());
-        assert!(p
-            .lines()
+        assert_eq!(p.page, Page::Main);
+        let lines = p.lines();
+        let question = p.question_rows().join(" ");
+        assert!(question.contains("Edit the arena-specific portion of tw.conf settings file"));
+        assert!(question.contains("VIE turf game mode, in the a.lvl map?"));
+        let yes = lines
             .iter()
-            .any(|l| l.text.contains("Edit the arena settings of this map")
-                && l.colour == TextColour::Yellow));
-        assert!(p.choose(Hit::Edit).is_none(), "asks Yes / No first");
+            .find(|l| l.hit == Some(Hit::Choice(0)))
+            .unwrap();
+        assert_eq!(yes.colour, TextColour::Yellow);
+        assert_eq!(p.hit_local(yes.x + 2.0, yes.y + 2.0), Some(Hit::Choice(0)));
+        assert!(p.choose(Hit::Choice(1)).is_none());
+        assert_eq!(p.page, Page::Main);
+        assert!(p.ready());
+        p.choose(Hit::Map(0));
         let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
             panic!("Yes launches")
         };
@@ -1341,7 +1334,6 @@ mod tests {
         p.choose(Hit::Set(set(&p, "Built-in", "Trench Wars")));
         p.choose(Hit::Folder(0));
         p.choose(Hit::Map(1));
-        p.choose(Hit::Edit);
         let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
             panic!()
         };

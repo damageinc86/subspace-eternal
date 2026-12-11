@@ -554,6 +554,10 @@ async fn main() {
     }
     let mut banner = banner::Picker::load();
     let mut shipset = shipset::Picker::default();
+    // Keep the player's normal shipset outside the Sniper arena.
+    let mut sniper_art_backup: Option<(art::Rgba, art::Rgba, art::Source)> = None;
+    let mut sniper_art_checked = false;
+    let mut sniper_bonus_tex: Option<Texture2D> = None;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
@@ -588,6 +592,46 @@ async fn main() {
 
     loop {
         let frame_started = std::time::Instant::now();
+        let wants_sniper_art = matches!(screen, Screen::Playing) && game.world.arena.sniper_1996;
+        if wants_sniper_art && !sniper_art_checked {
+            sniper_art_checked = true;
+            let bonus_path = bot_files::program_dir().join("shipsets/Sniper/prizes.bmp");
+            sniper_bonus_tex = art::sniper_bonus_sheet(&bonus_path).map(|img| texture(&img));
+            if sniper_bonus_tex.is_none() {
+                game.bot_notices.push(
+                    "Sniper: original bonus artwork missing or invalid; add shipsets/Sniper/prizes.bmp."
+                        .into(),
+                );
+            }
+            let backup = (
+                art.ships.clone(),
+                art.nightwasp.clone(),
+                art.ships_source.clone(),
+            );
+            if shipset::Picker::apply_sniper(&mut art, &default_nightwasp) {
+                sniper_art_backup = Some(backup);
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+            } else {
+                game.bot_notices.push(
+                    "Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp."
+                        .into(),
+                );
+            }
+        } else if !wants_sniper_art && sniper_art_checked {
+            sniper_art_checked = false;
+            sniper_bonus_tex = None;
+            if let Some((ships, nightwasp, source)) = sniper_art_backup.take() {
+                art.ships = ships;
+                art.nightwasp = nightwasp;
+                art.ships_source = source;
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+                if let Screen::Hangar(h) = &mut screen {
+                    h.refresh_shipset(&art);
+                }
+            }
+        }
         freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
         view::set(
@@ -1341,6 +1385,9 @@ async fn main() {
         // Leaving the editor's arena (Quit, the hangar, another zone) asks
         // first about unsaved changes; the panel's answer comes back below.
         let mut chosen = chosen;
+        if game.world.arena.sniper_1996 && game.player().sniper_safe_expired {
+            chosen = Some(ui::Action::ReturnToHangar);
+        }
         if let Some(ed) = &mut ship_editor {
             let leaving = matches!(
                 chosen,
@@ -1431,6 +1478,10 @@ async fn main() {
                         ed.host().revert(&mut game);
                     }
                     chosen = Some(editor_leave.take().unwrap_or(ui::Action::ReturnToHangar));
+                } else if ed.panel().prompt.is_none() && !ed.panel().leave_after_save_as {
+                    // Cancelling a pending save/exit keeps flying; never reuse
+                    // that stale destination when the player later exits.
+                    editor_leave = None;
                 }
             }
         }
@@ -1742,7 +1793,7 @@ async fn main() {
         }
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
-        combat::draw_greens(&game, &art, &effect_tex, cam);
+        combat::draw_greens(&game, &art, &effect_tex, cam, sniper_bonus_tex.as_ref());
         lighting.glow(&lights, light_strength, |x, y| to_screen(cam, x, y));
         effects.draw_exhaust(&art, &effect_tex, cam);
         effects.draw(&game, &art, &effect_tex, cam, false);
@@ -2121,7 +2172,23 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if ed.prompt.is_some() {
+    if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
+        let hit = if pressed(KeyCode::Y) {
+            Some(Hit::OverwriteYes)
+        } else if pressed(KeyCode::N)
+            || pressed(KeyCode::Escape)
+            || pressed(KeyCode::Enter)
+            || pressed(KeyCode::KpEnter)
+        {
+            Some(Hit::OverwriteNo)
+        } else {
+            None
+        };
+        while get_char_pressed().is_some() {}
+        if let Some(hit) = hit {
+            return panel::apply(ed, game, hit);
+        }
+    } else if ed.prompt.is_some() {
         let action = panel::prompt_keys(
             ed,
             game,
@@ -2163,7 +2230,16 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
     if inside && is_mouse_button_pressed(MouseButton::Left) {
         match layout.hit(ed, mx, my) {
             Some(hit) => return panel::apply(ed, game, hit),
-            None if ed.prompt.is_none() => ed.typing = None,
+            None if ed.prompt.is_none() => {
+                if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
+                    let (px, py, pw, ph) = layout.prompt();
+                    if !(px..px + pw).contains(&mx) || !(py..py + ph).contains(&my) {
+                        return panel::type_keys(ed, game, &[], false, false, true);
+                    }
+                    return PanelAction::None;
+                }
+                ed.typing = None;
+            }
             None => {}
         }
     }
@@ -2399,8 +2475,18 @@ fn bot_editor_keys(
     if ctrl && pressed(KeyCode::S) {
         todo = vec![EditorKey::Save];
     }
+    let mut results = Vec::new();
+    let (mx, my) = view::ui_mouse();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        results.push(ed.click(mx, my, false));
+    } else if is_mouse_button_pressed(MouseButton::Right) {
+        results.push(ed.click(mx, my, true));
+    }
     for key in todo {
-        match ed.handle(key) {
+        results.push(ed.handle(key));
+    }
+    for result in results {
+        match result {
             EditorResult::Close => {
                 *library = bot_files::library().0;
                 return true;
@@ -2409,16 +2495,19 @@ fn bot_editor_keys(
                 let mut done = Vec::new();
                 let mut error = None;
                 for i in which {
-                    // A renamed set: its old file goes, so it isn't listed twice.
-                    if let Some(old) = ed.old_file(i) {
-                        let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
-                    }
+                    // Write the replacement before removing the old file.
                     match bot_files::save_set(&ed.sets[i]) {
-                        Ok(()) => done.push(i),
+                        Ok(()) => {
+                            if let Some(old) = ed.old_file(i) {
+                                let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
+                            }
+                            done.push(i);
+                        }
                         Err(e) => error = Some(e),
                     }
                 }
                 ed.saved(&done);
+                *library = bot_files::library().0;
                 if let Some(e) = error {
                     ed.set_status(e);
                 }
@@ -3358,8 +3447,18 @@ fn draw_others(
         }
         // Around the view's centre (ours, or the watched player's).
         let view = game.view_ship();
-        let x = cx + (p.ship.x - view.x) as f32 / 1000.0;
-        let y = cy + (p.ship.y - view.y) as f32 / 1000.0;
+        let (gx, gy) = if game.world.arena.sniper_1996
+            && p.frequency != me.frequency
+            && p.ship.status & sim::ship::flags::GHOST != 0
+            && view.status & sim::ship::flags::XRADAR == 0
+            && p.explosion_ticks == 0
+        {
+            p.ship.ghost_offset
+        } else {
+            (0, 0)
+        };
+        let x = cx + (p.ship.x - view.x) as f32 / 1000.0 + f32::from(gx);
+        let y = cy + (p.ship.y - view.y) as f32 / 1000.0 + f32::from(gy);
         if x < -size || y < -size || x > vw + size || y > vh + size {
             continue;
         }
@@ -3642,10 +3741,11 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
+        assert_eq!(find_zone(&zones, "sniper"), Some(2));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -3690,12 +3790,12 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench"]);
+        assert_eq!(names, ["svs", "trench", "sniper-1996"]);
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true],
-            "the built-in zones always stay"
+            [false, false, true, true],
+            "the original built-in zones always stay; Sniper is removable"
         );
     }
 
@@ -3704,7 +3804,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names, ["svs", "trench", "aaa"]);
+        assert_eq!(names, ["svs", "trench", "aaa", "sniper-1996"]);
         let c = zones[2].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
         let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);

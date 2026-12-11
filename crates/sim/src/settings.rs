@@ -395,6 +395,13 @@ impl SpawnArea {
 /// Arena-wide settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaSettings {
+    /// Opt-in historical Sniper rules; other arenas keep Continuum behavior.
+    pub sniper_1996: bool,
+    /// Slot 5 is artwork-only unless explicitly enabled with a settings section.
+    pub sniper_fifth_ship: bool,
+    pub sniper_ghost_energy: u16,
+    pub sniper_damage_loss_factor: u16,
+    pub sniper_safe_limit: u32,
     /// `Misc:BounceFactor`: on hitting a wall, velocity is multiplied by
     /// `16 / BounceFactor` (16 = no speed lost; higher = less bouncy).
     /// 0 is treated as 16. Signed, as in the original: a negative value
@@ -721,7 +728,13 @@ impl ArenaWeapons {
             upgrade_virtual: i("Prize", "UpgradeVirtual"),
             prize_min_exist: i("Prize", "PrizeMinExist"),
             prize_max_exist: i("Prize", "PrizeMaxExist"),
-            death_prize_time: i("Prize", "DeathPrizeTime"),
+            death_prize_time: if cfg.number("Sniper", "Enabled") == Some(1) {
+                cfg.number("Prize", "DeathPrizeTime")
+                    .unwrap_or(800)
+                    .clamp(0, i16::MAX as i64) as i16
+            } else {
+                i("Prize", "DeathPrizeTime")
+            },
             use_teamkill_prize: i("Prize", "UseTeamkillPrize") != 0,
             teamkill_prize: i("Prize", "TeamkillPrize"),
         }
@@ -737,6 +750,18 @@ impl ArenaSettings {
             radius: cfg.u16("Spawn", &format!("Team{t}-Radius")),
         };
         Self {
+            sniper_1996: cfg.number("Sniper", "Enabled").unwrap_or(0) == 1,
+            sniper_fifth_ship: cfg.number("Sniper", "EnableFifthShip").unwrap_or(0) == 1
+                && cfg.has_section("Terrier"),
+            sniper_ghost_energy: cfg
+                .number("Sniper", "GhostEnergy")
+                .unwrap_or(500)
+                .clamp(0, 65535) as u16,
+            sniper_damage_loss_factor: cfg
+                .number("Sniper", "DamageLossFactor")
+                .unwrap_or(8)
+                .clamp(0, 65535) as u16,
+            sniper_safe_limit: cfg.number("Misc", "SafetyLimit").unwrap_or(720000).max(0) as u32,
             bounce_factor: cfg.i16("Misc", "BounceFactor"),
             enter_delay: cfg.i16("Kill", "EnterDelay"),
             engine_shutdown_time: cfg.i16("Prize", "EngineShutdownTime"),

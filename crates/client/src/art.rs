@@ -638,6 +638,16 @@ fn graphics_folders() -> Vec<PathBuf> {
     v
 }
 
+/// Original Sniper resource 142 is ten 16x16 frames in a horizontal strip.
+pub fn sniper_bonus_sheet(path: &Path) -> Option<Rgba> {
+    let mut image = decode_file(path)?;
+    if (image.width, image.height) != (160, 16) {
+        return None;
+    }
+    image.black_to_transparent();
+    Some(image)
+}
+
 pub fn decode_file(path: &Path) -> Option<Rgba> {
     decode(&std::fs::read(path).ok()?)
 }

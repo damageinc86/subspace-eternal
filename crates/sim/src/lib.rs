@@ -39,6 +39,7 @@ pub mod region;
 pub mod rng;
 pub mod settings;
 pub mod ship;
+pub mod sniper;
 pub mod spawn;
 pub mod trig;
 pub mod weapon;
