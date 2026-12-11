@@ -3689,10 +3689,11 @@ mod tests {
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
+        assert_eq!(find_zone(&zones, "sniper"), Some(2));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -3737,12 +3738,12 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench"]);
+        assert_eq!(names, ["svs", "trench", "sniper-1996"]);
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true],
-            "the built-in zones always stay"
+            [false, false, true, true],
+            "the original built-in zones always stay; Sniper is removable"
         );
     }
 
@@ -3751,7 +3752,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names, ["svs", "trench", "aaa"]);
+        assert_eq!(names, ["svs", "trench", "aaa", "sniper-1996"]);
         let c = zones[2].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
         let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);
