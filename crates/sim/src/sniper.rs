@@ -26,7 +26,9 @@ pub fn downgrade(ship: &mut crate::ship::Ship, choice: u32, s: &crate::settings:
     fn remove(ship: &mut crate::ship::Ship, flag: u8) -> bool {
         if ship.capability & flag == 0 { return false; }
         ship.capability &= !flag;
-        ship.status &= !flag;
+        if matches!(flag, flags::STEALTH | flags::CLOAK | flags::XRADAR | flags::GHOST) {
+            ship.status &= !flag;
+        }
         true
     }
     let w = &s.weapons;
@@ -85,6 +87,29 @@ mod tests {
         assert_eq!([r.next(), r.next(), r.next()], [41, 18467, 6334]);
         assert_eq!(SniperRng(1).bullet_damage(0, 220000), 41000);
         assert_eq!(SniperRng(1).bullet_damage(2, 220000), 123000);
+    }
+    #[test]
+    fn ghost_draw_order() {
+        let mut rng = SniperRng(1);
+        assert_eq!(rng.ghost_refresh(), (41, -29, -2));
+    }
+    #[test]
+    fn losses_use_shared_floors_and_only_charge_bounty_on_change() {
+        let cfg = crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf"));
+        let settings = crate::settings::ShipSettings::from_cfg(&cfg, crate::settings::ShipKind::Warbird).unwrap();
+        let mut ship = crate::ship::Ship::spawn(&settings, 100, 100);
+        ship.bounty = 2;
+        assert_eq!(downgrade(&mut ship, 2, &settings), Some("Rotation speed decreased."));
+        assert_eq!(ship.rotation_rate, 160);
+        assert_eq!(ship.bounty, 1);
+        assert_eq!(downgrade(&mut ship, 2, &settings), None);
+        assert_eq!(ship.bounty, 1);
+        ship.capability |= crate::ship::flags::GHOST;
+        ship.status |= crate::ship::flags::GHOST;
+        assert_eq!(downgrade(&mut ship, 14, &settings), Some("Ghosting lost."));
+        assert_eq!(ship.capability & crate::ship::flags::GHOST, 0);
+        assert_eq!(ship.status & crate::ship::flags::GHOST, 0);
+        assert_eq!(ship.bounty, 0);
     }
     #[test]
     fn radial_damage() {
