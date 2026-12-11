@@ -1097,10 +1097,9 @@ impl Picker {
                         choices_x += (last_len + 2) as f32 * 8.0;
                         choices_y -= ROW_H;
                     }
-                    for (i, (label, x)) in
-                        [("[ Yes ]", choices_x), ("[ No ]", choices_x + 72.0)]
-                            .into_iter()
-                            .enumerate()
+                    for (i, (label, x)) in [("[ Yes ]", choices_x), ("[ No ]", choices_x + 72.0)]
+                        .into_iter()
+                        .enumerate()
                     {
                         let hit = Hit::Choice(i);
                         let selected = on(hit);
