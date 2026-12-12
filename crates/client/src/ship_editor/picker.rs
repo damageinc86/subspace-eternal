@@ -41,6 +41,7 @@ pub struct Picker {
     line: usize,
     /// Rows scrolled past (the mouse wheel, or following the chosen line).
     scroll: usize,
+    height: f32,
     problem: Option<String>,
 }
 
@@ -54,13 +55,30 @@ impl Picker {
             page: Page::Sets,
             line: 0,
             scroll: 0,
+            height: Self::MIN_HEIGHT,
             problem: None,
         }
     }
 
+    pub fn fit_screen(&mut self, ui_height: f32) {
+        let height = (ui_height * 0.85)
+            .floor()
+            .max(Self::MIN_HEIGHT)
+            .min(ui_height);
+        if height != self.height {
+            let selection_was_visible =
+                (self.scroll..self.scroll + self.visible_rows()).contains(&self.line);
+            self.height = height;
+            self.wheel(0);
+            if selection_was_visible {
+                self.follow();
+            }
+        }
+    }
+
     /// Rows that fit in the window.
-    pub fn visible_rows() -> usize {
-        ((Self::H - 30.0 - Self::ROWS_TOP) / Self::ROW_H) as usize
+    fn visible_rows(&self) -> usize {
+        ((self.height - 30.0 - Self::ROWS_TOP) / Self::ROW_H) as usize
     }
 
     /// The first row shown.
@@ -72,13 +90,13 @@ impl Picker {
     /// The mouse wheel: scroll `rows` (down when positive), within the list
     /// (owner, 2026-12-09: every list scrolls with the wheel).
     pub fn wheel(&mut self, rows: i32) {
-        let max = self.rows().len().saturating_sub(Self::visible_rows()) as i64;
+        let max = self.rows().len().saturating_sub(self.visible_rows()) as i64;
         self.scroll = (self.scroll as i64 + rows as i64).clamp(0, max) as usize;
     }
 
     /// Keep the chosen line in view.
     fn follow(&mut self) {
-        let v = Self::visible_rows();
+        let v = self.visible_rows().max(1);
         if self.line < self.scroll {
             self.scroll = self.line;
         } else if self.line >= self.scroll + v {
@@ -269,42 +287,43 @@ impl Picker {
         None
     }
 
-    pub const W: f32 = 420.0;
-    pub const H: f32 = 300.0;
-    pub const ROWS_TOP: f32 = 30.0;
-    pub const ROW_H: f32 = 14.0;
+    const W: f32 = 420.0;
+    const MIN_HEIGHT: f32 = 300.0;
+    const ROWS_TOP: f32 = 30.0;
+    const ROW_H: f32 = 14.0;
 
     /// The window's top-left corner on the UI layer.
-    pub fn origin() -> (f32, f32) {
+    fn origin(&self) -> (f32, f32) {
         (
             ((crate::view::ui_w() - Self::W) / 2.0).floor(),
-            ((crate::view::ui_h() - Self::H) / 2.0).floor().max(0.0),
+            ((crate::view::ui_h() - self.height) / 2.0).floor().max(0.0),
         )
     }
 
     /// The row under UI-layer point `(x, y)`.
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        let (ox, oy) = Self::origin();
+        let (ox, oy) = self.origin();
         let (x, y) = (x - ox, y - oy);
         if !(0.0..Self::W).contains(&x) || y < Self::ROWS_TOP {
             return None;
         }
         let i = ((y - Self::ROWS_TOP) / Self::ROW_H) as usize;
-        if i >= Self::visible_rows() {
+        if i >= self.visible_rows() {
             return None;
         }
         let i = i + self.scroll;
         (i < self.rows().len()).then_some(i)
     }
 
-    pub fn draw(&self, font: &BitmapFont) {
+    pub fn draw(&mut self, font: &BitmapFont) {
         use crate::ui::{self, TextColour};
         use macroquad::prelude::*;
-        let (ox, oy) = Self::origin();
+        self.fit_screen(crate::view::ui_h());
+        let (ox, oy) = self.origin();
         let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
-        draw_rectangle(ox + 3.0, oy + 3.0, Self::W, Self::H, BLACK);
+        draw_rectangle(ox + 3.0, oy + 3.0, Self::W, self.height, BLACK);
         ui::tube_frame(
-            Rect::new(ox, oy, Self::W, Self::H),
+            Rect::new(ox, oy, Self::W, self.height),
             Color::from_rgba(10, 25, 10, 255),
         );
         let title = self.title();
@@ -322,7 +341,7 @@ impl Picker {
             .iter()
             .enumerate()
             .skip(self.scroll)
-            .take(Self::visible_rows())
+            .take(self.visible_rows())
         {
             let y = Self::ROWS_TOP + (i - self.scroll) as f32 * Self::ROW_H;
             if r.selected {
@@ -366,8 +385,14 @@ impl Picker {
             Page::Name { .. } => "Enter: create and open   Esc: back",
             _ => "Enter or click: choose   Esc: back",
         };
-        draw_rectangle(ox + 3.0, oy + Self::H - 24.0, Self::W - 6.0, 1.0, line_c);
-        text(help, 12.0, Self::H - 18.0, TextColour::Green);
+        draw_rectangle(
+            ox + 3.0,
+            oy + self.height - 24.0,
+            Self::W - 6.0,
+            1.0,
+            line_c,
+        );
+        text(help, 12.0, self.height - 18.0, TextColour::Green);
     }
 }
 
@@ -393,7 +418,7 @@ mod tests {
     #[test]
     fn long_set_lists_scroll() {
         let d = scratch("scroll");
-        for i in 0..30 {
+        for i in 0..80 {
             std::fs::create_dir_all(d.join(format!("s{i:02}"))).unwrap();
             std::fs::write(
                 d.join(format!("s{i:02}")).join(format!("s{i:02}.conf")),
@@ -402,7 +427,9 @@ mod tests {
             .unwrap();
         }
         let mut p = Picker::new(&d);
-        let v = Picker::visible_rows();
+        p.fit_screen(720.0);
+        let v = p.visible_rows();
+        assert_eq!(v, 39);
         let n = p.rows().len();
         assert!(v < n, "more rows than fit");
         assert_eq!(p.first_visible(), 0);
@@ -412,11 +439,22 @@ mod tests {
         assert_eq!(p.first_visible(), 0, "stops at the top");
         p.wheel(500);
         assert_eq!(p.first_visible(), n - v, "stops at the end");
+        p.fit_screen(1080.0);
+        assert_eq!(p.visible_rows(), 61);
+        assert_eq!(
+            p.first_visible(),
+            n - p.visible_rows(),
+            "resize clamps the scroll"
+        );
+        p.fit_screen(720.0);
         p.wheel(-500);
-        for _ in 0..25 {
+        for _ in 0..50 {
             p.handle(EditorKey::Down);
         }
-        assert!(p.first_visible() + v > 25, "the chosen line stays in view");
+        assert!(p.first_visible() + v > 50, "the chosen line stays in view");
+        p.fit_screen(280.0);
+        assert_eq!(p.height, 280.0);
+        assert!((p.first_visible()..p.first_visible() + p.visible_rows()).contains(&p.line));
     }
 
     fn texts(p: &Picker) -> Vec<String> {

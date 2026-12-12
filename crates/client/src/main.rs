@@ -1146,7 +1146,7 @@ async fn main() {
                     if let Some(ed) = &bot_editor {
                         ed.draw(&menu.font);
                     }
-                    if let Some(p) = &ship_picker {
+                    if let Some(p) = &mut ship_picker {
                         p.draw(&menu.font);
                     }
                     if let Some(ed) = &mode_editor {
@@ -2444,6 +2444,7 @@ fn ship_picker_input(
 ) -> Option<ship_editor::picker::PickerResult> {
     use bot_editor::EditorKey;
     use options::KeyState;
+    p.fit_screen(view::ui_h());
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
     while let Some(c) = get_char_pressed() {
         p.type_char(c);
