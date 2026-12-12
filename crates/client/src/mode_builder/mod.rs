@@ -13,21 +13,7 @@ use std::path::{Path, PathBuf};
 /// The kinds of mode the builder makes.
 pub const KINDS: [&str; 1] = ["Base Duel"];
 
-/// How long the scan's bar shows (seconds).
-pub const SCAN_TIME: f64 = 0.5;
-
-/// Where the scan is.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScanState {
-    NotYet,
-    /// The bar is filling (the result is ready; it shows once the bar is
-    /// full).
-    Running {
-        started: f64,
-        result: Scan,
-    },
-    Done(Scan),
-}
+const BASE_DUEL: usize = 0;
 
 /// The Game mode builder's window.
 pub struct ModeBuilder {
@@ -42,7 +28,9 @@ pub struct ModeBuilder {
     pub folders: Vec<MapFolder>,
     pub folder: usize,
     pub map: Option<usize>,
-    pub scan: ScanState,
+    pub scan: Option<Scan>,
+    pub preview_declined: bool,
+    preview_requested: bool,
     pub status: Option<String>,
     /// Rows scrolled past: maps folders, maps, results, settings folders,
     /// settings files.
@@ -59,7 +47,7 @@ impl ModeBuilder {
     /// The window, with the map folders of the program folder `base`.
     pub fn new(base: &Path) -> ModeBuilder {
         ModeBuilder {
-            kind: 0,
+            kind: BASE_DUEL,
             sets: crate::arena_builder::picker::load_sets(&base.join("conf")),
             set_folder: 0,
             set: None,
@@ -67,7 +55,9 @@ impl ModeBuilder {
             folders: maps::folders(base),
             folder: 0,
             map: None,
-            scan: ScanState::NotYet,
+            scan: None,
+            preview_declined: false,
+            preview_requested: false,
             status: None,
             scroll: [0; 5],
             naming: None,
@@ -98,7 +88,7 @@ impl ModeBuilder {
             .collect()
     }
 
-    /// Choose settings file `i` (flown with the next scan).
+    /// Choose the settings file used when flying the preview.
     pub fn choose_set(&mut self, i: usize) {
         if let Some(s) = self.sets.get(i) {
             crate::freeze_log::event(format_args!(
@@ -113,19 +103,37 @@ impl ModeBuilder {
         }
     }
 
-    /// Choose map `map` of folder `folder` (a new scan is needed).
+    pub fn choose_folder(&mut self, folder: usize) {
+        if self.folder != folder && folder < self.folders.len() {
+            self.folder = folder;
+            self.map = None;
+            self.scroll[1] = 0;
+            self.clear_scan();
+        }
+    }
+
+    /// Choose a map and scan its regions for the selected mode.
     pub fn choose_map(&mut self, folder: usize, map: usize) {
-        let Some(m) = self.folders.get(folder).and_then(|f| f.maps.get(map)) else {
-            return;
-        };
-        if let Some(p) = &m.problem {
-            self.status = Some(format!("{}: {p}", m.name));
+        if self
+            .folders
+            .get(folder)
+            .and_then(|f| f.maps.get(map))
+            .is_none()
+        {
             return;
         }
-        crate::freeze_log::event(format_args!("mode builder map {}", m.file));
         self.folder = folder;
         self.map = Some(map);
-        self.scan = ScanState::NotYet;
+        self.clear_scan();
+        if self.kind == BASE_DUEL {
+            self.scan_base_duel_map();
+        }
+    }
+
+    fn clear_scan(&mut self) {
+        self.scan = None;
+        self.preview_declined = false;
+        self.preview_requested = false;
         self.saved = false;
         self.status = None;
         self.scroll[2] = 0;
@@ -136,10 +144,12 @@ impl ModeBuilder {
         self.folders.get(self.folder)?.maps.get(self.map?)
     }
 
-    /// Start scanning the chosen map at time `now` (seconds).
-    pub fn start_scan(&mut self, now: f64) {
-        let (Some(m), Some(_)) = (self.chosen(), self.set) else {
-            self.status = Some("Choose a settings file and a map first.".into());
+    fn scan_base_duel_map(&mut self) {
+        let Some(m) = self.chosen() else {
+            return;
+        };
+        if let Some(problem) = &m.problem {
+            self.status = Some(format!("{}: {problem}", m.name));
             return;
         };
         let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
@@ -156,41 +166,30 @@ impl ModeBuilder {
         for w in &result.warnings {
             crate::freeze_log::event(format_args!("mode builder scan warning: {w}"));
         }
-        self.scan = ScanState::Running {
-            started: now,
-            result,
-        };
-        self.saved = false;
-        self.status = None;
-        self.scroll[2] = 0;
+        self.scan = Some(result);
     }
 
-    /// The scan's progress, 0.0 to 1.0, at `now`.
-    pub fn progress(&self, now: f64) -> f32 {
-        match &self.scan {
-            ScanState::NotYet => 0.0,
-            ScanState::Running { started, .. } => {
-                ((now - started) / SCAN_TIME).clamp(0.0, 1.0) as f32
-            }
-            ScanState::Done(_) => 1.0,
+    pub fn request_preview(&mut self) {
+        if self.scan.is_none() {
+            self.status
+                .get_or_insert_with(|| "Choose a readable map first.".into());
+        } else if self.set.is_none() {
+            self.status = Some("Choose a settings file to fly the map.".into());
+        } else {
+            self.preview_requested = true;
+            self.status = None;
         }
     }
 
-    /// Once the scan's bar is full: the arena to fly (the map, the
-    /// built-in SVS settings, the scanned mode). Returned once.
-    pub fn update(&mut self, now: f64) -> Option<Start> {
-        let ScanState::Running { started, result } = &self.scan else {
-            return None;
-        };
-        if now - started < SCAN_TIME {
+    /// Get the requested flying preview once, using the selected settings.
+    pub fn take_preview(&mut self) -> Option<Start> {
+        if !std::mem::take(&mut self.preview_requested) {
             return None;
         }
-        self.scan = ScanState::Done(result.clone());
-        self.choosing = false;
         let m = self.chosen()?;
         let set = self.sets.get(self.set?)?;
         let name = self.default_name();
-        Some(Start {
+        let start = Start {
             mode_name: format!("{name}.mode"),
             mode_text: self.mode_text(&name)?,
             settings_name: set.file_name.clone(),
@@ -204,7 +203,9 @@ impl ModeBuilder {
                 format!("{}/{}", self.folders[self.folder].name, m.name),
                 name,
             ],
-        })
+        };
+        self.choosing = false;
+        Some(start)
     }
 
     /// "Base Duel - bdeg".
@@ -217,9 +218,7 @@ impl ModeBuilder {
 
     /// The scanned mode's file text, named `name`.
     pub fn mode_text(&self, name: &str) -> Option<String> {
-        let ScanState::Done(scan) = &self.scan else {
-            return None;
-        };
+        let scan = self.scan.as_ref()?;
         let m = self.chosen()?;
         let rules = modes::baseduel::BaseDuelRules {
             map: m.file.clone(),
@@ -232,7 +231,7 @@ impl ModeBuilder {
 
     /// Save the scanned mode as `name` in `library/modes` of `base`.
     pub fn save(&mut self, base: &Path, name: &str) -> Result<PathBuf, String> {
-        let ScanState::Done(scan) = &self.scan else {
+        let Some(scan) = &self.scan else {
             return Err("Scan a map first.".into());
         };
         if scan.bases.is_empty() {
@@ -267,7 +266,6 @@ mod tests {
     }
 
     fn pick(b: &mut ModeBuilder, folder: &str, map: &str) {
-        pick_set(b, "Built-in", "SVS");
         let f = b.folders.iter().position(|f| f.name == folder).unwrap();
         let m = b.folders[f]
             .maps
@@ -296,25 +294,26 @@ mod tests {
         assert!(b.set_folders().contains(&"bd".to_owned()));
         pick(&mut b, "bd", "bdeg");
         pick_set(&mut b, "bd", "bdeg");
-        b.start_scan(0.0);
-        let start = b.update(1.0).unwrap();
+        b.request_preview();
+        let start = b.take_preview().unwrap();
         assert_eq!(start.settings_name, "bdeg.conf");
         assert!(start.settings_text.contains("Team0-X=512"));
         assert!(!b.choosing, "the panel while flying");
     }
 
     #[test]
-    fn scan_needs_settings_and_a_map() {
+    fn selection_scans_before_settings_are_chosen() {
         let d = base("needs");
         let mut b = ModeBuilder::new(&d);
+        pick(&mut b, "bd", "bdeg");
+        assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         assert!(b.choosing);
-        let f = b.folders.iter().position(|f| f.name == "bd").unwrap();
-        b.choose_map(f, 0);
-        b.start_scan(0.0);
-        assert_eq!(b.scan, ScanState::NotYet);
+        assert!(b.take_preview().is_none());
+        b.request_preview();
+        assert!(b.take_preview().is_none());
         assert_eq!(
             b.status.as_deref(),
-            Some("Choose a settings file and a map first.")
+            Some("Choose a settings file to fly the map.")
         );
     }
 
@@ -322,12 +321,12 @@ mod tests {
     fn scan_then_fly_then_save() {
         let d = base("fly");
         let mut b = ModeBuilder::new(&d);
-        assert_eq!(b.scan, ScanState::NotYet);
+        assert!(b.scan.is_none());
+        pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "bd", "bdeg");
-        b.start_scan(0.0);
-        assert!(b.update(0.2).is_none());
-        assert!((b.progress(0.25) - 0.5).abs() < 0.01);
-        let start = b.update(0.6).expect("the arena to fly");
+        assert!(b.take_preview().is_none());
+        b.request_preview();
+        let start = b.take_preview().expect("the arena to fly");
         assert_eq!(start.map_name, "bdeg.lvl");
         let m = modes::parse(&start.mode_text).unwrap();
         assert_eq!(m.name, "Base Duel - bdeg");
@@ -336,8 +335,8 @@ mod tests {
         };
         assert_eq!(r.bases.len(), 48);
         assert!(r.fits_map("bdeg.lvl", &start.map));
-        assert!(b.update(0.7).is_none(), "only once");
-        assert!(matches!(&b.scan, ScanState::Done(s) if s.bases.len() == 48));
+        assert!(b.take_preview().is_none(), "only once");
+        assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         let file = b.save(&d, "BD test").unwrap();
         assert_eq!(file, d.join("library/modes/BD test.mode"));
         let saved = modes::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -354,10 +353,11 @@ mod tests {
     fn no_bases_cannot_be_saved() {
         let d = base("none");
         let mut b = ModeBuilder::new(&d);
+        pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "Built-in", "svs");
-        b.start_scan(0.0);
-        assert!(b.update(1.0).is_some(), "the map can still be flown");
-        assert!(matches!(&b.scan, ScanState::Done(s) if s.bases.is_empty()));
+        b.request_preview();
+        assert!(b.take_preview().is_some(), "the map can still be flown");
+        assert!(matches!(&b.scan, Some(s) if s.bases.is_empty()));
         assert_eq!(
             b.save(&d, "X").unwrap_err(),
             "No base duel warp-in/tag points found on this map."
@@ -365,20 +365,22 @@ mod tests {
     }
 
     #[test]
-    fn scanning_needs_a_map_and_a_new_map_needs_a_new_scan() {
+    fn a_new_selection_replaces_the_previous_scan() {
         let d = base("map");
         let mut b = ModeBuilder::new(&d);
-        b.start_scan(0.0);
-        assert_eq!(b.scan, ScanState::NotYet);
-        assert_eq!(
-            b.status.as_deref(),
-            Some("Choose a settings file and a map first.")
-        );
         pick(&mut b, "bd", "bdeg");
-        b.start_scan(0.0);
-        b.update(1.0);
+        assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
+        b.preview_declined = true;
+        b.scroll[2] = 5;
         pick(&mut b, "Built-in", "svs");
-        assert_eq!(b.scan, ScanState::NotYet);
+        assert!(matches!(&b.scan, Some(s) if s.bases.is_empty()));
+        assert!(!b.preview_declined);
+        assert_eq!(b.scroll[2], 0);
         assert!(b.save(&d, "Y").is_err());
+
+        let bd = b.folders.iter().position(|f| f.name == "bd").unwrap();
+        b.choose_folder(bd);
+        assert!(b.chosen().is_none());
+        assert!(b.scan.is_none());
     }
 }

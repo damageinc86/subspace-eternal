@@ -1183,7 +1183,7 @@ async fn main() {
                                 let mut b =
                                     mode_builder::ModeBuilder::new(&bot_files::program_dir());
                                 // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
-                                // folder>/<map>: pick them and scan.
+                                // folder>/<map>: pick them and fly the scanned map.
                                 if let Some(v) = dev_builder.take() {
                                     let (set, map) = match v.split_once(',') {
                                         Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
@@ -1205,7 +1205,7 @@ async fn main() {
                                         });
                                         if let (Some(fi), Some(mi)) = (fi, mi) {
                                             b.choose_map(fi, mi);
-                                            b.start_scan(get_time());
+                                            b.request_preview();
                                         }
                                     }
                                 }
@@ -1417,10 +1417,8 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
-        // The Game mode builder's window: its clicks, wheel and keys, and
-        // the scanned map once the scan's bar is full.
+        // The Game mode builder's input and requested flying preview.
         if let Some(b) = &mut mode_builder {
-            let now = get_time();
             let mouse = view::ui_mouse();
             // Only while naming: otherwise the letters are the chat's.
             let typed: Vec<char> = if b.naming.is_some() {
@@ -1449,18 +1447,18 @@ async fn main() {
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
-                mode_builder::draw::wheel(b, now, mouse, if wheel < 0.0 { 3 } else { -3 });
+                mode_builder::draw::wheel(b, mouse, if wheel < 0.0 { 3 } else { -3 });
             }
             if is_mouse_button_pressed(MouseButton::Left) && mouse_ok {
-                if let Some(c) = mode_builder::draw::hit(b, now, mouse) {
-                    if mode_builder::draw::click(b, c, now) == mode_builder::draw::Outcome::Exit
+                if let Some(c) = mode_builder::draw::hit(b, mouse) {
+                    if mode_builder::draw::click(b, c) == mode_builder::draw::Outcome::Exit
                         && chosen.is_none()
                     {
                         chosen = Some(ui::Action::ReturnToHangar);
                     }
                 }
             }
-            if let Some(start) = b.update(now) {
+            if let Some(start) = b.take_preview() {
                 match Game::arena(&start, game.kind()) {
                     Ok((mut g, _)) => {
                         g.start_greens(dev_seed());
@@ -1482,7 +1480,10 @@ async fn main() {
                             stats_window.tab = usize::from(v == "match");
                         }
                     }
-                    Err(e) => b.status = Some(e),
+                    Err(e) => {
+                        b.choosing = true;
+                        b.status = Some(e);
+                    }
                 }
             }
         }
@@ -1884,7 +1885,7 @@ async fn main() {
         }
         // The Game mode builder's panel, under the two windows above it.
         if let Some(b) = &mode_builder {
-            mode_builder::draw::draw(b, &menu.font, get_time());
+            mode_builder::draw::draw(b, &menu.font);
         }
         details.draw(&game, &menu.font);
         match game.mode.stats() {

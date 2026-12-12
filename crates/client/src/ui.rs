@@ -63,6 +63,14 @@ impl BitmapFont {
     pub const W: f32 = 8.0;
     pub const H: f32 = 12.0;
 
+    pub fn width(text: &str) -> f32 {
+        text.chars().count() as f32 * Self::W
+    }
+
+    pub fn columns(width: f32) -> usize {
+        (width / Self::W) as usize
+    }
+
     pub fn new(image: &Rgba) -> Self {
         let texture = Texture2D::from_rgba8(image.width as u16, image.height as u16, &image.pixels);
         texture.set_filter(FilterMode::Nearest);
@@ -101,6 +109,38 @@ impl BitmapFont {
             );
         }
     }
+}
+
+/// The part of a single-row label that fits in the available pixels.
+pub fn fit_text(text: &str, width: f32) -> &str {
+    let end = text
+        .char_indices()
+        .nth(BitmapFont::columns(width))
+        .map_or(text.len(), |(i, _)| i);
+    &text[..end]
+}
+
+/// Wrap text at word boundaries, splitting long names and paths when needed.
+pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut rest = paragraph.trim_end();
+        while let Some((limit, next)) = rest.char_indices().nth(columns) {
+            let end = if next.is_whitespace() {
+                limit
+            } else {
+                rest[..limit]
+                    .rfind(char::is_whitespace)
+                    .filter(|&i| !rest[..i].trim().is_empty())
+                    .unwrap_or(limit)
+            };
+            lines.push(rest[..end].trim_end().to_owned());
+            rest = rest[end..].trim_start();
+        }
+        lines.push(rest.to_owned());
+    }
+    lines
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

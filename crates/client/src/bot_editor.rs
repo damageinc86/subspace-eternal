@@ -7,7 +7,7 @@
 //! it (on the name, type to change it); Del removes a bot; Ctrl+S saves;
 //! Esc goes back to the hangar.
 
-use crate::ui::{self, BitmapFont, TextColour};
+use crate::ui::{self, wrap_text, BitmapFont, TextColour};
 use bots::behaviours::Behaviour;
 use bots::set::{file_name, BotSet, BotSpec, Freq, MAX_NAME, SHIPS};
 use bots::skill::Skill;
@@ -757,7 +757,7 @@ impl BotEditor {
             }
         }
 
-        for (i, l) in wrap(&self.help_line(), 71).iter().take(2).enumerate() {
+        for (i, l) in wrap_text(&self.help_line(), 71).iter().take(2).enumerate() {
             text(l, 8.0, 305.0 + i as f32 * ROW_H, TextColour::Green);
         }
         for (label, key, x) in FOOTER {
@@ -782,23 +782,7 @@ impl BotEditor {
     }
 }
 
-/// Split text into lines of at most `n` letters, at spaces.
-fn wrap(s: &str, n: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
-        let last = lines.last_mut().expect("one line");
-        if !last.is_empty() && last.len() + 1 + word.len() > n {
-            lines.push(word.to_string());
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    lines
-}
-
+/// Fit a label into a column, with an ellipsis if it gets cut off.
 fn fit(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()

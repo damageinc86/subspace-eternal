@@ -15,7 +15,7 @@ use crate::mode_editor::compat;
 use crate::mode_editor::files::{self as mode_files, ModeEntry};
 use crate::ship_editor::conf_doc::ConfDoc;
 use crate::ship_editor::sets;
-use crate::ui::{self, BitmapFont, TextColour};
+use crate::ui::{self, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -142,22 +142,6 @@ fn line(x: f32, y: f32, text: impl Into<String>, colour: TextColour) -> Line {
 
 fn fit(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
-}
-
-fn wrap(s: &str, n: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
-        let last = lines.last_mut().expect("one line");
-        if !last.is_empty() && last.chars().count() + 1 + word.chars().count() > n {
-            lines.push(fit(word, n));
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    lines
 }
 
 /// A row of the settings-files column.
@@ -338,7 +322,7 @@ impl Picker {
         } else {
             EDIT_WAIT.to_owned()
         };
-        wrap(&question, self.wide().max(1))
+        wrap_text(&question, self.wide().max(1))
     }
 
     /// Rows a column shows below its title.
@@ -876,7 +860,7 @@ impl Picker {
         } else {
             EDIT_WAIT.to_owned()
         };
-        wrap(&question, self.wide().saturating_sub(10).max(1))
+        wrap_text(&question, self.wide().saturating_sub(10).max(1))
     }
 
     fn pack_items(&self, col: usize) -> Vec<Item> {
@@ -1646,7 +1630,7 @@ impl Picker {
                 }
                 PackPrompt::Remove => {
                     let question = "Do you really want to delete this arena pack and remove it from all Zone crates that currently use it?";
-                    let rows = wrap(question, self.wide());
+                    let rows = wrap_text(question, self.wide());
                     for (i, row) in rows.iter().enumerate() {
                         v.push(line(8.0, TOP + i as f32 * ROW_H, row, TextColour::White));
                     }
@@ -1680,25 +1664,27 @@ impl Picker {
             Page::Name { set, text } => {
                 let name = self.sets.get(*set).map_or("", |s| s.name.as_str());
                 let mut v: Vec<Line> =
-                    wrap(&format!("Name of the new compatible copy of {name}:"), wide)
+                    wrap_text(&format!("Name of the new compatible copy of {name}:"), wide)
                         .into_iter()
                         .enumerate()
                         .map(|(i, l)| line(8.0, TOP + i as f32 * ROW_H, l, TextColour::Crimson))
                         .collect();
+                let input_y = TOP + (v.len() + 1).max(3) as f32 * ROW_H;
+                let buttons_y = input_y + 2.0 * ROW_H;
                 let cursor = if cursor_on { "_" } else { " " };
                 v.push(line(
                     8.0,
-                    TOP + 3.0 * ROW_H,
+                    input_y,
                     format!("{text}{cursor}"),
                     TextColour::Yellow,
                 ));
                 v.push(Line {
                     hit: Some(Hit::Key(EditorKey::Enter)),
-                    ..line(8.0, TOP + 5.0 * ROW_H, "[ Save ]", TextColour::Green)
+                    ..line(8.0, buttons_y, "[ Save ]", TextColour::Green)
                 });
                 v.push(Line {
                     hit: Some(Hit::Key(EditorKey::Back)),
-                    ..line(88.0, TOP + 5.0 * ROW_H, "[ Cancel ]", TextColour::Green)
+                    ..line(88.0, buttons_y, "[ Cancel ]", TextColour::Green)
                 });
                 v
             }
@@ -1981,7 +1967,7 @@ impl Picker {
             Some(s) => (s.clone(), TextColour::Yellow),
             None => (self.help_line(), TextColour::Green),
         };
-        for (i, l) in wrap(&bottom, self.wide()).iter().take(3).enumerate() {
+        for (i, l) in wrap_text(&bottom, self.wide()).iter().take(3).enumerate() {
             font.draw(l, ox + 8.0, oy + h - 53.0 + i as f32 * ROW_H, colour);
         }
     }

@@ -4,7 +4,7 @@
 
 use super::sets::{self, SetEntry};
 use crate::bot_editor::EditorKey;
-use crate::ui::BitmapFont;
+use crate::ui::{fit_text, BitmapFont};
 use std::path::{Path, PathBuf};
 
 /// What the hangar must do after a key or click.
@@ -287,24 +287,44 @@ impl Picker {
         None
     }
 
-    const W: f32 = 420.0;
+    const MIN_WIDTH: f32 = 420.0;
+    const INSET: f32 = 12.0;
     const MIN_HEIGHT: f32 = 300.0;
     const ROWS_TOP: f32 = 30.0;
     const ROW_H: f32 = 14.0;
 
+    fn width(&self, rows: &[PickerRow], ui_width: f32) -> f32 {
+        let labels = rows.iter().map(|row| {
+            BitmapFont::width(&row.text)
+                + row
+                    .note
+                    .as_ref()
+                    .map_or(0.0, |note| BitmapFont::width(note) + 16.0)
+        });
+        let problem = self.name_field().and_then(|(_, problem)| problem);
+        let widest = labels
+            .chain(problem.map(BitmapFont::width))
+            .fold(BitmapFont::width(self.title()), f32::max);
+        (widest + 2.0 * Self::INSET)
+            .max(Self::MIN_WIDTH)
+            .min(ui_width)
+    }
+
     /// The window's top-left corner on the UI layer.
-    fn origin(&self) -> (f32, f32) {
+    fn origin(&self, width: f32) -> (f32, f32) {
         (
-            ((crate::view::ui_w() - Self::W) / 2.0).floor(),
+            ((crate::view::ui_w() - width) / 2.0).floor(),
             ((crate::view::ui_h() - self.height) / 2.0).floor().max(0.0),
         )
     }
 
     /// The row under UI-layer point `(x, y)`.
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        let (ox, oy) = self.origin();
+        let rows = self.rows();
+        let width = self.width(&rows, crate::view::ui_w());
+        let (ox, oy) = self.origin(width);
         let (x, y) = (x - ox, y - oy);
-        if !(0.0..Self::W).contains(&x) || y < Self::ROWS_TOP {
+        if !(0.0..width).contains(&x) || y < Self::ROWS_TOP {
             return None;
         }
         let i = ((y - Self::ROWS_TOP) / Self::ROW_H) as usize;
@@ -312,32 +332,35 @@ impl Picker {
             return None;
         }
         let i = i + self.scroll;
-        (i < self.rows().len()).then_some(i)
+        (i < rows.len()).then_some(i)
     }
 
     pub fn draw(&mut self, font: &BitmapFont) {
         use crate::ui::{self, TextColour};
         use macroquad::prelude::*;
         self.fit_screen(crate::view::ui_h());
-        let (ox, oy) = self.origin();
-        let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
-        draw_rectangle(ox + 3.0, oy + 3.0, Self::W, self.height, BLACK);
+        let rows = self.rows();
+        let width = self.width(&rows, crate::view::ui_w());
+        let (ox, oy) = self.origin(width);
+        let text = |s: &str, x: f32, y: f32, c: TextColour| {
+            font.draw(fit_text(s, width - x - 6.0), ox + x, oy + y, c);
+        };
+        draw_rectangle(ox + 3.0, oy + 3.0, width, self.height, BLACK);
         ui::tube_frame(
-            Rect::new(ox, oy, Self::W, self.height),
+            Rect::new(ox, oy, width, self.height),
             Color::from_rgba(10, 25, 10, 255),
         );
         let title = self.title();
         text(
             title,
-            ((Self::W - title.len() as f32 * 8.0) / 2.0).floor(),
+            ((width - BitmapFont::width(title)) / 2.0).floor().max(6.0),
             7.0,
             TextColour::Green,
         );
         let line_c = Color::from_rgba(132, 132, 132, 255);
-        draw_rectangle(ox + 3.0, oy + 21.0, Self::W - 6.0, 1.0, line_c);
+        draw_rectangle(ox + 3.0, oy + 21.0, width - 6.0, 1.0, line_c);
         let hl = Color::from_rgba(24, 57, 16, 255);
-        for (i, r) in self
-            .rows()
+        for (i, r) in rows
             .iter()
             .enumerate()
             .skip(self.scroll)
@@ -345,7 +368,7 @@ impl Picker {
         {
             let y = Self::ROWS_TOP + (i - self.scroll) as f32 * Self::ROW_H;
             if r.selected {
-                draw_rectangle(ox + 6.0, oy + y - 2.0, Self::W - 12.0, Self::ROW_H, hl);
+                draw_rectangle(ox + 6.0, oy + y - 2.0, width - 12.0, Self::ROW_H, hl);
             }
             let colour = if !r.choosable {
                 TextColour::Red
@@ -354,11 +377,17 @@ impl Picker {
             } else {
                 TextColour::White
             };
-            text(&r.text, 12.0, y, colour);
-            if let Some(n) = &r.note {
+            let note_width = r
+                .note
+                .as_ref()
+                .map_or(0.0, |note| BitmapFont::width(note) + 16.0);
+            let label = fit_text(&r.text, width - 2.0 * Self::INSET - note_width);
+            text(label, Self::INSET, y, colour);
+            if let Some(note) = &r.note {
+                let gap = if label.is_empty() { 0.0 } else { 16.0 };
                 text(
-                    n,
-                    12.0 + (r.text.len() as f32 + 2.0) * 8.0,
+                    note,
+                    Self::INSET + BitmapFont::width(label) + gap,
                     y,
                     TextColour::Red,
                 );
@@ -371,27 +400,28 @@ impl Picker {
                 Self::ROWS_TOP,
                 TextColour::White,
             );
-            text(
-                &format!("{name}_"),
-                12.0,
-                Self::ROWS_TOP + 20.0,
-                TextColour::Yellow,
-            );
+            let columns = BitmapFont::columns(width - 2.0 * Self::INSET);
+            let mut y = Self::ROWS_TOP + 20.0;
+            for row in ui::wrap_text(&format!("{name}_"), columns) {
+                text(&row, Self::INSET, y, TextColour::Yellow);
+                y += BitmapFont::H;
+            }
+            y += BitmapFont::H;
             if let Some(p) = problem {
-                text(p, 12.0, Self::ROWS_TOP + 44.0, TextColour::Red);
+                for row in ui::wrap_text(p, columns) {
+                    if y + BitmapFont::H > self.height - 24.0 {
+                        break;
+                    }
+                    text(&row, Self::INSET, y, TextColour::Red);
+                    y += BitmapFont::H;
+                }
             }
         }
         let help = match self.page {
             Page::Name { .. } => "Enter: create and open   Esc: back",
             _ => "Enter or click: choose   Esc: back",
         };
-        draw_rectangle(
-            ox + 3.0,
-            oy + self.height - 24.0,
-            Self::W - 6.0,
-            1.0,
-            line_c,
-        );
+        draw_rectangle(ox + 3.0, oy + self.height - 24.0, width - 6.0, 1.0, line_c);
         text(help, 12.0, self.height - 18.0, TextColour::Green);
     }
 }
