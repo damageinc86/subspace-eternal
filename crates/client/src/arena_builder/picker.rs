@@ -26,6 +26,13 @@ const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map."
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
 const SHARES: [f32; 5] = [0.25, 0.18, 0.17, 0.18, 0.22];
+const COLUMN_TITLES: [(&str, &str); 5] = [
+    ("Game modes", "Modes"),
+    ("Settings folders", "Set folders"),
+    ("Settings files", "Set files"),
+    ("Map folders", "Map folders"),
+    ("Maps", "Maps"),
+];
 const BUILT_IN: &str = "Built-in";
 const PACK_ROWS: usize = 3;
 const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
@@ -1554,11 +1561,21 @@ impl Picker {
         }
     }
 
+    fn column_title(col: usize, width: usize) -> String {
+        let (full, short) = COLUMN_TITLES[col];
+        fit(if full.len() <= width { full } else { short }, width)
+    }
+
     /// Column `col`'s title and rows, scrolled.
-    fn column_lines(&self, col: usize, title: &str, items: Vec<Item>, scroll: usize) -> Vec<Line> {
+    fn column_lines(&self, col: usize, items: Vec<Item>, scroll: usize) -> Vec<Line> {
         let (x, n) = self.col_geometry(col);
         let w = n as f32 * 8.0 + 4.0;
-        let mut out = vec![line(x, TOP, fit(title, n), TextColour::Crimson)];
+        let mut out = vec![line(
+            x,
+            TOP,
+            Self::column_title(col, n),
+            TextColour::Crimson,
+        )];
         let cursor = (self.page == Page::Main && Self::col_index(self.column) == col)
             .then(|| self.column_hits(self.column).get(self.cursor[col]).copied())
             .flatten();
@@ -1719,20 +1736,18 @@ impl Picker {
                     }
                 }
                 if let Some(d) = &self.draft {
-                    let titles = [
-                        "Game modes",
-                        "Settings folders",
-                        "Settings files",
-                        "Map folders",
-                        "Maps",
-                    ];
                     let visible = self.preview_visible();
-                    for (col, title) in titles.iter().enumerate() {
+                    for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
                         let (x, n) = self.col_geometry(col);
-                        v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
-                        let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
+                        v.push(line(
+                            x,
+                            PREVIEW_TOP,
+                            Self::column_title(col, n),
+                            TextColour::Crimson,
+                        ));
+                        let cursor = if !self.pack_list_focus && d.picker.column == column {
                             d.picker
-                                .column_hits(ORDER[col])
+                                .column_hits(column)
                                 .get(d.picker.cursor[col])
                                 .copied()
                         } else {
@@ -1807,15 +1822,8 @@ impl Picker {
             }
             Page::Main => {
                 let mut v = Vec::new();
-                let titles = [
-                    "Game modes",
-                    "Settings folders",
-                    "Settings files",
-                    "Map folders",
-                    "Maps",
-                ];
-                for (c, title) in titles.iter().enumerate() {
-                    v.extend(self.column_lines(c, title, self.items(ORDER[c]), self.scroll[c]));
+                for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
+                    v.extend(self.column_lines(col, self.items(column), self.scroll[col]));
                 }
                 let on = |h: Hit| {
                     self.column == Column::Buttons
