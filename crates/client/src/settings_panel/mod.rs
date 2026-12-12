@@ -44,6 +44,8 @@ pub enum Prompt {
     Unsaved,
     /// A typed arena pack or settings name already exists.
     Overwrite,
+    /// Confirm saving an existing arena pack and all embedded copies.
+    SavePack,
 }
 
 /// A line of the section list.
@@ -448,6 +450,10 @@ pub trait Host {
     fn changed(&mut self, game: &mut Game, section: &str, key: &str, old: &str, new: &str);
     /// Section `section` was chosen.
     fn section_chosen(&mut self, game: &mut Game, section: &str);
+    /// Only an existing arena pack needs the shared-crate save safeguard.
+    fn confirm_shared_save(&self) -> bool {
+        false
+    }
     fn save(&mut self) -> Result<(), String>;
     fn save_as(&mut self, name: &str) -> Result<(), String>;
     /// The player chose Save as: a name box for it is opening.

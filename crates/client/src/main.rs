@@ -1493,6 +1493,15 @@ async fn main() {
                     Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
                     Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),
                 };
+                if let Editor::Arena(a) = ed {
+                    if std::mem::take(&mut a.library_changed) {
+                        library = library::Library::load().0;
+                        zones = zone_crates(&library);
+                        zone_index = zone_index_of(&zones, &game, zone_index);
+                        menu.state.zones = zone_entries(&zones);
+                        menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                    }
+                }
                 if action != settings_panel::panel::PanelAction::None {
                     if action == settings_panel::panel::PanelAction::ExitDiscard {
                         ed.host().revert(&mut game);
@@ -2192,7 +2201,19 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
+    if ed.prompt == Some(settings_panel::Prompt::SavePack) {
+        let hit = if pressed(KeyCode::Y) {
+            Some(Hit::SavePackYes)
+        } else if pressed(KeyCode::N) || pressed(KeyCode::Escape) || pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter) {
+            Some(Hit::SavePackNo)
+        } else {
+            None
+        };
+        while get_char_pressed().is_some() {}
+        if let Some(hit) = hit {
+            return panel::apply(ed, game, hit);
+        }
+    } else if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
         let hit = if pressed(KeyCode::Y) {
             Some(Hit::OverwriteYes)
         } else if pressed(KeyCode::N)

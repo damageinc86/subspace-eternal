@@ -115,6 +115,8 @@ pub struct ArenaBuilder {
     base: PathBuf,
     /// The name being typed is the new arena's (not a settings file's).
     naming_pack: bool,
+    /// A saved pack may have changed the zone crate library.
+    pub library_changed: bool,
 }
 
 impl std::ops::Deref for ArenaBuilder {
@@ -174,6 +176,7 @@ impl ArenaBuilder {
             warnings,
             base: base.to_owned(),
             naming_pack: false,
+            library_changed: false,
         };
         b.pack = b.start.pack.clone();
         let mut notes = b.warnings.clone();
@@ -261,7 +264,12 @@ impl ArenaBuilder {
         self.fits()?;
         let actual_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
         let p = self.to_pack(actual_name);
-        pack::write(&path, &p)?;
+        if overwrite && path.is_file() {
+            manage::save(&self.base, &path, &p)?;
+            self.library_changed = true;
+        } else {
+            pack::write(&path, &p)?;
+        }
         self.log_pack(if overwrite { "overwritten" } else { "built" }, &path, &p);
         self.pack = Some(path.clone());
         self.panel.mark_saved();
@@ -345,7 +353,8 @@ impl ArenaBuilder {
         let path = self.pack.clone().ok_or("No arena pack is open.")?;
         self.fits()?;
         let p = self.to_pack(&self.pack_name());
-        pack::write(&path, &p)?;
+        manage::save(&self.base, &path, &p)?;
+        self.library_changed = true;
         self.log_pack("saved", &path, &p);
         self.panel.mark_saved();
         Ok(())
@@ -439,6 +448,10 @@ impl Host for ArenaBuilder {
     }
 
     fn section_chosen(&mut self, _game: &mut Game, _section: &str) {}
+
+    fn confirm_shared_save(&self) -> bool {
+        self.pack.is_some()
+    }
 
     /// Save pack, or (a new arena) ask for its name first.
     fn save(&mut self) -> Result<(), String> {
@@ -609,6 +622,52 @@ mod tests {
             .settings
             .contains("BounceFactor=20"));
         let _ = (&mut g, &mut b);
+    }
+
+    #[test]
+    fn save_pack_confirmation_no_keeps_edits_yes_updates_every_crate() {
+        use crate::zonecrate::{self, ArenaSource, ZoneArena};
+        let d = scratch("shared-save");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let a = ZoneArena { name: "a".into(), source: ArenaSource::Pack(before.clone()) };
+        let other = ZoneArena { name: "svs".into(), source: ArenaSource::Builtin("svs".into()) };
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        let main = d.join("crates/main.crate");
+        let sub = d.join("crates/sub.crate");
+        std::fs::write(&main, zonecrate::write_zone("Main", &[a.clone(), other.clone()])).unwrap();
+        std::fs::write(&sub, zonecrate::write_zone("Sub", &[other, a])).unwrap();
+        let before_main = std::fs::read(&main).unwrap();
+        let before_sub = std::fs::read(&sub).unwrap();
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        assert_eq!(b.prompt, Some(Prompt::SavePack));
+        panel::apply(&mut b, &mut g, panel::Hit::SavePackNo);
+        assert!(b.prompt.is_none());
+        assert!(b.dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&main).unwrap(), before_main);
+        assert_eq!(std::fs::read(&sub).unwrap(), before_sub);
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        panel::apply(&mut b, &mut g, panel::Hit::SavePackYes);
+        assert!(!b.dirty());
+        assert!(b.library_changed);
+        let saved = std::fs::read(&path).unwrap();
+        assert!(pack::read_bytes(&saved).unwrap().settings.contains("DoorMode=3"));
+        for (crate_path, index) in [(&main, 0), (&sub, 1)] {
+            let c = zonecrate::read_zone(&std::fs::read(crate_path).unwrap()).unwrap();
+            assert_eq!(c.arenas[index].source, ArenaSource::Pack(saved.clone()));
+        }
+        b.set_value_in(&mut g, "Door", "DoorMode", "4").unwrap();
+        assert!(!b.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
+        assert_eq!(b.prompt, Some(Prompt::SavePack));
+        assert_eq!(panel::apply(&mut b, &mut g, panel::Hit::SavePackNo), PanelAction::None);
+        assert!(b.dirty() && !b.leave_after_save_as);
+        assert!(!b.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
+        assert_eq!(panel::apply(&mut b, &mut g, panel::Hit::SavePackYes), PanelAction::Exit);
     }
 
     #[test]

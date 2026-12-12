@@ -75,9 +75,27 @@ pub enum Hit {
     PromptCancel,
     OverwriteYes,
     OverwriteNo,
+    SavePackYes,
+    SavePackNo,
 }
 
 const MODE_X: f32 = 8.0;
+const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing arena pack will update every instance of that pack in any zone crate that currently uses it.  Are you sure you want to save this pack?";
+
+fn save_pack_rows(width: f32) -> Vec<String> {
+    let n = ((width - 20.0) / 8.0).max(1.0) as usize;
+    let mut rows = vec![String::new()];
+    for word in SAVE_PACK_QUESTION.split_whitespace() {
+        let last = rows.last_mut().expect("one row");
+        if !last.is_empty() && last.len() + 1 + word.len() > n {
+            rows.push(word.to_owned());
+        } else {
+            if !last.is_empty() { last.push(' '); }
+            last.push_str(word);
+        }
+    }
+    rows
+}
 
 /// A button's width for its label.
 fn button_w(label: &str) -> f32 {
@@ -160,6 +178,18 @@ impl Layout {
         )
     }
 
+    fn save_pack_prompt(&self) -> (f32, f32, f32, f32) {
+        let w = 520.0_f32.min(self.w - 20.0);
+        let h = 62.0 + save_pack_rows(w).len() as f32 * 14.0;
+        (((self.w - w) / 2.0).floor(), ((self.h - h) / 2.0).floor(), w, h)
+    }
+
+    fn save_pack_button(&self, i: usize) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.save_pack_prompt();
+        let bw = ((w - 28.0) / 2.0).floor();
+        (x + 10.0 + i as f32 * (bw + 8.0), y + h - 34.0, bw, 24.0)
+    }
+
     /// Button `i` of the unsaved-changes question, two to a row:
     /// (x, y, w, h).
     pub fn prompt_button(&self, i: usize) -> (f32, f32, f32, f32) {
@@ -198,6 +228,16 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
         let ed = host.panel();
+        if ed.prompt == Some(Prompt::SavePack) {
+            return [Hit::SavePackYes, Hit::SavePackNo]
+                .into_iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (bx, by, bw, bh) = self.save_pack_button(*i);
+                    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+                })
+                .map(|(_, hit)| hit);
+        }
         if ed.prompt == Some(Prompt::Overwrite) {
             return [Hit::OverwriteYes, Hit::OverwriteNo]
                 .into_iter()
@@ -306,6 +346,19 @@ fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
 pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
+    if host.panel().prompt == Some(Prompt::SavePack) {
+        if matches!(hit, Hit::SavePackYes | Hit::SavePackNo) {
+            let ed = host.panel_mut();
+            ed.prompt = None;
+            let leaving = std::mem::take(&mut ed.leave_after_save_as);
+            if hit == Hit::SavePackYes {
+                if host.save().is_ok() && leaving {
+                    return PanelAction::Exit;
+                }
+            }
+        }
+        return PanelAction::None;
+    }
     if host.panel().prompt == Some(Prompt::Overwrite) {
         if hit == Hit::OverwriteNo {
             host.panel_mut().prompt = None;
@@ -332,7 +385,11 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
         Hit::Extra(id) => host.extra_pressed(game, id),
         Hit::Revert => host.revert(game),
         Hit::Save => {
-            let _ = host.save();
+            if host.confirm_shared_save() {
+                host.panel_mut().prompt = Some(Prompt::SavePack);
+            } else {
+                let _ = host.save();
+            }
         }
         Hit::SaveAs => {
             host.save_as_started();
@@ -377,6 +434,12 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             }
         }
         Hit::PromptSave => {
+            if host.confirm_shared_save() {
+                let ed = host.panel_mut();
+                ed.prompt = Some(Prompt::SavePack);
+                ed.leave_after_save_as = true;
+                return PanelAction::None;
+            }
             let ok = host.save().is_ok();
             host.panel_mut().prompt = None;
             if ok {
@@ -396,7 +459,7 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             return PanelAction::ExitDiscard;
         }
         Hit::PromptCancel => host.panel_mut().prompt = None,
-        Hit::OverwriteYes | Hit::OverwriteNo => {}
+        Hit::OverwriteYes | Hit::OverwriteNo | Hit::SavePackYes | Hit::SavePackNo => {}
     }
     PanelAction::None
 }
@@ -790,6 +853,19 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
     }
+    if ed.prompt == Some(Prompt::SavePack) {
+        let (px, py, pw, ph) = layout.save_pack_prompt();
+        draw_rectangle(px, py, pw, ph, BLACK);
+        crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
+        for (i, row) in save_pack_rows(pw).iter().enumerate() {
+            text(row, px + 10.0, py + 10.0 + i as f32 * 14.0, TextColour::Yellow);
+        }
+        for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
+            let (bx, by, bw, bh) = layout.save_pack_button(i);
+            draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
+            text(label, bx + (bw - label.len() as f32 * 8.0) / 2.0, by + (bh - 12.0) / 2.0, if i == 1 { TextColour::Yellow } else { TextColour::White });
+        }
+    }
     if ed.prompt == Some(Prompt::Unsaved) {
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
@@ -914,6 +990,22 @@ mod tests {
         let hit = L.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
         assert_eq!(hit, Hit::PromptDiscard);
         assert_eq!(apply(&mut ed, &mut g, hit), PanelAction::ExitDiscard);
+    }
+
+    #[test]
+    fn shared_save_confirmation_fits_panel() {
+        for w in [420.0, 760.0] {
+            let l = Layout { w, h: 480.0 };
+            let (x, y, pw, ph) = l.save_pack_prompt();
+            let rows = save_pack_rows(pw);
+            assert_eq!(rows.join(" "), SAVE_PACK_QUESTION.split_whitespace().collect::<Vec<_>>().join(" "));
+            assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
+            for i in 0..2 {
+                let (bx, by, bw, bh) = l.save_pack_button(i);
+                assert!(bx >= x && bx + bw <= x + pw && by + bh <= y + ph);
+                assert!(by >= y + 10.0 + rows.len() as f32 * 14.0);
+            }
+        }
     }
 
     #[test]

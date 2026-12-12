@@ -157,7 +157,10 @@ fn crate_change(bytes: &[u8], old: &str, new: Option<&str>) -> Result<Option<Vec
     Ok(Some(result))
 }
 
-fn changes(base: &Path, old: &str, new: Option<&str>) -> Result<Vec<Change>, String> {
+fn changes(
+    base: &Path,
+    mut edit: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Vec<Change>, String> {
     let rd = match std::fs::read_dir(base.join("crates")) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -175,7 +178,7 @@ fn changes(base: &Path, old: &str, new: Option<&str>) -> Result<Vec<Change>, Str
         }
         let before = read(&path)?;
         if let Some(after) =
-            crate_change(&before, old, new).map_err(|e| format!("{}: {e}", path.display()))?
+            edit(&before).map_err(|e| format!("{}: {e}", path.display()))?
         {
             out.push(Change {
                 path,
@@ -216,6 +219,41 @@ fn old_name(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| "Invalid arena filename.".into())
 }
 
+/// Replace only matching embedded arena members, preserving each zone's
+/// manifest, arena order, unrelated members, and deployment status.
+fn replace_embedded(bytes: &[u8], old: &str, replacement: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if !zonecrate::is_zip(bytes) {
+        return Ok(None);
+    }
+    zonecrate::read_zone(bytes)?;
+    let mut files = zip::read(bytes)?;
+    let mut changed = false;
+    for (name, data) in &mut files {
+        let Some(member) = name.strip_prefix("arenas/").and_then(|n| n.strip_suffix(".arena")) else {
+            continue;
+        };
+        let p = pack::read_bytes(data)?;
+        if p.name.eq_ignore_ascii_case(old)
+            || (p.name.is_empty() && zonecrate::arena_name(member) == zonecrate::arena_name(old))
+        {
+            *data = replacement.to_vec();
+            changed = true;
+        }
+    }
+    Ok(changed.then(|| zip::write(&files)))
+}
+
+/// Save the source pack and all its embedded copies as one operation.
+/// Validate every crate first, and restore already written files on error.
+pub fn save(base: &Path, path: &Path, p: &pack::ArenaPack) -> Result<(), String> {
+    let old = old_name(path)?;
+    let before = read(path)?;
+    let after = pack::encode(p);
+    let mut updates = changes(base, |bytes| replace_embedded(bytes, old, &after))?;
+    updates.push(Change { path: path.to_owned(), before, after });
+    apply(&updates)
+}
+
 pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     crate::ship_editor::sets::valid_name(name)?;
     let old = old_name(path)?;
@@ -235,7 +273,7 @@ pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     }
     let bytes = read(path)?;
     let new_bytes = named_pack(&bytes, name)?;
-    let updates = changes(base, old, Some(name))?;
+    let updates = changes(base, |bytes| crate_change(bytes, old, Some(name)))?;
     let dest = pack::path_for(base, name);
     let dir = dest.parent().ok_or("Invalid arena destination.")?;
     std::fs::create_dir(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
@@ -263,7 +301,8 @@ pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
 }
 
 pub fn remove(base: &Path, path: &Path) -> Result<(), String> {
-    let updates = changes(base, old_name(path)?, None)?;
+    let old = old_name(path)?;
+    let updates = changes(base, |bytes| crate_change(bytes, old, None))?;
     apply(&updates)?;
     if let Err(e) = std::fs::remove_file(path) {
         return Err(rollback(
@@ -314,6 +353,43 @@ mod tests {
         )
         .unwrap();
         (base, path)
+    }
+
+    #[test]
+    fn save_updates_embedded_packs_and_preserves_unrelated_members() {
+        let (base, path) = fixture("save");
+        let crate_path = base.join("crates/main.crate");
+        let mut files = zip::read(&read(&crate_path).unwrap()).unwrap();
+        files.push(("future.txt".into(), b"keep me".to_vec()));
+        std::fs::write(&crate_path, zip::write(&files)).unwrap();
+        let mut p = pack::read_bytes(&read(&path).unwrap()).unwrap();
+        p.settings += "\n; saved changes\n";
+        crate::library::set_removed(&base, "only", true).unwrap();
+        save(&base, &path, &p).unwrap();
+        let saved = read(&path).unwrap();
+        for name in ["main", "only", "sub"] {
+            let c = zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap()).unwrap();
+            let a = c.arenas.iter().find(|a| a.name == "oldarena").unwrap();
+            assert_eq!(a.source, ArenaSource::Pack(saved.clone()));
+        }
+        let current = zip::read(&read(&crate_path).unwrap()).unwrap();
+        assert!(current.iter().any(|(n, b)| n == "future.txt" && b == b"keep me"));
+        assert_eq!(current[0], files[0]);
+        assert!(crate::library::removed_zones(&base).contains("only"));
+    }
+
+    #[test]
+    fn save_refuses_unreadable_crates_before_writing_anything() {
+        let (base, path) = fixture("save-failure");
+        let before = read(&path).unwrap();
+        let crate_path = base.join("crates/main.crate");
+        let before_crate = read(&crate_path).unwrap();
+        std::fs::write(base.join("crates/broken.crate"), b"PK\x03\x04broken").unwrap();
+        let mut p = pack::read_bytes(&before).unwrap();
+        p.settings += "\n; new\n";
+        assert!(save(&base, &path, &p).is_err());
+        assert_eq!(read(&path).unwrap(), before);
+        assert_eq!(read(&crate_path).unwrap(), before_crate);
     }
 
     #[test]
