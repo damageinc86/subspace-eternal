@@ -18,6 +18,12 @@ pub enum Click {
     Map(usize),
     PreviewYes,
     PreviewNo,
+    EditGraphics,
+    GraphicsFolder(usize),
+    GraphicsFile(usize),
+    ApplyGraphic,
+    RemoveGraphic,
+    CloseGraphics,
     Save,
     Exit,
     /// Back to the three columns.
@@ -68,6 +74,7 @@ struct Layout {
     bottom: f32,
     rules: Option<PickerRules>,
     scan_bar: Option<ScanBar>,
+    graphic_preview: Option<(f32, f32)>,
     column_width: f32,
     lists: [(f32, f32, usize); 5],
     result_rows: usize,
@@ -126,6 +133,9 @@ fn layout_at(
     now: Instant,
     cursor_on: bool,
 ) -> Layout {
+    if let Some(browser) = &b.graphics {
+        return graphics_layout(b, browser, ui_width, ui_height);
+    }
     let h = BitmapFont::H;
     let mut out = Vec::new();
     let mut lists = [(0.0, 0.0, 0); 5];
@@ -155,6 +165,13 @@ fn layout_at(
         None
     };
     let prompt_rows = preview_prompt.as_ref().map_or(0, |rows| rows.len() + 1);
+    let graphics_controls =
+        b.choosing && progress.is_none() && !b.leaving && !b.warp_in_tiles.is_empty();
+    let graphics_height = if graphics_controls {
+        2.0 * h + 4.0
+    } else {
+        0.0
+    };
     let status = b.status.as_ref().map(|s| wrap_text(s, columns));
     let status_height = status
         .as_ref()
@@ -164,8 +181,14 @@ fn layout_at(
     } else {
         0.0
     };
-    let picker_trailing =
-        status_height + leave_height + prompt_rows as f32 * h + 4.0 + EXIT_GAP + h + PAD;
+    let picker_trailing = status_height
+        + leave_height
+        + graphics_height
+        + prompt_rows as f32 * h
+        + 4.0
+        + EXIT_GAP
+        + h
+        + PAD;
     let mut width = if b.choosing { col * 3.0 + 2.0 * PAD } else { W };
     let top = Y + 6.0;
     out.push(Line(
@@ -354,6 +377,29 @@ fn layout_at(
         }
         y += 4.0;
     }
+    if graphics_controls {
+        let name = b
+            .warp_in_asset
+            .as_ref()
+            .map_or("None", super::warp_in::Asset::name);
+        out.push(Line(
+            X + PAD,
+            y,
+            format!("Warp-In: {name}"),
+            TextColour::White,
+            None,
+        ));
+        y += h;
+        out.push(Line(
+            X + PAD,
+            y,
+            "[ Edit Graphics... ]".into(),
+            TextColour::Yellow,
+            Some(Click::EditGraphics),
+        ));
+        y += h;
+        y += 4.0;
+    }
     if let Some(prompt) = preview_prompt {
         for text in prompt {
             out.push(Line(X + PAD, y, text, TextColour::White, None));
@@ -487,9 +533,162 @@ fn layout_at(
         bottom,
         rules,
         scan_bar,
+        graphic_preview: None,
         column_width: col,
         lists,
         result_rows,
+    }
+}
+
+fn graphics_layout(
+    b: &ModeBuilder,
+    browser: &super::warp_in::Browser,
+    ui_width: f32,
+    ui_height: f32,
+) -> Layout {
+    let h = BitmapFont::H;
+    let width = (ui_width - X - PAD).clamp(0.0, 3.0 * COL + 2.0 * PAD);
+    let col = (width - 2.0 * PAD).max(0.0) / 2.0;
+    let (left, right) = (X + PAD, X + PAD + col);
+    let cols = BitmapFont::columns(width - 2.0 * PAD);
+    let status = b
+        .status
+        .as_ref()
+        .map(|s| wrap_text(s, cols))
+        .unwrap_or_default();
+    let shown = (((ui_height - Y - 2.0 * PAD) / h) as usize)
+        .saturating_sub(12 + status.len())
+        .clamp(1, 12);
+    let title_y = Y + PAD;
+    let mut lines = vec![
+        Line(
+            left,
+            title_y,
+            "Arena Graphics / Warp-In".into(),
+            TextColour::Yellow,
+            None,
+        ),
+        Line(left, title_y + h, "Folders".into(), TextColour::White, None),
+        Line(
+            right,
+            title_y + h,
+            "PNG files".into(),
+            TextColour::White,
+            None,
+        ),
+    ];
+    let top = title_y + 2.0 * h;
+    list(
+        &mut lines,
+        left,
+        top,
+        browser
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(index, f)| {
+                (
+                    f.name.clone(),
+                    browser.folder == Some(index),
+                    Click::GraphicsFolder(index),
+                )
+            })
+            .collect(),
+        browser.scroll[0],
+        shown,
+        col,
+    );
+    if let Some(folder) = browser.current_folder() {
+        list(
+            &mut lines,
+            right,
+            top,
+            folder
+                .files
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
+                    (
+                        file.clone(),
+                        browser.file == Some(index),
+                        Click::GraphicsFile(index),
+                    )
+                })
+                .collect(),
+            browser.scroll[1],
+            shown,
+            col,
+        );
+        if folder.files.is_empty() {
+            lines.push(Line(
+                right,
+                top,
+                "No PNG files.".into(),
+                TextColour::White,
+                None,
+            ));
+        }
+    }
+    let mut y = top + shown as f32 * h + PAD;
+    let detail = if browser.folders.is_empty() {
+        "Add a subfolder and PNG under extended graphics.".into()
+    } else {
+        format!("{} warp-in points / Below Ships", b.warp_in_tiles.len())
+    };
+    for line in wrap_text(&detail, cols) {
+        lines.push(Line(left, y, line, TextColour::White, None));
+        y += h;
+    }
+    let graphic_preview = (browser.preview.is_some() && col >= 48.0).then_some((right, y));
+    for (label, action, enabled) in [
+        (
+            "[ Use in this arena ]",
+            Click::ApplyGraphic,
+            browser.preview.is_some(),
+        ),
+        (
+            "[ Remove from this arena ]",
+            Click::RemoveGraphic,
+            b.warp_in_asset.is_some(),
+        ),
+        ("[ Back ]", Click::CloseGraphics, true),
+    ] {
+        lines.push(Line(
+            left,
+            y,
+            label.into(),
+            if enabled {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            },
+            enabled.then_some(action),
+        ));
+        y += h;
+    }
+    if let Some((_, preview_y)) = graphic_preview {
+        y = y.max(preview_y + 48.0);
+    }
+    for line in status {
+        lines.push(Line(left, y, line, TextColour::Red, None));
+        y += h;
+    }
+    Layout {
+        lines,
+        width,
+        bottom: y + PAD,
+        rules: None,
+        scan_bar: None,
+        graphic_preview,
+        column_width: col,
+        lists: [
+            (left, top, shown),
+            (right, top, shown),
+            (0.0, 0.0, 0),
+            (0.0, 0.0, 0),
+            (0.0, 0.0, 0),
+        ],
+        result_rows: 0,
     }
 }
 
@@ -547,6 +746,14 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
             );
         }
     }
+    if let (Some((x, y)), Some(graphic)) = (
+        layout.graphic_preview,
+        b.graphics
+            .as_ref()
+            .and_then(|browser| browser.preview.as_ref()),
+    ) {
+        graphic.draw_preview(x, y, 48.0);
+    }
     for Line(x, y, t, c, _) in &layout.lines {
         font.draw(t, *x, *y, *c);
     }
@@ -567,6 +774,24 @@ pub fn hit(b: &ModeBuilder, mouse: (f32, f32)) -> Option<Click> {
 /// Scroll the list under the mouse by `rows`.
 pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
     let layout = layout(b, crate::view::ui_w(), crate::view::ui_h());
+    if let Some(browser) = &mut b.graphics {
+        let counts = [
+            browser.folders.len(),
+            browser.current_folder().map_or(0, |f| f.files.len()),
+        ];
+        for (i, &(x, top, n)) in layout.lists[..2].iter().enumerate() {
+            if (x..x + layout.column_width).contains(&mx)
+                && (top..top + n as f32 * BitmapFont::H).contains(&my)
+            {
+                let max = counts[i].saturating_sub(n);
+                browser.scroll[i] = browser.scroll[i]
+                    .min(max)
+                    .saturating_add_signed(rows as isize)
+                    .min(max);
+            }
+        }
+        return;
+    }
     let lens = [
         b.folders.len(),
         b.folders.get(b.folder).map_or(0, |f| f.maps.len()),
@@ -612,6 +837,24 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         Click::Map(i) => b.choose_map(b.folder, i),
         Click::PreviewYes => b.request_preview(),
         Click::PreviewNo => b.preview_declined = true,
+        Click::EditGraphics => b.open_graphics(),
+        Click::GraphicsFolder(i) => {
+            if let Some(browser) = &mut b.graphics {
+                browser.folder = Some(i);
+                browser.file = None;
+                browser.scroll[1] = 0;
+                b.preview_graphic();
+            }
+        }
+        Click::GraphicsFile(i) => {
+            if let Some(browser) = &mut b.graphics {
+                browser.file = Some(i);
+                b.preview_graphic();
+            }
+        }
+        Click::ApplyGraphic => b.apply_graphic(),
+        Click::RemoveGraphic => b.remove_graphic(),
+        Click::CloseGraphics => b.close_graphics(),
         Click::Save => match &b.scan {
             Some(s) if !s.bases.is_empty() => b.naming = Some(b.default_name()),
             Some(_) => b.status = Some(NO_BASES.into()),
@@ -645,6 +888,10 @@ pub fn keys(
             b.leaving = false;
             return true;
         }
+        if escape && b.graphics.is_some() {
+            b.close_graphics();
+            return true;
+        }
         return false;
     };
     for &c in typed {
@@ -673,6 +920,45 @@ mod tests {
 
     fn builder() -> ModeBuilder {
         ModeBuilder::new(&std::env::temp_dir().join("ssr-mb-draw-none"))
+    }
+
+    #[test]
+    fn graphics_control_appears_between_base_duel_scan_and_flying_test() {
+        let mut b = builder();
+        let map = &mut b.folders[0].maps[0];
+        map.bytes = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
+        b.choose_map(0, 0);
+        let started = b.scan_animation_started.unwrap();
+        let scanning = layout_at(&b, 1024.0, 768.0, started, false);
+        assert!(!scanning
+            .lines
+            .iter()
+            .any(|l| l.4 == Some(Click::EditGraphics)));
+        let finished = started + super::super::SCAN_ANIMATION_TIME;
+        for (width, height) in [(1024.0, 768.0), (360.0, 340.0)] {
+            let preview = layout_at(&b, width, height, finished, false);
+            let result = preview
+                .lines
+                .iter()
+                .find(|l| l.2 == "48 bases found:")
+                .unwrap();
+            let edit = preview
+                .lines
+                .iter()
+                .find(|l| l.4 == Some(Click::EditGraphics))
+                .unwrap();
+            let launch = preview
+                .lines
+                .iter()
+                .find(|l| l.4 == Some(Click::PreviewYes))
+                .unwrap();
+            assert!(result.1 < edit.1 && edit.1 < launch.1);
+            assert_eq!(
+                preview.hit((edit.0 + 4.0, edit.1 + 4.0)),
+                Some(Click::EditGraphics)
+            );
+            assert!(preview.bottom <= height);
+        }
     }
 
     #[test]

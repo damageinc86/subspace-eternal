@@ -1858,6 +1858,9 @@ async fn main() {
         );
         freeze_log.stage("world_render", game.tick);
         draw_objects(&game, &art, &object_tex, cam);
+        if let Some(b) = &mode_builder {
+            b.draw_world_graphics(cam, game.tick);
+        }
         if let Some(ed) = ship_editor.as_ref().and_then(Editor::ship_ref) {
             ed.targets
                 .draw(&game, &menu.font, |x, y| to_screen(cam, x, y));

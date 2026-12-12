@@ -1515,6 +1515,19 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   `=[<conf folder>/<set>,]<maps folder>/<map>` (pick and scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
   `SSR_STATS_OPEN=1` or `=match` (open the stats window).
 
+## Per-arena extended graphics pilot
+
+After a successful Base Duel scan, **Edit Graphics...** appears before
+the question about entering the arena. It opens a folder and PNG picker
+rooted at `extended graphics` beside the game. **Use in this arena**
+assigns the highlighted file and **Remove from this arena** clears the
+choice. The builder remembers the choice by map folder and filename.
+
+The pilot previews `deva/deva base duel warp in.png` as eight 48-pixel
+frames and loops it below ships at the warp-in points the scan found.
+The effect draws in the Game mode builder's flying test. Zone themes
+and packaging the graphic into an arena are follow-up work.
+
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 
 Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 1 of

@@ -1219,3 +1219,12 @@ Open questions:
   it flagged `chunks_exact`, fixed. Builds on the branch pass.
 - Next: one fresh review of the whole branch, fixes, then the owner's test
   build.
+
+## 2026-12-12 — Per-arena extended graphics pilot
+
+- Added a folder and PNG picker after the Base Duel scan. The map keeps its
+  own selection under the local library and the flying test draws it below
+  ships at the scanned warp-in points.
+- The Windows test package includes the supplied Deva sheet as a transparent
+  PNG. The artwork stays with the test package. Zone themes and exporting
+  graphics with arena packs are follow-up work.
