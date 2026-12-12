@@ -39,6 +39,9 @@ impl AddZone {
     /// Left edge and width of column `c` (window pixels).
     fn column(&self, c: usize) -> (f32, f32) {
         let inner = self.size.0 - 16.0;
+        if !self.building {
+            return (8.0, inner.max(0.0));
+        }
         let x = 8.0 + SHARES[..c].iter().sum::<f32>() * inner;
         (x.floor(), (SHARES[c] * inner).floor() - 8.0)
     }
@@ -55,11 +58,7 @@ impl AddZone {
     }
 
     fn export_label(&self) -> &'static str {
-        if self.storage_only {
-            "[ Build zone .crate file ]"
-        } else {
-            "[ Export zone .crate file ]"
-        }
+        "[ Build zone .crate file ]"
     }
 
     fn delete_buttons(&self) -> [(Rect, bool, &'static str); 2] {
@@ -73,13 +72,13 @@ impl AddZone {
     /// Every piece of text in view, placed.
     fn placed(&self) -> Vec<Placed> {
         let mut out = Vec::new();
-        for c in 0..3 {
+        for c in 0..if self.building { 3 } else { 1 } {
             let (cx, cw) = self.column(c);
             for (r, row) in self.visible(c).into_iter().enumerate() {
                 let y = TOP + r as f32 * ROW_H;
                 let mut x = cx;
                 for (i, cell) in row.iter().cloned().enumerate() {
-                    // Keep the Delete/Redeploy control visible even on long names.
+                    // Keep the row action visible even on long names.
                     let reserve = if c == 0 && i == 0 && row.len() == 2 {
                         row[1].text.chars().count() as f32 * BitmapFont::W + GAP
                     } else {
@@ -101,7 +100,11 @@ impl AddZone {
 
     /// The column under window x `x`.
     fn column_at(&self, x: f32) -> usize {
-        (0..3).rev().find(|&c| x >= self.column(c).0).unwrap_or(0)
+        if self.building {
+            (0..3).rev().find(|&c| x >= self.column(c).0).unwrap_or(0)
+        } else {
+            0
+        }
     }
 
     /// What is under the mouse at screen (HUD) point `x`, `y`.
@@ -115,7 +118,7 @@ impl AddZone {
                 .find(|(r, _, _)| r.contains(p))
                 .map(|(_, yes, _)| Hit::ConfirmDelete(yes));
         }
-        if self.export_rect().contains(p) && self.prompt.is_none() {
+        if self.building && self.export_rect().contains(p) && self.prompt.is_none() {
             return Some(Hit::Export);
         }
         self.placed()
@@ -140,7 +143,7 @@ impl AddZone {
         let hl = Color::from_rgba(24, 57, 16, 255);
         fill(3.0, 3.0, w, h, BLACK);
         ui::tube_frame(Rect::new(ox, oy, w, h), Color::from_rgba(10, 25, 10, 255));
-        let title = if self.storage_only {
+        let title = if self.building {
             "-= Storage Depot: Zone crate builder =-"
         } else {
             "-= Zones: Add Zone =-"
@@ -152,8 +155,10 @@ impl AddZone {
             TextColour::Green,
         );
         fill(3.0, 21.0, w - 6.0, 1.0, line_c);
-        for c in 1..3 {
-            fill(self.column(c).0 - 5.0, 22.0, 1.0, h - BOTTOM - 22.0, line_c);
+        if self.building {
+            for c in 1..3 {
+                fill(self.column(c).0 - 5.0, 22.0, 1.0, h - BOTTOM - 22.0, line_c);
+            }
         }
         fill(3.0, h - BOTTOM, w - 6.0, 1.0, line_c);
         let (mx, my) = crate::view::ui_mouse();
@@ -164,7 +169,23 @@ impl AddZone {
             }
             font.draw(&p.cell.text, ox + p.rect.x, oy + p.rect.y, p.cell.colour);
         }
-        // Bottom: the export button, or the file name being typed.
+        let room = BitmapFont::columns(w - 16.0);
+        if !self.building {
+            let (text, colour) = match &self.message {
+                Some(message) => (message.as_str(), TextColour::Yellow),
+                None => ("Esc closes.", TextColour::Green),
+            };
+            for (i, line) in ui::wrap_text(text, room).iter().take(4).enumerate() {
+                font.draw(
+                    line,
+                    ox + 8.0,
+                    oy + h - BOTTOM + 8.0 + ROW_H * i as f32,
+                    colour,
+                );
+            }
+            return;
+        }
+        // Bottom: the build button, or the file name being typed.
         let b = self.export_rect();
         if let Some(name) = self.delete_name() {
             font.draw(
@@ -211,17 +232,11 @@ impl AddZone {
         let (text, colour) = match &self.message {
             Some(m) => (m.clone(), TextColour::Yellow),
             None => (
-                if self.storage_only {
-                    "Build and store crates here. Deploy them from Zones > Add Zone. Esc closes."
-                        .to_owned()
-                } else {
-                    "Type the zone's name, choose its arenas, then export it. Esc closes."
-                        .to_owned()
-                },
+                "Build and store crates here. Deploy them from Zones > Add Zone. Esc closes."
+                    .to_owned(),
                 TextColour::Green,
             ),
         };
-        let room = ((w - 16.0) / BitmapFont::W) as usize;
         for (i, l) in crate::chat::wrap(&text, room).iter().take(2).enumerate() {
             font.draw(l, ox + 8.0, oy + b.y + ROW_H * (2 + i) as f32, colour);
         }

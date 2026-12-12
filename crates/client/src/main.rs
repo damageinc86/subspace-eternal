@@ -135,7 +135,14 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
                 .map(|f| (f, true)),
         )
         // "Remove Zone" took these off the list (their files stay).
-        .filter(|(f, _)| !lib.removed.contains(*f))
+        .filter(|(f, _)| {
+            !lib.removed.contains(*f)
+                && (matches!(f.as_str(), "svs" | "trench")
+                    || lib
+                        .deployed
+                        .as_ref()
+                        .is_none_or(|deployed| deployed.contains(*f)))
+        })
         .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
@@ -370,14 +377,17 @@ async fn main() {
         .ok()
         .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<Editor> = None;
-    // Zones > Add Zone's window (hangar or game). SSR_ADD_ZONE=1 opens it
-    // at start; SSR_ADD_ZONE=demo with a zone half made (screenshots).
+    // SSR_ADD_ZONE=1 opens Add Zone at start; demo opens the Depot builder
+    // with a zone half made (screenshots).
     let mut add_zone: Option<add_zone::AddZone> = std::env::var("SSR_ADD_ZONE").ok().map(|v| {
-        let mut z = add_zone::AddZone::new(&bot_files::program_dir());
+        let base = bot_files::program_dir();
         if v == "demo" {
-            z.demo();
+            let mut builder = add_zone::AddZone::crate_builder(&base);
+            builder.demo();
+            builder
+        } else {
+            add_zone::AddZone::new(&base)
         }
-        z
     });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
@@ -697,13 +707,9 @@ async fn main() {
                     menu.state.zones = zone_entries(&zones);
                     menu.state.zone_line = menu.state.zone_line.min(zones.len());
                 }
-                Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
+                Some(add_zone::Done::Deployed(key)) => {
                     add_zone = None;
-                    freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
-                    // On the list (again), even if it was removed before.
-                    if let Err(e) = library::set_removed(&bot_files::program_dir(), &key, false) {
-                        freeze_log::event(format_args!("ERROR {e}"));
-                    }
+                    freeze_log::event(format_args!("Add Zone deployed {key}"));
                     library = library::Library::load().0;
                     zones = zone_crates(&library);
                     // The zone we're in may have moved in the list.
