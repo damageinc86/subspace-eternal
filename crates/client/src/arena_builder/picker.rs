@@ -836,11 +836,29 @@ impl Picker {
         self.follow_preview();
     }
 
+    fn pack_ready(&self) -> bool {
+        let Some(d) = &self.draft else { return false };
+        if d.picker.ready() { return true; }
+        // A previously saved incompatible pack can still be opened to repair
+        // its arena settings. Do not permit new incompatible combinations.
+        self.edited_start().zip(self.preview.as_ref()).is_some_and(|(s, original)| {
+            s.mode_name == original.mode_name && s.mode_text == original.mode_text
+                && s.settings_name == original.settings_name && s.settings_text == original.settings_text
+                && s.map_name == original.map_name && s.map == original.map
+        })
+    }
+
     fn pack_question_rows(&self) -> Vec<String> {
-        let question = self.draft.as_ref().map_or_else(
-            || EDIT_WAIT.to_owned(),
-            |d| d.picker.question_rows().join(" "),
-        );
+        let question = if self.pack_ready() {
+            let d = self.draft.as_ref().expect("ready pack");
+            let start = self.edited_start().expect("ready composition");
+            format!(
+                "[ Edit the arena-specific portion of {} settings file with {} game mode, in the {} map? ]",
+                start.settings_name, d.picker.modes[d.picker.mode].name, start.map_name
+            )
+        } else {
+            EDIT_WAIT.to_owned()
+        };
         wrap(&question, self.wide().saturating_sub(10).max(1))
     }
 
@@ -935,10 +953,15 @@ impl Picker {
         }
         let v = self.preview_visible();
         let mut scroll = [0; 5];
+        let d = self.draft.as_ref().expect("draft");
         for (col, slot) in scroll.iter_mut().enumerate() {
             let rows = self.pack_rows(col);
-            if let Some(first) = rows.iter().position(|r| r.3) {
-                let last = rows.iter().rposition(|r| r.3).unwrap_or(first);
+            let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
+                d.picker.column_hits(ORDER[col]).get(d.picker.cursor[col]).copied()
+            } else { None };
+            let chosen = |r: &Item| if cursor.is_some() { r.2 == cursor } else { r.3 };
+            if let Some(first) = rows.iter().position(chosen) {
+                let last = rows.iter().rposition(chosen).unwrap_or(first);
                 *slot = last.saturating_add(1).saturating_sub(v).min(first);
             }
         }
@@ -988,9 +1011,11 @@ impl Picker {
                 p.choose(Hit::Mode(c[0]));
             }
             1 => {
+                if p.set_folder != c[1] { p.set = None; }
                 p.choose(Hit::SetFolder(c[1]));
             }
             2 => {
+                if p.set_folder != c[1] { p.set = None; }
                 p.choose(Hit::SetFolder(c[1]));
                 p.choose(Hit::Set(c[2]));
             }
@@ -1074,7 +1099,7 @@ impl Picker {
                 }
                 Hit::RemovePack => self.pack_prompt = Some(PackPrompt::Remove),
                 Hit::Choice(0) => {
-                    if self.draft.as_ref().is_some_and(|d| d.picker.ready()) {
+                    if self.pack_ready() {
                         return self
                             .edited_start()
                             .map(|s| PickerResult::Launch(Box::new(s)));
@@ -1311,7 +1336,15 @@ impl Picker {
                         let yes = d.picker.cursor[5] == 0;
                         return self.choose(Hit::Choice(usize::from(!yes)));
                     }
-                    d.picker.handle(key);
+                    if d.picker.column == Column::Buttons && matches!(key, EditorKey::Left | EditorKey::Right) {
+                        d.picker.cursor[5] = 1 - d.picker.cursor[5].min(1);
+                    } else {
+                        let previous_folder = d.picker.set_folder;
+                        d.picker.handle(key);
+                        if d.picker.set_folder != previous_folder {
+                            d.picker.set = None;
+                        }
+                    }
                     self.status = d.picker.status.clone();
                     self.follow_preview();
                 }
@@ -1676,20 +1709,27 @@ impl Picker {
                     for (col, title) in titles.iter().enumerate() {
                         let (x, n) = self.col_geometry(col);
                         v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
+                        let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
+                            d.picker.column_hits(ORDER[col]).get(d.picker.cursor[col]).copied()
+                        } else {
+                            None
+                        };
                         let rows = self.pack_rows(col);
                         let skip = d.picker.scroll[col].min(rows.len().saturating_sub(visible));
                         for (i, (text, colour, hit, chosen, dim)) in
                             rows.into_iter().enumerate().skip(skip).take(visible)
                         {
                             v.push(Line {
-                                highlight: chosen.then_some(n as f32 * 8.0 + 4.0),
+                                highlight: (chosen || cursor.is_some_and(|h| Some(h) == hit)).then_some(n as f32 * 8.0 + 4.0),
                                 hit,
                                 dim,
                                 ..line(
                                     x,
                                     PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H,
                                     text,
-                                    if chosen && colour != TextColour::Yellow {
+                                    if cursor.is_some_and(|h| Some(h) == hit) {
+                                        TextColour::Yellow
+                                    } else if chosen && colour != TextColour::Yellow {
                                         TextColour::White
                                     } else {
                                         colour
@@ -1722,8 +1762,8 @@ impl Picker {
                     for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
                         let selected = d.picker.cursor[5] == i;
                         v.push(Line {
-                            hit: d.picker.ready().then_some(Hit::Choice(i)),
-                            highlight: (selected && d.picker.ready())
+                            hit: self.pack_ready().then_some(Hit::Choice(i)),
+                            highlight: (selected && self.pack_ready())
                                 .then_some(label.len() as f32 * 8.0),
                             ..line(
                                 x + i as f32 * 72.0,

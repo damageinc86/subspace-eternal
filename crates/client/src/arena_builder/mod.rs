@@ -141,6 +141,17 @@ impl ArenaBuilder {
             .unwrap_or(&start.settings_name)
             .to_owned();
         let mut panel = Panel::new(stem, ConfDoc::parse(&start.settings_text), Owner::Arena);
+        panel.composition_dirty = start.pack.as_deref().is_some_and(|path| {
+            start_from_pack(path).map_or(true, |saved| {
+                saved.mode_name != start.mode_name
+                    || saved.mode_text != start.mode_text
+                    || saved.settings_name != start.settings_name
+                    || saved.settings_text != start.settings_text
+                    || saved.map_name != start.map_name
+                    || saved.map != start.map
+                    || saved.from != start.from
+            })
+        });
         panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic"]));
         let first = panel.section_list().first().map_or(0, |r| r.index);
         panel.select(first);

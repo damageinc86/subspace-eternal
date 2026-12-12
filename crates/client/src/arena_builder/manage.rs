@@ -305,7 +305,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             base.join("crates/only.crate"),
-            zonecrate::write_zone("Only", &[a.clone()]),
+            zonecrate::write_zone("Only", std::slice::from_ref(&a)),
         )
         .unwrap();
         std::fs::write(
