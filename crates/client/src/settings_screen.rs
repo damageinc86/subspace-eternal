@@ -1264,10 +1264,27 @@ impl SettingsScreen {
 
     /// Top-left corner of the window (centred in the HUD layer).
     fn origin(&self) -> (f32, f32) {
-        (
-            ((view::ui_w() - W) / 2.0).floor(),
-            ((view::ui_h() - H) / 2.0).floor().max(0.0),
+        let area = Self::area(vec2(view::ui_w(), view::ui_h()));
+        (area.x, area.y)
+    }
+
+    fn area(hud_size: Vec2) -> Rect {
+        Rect::new(
+            ((hud_size.x - W) / 2.0).floor(),
+            ((hud_size.y - H) / 2.0).floor().max(0.0),
+            W,
+            H,
         )
+    }
+
+    /// Dismiss Settings on an outside click, keeping changes for this session.
+    pub fn dismiss_outside(&mut self, point: Vec2, hud_size: Vec2) -> bool {
+        if !self.open || Self::area(hud_size).contains(point) {
+            return false;
+        }
+        self.open = false;
+        self.from_bar = false;
+        true
     }
 
     fn mouse(&mut self, o: &mut Options, list: &[Line]) {
@@ -1804,6 +1821,19 @@ mod tests {
             None,
             "opened with Enter or a click"
         );
+    }
+
+    #[test]
+    fn clicking_outside_settings_closes_it_and_keeps_session_changes() {
+        let mut s = SettingsScreen::default();
+        s.show_from_bar();
+        s.changed();
+        let hud_size = vec2(1280.0, 720.0);
+        assert!(!s.dismiss_outside(SettingsScreen::area(hud_size).center(), hud_size));
+        assert!(s.open);
+        assert!(s.dismiss_outside(vec2(0.0, 0.0), hud_size));
+        assert!(!s.open);
+        assert!(s.dirty);
     }
 
     #[test]

@@ -596,6 +596,63 @@ impl BarState {
         }
     }
 
+    fn button_rect(&self, slot: &Slot, hud_size: Vec2) -> Rect {
+        let x = (hud_size.x / 2.0 + self.shift() + slot.left).round();
+        let y = hud_size.y - BOTTOM_GAP - BUTTON_H;
+        Rect::new(x, y, slot.width, BUTTON_H)
+    }
+
+    fn button_at(&self, point: Vec2, hud_size: Vec2) -> Option<&'static Slot> {
+        slots(self.mode)
+            .iter()
+            .find(|slot| self.button_rect(slot, hud_size).contains(point))
+    }
+
+    fn click_button(&mut self, menu: Menu) -> Option<Action> {
+        if self.open == Some(menu) || self.held == Some(menu) {
+            self.open = None;
+            None
+        } else {
+            self.activate(menu)
+        }
+    }
+
+    fn popup_rect(&self, slot: &Slot, hud_size: Vec2) -> Rect {
+        let button = self.button_rect(slot, hud_size);
+        if slot.menu == Menu::Zones {
+            // The art's left edge sits 105 px left of the Zones button.
+            let x = button.x + ZONES_ART_LEFT - SLOTS[2].left;
+            return Rect::new(x, hud_size.y - slot.popup_height, 382.0, slot.popup_height);
+        }
+        Rect::new(
+            button.x,
+            button.y + button.h - slot.popup_height,
+            button.w,
+            slot.popup_height,
+        )
+    }
+
+    fn dismiss_popup_outside(&mut self, point: Vec2, hud_size: Vec2) -> bool {
+        let outside = slots(self.mode)
+            .iter()
+            .find(|slot| self.open == Some(slot.menu))
+            .is_some_and(|slot| !self.popup_rect(slot, hud_size).contains(point));
+        if outside {
+            self.open = None;
+        }
+        outside
+    }
+
+    /// After an outside click closes Settings, only a bar button can take it.
+    pub fn switch_from_options(&mut self, point: Vec2, hud_size: Vec2) -> Option<Action> {
+        self.open = None;
+        let next = self.button_at(point, hud_size)?.menu;
+        if next == Menu::Options {
+            return None;
+        }
+        self.activate(next)
+    }
+
     /// What a Ships line does.
     fn ship_choice(line: usize) -> Action {
         match line {
@@ -764,24 +821,13 @@ impl MenuBar {
     }
 
     fn button_rect(&self, slot: &Slot) -> Rect {
-        let x = (view::ui_w() / 2.0 + self.shift() + slot.left).round();
-        let y = view::ui_h() - BOTTOM_GAP - BUTTON_H;
-        Rect::new(x, y, slot.width, BUTTON_H)
+        self.state
+            .button_rect(slot, vec2(view::ui_w(), view::ui_h()))
     }
 
     fn popup_rect(&self, slot: &Slot) -> Rect {
-        let b = self.button_rect(slot);
-        if slot.menu == Menu::Zones {
-            // The art's left edge sits 105 px left of the Zones button.
-            let x = b.x + ZONES_ART_LEFT - SLOTS[2].left;
-            return Rect::new(
-                x,
-                view::ui_h() - slot.popup_height,
-                382.0,
-                slot.popup_height,
-            );
-        }
-        Rect::new(b.x, b.y + b.h - slot.popup_height, b.w, slot.popup_height)
+        self.state
+            .popup_rect(slot, vec2(view::ui_w(), view::ui_h()))
     }
 
     /// Where zone line `i` sits in the open Zones list (scrolled; only the
@@ -938,15 +984,13 @@ impl MenuBar {
         if is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = view::ui_mouse();
             let p = vec2(mx, my);
-            let clicked_button = slots(self.mode)
-                .iter()
-                .find(|s| self.button_rect(s).contains(p));
+            let hud_size = vec2(view::ui_w(), view::ui_h());
+            let clicked_button = self.state.button_at(p, hud_size);
             if let Some(slot) = clicked_button {
-                if self.open == Some(slot.menu) {
-                    self.open = None;
-                } else if let Some(a) = self.state.activate(slot.menu) {
-                    action = Some(a);
-                }
+                self.last_zone_click = None;
+                action = self.state.click_button(slot.menu);
+            } else if self.state.dismiss_popup_outside(p, hud_size) {
+                self.last_zone_click = None;
             } else if self.open == Some(Menu::Ships) {
                 // A click on a line takes it.
                 let r = self.popup_rect(&SLOTS[0]);
@@ -969,11 +1013,6 @@ impl MenuBar {
                     self.arena_line = i;
                     self.open = None;
                     action = Some(Action::EnterArena(i));
-                } else if let Some(slot) = slots(self.mode).iter().find(|s| s.menu == Menu::Arenas)
-                {
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
-                    }
                 }
             } else if self.open == Some(Menu::Zones) {
                 // A click picks a zone line; a second click on it (double
@@ -999,20 +1038,6 @@ impl MenuBar {
                         self.last_zone_click = None;
                     } else {
                         self.last_zone_click = Some((now, i));
-                    }
-                } else {
-                    let slot = slots(self.mode)
-                        .iter()
-                        .find(|s| s.menu == Menu::Zones)
-                        .unwrap();
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
-                    }
-                }
-            } else if let Some(open) = self.open {
-                if let Some(slot) = slots(self.mode).iter().find(|s| s.menu == open) {
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
                     }
                 }
             }
@@ -1333,6 +1358,54 @@ pub fn tallfont() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_bar_popups_close_on_outside_clicks() {
+        let hud_size = vec2(1920.0, 1080.0);
+        for mode in [BarMode::Game, BarMode::Hangar, BarMode::Editor] {
+            let mut bar = BarState::new(mode);
+            for slot in slots(mode).iter().filter(|slot| slot.popup_height > 0.0) {
+                bar.open_menu(slot.menu);
+                let center = bar.popup_rect(slot, hud_size).center();
+                assert!(!bar.dismiss_popup_outside(center, hud_size));
+                assert_eq!(bar.open, Some(slot.menu));
+                assert!(bar.dismiss_popup_outside(vec2(0.0, 0.0), hud_size));
+                assert_eq!(bar.open, None);
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_a_bar_button_from_options_switches_to_that_menu() {
+        let hud_size = vec2(1920.0, 1080.0);
+        let mut bar = BarState::new(BarMode::Hangar);
+        let zones = bar.button_rect(&HANGAR_SLOTS[1], hud_size).center();
+        let local = bar.button_rect(&HANGAR_SLOTS[2], hud_size).center();
+        let options = bar.button_rect(&HANGAR_SLOTS[3], hud_size).center();
+
+        bar.open_menu(Menu::Options);
+        assert_eq!(bar.switch_from_options(zones, hud_size), None);
+        assert_eq!(bar.open, Some(Menu::Zones));
+        assert_eq!(
+            bar.switch_from_options(local, hud_size),
+            Some(Action::OpenLocalVs)
+        );
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Options);
+        assert_eq!(bar.switch_from_options(options, hud_size), None);
+        assert_eq!(bar.open, None);
+    }
+
+    #[test]
+    fn clicking_the_active_local_vs_button_does_not_reopen_it() {
+        let mut bar = BarState::new(BarMode::Hangar);
+        assert_eq!(bar.click_button(Menu::LocalVs), Some(Action::OpenLocalVs));
+        bar.held = Some(Menu::LocalVs);
+        assert_eq!(bar.click_button(Menu::LocalVs), None);
+        assert_eq!(bar.click_button(Menu::Ships), None);
+        assert_eq!(bar.open, Some(Menu::Ships));
+    }
 
     #[test]
     fn built_in_menu_art_has_expected_sizes() {

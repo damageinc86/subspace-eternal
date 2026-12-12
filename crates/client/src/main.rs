@@ -708,6 +708,7 @@ async fn main() {
             || graphics_pack.open
             || sound_pack.open;
         let mut bar_step: Option<bool> = None;
+        let mut options_bar_action = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
         let bar_open = menu.selectable();
@@ -752,7 +753,16 @@ async fn main() {
             actions = controls::Actions::default();
         } else if settings.open {
             let was_admin = settings.on_zone_admin();
-            settings.update(&mut options, &keyboard, &pad_pressed);
+            let (mx, my) = view::ui_mouse();
+            let point = vec2(mx, my);
+            let hud_size = vec2(view::ui_w(), view::ui_h());
+            if is_mouse_button_pressed(MouseButton::Left)
+                && settings.dismiss_outside(point, hud_size)
+            {
+                options_bar_action = menu.switch_from_options(point, hud_size);
+            } else {
+                settings.update(&mut options, &keyboard, &pad_pressed);
+            }
             if settings.on_zone_admin() {
                 if !was_admin {
                     let (lib, problems) = bot_files::library();
@@ -1071,7 +1081,7 @@ async fn main() {
                         bar_step,
                         click,
                         bar_mouse: if settings_was_open {
-                            None
+                            options_bar_action
                         } else {
                             menu.mouse().or_else(|| menu.hangar_keys())
                         },
@@ -1390,7 +1400,7 @@ async fn main() {
                 .as_ref()
                 .is_some_and(|e| e.panel().typing.is_some() || e.panel().prompt.is_some())
         {
-            None
+            options_bar_action
         } else {
             // The Arenas list: this zone's arenas (a zone of several).
             menu.state.arenas = arena_rows(&game);
@@ -1489,7 +1499,7 @@ async fn main() {
         }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
-                let blocked = menu.selectable() || settings.open || add_zone_was_open;
+                let blocked = bar_open || menu.selectable() || settings_was_open || settings.open;
                 let action = match ed {
                     Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
                     Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),

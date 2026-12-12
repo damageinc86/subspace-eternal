@@ -465,6 +465,28 @@ impl Hangar {
                 self.bar_action(a)
             });
         }
+        let clicked_outside_menu = input.click
+            && matches!(self.panel, Some(Panel::Station { .. } | Panel::LocalVs))
+            && input.ui_mouse.is_some_and(|(x, y)| {
+                let hud_size = (
+                    input.screen.0 / input.ui_scale,
+                    input.screen.1 / input.ui_scale,
+                );
+                !self.panel_area_in(hud_size).contains(vec2(x, y))
+            });
+        if clicked_outside_menu {
+            let current = match self.panel {
+                Some(Panel::Station { index, .. }) => Some(index),
+                _ => None,
+            };
+            // A station label opens its own menu. A backdrop click just closes
+            // this one, even when it happens to land on a parked ship.
+            self.panel = self
+                .hover
+                .filter(|&index| Some(index) != current && bar.open.is_none())
+                .map(Panel::station);
+            return None;
+        }
         // An open window takes the keys.
         if let Some(panel) = &mut self.panel {
             if input.wheel != 0 {
@@ -763,12 +785,16 @@ impl Hangar {
 
     /// Where the open window sits (HUD pixels): centred, a little high.
     pub fn panel_area(&self) -> Rect {
+        self.panel_area_in((crate::view::ui_w(), crate::view::ui_h()))
+    }
+
+    fn panel_area_in(&self, hud_size: (f32, f32)) -> Rect {
         let Some(p) = &self.panel else {
             return Rect::default();
         };
         let (w, h) = p.size(&self.panel_title());
-        let x = ((crate::view::ui_w() - w) / 2.0).round();
-        let y = ((crate::view::ui_h() - h) / 2.0 - 40.0).round();
+        let x = ((hud_size.0 - w) / 2.0).round();
+        let y = ((hud_size.1 - h) / 2.0 - 40.0).round();
         Rect::new(x, y, w, h)
     }
 
@@ -983,6 +1009,49 @@ mod tests {
         assert_eq!(h.hover, Some(0));
         h.update(&at_label(480.0, 200.0, false), &mut bar);
         assert_eq!(h.hover, None, "the old big corner area no longer counts");
+    }
+
+    #[test]
+    fn station_menus_and_local_vs_close_only_on_an_outside_click() {
+        let (mut h, mut bar) = hangar();
+        for panel in (0..h.layout.stations.len())
+            .map(Panel::station)
+            .chain([Panel::LocalVs])
+        {
+            h.panel = Some(panel);
+            let area = h.panel_area_in((1280.0, 720.0));
+            let click = |point| HangarInput {
+                ui_mouse: Some(point),
+                ui_scale: 1.5,
+                click: true,
+                ..Default::default()
+            };
+            // A click on the heading is inside the visible frame.
+            h.update(&click((area.x + 5.0, area.y + 5.0)), &mut bar);
+            assert_eq!(h.panel, Some(panel));
+            h.update(&click((0.0, 0.0)), &mut bar);
+            assert_eq!(h.panel, None);
+
+            h.panel = Some(panel);
+            h.update(&keys(|k| k.menu = true), &mut bar);
+            assert_eq!(h.panel, None);
+        }
+    }
+
+    #[test]
+    fn clicking_another_station_switches_menus_in_one_click() {
+        let (mut h, mut bar) = hangar();
+        let labels = h.label_rects((1920.0, 1080.0), 1.0);
+        let click = |index: usize| {
+            let (x, y, w, height) = labels[index];
+            at_label(x + w / 2.0, y + height / 2.0, true)
+        };
+        h.update(&click(0), &mut bar);
+        assert_eq!(h.panel, Some(Panel::station(0)));
+        h.update(&click(1), &mut bar);
+        assert_eq!(h.panel, Some(Panel::station(1)));
+        h.update(&click(1), &mut bar);
+        assert_eq!(h.panel, None);
     }
 
     #[test]
