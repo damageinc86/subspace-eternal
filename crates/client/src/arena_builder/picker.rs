@@ -15,7 +15,7 @@ use crate::mode_editor::compat;
 use crate::mode_editor::files::{self as mode_files, ModeEntry};
 use crate::ship_editor::conf_doc::ConfDoc;
 use crate::ship_editor::sets;
-use crate::ui::{self, BitmapFont, TextColour};
+use crate::ui::{self, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,10 +25,17 @@ const TOP: f32 = 28.0;
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
-const SHARES: [f32; 5] = [0.17, 0.14, 0.33, 0.15, 0.21];
+const SHARES: [f32; 5] = [0.25, 0.18, 0.17, 0.18, 0.22];
+const COLUMN_TITLES: [(&str, &str); 5] = [
+    ("Game modes", "Modes"),
+    ("Settings folders", "Set folders"),
+    ("Settings files", "Set files"),
+    ("Map folders", "Map folders"),
+    ("Maps", "Maps"),
+];
 const BUILT_IN: &str = "Built-in";
 const PACK_ROWS: usize = 3;
-const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+const PREVIEW_HEADING_GAP: f32 = 10.0;
 const CURRENT: &str = "[current]";
 
 /// What the hangar must do.
@@ -135,22 +142,6 @@ fn line(x: f32, y: f32, text: impl Into<String>, colour: TextColour) -> Line {
 
 fn fit(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
-}
-
-fn wrap(s: &str, n: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
-        let last = lines.last_mut().expect("one line");
-        if !last.is_empty() && last.chars().count() + 1 + word.chars().count() > n {
-            lines.push(fit(word, n));
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    lines
 }
 
 /// A row of the settings-files column.
@@ -331,7 +322,7 @@ impl Picker {
         } else {
             EDIT_WAIT.to_owned()
         };
-        wrap(&question, self.wide().max(1))
+        wrap_text(&question, self.wide().max(1))
     }
 
     /// Rows a column shows below its title.
@@ -869,7 +860,7 @@ impl Picker {
         } else {
             EDIT_WAIT.to_owned()
         };
-        wrap(&question, self.wide().saturating_sub(10).max(1))
+        wrap_text(&question, self.wide().saturating_sub(10).max(1))
     }
 
     fn pack_items(&self, col: usize) -> Vec<Item> {
@@ -916,14 +907,19 @@ impl Picker {
             );
         }
         let (_, n) = self.col_geometry(col);
+        let mark_current = matches!(ORDER[col], Column::SetFolders | Column::Sets | Column::Maps);
         for item in &mut items {
-            if (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col)) {
-                // Preserve full names and marker, using extra physical rows when needed.
+            let saved =
+                (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col));
+            if saved && mark_current {
+                // Keep the full name and marker for pack_rows to wrap if needed.
                 item.0 = format!("{} {CURRENT}", item.0.trim());
-                item.1 = TextColour::Yellow;
-                item.4 = false;
             } else {
                 item.0 = fit(&item.0, n);
+            }
+            if saved {
+                item.1 = TextColour::Yellow;
+                item.4 = false;
             }
         }
         items
@@ -951,8 +947,13 @@ impl Picker {
         out
     }
 
+    fn preview_top(&self) -> f32 {
+        let pack_list_bottom = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+        (self.size.1 * 0.31).floor().max(pack_list_bottom) + PREVIEW_HEADING_GAP
+    }
+
     fn preview_visible(&self) -> usize {
-        (((self.list_bottom() - PREVIEW_TOP) / ROW_H).max(0.0) as usize)
+        (((self.list_bottom() - self.preview_top()) / ROW_H).max(0.0) as usize)
             .saturating_sub(1)
             .max(1)
     }
@@ -1420,7 +1421,7 @@ impl Picker {
                 if self.pack_prompt.is_some() {
                     return;
                 }
-                if y < PREVIEW_TOP {
+                if y < self.preview_top() {
                     let max = self.packs.len().saturating_sub(PACK_ROWS) as i64;
                     self.scroll[5] = (self.scroll[5] as i64 + rows as i64).clamp(0, max) as usize;
                 } else if let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) {
@@ -1536,7 +1537,7 @@ impl Picker {
         match &self.page {
             Page::Name { .. } => "Type the new file's name, then Enter. Esc cancels.".into(),
             Page::Packs { .. } => {
-                "[current] marks the saved composition. Choose replacements or keep the current items; Yes opens the arena. Save pack to keep changes.".into()
+                "[current] marks the saved settings folder, settings file, and map. Choose replacements or keep the current items. Yes opens the arena. Save the pack to keep changes.".into()
             }
             Page::Main => match self.column {
                 Column::Modes => {
@@ -1554,11 +1555,21 @@ impl Picker {
         }
     }
 
+    fn column_title(col: usize, width: usize) -> String {
+        let (full, short) = COLUMN_TITLES[col];
+        fit(if full.len() <= width { full } else { short }, width)
+    }
+
     /// Column `col`'s title and rows, scrolled.
-    fn column_lines(&self, col: usize, title: &str, items: Vec<Item>, scroll: usize) -> Vec<Line> {
+    fn column_lines(&self, col: usize, items: Vec<Item>, scroll: usize) -> Vec<Line> {
         let (x, n) = self.col_geometry(col);
         let w = n as f32 * 8.0 + 4.0;
-        let mut out = vec![line(x, TOP, fit(title, n), TextColour::Crimson)];
+        let mut out = vec![line(
+            x,
+            TOP,
+            Self::column_title(col, n),
+            TextColour::Crimson,
+        )];
         let cursor = (self.page == Page::Main && Self::col_index(self.column) == col)
             .then(|| self.column_hits(self.column).get(self.cursor[col]).copied())
             .flatten();
@@ -1619,7 +1630,7 @@ impl Picker {
                 }
                 PackPrompt::Remove => {
                     let question = "Do you really want to delete this arena pack and remove it from all Zone crates that currently use it?";
-                    let rows = wrap(question, self.wide());
+                    let rows = wrap_text(question, self.wide());
                     for (i, row) in rows.iter().enumerate() {
                         v.push(line(8.0, TOP + i as f32 * ROW_H, row, TextColour::White));
                     }
@@ -1653,25 +1664,27 @@ impl Picker {
             Page::Name { set, text } => {
                 let name = self.sets.get(*set).map_or("", |s| s.name.as_str());
                 let mut v: Vec<Line> =
-                    wrap(&format!("Name of the new compatible copy of {name}:"), wide)
+                    wrap_text(&format!("Name of the new compatible copy of {name}:"), wide)
                         .into_iter()
                         .enumerate()
                         .map(|(i, l)| line(8.0, TOP + i as f32 * ROW_H, l, TextColour::Crimson))
                         .collect();
+                let input_y = TOP + (v.len() + 1).max(3) as f32 * ROW_H;
+                let buttons_y = input_y + 2.0 * ROW_H;
                 let cursor = if cursor_on { "_" } else { " " };
                 v.push(line(
                     8.0,
-                    TOP + 3.0 * ROW_H,
+                    input_y,
                     format!("{text}{cursor}"),
                     TextColour::Yellow,
                 ));
                 v.push(Line {
                     hit: Some(Hit::Key(EditorKey::Enter)),
-                    ..line(8.0, TOP + 5.0 * ROW_H, "[ Save ]", TextColour::Green)
+                    ..line(8.0, buttons_y, "[ Save ]", TextColour::Green)
                 });
                 v.push(Line {
                     hit: Some(Hit::Key(EditorKey::Back)),
-                    ..line(88.0, TOP + 5.0 * ROW_H, "[ Cancel ]", TextColour::Green)
+                    ..line(88.0, buttons_y, "[ Cancel ]", TextColour::Green)
                 });
                 v
             }
@@ -1719,20 +1732,19 @@ impl Picker {
                     }
                 }
                 if let Some(d) = &self.draft {
-                    let titles = [
-                        "Game modes",
-                        "Settings folders",
-                        "Settings files",
-                        "Map folders",
-                        "Maps",
-                    ];
+                    let preview_top = self.preview_top();
                     let visible = self.preview_visible();
-                    for (col, title) in titles.iter().enumerate() {
+                    for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
                         let (x, n) = self.col_geometry(col);
-                        v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
-                        let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
+                        v.push(line(
+                            x,
+                            preview_top,
+                            Self::column_title(col, n),
+                            TextColour::Crimson,
+                        ));
+                        let cursor = if !self.pack_list_focus && d.picker.column == column {
                             d.picker
-                                .column_hits(ORDER[col])
+                                .column_hits(column)
                                 .get(d.picker.cursor[col])
                                 .copied()
                         } else {
@@ -1750,7 +1762,7 @@ impl Picker {
                                 dim,
                                 ..line(
                                     x,
-                                    PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H,
+                                    preview_top + (i - skip + 1) as f32 * ROW_H,
                                     text,
                                     if cursor.is_some_and(|h| Some(h) == hit) {
                                         TextColour::Yellow
@@ -1807,15 +1819,8 @@ impl Picker {
             }
             Page::Main => {
                 let mut v = Vec::new();
-                let titles = [
-                    "Game modes",
-                    "Settings folders",
-                    "Settings files",
-                    "Map folders",
-                    "Maps",
-                ];
-                for (c, title) in titles.iter().enumerate() {
-                    v.extend(self.column_lines(c, title, self.items(ORDER[c]), self.scroll[c]));
+                for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
+                    v.extend(self.column_lines(col, self.items(column), self.scroll[col]));
                 }
                 let on = |h: Hit| {
                     self.column == Column::Buttons
@@ -1926,6 +1931,30 @@ impl Picker {
         );
         fill(3.0, 21.0, w - 6.0, 1.0, line_c);
         fill(3.0, h - 60.0, w - 6.0, 1.0, line_c);
+        let divider_top = match &self.page {
+            Page::Main => Some(22.0),
+            Page::Packs { .. }
+                if self.pack_prompt.is_none()
+                    && self
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| d.picker.page == Page::Main) =>
+            {
+                let rule_y = self.preview_top() - PREVIEW_HEADING_GAP;
+                fill(3.0, rule_y, w - 6.0, 1.0, line_c);
+                Some(rule_y + 1.0)
+            }
+            _ => None,
+        };
+        if let Some(top) = divider_top {
+            let height = self.list_bottom() - top - 1.0;
+            if height > 0.0 {
+                for col in 1..SHARES.len() {
+                    let (x, _) = self.col_geometry(col);
+                    fill(x - 5.0, top, 1.0, height, line_c);
+                }
+            }
+        }
         let blink = (get_time() * 2.0) as i64 % 2 == 0;
         for l in self.lines_with(blink) {
             if let Some(hw) = l.highlight {
@@ -1938,7 +1967,7 @@ impl Picker {
             Some(s) => (s.clone(), TextColour::Yellow),
             None => (self.help_line(), TextColour::Green),
         };
-        for (i, l) in wrap(&bottom, self.wide()).iter().take(3).enumerate() {
+        for (i, l) in wrap_text(&bottom, self.wide()).iter().take(3).enumerate() {
             font.draw(l, ox + 8.0, oy + h - 53.0 + i as f32 * ROW_H, colour);
         }
     }
@@ -2234,8 +2263,11 @@ mod tests {
         )
         .unwrap();
         p.choose(Hit::OpenPack);
-        for col in 0..5 {
-            assert!(p.pack_items(col).iter().any(|r| r.0.contains(CURRENT)));
+        for (col, marked) in [false, true, true, false, true].into_iter().enumerate() {
+            assert_eq!(
+                p.pack_items(col).iter().any(|r| r.0.ends_with(CURRENT)),
+                marked
+            );
         }
         let unchanged = p.edited_start().unwrap();
         assert_eq!(unchanged.settings_text, original.settings_text);
@@ -2264,13 +2296,20 @@ mod tests {
         for (w, h) in [(640.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
             p.fit_screen(w, h);
             let (ww, wh) = p.size();
-            for l in p.lines() {
+            let lines = p.lines();
+            for l in &lines {
                 assert!(l.x + l.text.chars().count() as f32 * 8.0 <= ww, "{l:?}");
                 assert!(l.y + ROW_H <= wh - 58.0, "{l:?}");
             }
-            let rename = p
-                .lines()
-                .into_iter()
+            let mode = lines
+                .iter()
+                .find(|l| matches!(l.hit, Some(Hit::Mode(_))))
+                .unwrap();
+            let pack_list_bottom = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+            assert!(mode.y >= pack_list_bottom + 2.0 * ROW_H);
+            assert_eq!(p.hit_local(mode.x + 2.0, mode.y + 2.0), mode.hit);
+            let rename = lines
+                .iter()
                 .find(|l| l.hit == Some(Hit::RenamePack))
                 .unwrap();
             assert_eq!(

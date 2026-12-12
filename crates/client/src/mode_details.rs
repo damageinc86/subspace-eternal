@@ -4,7 +4,7 @@
 //! pieces.
 
 use crate::game::Game;
-use crate::ui::{tube_frame, BitmapFont, TextColour};
+use crate::ui::{tube_frame, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 
 const LABEL: &str = "Game mode details";
@@ -29,9 +29,7 @@ pub fn lines(game: &Game) -> Vec<String> {
         out.push("No extra rules in this zone.".into());
     }
     for d in details {
-        for l in crate::chat::wrap(&d, WIDTH) {
-            out.push(l.to_owned());
-        }
+        out.extend(wrap_text(&d, WIDTH));
     }
     out.push(String::new());
     out.push("Click the button again (or press Esc) to close.".into());
@@ -90,19 +88,34 @@ impl ModeDetails {
             return;
         }
         let rows = lines(game);
-        let width = rows.iter().map(|r| r.len()).max().unwrap_or(10).max(WIDTH);
         let (fw, fh) = (BitmapFont::W, BitmapFont::H);
-        let w = (width as f32 + 1.5) * fw;
+        let width = rows
+            .iter()
+            .map(|r| BitmapFont::width(r))
+            .fold(WIDTH as f32 * fw, f32::max);
+        let ui_width = crate::view::ui_w();
+        let w = (width + 12.0).min(ui_width);
+        let columns = BitmapFont::columns(w - 12.0);
+        let rows: Vec<_> = rows
+            .iter()
+            .flat_map(|r| {
+                let (text, colour) = r
+                    .strip_prefix("# ")
+                    .map_or((r.as_str(), TextColour::White), |text| {
+                        (text, TextColour::Pink)
+                    });
+                wrap_text(text, columns)
+                    .into_iter()
+                    .map(move |text| (text, colour))
+            })
+            .collect();
         let h = (rows.len() as f32 + 1.0) * fh + 8.0;
-        let x = (crate::view::ui_w() - w) / 2.0;
+        let x = ((ui_width - w) / 2.0).floor();
         let y = 60.0;
         tube_frame(Rect::new(x, y, w, h), Color::new(0.02, 0.06, 0.03, 0.95));
-        for (n, row) in rows.iter().enumerate() {
+        for (n, (text, colour)) in rows.iter().enumerate() {
             let ly = y + 6.0 + n as f32 * fh;
-            match row.strip_prefix("# ") {
-                Some(t) => font.draw(t, x + 6.0, ly, TextColour::Pink),
-                None => font.draw(row, x + 6.0, ly, TextColour::White),
-            }
+            font.draw(text, x + 6.0, ly, *colour);
         }
     }
 }

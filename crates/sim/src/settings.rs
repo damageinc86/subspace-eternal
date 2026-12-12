@@ -7,9 +7,8 @@
 
 use crate::cfg::Cfg;
 
-/// The real SVS zone settings supplied by the owner. The built-in defaults
-/// are read from this file.
-pub const SVS_CFG: &str = include_str!("../../../testdata/svs/svs.cfg");
+/// The bundled SVS settings, based on the original in `testdata/svs/svs.cfg`.
+pub const SVS_CFG: &str = include_str!("../../../assets/ships/svs.conf");
 
 /// `SVS_CFG`, read once.
 fn svs_cfg() -> &'static Cfg {
@@ -277,8 +276,7 @@ impl ShipSettings {
         })
     }
 
-    /// Standard SubSpace (SVS) values for one ship, read from the real SVS
-    /// zone's `svs.cfg` (supplied by the owner, `testdata/svs/svs.cfg`).
+    /// Standard SubSpace (SVS) values for one ship, read from the bundled file.
     /// Zones load their own `.cfg` values instead of these.
     ///
     /// No original Nightwasp settings survive; it held the Spider's slot in
@@ -348,6 +346,9 @@ impl ShipKind {
         ShipKind::Shark,
     ];
 
+    /// The number of playable ships in the 1996 Sniper rules.
+    pub const SNIPER_COUNT: usize = 4;
+
     /// The `.cfg` section name, e.g. `Warbird`.
     pub fn section_name(self) -> &'static str {
         match self {
@@ -397,8 +398,8 @@ impl SpawnArea {
 pub struct ArenaSettings {
     /// Opt-in historical Sniper rules; other arenas keep Continuum behavior.
     pub sniper_1996: bool,
-    /// Slot 5 is artwork-only unless explicitly enabled with a settings section.
-    pub sniper_fifth_ship: bool,
+    /// `Misc:ShipCount`: available ships in their original slot order.
+    pub ship_count: usize,
     pub sniper_ghost_energy: u16,
     pub sniper_damage_loss_factor: u16,
     pub sniper_safe_limit: u32,
@@ -742,6 +743,15 @@ impl ArenaWeapons {
 }
 
 impl ArenaSettings {
+    pub fn available_ships(&self) -> &'static [ShipKind] {
+        let count = if self.sniper_1996 {
+            ShipKind::SNIPER_COUNT
+        } else {
+            self.ship_count.min(ShipKind::ALL.len())
+        };
+        &ShipKind::ALL[..count]
+    }
+
     /// Read the arena settings from a settings file (missing keys are 0).
     pub fn from_cfg(cfg: &Cfg) -> Self {
         let spawn = |t: u8| SpawnArea {
@@ -751,8 +761,11 @@ impl ArenaSettings {
         };
         Self {
             sniper_1996: cfg.number("Sniper", "Enabled").unwrap_or(0) == 1,
-            sniper_fifth_ship: cfg.number("Sniper", "EnableFifthShip").unwrap_or(0) == 1
-                && cfg.has_section("Terrier"),
+            ship_count: cfg
+                .number("Misc", "ShipCount")
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=ShipKind::ALL.len()).contains(n))
+                .unwrap_or(ShipKind::ALL.len()),
             sniper_ghost_energy: cfg
                 .number("Sniper", "GhostEnergy")
                 .unwrap_or(500)
