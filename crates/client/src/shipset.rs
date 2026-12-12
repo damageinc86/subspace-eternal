@@ -3,11 +3,13 @@ use crate::art::{self, Art, Rgba, Source};
 use crate::ui::{tube_frame, BitmapFont, TextColour};
 use crate::view;
 use macroquad::prelude::*;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 const W: f32 = 510.0;
 const H: f32 = 300.0;
 const ROWS: usize = 15;
+const DEFAULT_NAME: &str = "Default ships";
 
 fn folder() -> PathBuf {
     crate::options::file_path().with_file_name("shipsets")
@@ -138,10 +140,95 @@ impl Sheet {
     }
 }
 
+enum Choice {
+    Default,
+    Custom(PathBuf),
+}
+
+impl Choice {
+    fn label(&self) -> Cow<'_, str> {
+        match self {
+            Self::Default => Cow::Borrowed(DEFAULT_NAME),
+            Self::Custom(dir) => dir.file_name().unwrap_or_default().to_string_lossy(),
+        }
+    }
+
+    fn saved_name(&self) -> Option<&str> {
+        match self {
+            // An empty selection explicitly restores the built-in sheets,
+            // even when loose replacement artwork exists in graphics/.
+            Self::Default => Some(""),
+            Self::Custom(dir) => dir.file_name()?.to_str(),
+        }
+    }
+
+    fn preview(&self, defaults: &Art) -> Option<(Rgba, u32)> {
+        match self {
+            Self::Default => {
+                let mut image = defaults.ships.clone();
+                image.height += defaults.nightwasp.height;
+                image.pixels.extend_from_slice(&defaults.nightwasp.pixels);
+                Some((image, 9))
+            }
+            Self::Custom(dir) => Sheet::load(dir).map(|s| (s.image, s.count)),
+        }
+    }
+
+    fn apply(
+        &self,
+        selection: &Path,
+        art: &mut Art,
+        fallback: &Rgba,
+        defaults: &Art,
+    ) -> Result<(), String> {
+        let name = self
+            .saved_name()
+            .ok_or("Could not read shipset folder name.")?;
+        let sheet = match self {
+            Self::Default => None,
+            Self::Custom(dir) => Some(Sheet::load(dir).ok_or("Could not load shipset.")?),
+        };
+        std::fs::write(selection, name).map_err(|e| format!("Could not save: {e}"))?;
+        if let Some(sheet) = sheet {
+            sheet.apply(art, fallback);
+        } else {
+            apply_defaults(art, defaults);
+        }
+        Ok(())
+    }
+}
+
+fn apply_defaults(art: &mut Art, defaults: &Art) {
+    art.ships.clone_from(&defaults.ships);
+    art.nightwasp.clone_from(&defaults.nightwasp);
+    art.ships_source.clone_from(&defaults.ships_source);
+}
+
+fn restore_selection(
+    art: &mut Art,
+    fallback: &Rgba,
+    defaults: &Art,
+    root: &Path,
+    selection: &Path,
+) {
+    let Ok(name) = std::fs::read_to_string(selection) else {
+        return;
+    };
+    if name.is_empty() {
+        apply_defaults(art, defaults);
+    } else if let Some(sheet) = folders(root)
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+        .and_then(|dir| Sheet::load(&dir))
+    {
+        sheet.apply(art, fallback);
+    }
+}
+
 #[derive(Default)]
 pub struct Picker {
     pub open: bool,
-    dirs: Vec<PathBuf>,
+    choices: Vec<Choice>,
     selected: usize,
     scroll: usize,
     preview: Option<(Texture2D, u32, u32)>,
@@ -170,42 +257,35 @@ impl Picker {
         }
     }
 
-    pub fn restore(art: &mut Art, fallback: &Rgba) {
-        if let Ok(name) = std::fs::read_to_string(selection_file()) {
-            if let Some(dir) = folders(&folder())
-                .into_iter()
-                .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
-            {
-                if let Some(sheet) = Sheet::load(&dir) {
-                    sheet.apply(art, fallback);
-                }
-            }
-        }
+    pub fn restore(art: &mut Art, fallback: &Rgba, defaults: &Art) {
+        restore_selection(art, fallback, defaults, &folder(), &selection_file());
     }
 
-    pub fn request(&mut self) {
+    pub fn request(&mut self, defaults: &Art) {
         let _ = std::fs::create_dir_all(folder());
-        self.dirs = folders(&folder());
+        self.choices = std::iter::once(Choice::Default)
+            .chain(folders(&folder()).into_iter().map(Choice::Custom))
+            .collect();
         self.selected = std::fs::read_to_string(selection_file())
             .ok()
             .and_then(|name| {
-                self.dirs
+                self.choices
                     .iter()
-                    .position(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+                    .position(|choice| choice.saved_name() == Some(name.as_str()))
             })
             .unwrap_or(0);
         self.scroll = self.selected.saturating_sub(ROWS - 1);
-        self.refresh();
+        self.refresh(defaults);
         self.open = true;
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, defaults: &Art) {
         self.preview = self
-            .dirs
+            .choices
             .get(self.selected)
-            .and_then(|p| Sheet::load(p))
-            .map(|s| (crate::texture(&s.image), s.image.width / 10, s.count));
-        self.status = if self.dirs.is_empty() {
+            .and_then(|choice| choice.preview(defaults))
+            .map(|(image, count)| (crate::texture(&image), image.width / 10, count));
+        self.status = if self.choices.len() == 1 {
             "Add folders containing ships.bmp or ships.bm2.".into()
         } else if self.preview.is_none() {
             "Invalid sheet: expected 10 columns, 16/20/32/36 rows.".into()
@@ -215,32 +295,24 @@ impl Picker {
         self.hovered = None;
     }
 
-    fn select(&mut self, index: usize) {
-        self.selected = index.min(self.dirs.len().saturating_sub(1));
+    fn select(&mut self, index: usize, defaults: &Art) {
+        self.selected = index.min(self.choices.len().saturating_sub(1));
         if self.selected < self.scroll {
             self.scroll = self.selected;
         } else if self.selected >= self.scroll + ROWS {
             self.scroll = self.selected + 1 - ROWS;
         }
-        self.refresh();
+        self.refresh(defaults);
     }
 
-    fn set(&mut self, art: &mut Art, fallback: &Rgba) -> bool {
-        let Some(dir) = self.dirs.get(self.selected) else {
+    fn set(&mut self, art: &mut Art, fallback: &Rgba, defaults: &Art) -> bool {
+        let Some(choice) = self.choices.get(self.selected) else {
             return false;
         };
-        let Some(sheet) = Sheet::load(dir) else {
-            self.status = "Could not load shipset.".into();
-            return false;
-        };
-        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
-            return false;
-        };
-        if let Err(e) = std::fs::write(selection_file(), name) {
-            self.status = format!("Could not save: {e}");
+        if let Err(error) = choice.apply(&selection_file(), art, fallback, defaults) {
+            self.status = error;
             return false;
         }
-        sheet.apply(art, fallback);
         self.close();
         true
     }
@@ -258,17 +330,17 @@ impl Picker {
         (240.0 + (i % 3) as f32 * 87.0, 42.0 + (i / 3) as f32 * 72.0)
     }
 
-    pub fn update(&mut self, art: &mut Art, fallback: &Rgba) -> bool {
+    pub fn update(&mut self, art: &mut Art, fallback: &Rgba, defaults: &Art) -> bool {
         while get_char_pressed().is_some() {}
         if is_key_pressed(KeyCode::Escape) {
             self.close();
             return false;
         }
         if is_key_pressed(KeyCode::Up) || mouse_wheel().1 > 0.0 {
-            self.select(self.selected.saturating_sub(1));
+            self.select(self.selected.saturating_sub(1), defaults);
         }
         if is_key_pressed(KeyCode::Down) || mouse_wheel().1 < 0.0 {
-            self.select(self.selected + 1);
+            self.select(self.selected + 1, defaults);
         }
         let (ox, oy) = Self::origin();
         let (mx, my) = view::ui_mouse();
@@ -284,17 +356,17 @@ impl Picker {
             self.hover_since = get_time();
         }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            return self.set(art, fallback);
+            return self.set(art, fallback, defaults);
         }
         if is_mouse_button_pressed(MouseButton::Left) {
             if (8.0..228.0).contains(&x) && (42.0..252.0).contains(&y) {
                 let index = self.scroll + ((y - 42.0) / 14.0) as usize;
-                if index < self.dirs.len() {
-                    self.select(index);
+                if index < self.choices.len() {
+                    self.select(index, defaults);
                 }
             } else if (274.0..296.0).contains(&y) {
                 if (340.0..407.0).contains(&x) {
-                    return self.set(art, fallback);
+                    return self.set(art, fallback, defaults);
                 }
                 if (412.0..502.0).contains(&x) {
                     self.close();
@@ -315,8 +387,8 @@ impl Picker {
         text("Shipsets", 10.0, 28.0, TextColour::Crimson);
         text("Ship Preview", 240.0, 28.0, TextColour::Crimson);
         draw_rectangle(ox + 232.0, oy + 25.0, 1.0, 228.0, GRAY);
-        for (row, (i, path)) in self
-            .dirs
+        for (row, (i, choice)) in self
+            .choices
             .iter()
             .enumerate()
             .skip(self.scroll)
@@ -333,15 +405,9 @@ impl Picker {
                     Color::from_rgba(24, 57, 16, 255),
                 );
             }
-            let name: String = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .chars()
-                .take(27)
-                .collect();
+            let name = choice.label();
             text(
-                &name,
+                crate::ui::fit_text(&name, 220.0),
                 10.0,
                 y,
                 if i == self.selected {
@@ -406,6 +472,58 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_restores_both_ship_sheets_and_is_remembered() {
+        let root = std::env::temp_dir().join(format!("ssr-shipset-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let custom = root.join("Custom");
+        std::fs::create_dir_all(&custom).unwrap();
+        let custom_sheet = custom.join("ships.bmp");
+        image::RgbImage::from_pixel(320, 1152, image::Rgb([50, 70, 120]))
+            .save(&custom_sheet)
+            .unwrap();
+        let selection = root.join("selected-shipset.txt");
+        let defaults = Art::load_from(&[], &[]);
+        let mut art = Art::load_from(&[], &[]);
+        std::fs::write(&selection, "Custom").unwrap();
+        restore_selection(&mut art, &defaults.nightwasp, &defaults, &root, &selection);
+        assert_eq!(art.ships.width, 320);
+        assert_eq!(art.nightwasp.width, 320);
+
+        let (preview, count) = Choice::Default.preview(&defaults).unwrap();
+        assert_eq!(count, 9);
+        assert_eq!(ship_count(preview.width, preview.height), Some(9));
+        assert_eq!(
+            preview.pixels.len(),
+            (preview.width * preview.height * 4) as usize
+        );
+
+        Choice::Default
+            .apply(&selection, &mut art, &defaults.nightwasp, &defaults)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&selection).unwrap(), "");
+        assert_eq!(art.ships.pixels, defaults.ships.pixels);
+        assert_eq!(art.nightwasp.pixels, defaults.nightwasp.pixels);
+        assert!(matches!(art.ships_source, Source::BuiltIn));
+
+        let mut restarted = Art::load_from(&[], &[custom]);
+        assert_eq!(
+            restarted.ships.width, 320,
+            "loose artwork is present at startup"
+        );
+        restore_selection(
+            &mut restarted,
+            &defaults.nightwasp,
+            &defaults,
+            &root,
+            &selection,
+        );
+        assert_eq!(restarted.ships.pixels, defaults.ships.pixels);
+        assert_eq!(restarted.nightwasp.pixels, defaults.nightwasp.pixels);
+        assert!(custom_sheet.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn five_strip_sheet_keeps_every_original_pixel() {

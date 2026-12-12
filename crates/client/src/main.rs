@@ -319,7 +319,7 @@ async fn main() {
     let default_nightwasp = art.nightwasp.clone();
     let graphics_base = Art::load_from(MAP_BYTES, &[]);
     graphics_pack::Picker::restore(&mut art, &graphics_base);
-    shipset::Picker::restore(&mut art, &default_nightwasp);
+    shipset::Picker::restore(&mut art, &default_nightwasp, &graphics_base);
     let mut tiles_tex = texture(&art.tiles);
     let mut ships_tex = texture(&art.ships);
     let mut nightwasp_tex = texture(&art.nightwasp);
@@ -739,7 +739,7 @@ async fn main() {
             actions = controls::Actions::default();
         } else if shipset.open {
             if let Screen::Hangar(h) = &mut screen {
-                if shipset.update(&mut art, &default_nightwasp) {
+                if shipset.update(&mut art, &default_nightwasp, &graphics_base) {
                     ships_tex = texture(&art.ships);
                     nightwasp_tex = texture(&art.nightwasp);
                     h.refresh_shipset(&art);
@@ -809,7 +809,7 @@ async fn main() {
             actions = controls::Actions::default();
         }
         if std::mem::take(&mut settings.shipset_requested) && settings.shipset_visible {
-            shipset.request();
+            shipset.request(&graphics_base);
             menu.open = None;
             actions = controls::Actions::default();
         }
