@@ -34,13 +34,18 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let mut files = zip::read(bytes)?;
-    let (_, manifest) = files.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("arena.txt"))
+    let (_, manifest) = files
+        .iter_mut()
+        .find(|(n, _)| n.eq_ignore_ascii_case("arena.txt"))
         .ok_or("Arena pack has no arena.txt.")?;
     let text = String::from_utf8_lossy(manifest);
     let mut out = String::new();
     let mut found = false;
     for line in text.lines() {
-        if line.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("name")) {
+        if line
+            .split_once('=')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("name"))
+        {
             out += &format!("name = {name}\n");
             found = true;
         } else {
@@ -48,7 +53,9 @@ fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
             out += "\n";
         }
     }
-    if !found { out += &format!("name = {name}\n"); }
+    if !found {
+        out += &format!("name = {name}\n");
+    }
     *manifest = out.into_bytes();
     Ok(zip::write(&files))
 }
@@ -56,29 +63,48 @@ fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
 /// Rebuild only affected zone manifests and embedded pack members. Keep
 /// unrelated archive members, including future metadata, intact.
 fn crate_change(bytes: &[u8], old: &str, new: Option<&str>) -> Result<Option<Vec<u8>>, String> {
-    if !zonecrate::is_zip(bytes) { return Ok(None); }
+    if !zonecrate::is_zip(bytes) {
+        return Ok(None);
+    }
     let zone = zonecrate::read_zone(bytes)?;
     let mut matched = Vec::new();
     for a in &zone.arenas {
         if let ArenaSource::Pack(b) = &a.source {
             let p = pack::read_bytes(b)?;
-            if p.name.eq_ignore_ascii_case(old) || (p.name.is_empty() && a.name == zonecrate::arena_name(old)) {
+            if p.name.eq_ignore_ascii_case(old)
+                || (p.name.is_empty() && a.name == zonecrate::arena_name(old))
+            {
                 matched.push(a.name.clone());
             }
         }
     }
-    if matched.is_empty() { return Ok(None); }
+    if matched.is_empty() {
+        return Ok(None);
+    }
     let renamed = new.map(zonecrate::arena_name);
     if let Some(n) = &renamed {
-        if zone.arenas.iter().any(|a| &a.name == n && !matched.contains(&a.name)) {
-            return Err(format!("The zone {} already has an arena called {n}.", zone.name));
+        if zone
+            .arenas
+            .iter()
+            .any(|a| &a.name == n && !matched.contains(&a.name))
+        {
+            return Err(format!(
+                "The zone {} already has an arena called {n}.",
+                zone.name
+            ));
         }
         if matched.len() > 1 {
-            return Err(format!("The zone {} has multiple copies of this arena.", zone.name));
+            return Err(format!(
+                "The zone {} has multiple copies of this arena.",
+                zone.name
+            ));
         }
     }
     let mut files = zip::read(bytes)?;
-    let mi = files.iter().position(|(n, _)| n.eq_ignore_ascii_case("zone.txt")).ok_or("Missing zone.txt")?;
+    let mi = files
+        .iter()
+        .position(|(n, _)| n.eq_ignore_ascii_case("zone.txt"))
+        .ok_or("Missing zone.txt")?;
     let manifest = String::from_utf8_lossy(&files[mi].1).into_owned();
     let mut out = String::new();
     let mut first = true;
@@ -103,14 +129,18 @@ fn crate_change(bytes: &[u8], old: &str, new: Option<&str>) -> Result<Option<Vec
                 first = false;
                 continue;
             }
-            if key == "empty" { continue; }
+            if key == "empty" {
+                continue;
+            }
         }
         out += line;
         out += "\n";
     }
     // The last arena may be deleted. Preserve the crate itself as an
     // editable, non-enterable empty crate instead of deleting a whole zone.
-    if first { out += "empty = 1\n"; }
+    if first {
+        out += "empty = 1\n";
+    }
     files[mi].1 = out.into_bytes();
     if let Some(n) = &renamed {
         for (name, data) in &mut files {
@@ -136,10 +166,22 @@ fn changes(base: &Path, old: &str, new: Option<&str>) -> Result<Vec<Change>, Str
     let mut out = Vec::new();
     for e in rd {
         let path = e.map_err(|e| e.to_string())?.path();
-        if !path.is_file() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("crate")) { continue; }
+        if !path.is_file()
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("crate"))
+        {
+            continue;
+        }
         let before = read(&path)?;
-        if let Some(after) = crate_change(&before, old, new).map_err(|e| format!("{}: {e}", path.display()))? {
-            out.push(Change { path, before, after });
+        if let Some(after) =
+            crate_change(&before, old, new).map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            out.push(Change {
+                path,
+                before,
+                after,
+            });
         }
     }
     Ok(out)
@@ -148,9 +190,15 @@ fn changes(base: &Path, old: &str, new: Option<&str>) -> Result<Vec<Change>, Str
 fn rollback(changes: &[Change], why: String) -> String {
     let mut errors = Vec::new();
     for c in changes.iter().rev() {
-        if let Err(e) = replace(&c.path, &c.before) { errors.push(e); }
+        if let Err(e) = replace(&c.path, &c.before) {
+            errors.push(e);
+        }
     }
-    if errors.is_empty() { why } else { format!("{why}; rollback failed: {}", errors.join("; ")) }
+    if errors.is_empty() {
+        why
+    } else {
+        format!("{why}; rollback failed: {}", errors.join("; "))
+    }
 }
 
 fn apply(changes: &[Change]) -> Result<(), String> {
@@ -163,17 +211,25 @@ fn apply(changes: &[Change]) -> Result<(), String> {
 }
 
 fn old_name(path: &Path) -> Result<&str, String> {
-    path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| "Invalid arena filename.".into())
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid arena filename.".into())
 }
 
 pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     crate::ship_editor::sets::valid_name(name)?;
     let old = old_name(path)?;
-    if old == name { return Ok(()); }
+    if old == name {
+        return Ok(());
+    }
     // Avoid case-insensitive filesystem collisions and unrelated folders.
     let rd = std::fs::read_dir(pack::arenas_dir(base)).map_err(|e| e.to_string())?;
     for e in rd {
-        if e.map_err(|e| e.to_string())?.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+        if e.map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(name)
+        {
             return Err("An arena with that name already exists. Use a different name.".into());
         }
     }
@@ -195,9 +251,14 @@ pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     if let Err(e) = std::fs::remove_file(path) {
         let _ = std::fs::remove_file(&dest);
         let _ = std::fs::remove_dir(dir);
-        return Err(rollback(&updates, format!("Couldn't remove old arena: {e}")));
+        return Err(rollback(
+            &updates,
+            format!("Couldn't remove old arena: {e}"),
+        ));
     }
-    if let Some(dir) = path.parent() { let _ = std::fs::remove_dir(dir); }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
     Ok(())
 }
 
@@ -205,9 +266,14 @@ pub fn remove(base: &Path, path: &Path) -> Result<(), String> {
     let updates = changes(base, old_name(path)?, None)?;
     apply(&updates)?;
     if let Err(e) = std::fs::remove_file(path) {
-        return Err(rollback(&updates, format!("Couldn't delete {}: {e}", path.display())));
+        return Err(rollback(
+            &updates,
+            format!("Couldn't delete {}: {e}", path.display()),
+        ));
     }
-    if let Some(dir) = path.parent() { let _ = std::fs::remove_dir(dir); }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
     Ok(())
 }
 
@@ -217,17 +283,36 @@ mod tests {
     use crate::zonecrate::ZoneArena;
 
     fn fixture(tag: &str) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("ssr-arena-manage-{tag}-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("ssr-arena-manage-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let path = pack::path_for(&base, "Old arena");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, pack::sample_bytes("Old arena")).unwrap();
         std::fs::create_dir_all(base.join("crates")).unwrap();
-        let a = ZoneArena { name: "oldarena".into(), source: ArenaSource::Pack(read(&path).unwrap()) };
-        let b = ZoneArena { name: "svs".into(), source: ArenaSource::Builtin("svs".into()) };
-        std::fs::write(base.join("crates/main.crate"), zonecrate::write_zone("Main", &[a.clone(), b.clone()])).unwrap();
-        std::fs::write(base.join("crates/only.crate"), zonecrate::write_zone("Only", &[a.clone()])).unwrap();
-        std::fs::write(base.join("crates/sub.crate"), zonecrate::write_zone("Sub", &[b, a])).unwrap();
+        let a = ZoneArena {
+            name: "oldarena".into(),
+            source: ArenaSource::Pack(read(&path).unwrap()),
+        };
+        let b = ZoneArena {
+            name: "svs".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        };
+        std::fs::write(
+            base.join("crates/main.crate"),
+            zonecrate::write_zone("Main", &[a.clone(), b.clone()]),
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("crates/only.crate"),
+            zonecrate::write_zone("Only", &[a.clone()]),
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("crates/sub.crate"),
+            zonecrate::write_zone("Sub", &[b, a]),
+        )
+        .unwrap();
         (base, path)
     }
 
@@ -243,9 +328,13 @@ mod tests {
         assert_eq!(p.settings, original.settings);
         assert_eq!(p.map, original.map);
         for name in ["main", "only", "sub"] {
-            let c = zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap()).unwrap();
+            let c =
+                zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap())
+                    .unwrap();
             let a = c.arenas.iter().find(|a| a.name == "newarena").unwrap();
-            let ArenaSource::Pack(bytes) = &a.source else { panic!() };
+            let ArenaSource::Pack(bytes) = &a.source else {
+                panic!()
+            };
             assert_eq!(pack::read_bytes(bytes).unwrap().name, "New arena");
         }
     }
@@ -256,7 +345,9 @@ mod tests {
         remove(&base, &path).unwrap();
         assert!(!path.exists());
         for name in ["main", "sub"] {
-            let c = zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap()).unwrap();
+            let c =
+                zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap())
+                    .unwrap();
             assert_eq!(c.arenas.len(), 1);
             assert_eq!(c.arenas[0].name, "svs");
         }
@@ -264,7 +355,11 @@ mod tests {
         assert!(c.arenas.is_empty());
         assert!(zonecrate::check(&c, &crate::library::Library::builtin()).is_err());
         let mut depot = crate::add_zone::AddZone::crate_builder(&base);
-        let i = depot.existing.iter().position(|e| e.file == "only").unwrap();
+        let i = depot
+            .existing
+            .iter()
+            .position(|e| e.file == "only")
+            .unwrap();
         depot.load(i);
         assert_eq!(depot.editing.as_deref(), Some("only"));
         assert!(depot.main.is_none());

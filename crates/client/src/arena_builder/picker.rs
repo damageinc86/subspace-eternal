@@ -31,7 +31,6 @@ const PACK_ROWS: usize = 3;
 const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
 const CURRENT: &str = "[current]";
 
-
 /// What the hangar must do.
 #[derive(Clone, Debug)]
 pub enum PickerResult {
@@ -722,7 +721,9 @@ impl Picker {
         } else if pick >= self.scroll[5] + PACK_ROWS {
             self.scroll[5] = pick + 1 - PACK_ROWS;
         }
-        let Some(e) = self.packs.get(pick) else { return };
+        let Some(e) = self.packs.get(pick) else {
+            return;
+        };
         let p = match super::start_from_pack(&e.path) {
             Ok(p) => p,
             Err(why) => {
@@ -734,71 +735,119 @@ impl Picker {
         // not modify the unfinished new-arena selection in the main menu.
         let mut d = Picker::new(&self.base, &self.conf);
         d.size = self.size;
-        let mode_key = Path::new(&p.mode_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.mode_name);
+        let mode_key = Path::new(&p.mode_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&p.mode_name);
         let mode = modes::parse(&p.mode_text).expect("validated pack mode");
-        let mi = d.modes.iter().position(|m| m.key.eq_ignore_ascii_case(mode_key) && m.text == p.mode_text).unwrap_or_else(|| {
-            let i = d.modes.len();
-            d.modes.push(ModeEntry {
-                key: mode_key.to_owned(),
-                name: mode.name.clone(),
-                text: p.mode_text.clone(),
-                kind: Some(mode.kind.clone()),
-                problem: None,
-                own: None,
-                builtin: false,
+        let mi = d
+            .modes
+            .iter()
+            .position(|m| m.key.eq_ignore_ascii_case(mode_key) && m.text == p.mode_text)
+            .unwrap_or_else(|| {
+                let i = d.modes.len();
+                d.modes.push(ModeEntry {
+                    key: mode_key.to_owned(),
+                    name: mode.name.clone(),
+                    text: p.mode_text.clone(),
+                    kind: Some(mode.kind.clone()),
+                    problem: None,
+                    own: None,
+                    builtin: false,
+                });
+                i
             });
-            i
-        });
         let sf = Self::source_folder(&p.from[0]);
         let doc = ConfDoc::parse(&p.settings_text);
-        let si = d.sets.iter().position(|s| s.folder.eq_ignore_ascii_case(&sf) && s.file_name.eq_ignore_ascii_case(&p.settings_name) && s.doc.text() == doc.text()).unwrap_or_else(|| {
-            let i = d.sets.len();
-            d.sets.push(SetRef {
-                name: Path::new(&p.settings_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.settings_name).to_owned(),
-                folder: sf.clone(),
-                file_name: p.settings_name.clone(),
-                file: None,
-                doc,
+        let si = d
+            .sets
+            .iter()
+            .position(|s| {
+                s.folder.eq_ignore_ascii_case(&sf)
+                    && s.file_name.eq_ignore_ascii_case(&p.settings_name)
+                    && s.doc.text() == doc.text()
+            })
+            .unwrap_or_else(|| {
+                let i = d.sets.len();
+                d.sets.push(SetRef {
+                    name: Path::new(&p.settings_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&p.settings_name)
+                        .to_owned(),
+                    folder: sf.clone(),
+                    file_name: p.settings_name.clone(),
+                    file: None,
+                    doc,
+                });
+                i
             });
-            i
-        });
-        let sfi = d.set_folders().iter().position(|f| f == &d.sets[si].folder).expect("settings folder");
+        let sfi = d
+            .set_folders()
+            .iter()
+            .position(|f| f == &d.sets[si].folder)
+            .expect("settings folder");
         let mf = Self::source_folder(&p.from[1]);
-        let mfi = d.folders.iter().position(|f| f.name.eq_ignore_ascii_case(&mf)).unwrap_or_else(|| {
-            let i = d.folders.len();
-            d.folders.push(MapFolder { name: mf, maps: Vec::new() });
-            i
-        });
-        let maps = &mut d.folders[mfi].maps;
-        let mai = maps.iter().position(|m| m.file.eq_ignore_ascii_case(&p.map_name) && m.bytes == p.map).unwrap_or_else(|| {
-            let i = maps.len();
-            maps.push(maps::MapEntry {
-                name: Path::new(&p.map_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.map_name).to_owned(),
-                file: p.map_name.clone(),
-                bytes: p.map.clone(),
-                problem: None,
+        let mfi = d
+            .folders
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(&mf))
+            .unwrap_or_else(|| {
+                let i = d.folders.len();
+                d.folders.push(MapFolder {
+                    name: mf,
+                    maps: Vec::new(),
+                });
+                i
             });
-            i
-        });
+        let maps = &mut d.folders[mfi].maps;
+        let mai = maps
+            .iter()
+            .position(|m| m.file.eq_ignore_ascii_case(&p.map_name) && m.bytes == p.map)
+            .unwrap_or_else(|| {
+                let i = maps.len();
+                maps.push(maps::MapEntry {
+                    name: Path::new(&p.map_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&p.map_name)
+                        .to_owned(),
+                    file: p.map_name.clone(),
+                    bytes: p.map.clone(),
+                    problem: None,
+                });
+                i
+            });
         d.mode = mi;
         d.set_folder = sfi;
         d.set = Some(si);
         d.folder = mfi;
-        d.map = d.maps().iter().position(|m| std::ptr::eq(*m, &d.folders[mfi].maps[mai]));
+        d.map = d
+            .maps()
+            .iter()
+            .position(|m| std::ptr::eq(*m, &d.folders[mfi].maps[mai]));
         d.column = Column::Buttons;
         d.cursor[5] = 0;
         self.preview = Some(p);
-        self.draft = Some(Box::new(PackDraft { picker: d, current: [mi, sfi, si, mfi, mai] }));
+        self.draft = Some(Box::new(PackDraft {
+            picker: d,
+            current: [mi, sfi, si, mfi, mai],
+        }));
         self.follow_preview();
     }
 
     fn pack_question_rows(&self) -> Vec<String> {
-        let question = self.draft.as_ref().map_or_else(|| EDIT_WAIT.to_owned(), |d| d.picker.question_rows().join(" "));
+        let question = self.draft.as_ref().map_or_else(
+            || EDIT_WAIT.to_owned(),
+            |d| d.picker.question_rows().join(" "),
+        );
         wrap(&question, self.wide().saturating_sub(10).max(1))
     }
 
     fn pack_items(&self, col: usize) -> Vec<Item> {
-        let Some(d) = &self.draft else { return Vec::new() };
+        let Some(d) = &self.draft else {
+            return Vec::new();
+        };
         let p = &d.picker;
         let current = d.current;
         let mut items = p.items(ORDER[col]);
@@ -807,11 +856,18 @@ impl Picker {
             1 => Some(Hit::SetFolder(current[1])),
             2 => Some(Hit::Set(current[2])),
             3 => Some(Hit::Folder(current[3])),
-            4 if p.folder == current[3] => p.maps().iter().position(|m| std::ptr::eq(*m, &p.folders[current[3]].maps[current[4]])).map(Hit::Map),
+            4 if p.folder == current[3] => p
+                .maps()
+                .iter()
+                .position(|m| std::ptr::eq(*m, &p.folders[current[3]].maps[current[4]]))
+                .map(Hit::Map),
             _ => None,
         };
         // Keep the saved selection visible even when browsing another folder.
-        if !items.iter().any(|it| saved_hit.is_some() && it.2 == saved_hit) {
+        if !items
+            .iter()
+            .any(|it| saved_hit.is_some() && it.2 == saved_hit)
+        {
             let name = match col {
                 0 => p.modes[current[0]].name.clone(),
                 1 => p.set_folders()[current[1]].clone(),
@@ -820,7 +876,16 @@ impl Picker {
                 4 => p.folders[current[3]].maps[current[4]].name.clone(),
                 _ => String::new(),
             };
-            items.insert(0, (name, TextColour::Yellow, Some(Hit::Current(col)), false, false));
+            items.insert(
+                0,
+                (
+                    name,
+                    TextColour::Yellow,
+                    Some(Hit::Current(col)),
+                    false,
+                    false,
+                ),
+            );
         }
         let (_, n) = self.col_geometry(col);
         for item in &mut items {
@@ -900,7 +965,13 @@ impl Picker {
             start.settings_text = original.settings_text.clone();
             start.from[0] = original.from[0].clone();
         }
-        if p.folder == d.current[3] && p.map.is_some_and(|i| p.maps().get(i).is_some_and(|m| std::ptr::eq(*m, &p.folders[d.current[3]].maps[d.current[4]]))) {
+        if p.folder == d.current[3]
+            && p.map.is_some_and(|i| {
+                p.maps()
+                    .get(i)
+                    .is_some_and(|m| std::ptr::eq(*m, &p.folders[d.current[3]].maps[d.current[4]]))
+            })
+        {
             start.map_name = original.map_name.clone();
             start.map = original.map.clone();
             start.from[1] = original.from[1].clone();
@@ -913,16 +984,26 @@ impl Picker {
         let p = &mut d.picker;
         let c = d.current;
         match col {
-            0 => { p.choose(Hit::Mode(c[0])); }
-            1 => { p.choose(Hit::SetFolder(c[1])); }
+            0 => {
+                p.choose(Hit::Mode(c[0]));
+            }
+            1 => {
+                p.choose(Hit::SetFolder(c[1]));
+            }
             2 => {
                 p.choose(Hit::SetFolder(c[1]));
                 p.choose(Hit::Set(c[2]));
             }
-            3 => { p.choose(Hit::Folder(c[3])); }
+            3 => {
+                p.choose(Hit::Folder(c[3]));
+            }
             4 => {
                 p.choose(Hit::Folder(c[3]));
-                if let Some(i) = p.maps().iter().position(|m| std::ptr::eq(*m, &p.folders[c[3]].maps[c[4]])) {
+                if let Some(i) = p
+                    .maps()
+                    .iter()
+                    .position(|m| std::ptr::eq(*m, &p.folders[c[3]].maps[c[4]]))
+                {
                     p.choose(Hit::Map(i));
                 }
             }
@@ -935,12 +1016,19 @@ impl Picker {
         match super::manage::rename(&self.base, &e.path, name) {
             Ok(()) => {
                 self.packs = pack::list(&self.base);
-                let i = self.packs.iter().position(|e| e.name.eq_ignore_ascii_case(name)).unwrap_or(0);
+                let i = self
+                    .packs
+                    .iter()
+                    .position(|e| e.name.eq_ignore_ascii_case(name))
+                    .unwrap_or(0);
                 self.select_pack(i);
                 self.status = Some(format!("Renamed arena pack to {name}."));
                 Some(PickerResult::LibraryChanged)
             }
-            Err(e) => { self.status = Some(e); None }
+            Err(e) => {
+                self.status = Some(e);
+                None
+            }
         }
     }
 
@@ -953,7 +1041,11 @@ impl Picker {
                 self.status = Some("Arena pack removed from storage and all zone crates.".into());
                 Some(PickerResult::LibraryChanged)
             }
-            Err(e) => { self.status = Some(e); self.pack_prompt = None; None }
+            Err(e) => {
+                self.status = Some(e);
+                self.pack_prompt = None;
+                None
+            }
         }
     }
 
@@ -962,8 +1054,13 @@ impl Picker {
         if let Page::Packs { pick } = self.page {
             if self.pack_prompt.is_some() {
                 return match hit {
-                    Hit::ConfirmRemove(true) if self.pack_prompt == Some(PackPrompt::Remove) => self.remove_selected(pick),
-                    Hit::ConfirmRemove(false) => { self.pack_prompt = None; None }
+                    Hit::ConfirmRemove(true) if self.pack_prompt == Some(PackPrompt::Remove) => {
+                        self.remove_selected(pick)
+                    }
+                    Hit::ConfirmRemove(false) => {
+                        self.pack_prompt = None;
+                        None
+                    }
                     Hit::Key(k) => self.handle(k),
                     _ => None,
                 };
@@ -978,7 +1075,9 @@ impl Picker {
                 Hit::RemovePack => self.pack_prompt = Some(PackPrompt::Remove),
                 Hit::Choice(0) => {
                     if self.draft.as_ref().is_some_and(|d| d.picker.ready()) {
-                        return self.edited_start().map(|s| PickerResult::Launch(Box::new(s)));
+                        return self
+                            .edited_start()
+                            .map(|s| PickerResult::Launch(Box::new(s)));
                     }
                 }
                 Hit::Choice(1) => {
@@ -993,7 +1092,12 @@ impl Picker {
                     self.pack_list_focus = false;
                     self.follow_preview();
                 }
-                Hit::Mode(_) | Hit::SetFolder(_) | Hit::Set(_) | Hit::Copy(_) | Hit::Folder(_) | Hit::Map(_) => {
+                Hit::Mode(_)
+                | Hit::SetFolder(_)
+                | Hit::Set(_)
+                | Hit::Copy(_)
+                | Hit::Folder(_)
+                | Hit::Map(_) => {
                     if let Some(d) = &mut self.draft {
                         // Match creation workflow, but changing the settings
                         // folder must not leave a hidden prior file selected.
@@ -1106,7 +1210,11 @@ impl Picker {
             }
             Hit::Choice(1) if self.page == Page::Main => self.focus(Column::Maps),
             Hit::Choice(_) => {}
-            Hit::Pack(_) | Hit::Current(_) | Hit::RenamePack | Hit::RemovePack | Hit::ConfirmRemove(_) => {}
+            Hit::Pack(_)
+            | Hit::Current(_)
+            | Hit::RenamePack
+            | Hit::RemovePack
+            | Hit::ConfirmRemove(_) => {}
             Hit::Key(k) => return self.handle(k),
         }
         None
@@ -1133,8 +1241,13 @@ impl Picker {
             Page::Packs { pick } => {
                 if let Some(prompt) = self.pack_prompt.clone() {
                     return match (prompt, key) {
-                        (_, EditorKey::Back) | (PackPrompt::Remove, EditorKey::Enter) => { self.pack_prompt = None; None }
-                        (PackPrompt::Rename(name), EditorKey::Enter) => self.rename_selected(pick, &name),
+                        (_, EditorKey::Back) | (PackPrompt::Remove, EditorKey::Enter) => {
+                            self.pack_prompt = None;
+                            None
+                        }
+                        (PackPrompt::Rename(name), EditorKey::Enter) => {
+                            self.rename_selected(pick, &name)
+                        }
                         _ => None,
                     };
                 }
@@ -1144,13 +1257,27 @@ impl Picker {
                         d.picker.handle(key);
                         if d.picker.page == Page::Main {
                             // Compatible-copy creation reloads the master settings.
-                            let i = d.picker.sets.iter().position(|s| s.folder == saved.folder && s.file_name == saved.file_name && s.doc.text() == saved.doc.text()).unwrap_or_else(|| {
-                                let i = d.picker.sets.len();
-                                d.picker.sets.push(saved);
-                                i
-                            });
+                            let i = d
+                                .picker
+                                .sets
+                                .iter()
+                                .position(|s| {
+                                    s.folder == saved.folder
+                                        && s.file_name == saved.file_name
+                                        && s.doc.text() == saved.doc.text()
+                                })
+                                .unwrap_or_else(|| {
+                                    let i = d.picker.sets.len();
+                                    d.picker.sets.push(saved);
+                                    i
+                                });
                             d.current[2] = i;
-                            d.current[1] = d.picker.set_folders().iter().position(|f| f == &d.picker.sets[i].folder).unwrap_or(0);
+                            d.current[1] = d
+                                .picker
+                                .set_folders()
+                                .iter()
+                                .position(|f| f == &d.picker.sets[i].folder)
+                                .unwrap_or(0);
                             self.status = d.picker.status.clone();
                             self.follow_preview();
                         }
@@ -1167,10 +1294,14 @@ impl Picker {
                 if self.pack_list_focus {
                     match key {
                         EditorKey::Up => self.select_pack(pick.saturating_sub(1)),
-                        EditorKey::Down => self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1))),
+                        EditorKey::Down => {
+                            self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1)))
+                        }
                         EditorKey::Tab | EditorKey::Right => {
                             self.pack_list_focus = false;
-                            if let Some(d) = &mut self.draft { d.picker.focus(Column::Modes); }
+                            if let Some(d) = &mut self.draft {
+                                d.picker.focus(Column::Modes);
+                            }
                         }
                         EditorKey::Enter => return self.choose(Hit::Choice(0)),
                         _ => {}
@@ -1232,14 +1363,20 @@ impl Picker {
         let v = self.visible_rows();
         let (slot, total) = match &self.page {
             Page::Packs { .. } => {
-                if self.pack_prompt.is_some() { return; }
+                if self.pack_prompt.is_some() {
+                    return;
+                }
                 if y < PREVIEW_TOP {
                     let max = self.packs.len().saturating_sub(PACK_ROWS) as i64;
                     self.scroll[5] = (self.scroll[5] as i64 + rows as i64).clamp(0, max) as usize;
                 } else if let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) {
-                    let max = self.pack_rows(col).len().saturating_sub(self.preview_visible()) as i64;
+                    let max =
+                        self.pack_rows(col)
+                            .len()
+                            .saturating_sub(self.preview_visible()) as i64;
                     if let Some(d) = &mut self.draft {
-                        d.picker.scroll[col] = (d.picker.scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
+                        d.picker.scroll[col] =
+                            (d.picker.scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
                     }
                 }
                 return;
@@ -1311,10 +1448,15 @@ impl Picker {
 
     pub fn type_char(&mut self, c: char) {
         if let Some(PackPrompt::Rename(name)) = &mut self.pack_prompt {
-            if !c.is_control() && name.chars().count() < 40 { name.push(c); }
+            if !c.is_control() && name.chars().count() < 40 {
+                name.push(c);
+            }
             return;
         }
-        if let Some(d) = &mut self.draft { d.picker.type_char(c); return; }
+        if let Some(d) = &mut self.draft {
+            d.picker.type_char(c);
+            return;
+        }
         if let Page::Name { text, .. } = &mut self.page {
             if !c.is_control() && text.chars().count() < 40 {
                 text.push(c);
@@ -1323,8 +1465,14 @@ impl Picker {
     }
 
     pub fn backspace(&mut self) {
-        if let Some(PackPrompt::Rename(name)) = &mut self.pack_prompt { name.pop(); return; }
-        if let Some(d) = &mut self.draft { d.picker.backspace(); return; }
+        if let Some(PackPrompt::Rename(name)) = &mut self.pack_prompt {
+            name.pop();
+            return;
+        }
+        if let Some(d) = &mut self.draft {
+            d.picker.backspace();
+            return;
+        }
         if let Page::Name { text, .. } = &mut self.page {
             text.pop();
         }
@@ -1399,9 +1547,20 @@ impl Picker {
             match prompt {
                 PackPrompt::Rename(name) => {
                     v.push(line(8.0, TOP, "Rename arena pack:", TextColour::Crimson));
-                    v.push(line(8.0, TOP + 2.0 * ROW_H, format!("{name}{}", if cursor_on { "_" } else { "" }), TextColour::Yellow));
-                    for (x, label, key) in [(8.0, "[ Save ]", EditorKey::Enter), (88.0, "[ Cancel ]", EditorKey::Back)] {
-                        v.push(Line { hit: Some(Hit::Key(key)), ..line(x, TOP + 4.0 * ROW_H, label, TextColour::Green) });
+                    v.push(line(
+                        8.0,
+                        TOP + 2.0 * ROW_H,
+                        format!("{name}{}", if cursor_on { "_" } else { "" }),
+                        TextColour::Yellow,
+                    ));
+                    for (x, label, key) in [
+                        (8.0, "[ Save ]", EditorKey::Enter),
+                        (88.0, "[ Cancel ]", EditorKey::Back),
+                    ] {
+                        v.push(Line {
+                            hit: Some(Hit::Key(key)),
+                            ..line(x, TOP + 4.0 * ROW_H, label, TextColour::Green)
+                        });
                     }
                 }
                 PackPrompt::Remove => {
@@ -1411,14 +1570,28 @@ impl Picker {
                         v.push(line(8.0, TOP + i as f32 * ROW_H, row, TextColour::White));
                     }
                     for (x, label, yes) in [(8.0, "[ Yes ]", true), (88.0, "[ No ]", false)] {
-                        v.push(Line { hit: Some(Hit::ConfirmRemove(yes)), ..line(x, TOP + (rows.len() + 1) as f32 * ROW_H, label, if yes { TextColour::Red } else { TextColour::Yellow }) });
+                        v.push(Line {
+                            hit: Some(Hit::ConfirmRemove(yes)),
+                            ..line(
+                                x,
+                                TOP + (rows.len() + 1) as f32 * ROW_H,
+                                label,
+                                if yes {
+                                    TextColour::Red
+                                } else {
+                                    TextColour::Yellow
+                                },
+                            )
+                        });
                     }
                 }
             }
             return v;
         }
         if let Some(d) = &self.draft {
-            if matches!(d.picker.page, Page::Name { .. }) { return d.picker.lines_with(cursor_on); }
+            if matches!(d.picker.page, Page::Name { .. }) {
+                return d.picker.lines_with(cursor_on);
+            }
         }
         let wide = self.wide();
         let bottom = self.list_bottom();
@@ -1460,7 +1633,9 @@ impl Picker {
                     let selected = i == *pick;
                     v.push(Line {
                         hit: Some(Hit::Pack(i)),
-                        highlight: selected.then_some(e.name.chars().count().min(wide.saturating_sub(24)) as f32 * 8.0),
+                        highlight: selected.then_some(
+                            e.name.chars().count().min(wide.saturating_sub(24)) as f32 * 8.0,
+                        ),
                         ..line(
                             8.0,
                             TOP + (i - skip + 1) as f32 * ROW_H,
@@ -1475,10 +1650,18 @@ impl Picker {
                         )
                     });
                     if selected {
-                        let x = 8.0 + (e.name.chars().count().min(wide.saturating_sub(24)) + 2) as f32 * 8.0;
+                        let x = 8.0
+                            + (e.name.chars().count().min(wide.saturating_sub(24)) + 2) as f32
+                                * 8.0;
                         let y = TOP + (i - skip + 1) as f32 * ROW_H;
-                        v.push(Line { hit: Some(Hit::RenamePack), ..line(x, y, "[ Rename ]", TextColour::Green) });
-                        v.push(Line { hit: Some(Hit::RemovePack), ..line(x + 88.0, y, "[ Remove ]", TextColour::Red) });
+                        v.push(Line {
+                            hit: Some(Hit::RenamePack),
+                            ..line(x, y, "[ Rename ]", TextColour::Green)
+                        });
+                        v.push(Line {
+                            hit: Some(Hit::RemovePack),
+                            ..line(x + 88.0, y, "[ Remove ]", TextColour::Red)
+                        });
                     }
                 }
                 if let Some(d) = &self.draft {
@@ -1502,7 +1685,16 @@ impl Picker {
                                 highlight: chosen.then_some(n as f32 * 8.0 + 4.0),
                                 hit,
                                 dim,
-                                ..line(x, PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H, text, if chosen && colour != TextColour::Yellow { TextColour::White } else { colour })
+                                ..line(
+                                    x,
+                                    PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H,
+                                    text,
+                                    if chosen && colour != TextColour::Yellow {
+                                        TextColour::White
+                                    } else {
+                                        colour
+                                    },
+                                )
                             });
                         }
                     }
@@ -1531,7 +1723,8 @@ impl Picker {
                         let selected = d.picker.cursor[5] == i;
                         v.push(Line {
                             hit: d.picker.ready().then_some(Hit::Choice(i)),
-                            highlight: (selected && d.picker.ready()).then_some(label.len() as f32 * 8.0),
+                            highlight: (selected && d.picker.ready())
+                                .then_some(label.len() as f32 * 8.0),
                             ..line(
                                 x + i as f32 * 72.0,
                                 y,
@@ -1960,17 +2153,21 @@ mod tests {
         let (d, _, mut p) = setup("preview-edit");
         let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
         let path = pack::path_for(&d, "Preview");
-        pack::write(&path, &pack::ArenaPack {
-            name: "Preview".into(),
-            settings_name: original.settings_name.clone(),
-            settings: original.settings_text.clone(),
-            map_name: original.map_name.clone(),
-            map: original.map.clone(),
-            mode_name: original.mode_name.clone(),
-            mode: original.mode_text.clone(),
-            graphics: None,
-            from: original.from.clone(),
-        }).unwrap();
+        pack::write(
+            &path,
+            &pack::ArenaPack {
+                name: "Preview".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode: original.mode_text.clone(),
+                graphics: None,
+                from: original.from.clone(),
+            },
+        )
+        .unwrap();
         p.choose(Hit::OpenPack);
         for col in 0..5 {
             assert!(p.pack_items(col).iter().any(|r| r.0.contains(CURRENT)));
@@ -1979,13 +2176,23 @@ mod tests {
         assert_eq!(unchanged.settings_text, original.settings_text);
         assert_eq!(unchanged.map, original.map);
         assert_eq!(unchanged.mode_text, original.mode_text);
-        let built = p.draft.as_ref().unwrap().picker.folders.iter().position(|f| f.name == BUILT_IN).unwrap();
+        let built = p
+            .draft
+            .as_ref()
+            .unwrap()
+            .picker
+            .folders
+            .iter()
+            .position(|f| f.name == BUILT_IN)
+            .unwrap();
         p.choose(Hit::Folder(built));
         p.choose(Hit::Map(1));
         assert!(p.pack_question_rows().join(" ").contains("trench.lvl"));
         assert!(p.pack_items(4).iter().any(|r| r.0.contains(CURRENT)));
         let before = std::fs::read(&path).unwrap();
-        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else { panic!("Yes opens edited pack") };
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
+            panic!("Yes opens edited pack")
+        };
         assert_eq!(s.pack.as_deref(), Some(path.as_path()));
         assert_eq!(s.map_name, "trench.lvl");
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -1996,11 +2203,21 @@ mod tests {
                 assert!(l.x + l.text.chars().count() as f32 * 8.0 <= ww, "{l:?}");
                 assert!(l.y + ROW_H <= wh - 58.0, "{l:?}");
             }
-            let rename = p.lines().into_iter().find(|l| l.hit == Some(Hit::RenamePack)).unwrap();
-            assert_eq!(p.hit_local(rename.x + 2.0, rename.y + 2.0), Some(Hit::RenamePack));
+            let rename = p
+                .lines()
+                .into_iter()
+                .find(|l| l.hit == Some(Hit::RenamePack))
+                .unwrap();
+            assert_eq!(
+                p.hit_local(rename.x + 2.0, rename.y + 2.0),
+                Some(Hit::RenamePack)
+            );
         }
         p.choose(Hit::RemovePack);
-        assert!(p.lines().iter().any(|l| l.hit == Some(Hit::ConfirmRemove(true))));
+        assert!(p
+            .lines()
+            .iter()
+            .any(|l| l.hit == Some(Hit::ConfirmRemove(true))));
         p.choose(Hit::ConfirmRemove(false));
         assert!(path.exists());
         p.handle(EditorKey::Back);
