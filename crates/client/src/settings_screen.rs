@@ -13,7 +13,7 @@ use crate::options::{
     self, display_binds, display_pad, key_name, Action, Key, KeyBind, KeyState, Macro, Mod, Names,
     Options, PadButton,
 };
-use crate::ui::{tube_frame, BitmapFont, TextColour};
+use crate::ui::{input_tail, tube_frame, BitmapFont, TextColour};
 use crate::view;
 use crate::zone_admin::Page;
 use macroquad::prelude::*;
@@ -902,7 +902,7 @@ impl SettingsScreen {
                         text.push(c);
                     }
                 }
-                if pressed(KeyCode::Backspace) {
+                for _ in 0..kb.backspaces() {
                     text.pop();
                 }
                 if pressed(KeyCode::Escape) {
@@ -1471,27 +1471,32 @@ impl SettingsScreen {
         }
 
         // Help or message, then the key hints.
-        let message = match &self.mode {
-            Mode::MacroText { bind, text, .. } => {
-                let cursor = if (get_time() * 2.0) as i64 % 2 == 0 {
-                    "_"
-                } else {
-                    " "
-                };
-                format!("{} sends: {text}{cursor}", bind.display())
-            }
-            _ => self
+        if let Mode::MacroText {
+            bind,
+            text: macro_text,
+            ..
+        } = &self.mode
+        {
+            text(
+                &format!("{} sends:", bind.display()),
+                SECTION_X,
+                STATUS_Y,
+                TextColour::Green,
+            );
+            text(
+                &input_tail(macro_text, 71, true, crate::ui::cursor_on()),
+                SECTION_X,
+                STATUS_Y + ROW,
+                TextColour::Green,
+            );
+        } else if section != Section::ZoneAdmin {
+            let message = self
                 .status
                 .clone()
-                .unwrap_or_else(|| self.help(o, list.get(self.line).copied())),
-        };
-        let message = if section == Section::ZoneAdmin {
-            String::new()
-        } else {
-            message
-        };
-        for (i, l) in wrap(&message, 71).iter().take(2).enumerate() {
-            text(l, SECTION_X, STATUS_Y + i as f32 * ROW, TextColour::Green);
+                .unwrap_or_else(|| self.help(o, list.get(self.line).copied()));
+            for (i, l) in wrap(&message, 71).iter().take(2).enumerate() {
+                text(l, SECTION_X, STATUS_Y + i as f32 * ROW, TextColour::Green);
+            }
         }
         let footer = "Tab = Section    Enter = Change    Ctrl+S = Save    Esc = Close";
         text(

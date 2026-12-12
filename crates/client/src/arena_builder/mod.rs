@@ -18,6 +18,8 @@ use crate::ship_editor::info::Owner;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing arena pack will update every instance of that pack in any zone crate that currently uses it.  Are you sure you want to save this pack?";
+
 /// What the arena builder goes into the map with: the mode, the settings
 /// and the map (copies), and the pack when one was opened.
 #[derive(Clone, Debug)]
@@ -449,8 +451,8 @@ impl Host for ArenaBuilder {
 
     fn section_chosen(&mut self, _game: &mut Game, _section: &str) {}
 
-    fn confirm_shared_save(&self) -> bool {
-        self.pack.is_some()
+    fn save_confirmation(&self) -> Option<&'static str> {
+        self.pack.is_some().then_some(SAVE_PACK_QUESTION)
     }
 
     /// Save pack, or (a new arena) ask for its name first.
@@ -652,15 +654,15 @@ mod tests {
         let before_sub = std::fs::read(&sub).unwrap();
         b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
         panel::apply(&mut b, &mut g, panel::Hit::Save);
-        assert_eq!(b.prompt, Some(Prompt::SavePack));
-        panel::apply(&mut b, &mut g, panel::Hit::SavePackNo);
+        assert_eq!(b.prompt, Some(Prompt::ConfirmSave(SAVE_PACK_QUESTION)));
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveNo);
         assert!(b.prompt.is_none());
         assert!(b.dirty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read(&main).unwrap(), before_main);
         assert_eq!(std::fs::read(&sub).unwrap(), before_sub);
         panel::apply(&mut b, &mut g, panel::Hit::Save);
-        panel::apply(&mut b, &mut g, panel::Hit::SavePackYes);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
         assert!(!b.dirty());
         assert!(b.library_changed);
         let saved = std::fs::read(&path).unwrap();
@@ -675,16 +677,16 @@ mod tests {
         b.set_value_in(&mut g, "Door", "DoorMode", "4").unwrap();
         assert!(!b.request_leave());
         panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
-        assert_eq!(b.prompt, Some(Prompt::SavePack));
+        assert_eq!(b.prompt, Some(Prompt::ConfirmSave(SAVE_PACK_QUESTION)));
         assert_eq!(
-            panel::apply(&mut b, &mut g, panel::Hit::SavePackNo),
+            panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveNo),
             PanelAction::None
         );
         assert!(b.dirty() && !b.leave_after_save_as);
         assert!(!b.request_leave());
         panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
         assert_eq!(
-            panel::apply(&mut b, &mut g, panel::Hit::SavePackYes),
+            panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes),
             PanelAction::Exit
         );
     }
@@ -708,7 +710,7 @@ mod tests {
 
     fn type_name(b: &mut ArenaBuilder, g: &mut Game, name: &str) -> PanelAction {
         let chars: Vec<char> = name.chars().collect();
-        panel::type_keys(b, g, &chars, false, true, false)
+        panel::type_keys(b, g, &chars, 0, true, false)
     }
 
     #[test]
@@ -726,7 +728,7 @@ mod tests {
         panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
         assert_eq!(b.typing, Some(Field::SaveAs("existing".into())));
         assert!(b.dirty());
-        panel::type_keys(&mut b, &mut g, &[], false, false, true);
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
         assert!(b.typing.is_none());
         assert!(b.prompt.is_none());
         assert!(b.dirty());
@@ -759,7 +761,7 @@ mod tests {
         type_name(&mut b, &mut g, "pub2");
         assert_eq!(b.prompt, Some(Prompt::Overwrite));
         panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
-        panel::type_keys(&mut b, &mut g, &[], false, false, true);
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
         assert!(b.prompt.is_none());
         assert!(b.typing.is_none());
         assert!(b.dirty());
@@ -772,7 +774,7 @@ mod tests {
         let d = scratch("stale");
         let (mut g, mut b) = open(svs_start(), &d);
         let _ = b.save(); // Build arena pack: asks the arena's name...
-        panel::type_keys(&mut b, &mut g, &[], false, false, true); // ...Esc
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true); // ...Esc
         panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
         assert_eq!(
             b.name_prompt(),

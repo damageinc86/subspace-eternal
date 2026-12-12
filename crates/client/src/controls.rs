@@ -11,14 +11,28 @@ use std::collections::HashSet;
 pub struct Keyboard {
     down: HashSet<KeyCode>,
     pressed: HashSet<KeyCode>,
+    backspaces: u32,
 }
 
 impl Keyboard {
-    pub fn now() -> Self {
+    pub fn now(backspace_repeat: &mut KeyRepeat) -> Self {
+        let down = get_keys_down();
+        let pressed = get_keys_pressed();
+        let backspaces = backspace_repeat.update(
+            pressed.contains(&KeyCode::Backspace),
+            down.contains(&KeyCode::Backspace),
+            get_frame_time(),
+        );
         Self {
-            down: get_keys_down(),
-            pressed: get_keys_pressed(),
+            down,
+            pressed,
+            backspaces,
         }
+    }
+
+    /// Backward deletions due this frame. Binding capture still sees raw presses.
+    pub fn backspaces(&self) -> u32 {
+        self.backspaces
     }
 
     fn any(set: &HashSet<KeyCode>, key: Key) -> bool {

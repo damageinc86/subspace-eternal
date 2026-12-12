@@ -449,7 +449,8 @@ mod tests {
             .iter()
             .position(|e| e.file == "only")
             .unwrap();
-        depot.load(i);
+        depot.click(crate::add_zone::Hit::Existing(i));
+        depot.click(crate::add_zone::Hit::Edit(i));
         assert_eq!(depot.editing.as_deref(), Some("only"));
         assert!(depot.main.is_none());
     }

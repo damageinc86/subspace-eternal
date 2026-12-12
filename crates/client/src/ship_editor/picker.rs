@@ -402,7 +402,8 @@ impl Picker {
             );
             let columns = BitmapFont::columns(width - 2.0 * Self::INSET);
             let mut y = Self::ROWS_TOP + 20.0;
-            for row in ui::wrap_text(&format!("{name}_"), columns) {
+            let cursor = if ui::cursor_on() { "_" } else { "" };
+            for row in ui::wrap_text(&format!("{name}{cursor}"), columns) {
                 text(&row, Self::INSET, y, TextColour::Yellow);
                 y += BitmapFont::H;
             }

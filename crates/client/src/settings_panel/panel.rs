@@ -75,28 +75,14 @@ pub enum Hit {
     PromptCancel,
     OverwriteYes,
     OverwriteNo,
-    SavePackYes,
-    SavePackNo,
+    ConfirmSaveYes,
+    ConfirmSaveNo,
 }
 
 const MODE_X: f32 = 8.0;
-const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing arena pack will update every instance of that pack in any zone crate that currently uses it.  Are you sure you want to save this pack?";
 
-fn save_pack_rows(width: f32) -> Vec<String> {
-    let n = ((width - 20.0) / 8.0).max(1.0) as usize;
-    let mut rows = vec![String::new()];
-    for word in SAVE_PACK_QUESTION.split_whitespace() {
-        let last = rows.last_mut().expect("one row");
-        if !last.is_empty() && last.len() + 1 + word.len() > n {
-            rows.push(word.to_owned());
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    rows
+fn save_confirmation_rows(question: &str, width: f32) -> Vec<String> {
+    crate::ui::wrap_text(question, crate::ui::BitmapFont::columns(width - 20.0))
 }
 
 /// A button's width for its label.
@@ -180,9 +166,9 @@ impl Layout {
         )
     }
 
-    fn save_pack_prompt(&self) -> (f32, f32, f32, f32) {
+    fn save_confirmation_prompt(&self, question: &str) -> (f32, f32, f32, f32) {
         let w = 520.0_f32.min(self.w - 20.0);
-        let h = 62.0 + save_pack_rows(w).len() as f32 * 14.0;
+        let h = 62.0 + save_confirmation_rows(question, w).len() as f32 * 14.0;
         (
             ((self.w - w) / 2.0).floor(),
             ((self.h - h) / 2.0).floor(),
@@ -191,8 +177,8 @@ impl Layout {
         )
     }
 
-    fn save_pack_button(&self, i: usize) -> (f32, f32, f32, f32) {
-        let (x, y, w, h) = self.save_pack_prompt();
+    fn save_confirmation_button(&self, question: &str, i: usize) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.save_confirmation_prompt(question);
         let bw = ((w - 28.0) / 2.0).floor();
         (x + 10.0 + i as f32 * (bw + 8.0), y + h - 34.0, bw, 24.0)
     }
@@ -235,12 +221,12 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
         let ed = host.panel();
-        if ed.prompt == Some(Prompt::SavePack) {
-            return [Hit::SavePackYes, Hit::SavePackNo]
+        if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+            return [Hit::ConfirmSaveYes, Hit::ConfirmSaveNo]
                 .into_iter()
                 .enumerate()
                 .find(|(i, _)| {
-                    let (bx, by, bw, bh) = self.save_pack_button(*i);
+                    let (bx, by, bw, bh) = self.save_confirmation_button(question, *i);
                     (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
                 })
                 .map(|(_, hit)| hit);
@@ -353,12 +339,12 @@ fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
 pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
-    if host.panel().prompt == Some(Prompt::SavePack) {
-        if matches!(hit, Hit::SavePackYes | Hit::SavePackNo) {
+    if matches!(host.panel().prompt, Some(Prompt::ConfirmSave(_))) {
+        if matches!(hit, Hit::ConfirmSaveYes | Hit::ConfirmSaveNo) {
             let ed = host.panel_mut();
             ed.prompt = None;
             let leaving = std::mem::take(&mut ed.leave_after_save_as);
-            if hit == Hit::SavePackYes && host.save().is_ok() && leaving {
+            if hit == Hit::ConfirmSaveYes && host.save().is_ok() && leaving {
                 return PanelAction::Exit;
             }
         }
@@ -389,11 +375,17 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
     match hit {
         Hit::Extra(id) => host.extra_pressed(game, id),
         Hit::Revert => host.revert(game),
-        Hit::Save => {
-            if host.confirm_shared_save() {
-                host.panel_mut().prompt = Some(Prompt::SavePack);
+        Hit::Save | Hit::PromptSave => {
+            let leaving = hit == Hit::PromptSave;
+            if let Some(question) = host.save_confirmation() {
+                let ed = host.panel_mut();
+                ed.prompt = Some(Prompt::ConfirmSave(question));
+                ed.leave_after_save_as = leaving;
             } else {
-                let _ = host.save();
+                host.panel_mut().prompt = None;
+                if host.save().is_ok() && leaving {
+                    return PanelAction::Exit;
+                }
             }
         }
         Hit::SaveAs => {
@@ -438,19 +430,6 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
                 host.panel_mut().drag = Some(id);
             }
         }
-        Hit::PromptSave => {
-            if host.confirm_shared_save() {
-                let ed = host.panel_mut();
-                ed.prompt = Some(Prompt::SavePack);
-                ed.leave_after_save_as = true;
-                return PanelAction::None;
-            }
-            let ok = host.save().is_ok();
-            host.panel_mut().prompt = None;
-            if ok {
-                return PanelAction::Exit;
-            }
-        }
         Hit::PromptSaveAs => {
             // Name a new set; Enter saves it and leaves, Esc comes back.
             host.save_as_started();
@@ -464,7 +443,7 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             return PanelAction::ExitDiscard;
         }
         Hit::PromptCancel => host.panel_mut().prompt = None,
-        Hit::OverwriteYes | Hit::OverwriteNo | Hit::SavePackYes | Hit::SavePackNo => {}
+        Hit::OverwriteYes | Hit::OverwriteNo | Hit::ConfirmSaveYes | Hit::ConfirmSaveNo => {}
     }
     PanelAction::None
 }
@@ -475,7 +454,7 @@ pub fn type_keys(
     host: &mut dyn Host,
     game: &mut Game,
     typed: &[char],
-    backspace: bool,
+    backspaces: u32,
     enter: bool,
     escape: bool,
 ) -> PanelAction {
@@ -494,7 +473,7 @@ pub fn type_keys(
             text.push(c);
         }
     }
-    if backspace {
+    for _ in 0..backspaces {
         text.pop();
     }
     if searching {
@@ -574,7 +553,7 @@ pub fn prompt_keys(
 pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
     let name_prompt = host.name_prompt();
     let ed = host.panel();
-    use crate::ui::TextColour;
+    use crate::ui::{input_tail, BitmapFont, TextColour};
     use macroquad::prelude::*;
     let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, x, y, c);
     let line_c = Color::from_rgba(132, 132, 132, 255);
@@ -632,18 +611,19 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     draw_rectangle(4.0, top - 4.0, w - 8.0, 1.0, line_c);
 
     // Sections.
+    let blink = crate::ui::cursor_on();
     let searching = ed.typing == Some(Field::Search);
     draw_rectangle(6.0, top, SECTIONS_W - 10.0, SEARCH_H - 4.0, field_bg);
     if ed.search.is_empty() && !searching {
         text("Search...", 10.0, top + 1.0, TextColour::Green);
     } else {
-        let cursor = if searching { "_" } else { "" };
-        text(
-            &format!("{}{cursor}", ed.search),
-            10.0,
-            top + 1.0,
-            TextColour::Yellow,
-        );
+        let room = BitmapFont::columns(SECTIONS_W - 18.0);
+        let search = if searching {
+            input_tail(&ed.search, room, true, blink)
+        } else {
+            ed.search.chars().take(room).collect()
+        };
+        text(&search, 10.0, top + 1.0, TextColour::Yellow);
     }
     let shown: Vec<_> = ed
         .section_list()
@@ -752,29 +732,17 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     1.0,
                     if editing { accent } else { line_c },
                 );
+                let fit = (BOX_W / 8.0) as usize - 1;
                 let (shown, colour) = match &ed.typing {
                     Some(Field::Value(k, t)) if this(k) && t.is_empty() => {
-                        (format!("{value}_"), TextColour::Green)
+                        (input_tail(value, fit, true, blink), TextColour::Green)
                     }
-                    Some(Field::Value(k, t)) if this(k) => (format!("{t}_"), TextColour::Yellow),
-                    _ => (value.clone(), name_c),
+                    Some(Field::Value(k, t)) if this(k) => {
+                        (input_tail(t, fit, true, blink), TextColour::Yellow)
+                    }
+                    _ => (value.chars().take(fit).collect(), name_c),
                 };
-                let fit = (BOX_W / 8.0) as usize - 1;
-                // While typing, the end shows; otherwise the start.
-                let shown = if editing {
-                    shown
-                } else {
-                    shown.chars().take(fit).collect()
-                };
-                let tail: String = shown
-                    .chars()
-                    .rev()
-                    .take(fit)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                text(&tail, bx + 4.0, y + 4.0, colour);
+                text(&shown, bx + 4.0, y + 4.0, colour);
                 text("-", bx + BOX_W + 3.0, y + 4.0, TextColour::Green);
                 text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
                 let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
@@ -809,16 +777,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             .collect();
         text(&prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
-            &format!(
-                "{}_",
-                name.chars()
-                    .rev()
-                    .take(((pw - 28.0) / 8.0) as usize)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-            ),
+            &input_tail(name, BitmapFont::columns(pw - 20.0), true, blink),
             px + 10.0,
             py + 28.0,
             TextColour::Yellow,
@@ -858,11 +817,11 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
     }
-    if ed.prompt == Some(Prompt::SavePack) {
-        let (px, py, pw, ph) = layout.save_pack_prompt();
+    if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+        let (px, py, pw, ph) = layout.save_confirmation_prompt(question);
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        for (i, row) in save_pack_rows(pw).iter().enumerate() {
+        for (i, row) in save_confirmation_rows(question, pw).iter().enumerate() {
             text(
                 row,
                 px + 10.0,
@@ -871,7 +830,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
         for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
-            let (bx, by, bw, bh) = layout.save_pack_button(i);
+            let (bx, by, bw, bh) = layout.save_confirmation_button(question, i);
             draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
             text(
                 label,
@@ -954,6 +913,48 @@ mod tests {
     }
 
     #[test]
+    fn ship_save_only_overwrites_the_file_after_confirmation() {
+        let (mut g, mut ed) = open("confirm-ship-save");
+        let before = std::fs::read(&ed.file).unwrap();
+        ed.set_value(&mut g, "MaximumSpeed", "4000").unwrap();
+        let layout = Layout { w: 420.0, h: 480.0 };
+        let (_, x, y, _, _) = layout
+            .buttons(&ed)
+            .into_iter()
+            .find(|b| b.0 == Hit::Save)
+            .unwrap();
+        let save = layout.hit(&ed, x + 2.0, y + 2.0).unwrap();
+        apply(&mut ed, &mut g, save.clone());
+        let Some(Prompt::ConfirmSave(question)) = ed.prompt else {
+            panic!("Save should ask before writing");
+        };
+        assert_eq!(
+            question,
+            "This will overwrite the current settings file.  Proceed?"
+        );
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+        assert!(layout.hit(&ed, x + 2.0, y + 2.0).is_none());
+
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 1);
+        let no = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(no, Hit::ConfirmSaveNo);
+        apply(&mut ed, &mut g, no);
+        assert!(ed.prompt.is_none() && ed.dirty());
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+
+        apply(&mut ed, &mut g, save);
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 0);
+        let yes = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(yes, Hit::ConfirmSaveYes);
+        assert_eq!(apply(&mut ed, &mut g, yes), PanelAction::None);
+        assert!(ed.prompt.is_none() && !ed.dirty());
+        assert_eq!(
+            sets::read(&ed.file).unwrap().get("Warbird", "MaximumSpeed"),
+            Some("4000")
+        );
+    }
+
+    #[test]
     fn sections_and_values_are_found() {
         let (mut g, mut ed) = open("rows");
         // Second shown section row: Javelin.
@@ -970,9 +971,9 @@ mod tests {
         apply(&mut ed, &mut g, hit);
         // Type a new value: Backspace everything, then 4000, Enter.
         for _ in 0..10 {
-            type_keys(&mut ed, &mut g, &[], true, false, false);
+            type_keys(&mut ed, &mut g, &[], 1, false, false);
         }
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4000"));
         assert_eq!(g.world.ships[ShipKind::Javelin.index()].maximum_speed, 4000);
         // The + step.
@@ -1013,20 +1014,21 @@ mod tests {
 
     #[test]
     fn shared_save_confirmation_fits_panel() {
+        let question = crate::arena_builder::SAVE_PACK_QUESTION;
         for w in [420.0, 760.0] {
             let l = Layout { w, h: 480.0 };
-            let (x, y, pw, ph) = l.save_pack_prompt();
-            let rows = save_pack_rows(pw);
+            let (x, y, pw, ph) = l.save_confirmation_prompt(question);
+            let rows = save_confirmation_rows(question, pw);
             assert_eq!(
-                rows.join(" "),
-                SAVE_PACK_QUESTION
+                rows.join(" ")
                     .split_whitespace()
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join(" "),
+                question.split_whitespace().collect::<Vec<_>>().join(" ")
             );
             assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
             for i in 0..2 {
-                let (bx, by, bw, bh) = l.save_pack_button(i);
+                let (bx, by, bw, bh) = l.save_confirmation_button(question, i);
                 assert!(bx >= x && bx + bw <= x + pw && by + bh <= y + ph);
                 assert!(by >= y + 10.0 + rows.len() as f32 * 14.0);
             }
@@ -1072,16 +1074,16 @@ mod tests {
         assert!(matches!(ed.typing, Some(Field::SaveAs(_))));
         assert_eq!(ed.prompt, None);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, false, true),
+            type_keys(&mut ed, &mut g, &[], 0, false, true),
             PanelAction::None
         );
         assert_eq!(ed.prompt, Some(Prompt::Unsaved));
         // The button does the same; a name and Enter saves and leaves.
         assert_eq!(apply(&mut ed, &mut g, Hit::PromptSaveAs), PanelAction::None);
         let typed: Vec<char> = "fast-wb".chars().collect();
-        type_keys(&mut ed, &mut g, &typed, false, false, false);
+        type_keys(&mut ed, &mut g, &typed, 0, false, false);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, true, false),
+            type_keys(&mut ed, &mut g, &[], 0, true, false),
             PanelAction::Exit
         );
         assert_eq!(ed.name, "fast-wb");
@@ -1097,7 +1099,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         // Enter on an untouched box changes nothing.
         apply(
@@ -1105,7 +1107,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &[], false, true, false);
+        type_keys(&mut ed, &mut g, &[], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         assert!(ed.status.is_none(), "{:?}", ed.status);
     }

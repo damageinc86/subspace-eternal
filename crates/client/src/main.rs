@@ -135,7 +135,14 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
                 .map(|f| (f, true)),
         )
         // "Remove Zone" took these off the list (their files stay).
-        .filter(|(f, _)| !lib.removed.contains(*f))
+        .filter(|(f, _)| {
+            !lib.removed.contains(*f)
+                && (matches!(f.as_str(), "svs" | "trench")
+                    || lib
+                        .deployed
+                        .as_ref()
+                        .is_none_or(|deployed| deployed.contains(*f)))
+        })
         .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
@@ -349,6 +356,7 @@ async fn main() {
     let mut settings = settings_screen::SettingsScreen::default();
     // Options > Settings > Zone Admin (bots), and the Workshop's bot sets.
     let mut zone_admin = zone_admin::ZoneAdmin::default();
+    let mut backspace_repeat = controls::KeyRepeat::default();
     let mut roster_up = controls::KeyRepeat::default();
     let mut roster_down = controls::KeyRepeat::default();
     // Developer option SSR_ADMIN_PAGE=bots|solo|turret: Zone Admin's page
@@ -370,14 +378,17 @@ async fn main() {
         .ok()
         .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<Editor> = None;
-    // Zones > Add Zone's window (hangar or game). SSR_ADD_ZONE=1 opens it
-    // at start; SSR_ADD_ZONE=demo with a zone half made (screenshots).
+    // SSR_ADD_ZONE=1 opens Add Zone at start; demo opens the Depot builder
+    // with a zone half made (screenshots).
     let mut add_zone: Option<add_zone::AddZone> = std::env::var("SSR_ADD_ZONE").ok().map(|v| {
-        let mut z = add_zone::AddZone::new(&bot_files::program_dir());
+        let base = bot_files::program_dir();
         if v == "demo" {
-            z.demo();
+            let mut builder = add_zone::AddZone::crate_builder(&base);
+            builder.demo();
+            builder
+        } else {
+            add_zone::AddZone::new(&base)
         }
-        z
     });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
@@ -680,7 +691,7 @@ async fn main() {
         for n in game.bot_notices.drain(..) {
             chat.add(chat::Kind::Arena, "", &n);
         }
-        let keyboard = controls::Keyboard::now();
+        let keyboard = controls::Keyboard::now(&mut backspace_repeat);
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
         // Add Zone has the keyboard and mouse while open: input it first
@@ -697,13 +708,9 @@ async fn main() {
                     menu.state.zones = zone_entries(&zones);
                     menu.state.zone_line = menu.state.zone_line.min(zones.len());
                 }
-                Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
+                Some(add_zone::Done::Deployed(key)) => {
                     add_zone = None;
-                    freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
-                    // On the list (again), even if it was removed before.
-                    if let Err(e) = library::set_removed(&bot_files::program_dir(), &key, false) {
-                        freeze_log::event(format_args!("ERROR {e}"));
-                    }
+                    freeze_log::event(format_args!("Add Zone deployed {key}"));
                     library = library::Library::load().0;
                     zones = zone_crates(&library);
                     // The zone we're in may have moved in the list.
@@ -1463,7 +1470,7 @@ async fn main() {
                 b,
                 &bot_files::program_dir(),
                 &typed,
-                key(KeyCode::Backspace),
+                keyboard.backspaces(),
                 key(KeyCode::Enter) || key(KeyCode::KpEnter),
                 key(KeyCode::Escape),
             );
@@ -1620,12 +1627,14 @@ async fn main() {
         chat.update(
             !menu_had_keyboard
                 && !menu.selectable()
+                && !settings_was_open
                 && !settings.open
                 && ship_editor.is_none()
                 && mode_builder
                     .as_ref()
                     .is_none_or(|b| b.naming.is_none() && !b.leaving),
             "You",
+            &keyboard,
         );
         for line in std::mem::take(&mut chat.sent) {
             // The game mode's commands first (Base Duel's `.startbd`), as a
@@ -2002,7 +2011,6 @@ async fn main() {
             // Chat runs up to the radar, as in the reference client.
             view::ui_w() - radar.small_box() - 6.0 - radar::CORNER_INSET - 2.0,
             menu.selectable(),
-            game.tick,
         );
         if let Some(ed) = &ship_editor {
             settings_panel::panel::draw(
@@ -2234,15 +2242,15 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if ed.prompt == Some(settings_panel::Prompt::SavePack) {
+    if matches!(ed.prompt, Some(settings_panel::Prompt::ConfirmSave(_))) {
         let hit = if pressed(KeyCode::Y) {
-            Some(Hit::SavePackYes)
+            Some(Hit::ConfirmSaveYes)
         } else if pressed(KeyCode::N)
             || pressed(KeyCode::Escape)
             || pressed(KeyCode::Enter)
             || pressed(KeyCode::KpEnter)
         {
-            Some(Hit::SavePackNo)
+            Some(Hit::ConfirmSaveNo)
         } else {
             None
         };
@@ -2286,7 +2294,7 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
             ed,
             game,
             &typed,
-            pressed(KeyCode::Backspace),
+            kb.backspaces(),
             pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter),
             pressed(KeyCode::Escape),
         );
@@ -2312,7 +2320,7 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
                 if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
                     let (px, py, pw, ph) = layout.prompt();
                     if !(px..px + pw).contains(&mx) || !(py..py + ph).contains(&my) {
-                        return panel::type_keys(ed, game, &[], false, false, true);
+                        return panel::type_keys(ed, game, &[], 0, false, true);
                     }
                     return PanelAction::None;
                 }
@@ -2352,7 +2360,7 @@ fn arena_picker_input(
     while let Some(c) = get_char_pressed() {
         p.type_char(c);
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         p.backspace();
     }
     let keys = [
@@ -2395,7 +2403,7 @@ fn add_zone_input(z: &mut add_zone::AddZone, kb: &controls::Keyboard) -> Option<
     while let Some(c) = get_char_pressed() {
         keys.text.push(c);
     }
-    keys.backspace = pressed(KeyCode::Backspace);
+    keys.backspaces = kb.backspaces();
     keys.enter = pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter);
     keys.esc = pressed(KeyCode::Escape);
     if let Some(d) = z.keys(&keys) {
@@ -2429,7 +2437,7 @@ fn mode_editor_input(
             ed.type_char(c);
         }
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         ed.backspace();
     }
     let keys = [
@@ -2482,7 +2490,7 @@ fn ship_picker_input(
     while let Some(c) = get_char_pressed() {
         p.type_char(c);
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         p.backspace();
     }
     let keys = [
@@ -2532,7 +2540,7 @@ fn bot_editor_keys(
     if wheel != 0.0 {
         ed.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         ed.backspace();
     }
     let keys = [
@@ -2616,7 +2624,6 @@ fn zone_admin_keys(
         (KeyCode::Enter, AdminKey::Enter),
         (KeyCode::KpEnter, AdminKey::Enter),
         (KeyCode::Delete, AdminKey::Delete),
-        (KeyCode::Backspace, AdminKey::Backspace),
     ];
     let mut todo: Vec<AdminKey> = keys
         .iter()
@@ -2625,6 +2632,7 @@ fn zone_admin_keys(
         .filter(|(k, _)| pressed(*k))
         .map(|(_, a)| *a)
         .collect();
+    todo.extend((0..kb.backspaces()).map(|_| AdminKey::Backspace));
     // Digits type a frequency, a spawn or a name; letters a name.
     while let Some(c) = get_char_pressed() {
         match c.to_digit(10) {

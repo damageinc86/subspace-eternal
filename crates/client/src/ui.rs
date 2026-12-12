@@ -17,6 +17,24 @@ use crate::view;
 use macroquad::prelude::*;
 use sim::settings::ShipKind;
 
+/// DOS-style text caret, visible for half of each second of UI time.
+pub fn cursor_on() -> bool {
+    ((get_time() * 2.0) as u64).is_multiple_of(2)
+}
+
+/// Show the end of a text field and reserve one cell for its blinking caret.
+pub fn input_tail(text: &str, room: usize, cursor: bool, blink: bool) -> String {
+    let shown = room.saturating_sub(usize::from(cursor));
+    let mut result: String = text
+        .chars()
+        .skip(text.chars().count().saturating_sub(shown))
+        .collect();
+    if cursor && blink && room > 0 {
+        result.push('_');
+    }
+    result
+}
+
 /// Mockup colours.
 /// The bar's buttons and pop-ups (owner, 2026-11-28: darker and see-through,
 /// the green text as bright as before; the chosen button lit faintly in
