@@ -631,12 +631,22 @@ mod tests {
         let (mut g, mut b) = open(svs_start(), &d);
         let path = b.build("A").unwrap();
         let before = std::fs::read(&path).unwrap();
-        let a = ZoneArena { name: "a".into(), source: ArenaSource::Pack(before.clone()) };
-        let other = ZoneArena { name: "svs".into(), source: ArenaSource::Builtin("svs".into()) };
+        let a = ZoneArena {
+            name: "a".into(),
+            source: ArenaSource::Pack(before.clone()),
+        };
+        let other = ZoneArena {
+            name: "svs".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        };
         std::fs::create_dir_all(d.join("crates")).unwrap();
         let main = d.join("crates/main.crate");
         let sub = d.join("crates/sub.crate");
-        std::fs::write(&main, zonecrate::write_zone("Main", &[a.clone(), other.clone()])).unwrap();
+        std::fs::write(
+            &main,
+            zonecrate::write_zone("Main", &[a.clone(), other.clone()]),
+        )
+        .unwrap();
         std::fs::write(&sub, zonecrate::write_zone("Sub", &[other, a])).unwrap();
         let before_main = std::fs::read(&main).unwrap();
         let before_sub = std::fs::read(&sub).unwrap();
@@ -654,7 +664,10 @@ mod tests {
         assert!(!b.dirty());
         assert!(b.library_changed);
         let saved = std::fs::read(&path).unwrap();
-        assert!(pack::read_bytes(&saved).unwrap().settings.contains("DoorMode=3"));
+        assert!(pack::read_bytes(&saved)
+            .unwrap()
+            .settings
+            .contains("DoorMode=3"));
         for (crate_path, index) in [(&main, 0), (&sub, 1)] {
             let c = zonecrate::read_zone(&std::fs::read(crate_path).unwrap()).unwrap();
             assert_eq!(c.arenas[index].source, ArenaSource::Pack(saved.clone()));
@@ -663,11 +676,17 @@ mod tests {
         assert!(!b.request_leave());
         panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
         assert_eq!(b.prompt, Some(Prompt::SavePack));
-        assert_eq!(panel::apply(&mut b, &mut g, panel::Hit::SavePackNo), PanelAction::None);
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::SavePackNo),
+            PanelAction::None
+        );
         assert!(b.dirty() && !b.leave_after_save_as);
         assert!(!b.request_leave());
         panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
-        assert_eq!(panel::apply(&mut b, &mut g, panel::Hit::SavePackYes), PanelAction::Exit);
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::SavePackYes),
+            PanelAction::Exit
+        );
     }
 
     #[test]

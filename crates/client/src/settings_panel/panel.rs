@@ -90,7 +90,9 @@ fn save_pack_rows(width: f32) -> Vec<String> {
         if !last.is_empty() && last.len() + 1 + word.len() > n {
             rows.push(word.to_owned());
         } else {
-            if !last.is_empty() { last.push(' '); }
+            if !last.is_empty() {
+                last.push(' ');
+            }
             last.push_str(word);
         }
     }
@@ -181,7 +183,12 @@ impl Layout {
     fn save_pack_prompt(&self) -> (f32, f32, f32, f32) {
         let w = 520.0_f32.min(self.w - 20.0);
         let h = 62.0 + save_pack_rows(w).len() as f32 * 14.0;
-        (((self.w - w) / 2.0).floor(), ((self.h - h) / 2.0).floor(), w, h)
+        (
+            ((self.w - w) / 2.0).floor(),
+            ((self.h - h) / 2.0).floor(),
+            w,
+            h,
+        )
     }
 
     fn save_pack_button(&self, i: usize) -> (f32, f32, f32, f32) {
@@ -858,12 +865,26 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
         for (i, row) in save_pack_rows(pw).iter().enumerate() {
-            text(row, px + 10.0, py + 10.0 + i as f32 * 14.0, TextColour::Yellow);
+            text(
+                row,
+                px + 10.0,
+                py + 10.0 + i as f32 * 14.0,
+                TextColour::Yellow,
+            );
         }
         for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
             let (bx, by, bw, bh) = layout.save_pack_button(i);
             draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
-            text(label, bx + (bw - label.len() as f32 * 8.0) / 2.0, by + (bh - 12.0) / 2.0, if i == 1 { TextColour::Yellow } else { TextColour::White });
+            text(
+                label,
+                bx + (bw - label.len() as f32 * 8.0) / 2.0,
+                by + (bh - 12.0) / 2.0,
+                if i == 1 {
+                    TextColour::Yellow
+                } else {
+                    TextColour::White
+                },
+            );
         }
     }
     if ed.prompt == Some(Prompt::Unsaved) {
@@ -998,7 +1019,13 @@ mod tests {
             let l = Layout { w, h: 480.0 };
             let (x, y, pw, ph) = l.save_pack_prompt();
             let rows = save_pack_rows(pw);
-            assert_eq!(rows.join(" "), SAVE_PACK_QUESTION.split_whitespace().collect::<Vec<_>>().join(" "));
+            assert_eq!(
+                rows.join(" "),
+                SAVE_PACK_QUESTION
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
             assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
             for i in 0..2 {
                 let (bx, by, bw, bh) = l.save_pack_button(i);

@@ -2204,7 +2204,11 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
     if ed.prompt == Some(settings_panel::Prompt::SavePack) {
         let hit = if pressed(KeyCode::Y) {
             Some(Hit::SavePackYes)
-        } else if pressed(KeyCode::N) || pressed(KeyCode::Escape) || pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter) {
+        } else if pressed(KeyCode::N)
+            || pressed(KeyCode::Escape)
+            || pressed(KeyCode::Enter)
+            || pressed(KeyCode::KpEnter)
+        {
             Some(Hit::SavePackNo)
         } else {
             None

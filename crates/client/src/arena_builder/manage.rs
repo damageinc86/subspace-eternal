@@ -177,9 +177,7 @@ fn changes(
             continue;
         }
         let before = read(&path)?;
-        if let Some(after) =
-            edit(&before).map_err(|e| format!("{}: {e}", path.display()))?
-        {
+        if let Some(after) = edit(&before).map_err(|e| format!("{}: {e}", path.display()))? {
             out.push(Change {
                 path,
                 before,
@@ -221,7 +219,11 @@ fn old_name(path: &Path) -> Result<&str, String> {
 
 /// Replace only matching embedded arena members, preserving each zone's
 /// manifest, arena order, unrelated members, and deployment status.
-fn replace_embedded(bytes: &[u8], old: &str, replacement: &[u8]) -> Result<Option<Vec<u8>>, String> {
+fn replace_embedded(
+    bytes: &[u8],
+    old: &str,
+    replacement: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
     if !zonecrate::is_zip(bytes) {
         return Ok(None);
     }
@@ -229,7 +231,10 @@ fn replace_embedded(bytes: &[u8], old: &str, replacement: &[u8]) -> Result<Optio
     let mut files = zip::read(bytes)?;
     let mut changed = false;
     for (name, data) in &mut files {
-        let Some(member) = name.strip_prefix("arenas/").and_then(|n| n.strip_suffix(".arena")) else {
+        let Some(member) = name
+            .strip_prefix("arenas/")
+            .and_then(|n| n.strip_suffix(".arena"))
+        else {
             continue;
         };
         let p = pack::read_bytes(data)?;
@@ -250,7 +255,11 @@ pub fn save(base: &Path, path: &Path, p: &pack::ArenaPack) -> Result<(), String>
     let before = read(path)?;
     let after = pack::encode(p);
     let mut updates = changes(base, |bytes| replace_embedded(bytes, old, &after))?;
-    updates.push(Change { path: path.to_owned(), before, after });
+    updates.push(Change {
+        path: path.to_owned(),
+        before,
+        after,
+    });
     apply(&updates)
 }
 
@@ -368,12 +377,16 @@ mod tests {
         save(&base, &path, &p).unwrap();
         let saved = read(&path).unwrap();
         for name in ["main", "only", "sub"] {
-            let c = zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap()).unwrap();
+            let c =
+                zonecrate::read_zone(&read(&base.join(format!("crates/{name}.crate"))).unwrap())
+                    .unwrap();
             let a = c.arenas.iter().find(|a| a.name == "oldarena").unwrap();
             assert_eq!(a.source, ArenaSource::Pack(saved.clone()));
         }
         let current = zip::read(&read(&crate_path).unwrap()).unwrap();
-        assert!(current.iter().any(|(n, b)| n == "future.txt" && b == b"keep me"));
+        assert!(current
+            .iter()
+            .any(|(n, b)| n == "future.txt" && b == b"keep me"));
         assert_eq!(current[0], files[0]);
         assert!(crate::library::removed_zones(&base).contains("only"));
     }
