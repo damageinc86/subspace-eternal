@@ -25,7 +25,7 @@ const TOP: f32 = 28.0;
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
-const SHARES: [f32; 5] = [0.17, 0.14, 0.33, 0.15, 0.21];
+const SHARES: [f32; 5] = [0.25, 0.18, 0.17, 0.18, 0.22];
 const BUILT_IN: &str = "Built-in";
 const PACK_ROWS: usize = 3;
 const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
@@ -1926,6 +1926,28 @@ impl Picker {
         );
         fill(3.0, 21.0, w - 6.0, 1.0, line_c);
         fill(3.0, h - 60.0, w - 6.0, 1.0, line_c);
+        let divider_top = match &self.page {
+            Page::Main => Some(22.0),
+            Page::Packs { .. }
+                if self.pack_prompt.is_none()
+                    && self
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| d.picker.page == Page::Main) =>
+            {
+                Some(PREVIEW_TOP - 1.0)
+            }
+            _ => None,
+        };
+        if let Some(top) = divider_top {
+            let height = self.list_bottom() - top - 1.0;
+            if height > 0.0 {
+                for col in 1..SHARES.len() {
+                    let (x, _) = self.col_geometry(col);
+                    fill(x - 5.0, top, 1.0, height, line_c);
+                }
+            }
+        }
         let blink = (get_time() * 2.0) as i64 % 2 == 0;
         for l in self.lines_with(blink) {
             if let Some(hw) = l.highlight {
