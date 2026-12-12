@@ -732,7 +732,8 @@ impl Picker {
                 .map(|m| {
                     let current = m.key.eq_ignore_ascii_case(mode_key);
                     let name = if current {
-                        mode.as_ref().map_or_else(|| p.mode_name.clone(), |m| m.name.clone())
+                        mode.as_ref()
+                            .map_or_else(|| p.mode_name.clone(), |m| m.name.clone())
                     } else {
                         m.name.clone()
                     };
@@ -750,11 +751,15 @@ impl Picker {
             2 => {
                 let mut compatible = vec![("Compatible".into(), TextColour::Pink, false)];
                 let mut incompatible = Vec::new();
-                for s in self.sets.iter().filter(|s| s.folder.eq_ignore_ascii_case(&settings_folder)) {
+                for s in self
+                    .sets
+                    .iter()
+                    .filter(|s| s.folder.eq_ignore_ascii_case(&settings_folder))
+                {
                     let current = s.file_name.eq_ignore_ascii_case(&p.settings_name);
-                    let problem = mode.as_ref().and_then(|m| {
-                        compat::summary(&compat::problems(&m.kind, &s.doc))
-                    });
+                    let problem = mode
+                        .as_ref()
+                        .and_then(|m| compat::summary(&compat::problems(&m.kind, &s.doc)));
                     if current || problem.is_none() {
                         compatible.push((s.name.clone(), green, current));
                     } else {
@@ -773,7 +778,13 @@ impl Picker {
             3 => self
                 .folders
                 .iter()
-                .map(|f| (f.name.clone(), green, f.name.eq_ignore_ascii_case(&map_folder)))
+                .map(|f| {
+                    (
+                        f.name.clone(),
+                        green,
+                        f.name.eq_ignore_ascii_case(&map_folder),
+                    )
+                })
                 .collect(),
             4 => self
                 .folders
@@ -789,7 +800,11 @@ impl Picker {
                 })
                 .map(|m| {
                     let current = m.file.eq_ignore_ascii_case(&p.map_name);
-                    (m.name.clone(), bad(m.problem.is_some() && !current), current)
+                    (
+                        m.name.clone(),
+                        bad(m.problem.is_some() && !current),
+                        current,
+                    )
                 })
                 .collect(),
             _ => Vec::new(),
@@ -852,10 +867,7 @@ impl Picker {
             let rows = self.preview_rows(col);
             if let Some(first) = rows.iter().position(|r| r.2) {
                 let last = rows.iter().rposition(|r| r.2).unwrap_or(first);
-                self.preview_scroll[col] = last
-                    .saturating_add(1)
-                    .saturating_sub(v)
-                    .min(first);
+                self.preview_scroll[col] = last.saturating_add(1).saturating_sub(v).min(first);
             }
         }
     }
@@ -1001,7 +1013,9 @@ impl Picker {
             Page::Packs { pick } => {
                 match key {
                     EditorKey::Up => self.select_pack(pick.saturating_sub(1)),
-                    EditorKey::Down => self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1))),
+                    EditorKey::Down => {
+                        self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1)))
+                    }
                     EditorKey::Left | EditorKey::Right | EditorKey::Tab => {
                         self.pack_choice = 1 - self.pack_choice;
                     }
@@ -1065,8 +1079,12 @@ impl Picker {
                     let max = self.packs.len().saturating_sub(PACK_ROWS) as i64;
                     self.scroll[5] = (self.scroll[5] as i64 + rows as i64).clamp(0, max) as usize;
                 } else if let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) {
-                    let max = self.preview_rows(col).len().saturating_sub(self.preview_visible()) as i64;
-                    self.preview_scroll[col] = (self.preview_scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
+                    let max =
+                        self.preview_rows(col)
+                            .len()
+                            .saturating_sub(self.preview_visible()) as i64;
+                    self.preview_scroll[col] =
+                        (self.preview_scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
                 }
                 return;
             }
@@ -1242,7 +1260,12 @@ impl Picker {
                 v
             }
             Page::Packs { pick } => {
-                let mut v = vec![line(8.0, TOP, "Arena packs (select to inspect)", TextColour::Crimson)];
+                let mut v = vec![line(
+                    8.0,
+                    TOP,
+                    "Arena packs (select to inspect)",
+                    TextColour::Crimson,
+                )];
                 let skip = self.scroll[5].min(self.packs.len().saturating_sub(PACK_ROWS));
                 for (i, e) in self.packs.iter().enumerate().skip(skip).take(PACK_ROWS) {
                     let selected = i == *pick;
@@ -1253,19 +1276,33 @@ impl Picker {
                             8.0,
                             TOP + (i - skip + 1) as f32 * ROW_H,
                             fit(&e.name, wide),
-                            if selected { TextColour::Yellow } else if e.problem.is_some() { TextColour::Red } else { TextColour::Green },
+                            if selected {
+                                TextColour::Yellow
+                            } else if e.problem.is_some() {
+                                TextColour::Red
+                            } else {
+                                TextColour::Green
+                            },
                         )
                     });
                 }
                 if self.preview.is_some() {
-                    let titles = ["Game modes", "Settings folders", "Settings files", "Map folders", "Maps"];
+                    let titles = [
+                        "Game modes",
+                        "Settings folders",
+                        "Settings files",
+                        "Map folders",
+                        "Maps",
+                    ];
                     let visible = self.preview_visible();
                     for (col, title) in titles.iter().enumerate() {
                         let (x, n) = self.col_geometry(col);
                         v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
                         let rows = self.preview_rows(col);
                         let skip = self.preview_scroll[col].min(rows.len().saturating_sub(visible));
-                        for (i, (text, colour, current)) in rows.into_iter().enumerate().skip(skip).take(visible) {
+                        for (i, (text, colour, current)) in
+                            rows.into_iter().enumerate().skip(skip).take(visible)
+                        {
                             v.push(Line {
                                 highlight: current.then_some(n as f32 * 8.0 + 4.0),
                                 ..line(x, PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H, text, colour)
@@ -1286,7 +1323,10 @@ impl Picker {
                     }
                     let last = question.last().map_or(0, |q| q.chars().count());
                     let (x, y) = if last + 18 <= question_width {
-                        (qx + (last + 2) as f32 * 8.0, bottom + (question.len() - 1) as f32 * ROW_H)
+                        (
+                            qx + (last + 2) as f32 * 8.0,
+                            bottom + (question.len() - 1) as f32 * ROW_H,
+                        )
                     } else {
                         (qx, bottom + question.len() as f32 * ROW_H)
                     };
@@ -1295,7 +1335,16 @@ impl Picker {
                         v.push(Line {
                             hit: Some(Hit::Choice(i)),
                             highlight: selected.then_some(label.len() as f32 * 8.0),
-                            ..line(x + i as f32 * 72.0, y, label, if selected { TextColour::Yellow } else { TextColour::Green })
+                            ..line(
+                                x + i as f32 * 72.0,
+                                y,
+                                label,
+                                if selected {
+                                    TextColour::Yellow
+                                } else {
+                                    TextColour::Green
+                                },
+                            )
                         });
                     }
                 }
@@ -1714,17 +1763,21 @@ mod tests {
         let (d, _, mut p) = setup("preview");
         let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
         let path = pack::path_for(&d, "Preview");
-        pack::write(&path, &pack::ArenaPack {
-            name: "Preview".into(),
-            settings_name: original.settings_name.clone(),
-            settings: original.settings_text.clone(),
-            map_name: original.map_name.clone(),
-            map: original.map.clone(),
-            mode_name: original.mode_name.clone(),
-            mode: original.mode_text.clone(),
-            graphics: None,
-            from: original.from.clone(),
-        }).unwrap();
+        pack::write(
+            &path,
+            &pack::ArenaPack {
+                name: "Preview".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode: original.mode_text.clone(),
+                graphics: None,
+                from: original.from.clone(),
+            },
+        )
+        .unwrap();
         assert!(p.choose(Hit::OpenPack).is_none());
         let selections = (p.mode, p.set_folder, p.set, p.folder, p.map);
         for (col, name) in ["VIE turf", "tw", "tw", "jav", "a"].into_iter().enumerate() {
@@ -1732,7 +1785,14 @@ mod tests {
             assert_eq!(rows.iter().filter(|r| r.2).count(), 1);
             assert!(rows.iter().any(|r| r.0 == name && r.2), "{rows:?}");
         }
-        for h in [Hit::Mode(0), Hit::SetFolder(0), Hit::Set(0), Hit::Copy(0), Hit::Folder(0), Hit::Map(0)] {
+        for h in [
+            Hit::Mode(0),
+            Hit::SetFolder(0),
+            Hit::Set(0),
+            Hit::Copy(0),
+            Hit::Folder(0),
+            Hit::Map(0),
+        ] {
             assert!(p.choose(h).is_none());
         }
         assert_eq!((p.mode, p.set_folder, p.set, p.folder, p.map), selections);
@@ -1748,12 +1808,18 @@ mod tests {
                 }
             }
             assert!(p.lines().iter().any(|l| l.text == "[ Back ]"));
-            let no = p.lines().into_iter().find(|l| l.hit == Some(Hit::Choice(1))).unwrap();
+            let no = p
+                .lines()
+                .into_iter()
+                .find(|l| l.hit == Some(Hit::Choice(1)))
+                .unwrap();
             assert_eq!(p.hit_local(no.x + 2.0, no.y + 2.0), Some(Hit::Choice(1)));
         }
         assert!(p.choose(Hit::Choice(1)).is_none());
         assert!(matches!(p.page, Page::Packs { .. }));
-        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else { panic!("Yes opens the pack") };
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
+            panic!("Yes opens the pack")
+        };
         assert_eq!(s.pack.as_deref(), Some(path.as_path()));
         assert_eq!(s.settings_text, original.settings_text);
         assert_eq!(s.map, original.map);
