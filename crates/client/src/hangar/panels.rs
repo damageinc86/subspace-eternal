@@ -17,10 +17,6 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Bot set editor",
             "Map editor",
             "Tileset editor",
-            "Pictures and objects",
-            "Sectors",
-            "Ship set importer and builder",
-            "Sound pack importer and builder",
         ],
         &[
             "Pilot records",
@@ -376,7 +372,7 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 11, "Engineering holds every tool");
+        assert_eq!(station_entries(0).len(), 7);
         assert!(
             (0..4)
                 .flat_map(station_entries)
@@ -387,6 +383,7 @@ mod tests {
         assert_eq!(station_entries(0)[3], "Game mode editor");
         assert_eq!(station_entries(0)[4], "Bot set editor");
         assert_eq!(station_entries(0)[5], "Map editor");
+        assert_eq!(station_entries(0)[6], "Tileset editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Zone crate builder"]);
