@@ -274,6 +274,16 @@ enum Screen {
     Playing,
 }
 
+impl Screen {
+    fn can_set_banner(&self, spectating: bool) -> bool {
+        match self {
+            Self::Hangar(_) => true,
+            Self::Playing => spectating,
+            Self::Joining(..) => false,
+        }
+    }
+}
+
 /// Developer options read from environment variables (used for automated
 /// screenshots; players never need them).
 struct DevOptions {
@@ -721,7 +731,6 @@ async fn main() {
         // Zone admins see Settings > Zone Admin while in a zone.
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
-        settings.shipset_visible = matches!(screen, Screen::Hangar(_));
         if sound_pack.open {
             if matches!(screen, Screen::Hangar(_)) {
                 sound_pack.update(&mut sounds, options.mute).await;
@@ -752,7 +761,7 @@ async fn main() {
             }
             actions = controls::Actions::default();
         } else if banner_was_open {
-            banner.update(matches!(screen, Screen::Playing) && game.spectating());
+            banner.update(screen.can_set_banner(game.spectating()));
             actions = controls::Actions::default();
         } else if settings.open {
             let was_admin = settings.on_zone_admin();
@@ -805,25 +814,10 @@ async fn main() {
             && menu.selectable()
             && keyboard.pressed(options::Key::Code(KeyCode::B));
         if std::mem::take(&mut settings.banner_requested) || banner_shortcut {
-            match banner.request(matches!(screen, Screen::Playing) && game.spectating()) {
+            match banner.request(screen.can_set_banner(game.spectating())) {
                 Ok(()) => menu.open = None,
                 Err(message) => chat.add(chat::Kind::Notice, "", message),
             }
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.shipset_requested) && settings.shipset_visible {
-            shipset.request(&graphics_base);
-            menu.open = None;
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.graphics_pack_requested) && settings.shipset_visible {
-            graphics_pack.request(&graphics_base);
-            menu.open = None;
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.sound_pack_requested) && settings.shipset_visible {
-            sound_pack.request();
-            menu.open = None;
             actions = controls::Actions::default();
         }
         // F1: Continuum's help pages, only while in a zone (owner).
@@ -1153,6 +1147,18 @@ async fn main() {
                                 &ship_editor::sets::conf_dir(),
                             ));
                         }
+                        Some(hangar::HangarEvent::OpenShipsetSelector) => {
+                            menu.open = None;
+                            shipset.request(&graphics_base);
+                        }
+                        Some(hangar::HangarEvent::OpenGraphicsPackSelector) => {
+                            menu.open = None;
+                            graphics_pack.request(&graphics_base);
+                        }
+                        Some(hangar::HangarEvent::OpenSoundPackSelector) => {
+                            menu.open = None;
+                            sound_pack.request();
+                        }
                         Some(hangar::HangarEvent::Quit) => break,
                         None => {}
                     }
@@ -1372,6 +1378,9 @@ async fn main() {
                     &bot_library,
                     note.as_deref(),
                 );
+            }
+            if matches!(screen, Screen::Hangar(_)) {
+                banner.draw(&menu.font);
             }
             shipset.draw(&menu.font);
             graphics_pack.draw(&menu.font);
@@ -3804,6 +3813,22 @@ fn draw_hud(game: &Game, art: &Art, font: &Font) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_editing_is_allowed_in_the_hangar_or_while_spectating() {
+        let layout =
+            hangar::layout::parse(include_str!("../../../assets/hangar/layout.txt")).unwrap();
+        let hangar = Screen::Hangar(Box::new(hangar::Hangar::for_test(
+            layout,
+            ShipKind::Warbird,
+            false,
+        )));
+        assert!(hangar.can_set_banner(false));
+        assert!(Screen::Playing.can_set_banner(true));
+        assert!(!Screen::Playing.can_set_banner(false));
+        let joining = Screen::Joining(join::Join::local(ShipKind::Warbird, 0), None);
+        assert!(!joining.can_set_banner(true));
+    }
 
     #[test]
     fn arena_and_go_use_local_zones() {

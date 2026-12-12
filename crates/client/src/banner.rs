@@ -57,8 +57,8 @@ impl Picker {
         }
     }
 
-    pub fn request(&mut self, spectating: bool) -> Result<(), &'static str> {
-        if !spectating {
+    pub fn request(&mut self, allowed: bool) -> Result<(), &'static str> {
+        if !allowed {
             return Err(RESTRICTED);
         }
         let dir = folder();
@@ -137,12 +137,12 @@ impl Picker {
         ((view::ui_w() - W) / 2.0, (view::ui_h() - H) / 2.0)
     }
 
-    pub fn update(&mut self, spectating: bool) {
+    pub fn update(&mut self, allowed: bool) {
         if !self.open {
             return;
         }
         while get_char_pressed().is_some() {}
-        if !spectating || is_key_pressed(KeyCode::Escape) {
+        if !allowed || is_key_pressed(KeyCode::Escape) {
             self.open = false;
             return;
         }

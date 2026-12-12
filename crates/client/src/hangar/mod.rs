@@ -44,6 +44,9 @@ pub enum HangarEvent {
     OpenArenaBuilder,
     /// Engineering > Game mode builder.
     OpenModeBuilder,
+    OpenShipsetSelector,
+    OpenGraphicsPackSelector,
+    OpenSoundPackSelector,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
     /// Zones > Add Zone.
@@ -519,6 +522,18 @@ impl Hangar {
                 PanelResult::OpenModeBuilder => {
                     self.panel = None;
                     Some(HangarEvent::OpenModeBuilder)
+                }
+                PanelResult::OpenShipsetSelector => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenShipsetSelector)
+                }
+                PanelResult::OpenGraphicsPackSelector => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenGraphicsPackSelector)
+                }
+                PanelResult::OpenSoundPackSelector => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenSoundPackSelector)
                 }
                 PanelResult::OpenZoneCrateBuilder => {
                     self.panel = None;

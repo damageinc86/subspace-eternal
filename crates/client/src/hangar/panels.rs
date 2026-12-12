@@ -17,6 +17,9 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Bot set editor",
             "Map editor",
             "Tileset editor",
+            "Shipset selector",
+            "Graphics pack selector",
+            "Sound pack selector",
         ],
         &[
             "Pilot records",
@@ -60,36 +63,27 @@ pub enum PanelResult {
     OpenArenaBuilder,
     /// Engineering > Game mode builder was chosen.
     OpenModeBuilder,
+    OpenShipsetSelector,
+    OpenGraphicsPackSelector,
+    OpenSoundPackSelector,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
 }
 
-/// Whether an entry opens a real tool (not "Coming soon.").
-fn opens_bot_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 4
-}
-
-/// Whether an entry is Engineering > Game mode builder (owner, 2026-12-10:
-/// under Arena builder).
-fn opens_mode_builder(station: usize, line: usize) -> bool {
-    station == 0 && line == 2
-}
-
-/// Whether an entry is Engineering > Arena builder (owner, 2026-12-09:
-/// above the Game mode editor).
-fn opens_arena_builder(station: usize, line: usize) -> bool {
-    station == 0 && line == 1
-}
-
-/// Whether an entry is Engineering > Game mode editor (owner, 2026-12-09:
-/// directly under the settings editor).
-fn opens_mode_editor(station: usize, line: usize) -> bool {
-    station == 0 && line == 3
-}
-
-/// Whether an entry is Engineering > Ship settings editor.
-fn opens_ship_settings(station: usize, line: usize) -> bool {
-    station == 0 && line == 0
+/// The tool opened by a station entry. Unfinished entries show Coming soon.
+fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
+    match (station, line) {
+        (0, 0) => Some(PanelResult::OpenShipSettings),
+        (0, 1) => Some(PanelResult::OpenArenaBuilder),
+        (0, 2) => Some(PanelResult::OpenModeBuilder),
+        (0, 3) => Some(PanelResult::OpenModeEditor),
+        (0, 4) => Some(PanelResult::OpenBotEditor),
+        (0, 7) => Some(PanelResult::OpenShipsetSelector),
+        (0, 8) => Some(PanelResult::OpenGraphicsPackSelector),
+        (0, 9) => Some(PanelResult::OpenSoundPackSelector),
+        (2, 0) => Some(PanelResult::OpenZoneCrateBuilder),
+        _ => None,
+    }
 }
 
 const NOTE_LOCAL_VS: &str = "Will be for LAN play.";
@@ -134,23 +128,8 @@ impl Panel {
                     *soon = false;
                 }
                 if k.enter {
-                    if *index == 2 && *line == 0 {
-                        return PanelResult::OpenZoneCrateBuilder;
-                    }
-                    if opens_bot_editor(*index, *line) {
-                        return PanelResult::OpenBotEditor;
-                    }
-                    if opens_ship_settings(*index, *line) {
-                        return PanelResult::OpenShipSettings;
-                    }
-                    if opens_mode_editor(*index, *line) {
-                        return PanelResult::OpenModeEditor;
-                    }
-                    if opens_mode_builder(*index, *line) {
-                        return PanelResult::OpenModeBuilder;
-                    }
-                    if opens_arena_builder(*index, *line) {
-                        return PanelResult::OpenArenaBuilder;
+                    if let Some(tool) = station_tool(*index, *line) {
+                        return tool;
                     }
                     *soon = !*soon;
                 }
@@ -181,23 +160,8 @@ impl Panel {
     pub fn click_line(&mut self, clicked: usize) -> PanelResult {
         match self {
             Panel::Station { index, line, soon } => {
-                if *index == 2 && clicked == 0 {
-                    return PanelResult::OpenZoneCrateBuilder;
-                }
-                if opens_bot_editor(*index, clicked) {
-                    return PanelResult::OpenBotEditor;
-                }
-                if opens_ship_settings(*index, clicked) {
-                    return PanelResult::OpenShipSettings;
-                }
-                if opens_mode_editor(*index, clicked) {
-                    return PanelResult::OpenModeEditor;
-                }
-                if opens_mode_builder(*index, clicked) {
-                    return PanelResult::OpenModeBuilder;
-                }
-                if opens_arena_builder(*index, clicked) {
-                    return PanelResult::OpenArenaBuilder;
+                if let Some(tool) = station_tool(*index, clicked) {
+                    return tool;
                 }
                 if clicked < station_entries(*index).len() {
                     *soon = *line != clicked || !*soon;
@@ -372,7 +336,7 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 7);
+        assert_eq!(station_entries(0).len(), 10);
         assert!(
             (0..4)
                 .flat_map(station_entries)
@@ -389,6 +353,30 @@ mod tests {
         assert_eq!(station_entries(2), ["Zone crate builder"]);
         assert_eq!(station_entries(3), ["Live deployment", "Export beacon"]);
         assert!(station_entries(4).is_empty());
+    }
+
+    #[test]
+    fn engineering_selectors_open_by_mouse_or_keyboard() {
+        for (offset, (label, expected)) in [
+            ("Shipset selector", PanelResult::OpenShipsetSelector),
+            (
+                "Graphics pack selector",
+                PanelResult::OpenGraphicsPackSelector,
+            ),
+            ("Sound pack selector", PanelResult::OpenSoundPackSelector),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let index = 7 + offset;
+            assert_eq!(station_entries(0)[index], label);
+            let mut panel = Panel::station(0);
+            assert_eq!(panel.click_line(index), expected);
+            for _ in 0..index {
+                panel.update(&keys(|k| k.down = true));
+            }
+            assert_eq!(panel.update(&keys(|k| k.enter = true)), expected);
+        }
     }
 
     #[test]
