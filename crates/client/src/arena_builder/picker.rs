@@ -25,7 +25,7 @@ const TOP: f32 = 28.0;
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
-const SHARES: [f32; 5] = [0.25, 0.18, 0.17, 0.18, 0.22];
+const SHARES: [f32; 5] = [0.25, 0.18, 0.28, 0.18, 0.11];
 const COLUMN_TITLES: [(&str, &str); 5] = [
     ("Game modes", "Modes"),
     ("Settings folders", "Set folders"),
@@ -292,6 +292,9 @@ impl Picker {
         let size = (fit(w - 16.0, 600.0, w), fit(h - 40.0, 340.0, h));
         if self.size != size {
             self.size = size;
+            if self.page == Page::Main {
+                self.follow(self.column);
+            }
             self.follow_preview();
         }
     }
@@ -335,8 +338,13 @@ impl Picker {
     /// Column `col`'s x and the letters that fit in it.
     fn col_geometry(&self, col: usize) -> (f32, usize) {
         let inner = self.size.0 - 16.0;
-        let x = 8.0 + SHARES[..col].iter().sum::<f32>() * inner;
-        let w = SHARES[col] * inner;
+        let mut widths = SHARES.map(|share| share * inner);
+        // Keep room for the saved-map marker on smaller windows.
+        let maps_extra = (80.0_f32.min(widths[3]) - widths[4]).max(0.0);
+        widths[2] -= maps_extra;
+        widths[4] += maps_extra;
+        let x = 8.0 + widths[..col].iter().sum::<f32>();
+        let w = widths[col];
         (x.floor(), ((w - 8.0) / 8.0).max(4.0) as usize)
     }
 
@@ -578,19 +586,21 @@ impl Picker {
 
     /// Keep the key's line of `c` in view.
     fn follow(&mut self, c: Column) {
+        if c == Column::Buttons {
+            return;
+        }
         let at = Self::col_index(c);
         let Some(h) = self.column_hits(c).get(self.cursor[at]).copied() else {
             return;
         };
-        let Some(row) = self.items(c).iter().position(|it| it.2 == Some(h)) else {
+        let rows = self.column_rows(c);
+        let selected = |item: &Item| item.2 == Some(h);
+        let Some(first) = rows.iter().position(selected) else {
             return;
         };
-        let v = self.visible_rows();
-        if row < self.scroll[at] {
-            self.scroll[at] = row;
-        } else if row >= self.scroll[at] + v {
-            self.scroll[at] = row + 1 - v;
-        }
+        let last = rows.iter().rposition(selected).unwrap_or(first);
+        let earliest = (last + 1).saturating_sub(self.visible_rows()).min(first);
+        self.scroll[at] = self.scroll[at].clamp(earliest, first);
     }
 
     fn focus(&mut self, c: Column) {
@@ -906,16 +916,12 @@ impl Picker {
                 ),
             );
         }
-        let (_, n) = self.col_geometry(col);
         let mark_current = matches!(ORDER[col], Column::SetFolders | Column::Sets | Column::Maps);
         for item in &mut items {
             let saved =
                 (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col));
             if saved && mark_current {
-                // Keep the full name and marker for pack_rows to wrap if needed.
                 item.0 = format!("{} {CURRENT}", item.0.trim());
-            } else {
-                item.0 = fit(&item.0, n);
             }
             if saved {
                 item.1 = TextColour::Yellow;
@@ -925,26 +931,34 @@ impl Picker {
         items
     }
 
-    fn pack_rows(&self, col: usize) -> Vec<Item> {
+    fn display_rows(&self, col: usize, items: Vec<Item>) -> Vec<Item> {
         let (_, n) = self.col_geometry(col);
         let mut out = Vec::new();
-        for (name, colour, hit, selected, dim) in self.pack_items(col) {
-            let current = name.ends_with(CURRENT);
-            if !current || name.chars().count() <= n {
-                out.push((name, colour, hit, selected, dim));
+        for (text, colour, hit, selected, dim) in items {
+            if text.chars().count() <= n {
+                out.push((text, colour, hit, selected, dim));
+            } else if matches!(ORDER[col], Column::Sets | Column::Maps) || text.ends_with(CURRENT) {
+                let trimmed = text.trim_start_matches(' ');
+                let indent = (text.len() - trimmed.len()).min(n - 1);
+                let prefix = " ".repeat(indent);
+                out.extend(
+                    wrap_text(trimmed, n - indent)
+                        .into_iter()
+                        .map(|line| (format!("{prefix}{line}"), colour, hit, selected, dim)),
+                );
             } else {
-                let label = name.strip_suffix(CURRENT).unwrap_or(&name).trim_end();
-                let chars: Vec<char> = label.chars().collect();
-                for chunk in chars.chunks(n) {
-                    out.push((chunk.iter().collect(), colour, hit, selected, dim));
-                }
-                let marker: Vec<char> = CURRENT.chars().collect();
-                for chunk in marker.chunks(n) {
-                    out.push((chunk.iter().collect(), colour, hit, selected, dim));
-                }
+                out.push((fit(&text, n), colour, hit, selected, dim));
             }
         }
         out
+    }
+
+    fn column_rows(&self, column: Column) -> Vec<Item> {
+        self.display_rows(Self::col_index(column), self.items(column))
+    }
+
+    fn pack_rows(&self, col: usize) -> Vec<Item> {
+        self.display_rows(col, self.pack_items(col))
     }
 
     fn preview_top(&self) -> f32 {
@@ -1440,7 +1454,7 @@ impl Picker {
                 let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) else {
                     return;
                 };
-                (col, self.items(ORDER[col]).len())
+                (col, self.column_rows(ORDER[col]).len())
             }
             _ => return,
         };
@@ -1561,8 +1575,9 @@ impl Picker {
     }
 
     /// Column `col`'s title and rows, scrolled.
-    fn column_lines(&self, col: usize, items: Vec<Item>, scroll: usize) -> Vec<Line> {
+    fn column_lines(&self, col: usize, scroll: usize) -> Vec<Line> {
         let (x, n) = self.col_geometry(col);
+        let rows = self.column_rows(ORDER[col]);
         let w = n as f32 * 8.0 + 4.0;
         let mut out = vec![line(
             x,
@@ -1574,9 +1589,8 @@ impl Picker {
             .then(|| self.column_hits(self.column).get(self.cursor[col]).copied())
             .flatten();
         let v = self.visible_rows();
-        let skip = scroll.min(items.len().saturating_sub(v));
-        for (i, (text, colour, hit, chosen, dim)) in
-            items.into_iter().enumerate().skip(skip).take(v)
+        let skip = scroll.min(rows.len().saturating_sub(v));
+        for (i, (text, colour, hit, chosen, dim)) in rows.into_iter().enumerate().skip(skip).take(v)
         {
             let on = cursor.is_some() && hit == cursor;
             out.push(Line {
@@ -1590,12 +1604,7 @@ impl Picker {
                 } else {
                     colour
                 },
-                ..line(
-                    x,
-                    TOP + (i - skip + 1) as f32 * ROW_H,
-                    fit(&text, n),
-                    colour,
-                )
+                ..line(x, TOP + (i - skip + 1) as f32 * ROW_H, text, colour)
             });
         }
         out
@@ -1819,8 +1828,8 @@ impl Picker {
             }
             Page::Main => {
                 let mut v = Vec::new();
-                for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
-                    v.extend(self.column_lines(col, self.items(column), self.scroll[col]));
+                for col in 0..SHARES.len() {
+                    v.extend(self.column_lines(col, self.scroll[col]));
                 }
                 let on = |h: Hit| {
                     self.column == Column::Buttons
@@ -2182,7 +2191,37 @@ mod tests {
         let (_, conf, mut p) = setup("copy");
         choose_mode(&mut p, "Standard VIE flag game");
         open_folder(&mut p, "tw");
-        p.choose(Hit::Copy(set(&p, "tw", "tw")));
+        let copy = Hit::Copy(set(&p, "tw", "tw"));
+        p.fit_screen(1920.0, 1080.0);
+        assert!(p
+            .lines()
+            .iter()
+            .any(|l| l.hit == Some(copy) && l.text.trim() == "[Create new compatible copy?]"));
+        p.fit_screen(640.0, 480.0);
+        let lines = p.lines();
+        let copy_rows: Vec<_> = lines.iter().filter(|l| l.hit == Some(copy)).collect();
+        assert!(copy_rows.len() > 1);
+        assert_eq!(
+            copy_rows
+                .iter()
+                .map(|l| l.text.trim())
+                .collect::<Vec<_>>()
+                .join(" "),
+            "[Create new compatible copy?]"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.dim && l.hit.is_none())
+                .map(|l| l.text.trim())
+                .collect::<Vec<_>>()
+                .join(" "),
+            "FlagMode is 2, needs 0 (+2 more)"
+        );
+        let last = copy_rows.last().unwrap();
+        let hit = p.hit_local(last.x + 4.0, last.y + 4.0).unwrap();
+        assert_eq!(hit, copy);
+        p.choose(hit);
         assert!(matches!(p.page, Page::Name { .. }));
         for c in "tw vie".chars() {
             p.type_char(c);
