@@ -9,6 +9,10 @@ const ROW_H: f32 = 12.0;
 const TOP: f32 = 28.0;
 /// The part of the window below the lists (export, prompt, message).
 const BOTTOM: f32 = 64.0;
+const ADD_ZONE_TITLE: &str = "-= Zones: Add Zone =-";
+const ADD_ZONE_MAX_WIDTH: f32 = 520.0;
+const LIST_BOTTOM_PAD: f32 = 4.0;
+const FOOTER_PAD: f32 = 8.0;
 const OVERWRITE_TEXT: &str =
     "Crate name has not changed.  This will overwrite existing crate. Proceed?";
 /// Space between the pieces of a row.
@@ -39,12 +43,44 @@ fn confirmation_buttons(x: f32, y: f32) -> [(Rect, bool, &'static str); 2] {
 }
 
 impl AddZone {
-    /// 75 % of the screen each way (as the arena builder's window), never
-    /// below 600 x 340.
     pub fn fit_screen(&mut self, w: f32, h: f32) {
-        let fit = |space: f32, least: f32, all: f32| (space * 0.75).floor().max(least).min(all);
-        self.size = (fit(w - 16.0, 600.0, w), fit(h - 40.0, 340.0, h));
-        self.rows_visible = (((self.size.1 - TOP - BOTTOM) / ROW_H).floor() as usize).max(1);
+        if self.building {
+            let fit = |space: f32, least: f32, all: f32| (space * 0.75).floor().max(least).min(all);
+            self.size = (fit(w - 16.0, 600.0, w), fit(h - 40.0, 340.0, h));
+            self.rows_visible = (((self.size.1 - TOP - BOTTOM) / ROW_H).floor() as usize).max(1);
+            return;
+        }
+
+        let [list, _, _] = self.columns();
+        let content_width = list
+            .iter()
+            .fold(BitmapFont::width(ADD_ZONE_TITLE), |width, row| {
+                let text_width: f32 = row.iter().map(|cell| BitmapFont::width(&cell.text)).sum();
+                width.max(text_width + GAP * row.len().saturating_sub(1) as f32)
+            });
+        let width = (content_width + 2.0 * FOOTER_PAD)
+            .min(ADD_ZONE_MAX_WIDTH)
+            .min(w);
+        let (footer, _) = self.deploy_footer(width);
+        let fixed_height = TOP + LIST_BOTTOM_PAD + 2.0 * FOOTER_PAD + footer.len() as f32 * ROW_H;
+        let height_limit = (h * 0.55).max(160.0).min(h);
+        let row_limit = ((height_limit - fixed_height) / ROW_H) as usize;
+        self.rows_visible = list.len().min(row_limit.max(1));
+        self.size = (
+            width,
+            (fixed_height + self.rows_visible as f32 * ROW_H).min(h),
+        );
+    }
+
+    fn deploy_footer(&self, width: f32) -> (Vec<String>, TextColour) {
+        let (text, colour) = match &self.message {
+            Some(message) => (message.as_str(), TextColour::Yellow),
+            None => ("Esc closes.", TextColour::Green),
+        };
+        let room = BitmapFont::columns(width - 2.0 * FOOTER_PAD);
+        let mut lines = ui::wrap_text(text, room);
+        lines.truncate(4);
+        (lines, colour)
     }
 
     fn origin(&self) -> (f32, f32) {
@@ -203,7 +239,7 @@ impl AddZone {
         let title = if self.building {
             "-= Storage Depot: Zone crate builder =-"
         } else {
-            "-= Zones: Add Zone =-"
+            ADD_ZONE_TITLE
         };
         font.draw(
             title,
@@ -217,7 +253,12 @@ impl AddZone {
                 fill(self.column(c).0 - 5.0, 22.0, 1.0, h - BOTTOM - 22.0, line_c);
             }
         }
-        fill(3.0, h - BOTTOM, w - 6.0, 1.0, line_c);
+        let footer_y = if self.building {
+            h - BOTTOM
+        } else {
+            TOP + ROW_H * self.rows_visible as f32 + LIST_BOTTOM_PAD
+        };
+        fill(3.0, footer_y, w - 6.0, 1.0, line_c);
         let (mx, my) = crate::view::ui_mouse();
         let mouse = vec2(mx - ox, my - oy);
         let blink = crate::ui::cursor_on();
@@ -230,15 +271,12 @@ impl AddZone {
         }
         let room = BitmapFont::columns(w - 16.0);
         if !self.building {
-            let (text, colour) = match &self.message {
-                Some(message) => (message.as_str(), TextColour::Yellow),
-                None => ("Esc closes.", TextColour::Green),
-            };
-            for (i, line) in ui::wrap_text(text, room).iter().take(4).enumerate() {
+            let (lines, colour) = self.deploy_footer(w);
+            for (i, line) in lines.iter().enumerate() {
                 font.draw(
                     line,
-                    ox + 8.0,
-                    oy + h - BOTTOM + 8.0 + ROW_H * i as f32,
+                    ox + FOOTER_PAD,
+                    oy + footer_y + FOOTER_PAD + ROW_H * i as f32,
                     colour,
                 );
             }
@@ -340,5 +378,61 @@ impl AddZone {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::add_zone::Existing;
+    use std::path::Path;
+
+    fn deployment_window(names: impl IntoIterator<Item = String>) -> AddZone {
+        let mut window = AddZone::open(Path::new("."), true);
+        window.building = false;
+        window.existing = names
+            .into_iter()
+            .map(|file| Existing {
+                file,
+                path: Default::default(),
+                packaged: false,
+                zone: Err("Test crate".into()),
+            })
+            .collect();
+        window
+    }
+
+    #[test]
+    fn add_zone_fits_a_short_list_and_wraps_its_footer() {
+        let mut window =
+            deployment_window(["Lunar Strain", "Redstar", "Sniper_1996"].map(str::to_owned));
+        window.fit_screen(1420.0, 723.0);
+        assert_eq!(window.rows_visible, 4);
+        let (width, height) = window.size;
+        assert!(width < 300.0 && height < 120.0);
+
+        window.message = Some("This test message is long enough to wrap inside the window.".into());
+        window.fit_screen(1420.0, 723.0);
+        let (lines, _) = window.deploy_footer(width);
+        assert!(lines.len() > 1);
+        assert_eq!(window.size.1, height + (lines.len() - 1) as f32 * ROW_H);
+    }
+
+    #[test]
+    fn add_zone_caps_its_size_and_keeps_scrolled_actions_visible() {
+        let mut window = deployment_window(
+            (0..100).map(|i| format!("Long crate name {} {i:02}", "x".repeat(55))),
+        );
+        window.fit_screen(360.0, 340.0);
+        assert!(window.size.0 <= 360.0 && window.size.1 <= 340.0 * 0.55);
+        assert!(window.rows_visible < 100);
+        window.wheel(0, 100);
+        let placements = window.placed(false);
+        let deploy = placements
+            .iter()
+            .find(|cell| cell.cell.hit == Some(Hit::Deploy(99)))
+            .unwrap();
+        assert_eq!(deploy.cell.text, "Deploy");
+        assert!(deploy.rect.x + deploy.rect.w <= window.size.0 - 8.0);
     }
 }
