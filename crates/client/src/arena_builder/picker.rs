@@ -619,14 +619,17 @@ impl Picker {
                 .is_some_and(|m| self.maps().get(m).is_some_and(|m| m.problem.is_none()))
     }
 
-    /// A compatible copy of set `set` named `name`, made as a new set in
-    /// `conf\`: only the values that don't fit change (owner, 2026-12-09).
+    /// Copy the settings while changing only the values that don't fit.
     pub fn copy_compatible(&mut self, set: usize, name: &str) -> Result<(), String> {
         let kind = self.kind().ok_or("This game mode can't be read.")?.clone();
         let source = self.sets.get(set).ok_or("Choose a settings file.")?;
         let (doc, changes) = compat::make_compatible(&kind, &source.doc);
         let source_name = source.name.clone();
-        sets::create(&self.conf, name, &doc.text())?;
+        let path = match source.file.as_deref().and_then(Path::parent) {
+            Some(folder) => sets::create_file(folder, name, &doc.text())?,
+            // Built-in and embedded settings may have no source file on disk.
+            None => sets::create(&self.conf, name, &doc.text())?,
+        };
         crate::freeze_log::event(format_args!(
             "arena builder: compatible copy {name} of {source_name}: {}",
             if changes.is_empty() {
@@ -635,15 +638,29 @@ impl Picker {
                 changes.join(", ")
             }
         ));
-        self.sets = load_sets(&self.conf);
-        self.set = self
-            .sets
+        let sets = load_sets(&self.conf);
+        let selected = sets
             .iter()
-            .position(|s| s.folder == name && s.name == name);
-        if let Some(f) = self.set_folders().iter().position(|f| f == name) {
+            .position(|s| s.file.as_ref() == Some(&path))
+            .ok_or_else(|| format!("Created {}, but couldn't reload it.", path.display()))?;
+        self.sets = sets;
+        self.set = Some(selected);
+        if let Some(f) = self
+            .set_folders()
+            .iter()
+            .position(|f| f == &self.sets[selected].folder)
+        {
             self.set_folder = f;
-            self.scroll[Self::col_index(Column::SetFolders)] = 0;
-            self.scroll[Self::col_index(Column::Sets)] = 0;
+            let folders = Self::col_index(Column::SetFolders);
+            let files = Self::col_index(Column::Sets);
+            self.cursor[folders] = f;
+            self.cursor[files] = self
+                .column_hits(Column::Sets)
+                .iter()
+                .position(|hit| *hit == Hit::Set(selected))
+                .unwrap_or(0);
+            self.follow(Column::SetFolders);
+            self.follow(Column::Sets);
         }
         self.status = Some(if changes.is_empty() {
             format!("Made {name}.")
@@ -2189,6 +2206,8 @@ mod tests {
     #[test]
     fn compatible_copy_from_the_first_window() {
         let (_, conf, mut p) = setup("copy");
+        let original = conf.join("tw/tw.conf");
+        let original_bytes = std::fs::read(&original).unwrap();
         choose_mode(&mut p, "Standard VIE flag game");
         open_folder(&mut p, "tw");
         let copy = Hit::Copy(set(&p, "tw", "tw"));
@@ -2234,19 +2253,47 @@ mod tests {
         let chosen = p
             .set
             .map(|i| (p.sets[i].folder.clone(), p.sets[i].name.clone()));
-        assert_eq!(chosen, Some(("tw vie".to_owned(), "tw vie".to_owned())));
+        assert_eq!(chosen, Some(("tw".to_owned(), "tw vie".to_owned())));
         assert_eq!(
             p.set_folders()[p.set_folder],
-            "tw vie",
-            "its folder is open"
+            "tw",
+            "the source folder is still open"
         );
-        let tw = set(&p, "tw", "tw");
+        let path = conf.join("tw/tw vie.conf");
+        assert_eq!(p.sets[p.set.unwrap()].file.as_ref(), Some(&path));
         assert_eq!(
-            p.copy_compatible(tw, "pub"),
-            Err("A set with that name already exists.".into())
+            sets::read(&path).unwrap().get("Flag", "FlagMode"),
+            Some("0")
         );
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert!(!conf.join("tw vie").exists());
+        let tw = set(&p, "tw", "tw");
+        let existing = conf.join("tw/tw-vie.conf");
+        let before = std::fs::read(&existing).unwrap();
+        assert_eq!(
+            p.copy_compatible(tw, "TW-VIE"),
+            Err("A settings file with that name already exists in this folder.".into())
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), before);
         assert!(p.copy_compatible(tw, "").is_err());
-        assert_eq!(sets::list(&conf).len(), 3);
+        p.copy_compatible(tw, "pub").unwrap();
+        assert!(conf.join("tw/pub.conf").is_file());
+        assert_eq!(sets::list(&conf).len(), 2);
+    }
+
+    #[test]
+    fn compatible_copy_of_built_in_settings_creates_a_local_set() {
+        let (_, conf, mut p) = setup("copy-built-in");
+        choose_mode(&mut p, "Standard VIE flag game");
+        let source = set(&p, "Built-in", "Trench Wars");
+        p.copy_compatible(source, "Local VIE").unwrap();
+        assert_eq!(p.set_folders()[p.set_folder], "Local VIE");
+        let path = conf.join("Local VIE/Local VIE.conf");
+        assert_eq!(p.sets[p.set.unwrap()].file.as_ref(), Some(&path));
+        assert_eq!(
+            sets::read(&path).unwrap().get("Flag", "FlagMode"),
+            Some("0")
+        );
     }
 
     #[test]

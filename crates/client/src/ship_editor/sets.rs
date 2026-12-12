@@ -1,8 +1,8 @@
-//! Settings sets on disk: `conf\<name>\<name>.conf` next to the game, one
-//! folder per set (owner, 2026-12-08). Zones never read these; only the
-//! ship settings editor (and later the arena builder) does.
+//! Settings sets on disk: `conf\<name>\<name>.conf` next to the game.
+//! A folder can also hold additional settings files for the arena builder.
 
 use super::conf_doc::ConfDoc;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// The `conf` folder next to the game.
@@ -110,6 +110,37 @@ pub fn create(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
         .and_then(|()| std::fs::write(&file, text))
         .map_err(|e| format!("Couldn't create {}: {e}", file.display()))?;
     Ok(file)
+}
+
+/// Create a settings file in an existing folder without replacing a file.
+pub fn create_file(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+    valid_name(name)?;
+    let filename = format!("{name}.conf");
+    let low = filename.to_lowercase();
+    let path = dir.join(&filename);
+    let collision = "A settings file with that name already exists in this folder.";
+    let create_error = |e: std::io::Error| format!("Couldn't create {}: {e}", path.display());
+    for entry in std::fs::read_dir(dir).map_err(create_error)? {
+        if entry
+            .map_err(create_error)?
+            .file_name()
+            .to_string_lossy()
+            .to_lowercase()
+            == low
+        {
+            return Err(collision.into());
+        }
+    }
+    let mut file = std::fs::File::create_new(&path).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => collision.into(),
+        _ => create_error(e),
+    })?;
+    if let Err(e) = file.write_all(text.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(create_error(e));
+    }
+    Ok(path)
 }
 
 /// A set's file (text read as UTF-8, odd bytes replaced).
