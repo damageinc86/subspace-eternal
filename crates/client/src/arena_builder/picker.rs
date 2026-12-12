@@ -30,13 +30,15 @@ const BUILT_IN: &str = "Built-in";
 const PACK_ROWS: usize = 3;
 const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
 const CURRENT: &str = "[current]";
-const PACK_QUESTION: &str = "[ Open arena pack to edit arena portion of settings file? ]";
+
 
 /// What the hangar must do.
 #[derive(Clone, Debug)]
 pub enum PickerResult {
     Launch(Box<Start>),
     Close,
+    /// Arena files and embedded zone references changed on disk.
+    LibraryChanged,
 }
 
 /// A settings file the window offers: a `.conf` in a folder of `conf\`, or
@@ -101,6 +103,10 @@ pub enum Hit {
     /// Yes (0) / No (1).
     Choice(usize),
     Pack(usize),
+    Current(usize),
+    RenamePack,
+    RemovePack,
+    ConfirmRemove(bool),
     Key(EditorKey),
 }
 
@@ -161,6 +167,19 @@ enum SetRow {
 /// A column's row: text, colour, what a click does, chosen, dimmed.
 type Item = (String, TextColour, Option<Hit>, bool, bool);
 
+#[derive(Clone, Debug, PartialEq)]
+enum PackPrompt {
+    Rename(String),
+    Remove,
+}
+
+struct PackDraft {
+    picker: Picker,
+    // Index of the saved mode, settings folder, settings file, map folder,
+    // and map in its unfiltered folder.
+    current: [usize; 5],
+}
+
 pub struct Picker {
     base: PathBuf,
     conf: PathBuf,
@@ -182,10 +201,11 @@ pub struct Picker {
     /// Rows scrolled past in each column (and the packs list).
     pub scroll: [usize; 6],
     pub page: Page,
-    /// The selected pack is an immutable snapshot, never master selections.
+    /// The original pack and a separate editable creation picker.
     preview: Option<Start>,
-    preview_scroll: [usize; 5],
-    pack_choice: usize,
+    draft: Option<Box<PackDraft>>,
+    pack_prompt: Option<PackPrompt>,
+    pack_list_focus: bool,
     pub status: Option<String>,
     /// The window's size (it grows with the screen).
     size: (f32, f32),
@@ -263,8 +283,9 @@ impl Picker {
             scroll: [0; 6],
             page: Page::Main,
             preview: None,
-            preview_scroll: [0; 5],
-            pack_choice: 0,
+            draft: None,
+            pack_prompt: None,
+            pack_list_focus: true,
             status: None,
             size: (0.0, 0.0),
         };
@@ -293,7 +314,7 @@ impl Picker {
     /// Where the column lists end (the buttons follow).
     fn list_bottom(&self) -> f32 {
         if matches!(self.page, Page::Packs { .. }) {
-            self.size.1 - 60.0 - 3.0 * ROW_H
+            self.size.1 - 60.0 - (self.pack_question_rows().len().max(1) + 1) as f32 * ROW_H
         } else {
             self.size.1 - 60.0 - (self.question_rows().len() + 2) as f32 * ROW_H
         }
@@ -692,160 +713,145 @@ impl Picker {
     fn select_pack(&mut self, pick: usize) {
         self.page = Page::Packs { pick };
         self.preview = None;
-        self.preview_scroll = [0; 5];
-        self.pack_choice = 0;
+        self.draft = None;
+        self.pack_prompt = None;
+        self.pack_list_focus = true;
         self.status = None;
         if pick < self.scroll[5] {
             self.scroll[5] = pick;
         } else if pick >= self.scroll[5] + PACK_ROWS {
             self.scroll[5] = pick + 1 - PACK_ROWS;
         }
-        if let Some(e) = self.packs.get(pick) {
-            match super::start_from_pack(&e.path) {
-                Ok(start) => self.preview = Some(start),
-                Err(why) => self.status = Some(format!("{} can't be opened: {why}", e.name)),
+        let Some(e) = self.packs.get(pick) else { return };
+        let p = match super::start_from_pack(&e.path) {
+            Ok(p) => p,
+            Err(why) => {
+                self.status = Some(format!("{} can't be opened: {why}", e.name));
+                return;
             }
-        }
+        };
+        // Use an independent creation picker so leaving this screen does
+        // not modify the unfinished new-arena selection in the main menu.
+        let mut d = Picker::new(&self.base, &self.conf);
+        d.size = self.size;
+        let mode_key = Path::new(&p.mode_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.mode_name);
+        let mode = modes::parse(&p.mode_text).expect("validated pack mode");
+        let mi = d.modes.iter().position(|m| m.key.eq_ignore_ascii_case(mode_key) && m.text == p.mode_text).unwrap_or_else(|| {
+            let i = d.modes.len();
+            d.modes.push(ModeEntry {
+                key: mode_key.to_owned(),
+                name: mode.name.clone(),
+                text: p.mode_text.clone(),
+                kind: Some(mode.kind.clone()),
+                problem: None,
+                own: None,
+                builtin: false,
+            });
+            i
+        });
+        let sf = Self::source_folder(&p.from[0]);
+        let doc = ConfDoc::parse(&p.settings_text);
+        let si = d.sets.iter().position(|s| s.folder.eq_ignore_ascii_case(&sf) && s.file_name.eq_ignore_ascii_case(&p.settings_name) && s.doc.text() == doc.text()).unwrap_or_else(|| {
+            let i = d.sets.len();
+            d.sets.push(SetRef {
+                name: Path::new(&p.settings_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.settings_name).to_owned(),
+                folder: sf.clone(),
+                file_name: p.settings_name.clone(),
+                file: None,
+                doc,
+            });
+            i
+        });
+        let sfi = d.set_folders().iter().position(|f| f == &d.sets[si].folder).expect("settings folder");
+        let mf = Self::source_folder(&p.from[1]);
+        let mfi = d.folders.iter().position(|f| f.name.eq_ignore_ascii_case(&mf)).unwrap_or_else(|| {
+            let i = d.folders.len();
+            d.folders.push(MapFolder { name: mf, maps: Vec::new() });
+            i
+        });
+        let maps = &mut d.folders[mfi].maps;
+        let mai = maps.iter().position(|m| m.file.eq_ignore_ascii_case(&p.map_name) && m.bytes == p.map).unwrap_or_else(|| {
+            let i = maps.len();
+            maps.push(maps::MapEntry {
+                name: Path::new(&p.map_name).file_stem().and_then(|s| s.to_str()).unwrap_or(&p.map_name).to_owned(),
+                file: p.map_name.clone(),
+                bytes: p.map.clone(),
+                problem: None,
+            });
+            i
+        });
+        d.mode = mi;
+        d.set_folder = sfi;
+        d.set = Some(si);
+        d.folder = mfi;
+        d.map = d.maps().iter().position(|m| std::ptr::eq(*m, &d.folders[mfi].maps[mai]));
+        d.column = Column::Buttons;
+        d.cursor[5] = 0;
+        self.preview = Some(p);
+        self.draft = Some(Box::new(PackDraft { picker: d, current: [mi, sfi, si, mfi, mai] }));
         self.follow_preview();
     }
 
-    /// Read-only master-list rows, with current entries derived exclusively
-    /// from the saved pack. Missing sources get a pack-copy row rather than
-    /// matching an unrelated file with the same name in another folder.
-    fn preview_items(&self, col: usize) -> Vec<(String, TextColour, bool)> {
-        let Some(p) = &self.preview else {
-            return Vec::new();
-        };
-        let green = TextColour::Green;
-        let bad = |problem: bool| if problem { TextColour::Red } else { green };
-        let settings_folder = Self::source_folder(&p.from[0]);
-        let map_folder = Self::source_folder(&p.from[1]);
-        let mode = modes::parse(&p.mode_text).ok();
-        let mode_key = Path::new(&p.mode_name)
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&p.mode_name);
-        let mut rows = match col {
-            0 => self
-                .modes
-                .iter()
-                .map(|m| {
-                    let current = m.key.eq_ignore_ascii_case(mode_key);
-                    let name = if current {
-                        mode.as_ref()
-                            .map_or_else(|| p.mode_name.clone(), |m| m.name.clone())
-                    } else {
-                        m.name.clone()
-                    };
-                    (name, bad(m.problem.is_some() && !current), current)
-                })
-                .collect::<Vec<_>>(),
-            1 => self
-                .set_folders()
-                .into_iter()
-                .map(|f| {
-                    let current = f.eq_ignore_ascii_case(&settings_folder);
-                    (f, green, current)
-                })
-                .collect(),
-            2 => {
-                let mut compatible = vec![("Compatible".into(), TextColour::Pink, false)];
-                let mut incompatible = Vec::new();
-                for s in self
-                    .sets
-                    .iter()
-                    .filter(|s| s.folder.eq_ignore_ascii_case(&settings_folder))
-                {
-                    let current = s.file_name.eq_ignore_ascii_case(&p.settings_name);
-                    let problem = mode
-                        .as_ref()
-                        .and_then(|m| compat::summary(&compat::problems(&m.kind, &s.doc)));
-                    if current || problem.is_none() {
-                        compatible.push((s.name.clone(), green, current));
-                    } else {
-                        incompatible.push((s.name.clone(), TextColour::Red, false));
-                    }
-                }
-                if !compatible.iter().any(|r| r.2) {
-                    compatible.push((p.settings_name.clone(), green, true));
-                }
-                if !incompatible.is_empty() {
-                    compatible.push(("Incompatible".into(), TextColour::Pink, false));
-                    compatible.extend(incompatible);
-                }
-                compatible
-            }
-            3 => self
-                .folders
-                .iter()
-                .map(|f| {
-                    (
-                        f.name.clone(),
-                        green,
-                        f.name.eq_ignore_ascii_case(&map_folder),
-                    )
-                })
-                .collect(),
-            4 => self
-                .folders
-                .iter()
-                .filter(|f| f.name.eq_ignore_ascii_case(&map_folder))
-                .flat_map(|f| &f.maps)
-                .filter(|m| {
-                    m.file.eq_ignore_ascii_case(&p.map_name)
-                        || !mode.as_ref().is_some_and(|md| match &md.kind {
-                            modes::ModeKind::BaseDuel(r) => !r.fits_map(&m.file, &m.bytes),
-                            _ => false,
-                        })
-                })
-                .map(|m| {
-                    let current = m.file.eq_ignore_ascii_case(&p.map_name);
-                    (
-                        m.name.clone(),
-                        bad(m.problem.is_some() && !current),
-                        current,
-                    )
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if !rows.iter().any(|r| r.2) {
-            let label = match col {
-                0 => mode.map_or_else(|| p.mode_name.clone(), |m| m.name),
-                1 => settings_folder,
-                2 => p.settings_name.clone(),
-                3 => map_folder,
-                4 => p.map_name.clone(),
-                _ => String::new(),
-            };
-            rows.push((label, green, true));
-        }
-        rows
+    fn pack_question_rows(&self) -> Vec<String> {
+        let question = self.draft.as_ref().map_or_else(|| EDIT_WAIT.to_owned(), |d| d.picker.question_rows().join(" "));
+        wrap(&question, self.wide().saturating_sub(10).max(1))
     }
 
-    /// Expand current labels without losing the marker at narrow resolutions.
-    /// Other entries use the normal master-list truncation.
-    fn preview_rows(&self, col: usize) -> Vec<(String, TextColour, bool)> {
+    fn pack_items(&self, col: usize) -> Vec<Item> {
+        let Some(d) = &self.draft else { return Vec::new() };
+        let p = &d.picker;
+        let current = d.current;
+        let mut items = p.items(ORDER[col]);
+        let saved_hit = match col {
+            0 => Some(Hit::Mode(current[0])),
+            1 => Some(Hit::SetFolder(current[1])),
+            2 => Some(Hit::Set(current[2])),
+            3 => Some(Hit::Folder(current[3])),
+            4 if p.folder == current[3] => p.maps().iter().position(|m| std::ptr::eq(*m, &p.folders[current[3]].maps[current[4]])).map(Hit::Map),
+            _ => None,
+        };
+        // Keep the saved selection visible even when browsing another folder.
+        if !items.iter().any(|it| saved_hit.is_some() && it.2 == saved_hit) {
+            let name = match col {
+                0 => p.modes[current[0]].name.clone(),
+                1 => p.set_folders()[current[1]].clone(),
+                2 => p.sets[current[2]].name.clone(),
+                3 => p.folders[current[3]].name.clone(),
+                4 => p.folders[current[3]].maps[current[4]].name.clone(),
+                _ => String::new(),
+            };
+            items.insert(0, (name, TextColour::Yellow, Some(Hit::Current(col)), false, false));
+        }
+        let (_, n) = self.col_geometry(col);
+        for item in &mut items {
+            if (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col)) {
+                // Preserve full names and marker, using extra physical rows when needed.
+                item.0 = format!("{} {CURRENT}", item.0.trim());
+                item.1 = TextColour::Yellow;
+                item.4 = false;
+            } else {
+                item.0 = fit(&item.0, n);
+            }
+        }
+        items
+    }
+
+    fn pack_rows(&self, col: usize) -> Vec<Item> {
         let (_, n) = self.col_geometry(col);
         let mut out = Vec::new();
-        for (name, colour, current) in self.preview_items(col) {
-            if !current {
-                out.push((fit(&name, n), colour, false));
-                continue;
-            }
-            let label = format!("{name} {CURRENT}");
-            if label.chars().count() <= n {
-                out.push((label, TextColour::Yellow, true));
+        for (name, colour, hit, selected, dim) in self.pack_items(col) {
+            let current = name.ends_with(CURRENT);
+            if !current || name.chars().count() <= n {
+                out.push((name, colour, hit, selected, dim));
             } else {
-                let chars: Vec<char> = name.chars().collect();
+                let label = name.strip_suffix(CURRENT).unwrap_or(&name).trim_end();
+                let chars: Vec<char> = label.chars().collect();
                 for chunk in chars.chunks(n) {
-                    out.push((chunk.iter().collect(), TextColour::Yellow, true));
+                    out.push((chunk.iter().collect(), colour, hit, selected, dim));
                 }
-                // The marker is nine glyphs. At very narrow resolutions it
-                // may need more than one physical row, never truncation.
                 let marker: Vec<char> = CURRENT.chars().collect();
                 for chunk in marker.chunks(n) {
-                    out.push((chunk.iter().collect(), TextColour::Yellow, true));
+                    out.push((chunk.iter().collect(), colour, hit, selected, dim));
                 }
             }
         }
@@ -859,38 +865,152 @@ impl Picker {
     }
 
     fn follow_preview(&mut self) {
-        if self.preview.is_none() || !matches!(self.page, Page::Packs { .. }) {
+        if self.draft.is_none() || !matches!(self.page, Page::Packs { .. }) {
             return;
         }
         let v = self.preview_visible();
-        for col in 0..5 {
-            let rows = self.preview_rows(col);
-            if let Some(first) = rows.iter().position(|r| r.2) {
-                let last = rows.iter().rposition(|r| r.2).unwrap_or(first);
-                self.preview_scroll[col] = last.saturating_add(1).saturating_sub(v).min(first);
+        let mut scroll = [0; 5];
+        for (col, slot) in scroll.iter_mut().enumerate() {
+            let rows = self.pack_rows(col);
+            if let Some(first) = rows.iter().position(|r| r.3) {
+                let last = rows.iter().rposition(|r| r.3).unwrap_or(first);
+                *slot = last.saturating_add(1).saturating_sub(v).min(first);
             }
+        }
+        if let Some(d) = &mut self.draft {
+            d.picker.size = self.size;
+            d.picker.scroll[..5].copy_from_slice(&scroll);
+        }
+    }
+
+    fn edited_start(&self) -> Option<Start> {
+        let d = self.draft.as_ref()?;
+        let original = self.preview.as_ref()?;
+        let p = &d.picker;
+        let mut start = p.start()?;
+        start.pack = original.pack.clone();
+        if p.mode == d.current[0] {
+            start.mode_name = original.mode_name.clone();
+            start.mode_text = original.mode_text.clone();
+            start.graphics = original.graphics.clone();
+            start.from[2] = original.from[2].clone();
+        }
+        if p.set == Some(d.current[2]) {
+            start.settings_name = original.settings_name.clone();
+            start.settings_text = original.settings_text.clone();
+            start.from[0] = original.from[0].clone();
+        }
+        if p.folder == d.current[3] && p.map.is_some_and(|i| p.maps().get(i).is_some_and(|m| std::ptr::eq(*m, &p.folders[d.current[3]].maps[d.current[4]]))) {
+            start.map_name = original.map_name.clone();
+            start.map = original.map.clone();
+            start.from[1] = original.from[1].clone();
+        }
+        Some(start)
+    }
+
+    fn select_current(&mut self, col: usize) {
+        let Some(d) = &mut self.draft else { return };
+        let p = &mut d.picker;
+        let c = d.current;
+        match col {
+            0 => { p.choose(Hit::Mode(c[0])); }
+            1 => { p.choose(Hit::SetFolder(c[1])); }
+            2 => {
+                p.choose(Hit::SetFolder(c[1]));
+                p.choose(Hit::Set(c[2]));
+            }
+            3 => { p.choose(Hit::Folder(c[3])); }
+            4 => {
+                p.choose(Hit::Folder(c[3]));
+                if let Some(i) = p.maps().iter().position(|m| std::ptr::eq(*m, &p.folders[c[3]].maps[c[4]])) {
+                    p.choose(Hit::Map(i));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rename_selected(&mut self, pick: usize, name: &str) -> Option<PickerResult> {
+        let e = self.packs.get(pick)?;
+        match super::manage::rename(&self.base, &e.path, name) {
+            Ok(()) => {
+                self.packs = pack::list(&self.base);
+                let i = self.packs.iter().position(|e| e.name.eq_ignore_ascii_case(name)).unwrap_or(0);
+                self.select_pack(i);
+                self.status = Some(format!("Renamed arena pack to {name}."));
+                Some(PickerResult::LibraryChanged)
+            }
+            Err(e) => { self.status = Some(e); None }
+        }
+    }
+
+    fn remove_selected(&mut self, pick: usize) -> Option<PickerResult> {
+        let e = self.packs.get(pick)?;
+        match super::manage::remove(&self.base, &e.path) {
+            Ok(()) => {
+                self.packs = pack::list(&self.base);
+                self.select_pack(pick.min(self.packs.len().saturating_sub(1)));
+                self.status = Some("Arena pack removed from storage and all zone crates.".into());
+                Some(PickerResult::LibraryChanged)
+            }
+            Err(e) => { self.status = Some(e); self.pack_prompt = None; None }
         }
     }
 
     /// Choose `hit` (a click, or Enter on it).
     pub fn choose(&mut self, hit: Hit) -> Option<PickerResult> {
-        if matches!(self.page, Page::Packs { .. }) {
-            return match hit {
-                Hit::Pack(i) => {
-                    self.select_pack(i);
-                    None
+        if let Page::Packs { pick } = self.page {
+            if self.pack_prompt.is_some() {
+                return match hit {
+                    Hit::ConfirmRemove(true) if self.pack_prompt == Some(PackPrompt::Remove) => self.remove_selected(pick),
+                    Hit::ConfirmRemove(false) => { self.pack_prompt = None; None }
+                    Hit::Key(k) => self.handle(k),
+                    _ => None,
+                };
+            }
+            match hit {
+                Hit::Pack(i) => self.select_pack(i),
+                Hit::RenamePack => {
+                    if let Some(e) = self.packs.get(pick) {
+                        self.pack_prompt = Some(PackPrompt::Rename(e.name.clone()));
+                    }
                 }
-                Hit::Choice(0) => self.preview.clone().map(|s| {
-                    crate::freeze_log::event("arena builder: opening saved pack");
-                    PickerResult::Launch(Box::new(s))
-                }),
+                Hit::RemovePack => self.pack_prompt = Some(PackPrompt::Remove),
+                Hit::Choice(0) => {
+                    if self.draft.as_ref().is_some_and(|d| d.picker.ready()) {
+                        return self.edited_start().map(|s| PickerResult::Launch(Box::new(s)));
+                    }
+                }
                 Hit::Choice(1) => {
-                    self.pack_choice = 1;
-                    None
+                    if let Some(d) = &mut self.draft {
+                        d.picker.focus(Column::Maps);
+                        self.pack_list_focus = false;
+                    }
                 }
-                Hit::Key(k) => self.handle(k),
-                _ => None,
-            };
+                Hit::Key(k) => return self.handle(k),
+                Hit::Current(col) => {
+                    self.select_current(col);
+                    self.pack_list_focus = false;
+                    self.follow_preview();
+                }
+                Hit::Mode(_) | Hit::SetFolder(_) | Hit::Set(_) | Hit::Copy(_) | Hit::Folder(_) | Hit::Map(_) => {
+                    if let Some(d) = &mut self.draft {
+                        // Match creation workflow, but changing the settings
+                        // folder must not leave a hidden prior file selected.
+                        if let Hit::SetFolder(i) = hit {
+                            if i != d.picker.set_folder {
+                                d.picker.set = None;
+                            }
+                        }
+                        d.picker.choose(hit);
+                        self.status = d.picker.status.clone();
+                        self.pack_list_focus = false;
+                        self.follow_preview();
+                    }
+                }
+                _ => {}
+            }
+            return None;
         }
         self.status = None;
         match hit {
@@ -986,7 +1106,7 @@ impl Picker {
             }
             Hit::Choice(1) if self.page == Page::Main => self.focus(Column::Maps),
             Hit::Choice(_) => {}
-            Hit::Pack(_) => {}
+            Hit::Pack(_) | Hit::Current(_) | Hit::RenamePack | Hit::RemovePack | Hit::ConfirmRemove(_) => {}
             Hit::Key(k) => return self.handle(k),
         }
         None
@@ -1011,21 +1131,58 @@ impl Picker {
                 return None;
             }
             Page::Packs { pick } => {
-                match key {
-                    EditorKey::Up => self.select_pack(pick.saturating_sub(1)),
-                    EditorKey::Down => {
-                        self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1)))
+                if let Some(prompt) = self.pack_prompt.clone() {
+                    return match (prompt, key) {
+                        (_, EditorKey::Back) | (PackPrompt::Remove, EditorKey::Enter) => { self.pack_prompt = None; None }
+                        (PackPrompt::Rename(name), EditorKey::Enter) => self.rename_selected(pick, &name),
+                        _ => None,
+                    };
+                }
+                if let Some(d) = &mut self.draft {
+                    if matches!(d.picker.page, Page::Name { .. }) {
+                        let saved = d.picker.sets[d.current[2]].clone();
+                        d.picker.handle(key);
+                        if d.picker.page == Page::Main {
+                            // Compatible-copy creation reloads the master settings.
+                            let i = d.picker.sets.iter().position(|s| s.folder == saved.folder && s.file_name == saved.file_name && s.doc.text() == saved.doc.text()).unwrap_or_else(|| {
+                                let i = d.picker.sets.len();
+                                d.picker.sets.push(saved);
+                                i
+                            });
+                            d.current[2] = i;
+                            d.current[1] = d.picker.set_folders().iter().position(|f| f == &d.picker.sets[i].folder).unwrap_or(0);
+                            self.status = d.picker.status.clone();
+                            self.follow_preview();
+                        }
+                        return None;
                     }
-                    EditorKey::Left | EditorKey::Right | EditorKey::Tab => {
-                        self.pack_choice = 1 - self.pack_choice;
+                }
+                if key == EditorKey::Back {
+                    self.preview = None;
+                    self.draft = None;
+                    self.page = Page::Main;
+                    self.status = None;
+                    return None;
+                }
+                if self.pack_list_focus {
+                    match key {
+                        EditorKey::Up => self.select_pack(pick.saturating_sub(1)),
+                        EditorKey::Down => self.select_pack((pick + 1).min(self.packs.len().saturating_sub(1))),
+                        EditorKey::Tab | EditorKey::Right => {
+                            self.pack_list_focus = false;
+                            if let Some(d) = &mut self.draft { d.picker.focus(Column::Modes); }
+                        }
+                        EditorKey::Enter => return self.choose(Hit::Choice(0)),
+                        _ => {}
                     }
-                    EditorKey::Enter => return self.choose(Hit::Choice(self.pack_choice)),
-                    EditorKey::Back => {
-                        self.preview = None;
-                        self.page = Page::Main;
-                        self.status = None;
+                } else if let Some(d) = &mut self.draft {
+                    if d.picker.column == Column::Buttons && key == EditorKey::Enter {
+                        let yes = d.picker.cursor[5] == 0;
+                        return self.choose(Hit::Choice(usize::from(!yes)));
                     }
-                    _ => {}
+                    d.picker.handle(key);
+                    self.status = d.picker.status.clone();
+                    self.follow_preview();
                 }
                 return None;
             }
@@ -1075,16 +1232,15 @@ impl Picker {
         let v = self.visible_rows();
         let (slot, total) = match &self.page {
             Page::Packs { .. } => {
+                if self.pack_prompt.is_some() { return; }
                 if y < PREVIEW_TOP {
                     let max = self.packs.len().saturating_sub(PACK_ROWS) as i64;
                     self.scroll[5] = (self.scroll[5] as i64 + rows as i64).clamp(0, max) as usize;
                 } else if let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) {
-                    let max =
-                        self.preview_rows(col)
-                            .len()
-                            .saturating_sub(self.preview_visible()) as i64;
-                    self.preview_scroll[col] =
-                        (self.preview_scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
+                    let max = self.pack_rows(col).len().saturating_sub(self.preview_visible()) as i64;
+                    if let Some(d) = &mut self.draft {
+                        d.picker.scroll[col] = (d.picker.scroll[col] as i64 + rows as i64).clamp(0, max) as usize;
+                    }
                 }
                 return;
             }
@@ -1154,6 +1310,11 @@ impl Picker {
     }
 
     pub fn type_char(&mut self, c: char) {
+        if let Some(PackPrompt::Rename(name)) = &mut self.pack_prompt {
+            if !c.is_control() && name.chars().count() < 40 { name.push(c); }
+            return;
+        }
+        if let Some(d) = &mut self.draft { d.picker.type_char(c); return; }
         if let Page::Name { text, .. } = &mut self.page {
             if !c.is_control() && text.chars().count() < 40 {
                 text.push(c);
@@ -1162,6 +1323,8 @@ impl Picker {
     }
 
     pub fn backspace(&mut self) {
+        if let Some(PackPrompt::Rename(name)) = &mut self.pack_prompt { name.pop(); return; }
+        if let Some(d) = &mut self.draft { d.picker.backspace(); return; }
         if let Page::Name { text, .. } = &mut self.page {
             text.pop();
         }
@@ -1171,7 +1334,7 @@ impl Picker {
         match &self.page {
             Page::Name { .. } => "Type the new file's name, then Enter. Esc cancels.".into(),
             Page::Packs { .. } => {
-                "Select a pack to inspect its saved components. [current] is read-only. Yes opens its settings; Esc goes back.".into()
+                "[current] marks the saved composition. Choose replacements or keep the current items; Yes opens the arena. Save pack to keep changes.".into()
             }
             Page::Main => match self.column {
                 Column::Modes => {
@@ -1231,6 +1394,32 @@ impl Picker {
     }
 
     fn lines_with(&self, cursor_on: bool) -> Vec<Line> {
+        if let Some(prompt) = &self.pack_prompt {
+            let mut v = Vec::new();
+            match prompt {
+                PackPrompt::Rename(name) => {
+                    v.push(line(8.0, TOP, "Rename arena pack:", TextColour::Crimson));
+                    v.push(line(8.0, TOP + 2.0 * ROW_H, format!("{name}{}", if cursor_on { "_" } else { "" }), TextColour::Yellow));
+                    for (x, label, key) in [(8.0, "[ Save ]", EditorKey::Enter), (88.0, "[ Cancel ]", EditorKey::Back)] {
+                        v.push(Line { hit: Some(Hit::Key(key)), ..line(x, TOP + 4.0 * ROW_H, label, TextColour::Green) });
+                    }
+                }
+                PackPrompt::Remove => {
+                    let question = "Do you really want to delete this arena pack and remove it from all Zone crates that currently use it?";
+                    let rows = wrap(question, self.wide());
+                    for (i, row) in rows.iter().enumerate() {
+                        v.push(line(8.0, TOP + i as f32 * ROW_H, row, TextColour::White));
+                    }
+                    for (x, label, yes) in [(8.0, "[ Yes ]", true), (88.0, "[ No ]", false)] {
+                        v.push(Line { hit: Some(Hit::ConfirmRemove(yes)), ..line(x, TOP + (rows.len() + 1) as f32 * ROW_H, label, if yes { TextColour::Red } else { TextColour::Yellow }) });
+                    }
+                }
+            }
+            return v;
+        }
+        if let Some(d) = &self.draft {
+            if matches!(d.picker.page, Page::Name { .. }) { return d.picker.lines_with(cursor_on); }
+        }
         let wide = self.wide();
         let bottom = self.list_bottom();
         match &self.page {
@@ -1263,7 +1452,7 @@ impl Picker {
                 let mut v = vec![line(
                     8.0,
                     TOP,
-                    "Arena packs (select to inspect)",
+                    "Arena packs (select to edit)",
                     TextColour::Crimson,
                 )];
                 let skip = self.scroll[5].min(self.packs.len().saturating_sub(PACK_ROWS));
@@ -1271,11 +1460,11 @@ impl Picker {
                     let selected = i == *pick;
                     v.push(Line {
                         hit: Some(Hit::Pack(i)),
-                        highlight: selected.then_some((wide as f32) * 8.0),
+                        highlight: selected.then_some(e.name.chars().count().min(wide.saturating_sub(24)) as f32 * 8.0),
                         ..line(
                             8.0,
                             TOP + (i - skip + 1) as f32 * ROW_H,
-                            fit(&e.name, wide),
+                            fit(&e.name, wide.saturating_sub(24)),
                             if selected {
                                 TextColour::Yellow
                             } else if e.problem.is_some() {
@@ -1285,8 +1474,14 @@ impl Picker {
                             },
                         )
                     });
+                    if selected {
+                        let x = 8.0 + (e.name.chars().count().min(wide.saturating_sub(24)) + 2) as f32 * 8.0;
+                        let y = TOP + (i - skip + 1) as f32 * ROW_H;
+                        v.push(Line { hit: Some(Hit::RenamePack), ..line(x, y, "[ Rename ]", TextColour::Green) });
+                        v.push(Line { hit: Some(Hit::RemovePack), ..line(x + 88.0, y, "[ Remove ]", TextColour::Red) });
+                    }
                 }
-                if self.preview.is_some() {
+                if let Some(d) = &self.draft {
                     let titles = [
                         "Game modes",
                         "Settings folders",
@@ -1298,14 +1493,16 @@ impl Picker {
                     for (col, title) in titles.iter().enumerate() {
                         let (x, n) = self.col_geometry(col);
                         v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
-                        let rows = self.preview_rows(col);
-                        let skip = self.preview_scroll[col].min(rows.len().saturating_sub(visible));
-                        for (i, (text, colour, current)) in
+                        let rows = self.pack_rows(col);
+                        let skip = d.picker.scroll[col].min(rows.len().saturating_sub(visible));
+                        for (i, (text, colour, hit, chosen, dim)) in
                             rows.into_iter().enumerate().skip(skip).take(visible)
                         {
                             v.push(Line {
-                                highlight: current.then_some(n as f32 * 8.0 + 4.0),
-                                ..line(x, PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H, text, colour)
+                                highlight: chosen.then_some(n as f32 * 8.0 + 4.0),
+                                hit,
+                                dim,
+                                ..line(x, PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H, text, if chosen && colour != TextColour::Yellow { TextColour::White } else { colour })
                             });
                         }
                     }
@@ -1314,10 +1511,10 @@ impl Picker {
                     hit: Some(Hit::Key(EditorKey::Back)),
                     ..line(8.0, bottom, "[ Back ]", TextColour::Green)
                 });
-                if self.preview.is_some() {
+                if let Some(d) = &self.draft {
                     let qx = 88.0;
                     let question_width = wide.saturating_sub(10).max(1);
-                    let question = wrap(PACK_QUESTION, question_width);
+                    let question = self.pack_question_rows();
                     for (i, q) in question.iter().enumerate() {
                         v.push(line(qx, bottom + i as f32 * ROW_H, q, TextColour::White));
                     }
@@ -1331,10 +1528,10 @@ impl Picker {
                         (qx, bottom + question.len() as f32 * ROW_H)
                     };
                     for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
-                        let selected = self.pack_choice == i;
+                        let selected = d.picker.cursor[5] == i;
                         v.push(Line {
-                            hit: Some(Hit::Choice(i)),
-                            highlight: selected.then_some(label.len() as f32 * 8.0),
+                            hit: d.picker.ready().then_some(Hit::Choice(i)),
+                            highlight: (selected && d.picker.ready()).then_some(label.len() as f32 * 8.0),
                             ..line(
                                 x + i as f32 * 72.0,
                                 y,
@@ -1759,74 +1956,55 @@ mod tests {
     }
 
     #[test]
-    fn pack_preview_marks_saved_components_and_is_read_only() {
-        let (d, _, mut p) = setup("preview");
+    fn pack_preview_marks_saved_components_and_launches_replacements() {
+        let (d, _, mut p) = setup("preview-edit");
         let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
         let path = pack::path_for(&d, "Preview");
-        pack::write(
-            &path,
-            &pack::ArenaPack {
-                name: "Preview".into(),
-                settings_name: original.settings_name.clone(),
-                settings: original.settings_text.clone(),
-                map_name: original.map_name.clone(),
-                map: original.map.clone(),
-                mode_name: original.mode_name.clone(),
-                mode: original.mode_text.clone(),
-                graphics: None,
-                from: original.from.clone(),
-            },
-        )
-        .unwrap();
-        assert!(p.choose(Hit::OpenPack).is_none());
-        let selections = (p.mode, p.set_folder, p.set, p.folder, p.map);
-        for (col, name) in ["VIE turf", "tw", "tw", "jav", "a"].into_iter().enumerate() {
-            let rows = p.preview_items(col);
-            assert_eq!(rows.iter().filter(|r| r.2).count(), 1);
-            assert!(rows.iter().any(|r| r.0 == name && r.2), "{rows:?}");
+        pack::write(&path, &pack::ArenaPack {
+            name: "Preview".into(),
+            settings_name: original.settings_name.clone(),
+            settings: original.settings_text.clone(),
+            map_name: original.map_name.clone(),
+            map: original.map.clone(),
+            mode_name: original.mode_name.clone(),
+            mode: original.mode_text.clone(),
+            graphics: None,
+            from: original.from.clone(),
+        }).unwrap();
+        p.choose(Hit::OpenPack);
+        for col in 0..5 {
+            assert!(p.pack_items(col).iter().any(|r| r.0.contains(CURRENT)));
         }
-        for h in [
-            Hit::Mode(0),
-            Hit::SetFolder(0),
-            Hit::Set(0),
-            Hit::Copy(0),
-            Hit::Folder(0),
-            Hit::Map(0),
-        ] {
-            assert!(p.choose(h).is_none());
-        }
-        assert_eq!((p.mode, p.set_folder, p.set, p.folder, p.map), selections);
+        let unchanged = p.edited_start().unwrap();
+        assert_eq!(unchanged.settings_text, original.settings_text);
+        assert_eq!(unchanged.map, original.map);
+        assert_eq!(unchanged.mode_text, original.mode_text);
+        let built = p.draft.as_ref().unwrap().picker.folders.iter().position(|f| f.name == BUILT_IN).unwrap();
+        p.choose(Hit::Folder(built));
+        p.choose(Hit::Map(1));
+        assert!(p.pack_question_rows().join(" ").contains("trench.lvl"));
+        assert!(p.pack_items(4).iter().any(|r| r.0.contains(CURRENT)));
+        let before = std::fs::read(&path).unwrap();
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else { panic!("Yes opens edited pack") };
+        assert_eq!(s.pack.as_deref(), Some(path.as_path()));
+        assert_eq!(s.map_name, "trench.lvl");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         for (w, h) in [(640.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
             p.fit_screen(w, h);
             let (ww, wh) = p.size();
             for l in p.lines() {
                 assert!(l.x + l.text.chars().count() as f32 * 8.0 <= ww, "{l:?}");
                 assert!(l.y + ROW_H <= wh - 58.0, "{l:?}");
-                if l.text.contains(CURRENT) {
-                    assert!(l.hit.is_none());
-                    assert_eq!(l.colour, TextColour::Yellow);
-                }
             }
-            assert!(p.lines().iter().any(|l| l.text == "[ Back ]"));
-            let no = p
-                .lines()
-                .into_iter()
-                .find(|l| l.hit == Some(Hit::Choice(1)))
-                .unwrap();
-            assert_eq!(p.hit_local(no.x + 2.0, no.y + 2.0), Some(Hit::Choice(1)));
+            let rename = p.lines().into_iter().find(|l| l.hit == Some(Hit::RenamePack)).unwrap();
+            assert_eq!(p.hit_local(rename.x + 2.0, rename.y + 2.0), Some(Hit::RenamePack));
         }
-        assert!(p.choose(Hit::Choice(1)).is_none());
-        assert!(matches!(p.page, Page::Packs { .. }));
-        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
-            panic!("Yes opens the pack")
-        };
-        assert_eq!(s.pack.as_deref(), Some(path.as_path()));
-        assert_eq!(s.settings_text, original.settings_text);
-        assert_eq!(s.map, original.map);
-        assert_eq!(s.mode_text, original.mode_text);
+        p.choose(Hit::RemovePack);
+        assert!(p.lines().iter().any(|l| l.hit == Some(Hit::ConfirmRemove(true))));
+        p.choose(Hit::ConfirmRemove(false));
+        assert!(path.exists());
         p.handle(EditorKey::Back);
         assert_eq!(p.page, Page::Main);
-        assert_eq!((p.mode, p.set_folder, p.set, p.folder, p.map), selections);
     }
 
     #[test]
