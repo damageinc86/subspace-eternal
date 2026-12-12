@@ -45,13 +45,29 @@ impl AddZone {
 
     /// The export button (window pixels).
     fn export_rect(&self) -> Rect {
-        let text = "[ Export zone .crate file ]";
+        let text = self.export_label();
         Rect::new(
             8.0,
             self.size.1 - BOTTOM + 8.0,
             text.len() as f32 * BitmapFont::W,
             ROW_H,
         )
+    }
+
+    fn export_label(&self) -> &'static str {
+        if self.storage_only {
+            "[ Build zone .crate file ]"
+        } else {
+            "[ Export zone .crate file ]"
+        }
+    }
+
+    fn delete_buttons(&self) -> [(Rect, bool, &'static str); 2] {
+        let y = self.size.1 - BOTTOM + 8.0 + ROW_H;
+        [
+            (Rect::new(8.0, y, 56.0, ROW_H), true, "[ Yes ]"),
+            (Rect::new(80.0, y, 48.0, ROW_H), false, "[ No ]"),
+        ]
     }
 
     /// Every piece of text in view, placed.
@@ -62,8 +78,14 @@ impl AddZone {
             for (r, row) in self.visible(c).into_iter().enumerate() {
                 let y = TOP + r as f32 * ROW_H;
                 let mut x = cx;
-                for cell in row {
-                    let room = ((cx + cw - x) / BitmapFont::W).floor().max(0.0) as usize;
+                for (i, cell) in row.iter().cloned().enumerate() {
+                    // Keep the Delete/Redeploy control visible even on long names.
+                    let reserve = if c == 0 && i == 0 && row.len() == 2 {
+                        row[1].text.chars().count() as f32 * BitmapFont::W + GAP
+                    } else {
+                        0.0
+                    };
+                    let room = ((cx + cw - x - reserve) / BitmapFont::W).floor().max(0.0) as usize;
                     let text: String = cell.text.chars().take(room).collect();
                     let w = text.chars().count() as f32 * BitmapFont::W;
                     out.push(Placed {
@@ -86,6 +108,13 @@ impl AddZone {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let (ox, oy) = self.origin();
         let p = vec2(x - ox, y - oy);
+        if self.delete_prompt.is_some() {
+            return self
+                .delete_buttons()
+                .into_iter()
+                .find(|(r, _, _)| r.contains(p))
+                .map(|(_, yes, _)| Hit::ConfirmDelete(yes));
+        }
         if self.export_rect().contains(p) && self.prompt.is_none() {
             return Some(Hit::Export);
         }
@@ -111,7 +140,11 @@ impl AddZone {
         let hl = Color::from_rgba(24, 57, 16, 255);
         fill(3.0, 3.0, w, h, BLACK);
         ui::tube_frame(Rect::new(ox, oy, w, h), Color::from_rgba(10, 25, 10, 255));
-        let title = "-= Zones: Add Zone =-";
+        let title = if self.storage_only {
+            "-= Storage Depot: Zone crate builder =-"
+        } else {
+            "-= Zones: Add Zone =-"
+        };
         font.draw(
             title,
             ox + ((w - title.len() as f32 * 8.0) / 2.0).floor(),
@@ -133,6 +166,27 @@ impl AddZone {
         }
         // Bottom: the export button, or the file name being typed.
         let b = self.export_rect();
+        if let Some(name) = self.delete_name() {
+            font.draw(
+                &format!("Delete {name}.crate permanently?"),
+                ox + b.x,
+                oy + b.y,
+                TextColour::Yellow,
+            );
+            for (r, yes, label) in self.delete_buttons() {
+                font.draw(
+                    label,
+                    ox + r.x,
+                    oy + r.y,
+                    if yes {
+                        TextColour::Red
+                    } else {
+                        TextColour::Yellow
+                    },
+                );
+            }
+            return;
+        }
         match &self.prompt {
             None => {
                 if self.can_export() && b.contains(mouse) {
@@ -140,7 +194,7 @@ impl AddZone {
                 }
                 let alpha = if self.can_export() { 1.0 } else { 0.45 };
                 font.draw_faded(
-                    "[ Export zone .crate file ]",
+                    self.export_label(),
                     ox + b.x,
                     oy + b.y,
                     TextColour::Green,
@@ -157,7 +211,13 @@ impl AddZone {
         let (text, colour) = match &self.message {
             Some(m) => (m.clone(), TextColour::Yellow),
             None => (
-                "Type the zone's name, choose its arenas, then export it. Esc closes.".to_owned(),
+                if self.storage_only {
+                    "Build and store crates here. Deploy them from Zones > Add Zone. Esc closes."
+                        .to_owned()
+                } else {
+                    "Type the zone's name, choose its arenas, then export it. Esc closes."
+                        .to_owned()
+                },
                 TextColour::Green,
             ),
         };

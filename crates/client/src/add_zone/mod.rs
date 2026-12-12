@@ -3,7 +3,8 @@
 //! main arena and any number of subarenas (middle: the built-in arenas or
 //! "Load .arena pack"), the packs of `arenas\` folder by folder (right),
 //! and "Export zone .crate file" at the bottom. The zone file carries its
-//! own copy of every pack (`zonecrate::write_zone`).
+//! own copy of every pack (`zonecrate::write_zone`). Storage Depot uses
+//! the same editor in storage-only mode, with deletion instead of redeploy.
 
 mod draw;
 
@@ -47,6 +48,9 @@ pub enum Hit {
     Existing(usize),
     /// Existing zone file `n`: back on the Local Zones list as it is.
     Redeploy(usize),
+    /// Storage Depot: delete an existing stored crate after confirmation.
+    Delete(usize),
+    ConfirmDelete(bool),
 }
 
 /// One piece of text on a row (pieces of a row sit left to right).
@@ -66,22 +70,27 @@ pub enum Done {
     Exported(String),
     /// An existing zone file goes back on the list unchanged (its key).
     Redeploy(String),
+    /// Storage-only changes refresh the library but never open Zones.
+    Stored(String),
+    Deleted(String),
     Close,
 }
 
-/// A zone file already in `crates\` (one Add Zone made).
+/// A user-owned zone file already in the shared crates folder.
 #[derive(Clone, Debug)]
 pub struct Existing {
     /// The file's name without `.crate`, as on disk.
     pub file: String,
+    path: PathBuf,
     pub zone: Result<crate::zonecrate::ZoneCrate, String>,
 }
 
-/// The zone files (zips) in `base`'s `crates\`, by name.
+/// Every custom zone file in the shared crates folder, by name.
 fn existing(base: &Path) -> Vec<Existing> {
     let Ok(rd) = std::fs::read_dir(base.join("crates")) else {
         return Vec::new();
     };
+    let builtins = crate::library::Library::builtin();
     let mut out: Vec<Existing> = rd
         .flatten()
         .map(|e| e.path())
@@ -90,11 +99,26 @@ fn existing(base: &Path) -> Vec<Existing> {
                 .is_some_and(|x| x.eq_ignore_ascii_case("crate"))
         })
         .filter_map(|p| {
-            let bytes = std::fs::read(&p).ok()?;
+            if !p.is_file() {
+                return None;
+            }
             let file = p.file_stem()?.to_string_lossy().into_owned();
-            crate::zonecrate::is_zip(&bytes).then(|| Existing {
+            if builtins.crates.contains_key(&file.to_lowercase()) {
+                return None;
+            }
+            let zone = std::fs::read(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    if crate::zonecrate::is_zip(&bytes) {
+                        crate::zonecrate::read_zone(&bytes)
+                    } else {
+                        crate::zonecrate::parse(&String::from_utf8_lossy(&bytes))
+                    }
+                });
+            Some(Existing {
                 file,
-                zone: crate::zonecrate::read_zone(&bytes),
+                path: p,
+                zone,
             })
         })
         .collect();
@@ -113,6 +137,8 @@ pub struct Keys {
 
 pub struct AddZone {
     base: PathBuf,
+    storage_only: bool,
+    delete_prompt: Option<usize>,
     pub existing: Vec<Existing>,
     /// The zone file loaded for changing (exporting may replace it).
     pub editing: Option<String>,
@@ -151,6 +177,8 @@ impl AddZone {
     pub fn new(base: &Path) -> Self {
         Self {
             base: base.to_owned(),
+            storage_only: false,
+            delete_prompt: None,
             existing: existing(base),
             editing: None,
             name: String::new(),
@@ -165,6 +193,53 @@ impl AddZone {
             rows_visible: 10,
             size: (600.0, 340.0),
         }
+    }
+
+    /// Storage Depot shares the arena selection UI, but never deploys.
+    pub fn crate_builder(base: &Path) -> Self {
+        Self {
+            storage_only: true,
+            ..Self::new(base)
+        }
+    }
+
+    fn reset_draft(&mut self) {
+        self.editing = None;
+        self.name.clear();
+        self.main = None;
+        self.subs.clear();
+        self.target = None;
+        self.folder = None;
+        self.prompt = None;
+        self.scroll = [0; 3];
+    }
+
+    fn delete_name(&self) -> Option<&str> {
+        self.existing
+            .get(self.delete_prompt?)
+            .map(|e| e.file.as_str())
+    }
+
+    fn delete_confirmed(&mut self) -> Result<String, String> {
+        let i = self.delete_prompt.take().ok_or("No crate selected.")?;
+        let entry = self.existing.get(i).ok_or("No crate selected.")?;
+        let key = entry.file.to_lowercase();
+        if crate::library::Library::builtin().crates.contains_key(&key) {
+            return Err("Built-in zones cannot be deleted here.".into());
+        }
+        std::fs::remove_file(&entry.path)
+            .map_err(|e| format!("Couldn't delete {}.crate: {e}", entry.file))?;
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&entry.file))
+        {
+            // Keep the current draft, but it no longer edits an existing file.
+            self.editing = None;
+        }
+        self.existing = existing(&self.base);
+        self.message = Some(format!("Deleted {key}.crate. Arena packs are unchanged."));
+        Ok(key)
     }
 
     fn arena_at(&self, s: Slot) -> Option<&ZoneArena> {
@@ -301,6 +376,13 @@ impl AddZone {
             return;
         };
         match &e.zone {
+            Ok(c) if c.arenas.is_empty() => {
+                // Never silently convert a legacy single-arena text crate.
+                self.message = Some(format!(
+                    "{} is a legacy crate. It can be redeployed or deleted without conversion.",
+                    e.file
+                ));
+            }
             Ok(c) => {
                 self.name = c.name.clone();
                 self.main = c.arenas.first().cloned();
@@ -309,10 +391,14 @@ impl AddZone {
                 self.target = None;
                 self.folder = None;
                 self.prompt = None;
-                self.message = Some(format!(
-                    "Changing {}: export it again to save (or Redeploy to keep it as it was).",
-                    e.file
-                ));
+                self.message = Some(if self.storage_only {
+                    format!("Changing {}: export it again to save the crate.", e.file)
+                } else {
+                    format!(
+                        "Changing {}: export it again to save (or Redeploy to keep it as it was).",
+                        e.file
+                    )
+                });
             }
             Err(why) => self.message = Some(format!("{} can't be read: {why}", e.file)),
         }
@@ -384,12 +470,24 @@ impl AddZone {
         let fail = |e: std::io::Error| format!("Couldn't save {file}.crate: {e}");
         std::fs::create_dir_all(&dir).map_err(fail)?;
         // Changing a loaded zone writes over its own file (any case).
-        let path = match (&self.editing, own) {
-            (Some(e), true) => dir.join(format!("{e}.crate")),
-            _ => dir.join(format!("{file}.crate")),
+        let path = if own {
+            self.existing
+                .iter()
+                .find(|e| e.file.eq_ignore_ascii_case(&file))
+                .map_or_else(|| dir.join(format!("{file}.crate")), |e| e.path.clone())
+        } else {
+            dir.join(format!("{file}.crate"))
         };
         let tmp = dir.join(format!("{file}.crate.tmp"));
         std::fs::write(&tmp, bytes).map_err(fail)?;
+        // New depot crates must be hidden before the library can discover
+        // them. Editing an existing crate preserves its deployment state.
+        if self.storage_only && !own {
+            if let Err(e) = crate::library::set_removed(&self.base, &file, true) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
         std::fs::rename(&tmp, &path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             fail(e)
@@ -484,11 +582,19 @@ impl AddZone {
             };
             name.push(vec![
                 cell(format!("  {}", e.file), colour, Some(Hit::Existing(i))),
-                cell("Redeploy", TextColour::Blue, Some(Hit::Redeploy(i))),
+                if self.storage_only {
+                    cell("Delete", TextColour::Red, Some(Hit::Delete(i)))
+                } else {
+                    cell("Redeploy", TextColour::Blue, Some(Hit::Redeploy(i)))
+                },
             ]);
         }
         name.push(blank());
-        name.push(head("Add Zone"));
+        name.push(head(if self.storage_only {
+            "Create Zone Crate"
+        } else {
+            "Add Zone"
+        }));
         name.push(vec![cell("Zone name", TextColour::White, None)]);
         name.push(vec![cell(
             format!("{}{}", self.name, if typing_name { "_" } else { "" }),
@@ -599,6 +705,17 @@ impl AddZone {
 
     /// A click on `h`.
     pub fn click(&mut self, h: Hit) -> Option<Done> {
+        if self.delete_prompt.is_some() {
+            match h {
+                Hit::ConfirmDelete(true) => match self.delete_confirmed() {
+                    Ok(key) => return Some(Done::Deleted(key)),
+                    Err(e) => self.message = Some(e),
+                },
+                Hit::ConfirmDelete(false) => self.delete_prompt = None,
+                _ => {}
+            }
+            return None;
+        }
         match h {
             Hit::Name => self.prompt = None,
             Hit::Builtin(t, i) => self.pick_builtin(t, i),
@@ -609,17 +726,28 @@ impl AddZone {
             Hit::Remove(s) => self.remove(s),
             Hit::Export => self.start_export(),
             Hit::Existing(i) => self.load(i),
-            Hit::Redeploy(i) => {
+            Hit::Redeploy(i) if !self.storage_only => {
                 if let Some(e) = self.existing.get(i) {
                     return Some(Done::Redeploy(e.file.to_lowercase()));
                 }
             }
+            Hit::Delete(i) if self.storage_only && self.existing.get(i).is_some() => {
+                self.delete_prompt = Some(i);
+            }
+            Hit::Redeploy(_) | Hit::Delete(_) | Hit::ConfirmDelete(_) => {}
         }
         None
     }
 
     /// One frame of keys: typing the name or the file name, Enter, Esc.
     pub fn keys(&mut self, k: &Keys) -> Option<Done> {
+        if self.delete_prompt.is_some() {
+            // Escape / Enter cancel by default; only an explicit Yes deletes.
+            if k.esc || k.enter {
+                self.delete_prompt = None;
+            }
+            return None;
+        }
         let typing = match &mut self.prompt {
             Some(p) => p,
             None => &mut self.name,
@@ -645,6 +773,14 @@ impl AddZone {
         if k.enter {
             if self.prompt.is_some() {
                 match self.export() {
+                    Ok(key) if self.storage_only => {
+                        self.existing = existing(&self.base);
+                        self.reset_draft();
+                        self.message = Some(format!(
+                            "Saved {key}.crate in Storage Depot. Deploy from Add Zone when needed."
+                        ));
+                        return Some(Done::Stored(key));
+                    }
                     Ok(key) => return Some(Done::Exported(key)),
                     Err(e) => self.message = Some(e),
                 }
@@ -971,6 +1107,7 @@ mod tests {
             [
                 "Existing Zone Crate files",
                 "  Old one",
+                "  text",
                 "",
                 "Add Zone",
                 "Zone name",
@@ -1014,6 +1151,169 @@ mod tests {
             z.click(Hit::Redeploy(0)),
             Some(Done::Redeploy("old one".into()))
         );
+    }
+
+    #[test]
+    fn depot_builds_crate_without_deploying_and_add_zone_can_deploy_it() {
+        let d = scratch("depot-build");
+        let mut z = AddZone::crate_builder(&d);
+        z.name = "Stored zone".into();
+        z.pick_builtin(Target::Main, 0);
+        pick(&mut z, Target::NewSub, "Alpha");
+        z.start_export();
+        let enter = Keys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(z.keys(&enter), Some(Done::Stored("stored zone".into())));
+        assert!(d.join("crates/Stored zone.crate").is_file());
+        assert!(z.name.is_empty() && z.main.is_none());
+        let (lib, _) = crate::library::Library::load_from(&d);
+        assert!(lib.zone_files.contains_key("stored zone"));
+        assert!(!crate::zone_crates(&lib)
+            .iter()
+            .any(|(k, _)| k == "stored zone"));
+        assert!(z.existing.iter().any(|e| e.file == "Stored zone"));
+        assert!(z.columns()[0]
+            .iter()
+            .flatten()
+            .all(|c| !matches!(c.hit, Some(Hit::Redeploy(_)))));
+        assert_eq!(z.click(Hit::Redeploy(0)), None);
+        let mut add = AddZone::new(&d);
+        assert_eq!(
+            add.click(Hit::Redeploy(0)),
+            Some(Done::Redeploy("stored zone".into()))
+        );
+        crate::library::set_removed(&d, "stored zone", false).unwrap();
+        let (lib, _) = crate::library::Library::load_from(&d);
+        assert!(crate::zone_crates(&lib)
+            .iter()
+            .any(|(k, _)| k == "stored zone"));
+    }
+
+    #[test]
+    fn depot_deletion_requires_yes_and_leaves_source_arena_packs() {
+        let d = with_existing("depot-delete");
+        let path = d.join("crates/Old one.crate");
+        let mut z = AddZone::crate_builder(&d);
+        z.name = "Unsaved draft".into();
+        z.pick_builtin(Target::Main, 0);
+        assert_eq!(z.click(Hit::Delete(0)), None);
+        assert_eq!(z.delete_name(), Some("Old one"));
+        assert!(path.exists());
+        z.click(Hit::ConfirmDelete(false));
+        assert!(path.exists());
+        z.click(Hit::Delete(0));
+        z.keys(&Keys {
+            esc: true,
+            ..Default::default()
+        });
+        assert!(path.exists());
+        z.click(Hit::Delete(0));
+        assert_eq!(
+            z.click(Hit::ConfirmDelete(true)),
+            Some(Done::Deleted("old one".into()))
+        );
+        assert!(!path.exists());
+        assert_eq!(z.existing.len(), 1);
+        assert_eq!(z.existing[0].file, "text");
+        assert!(d.join("crates/text.crate").exists());
+        assert!(d.join("arenas/mine/Alpha.arena").exists());
+        assert_eq!(z.name, "Unsaved draft");
+        assert!(z.main.is_some());
+    }
+
+    #[test]
+    fn deployed_and_stored_crates_share_one_file_in_both_windows() {
+        let d = scratch("shared-crates");
+        let mut add = AddZone::new(&d);
+        add.name = "Shared zone".into();
+        add.pick_builtin(Target::Main, 0);
+        add.start_export();
+        let enter = Keys {
+            enter: true,
+            ..Default::default()
+        };
+        assert_eq!(add.keys(&enter), Some(Done::Exported("shared zone".into())));
+        crate::library::set_removed(&d, "shared zone", false).unwrap();
+        let path = d.join("crates/Shared zone.crate");
+        let original = std::fs::read(&path).unwrap();
+        let mut depot = AddZone::crate_builder(&d);
+        assert_eq!(depot.existing.len(), 1);
+        assert_eq!(depot.existing[0].file, "Shared zone");
+
+        // A duplicate filename, even with different case, must be refused.
+        depot.name = "shared ZONE".into();
+        depot.pick_builtin(Target::Main, 1);
+        depot.start_export();
+        assert_eq!(depot.keys(&enter), None);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(AddZone::new(&d).existing.len(), 1);
+
+        // Loading a crate explicitly edits the original, without copying.
+        depot.click(Hit::Existing(0));
+        depot.pick_builtin(Target::NewSub, 1);
+        depot.start_export();
+        depot.prompt = Some("shared ZONE".into());
+        assert_eq!(depot.keys(&enter), Some(Done::Stored("shared zone".into())));
+        assert_eq!(depot.existing.len(), 1);
+        let edited = std::fs::read(&path).unwrap();
+        assert_eq!(
+            crate::zonecrate::read_zone(&edited).unwrap().arenas.len(),
+            2
+        );
+        assert!(!crate::library::removed_zones(&d).contains("shared zone"));
+        let mut add = AddZone::new(&d);
+        assert_eq!(add.existing.len(), 1);
+        assert_eq!(
+            add.click(Hit::Redeploy(0)),
+            Some(Done::Redeploy("shared zone".into()))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+
+        // Removing from Local Zones leaves the shared file in both menus.
+        crate::library::set_removed(&d, "shared zone", true).unwrap();
+        let mut depot = AddZone::crate_builder(&d);
+        assert_eq!(depot.existing.len(), 1);
+        assert_eq!(AddZone::new(&d).existing.len(), 1);
+        depot.click(Hit::Delete(0));
+        assert_eq!(
+            depot.click(Hit::ConfirmDelete(true)),
+            Some(Done::Deleted("shared zone".into()))
+        );
+        assert!(!path.exists());
+        assert!(AddZone::new(&d).existing.is_empty());
+    }
+
+    #[test]
+    fn legacy_custom_crates_are_discoverable_but_reserved_names_are_protected() {
+        let d = with_existing("legacy-shared");
+        let path = d.join("crates/text.crate");
+        std::fs::write(
+            &path,
+            "name = Legacy\nmap = svs\nships = svs\nmode = none\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("crates/svs.crate"), b"reserved").unwrap();
+        let mut add = AddZone::new(&d);
+        let mut depot = AddZone::crate_builder(&d);
+        assert_eq!(add.existing.len(), 2);
+        assert_eq!(depot.existing.len(), 2);
+        assert_eq!(depot.existing[1].file, "text");
+        assert_eq!(
+            add.click(Hit::Redeploy(1)),
+            Some(Done::Redeploy("text".into()))
+        );
+        depot.click(Hit::Existing(1));
+        assert!(depot.editing.is_none());
+        assert!(depot.main.is_none());
+        depot.click(Hit::Delete(1));
+        assert_eq!(
+            depot.click(Hit::ConfirmDelete(true)),
+            Some(Done::Deleted("text".into()))
+        );
+        assert!(!path.exists());
+        assert!(d.join("crates/svs.crate").exists());
     }
 
     #[test]
