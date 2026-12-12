@@ -161,6 +161,10 @@ impl Host for ShipEditor {
         }
     }
 
+    fn save_confirmation(&self) -> Option<&'static str> {
+        Some("This will overwrite the current settings file.  Proceed?")
+    }
+
     /// Write the file; on failure the edits stay unsaved and `status` says
     /// why.
     fn save(&mut self) -> Result<(), String> {

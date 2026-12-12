@@ -75,28 +75,14 @@ pub enum Hit {
     PromptCancel,
     OverwriteYes,
     OverwriteNo,
-    SavePackYes,
-    SavePackNo,
+    ConfirmSaveYes,
+    ConfirmSaveNo,
 }
 
 const MODE_X: f32 = 8.0;
-const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing arena pack will update every instance of that pack in any zone crate that currently uses it.  Are you sure you want to save this pack?";
 
-fn save_pack_rows(width: f32) -> Vec<String> {
-    let n = ((width - 20.0) / 8.0).max(1.0) as usize;
-    let mut rows = vec![String::new()];
-    for word in SAVE_PACK_QUESTION.split_whitespace() {
-        let last = rows.last_mut().expect("one row");
-        if !last.is_empty() && last.len() + 1 + word.len() > n {
-            rows.push(word.to_owned());
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    rows
+fn save_confirmation_rows(question: &str, width: f32) -> Vec<String> {
+    crate::ui::wrap_text(question, crate::ui::BitmapFont::columns(width - 20.0))
 }
 
 /// A button's width for its label.
@@ -180,9 +166,9 @@ impl Layout {
         )
     }
 
-    fn save_pack_prompt(&self) -> (f32, f32, f32, f32) {
+    fn save_confirmation_prompt(&self, question: &str) -> (f32, f32, f32, f32) {
         let w = 520.0_f32.min(self.w - 20.0);
-        let h = 62.0 + save_pack_rows(w).len() as f32 * 14.0;
+        let h = 62.0 + save_confirmation_rows(question, w).len() as f32 * 14.0;
         (
             ((self.w - w) / 2.0).floor(),
             ((self.h - h) / 2.0).floor(),
@@ -191,8 +177,8 @@ impl Layout {
         )
     }
 
-    fn save_pack_button(&self, i: usize) -> (f32, f32, f32, f32) {
-        let (x, y, w, h) = self.save_pack_prompt();
+    fn save_confirmation_button(&self, question: &str, i: usize) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.save_confirmation_prompt(question);
         let bw = ((w - 28.0) / 2.0).floor();
         (x + 10.0 + i as f32 * (bw + 8.0), y + h - 34.0, bw, 24.0)
     }
@@ -235,12 +221,12 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
         let ed = host.panel();
-        if ed.prompt == Some(Prompt::SavePack) {
-            return [Hit::SavePackYes, Hit::SavePackNo]
+        if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+            return [Hit::ConfirmSaveYes, Hit::ConfirmSaveNo]
                 .into_iter()
                 .enumerate()
                 .find(|(i, _)| {
-                    let (bx, by, bw, bh) = self.save_pack_button(*i);
+                    let (bx, by, bw, bh) = self.save_confirmation_button(question, *i);
                     (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
                 })
                 .map(|(_, hit)| hit);
@@ -353,12 +339,12 @@ fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
 pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
-    if host.panel().prompt == Some(Prompt::SavePack) {
-        if matches!(hit, Hit::SavePackYes | Hit::SavePackNo) {
+    if matches!(host.panel().prompt, Some(Prompt::ConfirmSave(_))) {
+        if matches!(hit, Hit::ConfirmSaveYes | Hit::ConfirmSaveNo) {
             let ed = host.panel_mut();
             ed.prompt = None;
             let leaving = std::mem::take(&mut ed.leave_after_save_as);
-            if hit == Hit::SavePackYes && host.save().is_ok() && leaving {
+            if hit == Hit::ConfirmSaveYes && host.save().is_ok() && leaving {
                 return PanelAction::Exit;
             }
         }
@@ -389,11 +375,17 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
     match hit {
         Hit::Extra(id) => host.extra_pressed(game, id),
         Hit::Revert => host.revert(game),
-        Hit::Save => {
-            if host.confirm_shared_save() {
-                host.panel_mut().prompt = Some(Prompt::SavePack);
+        Hit::Save | Hit::PromptSave => {
+            let leaving = hit == Hit::PromptSave;
+            if let Some(question) = host.save_confirmation() {
+                let ed = host.panel_mut();
+                ed.prompt = Some(Prompt::ConfirmSave(question));
+                ed.leave_after_save_as = leaving;
             } else {
-                let _ = host.save();
+                host.panel_mut().prompt = None;
+                if host.save().is_ok() && leaving {
+                    return PanelAction::Exit;
+                }
             }
         }
         Hit::SaveAs => {
@@ -438,19 +430,6 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
                 host.panel_mut().drag = Some(id);
             }
         }
-        Hit::PromptSave => {
-            if host.confirm_shared_save() {
-                let ed = host.panel_mut();
-                ed.prompt = Some(Prompt::SavePack);
-                ed.leave_after_save_as = true;
-                return PanelAction::None;
-            }
-            let ok = host.save().is_ok();
-            host.panel_mut().prompt = None;
-            if ok {
-                return PanelAction::Exit;
-            }
-        }
         Hit::PromptSaveAs => {
             // Name a new set; Enter saves it and leaves, Esc comes back.
             host.save_as_started();
@@ -464,7 +443,7 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             return PanelAction::ExitDiscard;
         }
         Hit::PromptCancel => host.panel_mut().prompt = None,
-        Hit::OverwriteYes | Hit::OverwriteNo | Hit::SavePackYes | Hit::SavePackNo => {}
+        Hit::OverwriteYes | Hit::OverwriteNo | Hit::ConfirmSaveYes | Hit::ConfirmSaveNo => {}
     }
     PanelAction::None
 }
@@ -858,11 +837,11 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
     }
-    if ed.prompt == Some(Prompt::SavePack) {
-        let (px, py, pw, ph) = layout.save_pack_prompt();
+    if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+        let (px, py, pw, ph) = layout.save_confirmation_prompt(question);
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        for (i, row) in save_pack_rows(pw).iter().enumerate() {
+        for (i, row) in save_confirmation_rows(question, pw).iter().enumerate() {
             text(
                 row,
                 px + 10.0,
@@ -871,7 +850,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
         for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
-            let (bx, by, bw, bh) = layout.save_pack_button(i);
+            let (bx, by, bw, bh) = layout.save_confirmation_button(question, i);
             draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
             text(
                 label,
@@ -954,6 +933,48 @@ mod tests {
     }
 
     #[test]
+    fn ship_save_only_overwrites_the_file_after_confirmation() {
+        let (mut g, mut ed) = open("confirm-ship-save");
+        let before = std::fs::read(&ed.file).unwrap();
+        ed.set_value(&mut g, "MaximumSpeed", "4000").unwrap();
+        let layout = Layout { w: 420.0, h: 480.0 };
+        let (_, x, y, _, _) = layout
+            .buttons(&ed)
+            .into_iter()
+            .find(|b| b.0 == Hit::Save)
+            .unwrap();
+        let save = layout.hit(&ed, x + 2.0, y + 2.0).unwrap();
+        apply(&mut ed, &mut g, save.clone());
+        let Some(Prompt::ConfirmSave(question)) = ed.prompt else {
+            panic!("Save should ask before writing");
+        };
+        assert_eq!(
+            question,
+            "This will overwrite the current settings file.  Proceed?"
+        );
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+        assert!(layout.hit(&ed, x + 2.0, y + 2.0).is_none());
+
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 1);
+        let no = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(no, Hit::ConfirmSaveNo);
+        apply(&mut ed, &mut g, no);
+        assert!(ed.prompt.is_none() && ed.dirty());
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+
+        apply(&mut ed, &mut g, save);
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 0);
+        let yes = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(yes, Hit::ConfirmSaveYes);
+        assert_eq!(apply(&mut ed, &mut g, yes), PanelAction::None);
+        assert!(ed.prompt.is_none() && !ed.dirty());
+        assert_eq!(
+            sets::read(&ed.file).unwrap().get("Warbird", "MaximumSpeed"),
+            Some("4000")
+        );
+    }
+
+    #[test]
     fn sections_and_values_are_found() {
         let (mut g, mut ed) = open("rows");
         // Second shown section row: Javelin.
@@ -1013,20 +1034,21 @@ mod tests {
 
     #[test]
     fn shared_save_confirmation_fits_panel() {
+        let question = crate::arena_builder::SAVE_PACK_QUESTION;
         for w in [420.0, 760.0] {
             let l = Layout { w, h: 480.0 };
-            let (x, y, pw, ph) = l.save_pack_prompt();
-            let rows = save_pack_rows(pw);
+            let (x, y, pw, ph) = l.save_confirmation_prompt(question);
+            let rows = save_confirmation_rows(question, pw);
             assert_eq!(
-                rows.join(" "),
-                SAVE_PACK_QUESTION
+                rows.join(" ")
                     .split_whitespace()
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join(" "),
+                question.split_whitespace().collect::<Vec<_>>().join(" ")
             );
             assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
             for i in 0..2 {
-                let (bx, by, bw, bh) = l.save_pack_button(i);
+                let (bx, by, bw, bh) = l.save_confirmation_button(question, i);
                 assert!(bx >= x && bx + bw <= x + pw && by + bh <= y + ph);
                 assert!(by >= y + 10.0 + rows.len() as f32 * 14.0);
             }
