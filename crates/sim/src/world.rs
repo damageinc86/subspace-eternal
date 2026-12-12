@@ -287,6 +287,7 @@ impl World {
     /// settings, or after `?set`).
     pub fn apply_cfg(&mut self, cfg: &crate::cfg::Cfg) {
         let was_sniper = self.arena.sniper_1996;
+        let previous_roster = self.arena.available_ships();
         self.arena = ArenaSettings::from_cfg(cfg);
         if self.arena.sniper_1996 && !was_sniper {
             self.sniper_rng =
@@ -295,13 +296,19 @@ impl World {
         // The Nightwasp takes the zone's `[Spider]` unless it has its own
         // (it was using the SVS Spider's values in every zone).
         self.ships = ShipSettings::all_from_cfg(cfg);
+        if previous_roster != self.arena.available_ships() {
+            for i in 0..self.players.len() {
+                let player = &self.players[i];
+                if !player.left && !self.allows_ship(player.kind) {
+                    self.change_ship(player.id, ShipKind::Warbird);
+                }
+            }
+        }
     }
 
-    /// Four verified ship profiles, plus an optional user-configured fifth slot.
+    /// Whether the active arena allows this ship.
     pub fn allows_ship(&self, kind: ShipKind) -> bool {
-        !self.arena.sniper_1996
-            || kind.index() < 4
-            || (self.arena.sniper_fifth_ship && kind.index() == 4)
+        self.arena.available_ships().contains(&kind)
     }
 
     /// Add a player about to enter in `kind` on team `frequency`; returns
@@ -1914,10 +1921,32 @@ mod tests {
         w.apply_cfg(&crate::cfg::Cfg::parse(
             "[Sniper]\nEnabled=1\nEnableFifthShip=1\n[Terrier]\nInitialEnergy=1000\n",
         ));
-        assert!(w.allows_ship(ShipKind::Terrier));
+        assert!(
+            !w.allows_ship(ShipKind::Terrier),
+            "Sniper stays at four ships even with an old slot-five override"
+        );
         assert!(!w.allows_ship(ShipKind::Weasel));
         w.apply_cfg(&crate::cfg::Cfg::parse(""));
         assert!(w.allows_ship(ShipKind::Shark));
+    }
+
+    #[test]
+    fn bundled_svs_allows_only_the_first_eight_ships() {
+        let mut w = World::new(TileMap::empty());
+        assert_eq!(w.arena.available_ships(), &ShipKind::CLASSIC);
+        let player = w.add_player(ShipKind::Nightwasp, 0);
+        assert_eq!(w.players[player as usize].kind, ShipKind::Warbird);
+        w.change_ship(player, ShipKind::Nightwasp);
+        assert_eq!(w.players[player as usize].kind, ShipKind::Warbird);
+        let legacy = crate::cfg::Cfg::parse("");
+        w.apply_cfg(&legacy);
+        w.change_ship(player, ShipKind::Nightwasp);
+        assert_eq!(w.players[player as usize].kind, ShipKind::Nightwasp);
+
+        let svs = crate::cfg::Cfg::parse(crate::settings::SVS_CFG);
+        assert!(!svs.has_section("Nightwasp"));
+        w.apply_cfg(&svs);
+        assert_eq!(w.players[player as usize].kind, ShipKind::Warbird);
     }
 
     #[test]

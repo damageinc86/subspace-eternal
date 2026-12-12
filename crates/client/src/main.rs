@@ -592,6 +592,9 @@ async fn main() {
 
     loop {
         let frame_started = std::time::Instant::now();
+        if matches!(screen, Screen::Playing) {
+            menu.set_ship_roster(game.world.arena.available_ships());
+        }
         let wants_sniper_art = matches!(screen, Screen::Playing) && game.world.arena.sniper_1996;
         if wants_sniper_art && !sniper_art_checked {
             sniper_art_checked = true;

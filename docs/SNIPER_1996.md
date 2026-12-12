@@ -14,9 +14,9 @@ Use these paths beside the executable to override the built-ins:
 - `library/ships/sniper.conf`: your editable settings (copy the built-in
   file first). Keep `[Sniper] Enabled=1`.
 - `library/maps/sniper.lvl`: original or any compatible legacy LVL.
-- `shipsets/Sniper/ships.bmp`: original 320 x 640 BMP, or a four-strip
-  sheet with 10 columns and 16 rows of square frames. The 20-row original
-  is accepted with all five strips preserved. The file is never rewritten.
+- `shipsets/Sniper/ships.bmp`: use the four-strip 320 × 512 BMP, with 10
+  columns and 16 rows of square frames. The selector previews the strips
+  present in the local file.
 - `shipsets/Sniper/prizes.bmp`: optional original resource 142, ten 16x16
   gold bonus frames (160x16 BMP). Loaded separately from the graphics pack;
   every bonus animates from its own placement time, 12 ticks per frame.
@@ -37,11 +37,8 @@ normal artwork remains and the client records a notice.
 
 Solo play uses explicitly provisional prize density (ten greens per player), a 256-tile base placement area, and a 1-in-20 negative prize chance until the original spawning algorithm is recovered. These are not historical values.
 
-The historical roster is four ships. The fifth graphic is preserved, but
-its historical name and settings are not verified. It is not assumed to
-be a Terrier. Custom arenas may explicitly use engine slot 5 (the
-`[Terrier]` section) with `EnableFifthShip=1` and their own complete
-settings. No original copyrighted game art or map is distributed here.
+Sniper 1996 uses the first four ship slots in gameplay and the Ships menu.
+No original copyrighted game art or map is distributed here.
 
 Raw LVLs without a bitmap use the existing fallback tileset. To match the
 original Sniper map artwork, a local copy may prepend its 304x128 tileset

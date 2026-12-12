@@ -337,6 +337,7 @@ impl Hangar {
     fn place(&mut self, kind: ShipKind) {
         self.picked = kind;
         let mut w = World::new(deck::tile_map(&self.layout.deck));
+        w.arena.ship_count = ShipKind::ALL.len();
         w.add_player(kind, 0);
         w.step(&[Input::NONE]);
         let (x, y, frame) = self

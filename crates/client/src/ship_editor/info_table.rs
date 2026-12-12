@@ -234,6 +234,7 @@ pub(super) const TABLE: &[Entry] = &[
     ("Misc", "WarpPointDelay", "Warp Point Delay", "", "1/100 s", 0, 24000, Kind::Unsigned),
     ("Misc", "DecoyAliveTime", "Decoy Alive Time", "", "1/100 s", 0, 10000, Kind::Unsigned),
     ("Misc", "BounceFactor", "Bounce Factor", "", "", 0, 38, Kind::Signed),
+    ("Misc", "ShipCount", "Available Ships", "", "ships", 1, 9, Kind::Unsigned),
     ("Misc", "SendPositionDelay", "Send Position Delay", "", "1/100 s", 0, 13, Kind::Unsigned),
     ("Misc", "SlowFrameCheck", "Slow Frame Check", "", "", 0, 100, Kind::Unsigned),
     ("Misc", "AllowSavedShips", "Allow Saved Ships", "", "", 0, 1, Kind::Unsigned),

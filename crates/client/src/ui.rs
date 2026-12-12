@@ -219,7 +219,6 @@ pub enum Action {
 }
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
-const SHIP_LINES: usize = 11;
 /// Arena lines that fit in the Arenas pop-up.
 pub const ARENA_ROWS: usize = 6;
 
@@ -406,6 +405,7 @@ pub struct BarState {
     pub hangar_yes: bool,
     /// The chosen line in Ships.
     pub ship_line: usize,
+    ship_roster: &'static [ShipKind],
     /// The chosen line in Zones.
     pub zone_line: usize,
     /// The zone list's Local Zones and whether the group is open.
@@ -443,6 +443,7 @@ impl BarState {
             open: None,
             hangar_yes: false,
             ship_line: 0,
+            ship_roster: &ShipKind::ALL,
             // The first zone, under the Local Zones line.
             zone_line: 1,
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
@@ -520,7 +521,7 @@ impl BarState {
                 self.zone_line = step(self.zone_line, self.zone_rows().len());
                 self.follow_zone_line();
             }
-            Some(Menu::Ships) => self.ship_line = step(self.ship_line, SHIP_LINES),
+            Some(Menu::Ships) => self.ship_line = step(self.ship_line, self.ship_lines()),
             Some(Menu::Arenas) if !self.arenas.is_empty() => {
                 self.arena_line = step(self.arena_line, self.arenas.len());
                 self.follow_arena_line();
@@ -624,12 +625,13 @@ impl BarState {
             let x = button.x + ZONES_ART_LEFT - SLOTS[2].left;
             return Rect::new(x, hud_size.y - slot.popup_height, 382.0, slot.popup_height);
         }
-        Rect::new(
-            button.x,
-            button.y + button.h - slot.popup_height,
-            button.w,
-            slot.popup_height,
-        )
+        let height = if slot.menu == Menu::Ships {
+            slot.popup_height
+                - (ShipKind::ALL.len() - self.ship_roster.len()) as f32 * BitmapFont::H
+        } else {
+            slot.popup_height
+        };
+        Rect::new(button.x, button.y + button.h - height, button.w, height)
     }
 
     fn dismiss_popup_outside(&mut self, point: Vec2, hud_size: Vec2) -> bool {
@@ -653,12 +655,25 @@ impl BarState {
         self.activate(next)
     }
 
+    pub fn set_ship_roster(&mut self, roster: &'static [ShipKind]) {
+        self.ship_roster = roster;
+        self.ship_line = self.ship_line.min(self.ship_lines() - 1);
+    }
+
+    fn ship_lines(&self) -> usize {
+        self.ship_roster.len() + 2
+    }
+
     /// What a Ships line does.
-    fn ship_choice(line: usize) -> Action {
-        match line {
-            l if l < ShipKind::ALL.len() => Action::ChangeShip(ShipKind::ALL[l]),
-            l if l == ShipKind::ALL.len() => Action::Spectate,
-            _ => Action::Quit,
+    fn ship_choice(&self, line: usize) -> Option<Action> {
+        if let Some(&kind) = self.ship_roster.get(line) {
+            Some(Action::ChangeShip(kind))
+        } else {
+            match line - self.ship_roster.len() {
+                0 => Some(Action::Spectate),
+                1 => Some(Action::Quit),
+                _ => None,
+            }
         }
     }
 
@@ -711,14 +726,15 @@ impl BarState {
         }
         match self.open {
             Some(Menu::Ships) => {
+                let lines = self.ship_lines();
                 if k.up {
-                    self.ship_line = (self.ship_line + SHIP_LINES - 1) % SHIP_LINES;
+                    self.ship_line = (self.ship_line + lines - 1) % lines;
                 }
                 if k.down {
-                    self.ship_line = (self.ship_line + 1) % SHIP_LINES;
+                    self.ship_line = (self.ship_line + 1) % lines;
                 }
                 if k.enter {
-                    action = Some(Self::ship_choice(self.ship_line));
+                    action = self.ship_choice(self.ship_line);
                 }
             }
             Some(Menu::Zones) => {
@@ -818,6 +834,9 @@ impl MenuBar {
         self.state.mode = mode;
         self.state.open = None;
         self.state.held = None;
+        if mode == BarMode::Hangar {
+            self.state.set_ship_roster(&ShipKind::ALL);
+        }
     }
 
     fn button_rect(&self, slot: &Slot) -> Rect {
@@ -926,9 +945,9 @@ impl MenuBar {
                 KeyCode::Key8,
                 KeyCode::Key9,
             ];
-            for (i, key) in SHIP_KEYS.into_iter().enumerate() {
-                if is_key_pressed(key) {
-                    action = Some(Action::ChangeShip(ShipKind::ALL[i]));
+            for &kind in self.ship_roster {
+                if is_key_pressed(SHIP_KEYS[kind.index()]) {
+                    action = Some(Action::ChangeShip(kind));
                 }
             }
             if is_key_pressed(KeyCode::S) {
@@ -995,8 +1014,8 @@ impl MenuBar {
                 // A click on a line takes it.
                 let r = self.popup_rect(&SLOTS[0]);
                 let line = ((my - (r.y + 6.0)) / BitmapFont::H).floor();
-                if r.contains(p) && (0.0..SHIP_LINES as f32).contains(&line) {
-                    action = Some(BarState::ship_choice(line as usize));
+                if r.contains(p) && (0.0..self.ship_lines() as f32).contains(&line) {
+                    action = self.ship_choice(line as usize);
                     self.open = None;
                 }
             } else if self.remove_zone_at().is_some_and(|r| r.contains(p)) {
@@ -1202,13 +1221,13 @@ impl MenuBar {
         let (tx, ty) = (r.x + 7.0, r.y + 6.0);
         match slot.menu {
             Menu::Ships => {
-                let names: Vec<String> = ShipKind::ALL
+                let names = self
+                    .ship_roster
                     .iter()
-                    .enumerate()
-                    .map(|(i, kind)| format!("{} = {:?}", i + 1, kind))
+                    .map(|kind| format!("{} = {}", kind.index() + 1, kind.section_name()))
                     .chain(["S = Spectator".to_owned(), "Q = Quit Game".to_owned()])
-                    .collect();
-                for (i, line) in names.iter().enumerate() {
+                    .enumerate();
+                for (i, line) in names {
                     let y = ty + i as f32 * BitmapFont::H;
                     let colour = if i == self.ship_line {
                         draw_rectangle(r.x + 3.0, y - 1.0, r.w - 6.0, BitmapFont::H, BAR_LIT);
@@ -1216,7 +1235,7 @@ impl MenuBar {
                     } else {
                         TextColour::White
                     };
-                    self.font.draw(line, tx, y, colour);
+                    self.font.draw(&line, tx, y, colour);
                 }
             }
             Menu::Arenas => {
@@ -1358,6 +1377,42 @@ pub fn tallfont() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ships_popup_uses_the_arena_roster_for_all_rows() {
+        let mut bar = BarState::new(BarMode::Game);
+        let hud = vec2(1280.0, 720.0);
+        let full = bar.popup_rect(&SLOTS[0], hud);
+        bar.set_ship_roster(&ShipKind::ALL[..ShipKind::SNIPER_COUNT]);
+        bar.open_menu(Menu::Ships);
+        assert_eq!(bar.ship_lines(), 6);
+        assert_eq!(
+            bar.ship_choice(3),
+            Some(Action::ChangeShip(ShipKind::Leviathan))
+        );
+        assert_eq!(bar.ship_choice(4), Some(Action::Spectate));
+        assert_eq!(bar.ship_choice(5), Some(Action::Quit));
+        assert_eq!(bar.ship_choice(6), None);
+        let restricted = bar.popup_rect(&SLOTS[0], hud);
+        assert_eq!(full.h - restricted.h, 5.0 * BitmapFont::H);
+        bar.wheel(100);
+        assert_eq!(bar.ship_line, 5);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                down: true,
+                enter: true,
+                ..Default::default()
+            }),
+            Some(Action::ChangeShip(ShipKind::Warbird))
+        );
+        bar.set_ship_roster(&ShipKind::CLASSIC);
+        assert_eq!(bar.ship_lines(), 10);
+        assert_eq!(
+            bar.ship_choice(7),
+            Some(Action::ChangeShip(ShipKind::Shark))
+        );
+        assert_eq!(bar.ship_choice(8), Some(Action::Spectate));
+    }
 
     #[test]
     fn menu_bar_popups_close_on_outside_clicks() {
@@ -1641,7 +1696,7 @@ mod tests {
         b.wheel(-5);
         assert_eq!(b.ship_line, 0);
         b.wheel(99);
-        assert_eq!(b.ship_line, SHIP_LINES - 1);
+        assert_eq!(b.ship_line, b.ship_lines() - 1);
     }
 
     #[test]

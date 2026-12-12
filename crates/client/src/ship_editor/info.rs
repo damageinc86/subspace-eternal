@@ -228,6 +228,7 @@ pub fn default_value(section: &str, key: &str) -> &'static str {
         ("brick", "brickmode") => "BRICK_VIE",
         ("brick", "countbricksaswalls") => "1",
         ("flag", "flagreward") => "5000",
+        ("misc", "shipcount") => "9",
         ("periodic", "rewardpoints") => "100",
         ("team", "desiredteams") => "2",
         ("team", "spectatorfrequency") => "8025",
