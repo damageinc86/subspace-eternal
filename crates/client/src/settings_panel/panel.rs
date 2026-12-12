@@ -358,10 +358,8 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             let ed = host.panel_mut();
             ed.prompt = None;
             let leaving = std::mem::take(&mut ed.leave_after_save_as);
-            if hit == Hit::SavePackYes {
-                if host.save().is_ok() && leaving {
-                    return PanelAction::Exit;
-                }
+            if hit == Hit::SavePackYes && host.save().is_ok() && leaving {
+                return PanelAction::Exit;
             }
         }
         return PanelAction::None;
