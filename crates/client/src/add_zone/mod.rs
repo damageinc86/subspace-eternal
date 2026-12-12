@@ -1255,13 +1255,13 @@ mod tests {
         depot.pick_builtin(Target::NewSub, 1);
         depot.start_export();
         depot.prompt = Some("shared ZONE".into());
-        assert_eq!(
-            depot.keys(&enter),
-            Some(Done::Stored("shared zone".into()))
-        );
+        assert_eq!(depot.keys(&enter), Some(Done::Stored("shared zone".into())));
         assert_eq!(depot.existing.len(), 1);
         let edited = std::fs::read(&path).unwrap();
-        assert_eq!(crate::zonecrate::read_zone(&edited).unwrap().arenas.len(), 2);
+        assert_eq!(
+            crate::zonecrate::read_zone(&edited).unwrap().arenas.len(),
+            2
+        );
         assert!(!crate::library::removed_zones(&d).contains("shared zone"));
         let mut add = AddZone::new(&d);
         assert_eq!(add.existing.len(), 1);
