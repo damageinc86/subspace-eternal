@@ -41,6 +41,8 @@ const W: f32 = 330.0;
 const COL: f32 = 240.0;
 const PAD: f32 = 8.0;
 const SECTION_GAP: f32 = 20.0;
+const EXIT_GAP: f32 = 6.0;
+const LEAVE_PROMPT: &str = "Leave without saving this mode?";
 const SCAN_BLOCK: f32 = 8.0;
 const SCAN_STEP: f32 = SCAN_BLOCK + 2.0;
 
@@ -53,11 +55,18 @@ struct ScanBar {
     filled: usize,
 }
 
+struct PickerRules {
+    top: f32,
+    split: f32,
+    map_bottom: f32,
+    footer: f32,
+}
+
 struct Layout {
     lines: Vec<Line>,
     width: f32,
     bottom: f32,
-    rules: Option<[f32; 2]>,
+    rules: Option<PickerRules>,
     scan_bar: Option<ScanBar>,
     column_width: f32,
     lists: [(f32, f32, usize); 5],
@@ -115,7 +124,7 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
     let mut out = Vec::new();
     let mut lists = [(0.0, 0.0, 0); 5];
     let mut result_rows = 0;
-    let mut rules = None;
+    let mut picker_sections = None;
     let mut scan_bar = None;
     let progress = b.scan_progress(now);
     let available = (ui_width - X - PAD).max(0.0).floor();
@@ -140,6 +149,17 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
         None
     };
     let prompt_rows = preview_prompt.as_ref().map_or(0, |rows| rows.len() + 1);
+    let status = b.status.as_ref().map(|s| wrap_text(s, columns));
+    let status_height = status
+        .as_ref()
+        .map_or(0.0, |rows| rows.len() as f32 * h + 4.0);
+    let leave_height = if b.leaving {
+        (wrap_text(LEAVE_PROMPT, columns).len() + 1) as f32 * h + 4.0
+    } else {
+        0.0
+    };
+    let picker_trailing =
+        status_height + leave_height + prompt_rows as f32 * h + 4.0 + EXIT_GAP + h + PAD;
     let mut width = if b.choosing { col * 3.0 + 2.0 * PAD } else { W };
     let top = Y + 6.0;
     out.push(Line(
@@ -151,69 +171,85 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
     ));
     let mut y = top + h + 4.0;
     if b.choosing {
-        // Set list capacity from the window height. Keep a quarter of the rows
-        // for the scan and its preview question, even before a map is selected.
+        // Give the upper section about a third of the height. Reserve room
+        // below the maps for the scan and preview question.
         let rows = ((ui_height - Y - 86.0 - 2.0 * SECTION_GAP) / h) as usize;
-        let list_rows = rows.saturating_sub((rows / 4).max(3));
-        let folder_rows = list_rows.div_ceil(3).max(1);
-        let file_rows = list_rows.saturating_sub(folder_rows).max(1);
-        // Left: game modes. Middle: settings. Right: maps.
+        let scan_height = if progress.is_some() {
+            2.0 * h
+        } else if b.scan.is_some() {
+            2.0 * h + 4.0
+        } else {
+            0.0
+        };
+        let list_room = ui_height - y - 2.0 * (h + SECTION_GAP) - scan_height - picker_trailing;
+        let list_rows = rows
+            .saturating_sub((rows / 4).max(3))
+            .min((list_room / h) as usize);
+        let settings_rows = rows
+            .div_ceil(3)
+            .clamp(1, list_rows.saturating_sub(1).max(1));
+        let map_rows = list_rows.saturating_sub(settings_rows).max(1);
         let (c0, c1, c2) = (X + PAD, X + PAD + col, X + PAD + col * 2.0);
-        for (x, label) in [
-            (c0, "Game modes:"),
-            (c1, "Settings folders:"),
-            (c2, "Map folders:"),
-        ] {
+        let heading = |out: &mut Vec<Line>, x, y, label| {
             out.push(Line(
                 x,
                 y,
-                fit_text(label, col).into(),
+                fit_text(label, col - PAD).into(),
                 TextColour::White,
                 None,
             ));
-        }
+        };
+        let top = y;
+        heading(&mut out, c0, y, "Game modes:");
+        heading(&mut out, c1, y, "Settings folders:");
+        heading(&mut out, c2, y, "Settings files:");
         y += h;
+
         let kinds = KINDS
             .iter()
             .enumerate()
             .map(|(i, k)| (k.to_string(), i == b.kind, Click::Kind(i)))
             .collect();
-        list(&mut out, c0, y, kinds, 0, KINDS.len(), col);
+        list(&mut out, c0, y, kinds, 0, settings_rows, col);
         let set_folders = b
             .set_folders()
             .into_iter()
             .enumerate()
             .map(|(i, f)| (f, i == b.set_folder, Click::SetFolder(i)))
             .collect();
-        lists[3] = (c1, y, folder_rows);
-        list(&mut out, c1, y, set_folders, b.scroll[3], folder_rows, col);
+        lists[3] = (c1, y, settings_rows);
+        list(
+            &mut out,
+            c1,
+            y,
+            set_folders,
+            b.scroll[3],
+            settings_rows,
+            col,
+        );
+        let sets = b
+            .sets_in_folder()
+            .into_iter()
+            .map(|i| (b.sets[i].name.clone(), b.set == Some(i), Click::Set(i)))
+            .collect();
+        lists[4] = (c2, y, settings_rows);
+        list(&mut out, c2, y, sets, b.scroll[4], settings_rows, col);
+
+        y += settings_rows as f32 * h;
+        let split = y + SECTION_GAP / 2.0;
+        y += SECTION_GAP;
+        heading(&mut out, c1, y, "Map folders:");
+        heading(&mut out, c2, y, "Maps:");
+        y += h;
+
         let map_folders = b
             .folders
             .iter()
             .enumerate()
             .map(|(i, f)| (f.name.clone(), i == b.folder, Click::Folder(i)))
             .collect();
-        lists[0] = (c2, y, folder_rows);
-        list(&mut out, c2, y, map_folders, b.scroll[0], folder_rows, col);
-        y += folder_rows as f32 * h;
-        let folder_rule = y + SECTION_GAP / 2.0;
-        y += SECTION_GAP;
-        out.push(Line(
-            c1,
-            y,
-            fit_text("Settings files:", col).into(),
-            TextColour::White,
-            None,
-        ));
-        out.push(Line(c2, y, "Maps:".into(), TextColour::White, None));
-        y += h;
-        let sets = b
-            .sets_in_folder()
-            .into_iter()
-            .map(|i| (b.sets[i].name.clone(), b.set == Some(i), Click::Set(i)))
-            .collect();
-        lists[4] = (c1, y, file_rows);
-        list(&mut out, c1, y, sets, b.scroll[4], file_rows, col);
+        lists[0] = (c1, y, map_rows);
+        list(&mut out, c1, y, map_folders, b.scroll[0], map_rows, col);
         let maps = b
             .folders
             .get(b.folder)
@@ -225,19 +261,11 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
                     .collect()
             })
             .unwrap_or_default();
-        lists[1] = (c2, y, file_rows);
-        list(&mut out, c2, y, maps, b.scroll[1], file_rows, col);
-        y += file_rows as f32 * h;
-        rules = Some([folder_rule, y + SECTION_GAP / 2.0]);
+        lists[1] = (c2, y, map_rows);
+        list(&mut out, c2, y, maps, b.scroll[1], map_rows, col);
+        y += map_rows as f32 * h;
+        picker_sections = Some((top, split, y + SECTION_GAP / 2.0));
         y += SECTION_GAP;
-        out.push(Line(
-            c2,
-            y,
-            "[ Exit ]".into(),
-            TextColour::Yellow,
-            Some(Click::Exit),
-        ));
-        y += h + 4.0;
     }
     let put = |out: &mut Vec<Line>, y: &mut f32, t: String, c| {
         for text in wrap_text(&t, columns) {
@@ -245,7 +273,6 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
             *y += h;
         }
     };
-    let status = b.status.as_ref().map(|s| wrap_text(s, columns));
     if let Some(progress) = progress {
         put(
             &mut out,
@@ -303,13 +330,12 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
             })
             .collect();
         result_rows = rows.len();
-        let trailing_rows = status.as_ref().map_or(0, Vec::len)
-            + if b.choosing && !b.leaving {
-                2 + prompt_rows
-            } else {
-                5
-            };
-        let room = ((ui_height - y - trailing_rows as f32 * h) / h) as usize;
+        let trailing = if b.choosing {
+            picker_trailing + 4.0
+        } else {
+            status_height + 5.0 * h
+        };
+        let room = ((ui_height - y - trailing) / h) as usize;
         let shown = room.max(1).min(result_rows);
         lists[2] = (X, y, shown);
         let scroll = b.scroll[2].min(result_rows.saturating_sub(shown));
@@ -355,12 +381,7 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
                 TextColour::White,
             );
         } else if b.leaving {
-            put(
-                &mut out,
-                &mut y,
-                "Leave without saving this mode?".into(),
-                TextColour::White,
-            );
+            put(&mut out, &mut y, LEAVE_PROMPT.into(), TextColour::White);
             out.push(Line(
                 X + 8.0,
                 y,
@@ -420,15 +441,34 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
             y += h;
         }
     }
+    let rules = picker_sections.map(|(top, split, map_end)| {
+        let footer = (y + 4.0).max(ui_height - 16.0 - PAD - h - EXIT_GAP);
+        let map_bottom = if progress.is_some() || b.scan.is_some() || b.status.is_some() {
+            map_end
+        } else {
+            footer
+        };
+        y = footer + EXIT_GAP;
+        out.push(Line(
+            X + PAD + col * 2.0,
+            y,
+            "[ Exit ]".into(),
+            TextColour::Yellow,
+            Some(Click::Exit),
+        ));
+        y += h;
+        PickerRules {
+            top,
+            split,
+            map_bottom,
+            footer,
+        }
+    });
     for Line(x, _, text, _, _) in &mut out {
         text.truncate(fit_text(text, X + available - PAD - *x).len());
         width = width.max(*x - X + BitmapFont::width(text) + PAD);
     }
-    let bottom = if b.choosing {
-        y.max(ui_height - 16.0 - PAD)
-    } else {
-        y
-    } + PAD;
+    let bottom = y + PAD;
     Layout {
         lines: out,
         width: width.min(available),
@@ -455,14 +495,22 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
         Color::new(0.3, 0.6, 0.3, 1.0),
     );
     if let Some(rules) = layout.rules {
-        for y in rules {
-            draw_rectangle(
-                X + PAD,
-                y,
-                (w - 2.0 * PAD).max(0.0),
-                1.0,
-                Color::from_rgba(132, 132, 132, 255),
-            );
+        let gray = Color::from_rgba(132, 132, 132, 255);
+        for y in [rules.split, rules.footer] {
+            draw_rectangle(X + PAD, y, (w - 2.0 * PAD).max(0.0), 1.0, gray);
+        }
+        if layout.column_width >= PAD {
+            for column in [1.0, 2.0] {
+                let x = X + PAD + column * layout.column_width - PAD / 2.0;
+                draw_rectangle(x, rules.top, 1.0, rules.split - rules.top, gray);
+                draw_rectangle(
+                    x,
+                    rules.split + 1.0,
+                    1.0,
+                    rules.map_bottom - rules.split - 1.0,
+                    gray,
+                );
+            }
         }
     }
     if let Some(bar) = &layout.scan_bar {
@@ -628,18 +676,16 @@ mod tests {
             Some(Click::Map(svs))
         );
         assert!(!initial.lines.iter().any(|l| l.4 == Some(Click::PreviewYes)));
-        let [folders_rule, files_rule] = initial.rules.unwrap();
-        assert!(initial.lists[0].2 > 6 && initial.lists[1].2 > 14);
-        assert!(folders_rule > initial.lists[0].1 && folders_rule < map.1);
-        assert!(files_rule > map.1);
+        assert!(initial.lists[0].2 > 14 && initial.lists[1].2 > 14);
 
         click(&mut b, Click::Map(svs));
         let started = b.scan_animation_started.unwrap();
         let duration = super::super::SCAN_ANIMATION_TIME;
         let scanning = layout_at(&b, 1024.0, 768.0, started + duration / 2);
+        let rules = scanning.rules.unwrap();
         let bar = scanning.scan_bar.unwrap();
         assert_eq!((bar.filled, bar.blocks), (15, 30));
-        assert!(bar.y > files_rule);
+        assert!(map.1 < rules.map_bottom && rules.map_bottom < bar.y && bar.y < rules.footer);
         assert!(!scanning
             .lines
             .iter()
@@ -676,6 +722,45 @@ mod tests {
             .iter()
             .any(|l| l.4 == Some(Click::PreviewYes)));
         assert!(b.choosing && b.take_preview().is_none());
+    }
+
+    #[test]
+    fn picker_groups_settings_above_maps_and_keeps_exit_in_the_footer() {
+        let b = builder();
+        for (width, height) in [(1024.0, 768.0), (360.0, 340.0)] {
+            let layout = layout(&b, width, height);
+            let rules = layout.rules.as_ref().unwrap();
+            let heading = |label: &str| {
+                let line = layout
+                    .lines
+                    .iter()
+                    .find(|l| l.2.starts_with(label))
+                    .unwrap();
+                (line.0, line.1)
+            };
+            let (_, modes_y) = heading("Game modes");
+            let (set_folders_x, set_folders_y) = heading("Settings fo");
+            let (sets_x, sets_y) = heading("Settings fi");
+            let (map_folders_x, map_folders_y) = heading("Map folders");
+            let (maps_x, maps_y) = heading("Maps:");
+            assert_eq!(modes_y, set_folders_y);
+            assert_eq!(modes_y, sets_y);
+            assert_eq!(set_folders_x, map_folders_x);
+            assert_eq!(sets_x, maps_x);
+            assert_eq!(map_folders_y, maps_y);
+            assert!(maps_y - Y >= (height - Y) / 3.0);
+            assert!(rules.top <= modes_y && modes_y < rules.split && rules.split < maps_y);
+            assert_eq!(rules.map_bottom, rules.footer);
+            let exit = layout
+                .lines
+                .iter()
+                .find(|l| l.4 == Some(Click::Exit))
+                .unwrap();
+            assert_eq!(exit.0, maps_x);
+            assert!(exit.1 > rules.footer);
+            assert_eq!(layout.hit((exit.0 + 4.0, exit.1 + 4.0)), Some(Click::Exit));
+            assert!(X + layout.width <= width && layout.bottom <= height);
+        }
     }
 
     #[test]
