@@ -710,7 +710,7 @@ mod tests {
 
     fn type_name(b: &mut ArenaBuilder, g: &mut Game, name: &str) -> PanelAction {
         let chars: Vec<char> = name.chars().collect();
-        panel::type_keys(b, g, &chars, false, true, false)
+        panel::type_keys(b, g, &chars, 0, true, false)
     }
 
     #[test]
@@ -728,7 +728,7 @@ mod tests {
         panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
         assert_eq!(b.typing, Some(Field::SaveAs("existing".into())));
         assert!(b.dirty());
-        panel::type_keys(&mut b, &mut g, &[], false, false, true);
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
         assert!(b.typing.is_none());
         assert!(b.prompt.is_none());
         assert!(b.dirty());
@@ -761,7 +761,7 @@ mod tests {
         type_name(&mut b, &mut g, "pub2");
         assert_eq!(b.prompt, Some(Prompt::Overwrite));
         panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
-        panel::type_keys(&mut b, &mut g, &[], false, false, true);
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
         assert!(b.prompt.is_none());
         assert!(b.typing.is_none());
         assert!(b.dirty());
@@ -774,7 +774,7 @@ mod tests {
         let d = scratch("stale");
         let (mut g, mut b) = open(svs_start(), &d);
         let _ = b.save(); // Build arena pack: asks the arena's name...
-        panel::type_keys(&mut b, &mut g, &[], false, false, true); // ...Esc
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true); // ...Esc
         panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
         assert_eq!(
             b.name_prompt(),

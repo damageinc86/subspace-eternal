@@ -1981,7 +1981,7 @@ impl Picker {
                 }
             }
         }
-        let blink = (get_time() * 2.0) as i64 % 2 == 0;
+        let blink = crate::ui::cursor_on();
         for l in self.lines_with(blink) {
             if let Some(hw) = l.highlight {
                 fill(l.x - 2.0, l.y - 1.0, hw, ROW_H, hl);

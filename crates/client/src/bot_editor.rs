@@ -693,7 +693,7 @@ impl BotEditor {
             };
             row_bg(Row::Name, y);
             text("Set", COLS[0], y, TextColour::Crimson);
-            let cursor = if selected == Some(Row::Name) && (get_time() * 2.0) as i64 % 2 == 0 {
+            let cursor = if selected == Some(Row::Name) && crate::ui::cursor_on() {
                 "_"
             } else {
                 ""
@@ -718,7 +718,7 @@ impl BotEditor {
             for (i, b) in set.bots.iter().enumerate().skip(first).take(BOT_LINES) {
                 row_bg(Row::Bot(i), y);
                 let is_sel = selected == Some(Row::Bot(i));
-                let cursor = if is_sel && self.column == 0 && (get_time() * 2.0) as i64 % 2 == 0 {
+                let cursor = if is_sel && self.column == 0 && crate::ui::cursor_on() {
                     "_"
                 } else {
                     ""

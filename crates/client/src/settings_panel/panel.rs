@@ -454,7 +454,7 @@ pub fn type_keys(
     host: &mut dyn Host,
     game: &mut Game,
     typed: &[char],
-    backspace: bool,
+    backspaces: u32,
     enter: bool,
     escape: bool,
 ) -> PanelAction {
@@ -473,7 +473,7 @@ pub fn type_keys(
             text.push(c);
         }
     }
-    if backspace {
+    for _ in 0..backspaces {
         text.pop();
     }
     if searching {
@@ -553,7 +553,7 @@ pub fn prompt_keys(
 pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
     let name_prompt = host.name_prompt();
     let ed = host.panel();
-    use crate::ui::TextColour;
+    use crate::ui::{input_tail, BitmapFont, TextColour};
     use macroquad::prelude::*;
     let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, x, y, c);
     let line_c = Color::from_rgba(132, 132, 132, 255);
@@ -611,18 +611,19 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     draw_rectangle(4.0, top - 4.0, w - 8.0, 1.0, line_c);
 
     // Sections.
+    let blink = crate::ui::cursor_on();
     let searching = ed.typing == Some(Field::Search);
     draw_rectangle(6.0, top, SECTIONS_W - 10.0, SEARCH_H - 4.0, field_bg);
     if ed.search.is_empty() && !searching {
         text("Search...", 10.0, top + 1.0, TextColour::Green);
     } else {
-        let cursor = if searching { "_" } else { "" };
-        text(
-            &format!("{}{cursor}", ed.search),
-            10.0,
-            top + 1.0,
-            TextColour::Yellow,
-        );
+        let room = BitmapFont::columns(SECTIONS_W - 18.0);
+        let search = if searching {
+            input_tail(&ed.search, room, true, blink)
+        } else {
+            ed.search.chars().take(room).collect()
+        };
+        text(&search, 10.0, top + 1.0, TextColour::Yellow);
     }
     let shown: Vec<_> = ed
         .section_list()
@@ -731,29 +732,17 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     1.0,
                     if editing { accent } else { line_c },
                 );
+                let fit = (BOX_W / 8.0) as usize - 1;
                 let (shown, colour) = match &ed.typing {
                     Some(Field::Value(k, t)) if this(k) && t.is_empty() => {
-                        (format!("{value}_"), TextColour::Green)
+                        (input_tail(value, fit, true, blink), TextColour::Green)
                     }
-                    Some(Field::Value(k, t)) if this(k) => (format!("{t}_"), TextColour::Yellow),
-                    _ => (value.clone(), name_c),
+                    Some(Field::Value(k, t)) if this(k) => {
+                        (input_tail(t, fit, true, blink), TextColour::Yellow)
+                    }
+                    _ => (value.chars().take(fit).collect(), name_c),
                 };
-                let fit = (BOX_W / 8.0) as usize - 1;
-                // While typing, the end shows; otherwise the start.
-                let shown = if editing {
-                    shown
-                } else {
-                    shown.chars().take(fit).collect()
-                };
-                let tail: String = shown
-                    .chars()
-                    .rev()
-                    .take(fit)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                text(&tail, bx + 4.0, y + 4.0, colour);
+                text(&shown, bx + 4.0, y + 4.0, colour);
                 text("-", bx + BOX_W + 3.0, y + 4.0, TextColour::Green);
                 text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
                 let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
@@ -788,16 +777,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             .collect();
         text(&prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
-            &format!(
-                "{}_",
-                name.chars()
-                    .rev()
-                    .take(((pw - 28.0) / 8.0) as usize)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-            ),
+            &input_tail(name, BitmapFont::columns(pw - 20.0), true, blink),
             px + 10.0,
             py + 28.0,
             TextColour::Yellow,
@@ -991,9 +971,9 @@ mod tests {
         apply(&mut ed, &mut g, hit);
         // Type a new value: Backspace everything, then 4000, Enter.
         for _ in 0..10 {
-            type_keys(&mut ed, &mut g, &[], true, false, false);
+            type_keys(&mut ed, &mut g, &[], 1, false, false);
         }
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4000"));
         assert_eq!(g.world.ships[ShipKind::Javelin.index()].maximum_speed, 4000);
         // The + step.
@@ -1094,16 +1074,16 @@ mod tests {
         assert!(matches!(ed.typing, Some(Field::SaveAs(_))));
         assert_eq!(ed.prompt, None);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, false, true),
+            type_keys(&mut ed, &mut g, &[], 0, false, true),
             PanelAction::None
         );
         assert_eq!(ed.prompt, Some(Prompt::Unsaved));
         // The button does the same; a name and Enter saves and leaves.
         assert_eq!(apply(&mut ed, &mut g, Hit::PromptSaveAs), PanelAction::None);
         let typed: Vec<char> = "fast-wb".chars().collect();
-        type_keys(&mut ed, &mut g, &typed, false, false, false);
+        type_keys(&mut ed, &mut g, &typed, 0, false, false);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, true, false),
+            type_keys(&mut ed, &mut g, &[], 0, true, false),
             PanelAction::Exit
         );
         assert_eq!(ed.name, "fast-wb");
@@ -1119,7 +1099,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         // Enter on an untouched box changes nothing.
         apply(
@@ -1127,7 +1107,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &[], false, true, false);
+        type_keys(&mut ed, &mut g, &[], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         assert!(ed.status.is_none(), "{:?}", ed.status);
     }

@@ -116,10 +116,16 @@ fn list(
 /// The window's lines now, top to bottom, and where the lists sit (y and
 /// row count, `ModeBuilder::scroll` order) for the wheel.
 fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
-    layout_at(b, ui_width, ui_height, Instant::now())
+    layout_at(b, ui_width, ui_height, Instant::now(), false)
 }
 
-fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> Layout {
+fn layout_at(
+    b: &ModeBuilder,
+    ui_width: f32,
+    ui_height: f32,
+    now: Instant,
+    cursor_on: bool,
+) -> Layout {
     let h = BitmapFont::H;
     let mut out = Vec::new();
     let mut lists = [(0.0, 0.0, 0); 5];
@@ -373,7 +379,13 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
         y += 4.0;
         if let Some(name) = &b.naming {
             put(&mut out, &mut y, "Save mode as:".into(), TextColour::White);
-            put(&mut out, &mut y, format!("{name}_"), TextColour::Yellow);
+            let cursor = if cursor_on { "_" } else { "" };
+            put(
+                &mut out,
+                &mut y,
+                format!("{name}{cursor}"),
+                TextColour::Yellow,
+            );
             put(
                 &mut out,
                 &mut y,
@@ -483,7 +495,13 @@ fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> La
 
 /// Draw the window.
 pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
-    let layout = layout(b, crate::view::ui_w(), crate::view::ui_h());
+    let layout = layout_at(
+        b,
+        crate::view::ui_w(),
+        crate::view::ui_h(),
+        Instant::now(),
+        crate::ui::cursor_on(),
+    );
     let w = layout.width;
     draw_rectangle(X, Y, w, layout.bottom - Y, Color::new(0.0, 0.0, 0.0, 0.85));
     draw_rectangle_lines(
@@ -618,7 +636,7 @@ pub fn keys(
     b: &mut ModeBuilder,
     base: &std::path::Path,
     typed: &[char],
-    backspace: bool,
+    backspaces: u32,
     enter: bool,
     escape: bool,
 ) -> bool {
@@ -634,7 +652,7 @@ pub fn keys(
             name.push(c);
         }
     }
-    if backspace {
+    for _ in 0..backspaces {
         name.pop();
     }
     if escape {
@@ -681,7 +699,7 @@ mod tests {
         click(&mut b, Click::Map(svs));
         let started = b.scan_animation_started.unwrap();
         let duration = super::super::SCAN_ANIMATION_TIME;
-        let scanning = layout_at(&b, 1024.0, 768.0, started + duration / 2);
+        let scanning = layout_at(&b, 1024.0, 768.0, started + duration / 2, false);
         let rules = scanning.rules.unwrap();
         let bar = scanning.scan_bar.unwrap();
         assert_eq!((bar.filled, bar.blocks), (15, 30));
@@ -691,9 +709,9 @@ mod tests {
             .iter()
             .any(|l| l.2 == NO_BASES || l.4 == Some(Click::PreviewYes)));
         let finished = started + duration;
-        let preview = layout_at(&b, 1024.0, 768.0, finished);
+        let preview = layout_at(&b, 1024.0, 768.0, finished, false);
         assert!(preview.scan_bar.is_none());
-        let narrow = layout_at(&b, 360.0, 340.0, finished);
+        let narrow = layout_at(&b, 360.0, 340.0, finished, false);
         assert!(narrow.bottom <= 340.0);
         assert!(narrow.lines.iter().any(|l| l.4 == Some(Click::PreviewYes)));
         let result = preview.lines.iter().find(|l| l.2 == NO_BASES).unwrap();
@@ -715,7 +733,7 @@ mod tests {
         assert!(b.choosing && b.take_preview().is_none());
 
         click(&mut b, Click::PreviewNo);
-        let declined = layout_at(&b, 1024.0, 768.0, finished);
+        let declined = layout_at(&b, 1024.0, 768.0, finished, false);
         assert!(declined.lines.iter().any(|l| l.2 == NO_BASES));
         assert!(!declined
             .lines

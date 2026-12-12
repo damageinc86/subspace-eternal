@@ -9,8 +9,8 @@ const ROW_H: f32 = 12.0;
 const TOP: f32 = 28.0;
 /// The part of the window below the lists (export, prompt, message).
 const BOTTOM: f32 = 64.0;
-/// Each column's share of the width: name, arenas, packs.
-const SHARES: [f32; 3] = [0.27, 0.38, 0.35];
+const OVERWRITE_TEXT: &str =
+    "Crate name has not changed.  This will overwrite existing crate. Proceed?";
 /// Space between the pieces of a row.
 const GAP: f32 = 16.0;
 
@@ -18,6 +18,24 @@ const GAP: f32 = 16.0;
 struct Placed {
     rect: Rect,
     cell: Cell,
+}
+
+struct OverwriteDialog {
+    rect: Rect,
+    lines: Vec<String>,
+}
+
+impl OverwriteDialog {
+    fn buttons(&self) -> [(Rect, bool, &'static str); 2] {
+        confirmation_buttons(self.rect.x + 8.0, self.rect.y + self.rect.h - ROW_H - 8.0)
+    }
+}
+
+fn confirmation_buttons(x: f32, y: f32) -> [(Rect, bool, &'static str); 2] {
+    [
+        (Rect::new(x, y, 56.0, ROW_H), true, "[ Yes ]"),
+        (Rect::new(x + 72.0, y, 48.0, ROW_H), false, "[ No ]"),
+    ]
 }
 
 impl AddZone {
@@ -42,8 +60,12 @@ impl AddZone {
         if !self.building {
             return (8.0, inner.max(0.0));
         }
-        let x = 8.0 + SHARES[..c].iter().sum::<f32>() * inner;
-        (x.floor(), (SHARES[c] * inner).floor() - 8.0)
+        // Leave room for the Create Zone Crate heading and its New action.
+        let name = (inner * 0.27).max(200.0_f32.min(inner * 0.45));
+        let arenas = (inner - name) * (0.38 / 0.73);
+        let widths = [name, arenas, inner - name - arenas];
+        let x = 8.0 + widths[..c].iter().sum::<f32>();
+        (x.floor(), widths[c].floor() - 8.0)
     }
 
     /// The export button (window pixels).
@@ -62,15 +84,24 @@ impl AddZone {
     }
 
     fn delete_buttons(&self) -> [(Rect, bool, &'static str); 2] {
-        let y = self.size.1 - BOTTOM + 8.0 + ROW_H;
-        [
-            (Rect::new(8.0, y, 56.0, ROW_H), true, "[ Yes ]"),
-            (Rect::new(80.0, y, 48.0, ROW_H), false, "[ No ]"),
-        ]
+        confirmation_buttons(8.0, self.size.1 - BOTTOM + 8.0 + ROW_H)
+    }
+
+    fn overwrite_dialog(&self) -> OverwriteDialog {
+        let w = 440.0_f32.min(self.size.0 - 16.0);
+        let lines = ui::wrap_text(OVERWRITE_TEXT, BitmapFont::columns(w - 16.0));
+        let h = 28.0 + (lines.len() + 1) as f32 * ROW_H;
+        let rect = Rect::new(
+            ((self.size.0 - w) / 2.0).floor(),
+            ((self.size.1 - h) / 2.0).floor(),
+            w,
+            h,
+        );
+        OverwriteDialog { rect, lines }
     }
 
     /// Every piece of text in view, placed.
-    fn placed(&self) -> Vec<Placed> {
+    fn placed(&self, blink: bool) -> Vec<Placed> {
         let mut out = Vec::new();
         for c in 0..if self.building { 3 } else { 1 } {
             let (cx, cw) = self.column(c);
@@ -79,13 +110,25 @@ impl AddZone {
                 let mut x = cx;
                 for (i, cell) in row.iter().cloned().enumerate() {
                     // Keep the row action visible even on long names.
-                    let reserve = if c == 0 && i == 0 && row.len() == 2 {
-                        row[1].text.chars().count() as f32 * BitmapFont::W + GAP
+                    let reserve = if c == 0 && i == 0 {
+                        row[1..]
+                            .iter()
+                            .map(|action| BitmapFont::width(&action.text) + GAP)
+                            .sum()
                     } else {
                         0.0
                     };
-                    let room = ((cx + cw - x - reserve) / BitmapFont::W).floor().max(0.0) as usize;
-                    let text: String = cell.text.chars().take(room).collect();
+                    let room = BitmapFont::columns(cx + cw - x - reserve);
+                    let text: String = if cell.name_field {
+                        ui::input_tail(
+                            &cell.text,
+                            room,
+                            self.draft_open && self.prompt.is_none(),
+                            blink,
+                        )
+                    } else {
+                        cell.text.chars().take(room).collect()
+                    };
                     let w = text.chars().count() as f32 * BitmapFont::W;
                     out.push(Placed {
                         rect: Rect::new(x, y, w, ROW_H),
@@ -111,6 +154,14 @@ impl AddZone {
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let (ox, oy) = self.origin();
         let p = vec2(x - ox, y - oy);
+        if self.overwrite_prompt {
+            return self
+                .overwrite_dialog()
+                .buttons()
+                .into_iter()
+                .find(|(r, _, _)| r.contains(p))
+                .map(|(_, yes, _)| Hit::ConfirmOverwrite(yes));
+        }
         if self.delete_prompt.is_some() {
             return self
                 .delete_buttons()
@@ -118,10 +169,13 @@ impl AddZone {
                 .find(|(r, _, _)| r.contains(p))
                 .map(|(_, yes, _)| Hit::ConfirmDelete(yes));
         }
-        if self.building && self.export_rect().contains(p) && self.prompt.is_none() {
+        if self.prompt.is_some() {
+            return None;
+        }
+        if self.building && self.export_rect().contains(p) {
             return Some(Hit::Export);
         }
-        self.placed()
+        self.placed(false)
             .into_iter()
             .find(|pl| pl.cell.hit.is_some() && pl.rect.contains(p))
             .and_then(|pl| pl.cell.hit)
@@ -129,6 +183,9 @@ impl AddZone {
 
     /// The mouse wheel at screen point `x`: scroll the column under it.
     pub fn wheel_at(&mut self, x: f32, rows: i32) {
+        if self.overwrite_prompt {
+            return;
+        }
         let c = self.column_at(x - self.origin().0);
         self.wheel(c, rows);
     }
@@ -163,8 +220,10 @@ impl AddZone {
         fill(3.0, h - BOTTOM, w - 6.0, 1.0, line_c);
         let (mx, my) = crate::view::ui_mouse();
         let mouse = vec2(mx - ox, my - oy);
-        for p in self.placed() {
-            if p.cell.hit.is_some() && p.rect.contains(mouse) {
+        let blink = crate::ui::cursor_on();
+        for p in self.placed(blink) {
+            let selected = matches!(p.cell.hit, Some(Hit::Existing(i)) if self.selected == Some(i));
+            if selected || (p.cell.hit.is_some() && p.rect.contains(mouse)) {
                 fill(p.rect.x - 2.0, p.rect.y - 1.0, p.rect.w + 4.0, ROW_H, hl);
             }
             font.draw(&p.cell.text, ox + p.rect.x, oy + p.rect.y, p.cell.colour);
@@ -222,12 +281,22 @@ impl AddZone {
                     alpha,
                 );
             }
-            Some(p) => font.draw(
-                &format!("Zone file name: {p}_   (Enter saves, Esc cancels)"),
-                ox + b.x,
-                oy + b.y,
-                TextColour::Yellow,
-            ),
+            Some(p) => {
+                let label = "Zone file name: ";
+                let filename = ui::input_tail(p, room.saturating_sub(label.len()), true, blink);
+                font.draw(
+                    &format!("{label}{filename}"),
+                    ox + b.x,
+                    oy + b.y,
+                    TextColour::Yellow,
+                );
+                font.draw(
+                    "(Enter saves, Esc exits)",
+                    ox + b.x,
+                    oy + b.y + ROW_H,
+                    TextColour::White,
+                );
+            }
         }
         let (text, colour) = match &self.message {
             Some(m) => (m.clone(), TextColour::Yellow),
@@ -239,6 +308,37 @@ impl AddZone {
         };
         for (i, l) in crate::chat::wrap(&text, room).iter().take(2).enumerate() {
             font.draw(l, ox + 8.0, oy + b.y + ROW_H * (2 + i) as f32, colour);
+        }
+        if self.overwrite_prompt {
+            let dialog = self.overwrite_dialog();
+            let r = dialog.rect;
+            ui::tube_frame(
+                Rect::new(ox + r.x, oy + r.y, r.w, r.h),
+                Color::from_rgba(10, 25, 10, 255),
+            );
+            for (i, line) in dialog.lines.iter().enumerate() {
+                font.draw(
+                    line,
+                    ox + r.x + 8.0,
+                    oy + r.y + 8.0 + i as f32 * ROW_H,
+                    TextColour::Yellow,
+                );
+            }
+            for (r, yes, label) in dialog.buttons() {
+                if r.contains(mouse) {
+                    fill(r.x - 2.0, r.y - 1.0, r.w + 4.0, ROW_H, hl);
+                }
+                font.draw(
+                    label,
+                    ox + r.x,
+                    oy + r.y,
+                    if yes {
+                        TextColour::Red
+                    } else {
+                        TextColour::Yellow
+                    },
+                );
+            }
         }
     }
 }

@@ -199,7 +199,7 @@ impl ModeEditor {
                         l.chars().skip(n.saturating_sub(RIGHT_CHARS - 1)).collect()
                     };
                     let shown = if i == *at {
-                        format!("{tail}_")
+                        format!("{tail}{}", if cursor_on { "_" } else { " " })
                     } else {
                         fit(l, RIGHT_CHARS)
                     };
@@ -469,7 +469,7 @@ impl ModeEditor {
         fill(3.0, 21.0, W - 6.0, 1.0, line_c);
         fill(DIVIDER, 24.0, 1.0, 298.0 - 26.0, line_c);
         fill(3.0, 298.0, W - 6.0, 1.0, line_c);
-        let blink = (get_time() * 2.0) as i64 % 2 == 0;
+        let blink = crate::ui::cursor_on();
         for l in self.lines_with(blink) {
             if let Some(w) = l.highlight {
                 fill(l.x - 2.0, l.y - 1.0, w, ROW_H, hl);
