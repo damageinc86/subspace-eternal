@@ -35,7 +35,7 @@ const COLUMN_TITLES: [(&str, &str); 5] = [
 ];
 const BUILT_IN: &str = "Built-in";
 const PACK_ROWS: usize = 3;
-const PREVIEW_TOP: f32 = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+const PREVIEW_HEADING_GAP: f32 = 10.0;
 const CURRENT: &str = "[current]";
 
 /// What the hangar must do.
@@ -963,8 +963,13 @@ impl Picker {
         out
     }
 
+    fn preview_top(&self) -> f32 {
+        let pack_list_bottom = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+        (self.size.1 * 0.31).floor().max(pack_list_bottom) + PREVIEW_HEADING_GAP
+    }
+
     fn preview_visible(&self) -> usize {
-        (((self.list_bottom() - PREVIEW_TOP) / ROW_H).max(0.0) as usize)
+        (((self.list_bottom() - self.preview_top()) / ROW_H).max(0.0) as usize)
             .saturating_sub(1)
             .max(1)
     }
@@ -1432,7 +1437,7 @@ impl Picker {
                 if self.pack_prompt.is_some() {
                     return;
                 }
-                if y < PREVIEW_TOP {
+                if y < self.preview_top() {
                     let max = self.packs.len().saturating_sub(PACK_ROWS) as i64;
                     self.scroll[5] = (self.scroll[5] as i64 + rows as i64).clamp(0, max) as usize;
                 } else if let Some(col) = (0..5).rev().find(|&c| x >= self.col_geometry(c).0) {
@@ -1741,12 +1746,13 @@ impl Picker {
                     }
                 }
                 if let Some(d) = &self.draft {
+                    let preview_top = self.preview_top();
                     let visible = self.preview_visible();
                     for (col, &column) in ORDER.iter().take(SHARES.len()).enumerate() {
                         let (x, n) = self.col_geometry(col);
                         v.push(line(
                             x,
-                            PREVIEW_TOP,
+                            preview_top,
                             Self::column_title(col, n),
                             TextColour::Crimson,
                         ));
@@ -1770,7 +1776,7 @@ impl Picker {
                                 dim,
                                 ..line(
                                     x,
-                                    PREVIEW_TOP + (i - skip + 1) as f32 * ROW_H,
+                                    preview_top + (i - skip + 1) as f32 * ROW_H,
                                     text,
                                     if cursor.is_some_and(|h| Some(h) == hit) {
                                         TextColour::Yellow
@@ -1948,7 +1954,9 @@ impl Picker {
                         .as_ref()
                         .is_some_and(|d| d.picker.page == Page::Main) =>
             {
-                Some(PREVIEW_TOP - 1.0)
+                let rule_y = self.preview_top() - PREVIEW_HEADING_GAP;
+                fill(3.0, rule_y, w - 6.0, 1.0, line_c);
+                Some(rule_y + 1.0)
             }
             _ => None,
         };
@@ -2302,13 +2310,20 @@ mod tests {
         for (w, h) in [(640.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
             p.fit_screen(w, h);
             let (ww, wh) = p.size();
-            for l in p.lines() {
+            let lines = p.lines();
+            for l in &lines {
                 assert!(l.x + l.text.chars().count() as f32 * 8.0 <= ww, "{l:?}");
                 assert!(l.y + ROW_H <= wh - 58.0, "{l:?}");
             }
-            let rename = p
-                .lines()
-                .into_iter()
+            let mode = lines
+                .iter()
+                .find(|l| matches!(l.hit, Some(Hit::Mode(_))))
+                .unwrap();
+            let pack_list_bottom = TOP + (PACK_ROWS + 1) as f32 * ROW_H;
+            assert!(mode.y >= pack_list_bottom + 2.0 * ROW_H);
+            assert_eq!(p.hit_local(mode.x + 2.0, mode.y + 2.0), mode.hit);
+            let rename = lines
+                .iter()
                 .find(|l| l.hit == Some(Hit::RenamePack))
                 .unwrap();
             assert_eq!(
