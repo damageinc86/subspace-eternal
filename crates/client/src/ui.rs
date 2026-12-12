@@ -7,7 +7,7 @@
 //! gamepad's d-pad) move along the bar, opening each menu; PgUp/PgDn (d-pad
 //! up/down) choose a line and Enter (gamepad south) takes it. Q quits. While selectable: 1-8 pick a ship,
 //! A expands Arenas, Z Zones, H To Hangar ("Return to hangar?" with a red
-//! tick moved by PgUp/PgDn, Enter to confirm), O opens Options (the
+//! tick moved by Up/Down or PgUp/PgDn, Enter or click to confirm), O opens Options (the
 //! Settings window); Esc returns to Ships, or closes when Ships is already
 //! open. (Esc is the Menu key in Settings > Keys and can be changed.) Buttons also open by mouse click.
 //! Outside selectable mode the keyboard types into chat.
@@ -277,6 +277,19 @@ pub const CONFIRM_REMOVE: [&str; 2] = [
     "(.crate file remains in directory)",
 ];
 
+fn hangar_answers(area: Rect) -> [(bool, &'static str, Rect); 2] {
+    [(true, "Yes"), (false, "No")].map(|(yes, label)| {
+        let row = if yes { 2.0 } else { 3.0 };
+        let rect = Rect::new(
+            area.x + 7.0,
+            area.y + 6.0 + row * BitmapFont::H,
+            area.w - 14.0,
+            BitmapFont::H,
+        );
+        (yes, label, rect)
+    })
+}
+
 /// Zone-list lines that fit in the Zones frame (y 44 to 332 of its art).
 pub const ZONE_ROWS: usize = 24;
 
@@ -332,7 +345,7 @@ const SLOTS: [Slot; 5] = [
         label: "-= To Hangar =-",
         left: 300.0,
         width: 170.0,
-        popup_height: 111.0,
+        popup_height: 123.0,
     },
     // Owner, 2026-11-28: an Options item for the Settings window. It opens
     // the window rather than a pop-up. Same spacing as the others.
@@ -645,6 +658,21 @@ impl BarState {
         outside
     }
 
+    fn confirm_hangar(&mut self, yes: bool) -> Option<Action> {
+        self.open = None;
+        yes.then_some(Action::ReturnToHangar)
+    }
+
+    fn click_hangar_answer(&mut self, point: Vec2, hud_size: Vec2) -> Option<Action> {
+        let slot = slots(self.mode)
+            .iter()
+            .find(|slot| slot.menu == Menu::Hangar)?;
+        let (yes, _, _) = hangar_answers(self.popup_rect(slot, hud_size))
+            .into_iter()
+            .find(|(_, _, answer)| answer.contains(point))?;
+        self.confirm_hangar(yes)
+    }
+
     /// After an outside click closes Settings, only a bar button can take it.
     pub fn switch_from_options(&mut self, point: Vec2, hud_size: Vec2) -> Option<Action> {
         self.open = None;
@@ -773,10 +801,7 @@ impl BarState {
                     self.hangar_yes = false;
                 }
                 if k.enter {
-                    if self.hangar_yes {
-                        action = Some(Action::ReturnToHangar);
-                    }
-                    self.open = None;
+                    action = self.confirm_hangar(self.hangar_yes);
                 }
             }
             Some(Menu::Options) if k.enter => action = Some(Action::OpenSettings),
@@ -1010,6 +1035,8 @@ impl MenuBar {
                 action = self.state.click_button(slot.menu);
             } else if self.state.dismiss_popup_outside(p, hud_size) {
                 self.last_zone_click = None;
+            } else if self.open == Some(Menu::Hangar) {
+                action = self.state.click_hangar_answer(p, hud_size);
             } else if self.open == Some(Menu::Ships) {
                 // A click on a line takes it.
                 let r = self.popup_rect(&SLOTS[0]);
@@ -1285,8 +1312,8 @@ impl MenuBar {
             Menu::Hangar => {
                 self.font
                     .draw("Return to hangar?", tx, ty, TextColour::Green);
-                for (i, (answer, yes)) in [("Yes", true), ("No", false)].into_iter().enumerate() {
-                    let y = ty + (2 + i) as f32 * BitmapFont::H;
+                for (yes, answer, row) in hangar_answers(r) {
+                    let y = row.y;
                     self.font.draw(answer, tx + 14.0, y, TextColour::White);
                     if self.hangar_yes == yes {
                         // The roster's red selection tick (spectate.bm2, frame 0).
@@ -1303,9 +1330,15 @@ impl MenuBar {
                     }
                 }
                 self.font.draw(
-                    "PgUp/PgDn, Enter",
+                    "Up/Down or PgUp/PgDn",
                     tx,
                     ty + 5.0 * BitmapFont::H,
+                    TextColour::Green,
+                );
+                self.font.draw(
+                    "Click or Enter",
+                    tx,
+                    ty + 6.0 * BitmapFont::H,
                     TextColour::Green,
                 );
             }
@@ -1377,6 +1410,63 @@ pub fn tallfont() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_to_hangar_accepts_mouse_and_keyboard_answers() {
+        let mut bar = BarState::new(BarMode::Game);
+        let hud = vec2(1280.0, 720.0);
+        let popup = bar.popup_rect(&SLOTS[3], hud);
+        let [(_, _, yes), (_, _, no)] = hangar_answers(popup);
+        bar.open_menu(Menu::Hangar);
+        assert!(!bar.hangar_yes, "starts on No");
+        assert_eq!(
+            bar.click_hangar_answer(vec2(popup.x + 8.0, popup.y + 8.0), hud),
+            None
+        );
+        assert_eq!(bar.open, Some(Menu::Hangar));
+        assert_eq!(
+            bar.click_hangar_answer(yes.center(), hud),
+            Some(Action::ReturnToHangar)
+        );
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Hangar);
+        bar.keys(MenuKeys {
+            up: true,
+            ..Default::default()
+        });
+        assert!(bar.hangar_yes);
+        assert_eq!(bar.click_hangar_answer(no.center(), hud), None);
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Hangar);
+        bar.keys(MenuKeys {
+            up: true,
+            ..Default::default()
+        });
+        bar.keys(MenuKeys {
+            down: true,
+            ..Default::default()
+        });
+        assert!(!bar.hangar_yes);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                enter: true,
+                ..Default::default()
+            }),
+            None
+        );
+        assert_eq!(bar.open, None);
+        bar.open_menu(Menu::Hangar);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                up: true,
+                enter: true,
+                ..Default::default()
+            }),
+            Some(Action::ReturnToHangar)
+        );
+    }
 
     #[test]
     fn ships_popup_uses_the_arena_roster_for_all_rows() {

@@ -952,6 +952,12 @@ async fn main() {
             || graphics_pack.open;
         let pad = |b: options::PadButton| pad_pressed.contains(&b);
         let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
+        let hangar_prompt =
+            matches!(screen, Screen::Playing) && menu.open == Some(ui::Menu::Hangar);
+        if hangar_prompt {
+            input.forward &= !keyboard.down(options::Key::Code(KeyCode::Up));
+            input.backward &= !keyboard.down(options::Key::Code(KeyCode::Down));
+        }
         let menu_keys = ui::MenuKeys {
             menu: !settings_was_open
                 && (actions.pressed(A::Menu)
@@ -962,8 +968,12 @@ async fn main() {
                             .any(|b| pad_pressed.contains(b)))),
             left: key(KeyCode::Left) || pad(options::PadButton::DpadLeft),
             right: key(KeyCode::Right) || pad(options::PadButton::DpadRight),
-            up: key(KeyCode::PageUp) || pad(options::PadButton::DpadUp),
-            down: key(KeyCode::PageDown) || pad(options::PadButton::DpadDown),
+            up: key(KeyCode::PageUp)
+                || (hangar_prompt && key(KeyCode::Up))
+                || pad(options::PadButton::DpadUp),
+            down: key(KeyCode::PageDown)
+                || (hangar_prompt && key(KeyCode::Down))
+                || pad(options::PadButton::DpadDown),
             enter: key(KeyCode::Enter) || key(KeyCode::KpEnter) || pad(options::PadButton::South),
             back: pad(options::PadButton::East),
         };
