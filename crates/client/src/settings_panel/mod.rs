@@ -44,6 +44,8 @@ pub enum Prompt {
     Unsaved,
     /// A typed arena pack or settings name already exists.
     Overwrite,
+    /// Confirm saving an existing arena pack and all embedded copies.
+    SavePack,
 }
 
 /// A line of the section list.
@@ -90,6 +92,8 @@ pub struct Panel {
     pub lead: Option<(String, Vec<&'static str>)>,
     pub doc: ConfDoc,
     saved: ConfDoc,
+    /// Arena composition changes are also unsaved, even without value edits.
+    pub composition_dirty: bool,
     sections: Vec<String>,
     pub section: usize,
     pub search: String,
@@ -114,6 +118,7 @@ impl Panel {
             owner,
             lead: None,
             saved: doc.clone(),
+            composition_dirty: false,
             sections,
             doc,
             section: 0,
@@ -363,12 +368,13 @@ impl Panel {
     }
 
     pub fn dirty(&self) -> bool {
-        self.doc != self.saved
+        self.composition_dirty || self.doc != self.saved
     }
 
     /// The file now holds what is shown.
     pub fn mark_saved(&mut self) {
         self.saved = self.doc.clone();
+        self.composition_dirty = false;
     }
 
     /// The values that differ from the file: (section, key).
@@ -444,6 +450,10 @@ pub trait Host {
     fn changed(&mut self, game: &mut Game, section: &str, key: &str, old: &str, new: &str);
     /// Section `section` was chosen.
     fn section_chosen(&mut self, game: &mut Game, section: &str);
+    /// Only an existing arena pack needs the shared-crate save safeguard.
+    fn confirm_shared_save(&self) -> bool {
+        false
+    }
     fn save(&mut self) -> Result<(), String>;
     fn save_as(&mut self, name: &str) -> Result<(), String>;
     /// The player chose Save as: a name box for it is opening.
@@ -480,7 +490,12 @@ pub trait Host {
         self.panel_mut().revert_doc();
         game.load_settings(&self.panel().doc.text());
         self.reverted(game, &changed);
-        self.panel_mut().status = Some("Changes undone.".into());
+        let message = if self.panel().composition_dirty {
+            "Settings edits undone. The arena composition is still unsaved."
+        } else {
+            "Changes undone."
+        };
+        self.panel_mut().status = Some(message.into());
     }
 }
 

@@ -82,6 +82,7 @@ pub struct Existing {
     /// The file's name without `.crate`, as on disk.
     pub file: String,
     path: PathBuf,
+    packaged: bool,
     pub zone: Result<crate::zonecrate::ZoneCrate, String>,
 }
 
@@ -106,9 +107,11 @@ fn existing(base: &Path) -> Vec<Existing> {
             if builtins.crates.contains_key(&file.to_lowercase()) {
                 return None;
             }
+            let mut packaged = false;
             let zone = std::fs::read(&p)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| {
+                    packaged = crate::zonecrate::is_zip(&bytes);
                     if crate::zonecrate::is_zip(&bytes) {
                         crate::zonecrate::read_zone(&bytes)
                     } else {
@@ -118,6 +121,7 @@ fn existing(base: &Path) -> Vec<Existing> {
             Some(Existing {
                 file,
                 path: p,
+                packaged,
                 zone,
             })
         })
@@ -376,7 +380,7 @@ impl AddZone {
             return;
         };
         match &e.zone {
-            Ok(c) if c.arenas.is_empty() => {
+            Ok(_) if !e.packaged => {
                 // Never silently convert a legacy single-arena text crate.
                 self.message = Some(format!(
                     "{} is a legacy crate. It can be redeployed or deleted without conversion.",
