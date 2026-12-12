@@ -923,14 +923,19 @@ impl Picker {
             );
         }
         let (_, n) = self.col_geometry(col);
+        let mark_current = matches!(ORDER[col], Column::SetFolders | Column::Sets | Column::Maps);
         for item in &mut items {
-            if (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col)) {
-                // Preserve full names and marker, using extra physical rows when needed.
+            let saved =
+                (saved_hit.is_some() && item.2 == saved_hit) || item.2 == Some(Hit::Current(col));
+            if saved && mark_current {
+                // Keep the full name and marker for pack_rows to wrap if needed.
                 item.0 = format!("{} {CURRENT}", item.0.trim());
-                item.1 = TextColour::Yellow;
-                item.4 = false;
             } else {
                 item.0 = fit(&item.0, n);
+            }
+            if saved {
+                item.1 = TextColour::Yellow;
+                item.4 = false;
             }
         }
         items
@@ -1543,7 +1548,7 @@ impl Picker {
         match &self.page {
             Page::Name { .. } => "Type the new file's name, then Enter. Esc cancels.".into(),
             Page::Packs { .. } => {
-                "[current] marks the saved composition. Choose replacements or keep the current items; Yes opens the arena. Save pack to keep changes.".into()
+                "[current] marks the saved settings folder, settings file, and map. Choose replacements or keep the current items. Yes opens the arena. Save the pack to keep changes.".into()
             }
             Page::Main => match self.column {
                 Column::Modes => {
@@ -2264,8 +2269,11 @@ mod tests {
         )
         .unwrap();
         p.choose(Hit::OpenPack);
-        for col in 0..5 {
-            assert!(p.pack_items(col).iter().any(|r| r.0.contains(CURRENT)));
+        for (col, marked) in [false, true, true, false, true].into_iter().enumerate() {
+            assert_eq!(
+                p.pack_items(col).iter().any(|r| r.0.ends_with(CURRENT)),
+                marked
+            );
         }
         let unchanged = p.edited_start().unwrap();
         assert_eq!(unchanged.settings_text, original.settings_text);
