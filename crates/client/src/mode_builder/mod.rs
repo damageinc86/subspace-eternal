@@ -9,11 +9,13 @@ use crate::arena_builder::picker::SetRef;
 use crate::arena_builder::Start;
 use modes::bdscan::Scan;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The kinds of mode the builder makes.
 pub const KINDS: [&str; 1] = ["Base Duel"];
 
 const BASE_DUEL: usize = 0;
+const SCAN_ANIMATION_TIME: Duration = Duration::from_millis(650);
 
 /// The Game mode builder's window.
 pub struct ModeBuilder {
@@ -29,6 +31,7 @@ pub struct ModeBuilder {
     pub folder: usize,
     pub map: Option<usize>,
     pub scan: Option<Scan>,
+    scan_animation_started: Option<Instant>,
     pub preview_declined: bool,
     preview_requested: bool,
     pub status: Option<String>,
@@ -56,6 +59,7 @@ impl ModeBuilder {
             folder: 0,
             map: None,
             scan: None,
+            scan_animation_started: None,
             preview_declined: false,
             preview_requested: false,
             status: None,
@@ -132,6 +136,7 @@ impl ModeBuilder {
 
     fn clear_scan(&mut self) {
         self.scan = None;
+        self.scan_animation_started = None;
         self.preview_declined = false;
         self.preview_requested = false;
         self.saved = false;
@@ -167,6 +172,16 @@ impl ModeBuilder {
             crate::freeze_log::event(format_args!("mode builder scan warning: {w}"));
         }
         self.scan = Some(result);
+        self.scan_animation_started = Some(Instant::now());
+    }
+
+    fn scan_progress(&self, now: Instant) -> Option<f32> {
+        if !self.choosing {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.scan_animation_started?);
+        (elapsed < SCAN_ANIMATION_TIME)
+            .then(|| elapsed.as_secs_f32() / SCAN_ANIMATION_TIME.as_secs_f32())
     }
 
     pub fn request_preview(&mut self) {
@@ -205,6 +220,7 @@ impl ModeBuilder {
             ],
         };
         self.choosing = false;
+        self.scan_animation_started = None;
         Some(start)
     }
 

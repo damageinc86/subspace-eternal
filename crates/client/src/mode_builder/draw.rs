@@ -5,6 +5,7 @@
 use super::{ModeBuilder, KINDS, NO_BASES};
 use crate::ui::{fit_text, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
+use std::time::Instant;
 
 /// What a click on the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,22 +34,31 @@ pub enum Outcome {
     Exit,
 }
 
-const MAX_FOLDER_ROWS: usize = 6;
-const MAX_FILE_ROWS: usize = 14;
-const MAX_RESULT_ROWS: usize = 16;
 const X: f32 = 8.0;
 const Y: f32 = 70.0;
 /// The panel beside the map, and the three columns' width.
 const W: f32 = 330.0;
 const COL: f32 = 240.0;
 const PAD: f32 = 8.0;
+const SECTION_GAP: f32 = 20.0;
+const SCAN_BLOCK: f32 = 8.0;
+const SCAN_STEP: f32 = SCAN_BLOCK + 2.0;
 
 /// The window's lines: (x, y, text, colour, click).
 struct Line(f32, f32, String, TextColour, Option<Click>);
 
+struct ScanBar {
+    y: f32,
+    blocks: usize,
+    filled: usize,
+}
+
 struct Layout {
     lines: Vec<Line>,
     width: f32,
+    bottom: f32,
+    rules: Option<[f32; 2]>,
+    scan_bar: Option<ScanBar>,
     column_width: f32,
     lists: [(f32, f32, usize); 5],
     result_rows: usize,
@@ -97,14 +107,26 @@ fn list(
 /// The window's lines now, top to bottom, and where the lists sit (y and
 /// row count, `ModeBuilder::scroll` order) for the wheel.
 fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
+    layout_at(b, ui_width, ui_height, Instant::now())
+}
+
+fn layout_at(b: &ModeBuilder, ui_width: f32, ui_height: f32, now: Instant) -> Layout {
     let h = BitmapFont::H;
     let mut out = Vec::new();
     let mut lists = [(0.0, 0.0, 0); 5];
     let mut result_rows = 0;
+    let mut rules = None;
+    let mut scan_bar = None;
+    let progress = b.scan_progress(now);
     let available = (ui_width - X - PAD).max(0.0).floor();
     let col = ((available - 2.0 * PAD) / 3.0).floor().clamp(0.0, COL);
     let columns = BitmapFont::columns(available - 2.0 * PAD);
-    let preview_prompt = if b.choosing && b.scan.is_some() && !b.preview_declined && !b.leaving {
+    let preview_prompt = if b.choosing
+        && b.scan.is_some()
+        && progress.is_none()
+        && !b.preview_declined
+        && !b.leaving
+    {
         b.chosen().map(|map| {
             wrap_text(
                 &format!(
@@ -129,10 +151,12 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
     ));
     let mut y = top + h + 4.0;
     if b.choosing {
-        // Leave room for the preview question even before a map is selected.
-        let room = (((ui_height - Y - 80.0) / h) as usize).saturating_sub(3);
-        let folder_rows = (room.saturating_sub(5) / 3).clamp(1, MAX_FOLDER_ROWS);
-        let file_rows = room.saturating_sub(folder_rows + 5).clamp(1, MAX_FILE_ROWS);
+        // Set list capacity from the window height. Keep a quarter of the rows
+        // for the scan and its preview question, even before a map is selected.
+        let rows = ((ui_height - Y - 86.0 - 2.0 * SECTION_GAP) / h) as usize;
+        let list_rows = rows.saturating_sub((rows / 4).max(3));
+        let folder_rows = list_rows.div_ceil(3).max(1);
+        let file_rows = list_rows.saturating_sub(folder_rows).max(1);
         // Left: game modes. Middle: settings. Right: maps.
         let (c0, c1, c2) = (X + PAD, X + PAD + col, X + PAD + col * 2.0);
         for (x, label) in [
@@ -171,7 +195,9 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
             .collect();
         lists[0] = (c2, y, folder_rows);
         list(&mut out, c2, y, map_folders, b.scroll[0], folder_rows, col);
-        y += folder_rows as f32 * h + 6.0;
+        y += folder_rows as f32 * h;
+        let folder_rule = y + SECTION_GAP / 2.0;
+        y += SECTION_GAP;
         out.push(Line(
             c1,
             y,
@@ -201,7 +227,9 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
             .unwrap_or_default();
         lists[1] = (c2, y, file_rows);
         list(&mut out, c2, y, maps, b.scroll[1], file_rows, col);
-        y += file_rows as f32 * h + 8.0;
+        y += file_rows as f32 * h;
+        rules = Some([folder_rule, y + SECTION_GAP / 2.0]);
+        y += SECTION_GAP;
         out.push(Line(
             c2,
             y,
@@ -218,7 +246,21 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
         }
     };
     let status = b.status.as_ref().map(|s| wrap_text(s, columns));
-    if let Some(scan) = &b.scan {
+    if let Some(progress) = progress {
+        put(
+            &mut out,
+            &mut y,
+            "Scanning Base Duel regions...".into(),
+            TextColour::White,
+        );
+        let blocks = (((available.min(width) - 2.0 * PAD + 2.0) / SCAN_STEP) as usize).min(30);
+        scan_bar = Some(ScanBar {
+            y,
+            blocks,
+            filled: (blocks as f32 * progress).round() as usize,
+        });
+        y += h;
+    } else if let Some(scan) = &b.scan {
         if let (false, Some(m), Some(set)) =
             (b.choosing, b.chosen(), b.set.and_then(|i| b.sets.get(i)))
         {
@@ -268,7 +310,7 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
                 5
             };
         let room = ((ui_height - y - trailing_rows as f32 * h) / h) as usize;
-        let shown = room.clamp(1, MAX_RESULT_ROWS).min(result_rows);
+        let shown = room.max(1).min(result_rows);
         lists[2] = (X, y, shown);
         let scroll = b.scroll[2].min(result_rows.saturating_sub(shown));
         for (text, _) in &rows {
@@ -382,9 +424,17 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
         text.truncate(fit_text(text, X + available - PAD - *x).len());
         width = width.max(*x - X + BitmapFont::width(text) + PAD);
     }
+    let bottom = if b.choosing {
+        y.max(ui_height - 16.0 - PAD)
+    } else {
+        y
+    } + PAD;
     Layout {
         lines: out,
         width: width.min(available),
+        bottom,
+        rules,
+        scan_bar,
         column_width: col,
         lists,
         result_rows,
@@ -394,10 +444,43 @@ fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
 /// Draw the window.
 pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
     let layout = layout(b, crate::view::ui_w(), crate::view::ui_h());
-    let bottom = layout.lines.iter().map(|l| l.1).fold(Y, f32::max) + BitmapFont::H + PAD;
     let w = layout.width;
-    draw_rectangle(X, Y, w, bottom - Y, Color::new(0.0, 0.0, 0.0, 0.85));
-    draw_rectangle_lines(X, Y, w, bottom - Y, 1.0, Color::new(0.3, 0.6, 0.3, 1.0));
+    draw_rectangle(X, Y, w, layout.bottom - Y, Color::new(0.0, 0.0, 0.0, 0.85));
+    draw_rectangle_lines(
+        X,
+        Y,
+        w,
+        layout.bottom - Y,
+        1.0,
+        Color::new(0.3, 0.6, 0.3, 1.0),
+    );
+    if let Some(rules) = layout.rules {
+        for y in rules {
+            draw_rectangle(
+                X + PAD,
+                y,
+                (w - 2.0 * PAD).max(0.0),
+                1.0,
+                Color::from_rgba(132, 132, 132, 255),
+            );
+        }
+    }
+    if let Some(bar) = &layout.scan_bar {
+        for i in 0..bar.blocks {
+            let colour = if i < bar.filled {
+                GREEN
+            } else {
+                Color::from_rgba(20, 48, 20, 255)
+            };
+            draw_rectangle(
+                X + PAD + i as f32 * SCAN_STEP,
+                bar.y + 2.0,
+                SCAN_BLOCK,
+                SCAN_BLOCK,
+                colour,
+            );
+        }
+    }
     for Line(x, y, t, c, _) in &layout.lines {
         font.draw(t, *x, *y, *c);
     }
@@ -545,9 +628,28 @@ mod tests {
             Some(Click::Map(svs))
         );
         assert!(!initial.lines.iter().any(|l| l.4 == Some(Click::PreviewYes)));
+        let [folders_rule, files_rule] = initial.rules.unwrap();
+        assert!(initial.lists[0].2 > 6 && initial.lists[1].2 > 14);
+        assert!(folders_rule > initial.lists[0].1 && folders_rule < map.1);
+        assert!(files_rule > map.1);
 
         click(&mut b, Click::Map(svs));
-        let preview = layout(&b, 1024.0, 768.0);
+        let started = b.scan_animation_started.unwrap();
+        let duration = super::super::SCAN_ANIMATION_TIME;
+        let scanning = layout_at(&b, 1024.0, 768.0, started + duration / 2);
+        let bar = scanning.scan_bar.unwrap();
+        assert_eq!((bar.filled, bar.blocks), (15, 30));
+        assert!(bar.y > files_rule);
+        assert!(!scanning
+            .lines
+            .iter()
+            .any(|l| l.2 == NO_BASES || l.4 == Some(Click::PreviewYes)));
+        let finished = started + duration;
+        let preview = layout_at(&b, 1024.0, 768.0, finished);
+        assert!(preview.scan_bar.is_none());
+        let narrow = layout_at(&b, 360.0, 340.0, finished);
+        assert!(narrow.bottom <= 340.0);
+        assert!(narrow.lines.iter().any(|l| l.4 == Some(Click::PreviewYes)));
         let result = preview.lines.iter().find(|l| l.2 == NO_BASES).unwrap();
         let prompt = preview
             .lines
@@ -567,7 +669,7 @@ mod tests {
         assert!(b.choosing && b.take_preview().is_none());
 
         click(&mut b, Click::PreviewNo);
-        let declined = layout(&b, 1024.0, 768.0);
+        let declined = layout_at(&b, 1024.0, 768.0, finished);
         assert!(declined.lines.iter().any(|l| l.2 == NO_BASES));
         assert!(!declined
             .lines
