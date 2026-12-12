@@ -967,8 +967,13 @@ impl Picker {
         for (col, slot) in scroll.iter_mut().enumerate() {
             let rows = self.pack_rows(col);
             let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
-                d.picker.column_hits(ORDER[col]).get(d.picker.cursor[col]).copied()
-            } else { None };
+                d.picker
+                    .column_hits(ORDER[col])
+                    .get(d.picker.cursor[col])
+                    .copied()
+            } else {
+                None
+            };
             let chosen = |r: &Item| if cursor.is_some() { r.2 == cursor } else { r.3 };
             if let Some(first) = rows.iter().position(chosen) {
                 let last = rows.iter().rposition(chosen).unwrap_or(first);
@@ -1021,11 +1026,15 @@ impl Picker {
                 p.choose(Hit::Mode(c[0]));
             }
             1 => {
-                if p.set_folder != c[1] { p.set = None; }
+                if p.set_folder != c[1] {
+                    p.set = None;
+                }
                 p.choose(Hit::SetFolder(c[1]));
             }
             2 => {
-                if p.set_folder != c[1] { p.set = None; }
+                if p.set_folder != c[1] {
+                    p.set = None;
+                }
                 p.choose(Hit::SetFolder(c[1]));
                 p.choose(Hit::Set(c[2]));
             }
@@ -1346,7 +1355,9 @@ impl Picker {
                         let yes = d.picker.cursor[5] == 0;
                         return self.choose(Hit::Choice(usize::from(!yes)));
                     }
-                    if d.picker.column == Column::Buttons && matches!(key, EditorKey::Left | EditorKey::Right) {
+                    if d.picker.column == Column::Buttons
+                        && matches!(key, EditorKey::Left | EditorKey::Right)
+                    {
                         d.picker.cursor[5] = 1 - d.picker.cursor[5].min(1);
                     } else {
                         let previous_folder = d.picker.set_folder;
@@ -1720,7 +1731,10 @@ impl Picker {
                         let (x, n) = self.col_geometry(col);
                         v.push(line(x, PREVIEW_TOP, fit(title, n), TextColour::Crimson));
                         let cursor = if !self.pack_list_focus && d.picker.column == ORDER[col] {
-                            d.picker.column_hits(ORDER[col]).get(d.picker.cursor[col]).copied()
+                            d.picker
+                                .column_hits(ORDER[col])
+                                .get(d.picker.cursor[col])
+                                .copied()
                         } else {
                             None
                         };
@@ -1730,7 +1744,8 @@ impl Picker {
                             rows.into_iter().enumerate().skip(skip).take(visible)
                         {
                             v.push(Line {
-                                highlight: (chosen || cursor.is_some_and(|h| Some(h) == hit)).then_some(n as f32 * 8.0 + 4.0),
+                                highlight: (chosen || cursor.is_some_and(|h| Some(h) == hit))
+                                    .then_some(n as f32 * 8.0 + 4.0),
                                 hit,
                                 dim,
                                 ..line(
