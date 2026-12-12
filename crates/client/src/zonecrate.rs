@@ -136,7 +136,7 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
     if c.name.is_empty() {
         return Err("zone.txt has no \"name = ...\" line".into());
     }
-    if c.arenas.is_empty() {
+    if c.arenas.is_empty() && !c.extra.iter().any(|(k, v)| k == "empty" && v == "1") {
         return Err("zone.txt names no main arena".into());
     }
     Ok(c)
@@ -246,6 +246,9 @@ pub fn with_mode(text: &str, mode: &str) -> Option<String> {
 /// Whether the crate can be entered with this library: every piece there
 /// and readable, and a turf mode only on a map with flags.
 pub fn check(c: &ZoneCrate, lib: &Library) -> Result<(), String> {
+    if c.arenas.is_empty() && c.extra.iter().any(|(k, v)| k == "empty" && v == "1") {
+        return Err("This zone has no main arena. Edit its crate to add one.".into());
+    }
     if !c.arenas.is_empty() {
         for a in &c.arenas {
             let why = match &a.source {

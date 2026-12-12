@@ -977,6 +977,13 @@ async fn main() {
                     if let Some(p) = &mut arena_picker {
                         match arena_picker_input(p, &keyboard) {
                             Some(arena_builder::picker::PickerResult::Close) => arena_picker = None,
+                            Some(arena_builder::picker::PickerResult::LibraryChanged) => {
+                                library = library::Library::load().0;
+                                zones = zone_crates(&library);
+                                zone_index = zone_index_of(&zones, &game, zone_index);
+                                menu.state.zones = zone_entries(&zones);
+                                menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                            }
                             Some(arena_builder::picker::PickerResult::Launch(start)) => {
                                 arena_picker = None;
                                 freeze_log::event(format_args!(
