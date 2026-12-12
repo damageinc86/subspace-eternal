@@ -1517,11 +1517,13 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
 
 ## Per-arena extended graphics pilot
 
-After a successful Base Duel scan, **Edit Graphics...** appears before
-the question about entering the arena. It opens a folder and PNG picker
-rooted at `extended graphics` beside the game. **Use in this arena**
-assigns the highlighted file and **Remove from this arena** clears the
-choice. The builder remembers the choice by map folder and filename.
+After a successful Base Duel scan, **Edit Extended Graphics** appears
+before the question about entering the arena. It opens a folder and PNG
+picker rooted at `extended graphics` beside the game. Selecting an image
+previews it and reveals the assignments offered by the current game mode.
+Base Duel offers **Assign to Warp-In**. The editor displays the current
+binding with **Clear Warp-In** and remembers the choice by map folder
+and filename.
 
 The pilot previews `deva/deva base duel warp in.png` as eight 48-pixel
 frames and loops it below ships at the warp-in points the scan found.

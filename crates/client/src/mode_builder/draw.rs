@@ -2,6 +2,7 @@
 //! game (the map flies beside it), with clickable lines and lists that the
 //! mouse wheel scrolls.
 
+use super::graphics::{Assignment, Browser};
 use super::{ModeBuilder, KINDS, NO_BASES};
 use crate::ui::{fit_text, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
@@ -21,8 +22,8 @@ pub enum Click {
     EditGraphics,
     GraphicsFolder(usize),
     GraphicsFile(usize),
-    ApplyGraphic,
-    RemoveGraphic,
+    AssignGraphic(Assignment),
+    ClearAssignment(Assignment),
     CloseGraphics,
     Save,
     Exit,
@@ -165,13 +166,8 @@ fn layout_at(
         None
     };
     let prompt_rows = preview_prompt.as_ref().map_or(0, |rows| rows.len() + 1);
-    let graphics_controls =
-        b.choosing && progress.is_none() && !b.leaving && !b.warp_in_tiles.is_empty();
-    let graphics_height = if graphics_controls {
-        2.0 * h + 4.0
-    } else {
-        0.0
-    };
+    let graphics_controls = b.can_edit_graphics() && progress.is_none() && !b.leaving;
+    let graphics_height = if graphics_controls { h + 4.0 } else { 0.0 };
     let status = b.status.as_ref().map(|s| wrap_text(s, columns));
     let status_height = status
         .as_ref()
@@ -378,22 +374,10 @@ fn layout_at(
         y += 4.0;
     }
     if graphics_controls {
-        let name = b
-            .warp_in_asset
-            .as_ref()
-            .map_or("None", super::warp_in::Asset::name);
         out.push(Line(
             X + PAD,
             y,
-            format!("Warp-In: {name}"),
-            TextColour::White,
-            None,
-        ));
-        y += h;
-        out.push(Line(
-            X + PAD,
-            y,
-            "[ Edit Graphics... ]".into(),
+            "[ Edit Extended Graphics ]".into(),
             TextColour::Yellow,
             Some(Click::EditGraphics),
         ));
@@ -540,12 +524,7 @@ fn layout_at(
     }
 }
 
-fn graphics_layout(
-    b: &ModeBuilder,
-    browser: &super::warp_in::Browser,
-    ui_width: f32,
-    ui_height: f32,
-) -> Layout {
+fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height: f32) -> Layout {
     let h = BitmapFont::H;
     let width = (ui_width - X - PAD).clamp(0.0, 3.0 * COL + 2.0 * PAD);
     let col = (width - 2.0 * PAD).max(0.0) / 2.0;
@@ -556,15 +535,23 @@ fn graphics_layout(
         .as_ref()
         .map(|s| wrap_text(s, cols))
         .unwrap_or_default();
+    let assignments = b.graphics_assignments();
+    let assigned_count = assignments
+        .iter()
+        .filter(|&&slot| b.assigned_graphic(slot).is_some())
+        .count();
+    let selected = browser.selected_file().is_some();
+    let footer_rows =
+        10 + status.len() + 2 * assigned_count + if selected { assignments.len() } else { 0 };
     let shown = (((ui_height - Y - 2.0 * PAD) / h) as usize)
-        .saturating_sub(12 + status.len())
+        .saturating_sub(footer_rows)
         .clamp(1, 12);
     let title_y = Y + PAD;
     let mut lines = vec![
         Line(
             left,
             title_y,
-            "Arena Graphics / Warp-In".into(),
+            "Extended Graphics".into(),
             TextColour::Yellow,
             None,
         ),
@@ -630,42 +617,79 @@ fn graphics_layout(
         }
     }
     let mut y = top + shown as f32 * h + PAD;
-    let detail = if browser.folders.is_empty() {
-        "Add a subfolder and PNG under extended graphics.".into()
-    } else {
-        format!("{} warp-in points / Below Ships", b.warp_in_tiles.len())
-    };
-    for line in wrap_text(&detail, cols) {
-        lines.push(Line(left, y, line, TextColour::White, None));
-        y += h;
-    }
-    let graphic_preview = (browser.preview.is_some() && col >= 48.0).then_some((right, y));
-    for (label, action, enabled) in [
-        (
-            "[ Use in this arena ]",
-            Click::ApplyGraphic,
-            browser.preview.is_some(),
-        ),
-        (
-            "[ Remove from this arena ]",
-            Click::RemoveGraphic,
-            b.warp_in_asset.is_some(),
-        ),
-        ("[ Back ]", Click::CloseGraphics, true),
-    ] {
+    let graphic_preview = browser
+        .preview
+        .as_ref()
+        .map(|_| (X + width - PAD - 48.0, y));
+    let text_width = width - 2.0 * PAD - if graphic_preview.is_some() { 56.0 } else { 0.0 };
+    let mut push = |text: String, colour, action| {
         lines.push(Line(
             left,
             y,
-            label.into(),
-            if enabled {
-                TextColour::Yellow
-            } else {
-                TextColour::Blue
-            },
-            enabled.then_some(action),
+            fit_text(&text, text_width).into(),
+            colour,
+            action,
         ));
         y += h;
+    };
+    if browser.folders.is_empty() {
+        push(
+            "Add a subfolder and PNG under extended graphics.".into(),
+            TextColour::White,
+            None,
+        );
+    } else if selected {
+        push(
+            format!("{} assignments", KINDS[b.kind]),
+            TextColour::White,
+            None,
+        );
+        for &assignment in assignments {
+            let available = b.assignment_available(assignment) && browser.preview.is_some();
+            push(
+                format!("[ Assign to {} ]", assignment.label()),
+                if available {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Blue
+                },
+                available.then_some(Click::AssignGraphic(assignment)),
+            );
+        }
+        if assignments.contains(&Assignment::WarpIn) {
+            let info = if b.assignment_available(Assignment::WarpIn) {
+                format!("{} warp-in points / Below Ships", b.warp_in_tiles.len())
+            } else {
+                "No warp-in points found on this map.".into()
+            };
+            push(info, TextColour::White, None);
+        }
+    } else {
+        push(
+            "Select a PNG to see its assignments.".into(),
+            TextColour::White,
+            None,
+        );
     }
+    for &assignment in assignments {
+        if let Some(asset) = b.assigned_graphic(assignment) {
+            push(
+                format!("{}: {}", assignment.label(), asset.name()),
+                TextColour::Green,
+                None,
+            );
+            push(
+                format!("[ Clear {} ]", assignment.label()),
+                TextColour::Yellow,
+                Some(Click::ClearAssignment(assignment)),
+            );
+        }
+    }
+    push(
+        "[ Back ]".into(),
+        TextColour::Yellow,
+        Some(Click::CloseGraphics),
+    );
     if let Some((_, preview_y)) = graphic_preview {
         y = y.max(preview_y + 48.0);
     }
@@ -852,8 +876,8 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
                 b.preview_graphic();
             }
         }
-        Click::ApplyGraphic => b.apply_graphic(),
-        Click::RemoveGraphic => b.remove_graphic(),
+        Click::AssignGraphic(assignment) => b.assign_graphic(assignment),
+        Click::ClearAssignment(assignment) => b.clear_assignment(assignment),
         Click::CloseGraphics => b.close_graphics(),
         Click::Save => match &b.scan {
             Some(s) if !s.bases.is_empty() => b.naming = Some(b.default_name()),
@@ -953,12 +977,46 @@ mod tests {
                 .find(|l| l.4 == Some(Click::PreviewYes))
                 .unwrap();
             assert!(result.1 < edit.1 && edit.1 < launch.1);
+            assert_eq!(edit.2, "[ Edit Extended Graphics ]");
+            assert!(!preview.lines.iter().any(|l| l.2.starts_with("Warp-In:")));
             assert_eq!(
                 preview.hit((edit.0 + 4.0, edit.1 + 4.0)),
                 Some(Click::EditGraphics)
             );
             assert!(preview.bottom <= height);
         }
+    }
+
+    #[test]
+    fn extended_graphics_shows_mode_assignments_after_a_file_is_selected() {
+        let mut b = builder();
+        let map = &mut b.folders[0].maps[0];
+        map.bytes = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
+        b.choose_map(0, 0);
+        b.open_graphics();
+        let browser = b.graphics.as_mut().unwrap();
+        browser.folders.push(super::super::graphics::Folder {
+            name: "deva".into(),
+            files: vec!["deva base duel warp in.png".into()],
+        });
+        let before = layout(&b, 360.0, 340.0);
+        assert!(!before.lines.iter().any(|l| l.2.contains("Assign to")));
+        let browser = b.graphics.as_mut().unwrap();
+        browser.folder = Some(0);
+        browser.file = Some(0);
+        let selected = layout(&b, 360.0, 340.0);
+        let labels: Vec<_> = selected
+            .lines
+            .iter()
+            .filter(|l| l.2.contains("Assign to"))
+            .collect();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].2, "[ Assign to Warp-In ]");
+        assert!(
+            labels[0].4.is_none(),
+            "an image must load before assignment"
+        );
+        assert!(selected.bottom <= 340.0);
     }
 
     #[test]

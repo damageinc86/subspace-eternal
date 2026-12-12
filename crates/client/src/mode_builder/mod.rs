@@ -3,7 +3,7 @@
 //! fly the map with the mode running, and save the mode for that map.
 
 pub mod draw;
-mod warp_in;
+pub(crate) mod graphics;
 
 use crate::arena_builder::maps::{self, MapFolder};
 use crate::arena_builder::picker::SetRef;
@@ -22,10 +22,10 @@ const SCAN_ANIMATION_TIME: Duration = Duration::from_millis(650);
 /// The Game mode builder's window.
 pub struct ModeBuilder {
     base: PathBuf,
-    graphics: Option<warp_in::Browser>,
-    warp_in_asset: Option<warp_in::Asset>,
+    graphics: Option<graphics::Browser>,
+    warp_in_asset: Option<graphics::Asset>,
     warp_in_tiles: BTreeSet<(i64, i64)>,
-    warp_in_graphic: Option<warp_in::Graphic>,
+    warp_in_graphic: Option<graphics::Graphic>,
     pub kind: usize,
     /// Settings files (Built-in, then `conf\` folders), as the arena
     /// builder lists them; the chosen one is in force while flying.
@@ -191,7 +191,7 @@ impl ModeBuilder {
         self.warp_in_asset = self
             .warp_in_choice_path()
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|choice| warp_in::Asset::from_choice(&choice));
+            .and_then(|choice| graphics::Asset::from_choice(&choice));
         self.scan = Some(result);
         self.scan_animation_started = Some(Instant::now());
     }
@@ -207,9 +207,32 @@ impl ModeBuilder {
         Some(folder.join(format!("{}.warp-in", entry.file)))
     }
 
+    fn graphics_assignments(&self) -> &'static [graphics::Assignment] {
+        match self.kind {
+            BASE_DUEL => &[graphics::Assignment::WarpIn],
+            _ => &[],
+        }
+    }
+
+    fn can_edit_graphics(&self) -> bool {
+        self.choosing && self.scan.is_some() && !self.graphics_assignments().is_empty()
+    }
+
+    fn assignment_available(&self, assignment: graphics::Assignment) -> bool {
+        match assignment {
+            graphics::Assignment::WarpIn => !self.warp_in_tiles.is_empty(),
+        }
+    }
+
+    fn assigned_graphic(&self, assignment: graphics::Assignment) -> Option<&graphics::Asset> {
+        match assignment {
+            graphics::Assignment::WarpIn => self.warp_in_asset.as_ref(),
+        }
+    }
+
     fn open_graphics(&mut self) {
-        if self.choosing && !self.warp_in_tiles.is_empty() {
-            self.graphics = Some(warp_in::Browser::new(
+        if self.can_edit_graphics() {
+            self.graphics = Some(graphics::Browser::new(
                 &self.base,
                 self.warp_in_asset.as_ref(),
             ));
@@ -229,14 +252,14 @@ impl ModeBuilder {
         browser.preview = None;
         self.status = None;
         if let Some(asset) = browser.selected() {
-            match warp_in::Graphic::load(&self.base, &asset) {
+            match graphics::Graphic::load(&self.base, &asset) {
                 Ok(graphic) => browser.preview = Some(graphic),
                 Err(error) => self.status = Some(error),
             }
         }
     }
 
-    fn set_warp_in_choice(&mut self, selected: Option<warp_in::Asset>) -> Result<(), String> {
+    fn set_warp_in_choice(&mut self, selected: Option<graphics::Asset>) -> Result<(), String> {
         let path = self.warp_in_choice_path().ok_or("Choose a map first.")?;
         if let Some(asset) = &selected {
             let folder = path.parent().ok_or("The map has no graphics folder.")?;
@@ -252,7 +275,7 @@ impl ModeBuilder {
             "mode builder warp-in graphic: {} ({}, {} warp-in points)",
             selected
                 .as_ref()
-                .map_or_else(|| "removed".into(), warp_in::Asset::choice),
+                .map_or_else(|| "removed".into(), graphics::Asset::choice),
             self.chosen().map_or("", |map| map.file.as_str()),
             self.warp_in_tiles.len(),
         ));
@@ -261,24 +284,27 @@ impl ModeBuilder {
         Ok(())
     }
 
-    fn apply_graphic(&mut self) {
+    fn assign_graphic(&mut self, assignment: graphics::Assignment) {
+        if !self.graphics_assignments().contains(&assignment)
+            || !self.assignment_available(assignment)
+        {
+            return;
+        }
         let Some(browser) = &self.graphics else {
             return;
         };
         let Some(asset) = browser.selected().filter(|_| browser.preview.is_some()) else {
             return;
         };
-        match self.set_warp_in_choice(Some(asset)) {
-            Ok(()) => self.close_graphics(),
-            Err(error) => self.status = Some(error),
-        }
+        self.status = match assignment {
+            graphics::Assignment::WarpIn => self.set_warp_in_choice(Some(asset)).err(),
+        };
     }
 
-    fn remove_graphic(&mut self) {
-        match self.set_warp_in_choice(None) {
-            Ok(()) => self.close_graphics(),
-            Err(error) => self.status = Some(error),
-        }
+    fn clear_assignment(&mut self, assignment: graphics::Assignment) {
+        self.status = match assignment {
+            graphics::Assignment::WarpIn => self.set_warp_in_choice(None).err(),
+        };
     }
 
     pub fn draw_world_graphics(&self, cam: (f32, f32), tick: u64) {
@@ -309,7 +335,7 @@ impl ModeBuilder {
             self.warp_in_graphic = None;
             self.status = None;
             if let Some(asset) = &self.warp_in_asset {
-                match warp_in::Graphic::load(&self.base, asset) {
+                match graphics::Graphic::load(&self.base, asset) {
                     Ok(graphic) => self.warp_in_graphic = Some(graphic),
                     Err(error) => {
                         crate::freeze_log::event(format_args!(
@@ -438,13 +464,13 @@ mod tests {
         std::fs::write(root.join("another folder/notes.txt"), []).unwrap();
         std::fs::write(root.join("zeta/alternate.png"), []).unwrap();
 
-        let asset = warp_in::Asset::from_choice("another folder/warp.PNG").unwrap();
-        let browser = warp_in::Browser::new(&d, Some(&asset));
+        let asset = graphics::Asset::from_choice("another folder/warp.PNG").unwrap();
+        let browser = graphics::Browser::new(&d, Some(&asset));
         assert_eq!(browser.folders[0].name, "another folder");
         assert_eq!(browser.folders[1].name, "zeta");
         assert_eq!(browser.current_folder().unwrap().files, ["warp.PNG"]);
         assert_eq!(browser.selected().as_ref(), Some(&asset));
-        assert!(warp_in::Asset::from_choice("../warp.PNG").is_none());
+        assert!(graphics::Asset::from_choice("../warp.PNG").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -455,7 +481,7 @@ mod tests {
         let mut builder = ModeBuilder::new(&d);
         pick(&mut builder, "bd", "bdeg");
         assert_eq!(builder.warp_in_tiles.len(), 96);
-        let asset = warp_in::Asset::from_choice("another folder/my graphic.PNG").unwrap();
+        let asset = graphics::Asset::from_choice("another folder/my graphic.PNG").unwrap();
         builder.set_warp_in_choice(Some(asset.clone())).unwrap();
         assert_eq!(builder.warp_in_asset.as_ref(), Some(&asset));
         pick(&mut builder, "bd", "other");

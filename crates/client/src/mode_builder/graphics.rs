@@ -1,4 +1,4 @@
-//! Per-map graphics for the Base Duel flying test.
+//! Extended graphics files and their previews in the Game mode builder.
 
 use crate::art::{self, Sheet};
 use macroquad::prelude::*;
@@ -8,6 +8,19 @@ use std::path::{Path, PathBuf};
 const ROOT: &str = "extended graphics";
 // Eight frames, held for 80 ms each. The source sheet has no timing.
 const LOOP_TICKS: u32 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assignment {
+    WarpIn,
+}
+
+impl Assignment {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::WarpIn => "Warp-In",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Asset {
@@ -123,11 +136,17 @@ impl Browser {
         self.folders.get(self.folder?)
     }
 
+    pub fn selected_file(&self) -> Option<&str> {
+        self.current_folder()?
+            .files
+            .get(self.file?)
+            .map(String::as_str)
+    }
+
     pub fn selected(&self) -> Option<Asset> {
-        let folder = self.current_folder()?;
         Some(Asset {
-            folder: folder.name.clone(),
-            file: folder.files.get(self.file?)?.clone(),
+            folder: self.current_folder()?.name.clone(),
+            file: self.selected_file()?.to_owned(),
         })
     }
 }

@@ -1228,3 +1228,8 @@ Open questions:
 - The Windows test package includes the supplied Deva sheet as a transparent
   PNG. The artwork stays with the test package. Zone themes and exporting
   graphics with arena packs are follow-up work.
+
+- After the first Windows test, the owner asked to start with a general
+  **Edit Extended Graphics** button. The picker now shows the current
+  game mode's assignments after the user selects an image. Base Duel
+  offers Warp-In in this phase.
