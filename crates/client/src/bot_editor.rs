@@ -1,4 +1,4 @@
-//! The Workshop's Bot Editor (hangar > Workshop > Bot editor): the library
+//! Engineering's Bot set editor (hangar > Engineering > Bot set editor): the library
 //! of bot sets. Sets aren't tied to any zone or arena; Zone Admin loads
 //! them into an arena in game.
 //!
@@ -650,7 +650,7 @@ impl BotEditor {
         let hl = Color::from_rgba(24, 57, 16, 255);
         fill(3.0, 3.0, W, H, BLACK);
         ui::tube_frame(Rect::new(ox, oy, W, H), Color::from_rgba(10, 25, 10, 255));
-        let title = "-= Engineering: Bot Editor =-";
+        let title = "-= Engineering: Bot set editor =-";
         text(
             title,
             ((W - title.len() as f32 * 8.0) / 2.0).floor(),

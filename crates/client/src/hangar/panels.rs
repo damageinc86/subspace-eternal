@@ -14,7 +14,7 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Arena builder",
             "Game mode builder",
             "Game mode editor",
-            "Bot editor",
+            "Bot set editor",
             "Map editor",
             "Tileset editor",
             "Pictures and objects",
@@ -54,7 +54,7 @@ pub enum PanelResult {
     Stay,
     Close,
     QuitGame,
-    /// Workshop > Bot editor was chosen.
+    /// Engineering > Bot set editor was chosen.
     OpenBotEditor,
     /// Engineering > Ship settings editor was chosen.
     OpenShipSettings,
@@ -310,7 +310,7 @@ mod tests {
                 "Arena builder",
                 "Game mode builder",
                 "Game mode editor",
-                "Bot editor"
+                "Bot set editor"
             ]
         );
         let mut p = Panel::station(0);
@@ -385,7 +385,7 @@ mod tests {
         );
         assert_eq!(station_entries(0)[2], "Game mode builder");
         assert_eq!(station_entries(0)[3], "Game mode editor");
-        assert_eq!(station_entries(0)[4], "Bot editor");
+        assert_eq!(station_entries(0)[4], "Bot set editor");
         assert_eq!(station_entries(0)[5], "Map editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
