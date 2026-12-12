@@ -837,24 +837,34 @@ impl Picker {
     }
 
     fn pack_ready(&self) -> bool {
-        let Some(d) = &self.draft else { return false };
-        if d.picker.ready() { return true; }
-        // A previously saved incompatible pack can still be opened to repair
-        // its arena settings. Do not permit new incompatible combinations.
-        self.edited_start().zip(self.preview.as_ref()).is_some_and(|(s, original)| {
-            s.mode_name == original.mode_name && s.mode_text == original.mode_text
-                && s.settings_name == original.settings_name && s.settings_text == original.settings_text
-                && s.map_name == original.map_name && s.map == original.map
-        })
+        let Some(d) = &self.draft else {
+            return false;
+        };
+        let p = &d.picker;
+        if p.ready() {
+            return true;
+        }
+        // Existing incompatible packs can be opened to repair their arena
+        // settings, but don't allow new incompatible combinations.
+        p.mode == d.current[0]
+            && p.set == Some(d.current[2])
+            && p.folder == d.current[3]
+            && p.map.is_some_and(|i| {
+                p.maps()
+                    .get(i)
+                    .is_some_and(|m| std::ptr::eq(*m, &p.folders[d.current[3]].maps[d.current[4]]))
+            })
     }
 
     fn pack_question_rows(&self) -> Vec<String> {
         let question = if self.pack_ready() {
             let d = self.draft.as_ref().expect("ready pack");
-            let start = self.edited_start().expect("ready composition");
+            let p = &d.picker;
+            let set = &p.sets[p.set.expect("ready settings")];
+            let map = p.maps()[p.map.expect("ready map")];
             format!(
                 "[ Edit the arena-specific portion of {} settings file with {} game mode, in the {} map? ]",
-                start.settings_name, d.picker.modes[d.picker.mode].name, start.map_name
+                set.file_name, p.modes[p.mode].name, map.file
             )
         } else {
             EDIT_WAIT.to_owned()
