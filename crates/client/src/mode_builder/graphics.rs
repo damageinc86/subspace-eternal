@@ -1,26 +1,16 @@
-//! Extended graphics files and their previews in the Game mode builder.
+//! Extended graphics files and their previews in the arena graphics editor.
 
 use crate::art::{self, Sheet};
 use macroquad::prelude::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const ROOT: &str = "extended graphics";
 // Eight frames, held for 80 ms each. The source sheet has no timing.
 const LOOP_TICKS: u32 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Assignment {
-    WarpIn,
-}
-
-impl Assignment {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::WarpIn => "Warp-In",
-        }
-    }
-}
+pub use modes::baseduel::GraphicSlot as Assignment;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Asset {
@@ -48,6 +38,10 @@ impl Asset {
             .unwrap_or(&self.file)
     }
 
+    pub fn uses_digits(&self) -> bool {
+        is_digit_sheet(&self.file)
+    }
+
     fn path(&self, base: &Path) -> PathBuf {
         base.join(ROOT).join(&self.folder).join(&self.file)
     }
@@ -59,6 +53,10 @@ fn valid_name(name: &str) -> bool {
         && name != ".."
         && !name.contains(['/', '\\', ':'])
         && !name.chars().any(char::is_control)
+}
+
+pub(super) fn is_digit_sheet(file: &str) -> bool {
+    file.to_ascii_lowercase().ends_with(".digits.png")
 }
 
 fn is_png(name: &str) -> bool {
@@ -109,7 +107,9 @@ pub(super) struct Browser {
     pub folder: Option<usize>,
     pub file: Option<usize>,
     pub scroll: [usize; 2],
+    pub confirm_clear: bool,
     pub preview: Option<Graphic>,
+    pub countdown_preview: Option<(u32, Instant)>,
 }
 
 impl Browser {
@@ -128,7 +128,9 @@ impl Browser {
             folder,
             file,
             scroll: [0; 2],
+            confirm_clear: false,
             preview: None,
+            countdown_preview: None,
         }
     }
 
@@ -163,7 +165,15 @@ impl Graphic {
             .ok_or_else(|| format!("Couldn't load {} as a PNG (4096 px max).", asset.choice()))?;
         // The pilot's 192 x 96 sheet has eight 48 x 48 frames. Other
         // dimensions are shown as a single image.
-        let (columns, rows) = if (image.width, image.height) == (192, 96) {
+        let (columns, rows) = if asset.uses_digits() {
+            if image.width < 10 || !image.width.is_multiple_of(10) {
+                return Err(format!(
+                    "{} needs ten equal digit cells, 0 through 9.",
+                    asset.name()
+                ));
+            }
+            (10, 1)
+        } else if (image.width, image.height) == (192, 96) {
             (4, 2)
         } else {
             (1, 1)
@@ -185,7 +195,11 @@ impl Graphic {
             .frame_rect(art::animation_frame(tick, self.sheet.frames(), LOOP_TICKS))
     }
 
-    pub fn draw_preview(&self, x: f32, y: f32, max_size: f32) {
+    pub fn draw_preview(&self, x: f32, y: f32, max_size: f32, seconds: u32) {
+        if self.sheet.columns == 10 {
+            self.draw_number(seconds, x + max_size / 2.0, y, max_size / 2.0, max_size);
+            return;
+        }
         let (sx, sy, width, height) = self.frame_rect((get_time() * 100.0) as u64);
         let size = vec2(width as f32, height as f32);
         let scale = (max_size / size.max_element()).min(1.0);
@@ -193,6 +207,50 @@ impl Graphic {
             &self.texture,
             x,
             y,
+            WHITE,
+            DrawTextureParams {
+                source: Some(Rect::new(sx as f32, sy as f32, size.x, size.y)),
+                dest_size: Some(size * scale),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn draw_number(&self, value: u32, center: f32, top: f32, max_width: f32, max_height: f32) {
+        let number = value.to_string();
+        let (width, height) = self.sheet.frame_size();
+        let size = vec2(width as f32, height as f32);
+        let scale = (max_width / (size.x * number.len() as f32))
+            .min(max_height / size.y)
+            .min(1.0);
+        let step = size.x * scale;
+        let left = center - step * number.len() as f32 / 2.0;
+        for (index, digit) in number.bytes().enumerate() {
+            let (sx, sy, _, _) = self.sheet.frame_rect(u32::from(digit - b'0'));
+            draw_texture_ex(
+                &self.texture,
+                (left + index as f32 * step).round(),
+                top,
+                WHITE,
+                DrawTextureParams {
+                    source: Some(Rect::new(sx as f32, sy as f32, size.x, size.y)),
+                    dest_size: Some(size * scale),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    pub fn draw_banner(&self, elapsed: f64, width: f32, top: f32) {
+        let (sx, sy, w, h) = self.frame_rect((elapsed * 100.0) as u64);
+        let size = vec2(w as f32, h as f32);
+        let scale = (width * 0.8 / size.x)
+            .min(crate::view::ui_h() * 0.18 / size.y)
+            .min(1.0);
+        draw_texture_ex(
+            &self.texture,
+            ((width - size.x * scale) / 2.0).round(),
+            top,
             WHITE,
             DrawTextureParams {
                 source: Some(Rect::new(sx as f32, sy as f32, size.x, size.y)),

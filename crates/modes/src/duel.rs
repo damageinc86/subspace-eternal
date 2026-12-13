@@ -5,6 +5,7 @@
 //! turf rounds (the zone bot's part, played by the game locally).
 
 use crate::baseduel::BaseDuelRules;
+use crate::baseduel::GraphicSlot;
 use crate::turf::{Out, SOUND_GOAL, SOUND_VICTORY_BELL};
 use sim::map::TILE_SAFE;
 use sim::rng::VieRng;
@@ -26,7 +27,7 @@ enum State {
     /// Waiting for `.startbd`.
     Idle,
     /// Counting down to the next warp-in (ticks left).
-    Countdown(u32),
+    Countdown(u32, GraphicSlot),
     /// A round is on.
     Playing,
     /// A round's result shows (ticks left).
@@ -90,13 +91,16 @@ impl Duel {
         self.score = [0, 0];
         self.round = 0;
         self.base = None;
-        self.state = State::Countdown(FIRST_COUNTDOWN);
+        self.state = State::Countdown(FIRST_COUNTDOWN, GraphicSlot::MatchStartCountdown);
         Some(vec![
             say(&format!(
                 "{} started a Base Duel match: first to {WIN_POINTS}, ahead by {WIN_LEAD}.",
                 name(player)
             )),
-            Out::Countdown(FIRST_COUNTDOWN / 100),
+            Out::DuelCountdown {
+                slot: GraphicSlot::MatchStartCountdown,
+                seconds: FIRST_COUNTDOWN / 100,
+            },
         ])
     }
 
@@ -105,22 +109,28 @@ impl Duel {
         let mut out = Vec::new();
         match self.state {
             State::Idle => {}
-            State::Countdown(t) => {
+            State::Countdown(t, slot) => {
                 let t = t.saturating_sub(1);
                 if t == 0 {
                     self.warp_in(world, &mut out);
                 } else {
                     if t.is_multiple_of(100) {
-                        out.push(Out::Countdown(t / 100));
+                        out.push(Out::DuelCountdown {
+                            slot,
+                            seconds: t / 100,
+                        });
                     }
-                    self.state = State::Countdown(t);
+                    self.state = State::Countdown(t, slot);
                 }
             }
             State::Between(t) => {
                 let t = t.saturating_sub(1);
                 if t == 0 {
-                    self.state = State::Countdown(NEXT_COUNTDOWN);
-                    out.push(Out::Countdown(NEXT_COUNTDOWN / 100));
+                    self.state = State::Countdown(NEXT_COUNTDOWN, GraphicSlot::NextRoundCountdown);
+                    out.push(Out::DuelCountdown {
+                        slot: GraphicSlot::NextRoundCountdown,
+                        seconds: NEXT_COUNTDOWN / 100,
+                    });
                 } else {
                     self.state = State::Between(t);
                 }
@@ -206,7 +216,7 @@ impl Duel {
         });
         if let Some((f, id)) = tagged {
             out.push(Out::Tag { player: id });
-            self.point(f, world, out, |s| {
+            self.point(f, world, out, GraphicSlot::BaseTag, |s| {
                 format!(
                     "{} tagged freq {}'s base! Freq {f} wins the round. {s}",
                     name(id),
@@ -223,7 +233,7 @@ impl Duel {
                 |id: &u16| !self.pending.contains(id) && (!alive(world, *id) || home(world, *id));
             if !players.is_empty() && players.iter().all(out_of_base) {
                 let w = 1 - loser;
-                self.point(w, world, out, |s| {
+                self.point(w, world, out, GraphicSlot::TeamWipe, |s| {
                     format!("Freq {loser} was wiped out. Freq {w} wins the round. {s}")
                 });
                 return;
@@ -238,6 +248,7 @@ impl Duel {
         w: u16,
         world: &mut World,
         out: &mut Vec<Out>,
+        round_slot: GraphicSlot,
         text: impl Fn(&str) -> String,
     ) {
         self.score[w as usize] += 1;
@@ -254,7 +265,10 @@ impl Duel {
                 text: format!("Freq {w} wins the match {score}!"),
                 sound: Some(SOUND_VICTORY_BELL),
             });
-            out.push(Out::Announce(format!("Freq {w} wins the match!")));
+            out.push(Out::Announce {
+                slot: GraphicSlot::MatchVictory,
+                text: format!("Freq {w} wins the match!"),
+            });
             out.push(Out::MatchWon { team: w });
             for f in 0..2 {
                 for id in team(world, f) {
@@ -264,7 +278,10 @@ impl Duel {
             self.state = State::Idle;
             self.pads = None;
         } else {
-            out.push(Out::Announce(format!("Freq {w} wins the round!")));
+            out.push(Out::Announce {
+                slot: round_slot,
+                text: format!("Freq {w} wins the round!"),
+            });
             self.state = State::Between(RESULT_TIME);
         }
     }
@@ -347,7 +364,7 @@ fn is_pad(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::baseduel::{Base, BaseDuelRules};
+    use crate::baseduel::{Base, BaseDuelRules, GraphicSlot};
     use crate::turf::Out;
     use crate::{Mode, ModeKind, Runner};
     use sim::elvl::{Elvl, Region};
@@ -452,7 +469,13 @@ mod tests {
     /// `.startbd` and the countdown: returns the base number played.
     fn start(w: &mut World, r: &mut Runner) -> u32 {
         let out = r.command(w, 0, ".startbd", &name).expect("a command");
-        assert!(out.contains(&Out::Countdown(10)), "{out:?}");
+        assert!(
+            out.contains(&Out::DuelCountdown {
+                slot: GraphicSlot::MatchStartCountdown,
+                seconds: 10
+            }),
+            "{out:?}"
+        );
         let out = run(w, r, 1000);
         assert_eq!(started(&out), 1, "{out:?}");
         base_now(w)
@@ -495,7 +518,10 @@ mod tests {
         let counts: Vec<u32> = out
             .iter()
             .filter_map(|o| match o {
-                Out::Countdown(n) => Some(*n),
+                Out::DuelCountdown {
+                    slot: GraphicSlot::MatchStartCountdown,
+                    seconds,
+                } => Some(*seconds),
                 _ => None,
             })
             .collect();
@@ -594,7 +620,7 @@ mod tests {
         assert_eq!(wins(&out), vec![0]);
         assert!(out.contains(&Out::Tag { player: 0 }));
         assert_eq!(r.score_line(), Some(format!("Base {b}   1 - 0")));
-        assert!(out.iter().any(|o| matches!(o, Out::Announce(_))));
+        assert!(out.iter().any(|o| matches!(o, Out::Announce { .. })));
     }
 
     #[test]
@@ -604,6 +630,14 @@ mod tests {
         w.kill(1, 0);
         let out = run(&mut w, &mut r, 1);
         assert_eq!(wins(&out), vec![0]);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Out::Announce {
+                slot: GraphicSlot::TeamWipe,
+                ..
+            }
+        )));
+
         // Only freq 0 playing: no wipe of freq 1, no point without a tag.
         let (mut w, mut r) = (world(), runner());
         w.remove_player(1);
@@ -660,16 +694,28 @@ mod tests {
         let (mut w, mut r) = (world(), runner());
         let b = start(&mut w, &mut r);
         tag(&mut w, 0, b);
-        run(&mut w, &mut r, 1);
+        let result = run(&mut w, &mut r, 1);
+        assert!(result.iter().any(|event| matches!(
+            event,
+            Out::Announce {
+                slot: GraphicSlot::BaseTag,
+                ..
+            }
+        )));
         let between = run(&mut w, &mut r, 299);
         assert_eq!(started(&between), 0);
-        assert!(!between.iter().any(|o| matches!(o, Out::Countdown(_))));
+        assert!(!between
+            .iter()
+            .any(|o| matches!(o, Out::DuelCountdown { .. })));
         // The result's 300th tick starts the 5-second countdown.
         let out = run(&mut w, &mut r, 501);
         let counts: Vec<u32> = out
             .iter()
             .filter_map(|o| match o {
-                Out::Countdown(n) => Some(*n),
+                Out::DuelCountdown {
+                    slot: GraphicSlot::NextRoundCountdown,
+                    seconds,
+                } => Some(*seconds),
                 _ => None,
             })
             .collect();
@@ -698,6 +744,13 @@ mod tests {
             "{out:?}"
         );
         assert!(out.contains(&Out::MatchWon { team: 0 }));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Out::Announce {
+                slot: GraphicSlot::MatchVictory,
+                ..
+            }
+        )));
         assert_eq!(r.score_line(), None);
         for id in 0..2 {
             let (x, y) = tile(&w, id);

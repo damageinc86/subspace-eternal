@@ -4,6 +4,63 @@
 //! round. The mode file names its map, with the map's size and CRC-32, so
 //! it is only ever played on that map.
 
+// The mode's presentation table defines both its event identifiers and the
+// metadata used by the graphics picker. There is no editor-side slot list.
+macro_rules! graphic_slots {
+    ($($slot:ident => ($id:literal, $label:literal, $digits:literal, $fallback:expr)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum GraphicSlot {
+            $($slot),+
+        }
+
+        const PRESENTATION_SLOTS: &[GraphicSlot] = &[$(GraphicSlot::$slot),+];
+
+        impl GraphicSlot {
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$slot => $id),+ }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$slot => $label),+ }
+            }
+
+            pub fn uses_digits(self) -> bool {
+                match self { $(Self::$slot => $digits),+ }
+            }
+
+            pub fn fallback(self) -> Option<Self> {
+                match self { $(Self::$slot => $fallback),+ }
+            }
+        }
+    }
+}
+
+graphic_slots! {
+    WarpIn => ("warp-in", "Warp-In", false, None),
+    MatchStartCountdown => ("match-start-countdown", "Match Start Countdown", true, None),
+    NextRoundCountdown => ("next-round-countdown", "Next Round Countdown", true, None),
+    RoundStarted => ("round-started", "Round Started", false, None),
+    RoundResult => ("round-result", "Round Result", false, None),
+    TeamWipe => ("team-wipe", "Team Wipe", false, Some(GraphicSlot::RoundResult)),
+    BaseTag => ("base-tag", "Base Tag", false, Some(GraphicSlot::RoundResult)),
+    MatchVictory => ("match-victory", "Match Victory", false, None),
+    FlagHoldTimer => ("flag-hold-timer", "Flag Hold Timer", true, None),
+    FlagGameWon => ("flag-game-won", "Flag Game Won", false, None),
+    FlagsDropped => ("flags-dropped", "Flags Dropped", false, None),
+    FlagTaken => ("flag-taken", "Flag Taken", false, None),
+    FlagClaimed => ("flag-claimed", "Flag Claimed", false, None),
+    ShipDestroyed => ("ship-destroyed", "Ship Destroyed", false, None),
+}
+
+pub fn graphic_slots() -> Vec<GraphicSlot> {
+    PRESENTATION_SLOTS
+        .iter()
+        .copied()
+        .take_while(|slot| *slot <= GraphicSlot::MatchVictory)
+        .chain(std::iter::once(GraphicSlot::ShipDestroyed))
+        .collect()
+}
+
 /// One base: its number, its region prefix and each team's warp-in tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {

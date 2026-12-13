@@ -1,9 +1,9 @@
-//! The Game mode builder's window: drawn on the left of the screen over the
+//! The mode builder and arena graphics editor windows sit over the
 //! game (the map flies beside it), with clickable lines and lists that the
 //! mouse wheel scrolls.
 
-use super::graphics::{Assignment, Browser};
-use super::{ModeBuilder, KINDS, NO_BASES};
+use super::graphics::{is_digit_sheet, Assignment, Browser};
+use super::{ModeBuilder, Workspace, NO_BASES};
 use crate::ui::{fit_text, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use std::time::Instant;
@@ -24,6 +24,9 @@ pub enum Click {
     GraphicsFile(usize),
     AssignGraphic(Assignment),
     ClearAssignment(Assignment),
+    ClearAllGraphics,
+    ConfirmClearGraphics,
+    CancelClearGraphics,
     CloseGraphics,
     Save,
     Exit,
@@ -77,7 +80,7 @@ struct Layout {
     scan_bar: Option<ScanBar>,
     graphic_preview: Option<(f32, f32)>,
     column_width: f32,
-    lists: [(f32, f32, usize); 5],
+    lists: [(f32, f32, usize); 7],
     result_rows: usize,
 }
 
@@ -139,11 +142,12 @@ fn layout_at(
     }
     let h = BitmapFont::H;
     let mut out = Vec::new();
-    let mut lists = [(0.0, 0.0, 0); 5];
+    let mut lists = [(0.0, 0.0, 0); 7];
     let mut result_rows = 0;
     let mut picker_sections = None;
     let mut scan_bar = None;
     let progress = b.scan_progress(now);
+    let editing_graphics = b.workspace == Workspace::ArenaGraphicsEditor;
     let available = (ui_width - X - PAD).max(0.0).floor();
     let col = ((available - 2.0 * PAD) / 3.0).floor().clamp(0.0, COL);
     let columns = BitmapFont::columns(available - 2.0 * PAD);
@@ -155,10 +159,14 @@ fn layout_at(
     {
         b.chosen().map(|map| {
             wrap_text(
-                &format!(
-                    "Enter arena ({}) to test game mode functionality?",
-                    map.name
-                ),
+                &if editing_graphics {
+                    format!("Enter arena ({}) to test graphics assignments?", map.name)
+                } else {
+                    format!(
+                        "Enter arena ({}) to test game mode functionality?",
+                        map.name
+                    )
+                },
                 columns,
             )
         })
@@ -190,7 +198,7 @@ fn layout_at(
     out.push(Line(
         X + 8.0,
         top,
-        "Game mode builder".into(),
+        b.workspace.title().into(),
         TextColour::Yellow,
         None,
     ));
@@ -215,7 +223,7 @@ fn layout_at(
             .clamp(1, list_rows.saturating_sub(1).max(1));
         let map_rows = list_rows.saturating_sub(settings_rows).max(1);
         let (c0, c1, c2) = (X + PAD, X + PAD + col, X + PAD + col * 2.0);
-        let heading = |out: &mut Vec<Line>, x, y, label| {
+        let heading = |out: &mut Vec<Line>, x, y, label: &str| {
             out.push(Line(
                 x,
                 y,
@@ -230,12 +238,13 @@ fn layout_at(
         heading(&mut out, c2, y, "Settings files:");
         y += h;
 
-        let kinds = KINDS
-            .iter()
+        let kinds = b
+            .mode_names()
             .enumerate()
             .map(|(i, k)| (k.to_string(), i == b.kind, Click::Kind(i)))
             .collect();
-        list(&mut out, c0, y, kinds, 0, settings_rows, col);
+        lists[5] = (c0, y, settings_rows);
+        list(&mut out, c0, y, kinds, b.scroll[5], settings_rows, col);
         let set_folders = b
             .set_folders()
             .into_iter()
@@ -265,8 +274,30 @@ fn layout_at(
         y += SECTION_GAP;
         heading(&mut out, c1, y, "Map folders:");
         heading(&mut out, c2, y, "Maps:");
+        if editing_graphics {
+            heading(
+                &mut out,
+                c0,
+                y,
+                &format!("Graphics events ({})", b.graphics_assignments().len()),
+            );
+        }
         y += h;
 
+        if editing_graphics {
+            let slots = b.graphics_assignments();
+            lists[6] = (c0, y, map_rows);
+            let scroll = b.scroll[6].min(slots.len().saturating_sub(map_rows));
+            for (row, slot) in slots.iter().skip(scroll).take(map_rows).enumerate() {
+                out.push(Line(
+                    c0,
+                    y + row as f32 * h,
+                    fit_text(slot.label(), col - PAD).into(),
+                    TextColour::White,
+                    None,
+                ));
+            }
+        }
         let map_folders = b
             .folders
             .iter()
@@ -302,7 +333,12 @@ fn layout_at(
         put(
             &mut out,
             &mut y,
-            "Scanning Base Duel regions...".into(),
+            if b.is_base_duel() {
+                "Scanning Base Duel regions..."
+            } else {
+                "Scanning game mode..."
+            }
+            .into(),
             TextColour::White,
         );
         let blocks = (((available.min(width) - 2.0 * PAD + 2.0) / SCAN_STEP) as usize).min(30);
@@ -331,7 +367,15 @@ fn layout_at(
             y += 4.0;
         }
         let mut rows: Vec<(String, TextColour)> = Vec::new();
-        if scan.bases.is_empty() {
+        if !b.is_base_duel() {
+            let count = b.graphics_assignments().len();
+            let summary = match (editing_graphics, count) {
+                (false, _) => "Game mode loaded.".into(),
+                (true, 0) => "No supported graphics assignments in this mode.".into(),
+                (true, _) => format!("{count} graphics assignments found."),
+            };
+            rows.push((summary, TextColour::White));
+        } else if scan.bases.is_empty() {
             rows.push((NO_BASES.into(), TextColour::Red));
         } else {
             rows.push((
@@ -377,7 +421,12 @@ fn layout_at(
         out.push(Line(
             X + PAD,
             y,
-            "[ Edit Extended Graphics ]".into(),
+            if b.scan.is_some() {
+                "[ Edit Extended Graphics ]"
+            } else {
+                "[ View Extended Graphics ]"
+            }
+            .into(),
             TextColour::Yellow,
             Some(Click::EditGraphics),
         ));
@@ -440,24 +489,27 @@ fn layout_at(
             ));
             y += h;
         } else {
-            let save = if matches!(&b.scan, Some(s) if !s.bases.is_empty()) {
-                TextColour::Yellow
-            } else {
-                TextColour::Blue
-            };
-            out.push(Line(
-                X + 8.0,
-                y,
-                "[ Save mode as... ]".into(),
-                save,
-                Some(Click::Save),
-            ));
-            let back_x = if available >= 248.0 {
-                X + 176.0
-            } else {
-                y += h;
-                X + PAD
-            };
+            let mut back_x = X + PAD;
+            if !editing_graphics {
+                let save = if matches!(&b.scan, Some(s) if !b.is_base_duel() || !s.bases.is_empty())
+                {
+                    TextColour::Yellow
+                } else {
+                    TextColour::Blue
+                };
+                out.push(Line(
+                    X + PAD,
+                    y,
+                    "[ Save mode as... ]".into(),
+                    save,
+                    Some(Click::Save),
+                ));
+                if available >= 248.0 {
+                    back_x = X + 176.0;
+                } else {
+                    y += h;
+                }
+            }
             out.push(Line(
                 back_x,
                 y,
@@ -536,22 +588,22 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         .map(|s| wrap_text(s, cols))
         .unwrap_or_default();
     let assignments = b.graphics_assignments();
-    let assigned_count = assignments
+    let has_assignments = assignments
         .iter()
-        .filter(|&&slot| b.assigned_graphic(slot).is_some())
-        .count();
-    let selected = browser.selected_file().is_some();
-    let footer_rows =
-        10 + status.len() + 2 * assigned_count + if selected { assignments.len() } else { 0 };
+        .any(|&slot| b.assigned_graphic(slot).is_some());
+    let selected_digits = browser.selected_file().map(is_digit_sheet);
+    let footer_rows = 8 + status.len() + assignments.len();
+    let file_rows = browser.current_folder().map_or(1, |f| f.files.len());
     let shown = (((ui_height - Y - 2.0 * PAD) / h) as usize)
         .saturating_sub(footer_rows)
-        .clamp(1, 12);
+        .clamp(1, 12)
+        .min(browser.folders.len().max(file_rows).max(1));
     let title_y = Y + PAD;
     let mut lines = vec![
         Line(
             left,
             title_y,
-            "Extended Graphics".into(),
+            b.workspace.title().into(),
             TextColour::Yellow,
             None,
         ),
@@ -622,74 +674,114 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         .as_ref()
         .map(|_| (X + width - PAD - 48.0, y));
     let text_width = width - 2.0 * PAD - if graphic_preview.is_some() { 56.0 } else { 0.0 };
-    let mut push = |text: String, colour, action| {
+    let help = if b.scan.is_none() {
+        "Choose an arena map to assign graphics."
+    } else if b.is_base_duel() && b.warp_in_tiles.is_empty() {
+        "Choose a map with Base Duel warp-in points to assign graphics."
+    } else if browser.folders.is_empty() {
+        "Add a subfolder and PNG under extended graphics."
+    } else {
+        "Digital timers use .digits.png sheets."
+    };
+    for line in wrap_text(help, cols) {
+        lines.push(Line(left, y, line, TextColour::White, None));
+        y += h;
+    }
+    lines.push(Line(
+        left,
+        y,
+        format!("{} assignments", b.mode_name()),
+        TextColour::White,
+        None,
+    ));
+    y += h;
+    for &slot in assignments {
+        let compatible = Some(slot.uses_digits()) == selected_digits;
+        let available = compatible && b.assignment_available(slot) && browser.preview.is_some();
+        let assigned = b.assigned_graphic(slot);
+        let label = if compatible {
+            format!("[Assign] {}", slot.label())
+        } else {
+            format!(
+                "{} ({})",
+                slot.label(),
+                if slot.uses_digits() {
+                    "digit sheet"
+                } else {
+                    "image"
+                }
+            )
+        };
+        let first_width = if assigned.is_some() {
+            (text_width - 64.0).clamp(0.0, 272.0)
+        } else {
+            text_width
+        };
         lines.push(Line(
             left,
             y,
-            fit_text(&text, text_width).into(),
-            colour,
-            action,
+            fit_text(&label, first_width).into(),
+            if available {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            },
+            available.then_some(Click::AssignGraphic(slot)),
+        ));
+        if let Some(asset) = assigned {
+            let label = format!("[Clear] {}", asset.name());
+            lines.push(Line(
+                left + first_width,
+                y,
+                fit_text(&label, text_width - first_width).into(),
+                TextColour::Green,
+                Some(Click::ClearAssignment(slot)),
+            ));
+        }
+        y += h;
+    }
+    if browser.confirm_clear {
+        lines.push(Line(
+            left,
+            y,
+            "Clear all assignments for this arena?".into(),
+            TextColour::White,
+            None,
         ));
         y += h;
-    };
-    if browser.folders.is_empty() {
-        push(
-            "Add a subfolder and PNG under extended graphics.".into(),
-            TextColour::White,
-            None,
-        );
-    } else if selected {
-        push(
-            format!("{} assignments", KINDS[b.kind]),
-            TextColour::White,
-            None,
-        );
-        for &assignment in assignments {
-            let available = b.assignment_available(assignment) && browser.preview.is_some();
-            push(
-                format!("[ Assign to {} ]", assignment.label()),
-                if available {
-                    TextColour::Yellow
-                } else {
-                    TextColour::Blue
-                },
-                available.then_some(Click::AssignGraphic(assignment)),
-            );
-        }
-        if assignments.contains(&Assignment::WarpIn) {
-            let info = if b.assignment_available(Assignment::WarpIn) {
-                format!("{} warp-in points / Below Ships", b.warp_in_tiles.len())
-            } else {
-                "No warp-in points found on this map.".into()
-            };
-            push(info, TextColour::White, None);
-        }
+        lines.push(Line(
+            left,
+            y,
+            "[ Yes, clear all ]".into(),
+            TextColour::Yellow,
+            Some(Click::ConfirmClearGraphics),
+        ));
+        lines.push(Line(
+            left + 160.0,
+            y,
+            "[ Cancel ]".into(),
+            TextColour::Yellow,
+            Some(Click::CancelClearGraphics),
+        ));
     } else {
-        push(
-            "Select a PNG to see its assignments.".into(),
-            TextColour::White,
-            None,
-        );
-    }
-    for &assignment in assignments {
-        if let Some(asset) = b.assigned_graphic(assignment) {
-            push(
-                format!("{}: {}", assignment.label(), asset.name()),
-                TextColour::Green,
-                None,
-            );
-            push(
-                format!("[ Clear {} ]", assignment.label()),
+        lines.push(Line(
+            left,
+            y,
+            "[ Back ]".into(),
+            TextColour::Yellow,
+            Some(Click::CloseGraphics),
+        ));
+        if has_assignments {
+            lines.push(Line(
+                left + 80.0,
+                y,
+                "[ Clear All Assignments ]".into(),
                 TextColour::Yellow,
-                Some(Click::ClearAssignment(assignment)),
-            );
+                Some(Click::ClearAllGraphics),
+            ));
         }
     }
-    push(
-        "[ Back ]".into(),
-        TextColour::Yellow,
-        Some(Click::CloseGraphics),
-    );
+    y += h;
     if let Some((_, preview_y)) = graphic_preview {
         y = y.max(preview_y + 48.0);
     }
@@ -708,6 +800,8 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         lists: [
             (left, top, shown),
             (right, top, shown),
+            (0.0, 0.0, 0),
+            (0.0, 0.0, 0),
             (0.0, 0.0, 0),
             (0.0, 0.0, 0),
             (0.0, 0.0, 0),
@@ -770,13 +864,15 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
             );
         }
     }
-    if let (Some((x, y)), Some(graphic)) = (
-        layout.graphic_preview,
-        b.graphics
-            .as_ref()
-            .and_then(|browser| browser.preview.as_ref()),
-    ) {
-        graphic.draw_preview(x, y, 48.0);
+    if let (Some((x, y)), Some(browser)) = (layout.graphic_preview, &b.graphics) {
+        if let Some(graphic) = &browser.preview {
+            let seconds = browser
+                .countdown_preview
+                .map_or(10 - get_time() as u32 % 10, |(total, start)| {
+                    total - (start.elapsed().as_secs() % u64::from(total)) as u32
+                });
+            graphic.draw_preview(x, y, 48.0, seconds);
+        }
     }
     for Line(x, y, t, c, _) in &layout.lines {
         font.draw(t, *x, *y, *c);
@@ -822,6 +918,8 @@ pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
         layout.result_rows,
         b.set_folders().len(),
         b.sets_in_folder().len(),
+        b.mode_names().count(),
+        b.graphics_assignments().len(),
     ];
     for (i, &(x, top, n)) in layout.lists.iter().enumerate() {
         let width = if i == 2 {
@@ -842,8 +940,22 @@ pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
 
 /// Act on a click.
 pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
+    if b.graphics
+        .as_ref()
+        .is_some_and(|browser| browser.confirm_clear)
+    {
+        if matches!(c, Click::ConfirmClearGraphics | Click::CancelClearGraphics) {
+            if let Some(browser) = &mut b.graphics {
+                browser.confirm_clear = false;
+            }
+            if c == Click::ConfirmClearGraphics {
+                b.clear_all_assignments();
+            }
+        }
+        return Outcome::Stay;
+    }
     match c {
-        Click::Kind(i) => b.kind = i,
+        Click::Kind(i) => b.choose_mode(i),
         Click::SetFolder(i) => {
             if b.set_folder != i {
                 b.set_folder = i;
@@ -851,12 +963,7 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
             }
         }
         Click::Set(i) => b.choose_set(i),
-        Click::Back => {
-            b.choosing = true;
-            b.naming = None;
-            b.leaving = false;
-            b.preview_declined = false;
-        }
+        Click::Back => b.return_to_picker(),
         Click::Folder(i) => b.choose_folder(i),
         Click::Map(i) => b.choose_map(b.folder, i),
         Click::PreviewYes => b.request_preview(),
@@ -878,14 +985,25 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::AssignGraphic(assignment) => b.assign_graphic(assignment),
         Click::ClearAssignment(assignment) => b.clear_assignment(assignment),
+        Click::ClearAllGraphics => {
+            if let Some(browser) = &mut b.graphics {
+                browser.confirm_clear = true;
+            }
+        }
+        Click::ConfirmClearGraphics | Click::CancelClearGraphics => {}
         Click::CloseGraphics => b.close_graphics(),
         Click::Save => match &b.scan {
-            Some(s) if !s.bases.is_empty() => b.naming = Some(b.default_name()),
+            Some(s) if !b.is_base_duel() || !s.bases.is_empty() => {
+                b.naming = Some(b.default_name())
+            }
             Some(_) => b.status = Some(NO_BASES.into()),
             _ => b.status = Some("Scan a map first.".into()),
         },
         Click::Exit => {
-            if matches!(b.scan, Some(ref s) if !s.bases.is_empty()) && !b.saved {
+            if b.workspace == Workspace::GameModeBuilder
+                && matches!(b.scan, Some(ref s) if !b.is_base_duel() || !s.bases.is_empty())
+                && !b.saved
+            {
                 b.leaving = true;
             } else {
                 return Outcome::Exit;
@@ -913,7 +1031,14 @@ pub fn keys(
             return true;
         }
         if escape && b.graphics.is_some() {
-            b.close_graphics();
+            if b.graphics
+                .as_ref()
+                .is_some_and(|browser| browser.confirm_clear)
+            {
+                click(b, Click::CancelClearGraphics);
+            } else {
+                b.close_graphics();
+            }
             return true;
         }
         return false;
@@ -943,12 +1068,75 @@ mod tests {
     use super::*;
 
     fn builder() -> ModeBuilder {
-        ModeBuilder::new(&std::env::temp_dir().join("ssr-mb-draw-none"))
+        ModeBuilder::new(
+            &std::env::temp_dir().join("ssr-mb-draw-none"),
+            Workspace::GameModeBuilder,
+        )
+    }
+
+    fn graphics_editor() -> ModeBuilder {
+        ModeBuilder::new(
+            &std::env::temp_dir().join("ssr-age-draw-none"),
+            Workspace::ArenaGraphicsEditor,
+        )
+    }
+
+    #[test]
+    fn mode_selection_lists_discovered_events_inline_without_a_map() {
+        let mut b = graphics_editor();
+        let initial = layout(&b, 1024.0, 768.0);
+        assert!(initial
+            .lines
+            .iter()
+            .any(|line| line.2 == "Graphics events (9)"));
+        assert!(initial.lines.iter().any(|line| line.2 == "Team Wipe"));
+        assert!(b.chosen().is_none());
+        let turf = b
+            .mode_names()
+            .position(|name| name == "Trench Wars turf")
+            .unwrap();
+        assert_eq!(click(&mut b, Click::Kind(turf)), Outcome::Stay);
+        let switched = layout(&b, 1024.0, 768.0);
+        assert!(switched
+            .lines
+            .iter()
+            .any(|line| line.2 == "Flag Hold Timer"));
+        assert!(!switched.lines.iter().any(|line| line.2 == "Team Wipe"));
+        assert!(b.chosen().is_none());
+    }
+
+    #[test]
+    fn the_initial_picker_can_view_events_without_an_arena() {
+        let mut b = graphics_editor();
+        let initial = layout(&b, 360.0, 340.0);
+        assert!(initial
+            .lines
+            .iter()
+            .any(|line| line.2 == b.workspace.title()));
+        assert!(initial
+            .lines
+            .iter()
+            .any(|line| line.2 == "[ View Extended Graphics ]"));
+        let mode_picker = layout(&builder(), 360.0, 340.0);
+        assert!(!mode_picker.lines.iter().any(|line| {
+            line.4 == Some(Click::EditGraphics) || line.2.starts_with("Graphics events")
+        }));
+        click(&mut b, Click::EditGraphics);
+        let graphics = layout(&b, 360.0, 340.0);
+        assert!(graphics
+            .lines
+            .iter()
+            .any(|line| line.2 == "Team Wipe (image)"));
+        assert!(!graphics
+            .lines
+            .iter()
+            .any(|line| matches!(line.4, Some(Click::AssignGraphic(_)))));
+        assert!(graphics.bottom <= 340.0);
     }
 
     #[test]
     fn graphics_control_appears_between_base_duel_scan_and_flying_test() {
-        let mut b = builder();
+        let mut b = graphics_editor();
         let map = &mut b.folders[0].maps[0];
         map.bytes = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
         b.choose_map(0, 0);
@@ -985,11 +1173,17 @@ mod tests {
             );
             assert!(preview.bottom <= height);
         }
+
+        b.choosing = false;
+        let flying = layout(&b, 360.0, 340.0);
+        assert!(flying.lines.iter().any(|line| line.4 == Some(Click::Back)));
+        assert!(!flying.lines.iter().any(|line| line.4 == Some(Click::Save)));
+        assert_eq!(click(&mut b, Click::Exit), Outcome::Exit);
     }
 
     #[test]
     fn extended_graphics_shows_mode_assignments_after_a_file_is_selected() {
-        let mut b = builder();
+        let mut b = graphics_editor();
         let map = &mut b.folders[0].maps[0];
         map.bytes = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
         b.choose_map(0, 0);
@@ -1000,7 +1194,7 @@ mod tests {
             files: vec!["deva base duel warp in.png".into()],
         });
         let before = layout(&b, 360.0, 340.0);
-        assert!(!before.lines.iter().any(|l| l.2.contains("Assign to")));
+        assert!(!before.lines.iter().any(|l| l.2.starts_with("[Assign]")));
         let browser = b.graphics.as_mut().unwrap();
         browser.folder = Some(0);
         browser.file = Some(0);
@@ -1008,14 +1202,47 @@ mod tests {
         let labels: Vec<_> = selected
             .lines
             .iter()
-            .filter(|l| l.2.contains("Assign to"))
+            .filter(|l| l.2.starts_with("[Assign]"))
             .collect();
-        assert_eq!(labels.len(), 1);
-        assert_eq!(labels[0].2, "[ Assign to Warp-In ]");
+        assert_eq!(
+            labels
+                .iter()
+                .map(|line| line.2.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "[Assign] Warp-In",
+                "[Assign] Round Started",
+                "[Assign] Round Result",
+                "[Assign] Team Wipe",
+                "[Assign] Base Tag",
+                "[Assign] Match Victory",
+                "[Assign] Ship Destroyed"
+            ]
+        );
         assert!(
-            labels[0].4.is_none(),
+            labels.iter().all(|line| line.4.is_none()),
             "an image must load before assignment"
         );
+        assert!(selected.bottom <= 340.0);
+        b.graphics.as_mut().unwrap().folders[0].files[0] = "gold.digits.png".into();
+        let selected = layout(&b, 360.0, 340.0);
+        let labels: Vec<_> = selected
+            .lines
+            .iter()
+            .filter(|l| l.2.starts_with("[Assign]"))
+            .map(|l| l.2.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "[Assign] Match Start Countdown",
+                "[Assign] Next Round Countdown"
+            ]
+        );
+        assert!(selected
+            .lines
+            .iter()
+            .any(|line| line.2 == "Team Wipe (image)" && line.4.is_none()));
         assert!(selected.bottom <= 340.0);
     }
 
@@ -1144,6 +1371,7 @@ mod tests {
     #[test]
     fn scan_messages_expand_the_border_and_wrap_on_narrow_screens() {
         let mut b = builder();
+        b.choose_map(0, 0);
         b.choosing = false;
         b.scan = Some(modes::bdscan::Scan {
             bases: vec![],
@@ -1173,7 +1401,8 @@ mod tests {
         let back = narrow.lines.iter().find(|l| l.2 == "[ Back ]").unwrap();
         assert_eq!(narrow.hit((back.0 + 4.0, back.1 + 4.0)), Some(Click::Back));
         assert_eq!(click(&mut b, Click::Back), Outcome::Stay);
-        let main = layout(&b, 1024.0, 768.0);
+        let finished = b.scan_animation_started.unwrap() + super::super::SCAN_ANIMATION_TIME;
+        let main = layout_at(&b, 1024.0, 768.0, finished, false);
         assert!(main.lines.iter().any(|l| l.2 == "Map folders:"));
         assert!(main.lines.iter().any(|l| l.2 == NO_BASES));
     }

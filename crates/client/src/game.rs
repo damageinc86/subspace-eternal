@@ -2005,7 +2005,10 @@ mod region_tests {
         let mut g = base_duel_game();
         assert!(!g.mode_command("hi"));
         assert!(g.mode_command(".startbd"));
-        assert!(g.mode_out.contains(&modes::Out::Countdown(10)));
+        assert!(g.mode_out.contains(&modes::Out::DuelCountdown {
+            slot: modes::baseduel::GraphicSlot::MatchStartCountdown,
+            seconds: 10
+        }));
         for _ in 0..1000 {
             g.run_tick(Input::NONE);
         }

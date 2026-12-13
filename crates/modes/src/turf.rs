@@ -64,13 +64,20 @@ pub enum Out {
     },
     /// A big number in the middle of the screen (the countdown).
     Countdown(u32),
+    DuelCountdown {
+        slot: crate::baseduel::GraphicSlot,
+        seconds: u32,
+    },
     RoundWon {
         team: u16,
     },
     RoundStarted,
     /// A big line in the middle of the screen for a few seconds (Base Duel
     /// round and match results).
-    Announce(String),
+    Announce {
+        slot: crate::baseduel::GraphicSlot,
+        text: String,
+    },
     /// Base Duel: `player` touched the other team's warp-in tile (a safe
     /// touch).
     Tag {
@@ -159,6 +166,10 @@ impl Runner {
             (Some(t), None) => format!("Team {t} holds the flag: {} s left.", self.left),
             (None, None) => "Nobody holds the flag yet.".into(),
         }
+    }
+
+    pub fn hold_seconds(&self) -> Option<u32> {
+        (self.rules.is_some() && self.playing && self.left > 0).then_some(self.left)
     }
 
     /// The screen pictures (picture pack numbers, sorted) a player on team

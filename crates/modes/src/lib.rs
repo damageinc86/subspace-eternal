@@ -39,6 +39,31 @@ pub enum ModeKind {
 }
 
 impl ModeKind {
+    /// Presentation events that the rules can drive for the scanned arena.
+    pub fn graphic_slots(&self) -> Vec<baseduel::GraphicSlot> {
+        use baseduel::GraphicSlot::*;
+        let mut slots = match self {
+            Self::BaseDuel(_) => return baseduel::graphic_slots(),
+            Self::Turf(rules) => {
+                let mut slots = vec![RoundStarted, RoundResult, FlagClaimed];
+                if rules.countdown > 0
+                    && rules.countdown < rules.announce.saturating_add(rules.round_delay)
+                {
+                    slots.insert(0, NextRoundCountdown);
+                }
+                if rules.hold > 0 {
+                    slots.insert(0, FlagHoldTimer);
+                }
+                slots
+            }
+            Self::Carry | Self::Warzone => vec![FlagGameWon, FlagTaken, FlagsDropped],
+            Self::TurfFlags => vec![FlagClaimed],
+            Self::None => Vec::new(),
+        };
+        slots.push(ShipDestroyed);
+        slots
+    }
+
     /// The type line the Game mode editor shows.
     pub fn label(&self) -> &'static str {
         match self {
@@ -50,6 +75,21 @@ impl ModeKind {
             ModeKind::BaseDuel(_) => "Base Duel (built from a map)",
         }
     }
+}
+
+/// Structured arena events that can drive a graphic without a mode-specific
+/// countdown or announcement handler.
+pub fn graphic_slot_for_event(event: &sim::world::Event) -> Option<baseduel::GraphicSlot> {
+    use baseduel::GraphicSlot;
+    use sim::world::Event;
+    Some(match event {
+        Event::FlagGameWon { .. } => GraphicSlot::FlagGameWon,
+        Event::FlagsDropped { .. } => GraphicSlot::FlagsDropped,
+        Event::FlagTaken { .. } => GraphicSlot::FlagTaken,
+        Event::FlagClaimed { .. } => GraphicSlot::FlagClaimed,
+        Event::Killed { .. } => GraphicSlot::ShipDestroyed,
+        _ => return None,
+    })
 }
 
 /// Whether a raw line is the `[Details]` heading.

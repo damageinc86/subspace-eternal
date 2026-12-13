@@ -532,7 +532,10 @@ async fn main() {
     let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
-        _ if dev_builder.is_some() => Screen::Joining(join::Join::mode_builder(kind), None),
+        _ if dev_builder.is_some() => Screen::Joining(
+            join::Join::mode_workspace(kind, mode_builder::Workspace::GameModeBuilder),
+            None,
+        ),
         _ if dev_arena.is_some() => Screen::Joining(
             join::Join::arena(kind, dev_arena.clone().expect("checked")),
             None,
@@ -600,9 +603,11 @@ async fn main() {
         tab: usize::from(stats_open.as_deref() == Some("match")),
         ..Default::default()
     };
-    let mut countdown: Option<(u32, f64)> = None;
+    let mut countdown: Option<(u32, f64, Option<modes::baseduel::GraphicSlot>)> = None;
     // A game mode's big announcement (Base Duel results) and until when.
-    let mut announce: Option<(String, f64)> = None;
+    let mut announce: Option<(String, f64, modes::baseduel::GraphicSlot)> = None;
+    let mut graphic_cue = None;
+    const ROUND_STARTED_GRAPHIC_SECONDS: f64 = 1.5;
     // The game mode's screen pictures (round timer, chevrons, ...).
     let mut hud_pictures = hud_graphics::HudGraphics::none();
     // The Graphics key (F8) hides the starfield and light effects.
@@ -1134,10 +1139,12 @@ async fn main() {
                             freeze_log::event("Add Zone opened");
                             add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
                         }
-                        Some(hangar::HangarEvent::OpenModeBuilder) => {
-                            freeze_log::event("game mode builder opened");
-                            next =
-                                Some(Screen::Joining(join::Join::mode_builder(game.kind()), None));
+                        Some(hangar::HangarEvent::OpenModeWorkspace(workspace)) => {
+                            freeze_log::event(format_args!("{} opened", workspace.title()));
+                            next = Some(Screen::Joining(
+                                join::Join::mode_workspace(game.kind(), workspace),
+                                None,
+                            ));
                         }
                         Some(hangar::HangarEvent::OpenArenaBuilder) => {
                             arena_picker = Some(arena_builder::picker::Picker::new(
@@ -1213,11 +1220,13 @@ async fn main() {
                         hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
                         mode_builder = None;
-                        game = match (j.ship_settings_file(), arena_start) {
-                            // The Game mode builder starts in empty space.
-                            _ if j.is_mode_builder() => {
-                                let mut b =
-                                    mode_builder::ModeBuilder::new(&bot_files::program_dir());
+                        game = match (j.workspace(), j.ship_settings_file(), arena_start) {
+                            // Both mode workspaces start in empty space.
+                            (Some(workspace), _, _) => {
+                                let mut b = mode_builder::ModeBuilder::new(
+                                    &bot_files::program_dir(),
+                                    workspace,
+                                );
                                 // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
                                 // folder>/<map>: pick them and fly the scanned map.
                                 if let Some(v) = dev_builder.take() {
@@ -1248,7 +1257,7 @@ async fn main() {
                                 mode_builder = Some(b);
                                 Game::with(TileMap::empty(), j.ship(), None)
                             }
-                            (_, Some(start)) => match Game::arena(&start, j.ship()) {
+                            (_, _, Some(start)) => match Game::arena(&start, j.ship()) {
                                 Ok((mut g, warnings)) => {
                                     // The arena as it plays live: greens too.
                                     g.start_greens(dev_seed());
@@ -1273,7 +1282,7 @@ async fn main() {
                                     )
                                 }
                             },
-                            (Some((name, file)), None) => match ship_editor::sets::read(file) {
+                            (_, Some((name, file)), None) => match ship_editor::sets::read(file) {
                                 Ok(doc) => {
                                     let mut g = Game::preview(&doc.text(), j.ship());
                                     ship_editor = Some(Editor::Ship(Box::new(
@@ -1298,7 +1307,7 @@ async fn main() {
                                     )
                                 }
                             },
-                            (None, None) => new_game(
+                            (_, None, None) => new_game(
                                 &zones,
                                 zone_index,
                                 j.arena_index(),
@@ -1456,7 +1465,7 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
-        // The Game mode builder's input and requested flying preview.
+        // Input and flying preview for the active mode workspace.
         if let Some(b) = &mut mode_builder {
             let mouse = view::ui_mouse();
             // Only while naming: otherwise the letters are the chat's.
@@ -1502,10 +1511,14 @@ async fn main() {
                     Ok((mut g, _)) => {
                         g.start_greens(dev_seed());
                         freeze_log::event(format_args!(
-                            "game mode builder flying {}",
+                            "{} flying {}",
+                            b.workspace.title(),
                             start.map_name
                         ));
                         game = g;
+                        countdown = None;
+                        announce = None;
+                        graphic_cue = None;
                         tiles_tex = texture(&art::tileset_for(&start.map));
                         radar.forget();
                         effects = combat::Effects::default();
@@ -1567,8 +1580,8 @@ async fn main() {
             if ship_editor.take().is_some() {
                 freeze_log::event("settings editor closed");
             }
-            if mode_builder.take().is_some() {
-                freeze_log::event("game mode builder closed");
+            if let Some(builder) = mode_builder.take() {
+                freeze_log::event(format_args!("{} closed", builder.workspace.title()));
             }
         }
         match chosen {
@@ -1716,6 +1729,17 @@ async fn main() {
         }
         // What the game mode says: messages (with their sounds) and the
         // countdown before a round.
+        if let Some(builder) = &mode_builder {
+            if let Some(slot) = game
+                .events
+                .iter()
+                .filter_map(modes::graphic_slot_for_event)
+                .filter(|&slot| builder.has_graphic(slot))
+                .min()
+            {
+                graphic_cue = Some((slot, get_time(), 1.5));
+            }
+        }
         for out in std::mem::take(&mut game.mode_out) {
             match out {
                 modes::Out::Message { text, sound } => {
@@ -1724,9 +1748,42 @@ async fn main() {
                         sounds.play(sfx);
                     }
                 }
-                modes::Out::Countdown(n) => countdown = Some((n, get_time() + 1.0)),
-                modes::Out::RoundWon { .. } | modes::Out::RoundStarted => {}
-                modes::Out::Announce(t) => announce = Some((t, get_time() + 3.0)),
+                modes::Out::Countdown(n) => {
+                    let slot = modes::baseduel::GraphicSlot::NextRoundCountdown;
+                    let custom = mode_builder
+                        .as_ref()
+                        .is_some_and(|builder| builder.has_graphic(slot));
+                    countdown = Some((n, get_time() + 1.0, custom.then_some(slot)));
+                }
+                modes::Out::DuelCountdown { slot, seconds } => {
+                    countdown = Some((seconds, get_time() + 1.0, Some(slot)));
+                }
+                modes::Out::RoundWon { .. } => {
+                    let slot = modes::baseduel::GraphicSlot::RoundResult;
+                    if matches!(game.mode_info.kind, modes::ModeKind::Turf(_))
+                        && mode_builder
+                            .as_ref()
+                            .is_some_and(|builder| builder.has_graphic(slot))
+                    {
+                        graphic_cue = Some((slot, get_time(), 3.0));
+                    }
+                }
+                modes::Out::RoundStarted => {
+                    let slot = modes::baseduel::GraphicSlot::RoundStarted;
+                    if mode_builder
+                        .as_ref()
+                        .is_some_and(|builder| builder.has_graphic(slot))
+                    {
+                        graphic_cue = Some((slot, get_time(), ROUND_STARTED_GRAPHIC_SECONDS));
+                    }
+                    if countdown.is_some_and(|(_, _, slot)| slot.is_some()) {
+                        countdown = None;
+                    }
+                }
+                modes::Out::Announce { text, slot } => {
+                    graphic_cue = None;
+                    announce = Some((text, get_time() + 3.0, slot));
+                }
                 modes::Out::Tag { .. } | modes::Out::MatchWon { .. } => {}
             }
         }
@@ -1756,12 +1813,19 @@ async fn main() {
                 hud_pictures.name = Some(name);
             }
         }
-        hud_pictures.update(
-            &game
-                .mode
-                .screen_objects(hud_graphics::viewer_team(game.player())),
-            game.tick,
-        );
+        let mut mode_objects = game
+            .mode
+            .screen_objects(hud_graphics::viewer_team(game.player()));
+        if let Some(builder) = &mode_builder {
+            use modes::baseduel::GraphicSlot;
+            mode_objects.retain(|id| match id {
+                10000..=10039 | 10060 => !builder.has_graphic(GraphicSlot::FlagHoldTimer),
+                10040..=10059 => !builder.has_graphic(GraphicSlot::NextRoundCountdown),
+                10500..=10501 => !builder.has_graphic(GraphicSlot::RoundResult),
+                _ => true,
+            });
+        }
+        hud_pictures.update(&mode_objects, game.tick);
         if perf_trace {
             eprintln!(
                 "perf frame={perf_frame} effects_begin events={}",
@@ -1957,27 +2021,51 @@ async fn main() {
                 );
             }
         }
+        if let Some((slot, since, duration)) = graphic_cue {
+            let elapsed = get_time() - since;
+            if elapsed >= duration {
+                graphic_cue = None;
+            } else if let Some(builder) = &mode_builder {
+                builder.draw_graphic_result(slot, elapsed);
+            }
+        }
+        if let (Some(builder), Some(seconds)) = (&mode_builder, game.mode.hold_seconds()) {
+            builder.draw_graphic_countdown(modes::baseduel::GraphicSlot::FlagHoldTimer, seconds);
+        }
         // A game mode's announcement (Base Duel's round and match results).
-        if let Some((t, until)) = &announce {
+        if let Some((t, until, slot)) = &announce {
             if get_time() < *until {
-                let size = 48.0;
-                let d = measure_text(t, None, size as u16, 1.0);
-                draw_text(
-                    t,
-                    (view::ui_w() - d.width) / 2.0,
-                    view::ui_h() * 0.25,
-                    size,
-                    Color::new(1.0, 0.85, 0.2, 1.0),
-                );
+                let has_banner = mode_builder.as_ref().is_some_and(|builder| {
+                    builder.draw_graphic_result(*slot, 3.0 - (*until - get_time()))
+                });
+                if !has_banner {
+                    let size = 48.0;
+                    let d = measure_text(t, None, size as u16, 1.0);
+                    draw_text(
+                        t,
+                        (view::ui_w() - d.width) / 2.0,
+                        view::ui_h() * 0.25,
+                        size,
+                        Color::new(1.0, 0.85, 0.2, 1.0),
+                    );
+                }
             } else {
                 announce = None;
             }
         }
         // The big countdown number, unless the mode's pictures show it.
-        if let Some((n, until)) = countdown {
-            if hud_pictures.name.is_some() {
+        if let Some((n, until, slot)) = countdown {
+            if get_time() >= until
+                || (hud_pictures.name.is_some()
+                    && !slot
+                        .zip(mode_builder.as_ref())
+                        .is_some_and(|(slot, builder)| builder.has_graphic(slot)))
+            {
                 countdown = None;
-            } else if get_time() < until {
+            } else if !slot
+                .zip(mode_builder.as_ref())
+                .is_some_and(|(slot, builder)| builder.draw_graphic_countdown(slot, n))
+            {
                 let t = n.to_string();
                 let size = 72.0;
                 let d = measure_text(&t, None, size as u16, 1.0);
@@ -1988,8 +2076,6 @@ async fn main() {
                     size,
                     Color::new(1.0, 0.85, 0.2, 1.0),
                 );
-            } else {
-                countdown = None;
             }
         }
         // Chat sits just above the menu bar, left of the radar.

@@ -1,6 +1,8 @@
 //! Engineering > Game mode builder (owner, 2026-12-10): pick a buildable
 //! kind of mode (Base Duel for now) and a map, scan the map's regions,
 //! fly the map with the mode running, and save the mode for that map.
+//! The Arena Extended graphics editor shares the arena picker and flying
+//! preview so graphics can be assigned and tested against the mode's events.
 
 pub mod draw;
 pub(crate) mod graphics;
@@ -8,24 +10,43 @@ pub(crate) mod graphics;
 use crate::arena_builder::maps::{self, MapFolder};
 use crate::arena_builder::picker::SetRef;
 use crate::arena_builder::Start;
+use graphics::Assignment;
 use modes::bdscan::Scan;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The kinds of mode the builder makes.
-pub const KINDS: [&str; 1] = ["Base Duel"];
+const BASE_DUEL_LABEL: &str = "Base Duel";
 
 const BASE_DUEL: usize = 0;
 const SCAN_ANIMATION_TIME: Duration = Duration::from_millis(650);
 
-/// The Game mode builder's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workspace {
+    GameModeBuilder,
+    ArenaGraphicsEditor,
+}
+
+impl Workspace {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::GameModeBuilder => "Game mode builder",
+            Self::ArenaGraphicsEditor => "Arena Extended graphics editor",
+        }
+    }
+}
+
+/// The shared arena picker and flying preview.
 pub struct ModeBuilder {
+    pub workspace: Workspace,
     base: PathBuf,
     graphics: Option<graphics::Browser>,
-    warp_in_asset: Option<graphics::Asset>,
+    graphic_slots: Vec<Assignment>,
+    existing_modes: Vec<crate::mode_editor::files::ModeEntry>,
+    assigned_graphics: BTreeMap<Assignment, graphics::Asset>,
     warp_in_tiles: BTreeSet<(i64, i64)>,
-    warp_in_graphic: Option<graphics::Graphic>,
+    loaded_graphics: BTreeMap<Assignment, graphics::Graphic>,
     pub kind: usize,
     /// Settings files (Built-in, then `conf\` folders), as the arena
     /// builder lists them; the chosen one is in force while flying.
@@ -43,8 +64,8 @@ pub struct ModeBuilder {
     preview_requested: bool,
     pub status: Option<String>,
     /// Rows scrolled past: maps folders, maps, results, settings folders,
-    /// settings files.
-    pub scroll: [usize; 5],
+    /// settings files, game modes, graphics events.
+    pub scroll: [usize; 7],
     /// The name being typed for Save mode.
     pub naming: Option<String>,
     /// Exit asked "Leave without saving this mode?".
@@ -55,13 +76,19 @@ pub struct ModeBuilder {
 
 impl ModeBuilder {
     /// The window, with the map folders of the program folder `base`.
-    pub fn new(base: &Path) -> ModeBuilder {
-        ModeBuilder {
+    pub fn new(base: &Path, workspace: Workspace) -> ModeBuilder {
+        let mut builder = ModeBuilder {
+            workspace,
             base: base.to_owned(),
             graphics: None,
-            warp_in_asset: None,
+            graphic_slots: Vec::new(),
+            existing_modes: crate::mode_editor::files::list(base)
+                .into_iter()
+                .filter(|entry| entry.kind.is_some())
+                .collect(),
+            assigned_graphics: BTreeMap::new(),
             warp_in_tiles: BTreeSet::new(),
-            warp_in_graphic: None,
+            loaded_graphics: BTreeMap::new(),
             kind: BASE_DUEL,
             sets: crate::arena_builder::picker::load_sets(&base.join("conf")),
             set_folder: 0,
@@ -75,10 +102,83 @@ impl ModeBuilder {
             preview_declined: false,
             preview_requested: false,
             status: None,
-            scroll: [0; 5],
+            scroll: [0; 7],
             naming: None,
             leaving: false,
             saved: false,
+        };
+        builder.restore_selection();
+        builder.scan_selected_mode();
+        builder
+    }
+
+    fn selection_path(&self) -> PathBuf {
+        self.base.join("mode-builder-selection.txt")
+    }
+
+    fn remember_selection(&self) {
+        let mode = self.existing_mode().map_or("", |entry| entry.key.as_str());
+        let folder = &self.folders[self.folder].name;
+        let map = self.chosen().map_or("", |entry| entry.file.as_str());
+        let set = self.set.and_then(|i| self.sets.get(i));
+        let settings_folder = set.map_or("", |entry| entry.folder.as_str());
+        let settings = set.map_or("", |entry| entry.file_name.as_str());
+        let text = format!("mode={mode}\nfolder={folder}\nmap={map}\nsettings-folder={settings_folder}\nsettings={settings}\n");
+        if let Err(error) = std::fs::write(self.selection_path(), text) {
+            crate::freeze_log::event(format_args!("mode builder selection: {error}"));
+        }
+    }
+
+    fn restore_selection(&mut self) {
+        let Ok(text) = std::fs::read_to_string(self.selection_path()) else {
+            return;
+        };
+        let value = |key: &str| {
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .find_map(|(name, value)| (name == key).then_some(value))
+        };
+        if let Some(mode) = value("mode").filter(|mode| !mode.is_empty()) {
+            if let Some(index) = self
+                .existing_modes
+                .iter()
+                .position(|entry| entry.key == mode)
+            {
+                self.kind = index + 1;
+                self.scroll[5] = self.kind;
+            }
+        }
+        if let Some(folder) = value("folder") {
+            if let Some(index) = self.folders.iter().position(|entry| entry.name == folder) {
+                self.folder = index;
+                self.scroll[0] = index;
+                if let Some(map) = value("map") {
+                    self.map = self.folders[index]
+                        .maps
+                        .iter()
+                        .position(|entry| entry.file == map);
+                    self.scroll[1] = self.map.unwrap_or(0);
+                }
+            }
+        }
+        if let (Some(folder), Some(file)) = (value("settings-folder"), value("settings")) {
+            self.set = self
+                .sets
+                .iter()
+                .position(|set| set.folder == folder && set.file_name == file);
+            if self.set.is_some() {
+                self.set_folder = self
+                    .set_folders()
+                    .iter()
+                    .position(|name| name == folder)
+                    .unwrap_or(0);
+                self.scroll[3] = self.set_folder;
+                self.scroll[4] = self
+                    .sets_in_folder()
+                    .iter()
+                    .position(|index| Some(*index) == self.set)
+                    .unwrap_or(0);
+            }
         }
     }
 
@@ -116,6 +216,7 @@ impl ModeBuilder {
             }
             self.set = Some(i);
             self.status = None;
+            self.remember_selection();
         }
     }
 
@@ -125,6 +226,8 @@ impl ModeBuilder {
             self.map = None;
             self.scroll[1] = 0;
             self.clear_scan();
+            self.scan_selected_mode();
+            self.remember_selection();
         }
     }
 
@@ -138,19 +241,64 @@ impl ModeBuilder {
         {
             return;
         }
+        let saved = self.saved && self.folder == folder && self.map == Some(map);
         self.folder = folder;
         self.map = Some(map);
         self.clear_scan();
-        if self.kind == BASE_DUEL {
-            self.scan_base_duel_map();
+        self.saved = saved;
+        self.scan_selected_mode();
+        self.remember_selection();
+    }
+
+    fn existing_mode(&self) -> Option<&crate::mode_editor::files::ModeEntry> {
+        self.existing_modes.get(self.kind.checked_sub(1)?)
+    }
+
+    fn mode_names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(BASE_DUEL_LABEL)
+            .chain(self.existing_modes.iter().map(|entry| entry.name.as_str()))
+    }
+
+    fn mode_name(&self) -> &str {
+        self.existing_mode()
+            .map_or(BASE_DUEL_LABEL, |entry| entry.name.as_str())
+    }
+
+    pub(super) fn is_base_duel(&self) -> bool {
+        self.kind == BASE_DUEL
+            || self
+                .existing_mode()
+                .is_some_and(|entry| matches!(entry.kind, Some(modes::ModeKind::BaseDuel(_))))
+    }
+
+    fn choose_mode(&mut self, index: usize) {
+        if index > self.existing_modes.len() {
+            return;
         }
+        let saved = self.saved && self.kind == index;
+        self.kind = index;
+        self.clear_scan();
+        self.saved = saved;
+        self.scan_selected_mode();
+        self.remember_selection();
+    }
+
+    fn return_to_picker(&mut self) {
+        self.choosing = true;
+        let saved = self.saved;
+        self.clear_scan();
+        self.saved = saved;
+        self.naming = None;
+        self.leaving = false;
+        self.scan_selected_mode();
     }
 
     fn clear_scan(&mut self) {
         self.graphics = None;
-        self.warp_in_asset = None;
+        self.graphic_slots.clear();
+        self.assigned_graphics.clear();
         self.warp_in_tiles.clear();
-        self.warp_in_graphic = None;
+        self.loaded_graphics.clear();
         self.scan = None;
         self.scan_animation_started = None;
         self.preview_declined = false;
@@ -158,6 +306,7 @@ impl ModeBuilder {
         self.saved = false;
         self.status = None;
         self.scroll[2] = 0;
+        self.scroll[6] = 0;
     }
 
     /// The chosen map, if any.
@@ -165,38 +314,73 @@ impl ModeBuilder {
         self.folders.get(self.folder)?.maps.get(self.map?)
     }
 
-    fn scan_base_duel_map(&mut self) {
+    fn scan_selected_mode(&mut self) {
+        self.graphic_slots = self
+            .existing_mode()
+            .and_then(|entry| entry.kind.as_ref())
+            .map_or_else(
+                modes::baseduel::graphic_slots,
+                modes::ModeKind::graphic_slots,
+            );
+        crate::freeze_log::event(format_args!(
+            "mode builder discovered {} graphics events for {} (arena map: {})",
+            self.graphic_slots.len(),
+            self.mode_name(),
+            self.chosen().map_or("none", |map| map.file.as_str())
+        ));
         let Some(m) = self.chosen() else {
             return;
         };
         if let Some(problem) = &m.problem {
             self.status = Some(format!("{}: {problem}", m.name));
             return;
+        }
+        let result = match self.existing_mode().and_then(|entry| entry.kind.as_ref()) {
+            Some(modes::ModeKind::BaseDuel(rules)) => {
+                if !rules.fits_map(&m.file, &m.bytes) {
+                    self.status = Some(format!("This Base Duel mode was built for {}.", rules.map));
+                    return;
+                }
+                Scan {
+                    bases: rules.bases.clone(),
+                    ..Scan::default()
+                }
+            }
+            Some(_) => Scan::default(),
+            None => {
+                let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
+                    self.status = Some(format!("{}: This map can't be read.", m.name));
+                    return;
+                };
+                modes::bdscan::scan(&map)
+            }
         };
-        let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
-            self.status = Some(format!("{}: This map can't be read.", m.name));
-            return;
-        };
-        let result = modes::bdscan::scan(&map);
         crate::freeze_log::event(format_args!(
-            "mode builder scan {}: {} bases, {} warnings",
+            "mode builder scan {} on {}: {} graphics slots, {} bases",
+            self.mode_name(),
             m.file,
-            result.bases.len(),
-            result.warnings.len()
+            self.graphic_slots.len(),
+            result.bases.len()
         ));
         for w in &result.warnings {
             crate::freeze_log::event(format_args!("mode builder scan warning: {w}"));
         }
         self.warp_in_tiles = result.bases.iter().flat_map(|base| base.warp).collect();
-        self.warp_in_asset = self
-            .warp_in_choice_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|choice| graphics::Asset::from_choice(&choice));
+        self.assigned_graphics = self
+            .graphics_assignments()
+            .iter()
+            .filter_map(|&slot| {
+                let path = self.graphic_choice_path(slot)?;
+                let choice = std::fs::read_to_string(path).ok()?;
+                let asset = graphics::Asset::from_choice(&choice)?;
+                (asset.uses_digits() == slot.uses_digits()).then_some((slot, asset))
+            })
+            .collect();
         self.scan = Some(result);
         self.scan_animation_started = Some(Instant::now());
     }
 
-    fn warp_in_choice_path(&self) -> Option<PathBuf> {
+    fn graphic_choice_path(&self, slot: Assignment) -> Option<PathBuf> {
         let entry = self.chosen()?;
         let choices = self.base.join("library").join("arena-graphics");
         let folder = if self.folder == 0 {
@@ -204,37 +388,39 @@ impl ModeBuilder {
         } else {
             choices.join("maps").join(&self.folders[self.folder].name)
         };
-        Some(folder.join(format!("{}.warp-in", entry.file)))
+        let folder = if self.is_base_duel() {
+            folder
+        } else {
+            folder.join(self.existing_mode()?.key.as_str())
+        };
+        Some(folder.join(format!("{}.{}", entry.file, slot.id())))
     }
 
-    fn graphics_assignments(&self) -> &'static [graphics::Assignment] {
-        match self.kind {
-            BASE_DUEL => &[graphics::Assignment::WarpIn],
-            _ => &[],
-        }
+    fn graphics_assignments(&self) -> &[graphics::Assignment] {
+        &self.graphic_slots
     }
 
     fn can_edit_graphics(&self) -> bool {
-        self.choosing && self.scan.is_some() && !self.graphics_assignments().is_empty()
+        self.workspace == Workspace::ArenaGraphicsEditor
+            && self.choosing
+            && !self.graphics_assignments().is_empty()
     }
 
     fn assignment_available(&self, assignment: graphics::Assignment) -> bool {
-        match assignment {
-            graphics::Assignment::WarpIn => !self.warp_in_tiles.is_empty(),
-        }
+        self.scan.is_some()
+            && self.graphics_assignments().contains(&assignment)
+            && (!self.is_base_duel() || !self.warp_in_tiles.is_empty())
     }
 
-    fn assigned_graphic(&self, assignment: graphics::Assignment) -> Option<&graphics::Asset> {
-        match assignment {
-            graphics::Assignment::WarpIn => self.warp_in_asset.as_ref(),
-        }
+    fn assigned_graphic(&self, assignment: Assignment) -> Option<&graphics::Asset> {
+        self.assigned_graphics.get(&assignment)
     }
 
     fn open_graphics(&mut self) {
         if self.can_edit_graphics() {
             self.graphics = Some(graphics::Browser::new(
                 &self.base,
-                self.warp_in_asset.as_ref(),
+                self.assigned_graphics.values().next(),
             ));
             self.preview_graphic();
         }
@@ -250,6 +436,7 @@ impl ModeBuilder {
             return;
         };
         browser.preview = None;
+        browser.countdown_preview = None;
         self.status = None;
         if let Some(asset) = browser.selected() {
             match graphics::Graphic::load(&self.base, &asset) {
@@ -259,8 +446,14 @@ impl ModeBuilder {
         }
     }
 
-    fn set_warp_in_choice(&mut self, selected: Option<graphics::Asset>) -> Result<(), String> {
-        let path = self.warp_in_choice_path().ok_or("Choose a map first.")?;
+    fn set_graphic_choice(
+        &mut self,
+        slot: Assignment,
+        selected: Option<graphics::Asset>,
+    ) -> Result<(), String> {
+        let path = self
+            .graphic_choice_path(slot)
+            .ok_or("Choose a map first.")?;
         if let Some(asset) = &selected {
             let folder = path.parent().ok_or("The map has no graphics folder.")?;
             std::fs::create_dir_all(folder)
@@ -272,15 +465,19 @@ impl ModeBuilder {
             }
         }
         crate::freeze_log::event(format_args!(
-            "mode builder warp-in graphic: {} ({}, {} warp-in points)",
+            "mode builder graphic {}: {} ({})",
+            slot.label(),
             selected
                 .as_ref()
                 .map_or_else(|| "removed".into(), graphics::Asset::choice),
             self.chosen().map_or("", |map| map.file.as_str()),
-            self.warp_in_tiles.len(),
         ));
-        self.warp_in_asset = selected;
-        self.warp_in_graphic = None;
+        if let Some(asset) = selected {
+            self.assigned_graphics.insert(slot, asset);
+        } else {
+            self.assigned_graphics.remove(&slot);
+        }
+        self.loaded_graphics.remove(&slot);
         Ok(())
     }
 
@@ -296,23 +493,76 @@ impl ModeBuilder {
         let Some(asset) = browser.selected().filter(|_| browser.preview.is_some()) else {
             return;
         };
-        self.status = match assignment {
-            graphics::Assignment::WarpIn => self.set_warp_in_choice(Some(asset)).err(),
-        };
+        if asset.uses_digits() == assignment.uses_digits() {
+            self.status = self.set_graphic_choice(assignment, Some(asset)).err();
+            let next_countdown = match self.existing_mode().and_then(|entry| entry.kind.as_ref()) {
+                Some(modes::ModeKind::Turf(rules)) => rules.countdown,
+                _ => modes::duel::NEXT_COUNTDOWN / 100,
+            };
+            if let Some(browser) = &mut self.graphics {
+                let seconds = match assignment {
+                    Assignment::MatchStartCountdown => Some(modes::duel::FIRST_COUNTDOWN / 100),
+                    Assignment::NextRoundCountdown => Some(next_countdown),
+                    _ => None,
+                };
+                browser.countdown_preview = seconds.map(|n| (n, Instant::now()));
+            }
+        }
     }
 
     fn clear_assignment(&mut self, assignment: graphics::Assignment) {
-        self.status = match assignment {
-            graphics::Assignment::WarpIn => self.set_warp_in_choice(None).err(),
-        };
+        self.status = self.set_graphic_choice(assignment, None).err();
+    }
+
+    fn clear_all_assignments(&mut self) {
+        let mut errors = Vec::new();
+        let slots: Vec<_> = self.assigned_graphics.keys().copied().collect();
+        for slot in slots {
+            if let Err(error) = self.set_graphic_choice(slot, None) {
+                errors.push(format!("{}: {error}", slot.label()));
+            }
+        }
+        self.status = (!errors.is_empty()).then(|| errors.join(" "));
     }
 
     pub fn draw_world_graphics(&self, cam: (f32, f32), tick: u64) {
         if !self.choosing {
-            if let Some(graphic) = &self.warp_in_graphic {
+            if let Some(graphic) = self.loaded_graphics.get(&Assignment::WarpIn) {
                 graphic.draw_world(&self.warp_in_tiles, cam, tick);
             }
         }
+    }
+
+    pub fn has_graphic(&self, slot: Assignment) -> bool {
+        !self.choosing && self.loaded_graphics.contains_key(&slot)
+    }
+
+    pub fn draw_graphic_countdown(&self, slot: Assignment, seconds: u32) -> bool {
+        if let Some(graphic) = self.loaded_graphics.get(&slot).filter(|_| !self.choosing) {
+            let (w, h) = (crate::view::ui_w(), crate::view::ui_h());
+            if slot == Assignment::FlagHoldTimer {
+                graphic.draw_number(seconds, w / 2.0, 27.0, w * 0.45, 24.0);
+            } else {
+                graphic.draw_number(seconds, w / 2.0, h * 0.25, w * 0.8, h * 0.18);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn draw_graphic_result(&self, slot: Assignment, elapsed: f64) -> bool {
+        if self.choosing {
+            return false;
+        }
+        let graphic = self
+            .loaded_graphics
+            .get(&slot)
+            .or_else(|| self.loaded_graphics.get(&slot.fallback()?));
+        if let Some(graphic) = graphic {
+            graphic.draw_banner(elapsed, crate::view::ui_w(), crate::view::ui_h() * 0.18);
+            return true;
+        }
+        false
     }
 
     fn scan_progress(&self, now: Instant) -> Option<f32> {
@@ -332,16 +582,17 @@ impl ModeBuilder {
             self.status = Some("Choose a settings file to fly the map.".into());
         } else {
             self.preview_requested = true;
-            self.warp_in_graphic = None;
+            self.loaded_graphics.clear();
             self.status = None;
-            if let Some(asset) = &self.warp_in_asset {
+            for (&slot, asset) in &self.assigned_graphics {
                 match graphics::Graphic::load(&self.base, asset) {
-                    Ok(graphic) => self.warp_in_graphic = Some(graphic),
+                    Ok(graphic) => {
+                        self.loaded_graphics.insert(slot, graphic);
+                    }
                     Err(error) => {
-                        crate::freeze_log::event(format_args!(
-                            "mode builder warp-in graphic: {error}"
-                        ));
-                        self.status = Some(error);
+                        let message = format!("{}: {error}", slot.label());
+                        crate::freeze_log::event(format_args!("mode builder graphic: {message}"));
+                        self.status.get_or_insert(message);
                     }
                 }
             }
@@ -380,8 +631,8 @@ impl ModeBuilder {
     /// "Base Duel - bdeg".
     pub fn default_name(&self) -> String {
         match self.chosen() {
-            Some(m) => format!("{} - {}", KINDS[self.kind], m.name),
-            None => KINDS[self.kind].to_owned(),
+            Some(m) => format!("{} - {}", self.mode_name(), m.name),
+            None => self.mode_name().to_owned(),
         }
     }
 
@@ -389,13 +640,10 @@ impl ModeBuilder {
     pub fn mode_text(&self, name: &str) -> Option<String> {
         let scan = self.scan.as_ref()?;
         let m = self.chosen()?;
-        let rules = modes::baseduel::BaseDuelRules {
-            map: m.file.clone(),
-            map_size: m.bytes.len() as u64,
-            map_check: modes::baseduel::crc32(&m.bytes),
-            bases: scan.bases.clone(),
-        };
-        Some(modes::baseduel::mode_text(name, &rules))
+        if let Some(entry) = self.existing_mode() {
+            return Some(modes::set_name(&entry.text, name));
+        }
+        Some(modes::baseduel::mode_text(name, &base_duel_rules(m, scan)))
     }
 
     /// Save the scanned mode as `name` in `library/modes` of `base`.
@@ -403,7 +651,7 @@ impl ModeBuilder {
         let Some(scan) = &self.scan else {
             return Err("Scan a map first.".into());
         };
-        if scan.bases.is_empty() {
+        if self.is_base_duel() && scan.bases.is_empty() {
             return Err(NO_BASES.into());
         }
         let text = self.mode_text(name).ok_or("Scan a map first.")?;
@@ -412,6 +660,15 @@ impl ModeBuilder {
         self.saved = true;
         self.status = Some(format!("Saved {name}."));
         Ok(file)
+    }
+}
+
+fn base_duel_rules(map: &maps::MapEntry, scan: &Scan) -> modes::baseduel::BaseDuelRules {
+    modes::baseduel::BaseDuelRules {
+        map: map.file.clone(),
+        map_size: map.bytes.len() as u64,
+        map_check: modes::baseduel::crc32(&map.bytes),
+        bases: scan.bases.clone(),
     }
 }
 
@@ -475,23 +732,207 @@ mod tests {
     }
 
     #[test]
+    fn mode_catalog_is_available_before_a_map_and_refreshes_on_reselect() {
+        let d = base("graphics-before-map");
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        assert!(b.chosen().is_none());
+        assert!(b.can_edit_graphics());
+        assert!(b.graphics_assignments().contains(&Assignment::TeamWipe));
+        assert!(b
+            .graphics_assignments()
+            .contains(&Assignment::ShipDestroyed));
+        assert!(!b.assignment_available(Assignment::TeamWipe));
+
+        let turf = b
+            .mode_names()
+            .position(|name| name == "Trench Wars turf")
+            .unwrap();
+        b.choose_mode(turf);
+        assert!(b
+            .graphics_assignments()
+            .contains(&Assignment::FlagHoldTimer));
+        b.graphic_slots.clear();
+        b.choose_mode(turf);
+        assert!(b
+            .graphics_assignments()
+            .contains(&Assignment::FlagHoldTimer));
+        assert!(!b.assignment_available(Assignment::FlagHoldTimer));
+
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.assignment_available(Assignment::FlagHoldTimer));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reopening_rebuilds_the_scan_and_restores_assignments() {
+        let d = base("graphics-reopen");
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let turf = b
+            .mode_names()
+            .position(|name| name == "Trench Wars turf")
+            .unwrap();
+        b.choose_mode(turf);
+        pick_set(&mut b, "Built-in", "Trench Wars");
+        pick(&mut b, "bd", "bdeg");
+        let asset = graphics::Asset::from_choice("bdeg/blue.digits.png").unwrap();
+        b.set_graphic_choice(Assignment::NextRoundCountdown, Some(asset.clone()))
+            .unwrap();
+        b.choosing = false;
+        b.scan = None;
+        b.return_to_picker();
+        assert!(b.choosing && b.scan.is_some());
+        assert_eq!(
+            b.assigned_graphic(Assignment::NextRoundCountdown),
+            Some(&asset)
+        );
+
+        drop(b);
+        let reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        assert_eq!(reopened.mode_name(), "Trench Wars turf");
+        assert_eq!(reopened.chosen().unwrap().file, "bdeg.lvl");
+        assert_eq!(reopened.sets[reopened.set.unwrap()].name, "Trench Wars");
+        assert!(reopened.scan.is_some() && reopened.scan_animation_started.is_some());
+        assert_eq!(
+            reopened.assigned_graphic(Assignment::NextRoundCountdown),
+            Some(&asset)
+        );
+
+        let builder = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        assert!(!builder.can_edit_graphics());
+        assert_eq!(
+            builder.assigned_graphic(Assignment::NextRoundCountdown),
+            Some(&asset)
+        );
+
+        std::fs::remove_file(d.join("maps/bd/bdeg.lvl")).unwrap();
+        let reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        assert!(reopened.chosen().is_none() && reopened.scan.is_none());
+        assert!(reopened.can_edit_graphics());
+        assert!(reopened
+            .assigned_graphic(Assignment::NextRoundCountdown)
+            .is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn changing_modes_rescans_their_actual_graphics_events() {
+        let d = base("graphics-mode-scan");
+        let modes_dir = crate::mode_editor::files::modes_dir(&d);
+        std::fs::create_dir_all(&modes_dir).unwrap();
+        std::fs::write(
+            modes_dir.join("no-countdown.mode"),
+            "name = No Countdown\nkind = turf\ncountdown = 0\n",
+        )
+        .unwrap();
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.graphics_assignments().contains(&Assignment::TeamWipe));
+        let turf = b
+            .mode_names()
+            .position(|name| name == "Trench Wars turf")
+            .unwrap();
+        b.choose_mode(turf);
+        assert!(b
+            .graphics_assignments()
+            .contains(&Assignment::NextRoundCountdown));
+        assert!(b
+            .graphics_assignments()
+            .contains(&Assignment::FlagHoldTimer));
+        assert!(!b.graphics_assignments().contains(&Assignment::TeamWipe));
+        let no_countdown = b
+            .mode_names()
+            .position(|name| name == "No Countdown")
+            .unwrap();
+        b.choose_mode(no_countdown);
+        assert!(!b
+            .graphics_assignments()
+            .contains(&Assignment::NextRoundCountdown));
+        assert!(b.graphics_assignments().contains(&Assignment::RoundStarted));
+        b.choose_mode(BASE_DUEL);
+        assert!(b.graphics_assignments().contains(&Assignment::TeamWipe));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn clear_all_removes_only_the_selected_maps_bindings() {
+        let d = base("clear-all-graphics");
+        std::fs::copy(d.join("maps/bd/bdeg.lvl"), d.join("maps/bd/other.lvl")).unwrap();
+        let file = d.join("extended graphics/demo/result.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"image bytes").unwrap();
+        let asset = graphics::Asset::from_choice("demo/result.png").unwrap();
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        pick(&mut b, "bd", "other");
+        b.set_graphic_choice(Assignment::TeamWipe, Some(asset.clone()))
+            .unwrap();
+        pick(&mut b, "bd", "bdeg");
+        for slot in [Assignment::TeamWipe, Assignment::MatchVictory] {
+            b.set_graphic_choice(slot, Some(asset.clone())).unwrap();
+        }
+        b.clear_all_assignments();
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.assigned_graphics.is_empty());
+        pick(&mut b, "bd", "other");
+        assert_eq!(b.assigned_graphic(Assignment::TeamWipe), Some(&asset));
+        assert_eq!(std::fs::read(file).unwrap(), b"image bytes");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn countdown_choices_are_independent_for_the_same_map() {
+        let d = base("countdown-choices");
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        pick(&mut b, "bd", "bdeg");
+        let gold = graphics::Asset::from_choice("bdeg/gold.digits.png").unwrap();
+        let blue = graphics::Asset::from_choice("bdeg/blue.digits.png").unwrap();
+        b.set_graphic_choice(Assignment::MatchStartCountdown, Some(gold.clone()))
+            .unwrap();
+        b.set_graphic_choice(Assignment::NextRoundCountdown, Some(blue.clone()))
+            .unwrap();
+        let mut reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        pick(&mut reopened, "bd", "bdeg");
+        assert_eq!(
+            reopened.assigned_graphic(Assignment::MatchStartCountdown),
+            Some(&gold)
+        );
+        assert_eq!(
+            reopened.assigned_graphic(Assignment::NextRoundCountdown),
+            Some(&blue)
+        );
+        reopened.clear_assignment(Assignment::MatchStartCountdown);
+        pick(&mut reopened, "bd", "bdeg");
+        assert!(reopened
+            .assigned_graphic(Assignment::MatchStartCountdown)
+            .is_none());
+        assert_eq!(
+            reopened.assigned_graphic(Assignment::NextRoundCountdown),
+            Some(&blue)
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn warp_in_choice_survives_reopening_and_only_applies_to_its_map() {
         let d = base("warp-in-choice");
         std::fs::copy(d.join("maps/bd/bdeg.lvl"), d.join("maps/bd/other.lvl")).unwrap();
-        let mut builder = ModeBuilder::new(&d);
+        let mut builder = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
         pick(&mut builder, "bd", "bdeg");
         assert_eq!(builder.warp_in_tiles.len(), 96);
         let asset = graphics::Asset::from_choice("another folder/my graphic.PNG").unwrap();
-        builder.set_warp_in_choice(Some(asset.clone())).unwrap();
-        assert_eq!(builder.warp_in_asset.as_ref(), Some(&asset));
+        builder
+            .set_graphic_choice(Assignment::WarpIn, Some(asset.clone()))
+            .unwrap();
+        assert_eq!(builder.assigned_graphic(Assignment::WarpIn), Some(&asset));
         pick(&mut builder, "bd", "other");
-        assert!(builder.warp_in_asset.is_none());
-        let mut reopened = ModeBuilder::new(&d);
+        assert!(builder.assigned_graphic(Assignment::WarpIn).is_none());
+        let mut reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
         pick(&mut reopened, "bd", "bdeg");
-        assert_eq!(reopened.warp_in_asset.as_ref(), Some(&asset));
-        reopened.set_warp_in_choice(None).unwrap();
+        assert_eq!(reopened.assigned_graphic(Assignment::WarpIn), Some(&asset));
+        reopened
+            .set_graphic_choice(Assignment::WarpIn, None)
+            .unwrap();
         pick(&mut reopened, "bd", "bdeg");
-        assert!(reopened.warp_in_asset.is_none());
+        assert!(reopened.assigned_graphic(Assignment::WarpIn).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -501,7 +942,7 @@ mod tests {
         std::fs::create_dir_all(d.join("conf/bd")).unwrap();
         let text = "[Spawn]\nTeam0-X=512\nTeam0-Y=512\n";
         std::fs::write(d.join("conf/bd/bdeg.conf"), text).unwrap();
-        let mut b = ModeBuilder::new(&d);
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
         assert!(b.set_folders().contains(&"bd".to_owned()));
         pick(&mut b, "bd", "bdeg");
         pick_set(&mut b, "bd", "bdeg");
@@ -515,7 +956,7 @@ mod tests {
     #[test]
     fn selection_scans_before_settings_are_chosen() {
         let d = base("needs");
-        let mut b = ModeBuilder::new(&d);
+        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
         pick(&mut b, "bd", "bdeg");
         assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         assert!(b.choosing);
@@ -531,7 +972,7 @@ mod tests {
     #[test]
     fn scan_then_fly_then_save() {
         let d = base("fly");
-        let mut b = ModeBuilder::new(&d);
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
         assert!(b.scan.is_none());
         pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "bd", "bdeg");
@@ -563,7 +1004,7 @@ mod tests {
     #[test]
     fn no_bases_cannot_be_saved() {
         let d = base("none");
-        let mut b = ModeBuilder::new(&d);
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
         pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "Built-in", "svs");
         b.request_preview();
@@ -578,7 +1019,7 @@ mod tests {
     #[test]
     fn a_new_selection_replaces_the_previous_scan() {
         let d = base("map");
-        let mut b = ModeBuilder::new(&d);
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
         pick(&mut b, "bd", "bdeg");
         assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         b.preview_declined = true;

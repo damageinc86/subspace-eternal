@@ -42,8 +42,7 @@ pub enum HangarEvent {
     OpenModeEditor,
     /// Engineering > Arena builder.
     OpenArenaBuilder,
-    /// Engineering > Game mode builder.
-    OpenModeBuilder,
+    OpenModeWorkspace(crate::mode_builder::Workspace),
     OpenShipsetSelector,
     OpenGraphicsPackSelector,
     OpenSoundPackSelector,
@@ -519,9 +518,9 @@ impl Hangar {
                     self.panel = None;
                     Some(HangarEvent::OpenModeEditor)
                 }
-                PanelResult::OpenModeBuilder => {
+                PanelResult::OpenModeWorkspace(workspace) => {
                     self.panel = None;
-                    Some(HangarEvent::OpenModeBuilder)
+                    Some(HangarEvent::OpenModeWorkspace(workspace))
                 }
                 PanelResult::OpenShipsetSelector => {
                     self.panel = None;

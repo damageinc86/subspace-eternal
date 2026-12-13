@@ -81,6 +81,10 @@ impl Runner {
         }
     }
 
+    pub fn hold_seconds(&self) -> Option<u32> {
+        self.turf.hold_seconds()
+    }
+
     /// The mode's screen pictures a viewer on `viewer_team` sees now.
     pub fn screen_objects(&self, viewer_team: u16) -> Vec<u16> {
         self.turf.screen_objects(viewer_team)
