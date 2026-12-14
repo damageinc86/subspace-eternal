@@ -65,6 +65,7 @@ const THIN_FONT: &[u8] = include_bytes!("../../../assets/fonts/JuliusSansOne-Reg
 const MENU_TEXT: Color = Color::new(103.0 / 255.0, 238.0 / 255.0, 88.0 / 255.0, 1.0);
 
 fn window_conf() -> Conf {
+    let saved = options::Options::load();
     // Developer option SSR_WINDOW=1920x1080 (for screenshots).
     let (w, h) = std::env::var("SSR_WINDOW")
         .ok()
@@ -72,9 +73,7 @@ fn window_conf() -> Conf {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         })
-        .unwrap_or((1280, 720));
-    // Settings > Video: fullscreen and vsync from the saved settings.
-    let saved = options::Options::load();
+        .unwrap_or((saved.resolution.0 as i32, saved.resolution.1 as i32));
     let mut conf = Conf {
         window_title: "Subspace Reborn".to_owned(),
         window_width: w,
@@ -413,6 +412,8 @@ async fn main() {
     let mut pads = controls::Gamepads::new();
     let mut fullscreen = options.fullscreen && !cfg!(windows);
     let mut fill_screen = false;
+    let mut window_resolution = options.resolution;
+    let mut pending_window_resize = false;
     // Developer option SSR_SETTINGS=section[,line]: open Settings there.
     if let Ok(v) = std::env::var("SSR_SETTINGS") {
         let (name, line) = v.split_once(',').unwrap_or((&v, "0"));
@@ -688,6 +689,17 @@ async fn main() {
             if !fullscreen {
                 fullscreen::fill(fill_screen);
             }
+        }
+
+        if options.resolution != window_resolution {
+            window_resolution = options.resolution;
+            pending_window_resize = true;
+        }
+        if !fullscreen && !fill_screen && std::mem::take(&mut pending_window_resize) {
+            // Presets represent drawable pixels. The Macroquad wrapper takes
+            // DPI-scaled logical units, so pass the pixels directly.
+            let options::Resolution(width, height) = window_resolution;
+            macroquad::miniquad::window::set_window_size(width, height);
         }
 
         // Controls through the player's bindings: keys held, and keys
@@ -1379,11 +1391,7 @@ async fn main() {
             if let Some(n) = next {
                 screen = n;
             }
-            settings.draw(
-                &options,
-                &menu.font,
-                (screen_width() / 16.0, screen_height() / 16.0),
-            );
+            settings.draw(&options, &menu.font);
             if settings.on_zone_admin() {
                 let note = game.bots.note.clone();
                 zone_admin.zone_name = game.zone_name().to_owned();
@@ -2119,11 +2127,7 @@ async fn main() {
                 ui::TextColour::Green,
             );
         }
-        settings.draw(
-            &options,
-            &menu.font,
-            (screen_width() / 16.0, screen_height() / 16.0),
-        );
+        settings.draw(&options, &menu.font);
         if settings.on_zone_admin() {
             let note = game.bots.note.clone();
             zone_admin.zone_name = game.zone_name().to_owned();

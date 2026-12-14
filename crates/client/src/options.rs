@@ -736,9 +736,50 @@ pub const HUD_SIZES: [u32; 9] = [50, 75, 100, 125, 150, 175, 200, 250, 300];
 pub const RADAR_SIZES: [u32; 7] = [50, 75, 100, 125, 150, 175, 200];
 pub const RADAR_ZOOMS: [u32; 7] = [50, 75, 100, 150, 200, 300, 400];
 
+/// A windowed resolution in drawable pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resolution(pub u32, pub u32);
+
+impl Resolution {
+    pub const DEFAULT: Self = Self(1280, 720);
+    const PRESETS: &[Self] = &[
+        Self(960, 540),
+        Self::DEFAULT,
+        Self(1366, 768),
+        Self(1600, 900),
+        Self(1920, 1080),
+        Self(2560, 1440),
+        Self(3840, 2160),
+    ];
+
+    pub fn label(self) -> String {
+        format!("{}x{}", self.0, self.1)
+    }
+
+    fn from_saved(value: &str) -> Option<Self> {
+        let (w, h) = value.trim().split_once(['x', 'X'])?;
+        let size = Self(w.trim().parse().ok()?, h.trim().parse().ok()?);
+        Self::PRESETS.contains(&size).then_some(size)
+    }
+
+    pub fn step(self, up: bool) -> Self {
+        let i = Self::PRESETS
+            .iter()
+            .position(|&size| size == self)
+            .unwrap_or(1);
+        let next = if up {
+            (i + 1).min(Self::PRESETS.len() - 1)
+        } else {
+            i.saturating_sub(1)
+        };
+        Self::PRESETS[next]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     // Video
+    pub resolution: Resolution,
     /// Percent; 100 = Auto (one screen pixel per game pixel).
     pub zoom: u32,
     pub fullscreen: bool,
@@ -786,6 +827,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            resolution: Resolution::DEFAULT,
             zoom: 100,
             fullscreen: false,
             fill_screen: false,
@@ -882,6 +924,7 @@ impl Options {
         section(
             "Video",
             vec![
+                s("Resolution", self.resolution.label()),
                 s("Zoom", self.zoom.to_string()),
                 s("Fullscreen", on_off(self.fullscreen).into()),
                 s("FullscreenWindowed", on_off(self.fill_screen).into()),
@@ -988,6 +1031,9 @@ impl Options {
         };
         let d = Options::default();
         let mut o = Options {
+            resolution: get("video", "Resolution")
+                .and_then(Resolution::from_saved)
+                .unwrap_or(d.resolution),
             zoom: num("video", "Zoom", Some(&ZOOMS), 0, 1000, d.zoom),
             fullscreen: flag("video", "Fullscreen", d.fullscreen),
             fill_screen: flag("video", "FullscreenWindowed", d.fill_screen),
@@ -1154,6 +1200,7 @@ mod tests {
     #[test]
     fn settings_file_round_trip_and_bad_values() {
         let mut o = Options {
+            resolution: Resolution(1920, 1080),
             zoom: 150,
             fullscreen: true,
             fill_screen: true,

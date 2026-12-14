@@ -139,7 +139,7 @@ impl Section {
 /// One adjustable setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
-    Zoom,
+    Resolution,
     Fullscreen,
     FillScreen,
     Vsync,
@@ -165,7 +165,7 @@ pub enum Setting {
 impl Setting {
     fn label(self) -> &'static str {
         match self {
-            Setting::Zoom => "Zoom",
+            Setting::Resolution => "Resolution",
             Setting::Fullscreen => "Fullscreen",
             Setting::FillScreen => "Fullscreen windowed",
             Setting::Vsync => "Vsync",
@@ -213,11 +213,7 @@ impl Setting {
                 .map_or_else(|| "its key".to_owned(), KeyBind::display)
         };
         match self {
-            Setting::Zoom => format!(
-                "How much of the map is on screen: further right is closer. {} and {} zoom in game. Auto is 1x, the display's own.",
-                first_key(Action::ZoomIn),
-                first_key(Action::ZoomOut)
-            ),
+            Setting::Resolution => "Game window size in pixels. Fullscreen uses the monitor, and Fullscreen windowed uses the desktop work area.".into(),
             Setting::Fullscreen => "Fill the whole screen. Applies straight away.".into(),
             Setting::FillScreen => "A normal window as big as the screen allows (above the taskbar); it can still be moved. Applies straight away.".into(),
             Setting::Vsync => "Wait for the screen between pictures: smoother, a little more delay. Applies at the next start.".into(),
@@ -247,19 +243,11 @@ impl Setting {
         }
     }
 
-    /// The value as shown; `tiles` is the window size in tiles at 1x.
-    fn value(self, o: &Options, tiles: (f32, f32)) -> String {
+    /// The value as shown.
+    fn value(self, o: &Options) -> String {
         let on = |b: bool| if b { "On" } else { "Off" }.to_owned();
         match self {
-            Setting::Zoom => {
-                let z = o.zoom as f32 / 100.0;
-                let (w, h) = ((tiles.0 / z) as u32, (tiles.1 / z) as u32);
-                if o.zoom == 100 {
-                    format!("Auto: {w}x{h} tiles")
-                } else {
-                    format!("{}%: {w}x{h} tiles", o.zoom)
-                }
-            }
+            Setting::Resolution => o.resolution.label(),
             Setting::Fullscreen => on(o.fullscreen),
             Setting::FillScreen => on(o.fill_screen),
             Setting::Vsync => on(o.vsync),
@@ -302,7 +290,7 @@ impl Setting {
             }
         };
         match self {
-            Setting::Zoom => o.zoom = options::step(&options::ZOOMS, o.zoom, up),
+            Setting::Resolution => o.resolution = o.resolution.step(up),
             Setting::Fullscreen => o.fullscreen = !o.fullscreen,
             Setting::FillScreen => o.fill_screen = !o.fill_screen,
             Setting::Vsync => o.vsync = !o.vsync,
@@ -362,7 +350,7 @@ fn lines(section: Section, o: &Options) -> Vec<Line> {
     let settings = |s: &[Setting]| s.iter().map(|&s| Line::Setting(s)).collect();
     match section {
         Section::Video => settings(&[
-            Zoom,
+            Resolution,
             Fullscreen,
             FillScreen,
             Vsync,
@@ -1319,8 +1307,8 @@ impl SettingsScreen {
         }
     }
 
-    /// Draw the window. `tiles` is the window size in tiles at 1x zoom.
-    pub fn draw(&self, o: &Options, font: &BitmapFont, tiles: (f32, f32)) {
+    /// Draw the window.
+    pub fn draw(&self, o: &Options, font: &BitmapFont) {
         if !self.open {
             return;
         }
@@ -1422,7 +1410,7 @@ impl SettingsScreen {
             match *line {
                 Line::Setting(s) => {
                     text(s.label(), COL1, y, name_colour);
-                    let v = s.value(o, tiles);
+                    let v = s.value(o);
                     if s.is_switch() {
                         text(&v, c2, y, TextColour::White);
                         if s.next_start() {
@@ -1677,22 +1665,19 @@ mod tests {
     #[test]
     fn values_read_as_in_the_mockups() {
         let o = Options::default();
-        // 1920 x 900 at 1x is 120 x 56 tiles.
-        assert_eq!(
-            Setting::Zoom.value(&o, (120.0, 56.25)),
-            "Auto: 120x56 tiles"
-        );
-        let mut z = o.clone();
-        z.zoom = 200;
-        assert_eq!(Setting::Zoom.value(&z, (120.0, 56.25)), "200%: 60x28 tiles");
-        assert_eq!(Setting::HudSize.value(&o, (0.0, 0.0)), "100%");
-        assert_eq!(Setting::Names.value(&o, (0.0, 0.0)), "Name & bounty");
-        assert_eq!(Setting::ChatLines.value(&o, (0.0, 0.0)), "Auto");
-        assert_eq!(Setting::NameColumn.value(&o, (0.0, 0.0)), "10 letters");
-        assert_eq!(Setting::FrameRate.value(&o, (0.0, 0.0)), "Off");
-        assert_eq!(Setting::Mute.value(&o, (0.0, 0.0)), "Off");
-        assert_eq!(Setting::Volume.value(&o, (0.0, 0.0)), "60");
-        assert_eq!(Setting::VoiceVolume.value(&o, (0.0, 0.0)), "100");
+        assert_eq!(Setting::Resolution.value(&o), "1280x720");
+        let mut larger = o.clone();
+        Setting::Resolution.change(&mut larger, true);
+        assert_eq!(Setting::Resolution.value(&larger), "1366x768");
+        assert_eq!(larger.zoom, o.zoom);
+        assert_eq!(Setting::HudSize.value(&o), "100%");
+        assert_eq!(Setting::Names.value(&o), "Name & bounty");
+        assert_eq!(Setting::ChatLines.value(&o), "Auto");
+        assert_eq!(Setting::NameColumn.value(&o), "10 letters");
+        assert_eq!(Setting::FrameRate.value(&o), "Off");
+        assert_eq!(Setting::Mute.value(&o), "Off");
+        assert_eq!(Setting::Volume.value(&o), "60");
+        assert_eq!(Setting::VoiceVolume.value(&o), "100");
         // Lists: 35 actions and the restore line, as "1-18 of 36".
         assert_eq!(lines(Section::Keys, &o).len(), 36);
         assert_eq!(lines(Section::Macros, &o), vec![Line::AddMacro]);
@@ -1783,7 +1768,7 @@ mod tests {
 
     #[test]
     fn wrapping_the_help() {
-        let lines = wrap(&Setting::Zoom.help(&Options::default()), 71);
+        let lines = wrap(&Setting::Resolution.help(&Options::default()), 71);
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|l| l.len() <= 71));
     }
