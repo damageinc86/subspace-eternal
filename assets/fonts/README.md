@@ -16,8 +16,11 @@
   `ofl/juliussansone`). SIL Open Font License 1.1
   (`JuliusSansOne-OFL.txt`). Used for the faint sector names on the big
   radar (owner, 2026-11-29: "a very thin font").
-- `RaptorHangar.ttf`: *Raptor Hangar*, the project's own font (made for this
-  game by an AI agent for the owner from a picture of one word, owner
-  2026-12-10: "ship in-game"). Used for Base Duel's winner announcements;
-  the gold, green, orange, red, silver and violet sheets stay in the
-  owner's reference folder.
+- `raptor_hangar_gold_large_sheet.png`: the *Raptor Hangar* gold character
+  sheet, the project's own (made for this game by an AI agent for the owner
+  from a picture of one word, owner 2026-12-10: "ship in-game"; copied from
+  the reference folder's `Raptor_Hangar_Gold_Large_Sheet.png`). Base Duel's
+  winner announcements are drawn from it at twice its size (owner,
+  2026-12-15: the sheet, not the `.ttf`, and larger than the sheet). Row 1
+  holds `!` to `O`, row 2 `P` to `~`; the letter positions are in
+  `crates/client/src/raptor_sheet.rs`.

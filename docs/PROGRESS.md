@@ -1229,3 +1229,13 @@ Open questions:
 - New branch: counter-digit countdowns (yellow), round clock under the score,
   Raptor Hangar announcements, "Stats for last match" (Last match first,
   shown 5 s after a match).
+
+## 2026-12-15 — Base Duel HUD corrections (branch `base-duel-game-mode-timer`)
+
+- Done (owner): winner announcements are drawn from the Raptor Hangar gold
+  character sheet (`assets/fonts/raptor_hangar_gold_large_sheet.png`,
+  `client::raptor_sheet`, glyph table + tests) at twice the sheet's size,
+  shrinking only if the window is too narrow; the `.ttf` was removed. The
+  round clock is drawn in the Continuum font, yellow, under the score line.
+  Countdowns keep the yellow Trench Wars counter digits.
+- Next: owner tests the build; merge on request.
