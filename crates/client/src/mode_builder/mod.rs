@@ -82,10 +82,16 @@ impl ModeBuilder {
             base: base.to_owned(),
             graphics: None,
             graphic_slots: Vec::new(),
-            existing_modes: crate::mode_editor::files::list(base)
-                .into_iter()
-                .filter(|entry| entry.kind.is_some())
-                .collect(),
+            // The Game mode builder makes only modes that scan their map
+            // (Base Duel; owner, as in #15). The graphics editor offers
+            // every game mode.
+            existing_modes: match workspace {
+                Workspace::GameModeBuilder => Vec::new(),
+                Workspace::ArenaGraphicsEditor => crate::mode_editor::files::list(base)
+                    .into_iter()
+                    .filter(|entry| entry.kind.is_some())
+                    .collect(),
+            },
             assigned_graphics: BTreeMap::new(),
             warp_in_tiles: BTreeSet::new(),
             loaded_graphics: BTreeMap::new(),
@@ -711,6 +717,34 @@ mod tests {
     }
 
     #[test]
+    fn game_mode_builder_lists_only_base_duel() {
+        // Only modes that need a map scanned belong in the Game mode
+        // builder (owner; as in #15). The graphics editor lists them all.
+        let d = base("only-base-duel");
+        let b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        assert_eq!(b.mode_names().collect::<Vec<_>>(), ["Base Duel"]);
+        let g = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        assert!(g.mode_names().any(|n| n == "Trench Wars turf"));
+        assert!(g.mode_names().count() > 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn game_mode_builder_ignores_a_remembered_other_mode() {
+        let d = base("remembered-mode");
+        let mut g = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let turf = g
+            .mode_names()
+            .position(|name| name == "Trench Wars turf")
+            .unwrap();
+        g.choose_mode(turf);
+        let b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        assert!(b.is_base_duel());
+        assert_eq!(b.mode_name(), "Base Duel");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn warp_in_picker_lists_user_folders_and_reopens_the_saved_file() {
         let d = base("warp-in-folders");
         let root = d.join("extended graphics");
@@ -797,12 +831,11 @@ mod tests {
             Some(&asset)
         );
 
+        // The Game mode builder only makes Base Duel: the turf graphics
+        // stay with turf.
         let builder = ModeBuilder::new(&d, Workspace::GameModeBuilder);
         assert!(!builder.can_edit_graphics());
-        assert_eq!(
-            builder.assigned_graphic(Assignment::NextRoundCountdown),
-            Some(&asset)
-        );
+        assert_eq!(builder.mode_name(), "Base Duel");
 
         std::fs::remove_file(d.join("maps/bd/bdeg.lvl")).unwrap();
         let reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
