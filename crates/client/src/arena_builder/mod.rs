@@ -4,6 +4,7 @@
 //! its own copies of the three.
 //! Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`.
 
+mod manage;
 pub mod maps;
 pub mod pack;
 pub mod picker;
@@ -11,11 +12,13 @@ pub mod zip;
 
 use crate::game::Game;
 use crate::mode_editor::compat;
-use crate::settings_panel::{Field, Host, Panel};
+use crate::settings_panel::{Field, Host, Panel, Prompt};
 use crate::ship_editor::conf_doc::ConfDoc;
 use crate::ship_editor::info::Owner;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+pub(crate) const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing arena pack will update every instance of that pack in any zone crate that currently uses it.  Are you sure you want to save this pack?";
 
 /// What the arena builder goes into the map with: the mode, the settings
 /// and the map (copies), and the pack when one was opened.
@@ -114,6 +117,8 @@ pub struct ArenaBuilder {
     base: PathBuf,
     /// The name being typed is the new arena's (not a settings file's).
     naming_pack: bool,
+    /// A saved pack may have changed the zone crate library.
+    pub library_changed: bool,
 }
 
 impl std::ops::Deref for ArenaBuilder {
@@ -140,6 +145,17 @@ impl ArenaBuilder {
             .unwrap_or(&start.settings_name)
             .to_owned();
         let mut panel = Panel::new(stem, ConfDoc::parse(&start.settings_text), Owner::Arena);
+        panel.composition_dirty = start.pack.as_deref().is_some_and(|path| {
+            start_from_pack(path).map_or(true, |saved| {
+                saved.mode_name != start.mode_name
+                    || saved.mode_text != start.mode_text
+                    || saved.settings_name != start.settings_name
+                    || saved.settings_text != start.settings_text
+                    || saved.map_name != start.map_name
+                    || saved.map != start.map
+                    || saved.from != start.from
+            })
+        });
         panel.lead = Some(("Game mode".into(), vec!["Flag", "Periodic"]));
         let first = panel.section_list().first().map_or(0, |r| r.index);
         panel.select(first);
@@ -162,6 +178,7 @@ impl ArenaBuilder {
             warnings,
             base: base.to_owned(),
             naming_pack: false,
+            library_changed: false,
         };
         b.pack = b.start.pack.clone();
         let mut notes = b.warnings.clone();
@@ -209,33 +226,114 @@ impl ArenaBuilder {
             .unwrap_or_default()
     }
 
-    /// Build a new pack `name` in `arenas\`.
-    pub fn build(&mut self, name: &str) -> Result<PathBuf, String> {
-        crate::ship_editor::sets::valid_name(name)
-            .map_err(|e| e.replace("the set", "the arena"))?;
-        let low = name.to_lowercase();
-        if pack::list(&self.base)
-            .iter()
-            .any(|e| e.name.to_lowercase() == low)
-            || pack::arenas_dir(&self.base)
-                .read_dir()
-                .map(|rd| {
-                    rd.flatten()
-                        .any(|e| e.file_name().to_string_lossy().to_lowercase() == low)
-                })
-                .unwrap_or(false)
-        {
+    /// Find the actual existing pack path, case-insensitively, so an
+    /// approved replacement never creates a second differently cased folder.
+    fn existing_pack(&self, name: &str) -> Result<Option<PathBuf>, String> {
+        let entries = match pack::arenas_dir(&self.base).read_dir() {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Couldn't read arena packs: {e}")),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let existing = entry.file_name().to_string_lossy().into_owned();
+            if existing.to_lowercase() != name.to_lowercase() {
+                continue;
+            }
+            let path = entry.path().join(format!("{existing}.arena"));
+            if path.is_file() {
+                return Ok(Some(path));
+            }
+            // Never overwrite a directory or unrelated file.
             return Err("An arena with that name already exists.".into());
         }
+        Ok(None)
+    }
+
+    /// Build a new pack without overwriting an existing one.
+    pub fn build(&mut self, name: &str) -> Result<PathBuf, String> {
+        self.build_named(name, false)
+    }
+
+    fn build_named(&mut self, name: &str, overwrite: bool) -> Result<PathBuf, String> {
+        crate::ship_editor::sets::valid_name(name)
+            .map_err(|e| e.replace("the set", "the arena"))?;
+        let path = match self.existing_pack(name)? {
+            Some(path) if overwrite => path,
+            Some(_) => return Err("An arena with that name already exists.".into()),
+            None => pack::path_for(&self.base, name),
+        };
         self.fits()?;
-        let path = pack::path_for(&self.base, name);
-        let p = self.to_pack(name);
-        pack::write(&path, &p)?;
-        self.log_pack("built", &path, &p);
+        let actual_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+        let p = self.to_pack(actual_name);
+        if overwrite && path.is_file() {
+            manage::save(&self.base, &path, &p)?;
+            self.library_changed = true;
+        } else {
+            pack::write(&path, &p)?;
+        }
+        self.log_pack(if overwrite { "overwritten" } else { "built" }, &path, &p);
         self.pack = Some(path.clone());
         self.panel.mark_saved();
-        self.panel.status = Some(format!("Built the arena pack {name}."));
+        self.panel.status = Some(format!("Saved the arena pack {actual_name}."));
         Ok(path)
+    }
+
+    fn save_named(&mut self, name: &str, overwrite: bool) -> Result<(), String> {
+        crate::ship_editor::sets::valid_name(name)?;
+        self.fits()?;
+        let new_settings = format!("{name}.conf");
+        let collision = if self.naming_pack {
+            self.existing_pack(name)?.is_some()
+        } else {
+            // Settings are private to an arena pack: never touch conf/ or
+            // another pack's settings merely because the names match.
+            self.start.settings_name.eq_ignore_ascii_case(&new_settings)
+        };
+        if collision && !overwrite {
+            self.panel.prompt = Some(Prompt::Overwrite);
+            self.panel.typing = Some(Field::SaveAs(name.to_owned()));
+            return Err("Confirm overwrite first.".into());
+        }
+        if self.naming_pack {
+            if overwrite {
+                self.build_named(name, true)?;
+            } else {
+                self.build(name)?;
+            }
+            self.naming_pack = false;
+            return Ok(());
+        }
+        let old_name = self.start.settings_name.clone();
+        let old_label = self.panel.name.clone();
+        self.start.settings_name = new_settings;
+        self.panel.name = name.to_owned();
+        if self.pack.is_some() {
+            if let Err(e) = self.rewrite() {
+                self.start.settings_name = old_name;
+                self.panel.name = old_label;
+                return Err(e);
+            }
+            self.panel.status = Some(format!("The arena's settings file is now {name}.conf."));
+        } else {
+            // Retain the edited document and selected name even if the
+            // player cancels this next dialog and resumes flying.
+            self.naming_pack = true;
+            self.panel.typing = Some(Field::SaveAs(String::new()));
+            self.panel.status = Some(format!(
+                "The settings file will be {name}.conf. Now type a name for the arena."
+            ));
+        }
+        Ok(())
+    }
+
+    fn submit_name(&mut self, name: &str, overwrite: bool) -> Result<(), String> {
+        let result = self.save_named(name, overwrite);
+        if let Err(e) = &result {
+            self.panel.status = Some(e.clone());
+            self.panel.typing = Some(Field::SaveAs(name.to_owned()));
+        }
+        result
     }
 
     fn log_pack(&self, what: &str, path: &Path, p: &pack::ArenaPack) {
@@ -257,7 +355,8 @@ impl ArenaBuilder {
         let path = self.pack.clone().ok_or("No arena pack is open.")?;
         self.fits()?;
         let p = self.to_pack(&self.pack_name());
-        pack::write(&path, &p)?;
+        manage::save(&self.base, &path, &p)?;
+        self.library_changed = true;
         self.log_pack("saved", &path, &p);
         self.panel.mark_saved();
         Ok(())
@@ -297,7 +396,27 @@ impl Host for ArenaBuilder {
     }
 
     fn save_as_label(&self) -> &'static str {
-        "Save as new settings file"
+        "Save arena specific changes to new settings file?"
+    }
+
+    fn separate_save_as(&self) -> bool {
+        true
+    }
+
+    fn overwrite_question(&self) -> &'static str {
+        if self.naming_pack {
+            "Overwrite existing arena pack?"
+        } else {
+            "Overwrite existing settings file?"
+        }
+    }
+
+    fn confirm_overwrite(&mut self, name: &str) -> Result<(), String> {
+        self.submit_name(name, true)
+    }
+
+    fn cancel_name_to_editor(&self) -> bool {
+        true
     }
 
     fn name_prompt(&self) -> &'static str {
@@ -332,6 +451,10 @@ impl Host for ArenaBuilder {
 
     fn section_chosen(&mut self, _game: &mut Game, _section: &str) {}
 
+    fn save_confirmation(&self) -> Option<&'static str> {
+        self.pack.is_some().then_some(SAVE_PACK_QUESTION)
+    }
+
     /// Save pack, or (a new arena) ask for its name first.
     fn save(&mut self) -> Result<(), String> {
         if let Err(e) = self.fits() {
@@ -363,35 +486,7 @@ impl Host for ArenaBuilder {
     /// arena's settings file, kept inside the pack (owner, 2026-12-09:
     /// never written to `conf\`).
     fn save_as(&mut self, name: &str) -> Result<(), String> {
-        let result = if std::mem::take(&mut self.naming_pack) {
-            self.build(name).map(|_| ())
-        } else {
-            crate::ship_editor::sets::valid_name(name).and_then(|()| {
-                let old = std::mem::replace(&mut self.start.settings_name, format!("{name}.conf"));
-                self.panel.name = name.to_owned();
-                crate::freeze_log::event(format_args!(
-                    "arena builder: settings file {old} saved as {name}.conf in the pack"
-                ));
-                if self.pack.is_some() {
-                    self.rewrite()?;
-                    self.panel.status =
-                        Some(format!("The arena's settings file is now {name}.conf."));
-                } else {
-                    // A new arena has no pack to keep it in yet: name the
-                    // arena next, and build it (nothing is lost on leaving).
-                    self.naming_pack = true;
-                    self.panel.typing = Some(Field::SaveAs(String::new()));
-                    self.panel.status = Some(format!(
-                        "The settings file will be {name}.conf. Now type a name for the arena."
-                    ));
-                }
-                Ok(())
-            })
-        };
-        if let Err(e) = &result {
-            self.panel.status = Some(e.clone());
-        }
-        result
+        self.submit_name(name, false)
     }
 
     fn reverted(&mut self, _game: &mut Game, _changed: &[(String, String)]) {
@@ -532,6 +627,71 @@ mod tests {
     }
 
     #[test]
+    fn save_pack_confirmation_no_keeps_edits_yes_updates_every_crate() {
+        use crate::zonecrate::{self, ArenaSource, ZoneArena};
+        let d = scratch("shared-save");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let a = ZoneArena {
+            name: "a".into(),
+            source: ArenaSource::Pack(before.clone()),
+        };
+        let other = ZoneArena {
+            name: "svs".into(),
+            source: ArenaSource::Builtin("svs".into()),
+        };
+        std::fs::create_dir_all(d.join("crates")).unwrap();
+        let main = d.join("crates/main.crate");
+        let sub = d.join("crates/sub.crate");
+        std::fs::write(
+            &main,
+            zonecrate::write_zone("Main", &[a.clone(), other.clone()]),
+        )
+        .unwrap();
+        std::fs::write(&sub, zonecrate::write_zone("Sub", &[other, a])).unwrap();
+        let before_main = std::fs::read(&main).unwrap();
+        let before_sub = std::fs::read(&sub).unwrap();
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        assert_eq!(b.prompt, Some(Prompt::ConfirmSave(SAVE_PACK_QUESTION)));
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveNo);
+        assert!(b.prompt.is_none());
+        assert!(b.dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&main).unwrap(), before_main);
+        assert_eq!(std::fs::read(&sub).unwrap(), before_sub);
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
+        assert!(!b.dirty());
+        assert!(b.library_changed);
+        let saved = std::fs::read(&path).unwrap();
+        assert!(pack::read_bytes(&saved)
+            .unwrap()
+            .settings
+            .contains("DoorMode=3"));
+        for (crate_path, index) in [(&main, 0), (&sub, 1)] {
+            let c = zonecrate::read_zone(&std::fs::read(crate_path).unwrap()).unwrap();
+            assert_eq!(c.arenas[index].source, ArenaSource::Pack(saved.clone()));
+        }
+        b.set_value_in(&mut g, "Door", "DoorMode", "4").unwrap();
+        assert!(!b.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
+        assert_eq!(b.prompt, Some(Prompt::ConfirmSave(SAVE_PACK_QUESTION)));
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveNo),
+            PanelAction::None
+        );
+        assert!(b.dirty() && !b.leave_after_save_as);
+        assert!(!b.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSave);
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes),
+            PanelAction::Exit
+        );
+    }
+
+    #[test]
     fn unfit_reopened_pack_refuses_to_save() {
         let d = scratch("unfit");
         let mut start = svs_start();
@@ -550,7 +710,63 @@ mod tests {
 
     fn type_name(b: &mut ArenaBuilder, g: &mut Game, name: &str) -> PanelAction {
         let chars: Vec<char> = name.chars().collect();
-        panel::type_keys(b, g, &chars, false, true, false)
+        panel::type_keys(b, g, &chars, 0, true, false)
+    }
+
+    #[test]
+    fn overwrite_no_preserves_name_and_live_edits_yes_replaces_existing_pack() {
+        let d = scratch("overwrite-pack");
+        let (_, mut original) = open(svs_start(), &d);
+        let path = original.build("Existing").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let (mut g, mut b) = open(svs_start(), &d);
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        type_name(&mut b, &mut g, "existing");
+        assert_eq!(b.prompt, Some(Prompt::Overwrite));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
+        assert_eq!(b.typing, Some(Field::SaveAs("existing".into())));
+        assert!(b.dirty());
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
+        assert!(b.typing.is_none());
+        assert!(b.prompt.is_none());
+        assert!(b.dirty());
+        assert!(b.doc.text().contains("DoorMode=3"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        panel::apply(&mut b, &mut g, panel::Hit::Save);
+        type_name(&mut b, &mut g, "existing");
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteYes);
+        assert_eq!(b.pack.as_deref(), Some(path.as_path()));
+        assert!(pack::read(&path).unwrap().settings.contains("DoorMode=3"));
+        assert!(!b.dirty());
+    }
+
+    #[test]
+    fn settings_collision_no_allows_suffix_and_cancel_keeps_edits() {
+        let d = scratch("overwrite-settings");
+        let (mut g, mut b) = open(svs_start(), &d);
+        let path = b.build("A").unwrap();
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
+        type_name(&mut b, &mut g, "PUB");
+        assert_eq!(b.prompt, Some(Prompt::Overwrite));
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
+        assert_eq!(b.typing, Some(Field::SaveAs("PUB".into())));
+        type_name(&mut b, &mut g, "2");
+        assert_eq!(pack::read(&path).unwrap().settings_name, "PUB2.conf");
+        b.set_value_in(&mut g, "Door", "DoorMode", "4").unwrap();
+        assert!(!b.request_leave());
+        panel::apply(&mut b, &mut g, panel::Hit::PromptSaveAs);
+        type_name(&mut b, &mut g, "pub2");
+        assert_eq!(b.prompt, Some(Prompt::Overwrite));
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteNo);
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true);
+        assert!(b.prompt.is_none());
+        assert!(b.typing.is_none());
+        assert!(b.dirty());
+        assert!(b.doc.text().contains("DoorMode=4"));
+        assert!(pack::read(&path).unwrap().settings.contains("DoorMode=3"));
     }
 
     #[test]
@@ -558,7 +774,7 @@ mod tests {
         let d = scratch("stale");
         let (mut g, mut b) = open(svs_start(), &d);
         let _ = b.save(); // Build arena pack: asks the arena's name...
-        panel::type_keys(&mut b, &mut g, &[], false, false, true); // ...Esc
+        panel::type_keys(&mut b, &mut g, &[], 0, false, true); // ...Esc
         panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
         assert_eq!(
             b.name_prompt(),

@@ -73,9 +73,17 @@ pub enum Hit {
     PromptSaveAs,
     PromptDiscard,
     PromptCancel,
+    OverwriteYes,
+    OverwriteNo,
+    ConfirmSaveYes,
+    ConfirmSaveNo,
 }
 
 const MODE_X: f32 = 8.0;
+
+fn save_confirmation_rows(question: &str, width: f32) -> Vec<String> {
+    crate::ui::wrap_text(question, crate::ui::BitmapFont::columns(width - 20.0))
+}
 
 /// A button's width for its label.
 fn button_w(label: &str) -> f32 {
@@ -83,6 +91,10 @@ fn button_w(label: &str) -> f32 {
 }
 
 impl Layout {
+    fn top(&self, host: &dyn Host) -> f32 {
+        TOP + if host.separate_save_as() { 18.0 } else { 0.0 }
+    }
+
     /// The top strip's buttons: (hit, x, y, w, label).
     pub fn buttons(&self, host: &dyn Host) -> Vec<(Hit, f32, f32, f32, &'static str)> {
         let mut out = Vec::new();
@@ -101,6 +113,11 @@ impl Layout {
             (Hit::Exit, "Exit"),
         ];
         for (hit, label) in list.into_iter().rev() {
+            if hit == Hit::SaveAs && host.separate_save_as() {
+                let w = button_w(label).min(self.w - 16.0);
+                out.push((hit, ((self.w - w) / 2.0).floor(), 40.0, w, label));
+                continue;
+            }
             let w = button_w(label);
             x -= w;
             out.push((hit, x, 4.0, w, label));
@@ -133,8 +150,8 @@ impl Layout {
     }
 
     /// Section-list rows that fit.
-    pub fn section_rows(&self) -> usize {
-        ((self.h - TOP - SEARCH_H - 12.0) / SECTION_ROW_H).max(1.0) as usize
+    pub fn section_rows(&self, top: f32) -> usize {
+        ((self.h - top - SEARCH_H - 12.0) / SECTION_ROW_H).max(1.0) as usize
     }
 
     /// The prompt box: x, y, w, h.
@@ -147,6 +164,23 @@ impl Layout {
             w,
             h,
         )
+    }
+
+    fn save_confirmation_prompt(&self, question: &str) -> (f32, f32, f32, f32) {
+        let w = 520.0_f32.min(self.w - 20.0);
+        let h = 62.0 + save_confirmation_rows(question, w).len() as f32 * 14.0;
+        (
+            ((self.w - w) / 2.0).floor(),
+            ((self.h - h) / 2.0).floor(),
+            w,
+            h,
+        )
+    }
+
+    fn save_confirmation_button(&self, question: &str, i: usize) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.save_confirmation_prompt(question);
+        let bw = ((w - 28.0) / 2.0).floor();
+        (x + 10.0 + i as f32 * (bw + 8.0), y + h - 34.0, bw, 24.0)
     }
 
     /// Button `i` of the unsaved-changes question, two to a row:
@@ -163,8 +197,8 @@ impl Layout {
     }
 
     /// Value rows from `scroll` with their y, as far as they fit.
-    pub fn place_rows(&self, rows: &[Row], scroll: usize) -> Vec<(f32, usize)> {
-        let mut y = TOP + 4.0;
+    pub fn place_rows(&self, rows: &[Row], scroll: usize, top: f32) -> Vec<(f32, usize)> {
+        let mut y = top + 4.0;
         let mut out = Vec::new();
         for (i, r) in rows.iter().enumerate().skip(scroll) {
             let h = match r {
@@ -187,6 +221,26 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
         let ed = host.panel();
+        if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+            return [Hit::ConfirmSaveYes, Hit::ConfirmSaveNo]
+                .into_iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (bx, by, bw, bh) = self.save_confirmation_button(question, *i);
+                    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+                })
+                .map(|(_, hit)| hit);
+        }
+        if ed.prompt == Some(Prompt::Overwrite) {
+            return [Hit::OverwriteYes, Hit::OverwriteNo]
+                .into_iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    let (bx, by, bw, bh) = self.prompt_button(*i + 2);
+                    (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+                })
+                .map(|(_, hit)| hit);
+        }
         if ed.prompt.is_some() {
             return PROMPT_BUTTONS
                 .iter()
@@ -197,19 +251,23 @@ impl Layout {
                 })
                 .map(|(_, (_, hit))| hit.clone());
         }
+        if matches!(ed.typing, Some(Field::SaveAs(_))) {
+            return None;
+        }
+        let top = self.top(host);
         for (hit, bx, by, bw, _) in self.buttons(host) {
             if (bx..bx + bw).contains(&x) && (by..by + 14.0).contains(&y) {
                 return Some(hit);
             }
         }
-        if y < TOP || x < 0.0 || x > self.w {
+        if y < top || x < 0.0 || x > self.w {
             return None;
         }
         if x < SECTIONS_W {
-            if y < TOP + SEARCH_H {
+            if y < top + SEARCH_H {
                 return Some(Hit::Search);
             }
-            let i = ((y - TOP - SEARCH_H - 4.0) / SECTION_ROW_H).floor();
+            let i = ((y - top - SEARCH_H - 4.0) / SECTION_ROW_H).floor();
             if i < 0.0 {
                 return None;
             }
@@ -223,7 +281,7 @@ impl Layout {
                 .map(|r| Hit::Section(r.index));
         }
         let rows = ed.rows();
-        for (ry, i) in self.place_rows(&rows, ed.scroll) {
+        for (ry, i) in self.place_rows(&rows, ed.scroll, top) {
             let Row::Value {
                 section,
                 key,
@@ -281,6 +339,32 @@ fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
 pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
+    if matches!(host.panel().prompt, Some(Prompt::ConfirmSave(_))) {
+        if matches!(hit, Hit::ConfirmSaveYes | Hit::ConfirmSaveNo) {
+            let ed = host.panel_mut();
+            ed.prompt = None;
+            let leaving = std::mem::take(&mut ed.leave_after_save_as);
+            if hit == Hit::ConfirmSaveYes && host.save().is_ok() && leaving {
+                return PanelAction::Exit;
+            }
+        }
+        return PanelAction::None;
+    }
+    if host.panel().prompt == Some(Prompt::Overwrite) {
+        if hit == Hit::OverwriteNo {
+            host.panel_mut().prompt = None;
+            host.panel_mut().status = None;
+        } else if hit == Hit::OverwriteYes {
+            let ed = host.panel_mut();
+            ed.prompt = None;
+            let leaving = std::mem::take(&mut ed.leave_after_save_as);
+            if let Some(Field::SaveAs(name)) = ed.typing.take() {
+                let saved = host.confirm_overwrite(&name).is_ok();
+                return finish_name_save(host, leaving, saved);
+            }
+        }
+        return PanelAction::None;
+    }
     {
         let ed = host.panel_mut();
         ed.status = None;
@@ -291,8 +375,18 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
     match hit {
         Hit::Extra(id) => host.extra_pressed(game, id),
         Hit::Revert => host.revert(game),
-        Hit::Save => {
-            let _ = host.save();
+        Hit::Save | Hit::PromptSave => {
+            let leaving = hit == Hit::PromptSave;
+            if let Some(question) = host.save_confirmation() {
+                let ed = host.panel_mut();
+                ed.prompt = Some(Prompt::ConfirmSave(question));
+                ed.leave_after_save_as = leaving;
+            } else {
+                host.panel_mut().prompt = None;
+                if host.save().is_ok() && leaving {
+                    return PanelAction::Exit;
+                }
+            }
         }
         Hit::SaveAs => {
             host.save_as_started();
@@ -336,13 +430,6 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
                 host.panel_mut().drag = Some(id);
             }
         }
-        Hit::PromptSave => {
-            let ok = host.save().is_ok();
-            host.panel_mut().prompt = None;
-            if ok {
-                return PanelAction::Exit;
-            }
-        }
         Hit::PromptSaveAs => {
             // Name a new set; Enter saves it and leaves, Esc comes back.
             host.save_as_started();
@@ -356,6 +443,7 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
             return PanelAction::ExitDiscard;
         }
         Hit::PromptCancel => host.panel_mut().prompt = None,
+        Hit::OverwriteYes | Hit::OverwriteNo | Hit::ConfirmSaveYes | Hit::ConfirmSaveNo => {}
     }
     PanelAction::None
 }
@@ -366,10 +454,11 @@ pub fn type_keys(
     host: &mut dyn Host,
     game: &mut Game,
     typed: &[char],
-    backspace: bool,
+    backspaces: u32,
     enter: bool,
     escape: bool,
 ) -> PanelAction {
+    let cancel_to_editor = host.cancel_name_to_editor();
     let ed = host.panel_mut();
     let Some(field) = ed.typing.as_mut() else {
         return PanelAction::None;
@@ -384,7 +473,7 @@ pub fn type_keys(
             text.push(c);
         }
     }
-    if backspace {
+    for _ in 0..backspaces {
         text.pop();
     }
     if searching {
@@ -394,9 +483,11 @@ pub fn type_keys(
     let leaving = std::mem::take(&mut ed.leave_after_save_as);
     if escape {
         ed.typing = None;
-        if leaving {
-            // Back to the unsaved-changes question.
+        if leaving && !cancel_to_editor {
+            // Other editors retain their existing unsaved-changes workflow.
             ed.prompt = Some(Prompt::Unsaved);
+        } else {
+            ed.prompt = None;
         }
     } else if enter {
         match ed.typing.take() {
@@ -407,24 +498,26 @@ pub fn type_keys(
             }
             Some(Field::SaveAs(name)) => {
                 let saved = host.save_as(&name).is_ok();
-                if host.panel().typing.is_some() {
-                    // The editor asked for another name next (the arena
-                    // builder: the new arena's): keep going.
-                    host.panel_mut().leave_after_save_as = leaving;
-                    return PanelAction::None;
-                }
-                if leaving {
-                    if saved {
-                        return PanelAction::Exit;
-                    }
-                    // A bad name: the reason shows; ask again.
-                    host.panel_mut().prompt = Some(Prompt::Unsaved);
-                }
+                return finish_name_save(host, leaving, saved);
             }
             _ => {}
         }
     } else {
         ed.leave_after_save_as = leaving;
+    }
+    PanelAction::None
+}
+
+fn finish_name_save(host: &mut dyn Host, leaving: bool, saved: bool) -> PanelAction {
+    if host.panel().typing.is_some() {
+        // Next name, rejected name, or overwrite confirmation: keep the
+        // original leave intent until the complete operation succeeds.
+        host.panel_mut().leave_after_save_as = leaving;
+    } else if leaving {
+        if saved {
+            return PanelAction::Exit;
+        }
+        host.panel_mut().prompt = Some(Prompt::Unsaved);
     }
     PanelAction::None
 }
@@ -460,7 +553,7 @@ pub fn prompt_keys(
 pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse: (f32, f32)) {
     let name_prompt = host.name_prompt();
     let ed = host.panel();
-    use crate::ui::TextColour;
+    use crate::ui::{input_tail, BitmapFont, TextColour};
     use macroquad::prelude::*;
     let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, x, y, c);
     let line_c = Color::from_rgba(132, 132, 132, 255);
@@ -468,6 +561,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     let field_bg = Color::from_rgba(18, 22, 28, 255);
     let accent = Color::from_rgba(70, 160, 80, 255);
     let (w, h) = (layout.w, layout.h);
+    let top = layout.top(host);
     draw_rectangle(0.0, 0.0, w, h, Color::from_rgba(6, 10, 14, 255));
     crate::ui::tube_frame(Rect::new(0.0, 0.0, w, h), Color::from_rgba(0, 0, 0, 0));
 
@@ -514,21 +608,22 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
     }
-    draw_rectangle(4.0, TOP - 4.0, w - 8.0, 1.0, line_c);
+    draw_rectangle(4.0, top - 4.0, w - 8.0, 1.0, line_c);
 
     // Sections.
+    let blink = crate::ui::cursor_on();
     let searching = ed.typing == Some(Field::Search);
-    draw_rectangle(6.0, TOP, SECTIONS_W - 10.0, SEARCH_H - 4.0, field_bg);
+    draw_rectangle(6.0, top, SECTIONS_W - 10.0, SEARCH_H - 4.0, field_bg);
     if ed.search.is_empty() && !searching {
-        text("Search...", 10.0, TOP + 1.0, TextColour::Green);
+        text("Search...", 10.0, top + 1.0, TextColour::Green);
     } else {
-        let cursor = if searching { "_" } else { "" };
-        text(
-            &format!("{}{cursor}", ed.search),
-            10.0,
-            TOP + 1.0,
-            TextColour::Yellow,
-        );
+        let room = BitmapFont::columns(SECTIONS_W - 18.0);
+        let search = if searching {
+            input_tail(&ed.search, room, true, blink)
+        } else {
+            ed.search.chars().take(room).collect()
+        };
+        text(&search, 10.0, top + 1.0, TextColour::Yellow);
     }
     let shown: Vec<_> = ed
         .section_list()
@@ -538,10 +633,10 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     for (n, r) in shown
         .iter()
         .skip(ed.section_scroll)
-        .take(layout.section_rows())
+        .take(layout.section_rows(top))
         .enumerate()
     {
-        let y = TOP + SEARCH_H + 4.0 + n as f32 * SECTION_ROW_H;
+        let y = top + SEARCH_H + 4.0 + n as f32 * SECTION_ROW_H;
         if r.index == ed.section {
             draw_rectangle(4.0, y - 2.0, SECTIONS_W - 6.0, SECTION_ROW_H, accent);
         }
@@ -557,7 +652,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         };
         text(&label, 8.0, y, c);
     }
-    draw_rectangle(SECTIONS_W, TOP, 1.0, h - TOP - 4.0, line_c);
+    draw_rectangle(SECTIONS_W, top, 1.0, h - top - 4.0, line_c);
 
     // Values.
     let rows = ed.rows();
@@ -565,7 +660,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     let bx = layout.box_x();
     let vx = layout.values_x();
     let mut hover_saved: Option<(String, f32, f32)> = None;
-    for (y, i) in layout.place_rows(&rows, ed.scroll) {
+    for (y, i) in layout.place_rows(&rows, ed.scroll, top) {
         match &rows[i] {
             Row::Heading(t) => {
                 text(&t.to_uppercase(), vx, y + 4.0, TextColour::Crimson);
@@ -637,29 +732,17 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
                     1.0,
                     if editing { accent } else { line_c },
                 );
+                let fit = (BOX_W / 8.0) as usize - 1;
                 let (shown, colour) = match &ed.typing {
                     Some(Field::Value(k, t)) if this(k) && t.is_empty() => {
-                        (format!("{value}_"), TextColour::Green)
+                        (input_tail(value, fit, true, blink), TextColour::Green)
                     }
-                    Some(Field::Value(k, t)) if this(k) => (format!("{t}_"), TextColour::Yellow),
-                    _ => (value.clone(), name_c),
+                    Some(Field::Value(k, t)) if this(k) => {
+                        (input_tail(t, fit, true, blink), TextColour::Yellow)
+                    }
+                    _ => (value.chars().take(fit).collect(), name_c),
                 };
-                let fit = (BOX_W / 8.0) as usize - 1;
-                // While typing, the end shows; otherwise the start.
-                let shown = if editing {
-                    shown
-                } else {
-                    shown.chars().take(fit).collect()
-                };
-                let tail: String = shown
-                    .chars()
-                    .rev()
-                    .take(fit)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                text(&tail, bx + 4.0, y + 4.0, colour);
+                text(&shown, bx + 4.0, y + 4.0, colour);
                 text("-", bx + BOX_W + 3.0, y + 4.0, TextColour::Green);
                 text("+", bx + BOX_W + STEP_W + 3.0, y + 4.0, TextColour::Green);
                 let unit: String = unit.chars().take(((w - bx) / 8.0) as usize).collect();
@@ -688,9 +771,13 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(name_prompt, px + 10.0, py + 10.0, TextColour::Green);
+        let prompt: String = name_prompt
+            .chars()
+            .take(((pw - 20.0) / 8.0) as usize)
+            .collect();
+        text(&prompt, px + 10.0, py + 10.0, TextColour::Green);
         text(
-            &format!("{name}_"),
+            &input_tail(name, BitmapFont::columns(pw - 20.0), true, blink),
             px + 10.0,
             py + 28.0,
             TextColour::Yellow,
@@ -701,6 +788,61 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             py + 48.0,
             TextColour::Green,
         );
+        if let Some(status) = &ed.status {
+            let shown: String = status.chars().take(((pw - 20.0) / 8.0) as usize).collect();
+            text(&shown, px + 10.0, py + 70.0, TextColour::Yellow);
+        }
+    }
+    if ed.prompt == Some(Prompt::Overwrite) {
+        let (px, py, pw, ph) = layout.prompt();
+        draw_rectangle(px, py, pw, ph, BLACK);
+        crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
+        text(
+            host.overwrite_question(),
+            px + 10.0,
+            py + 10.0,
+            TextColour::Yellow,
+        );
+        if let Some(Field::SaveAs(name)) = &ed.typing {
+            text(name, px + 10.0, py + 28.0, TextColour::White);
+        }
+        for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
+            let (bx, by, bw, bh) = layout.prompt_button(i + 2);
+            draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
+            text(
+                label,
+                bx + (bw - label.len() as f32 * 8.0) / 2.0,
+                by + (bh - 12.0) / 2.0,
+                TextColour::White,
+            );
+        }
+    }
+    if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+        let (px, py, pw, ph) = layout.save_confirmation_prompt(question);
+        draw_rectangle(px, py, pw, ph, BLACK);
+        crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
+        for (i, row) in save_confirmation_rows(question, pw).iter().enumerate() {
+            text(
+                row,
+                px + 10.0,
+                py + 10.0 + i as f32 * 14.0,
+                TextColour::Yellow,
+            );
+        }
+        for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
+            let (bx, by, bw, bh) = layout.save_confirmation_button(question, i);
+            draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
+            text(
+                label,
+                bx + (bw - label.len() as f32 * 8.0) / 2.0,
+                by + (bh - 12.0) / 2.0,
+                if i == 1 {
+                    TextColour::Yellow
+                } else {
+                    TextColour::White
+                },
+            );
+        }
     }
     if ed.prompt == Some(Prompt::Unsaved) {
         let (px, py, pw, ph) = layout.prompt();
@@ -771,6 +913,48 @@ mod tests {
     }
 
     #[test]
+    fn ship_save_only_overwrites_the_file_after_confirmation() {
+        let (mut g, mut ed) = open("confirm-ship-save");
+        let before = std::fs::read(&ed.file).unwrap();
+        ed.set_value(&mut g, "MaximumSpeed", "4000").unwrap();
+        let layout = Layout { w: 420.0, h: 480.0 };
+        let (_, x, y, _, _) = layout
+            .buttons(&ed)
+            .into_iter()
+            .find(|b| b.0 == Hit::Save)
+            .unwrap();
+        let save = layout.hit(&ed, x + 2.0, y + 2.0).unwrap();
+        apply(&mut ed, &mut g, save.clone());
+        let Some(Prompt::ConfirmSave(question)) = ed.prompt else {
+            panic!("Save should ask before writing");
+        };
+        assert_eq!(
+            question,
+            "This will overwrite the current settings file.  Proceed?"
+        );
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+        assert!(layout.hit(&ed, x + 2.0, y + 2.0).is_none());
+
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 1);
+        let no = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(no, Hit::ConfirmSaveNo);
+        apply(&mut ed, &mut g, no);
+        assert!(ed.prompt.is_none() && ed.dirty());
+        assert_eq!(std::fs::read(&ed.file).unwrap(), before);
+
+        apply(&mut ed, &mut g, save);
+        let (bx, by, bw, bh) = layout.save_confirmation_button(question, 0);
+        let yes = layout.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
+        assert_eq!(yes, Hit::ConfirmSaveYes);
+        assert_eq!(apply(&mut ed, &mut g, yes), PanelAction::None);
+        assert!(ed.prompt.is_none() && !ed.dirty());
+        assert_eq!(
+            sets::read(&ed.file).unwrap().get("Warbird", "MaximumSpeed"),
+            Some("4000")
+        );
+    }
+
+    #[test]
     fn sections_and_values_are_found() {
         let (mut g, mut ed) = open("rows");
         // Second shown section row: Javelin.
@@ -780,16 +964,16 @@ mod tests {
         assert_eq!(ed.section_name(), "Javelin");
         // First value row (after the Movement heading): Top Speed's box.
         let rows = ed.rows();
-        let (vy, i) = L.place_rows(&rows, 0)[1];
+        let (vy, i) = L.place_rows(&rows, 0, TOP)[1];
         assert!(matches!(&rows[i], Row::Value { key, .. } if key == "MaximumSpeed"));
         let hit = L.hit(&ed, L.box_x() + 4.0, vy + 6.0).unwrap();
         assert_eq!(hit, Hit::ValueBox(jav("MaximumSpeed")));
         apply(&mut ed, &mut g, hit);
         // Type a new value: Backspace everything, then 4000, Enter.
         for _ in 0..10 {
-            type_keys(&mut ed, &mut g, &[], true, false, false);
+            type_keys(&mut ed, &mut g, &[], 1, false, false);
         }
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Javelin", "MaximumSpeed"), Some("4000"));
         assert_eq!(g.world.ships[ShipKind::Javelin.index()].maximum_speed, 4000);
         // The + step.
@@ -826,6 +1010,29 @@ mod tests {
         let hit = L.hit(&ed, bx + bw / 2.0, by + bh / 2.0).unwrap();
         assert_eq!(hit, Hit::PromptDiscard);
         assert_eq!(apply(&mut ed, &mut g, hit), PanelAction::ExitDiscard);
+    }
+
+    #[test]
+    fn shared_save_confirmation_fits_panel() {
+        let question = crate::arena_builder::SAVE_PACK_QUESTION;
+        for w in [420.0, 760.0] {
+            let l = Layout { w, h: 480.0 };
+            let (x, y, pw, ph) = l.save_confirmation_prompt(question);
+            let rows = save_confirmation_rows(question, pw);
+            assert_eq!(
+                rows.join(" ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                question.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+            assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
+            for i in 0..2 {
+                let (bx, by, bw, bh) = l.save_confirmation_button(question, i);
+                assert!(bx >= x && bx + bw <= x + pw && by + bh <= y + ph);
+                assert!(by >= y + 10.0 + rows.len() as f32 * 14.0);
+            }
+        }
     }
 
     #[test]
@@ -867,16 +1074,16 @@ mod tests {
         assert!(matches!(ed.typing, Some(Field::SaveAs(_))));
         assert_eq!(ed.prompt, None);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, false, true),
+            type_keys(&mut ed, &mut g, &[], 0, false, true),
             PanelAction::None
         );
         assert_eq!(ed.prompt, Some(Prompt::Unsaved));
         // The button does the same; a name and Enter saves and leaves.
         assert_eq!(apply(&mut ed, &mut g, Hit::PromptSaveAs), PanelAction::None);
         let typed: Vec<char> = "fast-wb".chars().collect();
-        type_keys(&mut ed, &mut g, &typed, false, false, false);
+        type_keys(&mut ed, &mut g, &typed, 0, false, false);
         assert_eq!(
-            type_keys(&mut ed, &mut g, &[], false, true, false),
+            type_keys(&mut ed, &mut g, &[], 0, true, false),
             PanelAction::Exit
         );
         assert_eq!(ed.name, "fast-wb");
@@ -892,7 +1099,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], false, true, false);
+        type_keys(&mut ed, &mut g, &['4', '0', '0', '0'], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         // Enter on an untouched box changes nothing.
         apply(
@@ -900,7 +1107,7 @@ mod tests {
             &mut g,
             Hit::ValueBox(("Warbird".to_owned(), "MaximumSpeed".to_owned())),
         );
-        type_keys(&mut ed, &mut g, &[], false, true, false);
+        type_keys(&mut ed, &mut g, &[], 0, true, false);
         assert_eq!(ed.doc.get("Warbird", "MaximumSpeed"), Some("4000"));
         assert!(ed.status.is_none(), "{:?}", ed.status);
     }

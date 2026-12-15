@@ -306,6 +306,7 @@ mod tests {
                 "warzone",
                 "vie-turf",
                 "trench-turf",
+                "sniper-1996",
                 "broken",
                 "zeta"
             ]
@@ -315,9 +316,10 @@ mod tests {
             l[4].builtin && l[4].own.is_some() && l[4].name == "My Trench",
             "own file replaces the built-in in place"
         );
-        assert!(l[5].kind.is_none() && l[5].problem.as_deref().unwrap().contains("kind must be"));
-        assert_eq!(l[5].name, "broken");
-        assert!(!l[6].builtin && l[6].own.is_some());
+        assert!(l[5].builtin && l[5].name == "Sniper 1996");
+        assert!(l[6].kind.is_none() && l[6].problem.as_deref().unwrap().contains("kind must be"));
+        assert_eq!(l[6].name, "broken");
+        assert!(!l[7].builtin && l[7].own.is_some());
         delete(&d, "broken").unwrap();
         assert!(!d.join("library/modes/broken.mode").exists());
         assert!(delete(&d, "warzone").is_err(), "built-ins can't be deleted");

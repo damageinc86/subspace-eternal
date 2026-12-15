@@ -60,6 +60,10 @@ fn files(p: &ArenaPack) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+pub fn encode(p: &ArenaPack) -> Vec<u8> {
+    super::zip::write(&files(p))
+}
+
 /// Write pack `p` to `path` (folders made as needed). It is written to a
 /// temporary file first, then put in place, so a failed save never leaves
 /// half a pack.
@@ -69,7 +73,7 @@ pub fn write(path: &Path, p: &ArenaPack) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
     let tmp = path.with_extension("arena.tmp");
-    std::fs::write(&tmp, super::zip::write(&files(p))).map_err(fail)?;
+    std::fs::write(&tmp, encode(p)).map_err(fail)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(e)

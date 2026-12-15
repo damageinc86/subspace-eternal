@@ -118,12 +118,31 @@ pub mod flags {
     pub const CLOAK: u8 = 2;
     pub const XRADAR: u8 = 4;
     pub const ANTIWARP: u8 = 8;
+    /// Sniper-only device; separate from modern antiwarp.
+    pub const GHOST: u8 = 128;
     /// Capability only.
     pub const MULTIFIRE: u8 = 16;
     pub const PROXIMITY: u8 = 32;
     pub const BOUNCING_BULLETS: u8 = 64;
     /// Status only: show the arrival flash (warp, uncloak).
     pub const FLASH: u8 = 16;
+}
+
+/// Upgrade state retained while Sniper's temporary SuperPower is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SniperSuperSnapshot {
+    rotation: u16,
+    thrust: u16,
+    speed: u16,
+    max_energy: u32,
+    energy: u32,
+    recharge: u32,
+    guns: u8,
+    bombs: u8,
+    shrapnel: u8,
+    capability: u8,
+    status: u8,
+    multifire: bool,
 }
 
 /// The state of one ship. See the crate docs for units.
@@ -189,6 +208,9 @@ pub struct Ship {
     pub rocket_ticks: u32,
     pub emp_ticks: u32,
     pub super_ticks: u32,
+    pub sniper_super: Option<SniperSuperSnapshot>,
+    pub ghost_ticks: u32,
+    pub ghost_offset: (i16, i16),
     pub shield_ticks: u32,
     pub portal_ticks: u32,
     pub fake_antiwarp_ticks: u32,
@@ -250,6 +272,9 @@ impl Ship {
             rocket_ticks: 0,
             emp_ticks: 0,
             super_ticks: 0,
+            sniper_super: None,
+            ghost_ticks: 0,
+            ghost_offset: (0, 0),
             shield_ticks: 0,
             portal_ticks: 0,
             fake_antiwarp_ticks: 0,
@@ -314,6 +339,9 @@ impl Ship {
         self.rocket_ticks = 0;
         self.emp_ticks = 0;
         self.super_ticks = 0;
+        self.sniper_super = None;
+        self.ghost_ticks = 0;
+        self.ghost_offset = (0, 0);
         self.shield_ticks = 0;
         self.portal_ticks = 0;
         self.fake_antiwarp_ticks = 0;
@@ -368,16 +396,82 @@ impl Ship {
         }
     }
 
+    /// Sniper's temporary maximum upgrades. Exact inventory interactions
+    /// still need runtime confirmation; never overwrite an active snapshot.
+    pub fn start_sniper_super(&mut self, s: &ShipSettings, ticks: u32) {
+        if self.super_ticks != 0 || ticks == 0 {
+            return;
+        }
+        self.sniper_super = Some(SniperSuperSnapshot {
+            rotation: self.rotation_rate,
+            thrust: self.thrust,
+            speed: self.speed,
+            max_energy: self.max_energy,
+            energy: self.energy,
+            recharge: self.recharge,
+            guns: self.guns,
+            bombs: self.bombs,
+            shrapnel: self.shrapnel,
+            capability: self.capability,
+            status: self.status,
+            multifire: self.multifire,
+        });
+        self.rotation_rate = s.maximum_rotation;
+        self.thrust = s.maximum_thrust;
+        self.speed = s.maximum_speed;
+        self.max_energy = u32::from(s.maximum_energy) * ENERGY_UNITS;
+        self.energy = self.max_energy;
+        self.recharge = u32::from(s.maximum_recharge);
+        let w = &s.weapons;
+        self.guns = w.max_guns;
+        self.bombs = w.max_bombs;
+        self.shrapnel = w.shrapnel_max;
+        // The original snapshot excludes the repel inventory at 0xdc.
+        self.capability |= flags::MULTIFIRE | flags::PROXIMITY | flags::BOUNCING_BULLETS;
+        for (available, flag) in [
+            (w.stealth_status, flags::STEALTH),
+            (w.cloak_status, flags::CLOAK),
+            (w.xradar_status, flags::XRADAR),
+        ] {
+            if available != 0 {
+                self.capability |= flag;
+            }
+        }
+        self.super_ticks = ticks;
+    }
+
+    fn finish_sniper_super(&mut self) {
+        if let Some(saved) = self.sniper_super.take() {
+            self.rotation_rate = saved.rotation;
+            self.thrust = saved.thrust;
+            self.speed = saved.speed;
+            self.max_energy = saved.max_energy;
+            // Original 0x4141ef restores the pre-SuperPower energy (0x5c).
+            self.energy = saved.energy;
+            self.recharge = saved.recharge;
+            self.guns = saved.guns;
+            self.bombs = saved.bombs;
+            self.shrapnel = saved.shrapnel;
+            self.capability = saved.capability;
+            self.status = saved.status;
+            self.multifire = saved.multifire;
+        }
+    }
+
     /// Move one tick along x then y with wall bounces, then update [`safe`].
     ///
     /// [`safe`]: Ship::safe
     pub fn integrate(&mut self, settings: &ShipSettings, arena: &ArenaSettings, map: &TileMap) {
+        if arena.sniper_1996 && self.shutdown_ticks > 0 {
+            self.vx = 0;
+            self.vy = 0;
+        }
         let radius = settings.radius_pixels();
         let bounce = arena.effective_bounce_factor();
         let bx = move_axis(self, Axis::X, radius, bounce, map);
         let by = move_axis(self, Axis::Y, radius, bounce, map);
         self.bounced = bx || by;
-        self.safe = self.tile(map) == TILE_SAFE;
+        self.safe = map.is_safe_tile(self.tile(map));
     }
 
     /// The tile id under the ship's centre.
@@ -407,6 +501,9 @@ impl Ship {
             &mut self.shutdown_ticks,
         ] {
             *t = t.saturating_sub(1);
+        }
+        if self.super_ticks == 0 {
+            self.finish_sniper_super();
         }
         if self.portal_ticks > 0 {
             self.portal_ticks -= 1;
@@ -494,7 +591,14 @@ impl Ship {
         if pulled {
             speed = (speed as u32).wrapping_add_signed(s.weapons.gravity_top_speed as i32) as i64;
         }
-        cap_speed(self, speed);
+        // Sniper 0x406299 skips the speed clamp until the repel timer ends.
+        if !arena.sniper_1996 || self.repel_effect_ticks == 0 {
+            cap_speed(self, speed);
+        }
+        if arena.sniper_1996 && self.shutdown_ticks > 0 {
+            self.vx = 0;
+            self.vy = 0;
+        }
 
         // 7. Energy: afterburner, then recharge (none while EMP'd).
         if afterburner {
@@ -513,7 +617,14 @@ impl Ship {
             (input.stealth, flags::STEALTH),
             (input.cloak, flags::CLOAK),
             (input.xradar, flags::XRADAR),
-            (input.antiwarp, flags::ANTIWARP),
+            (
+                input.antiwarp,
+                if arena.sniper_1996 {
+                    flags::GHOST
+                } else {
+                    flags::ANTIWARP
+                },
+            ),
         ] {
             if pressed && self.capability & flag != 0 {
                 self.status ^= flag;
@@ -528,7 +639,11 @@ impl Ship {
         if self.tick_status(flags::CLOAK, w.cloak_energy as u32) {
             self.status |= flags::FLASH;
         }
-        self.tick_status(flags::ANTIWARP, w.antiwarp_energy as u32);
+        if arena.sniper_1996 {
+            self.tick_status(flags::GHOST, u32::from(arena.sniper_ghost_energy));
+        } else {
+            self.tick_status(flags::ANTIWARP, w.antiwarp_energy as u32);
+        }
     }
 
     /// Pay for a switched-on toggle; returns true if it just ran out.
@@ -1102,6 +1217,41 @@ mod tests {
         // Never above the ship's maximum.
         run(&mut ship, NONE, 5000, &s, &map);
         assert_eq!(ship.energy, ship.max_energy);
+    }
+
+    #[test]
+    fn sniper_super_restores_exact_energy_without_resetting_repellers() {
+        let cfg = crate::cfg::Cfg::parse(include_str!("../../../assets/ships/sniper.conf"));
+        let settings = ShipSettings::from_cfg(&cfg, crate::settings::ShipKind::Warbird).unwrap();
+        let mut ship = Ship::spawn(&settings, 100, 100);
+        ship.energy = 412_345;
+        ship.repels = 1;
+        ship.start_sniper_super(&settings, 10);
+        assert_eq!(ship.energy, ship.max_energy);
+        assert_eq!(ship.repels, 1);
+        ship.energy = 2_000_000;
+        ship.repels = 2;
+        ship.super_ticks = 0;
+        ship.finish_sniper_super();
+        assert_eq!(ship.energy, 412_345);
+        assert_eq!(ship.max_energy, 1_000_000);
+        assert_eq!(ship.repels, 2);
+        assert!(ship.sniper_super.is_none());
+    }
+
+    #[test]
+    fn sniper_repel_suppresses_normal_speed_cap_until_expiry() {
+        let s = settings();
+        let mut arena = ArenaSettings::svs();
+        arena.sniper_1996 = true;
+        let map = TileMap::empty();
+        let mut ship = Ship::spawn(&s, CENTER, CENTER);
+        ship.vx = 5100;
+        ship.repel_effect_ticks = 2;
+        ship.control(Input::NONE, &s, &arena, &map);
+        assert_eq!(ship.vx, 5100);
+        ship.control(Input::NONE, &s, &arena, &map);
+        assert_eq!(ship.vx, i64::from(ship.speed));
     }
 
     #[test]

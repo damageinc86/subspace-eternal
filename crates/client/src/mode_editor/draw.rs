@@ -3,7 +3,7 @@
 
 use super::{Focus, ModeEditor, Naming, Outcome, Page, Right};
 use crate::bot_editor::EditorKey;
-use crate::ui::{self, BitmapFont, TextColour};
+use crate::ui::{self, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 
 pub const W: f32 = 592.0;
@@ -59,23 +59,6 @@ fn line(x: f32, y: f32, text: impl Into<String>, colour: TextColour) -> Line {
 /// At most `n` letters of `s`.
 fn fit(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
-}
-
-/// Split text into lines of at most `n` letters, at spaces.
-fn wrap(s: &str, n: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
-        let last = lines.last_mut().expect("one line");
-        if !last.is_empty() && last.chars().count() + 1 + word.chars().count() > n {
-            lines.push(fit(word, n));
-        } else {
-            if !last.is_empty() {
-                last.push(' ');
-            }
-            last.push_str(word);
-        }
-    }
-    lines
 }
 
 /// Buttons in a row from `x`: (label, hit) -> lines.
@@ -216,7 +199,7 @@ impl ModeEditor {
                         l.chars().skip(n.saturating_sub(RIGHT_CHARS - 1)).collect()
                     };
                     let shown = if i == *at {
-                        format!("{tail}_")
+                        format!("{tail}{}", if cursor_on { "_" } else { " " })
                     } else {
                         fit(l, RIGHT_CHARS)
                     };
@@ -247,7 +230,7 @@ impl ModeEditor {
                 v
             }
             Page::Delete { yes } => {
-                let mut v: Vec<Line> = wrap(&self.delete_question(), RIGHT_CHARS)
+                let mut v: Vec<Line> = wrap_text(&self.delete_question(), RIGHT_CHARS)
                     .into_iter()
                     .enumerate()
                     .map(|(i, l)| line(RX, TOP + i as f32 * ROW_H, l, TextColour::White))
@@ -268,7 +251,7 @@ impl ModeEditor {
 
     fn main_lines(&self) -> Vec<Line> {
         let Some(m) = self.current() else {
-            return wrap(
+            return wrap_text(
                 "Make a new game mode: press Enter, choose the mode to start from, then type its name.",
                 RIGHT_CHARS,
             )
@@ -339,7 +322,7 @@ impl ModeEditor {
         }
         y += ROW_H;
         let details = super::details_of(&m.text).join(" ");
-        let mut text = wrap(&details, RIGHT_CHARS);
+        let mut text = wrap_text(&details, RIGHT_CHARS);
         if text.len() > 4 {
             text.truncate(4);
             if let Some(last) = text.last_mut() {
@@ -486,7 +469,7 @@ impl ModeEditor {
         fill(3.0, 21.0, W - 6.0, 1.0, line_c);
         fill(DIVIDER, 24.0, 1.0, 298.0 - 26.0, line_c);
         fill(3.0, 298.0, W - 6.0, 1.0, line_c);
-        let blink = (get_time() * 2.0) as i64 % 2 == 0;
+        let blink = crate::ui::cursor_on();
         for l in self.lines_with(blink) {
             if let Some(w) = l.highlight {
                 fill(l.x - 2.0, l.y - 1.0, w, ROW_H, hl);
@@ -500,7 +483,7 @@ impl ModeEditor {
         } else {
             TextColour::Green
         };
-        for (i, l) in wrap(&bottom, 71).iter().take(3).enumerate() {
+        for (i, l) in wrap_text(&bottom, 71).iter().take(3).enumerate() {
             font.draw(l, ox + 8.0, oy + 305.0 + i as f32 * ROW_H, colour);
         }
     }

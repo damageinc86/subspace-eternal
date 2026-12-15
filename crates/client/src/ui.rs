@@ -7,7 +7,7 @@
 //! gamepad's d-pad) move along the bar, opening each menu; PgUp/PgDn (d-pad
 //! up/down) choose a line and Enter (gamepad south) takes it. Q quits. While selectable: 1-8 pick a ship,
 //! A expands Arenas, Z Zones, H To Hangar ("Return to hangar?" with a red
-//! tick moved by PgUp/PgDn, Enter to confirm), O opens Options (the
+//! tick moved by Up/Down or PgUp/PgDn, Enter or click to confirm), O opens Options (the
 //! Settings window); Esc returns to Ships, or closes when Ships is already
 //! open. (Esc is the Menu key in Settings > Keys and can be changed.) Buttons also open by mouse click.
 //! Outside selectable mode the keyboard types into chat.
@@ -16,6 +16,24 @@ use crate::art::{self, Rgba};
 use crate::view;
 use macroquad::prelude::*;
 use sim::settings::ShipKind;
+
+/// DOS-style text caret, visible for half of each second of UI time.
+pub fn cursor_on() -> bool {
+    ((get_time() * 2.0) as u64).is_multiple_of(2)
+}
+
+/// Show the end of a text field and reserve one cell for its blinking caret.
+pub fn input_tail(text: &str, room: usize, cursor: bool, blink: bool) -> String {
+    let shown = room.saturating_sub(usize::from(cursor));
+    let mut result: String = text
+        .chars()
+        .skip(text.chars().count().saturating_sub(shown))
+        .collect();
+    if cursor && blink && room > 0 {
+        result.push('_');
+    }
+    result
+}
 
 /// Mockup colours.
 /// The bar's buttons and pop-ups (owner, 2026-11-28: darker and see-through,
@@ -63,6 +81,14 @@ impl BitmapFont {
     pub const W: f32 = 8.0;
     pub const H: f32 = 12.0;
 
+    pub fn width(text: &str) -> f32 {
+        text.chars().count() as f32 * Self::W
+    }
+
+    pub fn columns(width: f32) -> usize {
+        (width / Self::W) as usize
+    }
+
     pub fn new(image: &Rgba) -> Self {
         let texture = Texture2D::from_rgba8(image.width as u16, image.height as u16, &image.pixels);
         texture.set_filter(FilterMode::Nearest);
@@ -101,6 +127,38 @@ impl BitmapFont {
             );
         }
     }
+}
+
+/// The part of a single-row label that fits in the available pixels.
+pub fn fit_text(text: &str, width: f32) -> &str {
+    let end = text
+        .char_indices()
+        .nth(BitmapFont::columns(width))
+        .map_or(text.len(), |(i, _)| i);
+    &text[..end]
+}
+
+/// Wrap text at word boundaries, splitting long names and paths when needed.
+pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut rest = paragraph.trim_end();
+        while let Some((limit, next)) = rest.char_indices().nth(columns) {
+            let end = if next.is_whitespace() {
+                limit
+            } else {
+                rest[..limit]
+                    .rfind(char::is_whitespace)
+                    .filter(|&i| !rest[..i].trim().is_empty())
+                    .unwrap_or(limit)
+            };
+            lines.push(rest[..end].trim_end().to_owned());
+            rest = rest[end..].trim_start();
+        }
+        lines.push(rest.to_owned());
+    }
+    lines
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +237,6 @@ pub enum Action {
 }
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
-const SHIP_LINES: usize = 11;
 /// Arena lines that fit in the Arenas pop-up.
 pub const ARENA_ROWS: usize = 6;
 
@@ -238,6 +295,19 @@ pub const CONFIRM_REMOVE: [&str; 2] = [
     "(.crate file remains in directory)",
 ];
 
+fn hangar_answers(area: Rect) -> [(bool, &'static str, Rect); 2] {
+    [(true, "Yes"), (false, "No")].map(|(yes, label)| {
+        let row = if yes { 2.0 } else { 3.0 };
+        let rect = Rect::new(
+            area.x + 7.0,
+            area.y + 6.0 + row * BitmapFont::H,
+            area.w - 14.0,
+            BitmapFont::H,
+        );
+        (yes, label, rect)
+    })
+}
+
 /// Zone-list lines that fit in the Zones frame (y 44 to 332 of its art).
 pub const ZONE_ROWS: usize = 24;
 
@@ -293,7 +363,7 @@ const SLOTS: [Slot; 5] = [
         label: "-= To Hangar =-",
         left: 300.0,
         width: 170.0,
-        popup_height: 111.0,
+        popup_height: 123.0,
     },
     // Owner, 2026-11-28: an Options item for the Settings window. It opens
     // the window rather than a pop-up. Same spacing as the others.
@@ -366,6 +436,7 @@ pub struct BarState {
     pub hangar_yes: bool,
     /// The chosen line in Ships.
     pub ship_line: usize,
+    ship_roster: &'static [ShipKind],
     /// The chosen line in Zones.
     pub zone_line: usize,
     /// The zone list's Local Zones and whether the group is open.
@@ -403,6 +474,7 @@ impl BarState {
             open: None,
             hangar_yes: false,
             ship_line: 0,
+            ship_roster: &ShipKind::ALL,
             // The first zone, under the Local Zones line.
             zone_line: 1,
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
@@ -480,7 +552,7 @@ impl BarState {
                 self.zone_line = step(self.zone_line, self.zone_rows().len());
                 self.follow_zone_line();
             }
-            Some(Menu::Ships) => self.ship_line = step(self.ship_line, SHIP_LINES),
+            Some(Menu::Ships) => self.ship_line = step(self.ship_line, self.ship_lines()),
             Some(Menu::Arenas) if !self.arenas.is_empty() => {
                 self.arena_line = step(self.arena_line, self.arenas.len());
                 self.follow_arena_line();
@@ -556,12 +628,98 @@ impl BarState {
         }
     }
 
+    fn button_rect(&self, slot: &Slot, hud_size: Vec2) -> Rect {
+        let x = (hud_size.x / 2.0 + self.shift() + slot.left).round();
+        let y = hud_size.y - BOTTOM_GAP - BUTTON_H;
+        Rect::new(x, y, slot.width, BUTTON_H)
+    }
+
+    fn button_at(&self, point: Vec2, hud_size: Vec2) -> Option<&'static Slot> {
+        slots(self.mode)
+            .iter()
+            .find(|slot| self.button_rect(slot, hud_size).contains(point))
+    }
+
+    fn click_button(&mut self, menu: Menu) -> Option<Action> {
+        if self.open == Some(menu) || self.held == Some(menu) {
+            self.open = None;
+            None
+        } else {
+            self.activate(menu)
+        }
+    }
+
+    fn popup_rect(&self, slot: &Slot, hud_size: Vec2) -> Rect {
+        let button = self.button_rect(slot, hud_size);
+        if slot.menu == Menu::Zones {
+            // The art's left edge sits 105 px left of the Zones button.
+            let x = button.x + ZONES_ART_LEFT - SLOTS[2].left;
+            return Rect::new(x, hud_size.y - slot.popup_height, 382.0, slot.popup_height);
+        }
+        let height = if slot.menu == Menu::Ships {
+            slot.popup_height
+                - (ShipKind::ALL.len() - self.ship_roster.len()) as f32 * BitmapFont::H
+        } else {
+            slot.popup_height
+        };
+        Rect::new(button.x, button.y + button.h - height, button.w, height)
+    }
+
+    fn dismiss_popup_outside(&mut self, point: Vec2, hud_size: Vec2) -> bool {
+        let outside = slots(self.mode)
+            .iter()
+            .find(|slot| self.open == Some(slot.menu))
+            .is_some_and(|slot| !self.popup_rect(slot, hud_size).contains(point));
+        if outside {
+            self.open = None;
+        }
+        outside
+    }
+
+    fn confirm_hangar(&mut self, yes: bool) -> Option<Action> {
+        self.open = None;
+        yes.then_some(Action::ReturnToHangar)
+    }
+
+    fn click_hangar_answer(&mut self, point: Vec2, hud_size: Vec2) -> Option<Action> {
+        let slot = slots(self.mode)
+            .iter()
+            .find(|slot| slot.menu == Menu::Hangar)?;
+        let (yes, _, _) = hangar_answers(self.popup_rect(slot, hud_size))
+            .into_iter()
+            .find(|(_, _, answer)| answer.contains(point))?;
+        self.confirm_hangar(yes)
+    }
+
+    /// After an outside click closes Settings, only a bar button can take it.
+    pub fn switch_from_options(&mut self, point: Vec2, hud_size: Vec2) -> Option<Action> {
+        self.open = None;
+        let next = self.button_at(point, hud_size)?.menu;
+        if next == Menu::Options {
+            return None;
+        }
+        self.activate(next)
+    }
+
+    pub fn set_ship_roster(&mut self, roster: &'static [ShipKind]) {
+        self.ship_roster = roster;
+        self.ship_line = self.ship_line.min(self.ship_lines() - 1);
+    }
+
+    fn ship_lines(&self) -> usize {
+        self.ship_roster.len() + 2
+    }
+
     /// What a Ships line does.
-    fn ship_choice(line: usize) -> Action {
-        match line {
-            l if l < ShipKind::ALL.len() => Action::ChangeShip(ShipKind::ALL[l]),
-            l if l == ShipKind::ALL.len() => Action::Spectate,
-            _ => Action::Quit,
+    fn ship_choice(&self, line: usize) -> Option<Action> {
+        if let Some(&kind) = self.ship_roster.get(line) {
+            Some(Action::ChangeShip(kind))
+        } else {
+            match line - self.ship_roster.len() {
+                0 => Some(Action::Spectate),
+                1 => Some(Action::Quit),
+                _ => None,
+            }
         }
     }
 
@@ -614,14 +772,15 @@ impl BarState {
         }
         match self.open {
             Some(Menu::Ships) => {
+                let lines = self.ship_lines();
                 if k.up {
-                    self.ship_line = (self.ship_line + SHIP_LINES - 1) % SHIP_LINES;
+                    self.ship_line = (self.ship_line + lines - 1) % lines;
                 }
                 if k.down {
-                    self.ship_line = (self.ship_line + 1) % SHIP_LINES;
+                    self.ship_line = (self.ship_line + 1) % lines;
                 }
                 if k.enter {
-                    action = Some(Self::ship_choice(self.ship_line));
+                    action = self.ship_choice(self.ship_line);
                 }
             }
             Some(Menu::Zones) => {
@@ -660,10 +819,7 @@ impl BarState {
                     self.hangar_yes = false;
                 }
                 if k.enter {
-                    if self.hangar_yes {
-                        action = Some(Action::ReturnToHangar);
-                    }
-                    self.open = None;
+                    action = self.confirm_hangar(self.hangar_yes);
                 }
             }
             Some(Menu::Options) if k.enter => action = Some(Action::OpenSettings),
@@ -721,27 +877,19 @@ impl MenuBar {
         self.state.mode = mode;
         self.state.open = None;
         self.state.held = None;
+        if mode == BarMode::Hangar {
+            self.state.set_ship_roster(&ShipKind::ALL);
+        }
     }
 
     fn button_rect(&self, slot: &Slot) -> Rect {
-        let x = (view::ui_w() / 2.0 + self.shift() + slot.left).round();
-        let y = view::ui_h() - BOTTOM_GAP - BUTTON_H;
-        Rect::new(x, y, slot.width, BUTTON_H)
+        self.state
+            .button_rect(slot, vec2(view::ui_w(), view::ui_h()))
     }
 
     fn popup_rect(&self, slot: &Slot) -> Rect {
-        let b = self.button_rect(slot);
-        if slot.menu == Menu::Zones {
-            // The art's left edge sits 105 px left of the Zones button.
-            let x = b.x + ZONES_ART_LEFT - SLOTS[2].left;
-            return Rect::new(
-                x,
-                view::ui_h() - slot.popup_height,
-                382.0,
-                slot.popup_height,
-            );
-        }
-        Rect::new(b.x, b.y + b.h - slot.popup_height, b.w, slot.popup_height)
+        self.state
+            .popup_rect(slot, vec2(view::ui_w(), view::ui_h()))
     }
 
     /// Where zone line `i` sits in the open Zones list (scrolled; only the
@@ -840,9 +988,9 @@ impl MenuBar {
                 KeyCode::Key8,
                 KeyCode::Key9,
             ];
-            for (i, key) in SHIP_KEYS.into_iter().enumerate() {
-                if is_key_pressed(key) {
-                    action = Some(Action::ChangeShip(ShipKind::ALL[i]));
+            for &kind in self.ship_roster {
+                if is_key_pressed(SHIP_KEYS[kind.index()]) {
+                    action = Some(Action::ChangeShip(kind));
                 }
             }
             if is_key_pressed(KeyCode::S) {
@@ -898,21 +1046,21 @@ impl MenuBar {
         if is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = view::ui_mouse();
             let p = vec2(mx, my);
-            let clicked_button = slots(self.mode)
-                .iter()
-                .find(|s| self.button_rect(s).contains(p));
+            let hud_size = vec2(view::ui_w(), view::ui_h());
+            let clicked_button = self.state.button_at(p, hud_size);
             if let Some(slot) = clicked_button {
-                if self.open == Some(slot.menu) {
-                    self.open = None;
-                } else if let Some(a) = self.state.activate(slot.menu) {
-                    action = Some(a);
-                }
+                self.last_zone_click = None;
+                action = self.state.click_button(slot.menu);
+            } else if self.state.dismiss_popup_outside(p, hud_size) {
+                self.last_zone_click = None;
+            } else if self.open == Some(Menu::Hangar) {
+                action = self.state.click_hangar_answer(p, hud_size);
             } else if self.open == Some(Menu::Ships) {
                 // A click on a line takes it.
                 let r = self.popup_rect(&SLOTS[0]);
                 let line = ((my - (r.y + 6.0)) / BitmapFont::H).floor();
-                if r.contains(p) && (0.0..SHIP_LINES as f32).contains(&line) {
-                    action = Some(BarState::ship_choice(line as usize));
+                if r.contains(p) && (0.0..self.ship_lines() as f32).contains(&line) {
+                    action = self.ship_choice(line as usize);
                     self.open = None;
                 }
             } else if self.remove_zone_at().is_some_and(|r| r.contains(p)) {
@@ -929,11 +1077,6 @@ impl MenuBar {
                     self.arena_line = i;
                     self.open = None;
                     action = Some(Action::EnterArena(i));
-                } else if let Some(slot) = slots(self.mode).iter().find(|s| s.menu == Menu::Arenas)
-                {
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
-                    }
                 }
             } else if self.open == Some(Menu::Zones) {
                 // A click picks a zone line; a second click on it (double
@@ -959,20 +1102,6 @@ impl MenuBar {
                         self.last_zone_click = None;
                     } else {
                         self.last_zone_click = Some((now, i));
-                    }
-                } else {
-                    let slot = slots(self.mode)
-                        .iter()
-                        .find(|s| s.menu == Menu::Zones)
-                        .unwrap();
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
-                    }
-                }
-            } else if let Some(open) = self.open {
-                if let Some(slot) = slots(self.mode).iter().find(|s| s.menu == open) {
-                    if !self.popup_rect(slot).contains(p) {
-                        self.open = None;
                     }
                 }
             }
@@ -1137,13 +1266,13 @@ impl MenuBar {
         let (tx, ty) = (r.x + 7.0, r.y + 6.0);
         match slot.menu {
             Menu::Ships => {
-                let names: Vec<String> = ShipKind::ALL
+                let names = self
+                    .ship_roster
                     .iter()
-                    .enumerate()
-                    .map(|(i, kind)| format!("{} = {:?}", i + 1, kind))
+                    .map(|kind| format!("{} = {}", kind.index() + 1, kind.section_name()))
                     .chain(["S = Spectator".to_owned(), "Q = Quit Game".to_owned()])
-                    .collect();
-                for (i, line) in names.iter().enumerate() {
+                    .enumerate();
+                for (i, line) in names {
                     let y = ty + i as f32 * BitmapFont::H;
                     let colour = if i == self.ship_line {
                         draw_rectangle(r.x + 3.0, y - 1.0, r.w - 6.0, BitmapFont::H, BAR_LIT);
@@ -1151,7 +1280,7 @@ impl MenuBar {
                     } else {
                         TextColour::White
                     };
-                    self.font.draw(line, tx, y, colour);
+                    self.font.draw(&line, tx, y, colour);
                 }
             }
             Menu::Arenas => {
@@ -1201,8 +1330,8 @@ impl MenuBar {
             Menu::Hangar => {
                 self.font
                     .draw("Return to hangar?", tx, ty, TextColour::Green);
-                for (i, (answer, yes)) in [("Yes", true), ("No", false)].into_iter().enumerate() {
-                    let y = ty + (2 + i) as f32 * BitmapFont::H;
+                for (yes, answer, row) in hangar_answers(r) {
+                    let y = row.y;
                     self.font.draw(answer, tx + 14.0, y, TextColour::White);
                     if self.hangar_yes == yes {
                         // The roster's red selection tick (spectate.bm2, frame 0).
@@ -1219,9 +1348,15 @@ impl MenuBar {
                     }
                 }
                 self.font.draw(
-                    "PgUp/PgDn, Enter",
+                    "Up/Down or PgUp/PgDn",
                     tx,
                     ty + 5.0 * BitmapFont::H,
+                    TextColour::Green,
+                );
+                self.font.draw(
+                    "Click or Enter",
+                    tx,
+                    ty + 6.0 * BitmapFont::H,
                     TextColour::Green,
                 );
             }
@@ -1293,6 +1428,147 @@ pub fn tallfont() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_to_hangar_accepts_mouse_and_keyboard_answers() {
+        let mut bar = BarState::new(BarMode::Game);
+        let hud = vec2(1280.0, 720.0);
+        let popup = bar.popup_rect(&SLOTS[3], hud);
+        let [(_, _, yes), (_, _, no)] = hangar_answers(popup);
+        bar.open_menu(Menu::Hangar);
+        assert!(!bar.hangar_yes, "starts on No");
+        assert_eq!(
+            bar.click_hangar_answer(vec2(popup.x + 8.0, popup.y + 8.0), hud),
+            None
+        );
+        assert_eq!(bar.open, Some(Menu::Hangar));
+        assert_eq!(
+            bar.click_hangar_answer(yes.center(), hud),
+            Some(Action::ReturnToHangar)
+        );
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Hangar);
+        bar.keys(MenuKeys {
+            up: true,
+            ..Default::default()
+        });
+        assert!(bar.hangar_yes);
+        assert_eq!(bar.click_hangar_answer(no.center(), hud), None);
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Hangar);
+        bar.keys(MenuKeys {
+            up: true,
+            ..Default::default()
+        });
+        bar.keys(MenuKeys {
+            down: true,
+            ..Default::default()
+        });
+        assert!(!bar.hangar_yes);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                enter: true,
+                ..Default::default()
+            }),
+            None
+        );
+        assert_eq!(bar.open, None);
+        bar.open_menu(Menu::Hangar);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                up: true,
+                enter: true,
+                ..Default::default()
+            }),
+            Some(Action::ReturnToHangar)
+        );
+    }
+
+    #[test]
+    fn ships_popup_uses_the_arena_roster_for_all_rows() {
+        let mut bar = BarState::new(BarMode::Game);
+        let hud = vec2(1280.0, 720.0);
+        let full = bar.popup_rect(&SLOTS[0], hud);
+        bar.set_ship_roster(&ShipKind::ALL[..ShipKind::SNIPER_COUNT]);
+        bar.open_menu(Menu::Ships);
+        assert_eq!(bar.ship_lines(), 6);
+        assert_eq!(
+            bar.ship_choice(3),
+            Some(Action::ChangeShip(ShipKind::Leviathan))
+        );
+        assert_eq!(bar.ship_choice(4), Some(Action::Spectate));
+        assert_eq!(bar.ship_choice(5), Some(Action::Quit));
+        assert_eq!(bar.ship_choice(6), None);
+        let restricted = bar.popup_rect(&SLOTS[0], hud);
+        assert_eq!(full.h - restricted.h, 5.0 * BitmapFont::H);
+        bar.wheel(100);
+        assert_eq!(bar.ship_line, 5);
+        assert_eq!(
+            bar.keys(MenuKeys {
+                down: true,
+                enter: true,
+                ..Default::default()
+            }),
+            Some(Action::ChangeShip(ShipKind::Warbird))
+        );
+        bar.set_ship_roster(&ShipKind::CLASSIC);
+        assert_eq!(bar.ship_lines(), 10);
+        assert_eq!(
+            bar.ship_choice(7),
+            Some(Action::ChangeShip(ShipKind::Shark))
+        );
+        assert_eq!(bar.ship_choice(8), Some(Action::Spectate));
+    }
+
+    #[test]
+    fn menu_bar_popups_close_on_outside_clicks() {
+        let hud_size = vec2(1920.0, 1080.0);
+        for mode in [BarMode::Game, BarMode::Hangar, BarMode::Editor] {
+            let mut bar = BarState::new(mode);
+            for slot in slots(mode).iter().filter(|slot| slot.popup_height > 0.0) {
+                bar.open_menu(slot.menu);
+                let center = bar.popup_rect(slot, hud_size).center();
+                assert!(!bar.dismiss_popup_outside(center, hud_size));
+                assert_eq!(bar.open, Some(slot.menu));
+                assert!(bar.dismiss_popup_outside(vec2(0.0, 0.0), hud_size));
+                assert_eq!(bar.open, None);
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_a_bar_button_from_options_switches_to_that_menu() {
+        let hud_size = vec2(1920.0, 1080.0);
+        let mut bar = BarState::new(BarMode::Hangar);
+        let zones = bar.button_rect(&HANGAR_SLOTS[1], hud_size).center();
+        let local = bar.button_rect(&HANGAR_SLOTS[2], hud_size).center();
+        let options = bar.button_rect(&HANGAR_SLOTS[3], hud_size).center();
+
+        bar.open_menu(Menu::Options);
+        assert_eq!(bar.switch_from_options(zones, hud_size), None);
+        assert_eq!(bar.open, Some(Menu::Zones));
+        assert_eq!(
+            bar.switch_from_options(local, hud_size),
+            Some(Action::OpenLocalVs)
+        );
+        assert_eq!(bar.open, None);
+
+        bar.open_menu(Menu::Options);
+        assert_eq!(bar.switch_from_options(options, hud_size), None);
+        assert_eq!(bar.open, None);
+    }
+
+    #[test]
+    fn clicking_the_active_local_vs_button_does_not_reopen_it() {
+        let mut bar = BarState::new(BarMode::Hangar);
+        assert_eq!(bar.click_button(Menu::LocalVs), Some(Action::OpenLocalVs));
+        bar.held = Some(Menu::LocalVs);
+        assert_eq!(bar.click_button(Menu::LocalVs), None);
+        assert_eq!(bar.click_button(Menu::Ships), None);
+        assert_eq!(bar.open, Some(Menu::Ships));
+    }
 
     #[test]
     fn built_in_menu_art_has_expected_sizes() {
@@ -1528,7 +1804,7 @@ mod tests {
         b.wheel(-5);
         assert_eq!(b.ship_line, 0);
         b.wheel(99);
-        assert_eq!(b.ship_line, SHIP_LINES - 1);
+        assert_eq!(b.ship_line, b.ship_lines() - 1);
     }
 
     #[test]

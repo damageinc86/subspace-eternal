@@ -64,6 +64,9 @@ pub struct Player {
     pub attached_to: Option<u16>,
     /// Watching, not playing (the Spectate key); stays out of play.
     pub spectating: bool,
+    /// Consecutive safe-zone ticks, local Sniper rules only.
+    pub sniper_safe_ticks: u32,
+    pub sniper_safe_expired: bool,
 }
 
 impl Player {
@@ -88,6 +91,8 @@ impl Player {
             left: false,
             attached_to: None,
             spectating: false,
+            sniper_safe_ticks: 0,
+            sniper_safe_expired: false,
         }
     }
 
@@ -231,6 +236,8 @@ impl Player {
 
     /// Starting values, the start-up prizes (`InitialBounty`), full energy.
     pub fn reset_ship(&mut self, settings: &ShipSettings, arena: &ArenaSettings, tick: u32) {
+        self.sniper_safe_ticks = 0;
+        self.sniper_safe_expired = false;
         self.ship.reset(settings);
         self.ship.frequency = self.frequency;
         let bounty = settings.weapons.initial_bounty;

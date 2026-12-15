@@ -139,7 +139,14 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
                 .map(|f| (f, true)),
         )
         // "Remove Zone" took these off the list (their files stay).
-        .filter(|(f, _)| !lib.removed.contains(*f))
+        .filter(|(f, _)| {
+            !lib.removed.contains(*f)
+                && (matches!(f.as_str(), "svs" | "trench")
+                    || lib
+                        .deployed
+                        .as_ref()
+                        .is_none_or(|deployed| deployed.contains(*f)))
+        })
         .collect();
     let rank = |f: &str| match f {
         "svs" => 0,
@@ -278,6 +285,16 @@ enum Screen {
     Playing,
 }
 
+impl Screen {
+    fn can_set_banner(&self, spectating: bool) -> bool {
+        match self {
+            Self::Hangar(_) => true,
+            Self::Playing => spectating,
+            Self::Joining(..) => false,
+        }
+    }
+}
+
 /// Developer options read from environment variables (used for automated
 /// screenshots; players never need them).
 struct DevOptions {
@@ -323,7 +340,7 @@ async fn main() {
     let default_nightwasp = art.nightwasp.clone();
     let graphics_base = Art::load_from(MAP_BYTES, &[]);
     graphics_pack::Picker::restore(&mut art, &graphics_base);
-    shipset::Picker::restore(&mut art, &default_nightwasp);
+    shipset::Picker::restore(&mut art, &default_nightwasp, &graphics_base);
     let mut tiles_tex = texture(&art.tiles);
     let mut ships_tex = texture(&art.ships);
     let mut nightwasp_tex = texture(&art.nightwasp);
@@ -343,6 +360,7 @@ async fn main() {
     let mut settings = settings_screen::SettingsScreen::default();
     // Options > Settings > Zone Admin (bots), and the Workshop's bot sets.
     let mut zone_admin = zone_admin::ZoneAdmin::default();
+    let mut backspace_repeat = controls::KeyRepeat::default();
     let mut roster_up = controls::KeyRepeat::default();
     let mut roster_down = controls::KeyRepeat::default();
     // Developer option SSR_ADMIN_PAGE=bots|solo|turret: Zone Admin's page
@@ -364,14 +382,17 @@ async fn main() {
         .ok()
         .map(|_| mode_editor::ModeEditor::new(&bot_files::program_dir()));
     let mut ship_editor: Option<Editor> = None;
-    // Zones > Add Zone's window (hangar or game). SSR_ADD_ZONE=1 opens it
-    // at start; SSR_ADD_ZONE=demo with a zone half made (screenshots).
+    // SSR_ADD_ZONE=1 opens Add Zone at start; demo opens the Depot builder
+    // with a zone half made (screenshots).
     let mut add_zone: Option<add_zone::AddZone> = std::env::var("SSR_ADD_ZONE").ok().map(|v| {
-        let mut z = add_zone::AddZone::new(&bot_files::program_dir());
+        let base = bot_files::program_dir();
         if v == "demo" {
-            z.demo();
+            let mut builder = add_zone::AddZone::crate_builder(&base);
+            builder.demo();
+            builder
+        } else {
+            add_zone::AddZone::new(&base)
         }
-        z
     });
     // Engineering > Arena builder's first window (in the hangar).
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
@@ -558,6 +579,10 @@ async fn main() {
     }
     let mut banner = banner::Picker::load();
     let mut shipset = shipset::Picker::default();
+    // Keep the player's normal shipset outside the Sniper arena.
+    let mut sniper_art_backup: Option<(art::Rgba, art::Rgba, art::Source)> = None;
+    let mut sniper_art_checked = false;
+    let mut sniper_bonus_tex: Option<Texture2D> = None;
     let mut graphics_pack = graphics_pack::Picker::default();
     let mut sound_pack = sound_pack::Picker::default();
     let mut frame = 0u32;
@@ -597,6 +622,49 @@ async fn main() {
 
     loop {
         let frame_started = std::time::Instant::now();
+        if matches!(screen, Screen::Playing) {
+            menu.set_ship_roster(game.world.arena.available_ships());
+        }
+        let wants_sniper_art = matches!(screen, Screen::Playing) && game.world.arena.sniper_1996;
+        if wants_sniper_art && !sniper_art_checked {
+            sniper_art_checked = true;
+            let bonus_path = bot_files::program_dir().join("shipsets/Sniper/prizes.bmp");
+            sniper_bonus_tex = art::sniper_bonus_sheet(&bonus_path).map(|img| texture(&img));
+            if sniper_bonus_tex.is_none() {
+                game.bot_notices.push(
+                    "Sniper: original bonus artwork missing or invalid; add shipsets/Sniper/prizes.bmp."
+                        .into(),
+                );
+            }
+            let backup = (
+                art.ships.clone(),
+                art.nightwasp.clone(),
+                art.ships_source.clone(),
+            );
+            if shipset::Picker::apply_sniper(&mut art, &default_nightwasp) {
+                sniper_art_backup = Some(backup);
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+            } else {
+                game.bot_notices.push(
+                    "Sniper: optional shipset missing or invalid; add shipsets/Sniper/ships.bmp."
+                        .into(),
+                );
+            }
+        } else if !wants_sniper_art && sniper_art_checked {
+            sniper_art_checked = false;
+            sniper_bonus_tex = None;
+            if let Some((ships, nightwasp, source)) = sniper_art_backup.take() {
+                art.ships = ships;
+                art.nightwasp = nightwasp;
+                art.ships_source = source;
+                ships_tex = texture(&art.ships);
+                nightwasp_tex = texture(&art.nightwasp);
+                if let Screen::Hangar(h) = &mut screen {
+                    h.refresh_shipset(&art);
+                }
+            }
+        }
         freeze_log.stage("settings_input", game.tick);
         // Settings that apply every frame.
         view::set(
@@ -632,7 +700,7 @@ async fn main() {
         for n in game.bot_notices.drain(..) {
             chat.add(chat::Kind::Arena, "", &n);
         }
-        let keyboard = controls::Keyboard::now();
+        let keyboard = controls::Keyboard::now(&mut backspace_repeat);
         let pad_pressed = pads.poll();
         let banner_was_open = banner.open;
         // Add Zone has the keyboard and mouse while open: input it first
@@ -641,13 +709,17 @@ async fn main() {
         if let Some(z) = &mut add_zone {
             match add_zone_input(z, &keyboard) {
                 Some(add_zone::Done::Close) => add_zone = None,
-                Some(add_zone::Done::Exported(key) | add_zone::Done::Redeploy(key)) => {
+                Some(add_zone::Done::Stored(key) | add_zone::Done::Deleted(key)) => {
+                    freeze_log::event(format_args!("Storage Depot changed crate {key}"));
+                    library = library::Library::load().0;
+                    zones = zone_crates(&library);
+                    zone_index = zone_index_of(&zones, &game, zone_index);
+                    menu.state.zones = zone_entries(&zones);
+                    menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                }
+                Some(add_zone::Done::Deployed(key)) => {
                     add_zone = None;
-                    freeze_log::event(format_args!("Add Zone exported or redeployed {key}"));
-                    // On the list (again), even if it was removed before.
-                    if let Err(e) = library::set_removed(&bot_files::program_dir(), &key, false) {
-                        freeze_log::event(format_args!("ERROR {e}"));
-                    }
+                    freeze_log::event(format_args!("Add Zone deployed {key}"));
                     library = library::Library::load().0;
                     zones = zone_crates(&library);
                     // The zone we're in may have moved in the list.
@@ -665,6 +737,7 @@ async fn main() {
             || graphics_pack.open
             || sound_pack.open;
         let mut bar_step: Option<bool> = None;
+        let mut options_bar_action = None;
         let mut actions = controls::keyboard_actions(&options, &keyboard);
         // While the menu bar is open the gamepad drives it, not the ship.
         let bar_open = menu.selectable();
@@ -674,7 +747,6 @@ async fn main() {
         // Zone admins see Settings > Zone Admin while in a zone.
         settings.admin_visible =
             matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
-        settings.shipset_visible = matches!(screen, Screen::Hangar(_));
         if sound_pack.open {
             if matches!(screen, Screen::Hangar(_)) {
                 sound_pack.update(&mut sounds, options.mute).await;
@@ -695,7 +767,7 @@ async fn main() {
             actions = controls::Actions::default();
         } else if shipset.open {
             if let Screen::Hangar(h) = &mut screen {
-                if shipset.update(&mut art, &default_nightwasp) {
+                if shipset.update(&mut art, &default_nightwasp, &graphics_base) {
                     ships_tex = texture(&art.ships);
                     nightwasp_tex = texture(&art.nightwasp);
                     h.refresh_shipset(&art);
@@ -705,11 +777,20 @@ async fn main() {
             }
             actions = controls::Actions::default();
         } else if banner_was_open {
-            banner.update(matches!(screen, Screen::Playing) && game.spectating());
+            banner.update(screen.can_set_banner(game.spectating()));
             actions = controls::Actions::default();
         } else if settings.open {
             let was_admin = settings.on_zone_admin();
-            settings.update(&mut options, &keyboard, &pad_pressed);
+            let (mx, my) = view::ui_mouse();
+            let point = vec2(mx, my);
+            let hud_size = vec2(view::ui_w(), view::ui_h());
+            if is_mouse_button_pressed(MouseButton::Left)
+                && settings.dismiss_outside(point, hud_size)
+            {
+                options_bar_action = menu.switch_from_options(point, hud_size);
+            } else {
+                settings.update(&mut options, &keyboard, &pad_pressed);
+            }
             if settings.on_zone_admin() {
                 if !was_admin {
                     let (lib, problems) = bot_files::library();
@@ -749,25 +830,10 @@ async fn main() {
             && menu.selectable()
             && keyboard.pressed(options::Key::Code(KeyCode::B));
         if std::mem::take(&mut settings.banner_requested) || banner_shortcut {
-            match banner.request(matches!(screen, Screen::Playing) && game.spectating()) {
+            match banner.request(screen.can_set_banner(game.spectating())) {
                 Ok(()) => menu.open = None,
                 Err(message) => chat.add(chat::Kind::Notice, "", message),
             }
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.shipset_requested) && settings.shipset_visible {
-            shipset.request();
-            menu.open = None;
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.graphics_pack_requested) && settings.shipset_visible {
-            graphics_pack.request(&graphics_base);
-            menu.open = None;
-            actions = controls::Actions::default();
-        }
-        if std::mem::take(&mut settings.sound_pack_requested) && settings.shipset_visible {
-            sound_pack.request();
-            menu.open = None;
             actions = controls::Actions::default();
         }
         // F1: Continuum's help pages, only while in a zone (owner).
@@ -896,6 +962,12 @@ async fn main() {
             || graphics_pack.open;
         let pad = |b: options::PadButton| pad_pressed.contains(&b);
         let key = |k: KeyCode| keyboard.pressed(options::Key::Code(k));
+        let hangar_prompt =
+            matches!(screen, Screen::Playing) && menu.open == Some(ui::Menu::Hangar);
+        if hangar_prompt {
+            input.forward &= !keyboard.down(options::Key::Code(KeyCode::Up));
+            input.backward &= !keyboard.down(options::Key::Code(KeyCode::Down));
+        }
         let menu_keys = ui::MenuKeys {
             menu: !settings_was_open
                 && (actions.pressed(A::Menu)
@@ -906,8 +978,12 @@ async fn main() {
                             .any(|b| pad_pressed.contains(b)))),
             left: key(KeyCode::Left) || pad(options::PadButton::DpadLeft),
             right: key(KeyCode::Right) || pad(options::PadButton::DpadRight),
-            up: key(KeyCode::PageUp) || pad(options::PadButton::DpadUp),
-            down: key(KeyCode::PageDown) || pad(options::PadButton::DpadDown),
+            up: key(KeyCode::PageUp)
+                || (hangar_prompt && key(KeyCode::Up))
+                || pad(options::PadButton::DpadUp),
+            down: key(KeyCode::PageDown)
+                || (hangar_prompt && key(KeyCode::Down))
+                || pad(options::PadButton::DpadDown),
             enter: key(KeyCode::Enter) || key(KeyCode::KpEnter) || pad(options::PadButton::South),
             back: pad(options::PadButton::East),
         };
@@ -934,6 +1010,13 @@ async fn main() {
                     if let Some(p) = &mut arena_picker {
                         match arena_picker_input(p, &keyboard) {
                             Some(arena_builder::picker::PickerResult::Close) => arena_picker = None,
+                            Some(arena_builder::picker::PickerResult::LibraryChanged) => {
+                                library = library::Library::load().0;
+                                zones = zone_crates(&library);
+                                zone_index = zone_index_of(&zones, &game, zone_index);
+                                menu.state.zones = zone_entries(&zones);
+                                menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                            }
                             Some(arena_builder::picker::PickerResult::Launch(start)) => {
                                 arena_picker = None;
                                 freeze_log::event(format_args!(
@@ -1021,7 +1104,7 @@ async fn main() {
                         bar_step,
                         click,
                         bar_mouse: if settings_was_open {
-                            None
+                            options_bar_action
                         } else {
                             menu.mouse().or_else(|| menu.hangar_keys())
                         },
@@ -1051,6 +1134,11 @@ async fn main() {
                             menu.state.zones = zone_entries(&zones);
                             menu.state.zone_line = menu.state.zone_line.min(zones.len());
                         }
+                        Some(hangar::HangarEvent::OpenZoneCrateBuilder) => {
+                            freeze_log::event("Storage Depot Zone crate builder opened");
+                            add_zone =
+                                Some(add_zone::AddZone::crate_builder(&bot_files::program_dir()));
+                        }
                         Some(hangar::HangarEvent::AddZone) => {
                             freeze_log::event("Add Zone opened");
                             add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
@@ -1075,6 +1163,18 @@ async fn main() {
                                 &ship_editor::sets::conf_dir(),
                             ));
                         }
+                        Some(hangar::HangarEvent::OpenShipsetSelector) => {
+                            menu.open = None;
+                            shipset.request(&graphics_base);
+                        }
+                        Some(hangar::HangarEvent::OpenGraphicsPackSelector) => {
+                            menu.open = None;
+                            graphics_pack.request(&graphics_base);
+                        }
+                        Some(hangar::HangarEvent::OpenSoundPackSelector) => {
+                            menu.open = None;
+                            sound_pack.request();
+                        }
                         Some(hangar::HangarEvent::Quit) => break,
                         None => {}
                     }
@@ -1091,7 +1191,7 @@ async fn main() {
                     if let Some(ed) = &bot_editor {
                         ed.draw(&menu.font);
                     }
-                    if let Some(p) = &ship_picker {
+                    if let Some(p) = &mut ship_picker {
                         p.draw(&menu.font);
                     }
                     if let Some(ed) = &mode_editor {
@@ -1128,7 +1228,7 @@ async fn main() {
                                 let mut b =
                                     mode_builder::ModeBuilder::new(&bot_files::program_dir());
                                 // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
-                                // folder>/<map>: pick them and scan.
+                                // folder>/<map>: pick them and fly the scanned map.
                                 if let Some(v) = dev_builder.take() {
                                     let (set, map) = match v.split_once(',') {
                                         Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
@@ -1150,7 +1250,7 @@ async fn main() {
                                         });
                                         if let (Some(fi), Some(mi)) = (fi, mi) {
                                             b.choose_map(fi, mi);
-                                            b.start_scan(get_time());
+                                            b.request_preview();
                                         }
                                     }
                                 }
@@ -1295,6 +1395,9 @@ async fn main() {
                     note.as_deref(),
                 );
             }
+            if matches!(screen, Screen::Hangar(_)) {
+                banner.draw(&menu.font);
+            }
             shipset.draw(&menu.font);
             graphics_pack.draw(&menu.font);
             sound_pack.draw(&menu.font);
@@ -1335,7 +1438,7 @@ async fn main() {
                 .as_ref()
                 .is_some_and(|e| e.panel().typing.is_some() || e.panel().prompt.is_some())
         {
-            None
+            options_bar_action
         } else {
             // The Arenas list: this zone's arenas (a zone of several).
             menu.state.arenas = arena_rows(&game);
@@ -1350,6 +1453,9 @@ async fn main() {
         // Leaving the editor's arena (Quit, the hangar, another zone) asks
         // first about unsaved changes; the panel's answer comes back below.
         let mut chosen = chosen;
+        if game.world.arena.sniper_1996 && game.player().sniper_safe_expired {
+            chosen = Some(ui::Action::ReturnToHangar);
+        }
         if let Some(ed) = &mut ship_editor {
             let leaving = matches!(
                 chosen,
@@ -1359,10 +1465,8 @@ async fn main() {
                 editor_leave = chosen.take();
             }
         }
-        // The Game mode builder's window: its clicks, wheel and keys, and
-        // the scanned map once the scan's bar is full.
+        // The Game mode builder's input and requested flying preview.
         if let Some(b) = &mut mode_builder {
-            let now = get_time();
             let mouse = view::ui_mouse();
             // Only while naming: otherwise the letters are the chat's.
             let typed: Vec<char> = if b.naming.is_some() {
@@ -1375,7 +1479,7 @@ async fn main() {
                 b,
                 &bot_files::program_dir(),
                 &typed,
-                key(KeyCode::Backspace),
+                keyboard.backspaces(),
                 key(KeyCode::Enter) || key(KeyCode::KpEnter),
                 key(KeyCode::Escape),
             );
@@ -1391,18 +1495,18 @@ async fn main() {
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
-                mode_builder::draw::wheel(b, now, mouse, if wheel < 0.0 { 3 } else { -3 });
+                mode_builder::draw::wheel(b, mouse, if wheel < 0.0 { 3 } else { -3 });
             }
             if is_mouse_button_pressed(MouseButton::Left) && mouse_ok {
-                if let Some(c) = mode_builder::draw::hit(b, now, mouse) {
-                    if mode_builder::draw::click(b, c, now) == mode_builder::draw::Outcome::Exit
+                if let Some(c) = mode_builder::draw::hit(b, mouse) {
+                    if mode_builder::draw::click(b, c) == mode_builder::draw::Outcome::Exit
                         && chosen.is_none()
                     {
                         chosen = Some(ui::Action::ReturnToHangar);
                     }
                 }
             }
-            if let Some(start) = b.update(now) {
+            if let Some(start) = b.take_preview() {
                 match Game::arena(&start, game.kind()) {
                     Ok((mut g, _)) => {
                         g.start_greens(dev_seed());
@@ -1424,22 +1528,38 @@ async fn main() {
                             stats_window.tab = usize::from(v == "match");
                         }
                     }
-                    Err(e) => b.status = Some(e),
+                    Err(e) => {
+                        b.choosing = true;
+                        b.status = Some(e);
+                    }
                 }
             }
         }
         if chosen.is_none() {
             if let Some(ed) = &mut ship_editor {
-                let blocked = menu.selectable() || settings.open || add_zone_was_open;
+                let blocked = bar_open || menu.selectable() || settings_was_open || settings.open;
                 let action = match ed {
                     Editor::Ship(e) => editor_panel(e.as_mut(), &mut game, &keyboard, blocked),
                     Editor::Arena(a) => editor_panel(a.as_mut(), &mut game, &keyboard, blocked),
                 };
+                if let Editor::Arena(a) = ed {
+                    if std::mem::take(&mut a.library_changed) {
+                        library = library::Library::load().0;
+                        zones = zone_crates(&library);
+                        zone_index = zone_index_of(&zones, &game, zone_index);
+                        menu.state.zones = zone_entries(&zones);
+                        menu.state.zone_line = menu.state.zone_line.min(zones.len());
+                    }
+                }
                 if action != settings_panel::panel::PanelAction::None {
                     if action == settings_panel::panel::PanelAction::ExitDiscard {
                         ed.host().revert(&mut game);
                     }
                     chosen = Some(editor_leave.take().unwrap_or(ui::Action::ReturnToHangar));
+                } else if ed.panel().prompt.is_none() && !ed.panel().leave_after_save_as {
+                    // Cancelling a pending save/exit keeps flying; never reuse
+                    // that stale destination when the player later exits.
+                    editor_leave = None;
                 }
             }
         }
@@ -1516,12 +1636,14 @@ async fn main() {
         chat.update(
             !menu_had_keyboard
                 && !menu.selectable()
+                && !settings_was_open
                 && !settings.open
                 && ship_editor.is_none()
                 && mode_builder
                     .as_ref()
                     .is_none_or(|b| b.naming.is_none() && !b.leaving),
             "You",
+            &keyboard,
         );
         for line in std::mem::take(&mut chat.sent) {
             // The game mode's commands first (Base Duel's `.startbd`), as a
@@ -1753,7 +1875,7 @@ async fn main() {
         }
         draw_flags(&game, &art, &object_tex, cam);
         combat::draw_bricks(&game, &art, &effect_tex, cam);
-        combat::draw_greens(&game, &art, &effect_tex, cam);
+        combat::draw_greens(&game, &art, &effect_tex, cam, sniper_bonus_tex.as_ref());
         lighting.glow(&lights, light_strength, |x, y| to_screen(cam, x, y));
         effects.draw_exhaust(&art, &effect_tex, cam);
         effects.draw(&game, &art, &effect_tex, cam, false);
@@ -1824,7 +1946,7 @@ async fn main() {
         }
         // The Game mode builder's panel, under the two windows above it.
         if let Some(b) = &mode_builder {
-            mode_builder::draw::draw(b, &menu.font, get_time());
+            mode_builder::draw::draw(b, &menu.font);
         }
         details.draw(&game, &menu.font);
         stats_window.update(get_time());
@@ -1913,7 +2035,6 @@ async fn main() {
             // Chat runs up to the radar, as in the reference client.
             view::ui_w() - radar.small_box() - 6.0 - radar::CORNER_INSET - 2.0,
             menu.selectable(),
-            game.tick,
         );
         if let Some(ed) = &ship_editor {
             settings_panel::panel::draw(
@@ -2145,7 +2266,39 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if ed.prompt.is_some() {
+    if matches!(ed.prompt, Some(settings_panel::Prompt::ConfirmSave(_))) {
+        let hit = if pressed(KeyCode::Y) {
+            Some(Hit::ConfirmSaveYes)
+        } else if pressed(KeyCode::N)
+            || pressed(KeyCode::Escape)
+            || pressed(KeyCode::Enter)
+            || pressed(KeyCode::KpEnter)
+        {
+            Some(Hit::ConfirmSaveNo)
+        } else {
+            None
+        };
+        while get_char_pressed().is_some() {}
+        if let Some(hit) = hit {
+            return panel::apply(ed, game, hit);
+        }
+    } else if ed.prompt == Some(settings_panel::Prompt::Overwrite) {
+        let hit = if pressed(KeyCode::Y) {
+            Some(Hit::OverwriteYes)
+        } else if pressed(KeyCode::N)
+            || pressed(KeyCode::Escape)
+            || pressed(KeyCode::Enter)
+            || pressed(KeyCode::KpEnter)
+        {
+            Some(Hit::OverwriteNo)
+        } else {
+            None
+        };
+        while get_char_pressed().is_some() {}
+        if let Some(hit) = hit {
+            return panel::apply(ed, game, hit);
+        }
+    } else if ed.prompt.is_some() {
         let action = panel::prompt_keys(
             ed,
             game,
@@ -2165,7 +2318,7 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
             ed,
             game,
             &typed,
-            pressed(KeyCode::Backspace),
+            kb.backspaces(),
             pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter),
             pressed(KeyCode::Escape),
         );
@@ -2187,7 +2340,16 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
     if inside && is_mouse_button_pressed(MouseButton::Left) {
         match layout.hit(ed, mx, my) {
             Some(hit) => return panel::apply(ed, game, hit),
-            None if ed.prompt.is_none() => ed.typing = None,
+            None if ed.prompt.is_none() => {
+                if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
+                    let (px, py, pw, ph) = layout.prompt();
+                    if !(px..px + pw).contains(&mx) || !(py..py + ph).contains(&my) {
+                        return panel::type_keys(ed, game, &[], 0, false, true);
+                    }
+                    return PanelAction::None;
+                }
+                ed.typing = None;
+            }
             None => {}
         }
     }
@@ -2222,7 +2384,7 @@ fn arena_picker_input(
     while let Some(c) = get_char_pressed() {
         p.type_char(c);
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         p.backspace();
     }
     let keys = [
@@ -2265,7 +2427,7 @@ fn add_zone_input(z: &mut add_zone::AddZone, kb: &controls::Keyboard) -> Option<
     while let Some(c) = get_char_pressed() {
         keys.text.push(c);
     }
-    keys.backspace = pressed(KeyCode::Backspace);
+    keys.backspaces = kb.backspaces();
     keys.enter = pressed(KeyCode::Enter) || pressed(KeyCode::KpEnter);
     keys.esc = pressed(KeyCode::Escape);
     if let Some(d) = z.keys(&keys) {
@@ -2299,7 +2461,7 @@ fn mode_editor_input(
             ed.type_char(c);
         }
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         ed.backspace();
     }
     let keys = [
@@ -2347,11 +2509,12 @@ fn ship_picker_input(
 ) -> Option<ship_editor::picker::PickerResult> {
     use bot_editor::EditorKey;
     use options::KeyState;
+    p.fit_screen(view::ui_h());
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
     while let Some(c) = get_char_pressed() {
         p.type_char(c);
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         p.backspace();
     }
     let keys = [
@@ -2401,7 +2564,7 @@ fn bot_editor_keys(
     if wheel != 0.0 {
         ed.wheel_at(view::ui_mouse().0, if wheel < 0.0 { 3 } else { -3 });
     }
-    if pressed(KeyCode::Backspace) {
+    for _ in 0..kb.backspaces() {
         ed.backspace();
     }
     let keys = [
@@ -2423,8 +2586,18 @@ fn bot_editor_keys(
     if ctrl && pressed(KeyCode::S) {
         todo = vec![EditorKey::Save];
     }
+    let mut results = Vec::new();
+    let (mx, my) = view::ui_mouse();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        results.push(ed.click(mx, my, false));
+    } else if is_mouse_button_pressed(MouseButton::Right) {
+        results.push(ed.click(mx, my, true));
+    }
     for key in todo {
-        match ed.handle(key) {
+        results.push(ed.handle(key));
+    }
+    for result in results {
+        match result {
             EditorResult::Close => {
                 *library = bot_files::library().0;
                 return true;
@@ -2433,16 +2606,19 @@ fn bot_editor_keys(
                 let mut done = Vec::new();
                 let mut error = None;
                 for i in which {
-                    // A renamed set: its old file goes, so it isn't listed twice.
-                    if let Some(old) = ed.old_file(i) {
-                        let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
-                    }
+                    // Write the replacement before removing the old file.
                     match bot_files::save_set(&ed.sets[i]) {
-                        Ok(()) => done.push(i),
+                        Ok(()) => {
+                            if let Some(old) = ed.old_file(i) {
+                                let _ = std::fs::remove_file(bot_files::bots_dir().join(old));
+                            }
+                            done.push(i);
+                        }
                         Err(e) => error = Some(e),
                     }
                 }
                 ed.saved(&done);
+                *library = bot_files::library().0;
                 if let Some(e) = error {
                     ed.set_status(e);
                 }
@@ -2472,7 +2648,6 @@ fn zone_admin_keys(
         (KeyCode::Enter, AdminKey::Enter),
         (KeyCode::KpEnter, AdminKey::Enter),
         (KeyCode::Delete, AdminKey::Delete),
-        (KeyCode::Backspace, AdminKey::Backspace),
     ];
     let mut todo: Vec<AdminKey> = keys
         .iter()
@@ -2481,6 +2656,7 @@ fn zone_admin_keys(
         .filter(|(k, _)| pressed(*k))
         .map(|(_, a)| *a)
         .collect();
+    todo.extend((0..kb.backspaces()).map(|_| AdminKey::Backspace));
     // Digits type a frequency, a spawn or a name; letters a name.
     while let Some(c) = get_char_pressed() {
         match c.to_digit(10) {
@@ -3382,8 +3558,18 @@ fn draw_others(
         }
         // Around the view's centre (ours, or the watched player's).
         let view = game.view_ship();
-        let x = cx + (p.ship.x - view.x) as f32 / 1000.0;
-        let y = cy + (p.ship.y - view.y) as f32 / 1000.0;
+        let (gx, gy) = if game.world.arena.sniper_1996
+            && p.frequency != me.frequency
+            && p.ship.status & sim::ship::flags::GHOST != 0
+            && view.status & sim::ship::flags::XRADAR == 0
+            && p.explosion_ticks == 0
+        {
+            p.ship.ghost_offset
+        } else {
+            (0, 0)
+        };
+        let x = cx + (p.ship.x - view.x) as f32 / 1000.0 + f32::from(gx);
+        let y = cy + (p.ship.y - view.y) as f32 / 1000.0 + f32::from(gy);
         if x < -size || y < -size || x > vw + size || y > vh + size {
             continue;
         }
@@ -3675,15 +3861,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn banner_editing_is_allowed_in_the_hangar_or_while_spectating() {
+        let layout =
+            hangar::layout::parse(include_str!("../../../assets/hangar/layout.txt")).unwrap();
+        let hangar = Screen::Hangar(Box::new(hangar::Hangar::for_test(
+            layout,
+            ShipKind::Warbird,
+            false,
+        )));
+        assert!(hangar.can_set_banner(false));
+        assert!(Screen::Playing.can_set_banner(true));
+        assert!(!Screen::Playing.can_set_banner(false));
+        let joining = Screen::Joining(join::Join::local(ShipKind::Warbird, 0), None);
+        assert!(!joining.can_set_banner(true));
+    }
+
+    #[test]
     fn arena_and_go_use_local_zones() {
         let lib = library::Library::builtin();
         let zones = zone_entries(&zone_crates(&lib));
         assert_eq!(
             zone_list_text(&zones),
-            "Local Zones: Local test zone (SVS), Trench Wars test zone"
+            "Local Zones: Local test zone (SVS), Trench Wars test zone, Sniper 1996"
         );
         assert_eq!(find_zone(&zones, "trench"), Some(1));
         assert_eq!(find_zone(&zones, "SVS"), Some(0));
+        assert_eq!(find_zone(&zones, "sniper"), Some(2));
         assert_eq!(find_zone(&zones, "nowhere"), None);
     }
 
@@ -3728,12 +3931,12 @@ mod tests {
         let mut lib = zone_lib();
         lib.removed.insert("aaa".into());
         let names: Vec<String> = zone_crates(&lib).into_iter().map(|(f, _)| f).collect();
-        assert_eq!(names, ["svs", "trench"]);
+        assert_eq!(names, ["svs", "trench", "sniper-1996"]);
         let entries = zone_entries(&zone_crates(&zone_lib()));
         assert_eq!(
             entries.iter().map(|e| e.removable).collect::<Vec<_>>(),
-            [false, false, true],
-            "the built-in zones always stay"
+            [false, false, true, true],
+            "the original built-in zones always stay; Sniper is removable"
         );
     }
 
@@ -3742,7 +3945,7 @@ mod tests {
         let lib = zone_lib();
         let zones = zone_crates(&lib);
         let names: Vec<&str> = zones.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names, ["svs", "trench", "aaa"]);
+        assert_eq!(names, ["svs", "trench", "aaa", "sniper-1996"]);
         let c = zones[2].1.as_ref().unwrap();
         assert_eq!(c.arenas.len(), 2);
         let g = new_game(&zones, 2, 1, &lib, ShipKind::Warbird, None);

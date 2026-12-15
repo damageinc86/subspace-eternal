@@ -11,11 +11,18 @@
 //!
 //! Bot sets stay in `bots/` (see `bot_files`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The built-in game modes, in the order the Game mode editor lists them.
-pub const BUILTIN_MODES: [&str; 5] = ["none", "vie-flags", "warzone", "vie-turf", "trench-turf"];
+pub const BUILTIN_MODES: [&str; 6] = [
+    "none",
+    "vie-flags",
+    "warzone",
+    "vie-turf",
+    "trench-turf",
+    "sniper-1996",
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct Library {
@@ -29,7 +36,9 @@ pub struct Library {
     pub zone_files: BTreeMap<String, Vec<u8>>,
     /// Zones taken off the Local Zones list (`crates/removed.txt`); their
     /// files stay.
-    pub removed: std::collections::BTreeSet<String>,
+    pub removed: BTreeSet<String>,
+    /// Deployment history for custom crates. None when no on-disk history is available.
+    pub deployed: Option<BTreeSet<String>>,
     /// Picture packs game modes show on the screen.
     pub packs: BTreeMap<String, PackFiles>,
 }
@@ -41,36 +50,127 @@ pub struct PackFiles {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
-/// The zones taken off the Local Zones list ("Remove Zone", owner
-/// 2026-12-09): `crates/removed.txt` under `dir`, one zone file name per
-/// line (lowercase). Their `.crate` files stay where they are.
-pub fn removed_zones(dir: &Path) -> std::collections::BTreeSet<String> {
-    std::fs::read_to_string(dir.join("crates").join("removed.txt"))
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_lowercase())
-        .filter(|l| !l.is_empty() && !l.starts_with(';'))
-        .collect()
+const DEPLOYMENT_HEADER: &str = "; Zone deployment history";
+const DEPLOYED_PREFIX: &str = "; deployed: ";
+
+#[derive(Default)]
+struct ZoneDeployment {
+    removed: BTreeSet<String>,
+    deployed: BTreeSet<String>,
 }
 
-/// Take zone file `key` off the list (`removed`), or put it back.
+impl ZoneDeployment {
+    fn read(dir: &Path) -> std::io::Result<(Self, bool)> {
+        let crates = dir.join("crates");
+        let text = match std::fs::read_to_string(crates.join("removed.txt")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let mut state = Self::default();
+        let mut current = false;
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line == DEPLOYMENT_HEADER {
+                current = true;
+            } else if let Some(key) = line.strip_prefix(DEPLOYED_PREFIX) {
+                state.deployed.insert(key.to_lowercase());
+            } else if !line.starts_with(';') {
+                state.removed.insert(line.to_lowercase());
+            }
+        }
+        if !current {
+            // Older versions used the same removed marker for Depot crates
+            // and for zones taken off the list. Keep the existing files'
+            // visibility and treat them as legacy deployments.
+            match std::fs::read_dir(&crates) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry?;
+                        let path = entry.path();
+                        if path.is_file()
+                            && path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("crate"))
+                        {
+                            if let Some(stem) = path.file_stem() {
+                                state.deployed.insert(stem.to_string_lossy().to_lowercase());
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((state, current))
+    }
+
+    fn write(&self, dir: &Path) -> std::io::Result<()> {
+        let crates = dir.join("crates");
+        std::fs::create_dir_all(&crates)?;
+        let mut text =
+            format!("{DEPLOYMENT_HEADER}\n; Unmarked lines are zones taken off Local Zones.\n");
+        for key in &self.removed {
+            text.push_str(key);
+            text.push('\n');
+        }
+        for key in &self.deployed {
+            text.push_str(DEPLOYED_PREFIX);
+            text.push_str(key);
+            text.push('\n');
+        }
+        let tmp = crates.join("removed.txt.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, crates.join("removed.txt")).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    fn load(dir: &Path) -> Result<Self, String> {
+        let read = || {
+            let (state, current) = Self::read(dir)?;
+            if !current {
+                state.write(dir)?;
+            }
+            Ok(state)
+        };
+        read().map_err(deployment_error)
+    }
+}
+
+fn deployment_error(e: std::io::Error) -> String {
+    format!("Couldn't save or read the zone list: {e}")
+}
+
+pub fn deployed_zones(dir: &Path) -> Result<BTreeSet<String>, String> {
+    ZoneDeployment::load(dir).map(|state| state.deployed)
+}
+
+#[cfg(test)]
+pub fn removed_zones(dir: &Path) -> BTreeSet<String> {
+    ZoneDeployment::read(dir).unwrap().0.removed
+}
+
+/// Take a previously deployed zone off Local Zones, or deploy a crate.
 pub fn set_removed(dir: &Path, key: &str, removed: bool) -> Result<(), String> {
-    let mut all = removed_zones(dir);
+    let (mut state, _) = ZoneDeployment::read(dir).map_err(deployment_error)?;
     let key = key.trim().to_lowercase();
+    state.deployed.insert(key.clone());
     if removed {
-        all.insert(key);
+        state.removed.insert(key);
     } else {
-        all.remove(&key);
+        state.removed.remove(&key);
     }
-    let mut text = String::from("; Zones taken off the Local Zones list (their files stay).\n");
-    for k in &all {
-        text += k;
-        text += "\n";
-    }
-    let crates = dir.join("crates");
-    std::fs::create_dir_all(&crates)
-        .and_then(|()| std::fs::write(crates.join("removed.txt"), text))
-        .map_err(|e| format!("Couldn't save the zone list: {e}"))
+    state.write(dir).map_err(deployment_error)
+}
+
+/// A new crate built in Storage Depot waits for its first deployment.
+pub fn store_zone(dir: &Path, key: &str) -> Result<(), String> {
+    let (mut state, _) = ZoneDeployment::read(dir).map_err(deployment_error)?;
+    let key = key.trim().to_lowercase();
+    state.deployed.remove(&key);
+    state.removed.insert(key);
+    state.write(dir).map_err(deployment_error)
 }
 
 /// The Trench Wars timer pack that comes with the game (read in from the
@@ -186,6 +286,18 @@ impl Library {
             "trench".into(),
             include_str!("../../../assets/crates/trench.crate").into(),
         );
+        l.ships.insert(
+            "sniper".into(),
+            include_str!("../../../assets/ships/sniper.conf").into(),
+        );
+        l.modes.insert(
+            "sniper-1996".into(),
+            include_str!("../../../assets/modes/sniper-1996.mode").into(),
+        );
+        l.crates.insert(
+            "sniper-1996".into(),
+            include_str!("../../../assets/crates/sniper-1996.crate").into(),
+        );
         l.packs.insert("trench".into(), builtin_trench_pack());
         l
     }
@@ -238,7 +350,13 @@ impl Library {
                 l.crates.insert(n, text(b));
             }
         });
-        l.removed = removed_zones(dir);
+        match ZoneDeployment::load(dir) {
+            Ok(state) => {
+                l.removed = state.removed;
+                l.deployed = Some(state.deployed);
+            }
+            Err(e) => msgs.push(e),
+        }
         // Picture packs: folders, and .lvz files read in.
         let mut pack_msgs = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir.join("library/packs")) {
@@ -357,7 +475,8 @@ mod tests {
                 "Standard VIE flag game",
                 "Warzone",
                 "VIE turf",
-                "Trench Wars turf"
+                "Trench Wars turf",
+                "Sniper 1996"
             ]
         );
     }

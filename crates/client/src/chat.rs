@@ -90,7 +90,6 @@ pub struct Chat {
     /// Chat lines typed since the last frame (public, team or private),
     /// for whoever hears them (the arena's bots).
     pub sent: Vec<Sent>,
-    backspace_held: f32,
     /// Settings: lines shown (0 = Auto) and the name column's width
     /// (0 = the classic 10).
     pub lines: usize,
@@ -198,7 +197,7 @@ impl Chat {
 
     /// Typing (call every frame). `typing` is false while the menus take the
     /// keyboard; typed characters are then thrown away.
-    pub fn update(&mut self, typing: bool, me: &str) {
+    pub fn update(&mut self, typing: bool, me: &str, keyboard: &crate::controls::Keyboard) {
         let mut chars = Vec::new();
         while let Some(c) = get_char_pressed() {
             chars.push(c);
@@ -211,22 +210,12 @@ impl Chat {
                 self.input.push(c);
             }
         }
-        // Backspace, with key repeat; Ctrl+Backspace clears the line.
-        if is_key_down(KeyCode::Backspace) {
-            let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-            if is_key_pressed(KeyCode::Backspace) {
-                if ctrl {
-                    self.input.clear();
-                } else {
-                    self.input.pop();
-                }
-                self.backspace_held = 0.0;
-            } else {
-                self.backspace_held += get_frame_time();
-                if self.backspace_held > 0.45 {
-                    self.input.pop();
-                    self.backspace_held -= 0.04;
-                }
+        use crate::options::{Key, KeyState};
+        if keyboard.backspaces() > 0 && keyboard.down(Key::Ctrl) {
+            self.input.clear();
+        } else {
+            for _ in 0..keyboard.backspaces() {
+                self.input.pop();
             }
         }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
@@ -282,7 +271,7 @@ impl Chat {
 
     /// Draw the input line at `bottom` (top of the line below it) and the
     /// messages above it, within `width` pixels from the left edge.
-    pub fn draw(&self, font: &BitmapFont, bottom: f32, width: f32, full: bool, tick: u64) {
+    pub fn draw(&self, font: &BitmapFont, bottom: f32, width: f32, full: bool) {
         let (fw, fh) = (BitmapFont::W, BitmapFont::H);
         let left = 2.0;
         let mut y = bottom - fh;
@@ -291,7 +280,7 @@ impl Chat {
             let lines = wrap(&self.input, (width / fw) as usize);
             for (i, line) in lines.iter().enumerate().rev() {
                 font.draw(line, left, y, colour);
-                if i == lines.len() - 1 && (tick / 30).is_multiple_of(2) {
+                if i == lines.len() - 1 && crate::ui::cursor_on() {
                     draw_rectangle(left + line.len() as f32 * fw, y, 1.0, fh, WHITE);
                 }
                 y -= fh;
