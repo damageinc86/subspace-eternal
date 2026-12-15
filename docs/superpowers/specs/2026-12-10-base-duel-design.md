@@ -460,3 +460,16 @@ think a team was wiped. A wipe is now: every player of the team dead or
 inside the team's `[Spawn]` area of the settings file (`sim::spawn::spawn_area`,
 read as start positions read it; one tile of slack). Only with no `[Spawn]`
 area set does the old safe-tile rule apply.
+
+# Change 2026-12-10: Base Duel HUD (owner)
+
+- The 10-second and 5-second countdowns use the Trench Wars counter timer
+  digits, in yellow, where the countdown is drawn now.
+- The current round's running time shows under "Base N   a - b" (owner
+  marked the spot in a screenshot).
+- Winner announcements "Frequency # Wins the round!" / "Frequency # Wins the
+  Match!", large, in the Raptor Hangar font (gold sheet supplied).
+- "Stats for last round" becomes "Stats for last match"; its menu opens on
+  Last match, then This match, then Last round.
+- After a match is won the full match stats open by themselves for 5
+  seconds, then go back into that menu.

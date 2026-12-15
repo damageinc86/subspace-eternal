@@ -48,6 +48,8 @@ pub struct Duel {
     /// Players who were dead at the warp-in: warped in when they come back,
     /// and counted as in the base until then (no free point at the warp).
     pending: Vec<u16>,
+    /// Ticks the current round has run.
+    round_ticks: u32,
 }
 
 impl Duel {
@@ -60,6 +62,7 @@ impl Duel {
             round: 0,
             pads: None,
             pending: Vec::new(),
+            round_ticks: 0,
         }
     }
 
@@ -158,6 +161,7 @@ impl Duel {
             _ => None,
         };
         self.pending.clear();
+        self.round_ticks = 0;
         for f in 0..2u16 {
             let (x, y) = b.warp[f as usize];
             for id in team(world, f) {
@@ -178,6 +182,7 @@ impl Duel {
 
     /// A round on: a tag first, else a wipe.
     fn play(&mut self, world: &mut World, name: &dyn Fn(u16) -> String, out: &mut Vec<Out>) {
+        self.round_ticks = self.round_ticks.saturating_add(1);
         // Players dead at the warp-in go in as soon as they are back.
         if let Some(b) = self.base.map(|i| self.rules.bases[i].clone()) {
             let mut still = Vec::new();
@@ -254,7 +259,7 @@ impl Duel {
                 text: format!("Freq {w} wins the match {score}!"),
                 sound: Some(SOUND_VICTORY_BELL),
             });
-            out.push(Out::Announce(format!("Freq {w} wins the match!")));
+            out.push(Out::Announce(format!("Frequency {w} Wins the Match!")));
             out.push(Out::MatchWon { team: w });
             for f in 0..2 {
                 for id in team(world, f) {
@@ -264,7 +269,7 @@ impl Duel {
             self.state = State::Idle;
             self.pads = None;
         } else {
-            out.push(Out::Announce(format!("Freq {w} wins the round!")));
+            out.push(Out::Announce(format!("Frequency {w} Wins the round!")));
             self.state = State::Between(RESULT_TIME);
         }
     }
@@ -279,6 +284,16 @@ impl Duel {
             .base
             .map_or("-".to_owned(), |b| self.rules.bases[b].number.to_string());
         Some(format!("Base {base}   {s0} - {s1}"))
+    }
+
+    /// The current round's running time, "MM:SS" (up to 99:59), while a
+    /// round is on.
+    pub fn round_clock(&self) -> Option<String> {
+        if self.state != State::Playing {
+            return None;
+        }
+        let secs = (self.round_ticks / 100).min(99 * 60 + 59);
+        Some(format!("{:02}:{:02}", secs / 60, secs % 60))
     }
 
     /// One line for `?time` and the details window.
@@ -555,6 +570,25 @@ mod tests {
     }
 
     #[test]
+    fn round_clock_runs_only_in_rounds() {
+        let (mut w, mut r) = (world(), runner());
+        assert_eq!(r.round_clock(), None);
+        r.command(&mut w, 0, ".startbd", &name).unwrap();
+        run(&mut w, &mut r, 999);
+        assert_eq!(r.round_clock(), None, "not during the countdown");
+        let b = {
+            run(&mut w, &mut r, 1);
+            base_now(&w)
+        };
+        assert_eq!(r.round_clock().as_deref(), Some("00:00"));
+        run(&mut w, &mut r, 6_150);
+        assert_eq!(r.round_clock().as_deref(), Some("01:01"));
+        tag(&mut w, 0, b);
+        run(&mut w, &mut r, 1);
+        assert_eq!(r.round_clock(), None, "not between rounds");
+    }
+
+    #[test]
     fn startbd_spelling() {
         let (mut w, mut r) = (world(), runner());
         assert!(r.command(&mut w, 0, ".startbdx", &name).is_none());
@@ -594,7 +628,7 @@ mod tests {
         assert_eq!(wins(&out), vec![0]);
         assert!(out.contains(&Out::Tag { player: 0 }));
         assert_eq!(r.score_line(), Some(format!("Base {b}   1 - 0")));
-        assert!(out.iter().any(|o| matches!(o, Out::Announce(_))));
+        assert!(out.contains(&Out::Announce("Frequency 0 Wins the round!".into())));
     }
 
     #[test]
@@ -698,6 +732,7 @@ mod tests {
             "{out:?}"
         );
         assert!(out.contains(&Out::MatchWon { team: 0 }));
+        assert!(out.contains(&Out::Announce("Frequency 0 Wins the Match!".into())));
         assert_eq!(r.score_line(), None);
         for id in 0..2 {
             let (x, y) = tile(&w, id);

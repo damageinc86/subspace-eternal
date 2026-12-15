@@ -7,8 +7,8 @@ use crate::ui::{tube_frame, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use modes::stats::{Line, Recorder, Table};
 
-const LABEL: &str = "Stats for last round";
-pub const TABS: [&str; 3] = ["Last round", "This match", "Last match"];
+pub const LABEL: &str = "Stats for last match";
+pub const TABS: [&str; 3] = ["Last match", "This match", "Last round"];
 /// Rows shown at once (the wheel scrolls the rest).
 const ROWS: usize = 30;
 
@@ -79,12 +79,12 @@ fn table_rows(t: &Table) -> Vec<String> {
 /// The window's text for tab `tab`.
 pub fn rows(r: &Recorder, tab: usize) -> Vec<String> {
     let table = match tab {
-        0 => r.last_round.as_ref(),
+        0 => r.last_match.as_ref(),
         1 => match &r.this_match {
             Some(t) => Some(t),
             None => return vec![NO_MATCH.into()],
         },
-        _ => r.last_match.as_ref(),
+        _ => r.last_round.as_ref(),
     };
     match table {
         Some(t) => table_rows(t),
@@ -98,7 +98,12 @@ pub struct StatsWindow {
     pub open: bool,
     pub tab: usize,
     pub scroll: usize,
+    /// Opened by a match's end: closes at this time unless pinned.
+    pub auto_until: Option<f64>,
 }
+
+/// How long the match stats show by themselves after a match (seconds).
+pub const AUTO_SHOW: f64 = 5.0;
 
 impl StatsWindow {
     /// The button on a HUD `ui_w` pixels wide: its right edge 8 pixels left
@@ -109,6 +114,29 @@ impl StatsWindow {
         let bar = (ui_w * 0.35) as u32 as f32;
         let left = half - (bar / 2.0).floor();
         Rect::new(left - 8.0 - w, 6.0, w, BitmapFont::H + 6.0)
+    }
+
+    /// A match was won: show its stats (Last match) for 5 seconds. If the
+    /// window was open already it stays open.
+    pub fn auto_show(&mut self, now: f64) {
+        let was_open = self.open;
+        self.open = true;
+        self.tab = 0;
+        self.scroll = 0;
+        self.auto_until = (!was_open).then_some(now + AUTO_SHOW);
+    }
+
+    /// Keep the window open (the player clicked in it).
+    pub fn pin(&mut self) {
+        self.auto_until = None;
+    }
+
+    /// Close the shown match stats once their 5 seconds are over.
+    pub fn update(&mut self, now: f64) {
+        if self.auto_until.is_some_and(|t| now >= t) {
+            self.open = false;
+            self.auto_until = None;
+        }
     }
 
     fn button_rect() -> Rect {
@@ -141,6 +169,7 @@ impl StatsWindow {
         let at = vec2(p.0, p.1);
         if Self::button_rect().contains(at) {
             self.open = !self.open;
+            self.auto_until = None;
             return true;
         }
         if !self.open {
@@ -151,10 +180,15 @@ impl StatsWindow {
             if t.contains(at) {
                 self.tab = i;
                 self.scroll = 0;
+                self.pin();
                 return true;
             }
         }
-        f.contains(at)
+        let inside = f.contains(at);
+        if inside {
+            self.pin();
+        }
+        inside
     }
 
     /// The mouse wheel over the window scrolls its rows.
@@ -251,7 +285,7 @@ mod tests {
 
     #[test]
     fn rows_show_winner_first_and_the_key() {
-        let r = rows(&recorder(), 0);
+        let r = rows(&recorder(), 2);
         assert_eq!(r[0], HEADER);
         assert_eq!(r[1], "Winner: Freq 1");
         assert!(r[2].starts_with("| Bob "), "{}", r[2]);
@@ -263,7 +297,7 @@ mod tests {
 
     #[test]
     fn long_names_are_cut() {
-        let r = rows(&recorder(), 0);
+        let r = rows(&recorder(), 2);
         let players: Vec<&String> = r.iter().filter(|l| l.starts_with("| ")).collect();
         assert!(
             players.iter().all(|l| l.len() == HEADER.len()),
@@ -277,7 +311,39 @@ mod tests {
         assert_eq!(rows(&Recorder::default(), 0), [NO_STATS]);
         assert_eq!(rows(&Recorder::default(), 1), [NO_MATCH]);
         assert_eq!(rows(&Recorder::default(), 2), [NO_STATS]);
+        assert_eq!(TABS, ["Last match", "This match", "Last round"]);
+        assert_eq!(LABEL, "Stats for last match");
+        assert_eq!(StatsWindow::default().tab, 0, "opens on Last match");
         assert!(rows(&recorder(), 1)[0] == HEADER);
+    }
+
+    #[test]
+    fn after_a_match_it_shows_for_five_seconds() {
+        let mut w = StatsWindow {
+            tab: 2,
+            scroll: 4,
+            ..Default::default()
+        };
+        w.auto_show(100.0);
+        assert!(w.open && w.tab == 0 && w.scroll == 0);
+        w.update(104.9);
+        assert!(w.open);
+        w.update(105.0);
+        assert!(!w.open, "back into the menu");
+        // Clicked in those 5 seconds: it stays.
+        w.auto_show(200.0);
+        w.pin();
+        w.update(210.0);
+        assert!(w.open);
+        // Already open when the match ends: stays open, on Last match.
+        let mut open = StatsWindow {
+            open: true,
+            tab: 1,
+            ..Default::default()
+        };
+        open.auto_show(0.0);
+        open.update(9.0);
+        assert!(open.open && open.tab == 0);
     }
 
     #[test]
@@ -286,7 +352,7 @@ mod tests {
         let t = r.last_round.as_mut().unwrap();
         t.lines[0].left_fight = true;
         t.lines[1].left_arena = true;
-        let text = rows(&r, 0);
+        let text = rows(&r, 2);
         assert!(text.iter().any(|l| l.starts_with("| Ann *S ")));
         assert!(text.iter().any(|l| l.starts_with("| Bob *D ")));
     }
