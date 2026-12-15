@@ -21,6 +21,47 @@ pub fn fit(window: (f32, f32), size: (i32, i32)) -> (f32, f32, f32) {
     )
 }
 
+/// As `fit`, for pixel art with `pixel` picture pixels to an art pixel:
+/// the scale is a whole number of screen pixels per art pixel (the
+/// largest that fits), so every art pixel is the same size and sharp
+/// (owner, 2026-12-13: Hangar 18 "pixel perfect at 300%"). A window
+/// smaller than the art itself shrinks it to fit.
+pub fn fit_pixels(window: (f32, f32), size: (i32, i32), pixel: u32) -> (f32, f32, f32) {
+    if pixel <= 1 {
+        return fit(window, size);
+    }
+    let p = pixel as f32;
+    let (aw, ah) = (size.0.max(1) as f32 / p, size.1.max(1) as f32 / p);
+    let k = (window.0 / aw).min(window.1 / ah).floor();
+    if k < 1.0 {
+        return fit(window, size);
+    }
+    let s = k / p;
+    let (w, h) = (size.0 as f32 * s, size.1 as f32 * s);
+    (
+        s,
+        ((window.0 - w) / 2.0).max(0.0).floor(),
+        ((window.1 - h) / 2.0).max(0.0).floor(),
+    )
+}
+
+/// Which frame of an animation shows `ms` milliseconds in, each frame
+/// shown for its own time, looping.
+pub fn frame_at(ms: u64, durations: &[u32]) -> usize {
+    let total: u64 = durations.iter().map(|&d| d as u64).sum();
+    if total == 0 {
+        return 0;
+    }
+    let mut t = ms % total;
+    for (i, &d) in durations.iter().enumerate() {
+        if t < d as u64 {
+            return i;
+        }
+        t -= d as u64;
+    }
+    0
+}
+
 /// A window position (e.g. the mouse) in picture pixels.
 pub fn to_picture(p: (f32, f32), fit: (f32, f32, f32)) -> (i32, i32) {
     let (s, x0, y0) = fit;
@@ -149,6 +190,51 @@ mod tests {
     }
 
     #[test]
+    fn pixel_art_hangar_scales_in_whole_art_pixels() {
+        // Hangar 18 is 640x360 art drawn 3 picture pixels to an art pixel
+        // (owner: "pixel perfect at 300%"). Every art pixel covers the same
+        // whole number of screen pixels; the space around fills the rest.
+        let f = |w, h| fit_pixels((w, h), (1920, 1080), 3);
+        let third = 1.0 / 3.0;
+        assert_eq!(f(1920.0, 1080.0), (1.0, 0.0, 0.0));
+        let (s, x, y) = f(1280.0, 720.0);
+        assert!((s - 2.0 * third).abs() < 1e-6 && x == 0.0 && y == 0.0);
+        let (s, x, y) = f(1366.0, 768.0);
+        assert!((s - 2.0 * third).abs() < 1e-6);
+        assert_eq!((x, y), (43.0, 24.0));
+        let (s, x, y) = f(1600.0, 900.0);
+        assert!((s - 2.0 * third).abs() < 1e-6);
+        assert_eq!((x, y), (160.0, 90.0));
+        assert!((f(2560.0, 1440.0).0 - 4.0 * third).abs() < 1e-6);
+        assert!((f(3840.0, 2160.0).0 - 2.0).abs() < 1e-6);
+        assert!(
+            (f(960.0, 540.0).0 - third).abs() < 1e-6,
+            "1 screen px per art px"
+        );
+        // Smaller than the art itself: shrink smoothly to fit.
+        let (s, _, _) = f(500.0, 300.0);
+        assert!((s - 500.0 / 1920.0).abs() < 1e-6);
+        // Pictures of plain picture pixels keep the plain fit.
+        assert_eq!(
+            fit_pixels((1366.0, 768.0), (1920, 1080), 1),
+            fit((1366.0, 768.0), (1920, 1080))
+        );
+    }
+
+    #[test]
+    fn hangar_frames_follow_their_own_durations_and_loop() {
+        let d = [70, 80, 70];
+        assert_eq!(frame_at(0, &d), 0);
+        assert_eq!(frame_at(69, &d), 0);
+        assert_eq!(frame_at(70, &d), 1);
+        assert_eq!(frame_at(149, &d), 1);
+        assert_eq!(frame_at(150, &d), 2);
+        assert_eq!(frame_at(220, &d), 0, "loops");
+        assert_eq!(frame_at(5, &[]), 0);
+        assert_eq!(frame_at(5, &[0, 0]), 0);
+    }
+
+    #[test]
     fn mouse_maps_back() {
         let f = fit((960.0, 540.0), (1920, 1080));
         assert_eq!(to_picture((480.0, 270.0), f), (960, 540));
@@ -157,8 +243,9 @@ mod tests {
     #[test]
     fn hits() {
         let l = parse(include_str!("../../../../assets/hangar/layout.txt")).unwrap();
-        assert_eq!(spot_at(&l, (620, 560)), Some(0));
-        assert_eq!(spot_at(&l, (930, 700)), None);
+        let s = &l.spots[0];
+        assert_eq!(spot_at(&l, (s.x, s.y)), Some(s.ship));
+        assert_eq!(spot_at(&l, (960, 600)), None);
     }
 
     #[test]

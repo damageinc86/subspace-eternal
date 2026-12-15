@@ -762,6 +762,21 @@ impl Resolution {
         Self::PRESETS.contains(&size).then_some(size)
     }
 
+    /// This size, or the largest preset that fits a screen area of `w` x
+    /// `h` drawable pixels (the smallest preset if none does).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn fit_within(self, w: u32, h: u32) -> Self {
+        if self.0 <= w && self.1 <= h {
+            return self;
+        }
+        Self::PRESETS
+            .iter()
+            .rev()
+            .find(|r| r.0 <= w && r.1 <= h)
+            .copied()
+            .unwrap_or(Self::PRESETS[0])
+    }
+
     pub fn step(self, up: bool) -> Self {
         let i = Self::PRESETS
             .iter()
@@ -1195,6 +1210,29 @@ mod tests {
         // Both held from before: no new repel.
         let s = Held(vec![Key::Shift, Key::Ctrl], vec![]);
         assert!(!o.binds(Action::Repel)[0].pressed(&s));
+    }
+
+    #[test]
+    fn a_resolution_too_big_for_the_screen_shrinks_to_the_largest_that_fits() {
+        // The screen's work area (above the taskbar), minus the window's
+        // frame: a 1080p monitor fits 1600x900 windows, not 1920x1080.
+        assert_eq!(
+            Resolution(1920, 1080).fit_within(1904, 1001),
+            Resolution(1600, 900)
+        );
+        assert_eq!(
+            Resolution(1280, 720).fit_within(1904, 1001),
+            Resolution(1280, 720)
+        );
+        assert_eq!(
+            Resolution(3840, 2160).fit_within(2544, 1381),
+            Resolution(1920, 1080)
+        );
+        // Nothing fits: the smallest preset.
+        assert_eq!(
+            Resolution(1280, 720).fit_within(800, 500),
+            Resolution(960, 540)
+        );
     }
 
     #[test]

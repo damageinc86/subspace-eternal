@@ -1264,3 +1264,31 @@ Open questions:
   **Edit Extended Graphics** button. The picker now shows the current
   game mode's assignments after the user selects an image. Base Duel
   offers Warp-In in this phase.
+
+## 2026-12-15 — Redo of the other agent's lost work (branch `extended-graphics-new-attempt`)
+
+The owner's ChatGPT session on `extended-graphics-per-arena` made five
+commits that never reached GitHub. Rebuilt here from GitHub's
+`extended-graphics-per-arena` (dba7406) with `main` (#17) merged in:
+
+- **Game mode builder lists only Base Duel** again (as #15 had it); the
+  Arena Extended graphics editor still lists every mode.
+- **Resolution** (Video): choosing a size leaves Fullscreen / Fullscreen
+  windowed and applies at once (the owner's "resolution doesn't switch").
+  On Windows the game is now DPI aware, so a preset is that many real
+  screen pixels at any display scaling (before, Windows blew the window
+  up and blurred it at 125%/150%); the window is centred and shrunk to the
+  largest preset that fits the screen. The log says "window resized to".
+- **Hangar 18 pixel art**, animated, drawn in whole screen pixels per art
+  pixel, walls traced from the picture, crates/lockers/console solid,
+  new parking spots and station labels (`assets/hangar/`).
+- **Nebula**: dark_nebula (Pixel Space) instead of filament, same place
+  and speed. Licensed: the frames are in
+  `reference\Claude outputs\upload-to-artwork-repo\hangar\nebula\` on the
+  owner's PC, for the owner to upload to the private art repository
+  (this session has no access to it).
+- Not verifiable here: the DPI and resize behaviour on Windows (Linux
+  builds and CI only). Ask for the session log if the window misbehaves.
+- Open: at 1920x1080 the new hangar fills the screen, so the nebula's old
+  spot (1735, 540) is mostly behind the right door. Asked the owner where
+  it should go.

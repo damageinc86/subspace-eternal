@@ -338,8 +338,12 @@ with an `ESC+O` hint; the whole bar moved 96 px left to stay centred.
 Owner, 2026-11-28: **no Accessibility section** (it was going to be font
 colour themes, not now).
 
-- **Video:** Zoom (50-300%, Auto = 100% = one screen pixel per game pixel;
-  shows how many tiles fit; Ctrl+= / Ctrl+- in game), Fullscreen (at once),
+- **Video:** Resolution (owner, 2026-12-13: replaces the Zoom line; presets
+  960x540 to 3840x2160, default 1280x720; the game window's inside in real
+  screen pixels, whatever Windows' display scaling; choosing one leaves
+  either fullscreen and applies at once; a size too big for the screen
+  shrinks to the largest preset that fits; Ctrl+= / Ctrl+- still zoom in
+  game), Fullscreen (at once),
   Vsync (next start), **Screen shake** 0-100% (owner: a slider from full
   strength down to none), **Light effects** 0-100% (see below; default 50%).
 - **HUD:** HUD size (50-300% of an automatic size: 1x up to about 1350 px
@@ -746,6 +750,22 @@ second per loop), then repeats. (`radar.rs`, `BLINK_STEP_MS` to change the
 speed.)
 
 ## The hangar v2 (owner, 2026-12-01; built in v0.0.23)
+
+**Hangar 18, pixel art (owner, 2026-12-13; branch
+`extended-graphics-new-attempt`).** The built-in hangar is now the
+owner's pixel-art Hangar 18 (`Hangar-FullPack`, the `no_signs` version):
+640x360 art, 3 picture pixels to an art pixel ("pixel perfect at 300%"),
+animated (60 frames in a 5-second loop: lights, the terminal, the barrier's
+flowing energy; each frame for its own time). It is drawn in **whole screen
+pixels per art pixel** (2 at 1280x720, 3 at 1920x1080, 4 at 2560x1440; at
+1366x768 or 1600x900 it stays at 2 with space around it). The walls were
+traced from the picture (inside the amber trim, under the blue barrier,
+the side door alcoves open, the bottom door housing shut) and the lockers,
+the data terminal console and the two crates are solid (`block` lines).
+Ships park in two lanes beside the landing square, the Nightwasp on it;
+the station labels sit where the art pack mounts its signs. The nebula on
+the right is now the Pixel Space **dark_nebula** (32 frames), same place
+and speed (in the private art repository, `hangar/nebula/`).
 
 Replaces the still picture below (plan:
 `docs/superpowers/plans/2026-12-01-hangar-v2.md`).
@@ -1529,6 +1549,11 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   `SSR_STATS_OPEN=1` or `=match` (open the stats window).
 
 ## Per-arena extended graphics pilot
+
+Engineering lists **Arena Extended graphics editor** above **Game mode
+builder**. The Game mode builder lists **only Base Duel** (owner, as in
+#15; restored 2026-12-15): only modes that scan their map belong there.
+The graphics editor and the Arena builder offer every game mode.
 
 After a successful Base Duel scan, **Edit Extended Graphics** appears
 before the question about entering the arena. It opens a folder and PNG

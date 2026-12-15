@@ -213,7 +213,7 @@ impl Setting {
                 .map_or_else(|| "its key".to_owned(), KeyBind::display)
         };
         match self {
-            Setting::Resolution => "Game window size in pixels. Fullscreen uses the monitor, and Fullscreen windowed uses the desktop work area.".into(),
+            Setting::Resolution => "The game window's size in screen pixels. Choosing one leaves fullscreen and applies straight away.".into(),
             Setting::Fullscreen => "Fill the whole screen. Applies straight away.".into(),
             Setting::FillScreen => "A normal window as big as the screen allows (above the taskbar); it can still be moved. Applies straight away.".into(),
             Setting::Vsync => "Wait for the screen between pictures: smoother, a little more delay. Applies at the next start.".into(),
@@ -290,7 +290,12 @@ impl Setting {
             }
         };
         match self {
-            Setting::Resolution => o.resolution = o.resolution.step(up),
+            Setting::Resolution => {
+                o.resolution = o.resolution.step(up);
+                // A window size means a window: leave either fullscreen.
+                o.fullscreen = false;
+                o.fill_screen = false;
+            }
             Setting::Fullscreen => o.fullscreen = !o.fullscreen,
             Setting::FillScreen => o.fill_screen = !o.fill_screen,
             Setting::Vsync => o.vsync = !o.vsync,
@@ -1670,6 +1675,14 @@ mod tests {
         Setting::Resolution.change(&mut larger, true);
         assert_eq!(Setting::Resolution.value(&larger), "1366x768");
         assert_eq!(larger.zoom, o.zoom);
+        // Picking a size leaves either fullscreen, so the window really
+        // changes at once (owner: "the resolution doesn't switch").
+        let mut full = o.clone();
+        full.fullscreen = true;
+        full.fill_screen = true;
+        Setting::Resolution.change(&mut full, true);
+        assert_eq!(full.resolution, options::Resolution(1366, 768));
+        assert!(!full.fullscreen && !full.fill_screen);
         assert_eq!(Setting::HudSize.value(&o), "100%");
         assert_eq!(Setting::Names.value(&o), "Name & bounty");
         assert_eq!(Setting::ChatLines.value(&o), "Auto");

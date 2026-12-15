@@ -16,12 +16,19 @@ use sim::settings::ShipKind;
 use sim::ship::Input;
 use sim::world::World;
 
-/// The built-in hangar picture: the owner's "Hangar 18" (2026-12-01). A
-/// `hangar` folder next to the program overrides it (and `layout.txt`).
-const BUILT_IN: [(&str, &[u8]); 1] = [(
-    "back.png",
-    include_bytes!("../../../../assets/hangar/back.png"),
-)];
+/// The built-in hangar: the owner's pixel-art "Hangar 18" (2026-12-13),
+/// still (`back.png`) and animated (`animation.png`, 60 frames). A
+/// `hangar` folder next to the program overrides them (and `layout.txt`).
+const BUILT_IN: [(&str, &[u8]); 2] = [
+    (
+        "back.png",
+        include_bytes!("../../../../assets/hangar/back.png"),
+    ),
+    (
+        "animation.png",
+        include_bytes!("../../../../assets/hangar/animation.png"),
+    ),
+];
 const BUILT_IN_LAYOUT: &str = include_str!("../../../../assets/hangar/layout.txt");
 
 /// What the hangar asks of the game.
@@ -105,8 +112,19 @@ impl Default for HangarInput {
     }
 }
 
+/// The hangar picture animated: its sheet of frames.
+struct BackFrames {
+    sheet: Texture2D,
+    w: f32,
+    h: f32,
+    columns: u32,
+    durations: Vec<u32>,
+}
+
 struct Textures {
     back: Texture2D,
+    /// The animated hangar (None: the still `back` picture).
+    back_frames: Option<BackFrames>,
     ships: Texture2D,
     nightwasp: Texture2D,
     /// The same pictures as white shapes (for the picked ship's outline).
@@ -246,10 +264,46 @@ impl Hangar {
             }
             None => layout::parse(BUILT_IN_LAYOUT).expect("built-in hangar layout"),
         };
-        let back = load_picture("back.png")
+        let own_back = find_file("back.png");
+        let back_frames = layout.frames.as_ref().and_then(|f| {
+            // An own still `back.png` without its own animation replaces
+            // the animated hangar.
+            let own_sheet = find_file(&f.file);
+            if own_back.is_some() && own_sheet.is_none() {
+                return None;
+            }
+            let img = own_sheet.or_else(|| load_picture(&f.file))?;
+            let columns = img.width / f.w.max(1);
+            let rows = img.height / f.h.max(1);
+            let frames = (columns * rows) as usize;
+            if frames == 0 {
+                crate::freeze_log::event(format_args!(
+                    "ERROR hangar {} smaller than one frame",
+                    f.file
+                ));
+                return None;
+            }
+            let mut durations = f.durations.clone();
+            durations.resize(frames, durations.last().copied().unwrap_or(100));
+            crate::freeze_log::event(format_args!(
+                "hangar animation {}: {frames} frames, {} ms loop",
+                f.file,
+                durations.iter().sum::<u32>()
+            ));
+            Some(BackFrames {
+                sheet: tex(&img),
+                w: f.w as f32,
+                h: f.h as f32,
+                columns,
+                durations,
+            })
+        });
+        let back = own_back
+            .or_else(|| load_picture("back.png"))
             .unwrap_or_else(|| Rgba::new(layout.size.0 as u32, layout.size.1 as u32));
         let textures = Textures {
             back: tex(&back),
+            back_frames,
             ships: tex(&art.ships),
             ships_shape: tex(&silhouette(&art.ships)),
             nightwasp_shape: tex(&silhouette(&art.nightwasp)),
@@ -287,7 +341,7 @@ impl Hangar {
 
     /// Without pictures (tests).
     pub fn for_test(layout: layout::Layout, last_ship: ShipKind, landing: bool) -> Self {
-        let world = World::new(deck::tile_map(&layout.deck));
+        let world = World::new(deck::tile_map(&layout.deck, &layout.blocks));
         let mut h = Self {
             layout,
             tex: None,
@@ -310,6 +364,12 @@ impl Hangar {
         }
         h.outline_from = Some(0);
         h
+    }
+
+    /// How the hangar picture fills a window: (scale, left, top), in
+    /// whole art pixels for pixel art.
+    pub fn fit(&self, window: (f32, f32)) -> (f32, f32, f32) {
+        logic::fit_pixels(window, self.layout.size, self.layout.pixel)
     }
 
     /// How bright the flown ship's outline is now.
@@ -338,7 +398,7 @@ impl Hangar {
     /// `kind` becomes the flying ship, starting still in its own spot.
     fn place(&mut self, kind: ShipKind) {
         self.picked = kind;
-        let mut w = World::new(deck::tile_map(&self.layout.deck));
+        let mut w = World::new(deck::tile_map(&self.layout.deck, &self.layout.blocks));
         w.arena.ship_count = ShipKind::ALL.len();
         w.add_player(kind, 0);
         w.step(&[Input::NONE]);
@@ -370,7 +430,7 @@ impl Hangar {
 
     /// Station label boxes in HUD pixels, in station order.
     fn label_rects(&self, screen: (f32, f32), ui_scale: f32) -> Vec<(f32, f32, f32, f32)> {
-        let f = logic::fit(screen, self.layout.size);
+        let f = self.fit(screen);
         let ui_w = screen.0 / ui_scale.max(0.01);
         self.layout
             .stations
@@ -600,7 +660,7 @@ impl Hangar {
 
     pub fn draw_scene(&self) {
         let Some(t) = &self.tex else { return };
-        let (s, ox, oy) = logic::fit((screen_width(), screen_height()), self.layout.size);
+        let (s, ox, oy) = self.fit((screen_width(), screen_height()));
         clear_background(BLACK);
         let ((fx, fy), dir) = self.flyer();
         // The backdrop under the stars, filling the window (owner,
@@ -648,8 +708,21 @@ impl Hangar {
                 },
             );
         }
+        // The hangar itself: its animation's current frame (each frame for
+        // its own time; 1 tick = 10 ms), or the still picture.
+        let (texture, source) = match &t.back_frames {
+            Some(f) => {
+                let i = logic::frame_at(self.tick as u64 * 10, &f.durations) as u32;
+                let (c, r) = (i % f.columns.max(1), i / f.columns.max(1));
+                (
+                    &f.sheet,
+                    Some(Rect::new(c as f32 * f.w, r as f32 * f.h, f.w, f.h)),
+                )
+            }
+            None => (&t.back, None),
+        };
         draw_texture_ex(
-            &t.back,
+            texture,
             ox,
             oy,
             WHITE,
@@ -658,6 +731,7 @@ impl Hangar {
                     self.layout.size.0 as f32 * s,
                     self.layout.size.1 as f32 * s,
                 )),
+                source,
                 ..Default::default()
             },
         );
@@ -861,7 +935,7 @@ mod tests {
     fn starts_in_its_spot() {
         let (h, _) = hangar();
         let ((x, y), dir) = h.flyer();
-        assert_eq!((x as i32, y as i32), (620, 560));
+        assert_eq!((x as i32, y as i32), (570, 420));
         assert_eq!(dir, 10);
     }
 
@@ -884,7 +958,7 @@ mod tests {
         h.update(&pick, &mut bar);
         assert_eq!(h.picked(), ShipKind::Javelin);
         let ((x, y), _) = h.flyer();
-        assert_eq!((x as i32, y as i32), (1240, 560), "in its own spot");
+        assert_eq!((x as i32, y as i32), (1350, 420), "in its own spot");
         assert!(h.outline_from.is_some());
     }
 
@@ -892,7 +966,7 @@ mod tests {
     fn click_on_parked_ship_picks_it() {
         let (mut h, mut bar) = hangar();
         let click = HangarInput {
-            mouse: Some((620, 680)),
+            mouse: Some((570, 540)),
             click: true,
             ..Default::default()
         };
@@ -903,10 +977,10 @@ mod tests {
     #[test]
     fn click_on_station_opens_its_menu() {
         let (mut h, mut bar) = hangar();
-        h.update(&at_label(590.0, 335.0, true), &mut bar);
+        h.update(&at_label(498.0, 225.0, true), &mut bar);
         assert!(matches!(h.panel, Some(Panel::Station { index: 0, .. })));
         h.panel = None;
-        h.update(&at_label(1300.0, 965.0, false), &mut bar);
+        h.update(&at_label(1422.0, 1002.0, false), &mut bar);
         assert_eq!(h.hover, Some(3), "Deployment glows under the mouse");
     }
 
@@ -1020,9 +1094,9 @@ mod tests {
     #[test]
     fn station_glows_only_near_its_label() {
         let (mut h, mut bar) = hangar();
-        h.update(&at_label(590.0, 335.0, false), &mut bar);
+        h.update(&at_label(498.0, 225.0, false), &mut bar);
         assert_eq!(h.hover, Some(0));
-        h.update(&at_label(480.0, 200.0, false), &mut bar);
+        h.update(&at_label(450.0, 420.0, false), &mut bar);
         assert_eq!(h.hover, None, "the old big corner area no longer counts");
     }
 
@@ -1271,7 +1345,8 @@ mod tests {
                 &mut bar,
             );
             let ((_, y), _) = h.flyer();
-            assert!(y > 380.0, "got through the barrier: y = {y}");
+            // The barrier's foot is at y 267 (picture pixels).
+            assert!(y > 250.0, "got through the barrier: y = {y}");
         }
     }
 

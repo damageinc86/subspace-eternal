@@ -10,6 +10,10 @@
 //! station "Engineering" 450 180 250 340 580 540   # area x y w h, sign x y
 //! backdrop "backdrop.png" 50   # under the stars, fills the window, brightness %
 //! anim "neptune" 250 230 2 45 7.5   # folder, centre x y, scale, opacity %, frames/s
+//! pixel 3                    # picture pixels to an art pixel (pixel art)
+//! block 495 270 120 114      # something solid on the deck: x y w h
+//! frames "animation.png" 640 360   # the picture animated: sheet, frame w h
+//! durations 70 80 70         # each frame's time, milliseconds
 //! ```
 //!
 //! `backdrop` and `anim` pictures are read from the `hangar` folder next to
@@ -27,6 +31,24 @@ pub struct Layout {
     pub stations: Vec<Station>,
     pub backdrop: Option<Backdrop>,
     pub anims: Vec<Anim>,
+    /// Picture pixels to one art pixel: pixel art is scaled to the window
+    /// in whole art pixels (1 = an ordinary picture).
+    pub pixel: u32,
+    /// Solid things on the deck (x, y, w, h).
+    pub blocks: Vec<(i32, i32, i32, i32)>,
+    /// The picture animated (a sheet of frames).
+    pub frames: Option<Frames>,
+}
+
+/// The hangar picture as an animation: a sheet of equal frames, read left
+/// to right then top to bottom, each shown for its own time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frames {
+    pub file: String,
+    pub w: u32,
+    pub h: u32,
+    /// Milliseconds per frame (as many as there are frames).
+    pub durations: Vec<u32>,
 }
 
 /// A picture under the starfield, filling the window.
@@ -77,6 +99,7 @@ pub struct Station {
 pub fn parse(text: &str) -> Result<Layout, String> {
     let mut l = Layout {
         size: (1920, 1080),
+        pixel: 1,
         ..Default::default()
     };
     for (n, raw) in text.lines().enumerate() {
@@ -169,6 +192,35 @@ pub fn parse(text: &str) -> Result<Layout, String> {
                     fps_milli: fps_milli.min(1_000_000.0) as u32,
                 });
             }
+            Some("pixel") => {
+                let p = num(1)?;
+                if !(1..=16).contains(&p) {
+                    return Err(err("pixel must be 1-16"));
+                }
+                l.pixel = p as u32;
+            }
+            Some("block") => l.blocks.push((num(1)?, num(2)?, num(3)?, num(4)?)),
+            Some("frames") => {
+                let (w, h) = (num(1)?, num(2)?);
+                if w < 1 || h < 1 {
+                    return Err(err("frame size must be above 0"));
+                }
+                l.frames = Some(Frames {
+                    file: name.ok_or_else(|| err("frames needs a \"file\""))?,
+                    w: w as u32,
+                    h: h as u32,
+                    durations: Vec::new(),
+                });
+            }
+            Some("durations") => {
+                let Some(f) = l.frames.as_mut() else {
+                    return Err(err("durations come after frames"));
+                };
+                f.durations = words[1..]
+                    .iter()
+                    .map(|w| w.parse::<u32>().map_err(|_| err("bad duration")))
+                    .collect::<Result<_, _>>()?;
+            }
             _ => return Err(err("unknown item")),
         }
     }
@@ -253,6 +305,41 @@ station "Engineering" 450 180 250 340 580 540
         assert_eq!(l.stations[0].name, "Engineering");
         assert_eq!(l.stations[0].area, (450, 180, 250, 340));
         assert_eq!(l.stations[0].sign, (580, 540));
+    }
+
+    #[test]
+    fn parses_pixel_blocks_and_frames() {
+        let l = parse(
+            "pixel 3\nblock 10 20 30 40\nframes \"animation.png\" 640 360\ndurations 70 80 70\n",
+        )
+        .unwrap();
+        assert_eq!(l.pixel, 3);
+        assert_eq!(l.blocks, vec![(10, 20, 30, 40)]);
+        assert_eq!(
+            l.frames,
+            Some(Frames {
+                file: "animation.png".into(),
+                w: 640,
+                h: 360,
+                durations: vec![70, 80, 70],
+            })
+        );
+        assert_eq!(parse("").unwrap().pixel, 1, "one picture pixel by default");
+        assert!(parse("pixel 0").is_err());
+        assert!(parse("block 1 2 3").is_err());
+        assert!(parse("durations 70").is_err(), "durations after frames");
+    }
+
+    #[test]
+    fn built_in_hangar_is_the_animated_hangar_18() {
+        let l = parse(include_str!("../../../../assets/hangar/layout.txt")).unwrap();
+        assert_eq!(l.size, (1920, 1080));
+        assert_eq!(l.pixel, 3);
+        let f = l.frames.as_ref().unwrap();
+        assert_eq!((f.w, f.h), (640, 360));
+        // 60 frames looping in 5 seconds (the art pack's timing).
+        assert_eq!(f.durations.len(), 60);
+        assert_eq!(f.durations.iter().sum::<u32>(), 5000);
     }
 
     #[test]

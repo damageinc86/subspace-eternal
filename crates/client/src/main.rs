@@ -69,6 +69,9 @@ const THIN_FONT: &[u8] = include_bytes!("../../../assets/fonts/JuliusSansOne-Reg
 const MENU_TEXT: Color = Color::new(103.0 / 255.0, 238.0 / 255.0, 88.0 / 255.0, 1.0);
 
 fn window_conf() -> Conf {
+    // Window sizes are real screen pixels, whatever Windows' display
+    // scaling (Settings > Video > Resolution).
+    fullscreen::dpi_aware();
     let saved = options::Options::load();
     // Developer option SSR_WINDOW=1920x1080 (for screenshots).
     let (w, h) = std::env::var("SSR_WINDOW")
@@ -417,7 +420,9 @@ async fn main() {
     let mut fullscreen = options.fullscreen && !cfg!(windows);
     let mut fill_screen = false;
     let mut window_resolution = options.resolution;
-    let mut pending_window_resize = false;
+    // At the start too: the saved size, centred, shrunk if the screen is
+    // smaller (not for SSR_WINDOW screenshots).
+    let mut pending_window_resize = std::env::var("SSR_WINDOW").is_err();
     // Developer option SSR_SETTINGS=section[,line]: open Settings there.
     if let Ok(v) = std::env::var("SSR_SETTINGS") {
         let (name, line) = v.split_once(',').unwrap_or((&v, "0"));
@@ -704,11 +709,16 @@ async fn main() {
             window_resolution = options.resolution;
             pending_window_resize = true;
         }
+        // Choosing a size leaves fullscreen (settings_screen), so it
+        // applies this frame: the window's inside becomes exactly that
+        // many screen pixels.
         if !fullscreen && !fill_screen && std::mem::take(&mut pending_window_resize) {
-            // Presets represent drawable pixels. The Macroquad wrapper takes
-            // DPI-scaled logical units, so pass the pixels directly.
-            let options::Resolution(width, height) = window_resolution;
-            macroquad::miniquad::window::set_window_size(width, height);
+            let used = fullscreen::resize(window_resolution);
+            freeze_log::event(format_args!(
+                "window resized to {} (asked {})",
+                used.label(),
+                window_resolution.label()
+            ));
         }
 
         // Controls through the player's bindings: keys held, and keys
@@ -1082,7 +1092,7 @@ async fn main() {
                         }
                     }
                     let settings_was_open = settings_was_open || editor_was_open;
-                    let fit = hangar::logic::fit((screen_width(), screen_height()), h.layout.size);
+                    let fit = h.fit((screen_width(), screen_height()));
                     let (mx, my) = mouse_position();
                     let p = hangar::logic::to_picture((mx, my), fit);
                     let inside =
