@@ -1299,7 +1299,7 @@ Added 2026-12-01 (scanned that day):
 | `Images/Hangar 18.png` (1920x1080, see-through background) + `Hangar 18.psd` | **The owner's new hangar art:** a top-down hangar deck, blue energy barrier along the top (open to space), doors on the right side and bottom | owner's own | The hangar screen (owner's request 2026-12-01) |
 | `Images/Pixel Art Sci-Fi Hangar 18.png`, `Bay Doors.psd`, `Program Startup top/bottom panel.png` | Earlier hangar art, bay doors, a start-up screen in two panels | owner's own | Start-up screen ideas |
 | `Images/hugefont.png`, `shrtfont.png` | Continuum fonts | Continuum's | Fonts |
-| `Raptor_Hangar_Font_&_Character_Sheet/` | "Raptor Hangar" font (`.ttf` and mono) with sheets in gold, neon green, orange, red, silver | the project's own (owner, 2026-12-10: ship in-game) | `assets/fonts/raptor_hangar_gold_large_sheet.png` (the gold sheet, drawn 2x): Base Duel announcements |
+| `Raptor_Hangar_Font_&_Character_Sheet/` | "Raptor Hangar" font (`.ttf` and mono) with sheets in gold, neon green, orange, red, silver | the project's own (owner, 2026-12-10: ship in-game) | `assets/fonts/raptor_hangar_gold_large_sheet.png` (the gold sheet, drawn at 2/3 size): Base Duel announcements |
 
 Facts already taken from the official server's text files (for M3):
 
@@ -1499,8 +1499,10 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   under "Base N   a - b", in the same Continuum font and yellow (owner,
   2026-12-15); the winner announcements "Frequency N Wins the round!" /
   "Frequency N Wins the Match!" drawn letter by letter from the Raptor
-  Hangar gold character sheet at twice the sheet's size (owner, 2026-12-15:
-  the sheet, not the `.ttf`). The stats button is now
+  Hangar gold character sheet (owner, 2026-12-15: the sheet, not the
+  `.ttf`), centred, at two thirds of the sheet's size so each 3-pixel block
+  is 2 screen pixels (about a third of the screen wide), 24 pixels under
+  the bottom of the countdown digits (owner, 2026-12-15). The stats button is now
   **"Stats for last match"**, its tabs Last match (opens first), This match,
   Last round; after a match is won the window opens on Last match by itself
   for 5 seconds, then closes (a click in it keeps it open).

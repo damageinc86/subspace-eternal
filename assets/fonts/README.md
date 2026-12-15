@@ -20,7 +20,7 @@
   sheet, the project's own (made for this game by an AI agent for the owner
   from a picture of one word, owner 2026-12-10: "ship in-game"; copied from
   the reference folder's `Raptor_Hangar_Gold_Large_Sheet.png`). Base Duel's
-  winner announcements are drawn from it at twice its size (owner,
-  2026-12-15: the sheet, not the `.ttf`, and larger than the sheet). Row 1
+  winner announcements are drawn from it at two thirds of its size,
+  centred under the countdown (owner, 2026-12-15). Row 1
   holds `!` to `O`, row 2 `P` to `~`; the letter positions are in
   `crates/client/src/raptor_sheet.rs`.

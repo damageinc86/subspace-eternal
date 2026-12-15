@@ -1,7 +1,6 @@
 //! The Raptor Hangar gold character sheet (owner, 2026-12-15): Base Duel's
 //! winner announcements are drawn letter by letter from
-//! `assets/fonts/raptor_hangar_gold_large_sheet.png`, larger than the
-//! sheet's own size.
+//! `assets/fonts/raptor_hangar_gold_large_sheet.png`.
 
 use macroquad::prelude::*;
 
@@ -11,8 +10,10 @@ pub const ROW_H: u32 = 39;
 pub const GAP: u32 = 3;
 /// Width of a space (pixels).
 pub const SPACE: u32 = 15;
-/// How many times the sheet's size the announcements are drawn.
-pub const SCALE: f32 = 2.0;
+/// How many times the sheet's size the announcements are drawn: two
+/// thirds, so each 3-pixel block of the sheet is exactly 2 screen pixels
+/// (owner, 2026-12-15: centred, much smaller than the screen's width).
+pub const SCALE: f32 = 2.0 / 3.0;
 
 /// Where each character sits on the sheet: (character, left, width, row).
 /// Row 0 holds `!` to `O`, row 1 `P` to `~`.
@@ -112,6 +113,12 @@ const GLYPHS: [(char, u32, u32, u32); 94] = [
     ('}', 1206, 15, 1),
     ('~', 1224, 30, 1),
 ];
+
+/// Top of the announcement, given the bottom of the countdown digits: 24
+/// pixels under it (owner, 2026-12-15).
+pub fn announcement_top(countdown_bottom: f32) -> f32 {
+    countdown_bottom + 24.0
+}
 
 /// The sheet position of `c`: (left, width, row).
 pub fn glyph(c: char) -> Option<(u32, u32, u32)> {
@@ -215,6 +222,25 @@ mod tests {
         assert_eq!(glyph('M'), Some((1032, 33, 0)));
         assert_eq!(glyph('P'), Some((0, 27, 1)));
         assert_eq!(glyph('~'), Some((1224, 30, 1)));
+    }
+
+    #[test]
+    fn sheet_blocks_stay_whole_pixels() {
+        // The sheet is drawn in 3-pixel blocks; each must land on whole
+        // screen pixels so the letters stay crisp.
+        assert_eq!(3.0 * SCALE, (3.0 * SCALE).round());
+        const { assert!(SCALE < 1.0, "smaller than the sheet (owner, 2026-12-15)") };
+    }
+
+    #[test]
+    fn announcement_fits_well_inside_the_screen() {
+        let w = text_width("Frequency 0 Wins the Match!") as f32 * SCALE;
+        assert!(w < 1024.0 / 2.0, "{w}");
+    }
+
+    #[test]
+    fn announcement_sits_24_pixels_under_the_countdown() {
+        assert_eq!(announcement_top(300.0), 324.0);
     }
 
     #[test]

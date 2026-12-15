@@ -1869,7 +1869,7 @@ async fn main() {
             } else if base_duel && get_time() < until {
                 // Base Duel: the counter digits in yellow (owner).
                 let scale = 2.0;
-                let top = view::ui_h() * 0.35 - 34.0 * scale;
+                let top = countdown_bottom() - 34.0 * scale;
                 counter.draw(
                     &counter_digits::countdown_text(n),
                     view::ui_w() / 2.0,
@@ -3526,14 +3526,17 @@ fn draw_energy(game: &Game, art: &Art, effects: &[Texture2D]) {
 /// growing it in the middle of a frame made all text in that font vanish,
 /// e.g. the HUD and ship names in some parts of the map.)
 /// A game mode's announcement ("Frequency 0 Wins the Match!"): from the
-/// Raptor Hangar gold character sheet, drawn larger than the sheet (owner,
-/// 2026-12-15), centred a quarter of the way down. Shrinks only if the
-/// window is too narrow to fit it.
+/// Raptor Hangar gold character sheet, centred, 24 pixels under where Base
+/// Duel's countdown digits end (owner, 2026-12-15).
 fn draw_announcement(sheet: &raptor_sheet::RaptorSheet, t: &str) {
-    let w = raptor_sheet::text_width(t).max(1) as f32;
-    let scale = raptor_sheet::SCALE.min((view::ui_w() - 16.0) / w);
-    let top = (view::ui_h() * 0.25 - raptor_sheet::ROW_H as f32 * scale / 2.0).round();
-    sheet.draw(t, view::ui_w() / 2.0, top, scale);
+    let top = raptor_sheet::announcement_top(countdown_bottom()).round();
+    sheet.draw(t, view::ui_w() / 2.0, top, raptor_sheet::SCALE);
+}
+
+/// Bottom of Base Duel's countdown digits (drawn at twice their size,
+/// ending 35% of the way down).
+fn countdown_bottom() -> f32 {
+    view::ui_h() * 0.35
 }
 
 fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {

@@ -1239,3 +1239,7 @@ Open questions:
   round clock is drawn in the Continuum font, yellow, under the score line.
   Countdowns keep the yellow Trench Wars counter digits.
 - Next: owner tests the build; merge on request.
+- Owner correction (same day): the announcement was too big. Now centred,
+  at 2/3 of the sheet's size (crisp 2-pixel blocks, about a third of the
+  screen wide), its top 24 px under the countdown digits' bottom
+  (`raptor_sheet::announcement_top`, tests).
