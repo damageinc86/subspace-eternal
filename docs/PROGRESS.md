@@ -1243,3 +1243,10 @@ Open questions:
   at 2/3 of the sheet's size (crisp 2-pixel blocks, about a third of the
   screen wide), its top 24 px under the countdown digits' bottom
   (`raptor_sheet::announcement_top`, tests).
+
+## 2026-12-15 — #17 merged; hand-off
+
+- Base Duel screen follow-ups merged as #17 (cc4fbd0); the owner squashed
+  and merged it himself on GitHub.
+- `docs/HANDOFF.md` rewritten for the next chat: the owner wants to fix
+  another agent's branch.
