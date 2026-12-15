@@ -18,6 +18,7 @@ mod chat;
 mod combat;
 mod commands;
 mod controls;
+mod counter_digits;
 mod display;
 mod freeze_log;
 mod fullscreen;
@@ -35,6 +36,7 @@ mod mode_details;
 mod mode_editor;
 mod options;
 mod radar;
+mod raptor_sheet;
 mod settings_panel;
 mod settings_screen;
 mod ship_editor;
@@ -58,6 +60,8 @@ use sim::ship::Input;
 
 const MAP_BYTES: &[u8] = include_bytes!("../../../assets/maps/svs.lvl");
 const MENU_FONT: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
+/// The project's own Raptor Hangar font (owner, 2026-12-10): Base Duel's
+/// winner announcements.
 /// The thin font for the big radar's sector names.
 const THIN_FONT: &[u8] = include_bytes!("../../../assets/fonts/JuliusSansOne-Regular.ttf");
 
@@ -602,9 +606,14 @@ async fn main() {
     let mut stats_window = stats_window::StatsWindow {
         open: stats_open.is_some(),
         tab: usize::from(stats_open.as_deref() == Some("match")),
+        auto_until: None,
         ..Default::default()
     };
     let mut countdown: Option<(u32, f64, Option<modes::baseduel::GraphicSlot>)> = None;
+    // The Trench Wars counter digits (Base Duel's countdowns and round
+    // clock, owner 2026-12-10).
+    let counter = counter_digits::CounterDigits::load();
+    let raptor = raptor_sheet::RaptorSheet::load();
     // A game mode's big announcement (Base Duel results) and until when.
     let mut announce: Option<(String, f64, modes::baseduel::GraphicSlot)> = None;
     let mut graphic_cue = None;
@@ -1792,7 +1801,9 @@ async fn main() {
                     graphic_cue = None;
                     announce = Some((text, get_time() + 3.0, slot));
                 }
-                modes::Out::Tag { .. } | modes::Out::MatchWon { .. } => {}
+                // A match won: its full stats show for 5 seconds (owner).
+                modes::Out::MatchWon { .. } => stats_window.auto_show(get_time()),
+                modes::Out::Tag { .. } => {}
             }
         }
         // The mode's picture pack: (re)load it when the zone's mode names
@@ -1985,6 +1996,15 @@ async fn main() {
                 134.0,
                 ui::TextColour::Yellow,
             );
+            // The round's running time just under it (owner's mark).
+            if let Some(clock) = game.mode.round_clock() {
+                menu.font.draw(
+                    &clock,
+                    view::ui_w() - clock.len() as f32 * ui::BitmapFont::W - 4.0,
+                    134.0 + ui::BitmapFont::H + 2.0,
+                    ui::TextColour::Yellow,
+                );
+            }
         }
         if help.page.is_some() {
             help.draw(&menu.font);
@@ -2004,6 +2024,7 @@ async fn main() {
             mode_builder::draw::draw(b, &menu.font);
         }
         details.draw(&game, &menu.font);
+        stats_window.update(get_time());
         match game.mode.stats() {
             Some(r) => stats_window.draw(r, &menu.font),
             None => stats_window.open = false,
@@ -2047,21 +2068,14 @@ async fn main() {
                     builder.draw_graphic_result(*slot, 3.0 - (*until - get_time()))
                 });
                 if !has_banner {
-                    let size = 48.0;
-                    let d = measure_text(t, None, size as u16, 1.0);
-                    draw_text(
-                        t,
-                        (view::ui_w() - d.width) / 2.0,
-                        view::ui_h() * 0.25,
-                        size,
-                        Color::new(1.0, 0.85, 0.2, 1.0),
-                    );
+                    draw_announcement(&raptor, t);
                 }
             } else {
                 announce = None;
             }
         }
         // The big countdown number, unless the mode's pictures show it.
+        let base_duel = matches!(game.mode_info.kind, modes::ModeKind::BaseDuel(_));
         if let Some((n, until, slot)) = countdown {
             if get_time() >= until
                 || (hud_pictures.name.is_some()
@@ -2070,10 +2084,22 @@ async fn main() {
                         .is_some_and(|(slot, builder)| builder.has_graphic(slot)))
             {
                 countdown = None;
-            } else if !slot
+            } else if slot
                 .zip(mode_builder.as_ref())
                 .is_some_and(|(slot, builder)| builder.draw_graphic_countdown(slot, n))
             {
+                // The arena's own countdown picture.
+            } else if base_duel {
+                // Base Duel: the counter digits in yellow (owner).
+                let scale = 2.0;
+                let top = countdown_bottom() - 34.0 * scale;
+                counter.draw(
+                    &counter_digits::countdown_text(n),
+                    view::ui_w() / 2.0,
+                    top,
+                    scale,
+                );
+            } else {
                 let t = n.to_string();
                 let size = 72.0;
                 let d = measure_text(&t, None, size as u16, 1.0);
@@ -3780,6 +3806,20 @@ fn draw_energy(game: &Game, art: &Art, effects: &[Texture2D]) {
 /// it is drawn at. (macroquad grows a font's letter store when it fills up;
 /// growing it in the middle of a frame made all text in that font vanish,
 /// e.g. the HUD and ship names in some parts of the map.)
+/// A game mode's announcement ("Frequency 0 Wins the Match!"): from the
+/// Raptor Hangar gold character sheet, centred, 24 pixels under where Base
+/// Duel's countdown digits end (owner, 2026-12-15).
+fn draw_announcement(sheet: &raptor_sheet::RaptorSheet, t: &str) {
+    let top = raptor_sheet::announcement_top(countdown_bottom()).round();
+    sheet.draw(t, view::ui_w() / 2.0, top, raptor_sheet::SCALE);
+}
+
+/// Bottom of Base Duel's countdown digits (drawn at twice their size,
+/// ending 35% of the way down).
+fn countdown_bottom() -> f32 {
+    view::ui_h() * 0.35
+}
+
 fn ttf_font(bytes: &[u8], sizes: &[u16]) -> Font {
     let font = load_ttf_font_from_bytes(bytes).expect("built-in font is valid");
     let letters: Vec<char> = (' '..='~').collect();

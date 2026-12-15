@@ -1,8 +1,11 @@
-# Hand-off: starting the next feature
+# Hand-off: the next chat
 
-Written 2026-12-10, after the Game mode editor, Arena builder (#9) and Add
-Zone (#10) work was merged into `main`. This is the current hand-off; the
-older `HANDOFF-*.md` files describe earlier projects.
+Written 2026-12-15, right after Base Duel's screen follow-ups were merged
+into `main` as **#17 (cc4fbd0)**. This is the current hand-off. The other
+`HANDOFF-*.md` files describe older projects.
+
+The owner's next job: **fix a branch that another agent made.** He will
+say which one. See "Fixing another agent's branch" below.
 
 ## Read first, in this order
 
@@ -10,163 +13,156 @@ older `HANDOFF-*.md` files describe earlier projects.
    - The owner (damageinc86) is not a programmer. Use plain language and
      click-by-click steps.
    - Physics and behaviour match SubSpace/Continuum. If you notice a
-     difference, raise it in the owner's exact wording (it's in
-     CLAUDE.md), then wait for his answer.
-   - Default to SubSpace/Continuum everywhere unless the owner chose to
-     customise that one thing.
-   - Every build writes a verbose session log to `logs/`. Add events for
-     new systems, and ask for the log when troubleshooting.
-   - Every list in every menu moves with the mouse wheel. Give any new
-     list wheel scrolling from the start.
-2. `docs/DESIGN.md`: every decision. The newest sections are "Game mode
-   editor", "Arena builder", "Turf flags and periodic rewards" (with the
-   flag drop timer), "Add Zone and zones of several arenas", "Mouse wheel
-   in every menu" and "Top-right display and the Game mode details
-   button".
-3. The end of `docs/PROGRESS.md`.
-4. The design and plan documents in `docs/superpowers/specs/` and
-   `docs/superpowers/plans/`, one pair per feature.
+     difference, raise it in the owner's exact wording (it's in CLAUDE.md),
+     then wait for his answer.
+   - Every build writes a verbose session log to `logs/`. Ask for it when
+     troubleshooting.
+   - Every list in every menu scrolls with the mouse wheel.
+   - Log each session at the end of `docs/PROGRESS.md`, and keep
+     `docs/DESIGN.md` up to date.
+2. `docs/DESIGN.md`: every decision the owner has made.
+3. The end of `docs/PROGRESS.md`. Note that the merges #12 to #16 (Sniper
+   1996, Storage Depot zone crate builder, Arena Builder editing and menus,
+   builder/zone crate housekeeping) came from other agents' sessions and
+   added **no** PROGRESS.md entries. For those, read their commits and
+   their spec/plan files in `docs/superpowers/`.
 
 ## Where things stand
 
-- `main` is at **e5b8a39 "Add Zone (#10)"**. CI passed on Windows and
-  Linux.
+- `main` is at **cc4fbd0** (#17). CI passed on Windows and Linux. The
+  workspace has 884 tests, all passing.
 - Version **0.0.1**. Test downloads are named
-  `subspace-eternal-v0.0.1-windows-x86_64`; they were called
-  `subspace-reborn-...` until 2026-12-09. The program inside is still
-  `subspace-reborn.exe`. Renaming it touches more places, so the owner
-  hasn't decided on it.
-- The owner downloads test builds from the GitHub Actions run page
-  (scroll to **Artifacts**). For each build, send him the run link and
-  the artifact name.
-- The branches `game-mode-editor`, `arena-builder` and `add-zone` are
-  merged. Start new work from `main`, on a new branch named by the owner.
-- CI (`.github/workflows/ci.yml`) runs fmt, clippy `-D warnings` and all
-  tests. It packages test zips only for `main` and the branches listed in
-  the two `if:` lines. **Add each new feature branch to both lines**, or
-  the owner gets no build.
-- Pull requests: GraphQL is blocked, so `gh pr create` fails. Use
-  `gh api repos/damageinc86/subspace-eternal/pulls -f title=... -f head=... -f base=main -F body=@file`,
-  then merge with
-  `gh api -X PUT repos/damageinc86/subspace-eternal/pulls/N/merge -f merge_method=squash`.
-  Squash merges leave main with content the feature branches don't share
-  in their history. Before opening the next PR from a branch that came
-  off another branch, check whether main's tree equals one of your
-  branch's commits. If it does, `git merge -s ours origin/main` is safe
-  (that's how #10 went in).
-- Workflow the owner has approved for features: brainstorm, then a
-  design doc, then a plan, then "native" execution (you build every
-  task, with tests first), then **one fresh reviewer on opus** for the
-  whole branch, then fix Critical and Important findings and list the
-  minors. The owner then usually asks for the minors too.
-- Checking screens yourself: run `xvfb-run` with
-  `SSR_SCREENSHOT=/path.png,<frames>`, plus developer options such as:
-  - `SSR_SHIP=1`, `SSR_ZONE=n`, `SSR_MENU=arenas`, `SSR_HANGAR_BAR=1`
-  - `SSR_CHAT="?go duel"`
-  - `SSR_ADD_ZONE=1|demo`, `SSR_ARENA_PICKER=1`
+  `subspace-eternal-v0.0.1-windows-x86_64`, and the program inside is
+  `subspace-reborn.exe`.
+- **Delivering a test build:** push the branch, wait for CI, then send the
+  owner the Actions run link and the artifact name. He downloads it from
+  **Artifacts** at the bottom of the run page.
+- **CI** (`.github/workflows/ci.yml`) runs fmt, clippy `-D warnings` and
+  all tests. It packages test zips only for `main` and the branches named
+  in the two `if:` lines.
+  - Add each branch to **both** lines, or the owner gets no build.
+  - Those two lines conflict whenever two branches each add a name. Fix
+    it by keeping main's line and appending your branch's name (that's
+    how #17's conflict was fixed).
+- **CI's clippy is newer than the local one**, and the local toolchain
+  can't update because static.rust-lang.org is blocked. It has rejected:
+  - `chunks_exact(N)` with a constant: use `as_chunks::<N>()`
+  - `x % n == 0`: use `is_multiple_of`
+  - `map_or(true, ..)`: use `is_none_or`
+  - `assert!` on a constant: use `const { assert!(..) }`
+- **Pull requests:** GraphQL is blocked, so `gh pr create` and `gh pr`
+  commands fail. Create one with
+  `gh api repos/damageinc86/subspace-eternal/pulls -f title=... -f head=<branch> -f base=main -F body=@file`.
+  - The owner now likes to **squash and merge on GitHub himself**. Open
+    the PR, check that `gh api .../pulls/N -q .mergeable` is `true`, and
+    give him the link.
+  - Merge it yourself only if he asks:
+    `gh api -X PUT .../pulls/N/merge -f merge_method=squash`.
+- **Pushing:** use `git -c push.negotiate=true push`.
+- **The owner's approved workflow for features:**
+  1. Brainstorm, then a design doc, then a plan.
+  2. "Native" execution: you build every task, writing the tests first.
+  3. One fresh reviewer on opus checks the whole branch.
+  4. Fix the Critical and Important findings, and list the minors for him.
+- **Small corrections** like the Base Duel screen tweaks go straight in:
+  tests first, then a screenshot check, push, and the run link.
+
+## Fixing another agent's branch
+
+- Remote branches that are **not** merged (from `git ls-remote --heads`):
+  - `extended-graphics-per-arena` and `resolution-video-menu`, both from
+    2026-12-13. Their last commit is "Add window resolution presets to
+    the Video menu", and neither has a PR. These are the newest and the
+    most likely candidates, but ask the owner which branch he means.
+  - Older ones: `bots-stage1`, `milestone-1`, video-freeze branches,
+    `feature/*`.
+- Squash merges mean a branch's commits are never "in" main, even when
+  its work is. So `git rev-list origin/main..branch` overcounts. To see
+  what a branch really changes, diff it against main:
+  `git diff origin/main...origin/<branch> --stat` for the branch's own
+  changes, or `git diff origin/main origin/<branch>` for everything.
+- If the branch is old, merge `origin/main` into it first, before any
+  fixing, and run `cargo test --workspace` and clippy. Expect a
+  `ci.yml` conflict (see above).
+- If something is broken, ask the owner what he sees and for the session
+  log from `logs/` next to the game. Use systematic debugging: reproduce
+  the problem with a failing test, then fix it.
+
+## Checking screens yourself
+
+Build with `cargo build -p client`, then run
+`xvfb-run -a ./subspace-reborn` in `target/debug` with
+`SSR_SCREENSHOT=/path.png,<frames>` and developer options:
+
+- `SSR_SHIP=1`, `SSR_ZONE=n`, `SSR_MENU=arenas`, `SSR_HANGAR_BAR=1`
+- `SSR_CHAT="?go duel"`, `SSR_ADD_ZONE=1|demo`, `SSR_ARENA_PICKER=1`
+- Base Duel:
+  - `SSR_MODE_BUILDER=1`, or `=<conf folder>/<set>,<maps folder>/<map>`.
+    The names have **no extensions**: `bd/bdeg,bd/bdeg` needs
+    `target/debug/conf/bd/bdeg.conf` and `target/debug/maps/bd/bdeg.lvl`
+    (the map is in `testdata/bdeg/`).
+  - `SSR_STARTBD=1` types `.startbd`.
+  - `SSR_STATS_OPEN=1|match` opens the stats window.
+  - `SSR_SHOW_REGIONS=1` shows the map's regions.
+- Remove any test files you copied into `target/debug` afterwards.
 
 ## The owner's PC (linked through the desktop app)
 
-- Reference sources are in `Documents\subspace-eternal\reference\`,
-  which is `$HOME/mnt/reference` in `device_bash`. Earlier sessions
-  unzipped them into `$HOME/x` on the PC: `asss_full`, `ns` (nullspace),
-  `zero`. The folder holds:
-  - ASSS (Grelminar's and jowie's fork)
-  - Gigamon's C# SubspaceServer
-  - SSCB/SSCC/SSCD and dotproduct
-  - mervbot
-  - `Continuum40-analysis` (strings and disassembly of Continuum 0.40,
-    facts only)
-  - graphics and sound packs, maps, ship settings
+- Reference sources are in `Documents\subspace-eternal\reference\`, which
+  is `$HOME/mnt/reference` in `device_bash`. It holds:
+  - ASSS (Grelminar's and jowie's fork), Gigamon's C# SubspaceServer
+  - SSCB/SSCC/SSCD, dotproduct, mervbot
+  - `Continuum40-analysis`
+  - packs, maps, ship settings
+  - `Raptor_Hangar_Font_&_Character_Sheet/`
 - Licence: GPL code (ASSS) may be ported with its notices. Code with no
   licence is read for facts only.
 
-## What the last sessions built
+## Base Duel: what exists (all on main)
 
-- **Engineering menu**: Ship settings editor, Arena builder, Game mode
-  editor, Bot editor, Map editor, and so on.
-  - The Ship settings editor shows only ship, weapon and ability
-    sections.
-  - The arena builder shows only arena sections (Flag, Periodic, Prize
-    and the like).
-- **Game mode editor** (`client/src/mode_editor/`) designs `.mode` files
-  only. The kinds are none, carry, warzone, turf flags and turf.
-  Renaming a mode updates the zone crates that use it.
-- **Arena builder** (`client/src/arena_builder/`):
-  - The first window picks a game mode, settings file, map folder and
-    map. Incompatible settings show the reason and offer "Create new
-    compatible copy?".
-  - You then fly the arena live, with the mode active.
-  - "Build arena pack" writes `arenas\<name>\<name>.arena` (a zip with
-    its own copies of the settings, map and mode). "Save as new settings
-    file" saves inside the pack. Existing packs can be opened.
-- **Add Zone** (`client/src/add_zone/`), opened from "Add Zone" beside
-  "Local Zones" in the Zones menu:
-  - Columns: zone name (with "Existing Zone Crate files" above it); main
-    arena and subarenas (built-in svs/trench or packs); packs folder by
-    folder.
-  - Each arena has Replace and Remove.
-  - "Export zone .crate file" writes a self-contained zip crate
-    (`zonecrate::write_zone`) that holds its own pack copies. Old one-arena
-    text crates still work.
-  - "Redeploy" puts an existing zone back on the list.
-  - "Remove Zone" (red, asks first) hides a zone you made, using
-    `crates/removed.txt`; the file stays. The built-in zones can never be
-    removed.
-- **Inside a zone of several arenas**: the Arenas menu lists its arenas
-  (main first, with player counts). `?go name` enters an arena, `?go` on
-  its own goes to the main arena, and `?arena` lists them. Arena names are
-  lowercase without spaces.
-- **HUD**:
-  - The flag drop timer shows top right, as in Continuum.
-  - `disp.bm2` sits under the energy number, with LED frequency (blue),
-    your flags and your team's flags (green) and bounty (red).
-  - "Game mode details" sits just right of the energy bar.
-  - The turf flag claim plays the flag sound.
-- **Small things**:
-  - The welcome message shows only in the built-in zones. Player zones
-    stay silent until a welcome setting exists.
-  - The hangar planet and nebula animations were slowed 15%.
+- **Map regions** (`sim::elvl`, `sim::region`): DCME/eLVL regions are read
+  and acted on as ASSS does.
+- **Game mode builder** (Engineering, line 2; `client/src/mode_builder/`):
+  - Three columns: modes, settings folders and files, map folders and maps.
+  - It scans the map's bases (`<base>_0` / `<base>_1` regions) with a
+    progress bar, then you fly it with the chosen settings.
+  - "[ Save mode as... ]" saves the mode.
+- **Rules** (`modes::baseduel`, `duel`, `runner`):
+  - `.startbd` starts a match. A random base is picked, with a 10-second
+    countdown.
+  - A round is won by touching the other team's warp-in tile, or when the
+    other team is wiped (everyone dead or inside their `[Spawn]` area).
+  - There are 5 seconds between rounds, and each round goes to a new base.
+  - A match is first to 5, ahead by 2. After it, everyone goes back to
+    the middle.
+  - Flags are ignored, and warping (Insert key and the Warp prize) is
+    disabled.
+  - Greens are scattered around the middle, as in Continuum's `[Prize]`.
+- **Screen:**
+  - The countdowns use the yellow Trench Wars counter digits
+    (`client/src/counter_digits.rs`).
+  - The round clock (MM:SS) is in the Continuum font, yellow, under
+    "Base N   a - b".
+  - The winner messages are drawn from the Raptor Hangar gold character
+    sheet (`assets/fonts/raptor_hangar_gold_large_sheet.png`, glyph table
+    in `client/src/raptor_sheet.rs`). They are at 2/3 of the sheet's
+    size, centred, 24 px under the countdown.
+- **Stats** (`modes::stats`, `client/src/stats_window.rs`):
+  - The "Stats for last match" button has tabs: Last match, This match,
+    Last round.
+  - After a match it opens by itself for 5 seconds. A click inside keeps
+    it open.
 
-## Open items and loose ends
+## Open items
 
-- **Waiting on the owner:** should the arena builder also name packs
-  lowercase without spaces? Right now only arena names inside zones
-  follow that rule.
-- **To look up in the references, then ask in the CLAUDE.md wording:**
-  - what Continuum does when you `?go` to the arena you're already in
-    (ours restarts it)
-  - Continuum's arena-name limits (length, `#` private arenas)
-- **Later, as the owner decided:**
-  - King of the Hill (crowns, `[King]`, ASSS `koth.c`), either as a module
-    a zone admin can run or as a standalone game mode with its own arena.
-  - An ASSS-style module system on our server for any zone crate.
-- **Left alone:** the spinning shield (`ssshield.bm2`). The owner saw it
-  in some zones and not in others, tied to nothing.
-- **Still to come:**
-  - bots for pack arenas
-  - saving bot lineups in zones of several arenas
-  - a zone welcome-message setting
-  - online zones (directory server section, "Download zones")
-- **Older deferred minors from the arena builder branch:**
-  - zip folder entries
-  - an inflate size limit
-  - the picture cache is keyed by name only
-  - warp warnings aren't logged
-  - slow folder scans
-  - CRLF in `set_name`
-  - the Game mode editor's 17+ modes overlapping its heading
-  - details for broken modes
-- From before: ASSS `Brick:AntibrickwarpDistance` isn't ported. Spawn
-  prizes follow nullspace/zero rolls.
-
-## The roadmap (owner's order)
-
-1. ~~Ship/arena settings editor~~ (done).
-2. ~~Arena builder~~ (done).
-3. ~~Zone crates of several arenas (Add Zone)~~ (done).
-4. Next: how arenas are played on our own server (Milestone 3): online
-   zones, the directory server, and ASSS-style modules.
-
-The owner may pick something else for the next branch. Ask which one,
-and use the brainstorming skill before building.
+- **Base Duel deferred minors** from the whole-branch review of #11 were
+  listed to the owner and he didn't ask for them. They are noted in the
+  Stage 2/3 entries of `docs/PROGRESS.md`.
+- **Older items still open:**
+  - Arena pack naming: should packs also be lowercase without spaces?
+    Waiting on the owner.
+  - `?go` to your current arena: ours restarts it. Look up what Continuum
+    does, then ask in the CLAUDE.md wording.
+  - Continuum's arena-name limits: same as above.
+  - Later: King of the Hill, ASSS-style modules, bots for pack arenas,
+    a zone welcome-message setting, online zones (Milestone 3).

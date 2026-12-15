@@ -1220,6 +1220,37 @@ Open questions:
 - Next: one fresh review of the whole branch, fixes, then the owner's test
   build.
 
+## 2026-12-10 (evening) — Base Duel merged; HUD follow-ups (branch `base-duel-game-mode-timer`)
+
+- `game-mode-builder-base-duel` merged into main (#11). After the owner's
+  tests: three-column builder with settings files, no flags / no warping in
+  Base Duel, greens in both builders, wipe = whole team in its `[Spawn]`
+  area.
+- New branch: counter-digit countdowns (yellow), round clock under the score,
+  Raptor Hangar announcements, "Stats for last match" (Last match first,
+  shown 5 s after a match).
+
+## 2026-12-15 — Base Duel HUD corrections (branch `base-duel-game-mode-timer`)
+
+- Done (owner): winner announcements are drawn from the Raptor Hangar gold
+  character sheet (`assets/fonts/raptor_hangar_gold_large_sheet.png`,
+  `client::raptor_sheet`, glyph table + tests) at twice the sheet's size,
+  shrinking only if the window is too narrow; the `.ttf` was removed. The
+  round clock is drawn in the Continuum font, yellow, under the score line.
+  Countdowns keep the yellow Trench Wars counter digits.
+- Next: owner tests the build; merge on request.
+- Owner correction (same day): the announcement was too big. Now centred,
+  at 2/3 of the sheet's size (crisp 2-pixel blocks, about a third of the
+  screen wide), its top 24 px under the countdown digits' bottom
+  (`raptor_sheet::announcement_top`, tests).
+
+## 2026-12-15 — #17 merged; hand-off
+
+- Base Duel screen follow-ups merged as #17 (cc4fbd0); the owner squashed
+  and merged it himself on GitHub.
+- `docs/HANDOFF.md` rewritten for the next chat: the owner wants to fix
+  another agent's branch.
+
 ## 2026-12-12 — Per-arena extended graphics pilot
 
 - Added a folder and PNG picker after the Base Duel scan. The map keeps its
