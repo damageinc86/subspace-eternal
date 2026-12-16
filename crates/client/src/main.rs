@@ -2457,7 +2457,7 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
             Some(hit) => return panel::apply(ed, game, hit),
             None if ed.prompt.is_none() => {
                 if matches!(ed.typing, Some(settings_panel::Field::SaveAs(_))) {
-                    let (px, py, pw, ph) = layout.prompt();
+                    let (px, py, pw, ph) = layout.prompt_for(ed.name_prompt());
                     if !(px..px + pw).contains(&mx) || !(py..py + ph).contains(&my) {
                         return panel::type_keys(ed, game, &[], 0, false, true);
                     }
