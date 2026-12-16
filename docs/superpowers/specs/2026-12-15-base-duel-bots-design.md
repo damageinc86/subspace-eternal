@@ -258,6 +258,9 @@ distance.
 - Easy also takes Marvin's "nerf".
 - The lineup isn't saved with the mode.
 - "Stuck" logging at 10 s.
+- Bots never type `.startbd`: the owner starts each match, as now.
+- "Team 0: You" shows whichever team the owner is on (0 or 1); on any
+  other freq, both teams are bots only.
 
 ## Left to the builder
 
