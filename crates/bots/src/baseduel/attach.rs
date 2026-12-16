@@ -18,22 +18,39 @@ impl BehaviorNode for AttachNode {
             return Success;
         };
         let (both_in, cooldown) = {
-            let s = self.0.borrow();
+            let mut s = self.0.borrow_mut();
+            s.attach_wanted = false;
             (s.team_in_base && s.enemy_in_base, s.last_attach)
         };
         if me.frequency <= 1 && both_in && in_center(ctx, me.position) && !me.is_respawning() {
+            self.0.borrow_mut().attach_wanted = true;
             let target = attach_target(ctx, &self.0.borrow());
             let tick = ctx.tick();
-            if cooldown.is_none_or(|t| tick.wrapping_sub(t) >= ATTACH_COOLDOWN) {
-                self.0.borrow_mut().last_attach = Some(tick);
+            // Marvin's `Attach()` fills the energy as it presses F7; the
+            // runner does that before the next tick's press (the game
+            // refuses F7 below full energy), so wait for it.
+            let sh = &ctx.world.players[ctx.me as usize].ship;
+            let full = sh.energy >= sh.max_energy;
+            if full && cooldown.is_none_or(|t| tick.wrapping_sub(t) >= ATTACH_COOLDOWN) {
+                let changed = {
+                    let mut s = self.0.borrow_mut();
+                    s.last_attach = Some(tick);
+                    let changed = s.selected != target || !s.attach_logged;
+                    s.selected = target;
+                    s.attach_logged = true;
+                    changed
+                };
                 ctx.bot.input.attach = Some(target);
-                let name = |id: u16| format!("player {id}");
-                ctx.cache
-                    .events
-                    .push(format!("{} attaches to {}", name(me.id), name(target)));
+                // One line per choice, not per press.
+                if changed {
+                    ctx.cache
+                        .events
+                        .push(format!("player {} attaches to player {target}", me.id));
+                }
             }
             return Failure;
         }
+        self.0.borrow_mut().attach_logged = false;
         if let Some(parent) = me.attach_parent {
             // Arrived: F7 again lets go.
             ctx.bot.input.attach = Some(parent);
@@ -53,15 +70,16 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
         return 0;
     };
     let Some(r) = route(ctx) else {
-        return s.team.first().copied().unwrap_or(0);
+        return s.team.first().copied().unwrap_or(s.selected);
     };
     let g = super::graph(ctx);
     let first = r.points[0];
     let team_guard = s.own_tile.unwrap_or(v2(0.0, 0.0));
     let enemy_guard = s.enemy_tile.unwrap_or(v2(0.0, 0.0));
     let in_base = |p: Vector2f| g.regions.is_connected((p.x, p.y), (first.x, first.y));
-    let mut best_team_to_team = (f32::MAX, 0u16);
-    let mut best_team_to_enemy = (f32::MAX, 0u16);
+    // With no candidate Marvin keeps the player selected before.
+    let mut best_team_to_team = (f32::MAX, s.selected);
+    let mut best_team_to_enemy = (f32::MAX, s.selected);
     let mut best_enemy_to_team = (f32::MAX, v2(0.0, 0.0));
     let mut best_enemy_to_enemy = f32::MAX;
     let players: Vec<_> = ctx
@@ -95,7 +113,7 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
     if team_leak || enemy_leak || super::is_anchor(ctx) {
         return best_team_to_team.1;
     }
-    let mut selected = 0u16;
+    let mut selected = s.selected;
     let mut closest = f32::MAX;
     for &id in &s.team {
         let Some(p) = ctx.player(id) else {
@@ -146,6 +164,20 @@ mod tests {
         // Within the cooldown: still halted, no press.
         assert_eq!(run(&w, &mut b, 0), Failure);
         assert_eq!(b.bot.input.attach, None);
+    }
+
+    #[test]
+    fn waits_for_energy_and_asks_for_it() {
+        let mut w = world(&[
+            (Warbird, 0, MID),
+            (Spider, 0, (120, 111)),
+            (Warbird, 1, (148, 140)),
+        ]);
+        w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(run(&w, &mut b, 0), Failure);
+        assert_eq!(b.bot.input.attach, None);
+        assert!(b.state.borrow().attach_wanted);
     }
 
     #[test]

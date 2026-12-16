@@ -17,6 +17,9 @@ use std::rc::Rc;
 /// `kNearbyTurn` and `kMaxAvoidDistance` (tiles).
 pub const NEARBY_TURN: f32 = 20.0;
 pub const MAX_AVOID_DISTANCE: f32 = 35.0;
+/// Marvin updates at most 60 times a second; its turn budget per update
+/// (`max_turn_this_frame`) is worked out for that frame time.
+pub const MARVIN_FRAME: f32 = 1.0 / 60.0;
 
 /// One Base Duel bot.
 pub struct BaseDuelBrain {
@@ -108,7 +111,7 @@ impl BaseDuelBrain {
             if near {
                 s.steer.avoid_walls(&m, map, MAX_AVOID_DISTANCE);
             }
-            let keys = s.steer.steer(&m, 0.01, s.ov);
+            let keys = s.steer.steer(&m, MARVIN_FRAME, s.ov);
             s.ov = Override::None;
             input.forward |= keys.forward;
             input.backward |= keys.backward;

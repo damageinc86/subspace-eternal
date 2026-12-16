@@ -1364,3 +1364,31 @@ bots".
   greens). Bots in arena packs later.
 - Open: the match test copies a field of greens round the middle; the
   owner's real `[Prize]` settings may differ.
+
+## 2026-12-16 (later) — Base Duel bots rebuilt as a faithful Marvin copy
+
+Owner played the first version: "not even close" (anchor flew into
+danger, no shot judging, poor base pathing) and asked for "the entire
+marvin stack as a faithful copy", with bots "auto-prized" to attach at
+once, then (07:02) that Marvin's energy cheat be kept too. Spec
+`docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`,
+plan `docs/superpowers/plans/2026-12-16-base-duel-bots-marvin-port.md`.
+
+- Done: Marvin's ray casts, areas with outer walls, path graph and A*,
+  base route search, steering, aiming, influence map and the whole
+  Devastation tree (incl. warp-home); auto-prize (bounty always, full
+  energy at the attach press); first version's extras removed;
+  `sim::weapon::project_bullet` removed again (sim as before the branch).
+- Tests: every piece against small maps, closed-loop flying in the sim,
+  whole-match test (3 seeds, an hour each: 4 rounds, tags, nobody stuck),
+  `match_budget` 16 bots 0.39 ms a tick. Graph build ~0.4 s once per ship
+  size (logged).
+- Rulings: middle = `[Spawn]` centre; Normal and Hard play Marvin's normal
+  bot (Easy = Nerf); match test asks for rounds, not a winner (Marvin's
+  rounds are long); "stuck" log skips safe tiles; Marvin's ~60-a-second
+  turn budget kept while keys are decided 100 times a second.
+- Deferred (review minors): `GetMaxSpeed` lacks Marvin's gravity term;
+  in-middle hover reads the enemy's true energy; graph built on the game
+  thread (one ~0.4 s pause); attach target recomputed every tick.
+- Next: owner plays in the Game mode builder and says what differs from
+  Marvin in a real Devastation duel.

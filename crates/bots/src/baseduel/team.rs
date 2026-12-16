@@ -2,7 +2,7 @@
 //! `DevaSetRegion`, but told by the match), and the ship's toggles
 //! (Marvin `DevaToggleStatus`).
 
-use super::{in_center, ok, Shared};
+use super::{in_center, Shared};
 use crate::zero::behavior::ExecuteResult::{self, *};
 use crate::zero::behavior::{BehaviorNode, ExecuteContext, SPECTATOR};
 use crate::zero::math::v2;
@@ -95,29 +95,26 @@ impl BehaviorNode for ToggleStatusNode {
         }
         let tick = ctx.tick();
         let wants = [
-            (has(flags::XRADAR) && !on(flags::XRADAR), 0usize),
-            (has(flags::STEALTH) && on(flags::STEALTH), 1),
-            (has(flags::CLOAK) && on(flags::CLOAK), 2),
+            (has(flags::XRADAR) && !on(flags::XRADAR), "xradar"),
+            (has(flags::STEALTH) && on(flags::STEALTH), "stealth"),
+            (has(flags::CLOAK) && on(flags::CLOAK), "cloak"),
         ];
-        for (want, i) in wants {
+        for (want, key) in wants {
             if !want {
                 continue;
             }
-            let mut s = self.0.borrow_mut();
-            let ready = s.last_toggle[i].is_none_or(|t| tick.wrapping_sub(t) >= TOGGLE_DELAY);
-            if ready {
-                s.last_toggle[i] = Some(tick);
+            if self.0.borrow_mut().timed(key, tick, TOGGLE_DELAY) {
                 let input = &mut ctx.bot.input;
-                match i {
-                    0 => input.xradar = true,
-                    1 => input.stealth = true,
+                match key {
+                    "xradar" => input.xradar = true,
+                    "stealth" => input.stealth = true,
                     _ => input.cloak = true,
                 }
                 return Failure;
             }
             return Success;
         }
-        ok(true)
+        Success
     }
 }
 
@@ -153,6 +150,24 @@ mod tests {
         let mut b = Bot::new(0);
         b.run(&w, 0, |ctx, s| SortBaseTeamsNode(s).execute(ctx));
         assert!(!b.state.borrow().last_in_base);
+    }
+
+    #[test]
+    fn xradar_pressed_only_after_marvins_delay() {
+        let mut w = world(&[(Warbird, 0, (512, 512))]);
+        w.players[0].ship.capability |= flags::XRADAR;
+        w.players[0].ship.status &= !flags::XRADAR;
+        let mut b = Bot::new(0);
+        let mut pressed_at = None;
+        for t in 0..100u32 {
+            w.tick = t;
+            b.bot.input = sim::ship::Input::NONE;
+            b.run(&w, 0, |ctx, s| ToggleStatusNode(s).execute(ctx));
+            if b.bot.input.xradar && pressed_at.is_none() {
+                pressed_at = Some(t);
+            }
+        }
+        assert_eq!(pressed_at, Some(TOGGLE_DELAY + 1));
     }
 
     #[test]

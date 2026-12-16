@@ -67,13 +67,39 @@ pub struct State {
     pub enemy_tile: Option<Vector2f>,
     /// `BBKey::PatrolIndex`.
     pub patrol_index: usize,
-    /// Ticks of the last toggle presses (Marvin's 800 ms delays).
-    pub last_toggle: [Option<u32>; 3],
+    /// Marvin's `TimedActionDelay` timers: key → tick it expires.
+    pub timers: std::collections::HashMap<&'static str, u32>,
+    /// The teammate last chosen to attach to (Marvin's selected player).
+    pub selected: u16,
+    /// This attach wait already logged its choice.
+    pub attach_logged: bool,
     /// Tick of the last attach press (Marvin's 100 ms cooldown).
     pub last_attach: Option<u32>,
+    /// The attach node wants to attach this tick: the runner tops up
+    /// energy and bounty (Marvin's `Attach()` sets energy to full).
+    pub attach_wanted: bool,
 }
 
 pub type Shared = Rc<RefCell<State>>;
+
+impl State {
+    /// Marvin's `TimedActionDelay`: the first call arms a timer of `ticks`
+    /// and answers no; once it has run out, the next call answers yes and
+    /// clears it.
+    pub fn timed(&mut self, key: &'static str, tick: u32, ticks: u32) -> bool {
+        match self.timers.get(key) {
+            None => {
+                self.timers.insert(key, tick.wrapping_add(ticks));
+                false
+            }
+            Some(&end) if (tick.wrapping_sub(end) as i32) > 0 => {
+                self.timers.remove(key);
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 pub fn is_anchor(ctx: &ExecuteContext) -> bool {
     ctx.bb.value::<i32>(ROLE_KEY) == Some(ROLE_ANCHOR)
@@ -272,6 +298,7 @@ pub fn tree(s: &Shared) -> Node {
         n(SetRegionNode(s.clone())),
         n(AttachNode(s.clone())),
         n(RespawnQueryNode),
+        n(WarpNode(s.clone())),
         n(ToggleStatusNode(s.clone())),
         role_selector,
     ])
@@ -296,10 +323,58 @@ impl BehaviorNode for NotInCenterNode {
     }
 }
 
+/// `DevaWarpNode`: out of the middle with no enemy in the base, warp
+/// back once Marvin's 30-second timer runs out.
+pub struct WarpNode(pub Shared);
+impl BehaviorNode for WarpNode {
+    fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
+        let Some(me) = ctx.self_player() else {
+            return ExecuteResult::Success;
+        };
+        if !in_center(ctx, me.position) && !self.0.borrow().enemy_in_base {
+            let tick = ctx.tick();
+            if self
+                .0
+                .borrow_mut()
+                .timed("baseemptywarp", tick, WARP_EMPTY_TICKS)
+            {
+                ctx.bot.input.warp = true;
+            }
+        }
+        ExecuteResult::Success
+    }
+}
+
+/// Marvin's `base_empty_timer` (30 s).
+pub const WARP_EMPTY_TICKS: u32 = 3000;
+
 /// `RespawnQueryNode`: nothing more while dead.
 pub struct RespawnQueryNode;
 impl BehaviorNode for RespawnQueryNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         ok(ctx.self_player().is_some_and(|p| !p.is_respawning()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::settings::ShipKind::*;
+    use testkit::*;
+
+    #[test]
+    fn warps_home_after_30s_with_no_enemy_in_base() {
+        let mut w = world(&[(Warbird, 0, (130, 111))]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        let mut warped = None;
+        for t in 0..3100u32 {
+            w.tick = t;
+            b.bot.input = sim::ship::Input::NONE;
+            b.run(&w, 0, |ctx, s| WarpNode(s).execute(ctx));
+            if b.bot.input.warp && warped.is_none() {
+                warped = Some(t);
+            }
+        }
+        assert_eq!(warped, Some(WARP_EMPTY_TICKS + 1));
     }
 }

@@ -217,6 +217,14 @@ impl Runner {
                 continue;
             }
             let need = world.ships[p.kind.index()].weapons.attach_bounty;
+            // Marvin's `Attach()` cheat: full energy the moment it attaches.
+            let wants = self.brains[id]
+                .as_ref()
+                .and_then(|b| b.duel.as_ref())
+                .is_some_and(|d| d.state.borrow().attach_wanted);
+            if wants && p.ship.energy < p.ship.max_energy {
+                p.ship.energy = p.ship.max_energy;
+            }
             if p.ship.bounty < need {
                 p.ship.bounty = need;
                 if !self.prized[id] {
@@ -444,6 +452,28 @@ mod tests {
         r.manage(&mut w, &[me]);
         assert_eq!(w.players[bot as usize].ship.bounty, need);
         assert!(r.events.is_empty(), "{:?}", r.events);
+    }
+
+    #[test]
+    fn auto_prize_fills_energy_only_when_attaching() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let max = w.players[bot as usize].ship.max_energy;
+        w.players[bot as usize].ship.energy = max / 3;
+        r.manage(&mut w, &[me]);
+        assert_eq!(
+            w.players[bot as usize].ship.energy,
+            max / 3,
+            "not attaching: no top-up"
+        );
+        let d = r.brains[bot as usize]
+            .as_ref()
+            .unwrap()
+            .duel
+            .as_ref()
+            .unwrap();
+        d.state.borrow_mut().attach_wanted = true;
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.energy, max);
     }
 
     #[test]
