@@ -2244,8 +2244,8 @@ mod tests {
 
     /// A Base Duel mode built for `bdeg.lvl` in `library/modes`, and that
     /// map plus another in `maps/bd`.
-    fn base_duel_setup() -> (PathBuf, Picker) {
-        let (d, conf, _) = setup("bd");
+    fn base_duel_setup(name: &str) -> (PathBuf, Picker) {
+        let (d, conf, _) = setup(&format!("bd-{name}"));
         let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl");
         let scan = modes::bdscan::scan(&sim::map::TileMap::from_lvl(bdeg).unwrap());
         let rules = modes::baseduel::BaseDuelRules {
@@ -2287,7 +2287,7 @@ mod tests {
 
     #[test]
     fn base_duel_mode_offers_only_its_map() {
-        let (_d, mut p) = base_duel_setup();
+        let (_d, mut p) = base_duel_setup("t1");
         choose_mode(&mut p, "BD");
         open_folder(&mut p, "tw");
         assert!(p.incompatible().is_empty(), "any settings file fits");
@@ -2304,7 +2304,7 @@ mod tests {
 
     #[test]
     fn base_duel_mode_shows_and_locks_its_settings_file_and_map() {
-        let (_d, mut p) = base_duel_setup();
+        let (_d, mut p) = base_duel_setup("t2");
         choose_mode(&mut p, "BD locked");
         // Everything is chosen at once, on show.
         assert_eq!(p.set_folders()[p.set_folder], "tw");
@@ -2344,7 +2344,7 @@ mod tests {
     fn an_older_base_duel_mode_locks_the_map_it_was_built_for() {
         // Saved before settings were recorded: its map is still found and
         // locked; the settings file stays the player's choice.
-        let (_d, mut p) = base_duel_setup();
+        let (_d, mut p) = base_duel_setup("t3");
         choose_mode(&mut p, "BD");
         assert_eq!(p.folders[p.folder].name, "bd");
         assert_eq!(p.maps()[p.map.unwrap()].file, "bdeg.lvl");
