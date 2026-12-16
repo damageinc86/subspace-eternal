@@ -28,6 +28,8 @@ pub struct Runner {
     /// Lines for the session log (bots added, routes built, attaches...);
     /// the game takes them each tick.
     pub events: Vec<String>,
+    /// Base Duel bots given their attach bounty this life (by id).
+    prized: Vec<bool>,
 }
 
 impl Runner {
@@ -42,6 +44,7 @@ impl Runner {
             arena_name: String::new(),
             owner: String::new(),
             events: Vec::new(),
+            prized: Vec::new(),
         }
     }
 
@@ -189,6 +192,38 @@ impl Runner {
                     ));
                     self.lineup.entered(bot, id, freq, tick);
                     self.last_entry_tick = tick.max(1);
+                }
+            }
+        }
+        self.auto_prize(world);
+    }
+
+    /// Auto-prize (owner, 2026-12-16): a living Base Duel bot below its
+    /// ship's AttachBounty is given exactly that bounty, so it can attach
+    /// to a teammate in the base at once (Marvin needs no bounty to
+    /// attach in Devastation). Logged once per life.
+    fn auto_prize(&mut self, world: &mut World) {
+        for id in 0..self.brains.len() {
+            let duel = self.brains[id].as_ref().is_some_and(|b| b.duel.is_some());
+            if self.prized.len() <= id {
+                self.prized.resize(id + 1, false);
+            }
+            let Some(p) = world.players.get_mut(id) else {
+                continue;
+            };
+            let alive = !p.left && p.in_game && !p.spectating && !p.is_dead();
+            if !duel || !alive {
+                self.prized[id] = false;
+                continue;
+            }
+            let need = world.ships[p.kind.index()].weapons.attach_bounty;
+            if p.ship.bounty < need {
+                p.ship.bounty = need;
+                if !self.prized[id] {
+                    self.prized[id] = true;
+                    if let Some(name) = self.name_of(id as u16) {
+                        self.events.push(format!("{name} given bounty {need} to attach"));
+                    }
                 }
             }
         }
@@ -363,6 +398,55 @@ mod tests {
         (w, me, r)
     }
 
+    fn one_bot(behaviour: crate::behaviours::Behaviour) -> (World, u16, u16, Runner) {
+        use crate::set::{BotSpec, Freq};
+        use crate::skill::Skill;
+        let (mut w, me) = arena();
+        let mut r = Runner::new(42);
+        r.lineup.add(BotSpec {
+            name: "Alpha".into(),
+            ship: ShipKind::Warbird,
+            freq: Freq::Fixed(0),
+            skill: Skill::Normal,
+            behaviour,
+        });
+        r.lineup.dispersal.bring_in = BringIn::AllAtOnce;
+        r.lineup.deploy_all = true;
+        r.manage(&mut w, &[me]);
+        let bot = (0..w.players.len() as u16).find(|&i| i != me).unwrap();
+        w.step(&vec![Input::NONE; w.players.len()]);
+        (w, me, bot, r)
+    }
+
+    #[test]
+    fn auto_prize_sets_attach_bounty() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let need = w.ships[ShipKind::Warbird.index()].weapons.attach_bounty.max(1);
+        w.ships[ShipKind::Warbird.index()].weapons.attach_bounty = need;
+        w.players[bot as usize].ship.bounty = 0;
+        r.events.clear();
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, need);
+        assert!(r.events.iter().any(|e| e == &format!("Alpha given bounty {need} to attach")), "{:?}", r.events);
+        // Once per life.
+        w.players[bot as usize].ship.bounty = 0;
+        r.events.clear();
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, need);
+        assert!(r.events.is_empty(), "{:?}", r.events);
+    }
+
+    #[test]
+    fn auto_prize_only_base_duel_bots() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::ZeroTurret);
+        w.ships[ShipKind::Warbird.index()].weapons.attach_bounty = 5;
+        w.players[bot as usize].ship.bounty = 0;
+        w.players[me as usize].ship.bounty = 0;
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, 0);
+        assert_eq!(w.players[me as usize].ship.bounty, 0);
+    }
+
     #[test]
     fn duel_view_reaches_the_brain() {
         use crate::behaviours::Behaviour;
@@ -398,7 +482,7 @@ mod tests {
         let z = r.brain(bot).unwrap().duel.as_ref().unwrap();
         // Freq 0's tile is (10, 10): the brain saw the match's base.
         assert_eq!(
-            z.bb.value::<crate::zero::math::Vector2f>(crate::baseduel::team::OWN_TILE),
+            z.state.borrow().own_tile,
             Some(crate::zero::math::v2(10.5, 10.5))
         );
     }

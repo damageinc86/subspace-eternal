@@ -17,10 +17,6 @@ use sim::ship::Input;
 use sim::world::World;
 use std::sync::Arc;
 
-/// New Base Duel routes built per tick, for all bots together (as the
-/// crate's path budget: at most 2 searches a tick).
-pub const BASE_ROUTE_BUILDS_PER_TICK: u32 = 2;
-
 /// One bot's brain.
 pub struct Brain {
     pub behaviour: Option<Behaviour>,
@@ -619,12 +615,15 @@ pub struct MapCache {
     pub duel: Option<crate::duelview::DuelView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
-    /// Base Duel routes by (base number, ship radius in pixels); `None`
+    /// Base Duel (Marvin) path graphs by ship radius (pixels), the search
+    /// scratch they share, and base routes by (base, radius); `None`
     /// inside: no route (not tried again).
-    base_routes: std::collections::HashMap<(u32, i64), Option<crate::baseduel::route::BaseRoute>>,
-    /// The tick `base_route_builds` counts for.
-    base_route_tick: u32,
-    base_route_builds: u32,
+    md_graphs: Vec<(i64, std::sync::Arc<crate::baseduel::graph::MGraph>)>,
+    md_search: Option<Box<crate::baseduel::graph::MSearch>>,
+    md_routes: std::collections::HashMap<
+        (u32, i64),
+        Option<std::sync::Arc<crate::baseduel::search::Route>>,
+    >,
 }
 
 impl MapCache {
@@ -693,39 +692,58 @@ impl MapCache {
         path
     }
 
-    /// Base `base`'s route from its freq 0 tile to its freq 1 tile
-    /// (`tiles`) for ships of `radius_px`, built when first asked for: at
-    /// most [`BASE_ROUTE_BUILDS_PER_TICK`] new routes a tick for all bots
-    /// (`None` while waiting). A base with no route answers `None` from
-    /// then on.
-    pub fn base_route(
+    /// The Base Duel (Marvin) path graph for ships of `radius_px`,
+    /// built when first asked for (logged with its build time).
+    pub fn md_graph(
         &mut self,
         map: &TileMap,
-        tick: u32,
+        radius_px: i64,
+    ) -> std::sync::Arc<crate::baseduel::graph::MGraph> {
+        if let Some((_, g)) = self.md_graphs.iter().find(|e| e.0 == radius_px) {
+            return g.clone();
+        }
+        let started = std::time::Instant::now();
+        let g = std::sync::Arc::new(crate::baseduel::graph::MGraph::build(
+            ZMap::new(map),
+            radius_px as f32 / 16.0,
+        ));
+        self.events.push(format!(
+            "Base Duel path graph: radius {radius_px}: built in {:.0} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        ));
+        self.md_graphs.push((radius_px, g.clone()));
+        g
+    }
+
+    /// The search scratch for [`Self::md_graph`] graphs.
+    pub fn md_search(&mut self) -> &mut crate::baseduel::graph::MSearch {
+        self.md_search.get_or_insert_with(Default::default)
+    }
+
+    /// Base `base`'s route (Marvin `BasePaths`) from its freq 0 tile to
+    /// its freq 1 tile (`tiles`) for ships of `radius_px`, built when first
+    /// asked for; `None` when the base has none.
+    pub fn md_route(
+        &mut self,
+        map: &TileMap,
         base: u32,
         tiles: [(i64, i64); 2],
         radius_px: i64,
-    ) -> Option<&crate::baseduel::route::BaseRoute> {
-        use crate::baseduel::route::BaseRoute;
+    ) -> Option<std::sync::Arc<crate::baseduel::search::Route>> {
         use crate::zero::math::v2;
         let key = (base, radius_px);
-        if !self.base_routes.contains_key(&key) {
-            if self.base_route_tick != tick {
-                self.base_route_tick = tick;
-                self.base_route_builds = 0;
-            }
-            if self.base_route_builds >= BASE_ROUTE_BUILDS_PER_TICK {
-                return None;
-            }
-            self.base_route_builds += 1;
+        if !self.md_routes.contains_key(&key) {
+            let g = self.md_graph(map, radius_px);
             let started = std::time::Instant::now();
             let centre = |(x, y): (i64, i64)| v2(x as f32 + 0.5, y as f32 + 0.5);
-            let (from, to) = (centre(tiles[0]), centre(tiles[1]));
-            let path = {
-                let (graph, search) = self.zero_graph(map, radius_px);
-                find_path(graph, search, ZMap::new(map), from, to, 0xFFFF)
-            };
-            let route = (!path.points.is_empty()).then(|| BaseRoute::new(path.points));
+            let route = crate::baseduel::search::Route::build(
+                &g,
+                self.md_search(),
+                ZMap::new(map),
+                centre(tiles[0]),
+                centre(tiles[1]),
+            );
+            let route = (!route.is_empty()).then(|| std::sync::Arc::new(route));
             self.events.push(match &route {
                 Some(r) => format!(
                     "Base Duel route: base {base} radius {radius_px}: {:.0} tiles in {:.1} ms",
@@ -734,9 +752,9 @@ impl MapCache {
                 ),
                 None => format!("Base Duel route: base {base} radius {radius_px}: none"),
             });
-            self.base_routes.insert(key, route);
+            self.md_routes.insert(key, route);
         }
-        self.base_routes.get(&key).and_then(|r| r.as_ref())
+        self.md_routes.get(&key).cloned().flatten()
     }
 
     /// The map's Trench Wars flag room, if it has one.

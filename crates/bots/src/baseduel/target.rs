@@ -1,316 +1,263 @@
-//! Picking an enemy (Marvin `FindEnemyInCenter`, `FindEnemyInBase`).
+//! Choosing whom to fight (Marvin `FindEnemyInCenterNode` and
+//! `FindEnemyInBaseNode`).
 
-use super::team::{alive, enemies, in_middle, ENEMY_TILE, LAST_IN_BASE};
-use super::{current_route, is_anchor};
+use super::{in_center, is_anchor, on_safe, route, Shared};
 use crate::zero::behavior::ExecuteResult::{self, *};
-use crate::zero::behavior::{BehaviorNode, ExecuteContext, PlayerRef, ZPlayer};
-use crate::zero::map::fu16;
-use crate::zero::math::Vector2f;
-use crate::zero::nodes::is_visible;
-use sim::map::TILE_SAFE;
+use crate::zero::behavior::{BehaviorNode, ExecuteContext, ZPlayer, SPECTATOR};
+use crate::zero::math::{normalize, v2, Vector2f};
+use sim::ship::flags;
 
-/// Blackboard: the enemy we're after.
-pub const TARGET_KEY: &str = "bd_target";
-/// A pushing rusher still fights an enemy this close (tiles) that isn't
-/// in its way.
-pub const SELF_DEFENCE: f32 = 10.0;
-
-/// The current target is kept unless another is this much cheaper.
+/// `Radar:MapZoomFactor` (as the client's radar).
+pub const MAP_ZOOM: f32 = 10.0;
+/// Marvin's 1920x1080 screen, in tiles either side.
+pub const SCREEN_HALF: Vector2f = v2(1920.0 / 2.0 / 16.0, 1080.0 / 2.0 / 16.0);
+/// `kStickiness`.
 pub const STICKINESS: f32 = 2.5;
 
-/// Marvin's target checks: alive, the other team, in a ship, off safe
-/// tiles, reachable without warping, and seen (cloak, stealth and X-radar
-/// as zero's `IsVisible`).
-pub fn valid_target(ctx: &mut ExecuteContext, t: &ZPlayer) -> bool {
-    let Some(me) = ctx.self_player() else {
-        return false;
-    };
-    if t.id == me.id || t.frequency == me.frequency || t.frequency > 1 || !alive(t) {
-        return false;
-    }
-    if t.ship >= crate::zero::behavior::SPECTATOR {
-        return false;
-    }
-    if ctx.zmap().tile_id(fu16(t.position.x), fu16(t.position.y)) == TILE_SAFE {
-        return false;
-    }
-    if !ctx.regions_connected(me.position, t.position) {
-        return false;
-    }
-    is_visible(ctx, &me, t)
+fn in_rect(p: Vector2f, lo: Vector2f, hi: Vector2f) -> bool {
+    p.x >= lo.x && p.y >= lo.y && p.x <= hi.x && p.y <= hi.y
 }
 
-/// Seconds to fly to `t` and to turn toward it (Marvin's cost in the
-/// middle).
-fn cost(ctx: &ExecuteContext, me: &ZPlayer, t: &ZPlayer) -> f32 {
-    let Some(m) = ctx.me_steer() else {
-        return f32::MAX;
-    };
-    let rate = ctx.world.players[ctx.me as usize].ship.rotation_rate.max(1) as f32;
-    // 400 rotation = one turn a second.
-    let half_turn = 0.5 * 400.0 / rate;
+fn on_screen(me: Vector2f, p: Vector2f) -> bool {
+    in_rect(p, me - SCREEN_HALF, me + SCREEN_HALF)
+}
+
+/// Checks shared by both nodes' `IsValidTarget`.
+fn basic(ctx: &mut ExecuteContext, me: &ZPlayer, t: &ZPlayer) -> bool {
+    t.id != me.id
+        && t.ship < SPECTATOR
+        && t.frequency != me.frequency
+        && !on_safe(ctx, t.position)
+        && super::graph(ctx)
+            .regions
+            .is_connected((me.position.x, me.position.y), (t.position.x, t.position.y))
+}
+
+/// `FindEnemyInCenterNode::IsValidTarget`.
+pub fn valid_in_center(ctx: &mut ExecuteContext, me: &ZPlayer, t: &ZPlayer) -> bool {
+    if t.is_respawning() || !basic(ctx, me, t) {
+        return false;
+    }
+    let zoom = MAP_ZOOM * (1024.0 / 48.0) / 2.0;
+    let on_radar = in_rect(
+        t.position,
+        me.position - v2(zoom, zoom),
+        me.position + v2(zoom, zoom),
+    );
+    let screen = on_screen(me.position, t.position);
+    if !screen && !on_radar {
+        return false;
+    }
+    if me.togglables & flags::XRADAR == 0 {
+        if t.togglables & flags::STEALTH != 0 && !screen {
+            return false;
+        }
+        if t.togglables & flags::CLOAK != 0 && !on_radar {
+            return false;
+        }
+    }
+    true
+}
+
+/// `FindEnemyInBaseNode::IsValidTarget`: no screen limit; an anchor keeps
+/// a target that has just died (still placed).
+pub fn valid_in_base(ctx: &mut ExecuteContext, me: &ZPlayer, t: &ZPlayer, anchor: bool) -> bool {
+    let placed = super::rays::valid(t.position.x, t.position.y);
+    if !anchor && (t.is_respawning() || !placed) {
+        return false;
+    }
+    if !placed || !basic(ctx, me, t) {
+        return false;
+    }
+    if me.togglables & flags::XRADAR == 0 {
+        let stealth = t.togglables & flags::STEALTH != 0;
+        let cloak = t.togglables & flags::CLOAK != 0;
+        if stealth && cloak {
+            return false;
+        }
+        if stealth && !on_screen(me.position, t.position) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `CalculateCost`: seconds to fly there plus turning to face it.
+pub fn cost(ctx: &ExecuteContext, me: &ZPlayer, t: &ZPlayer) -> f32 {
+    let m = super::steer::MMe::read(ctx.world, me.id).unwrap_or_default();
     let dist = me.position.distance(t.position);
-    let dir = crate::zero::math::normalize(t.position - me.position);
-    let turning = (me.heading().dot(dir) - 1.0).abs() / 2.0 * half_turn;
-    dist / m.max_speed.max(0.01) + turning
+    let rotate_speed = m.rotation * 0.5;
+    let move_cost = dist / m.max_speed;
+    let dir = normalize(t.position - me.position);
+    let dot = (me.heading().dot(dir) - 1.0).abs() / 2.0;
+    move_cost + dot.abs() * rotate_speed
 }
 
-/// Ticks the skill takes to react to a new target (`u32`, set by the
-/// brain).
-pub const REACTION_KEY: &str = "bd_reaction";
-
-fn set_target(ctx: &mut ExecuteContext, t: Option<u16>) -> ExecuteResult {
-    match t {
-        Some(id) => {
-            if ctx.bb.value::<PlayerRef>(TARGET_KEY).map(|r| r.0) != Some(id) {
-                let until = ctx.tick() + ctx.bb.value_or(REACTION_KEY, 0u32);
-                ctx.bb.set(super::combat::REACT_UNTIL_KEY, until);
-            }
-            ctx.bb.set(TARGET_KEY, PlayerRef(id));
-            Success
-        }
-        None => {
-            ctx.bb.erase(TARGET_KEY);
-            Failure
-        }
-    }
-}
-
-/// Marvin `FindEnemyInCenter`: in the middle, the enemy cheapest to fly to
-/// and turn toward; the current target stays unless another is
-/// [`STICKINESS`] times cheaper.
-pub struct FindInMiddleNode;
-impl BehaviorNode for FindInMiddleNode {
+pub struct FindEnemyInCenterNode(pub Shared);
+impl BehaviorNode for FindEnemyInCenterNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let Some(me) = ctx.self_player() else {
             return Failure;
         };
-        if !in_middle(ctx, me.position) {
+        if !in_center(ctx, me.position) {
             return Failure;
         }
-        let mut best: Option<(f32, u16)> = None;
-        let mut current: Option<f32> = None;
-        let held = ctx.bb.value::<PlayerRef>(TARGET_KEY).map(|r| r.0);
-        for t in enemies(ctx) {
-            if !valid_target(ctx, &t) {
+        let mut result = Failure;
+        let mut closest = f32::MAX;
+        let mut target = None;
+        let players: Vec<_> = ctx.players().collect();
+        for p in &players {
+            if !valid_in_center(ctx, &me, p) {
                 continue;
             }
-            let c = cost(ctx, &me, &t);
-            if Some(t.id) == held {
-                current = Some(c);
-            }
-            if best.is_none_or(|b| c < b.0) {
-                best = Some((c, t.id));
+            let c = cost(ctx, &me, p);
+            if c < closest {
+                closest = c;
+                target = Some(p.id);
+                result = Success;
             }
         }
-        let pick = match (best, current, held) {
-            (Some((b, _)), Some(c), Some(h)) if c < b * STICKINESS => Some(h),
-            (b, _, _) => b.map(|b| b.1),
-        };
-        set_target(ctx, pick)
+        let current = self.0.borrow().target.and_then(|id| ctx.player(id));
+        if let Some(cur) = current {
+            if valid_in_center(ctx, &me, &cur) && cost(ctx, &me, &cur) * STICKINESS < closest {
+                target = Some(cur.id);
+            }
+        }
+        self.0.borrow_mut().target = target;
+        result
     }
 }
 
-/// Marvin `FindEnemyInBase`: out of the middle, the enemy nearest along
-/// the base route. A rusher last in the base keeps fighting too: it holds
-/// back on the anchor's terms (owner's design: "plays like an anchor").
-pub struct FindInBaseNode;
-impl BehaviorNode for FindInBaseNode {
+pub struct FindEnemyInBaseNode(pub Shared);
+impl BehaviorNode for FindEnemyInBaseNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let Some(me) = ctx.self_player() else {
             return Failure;
         };
-        if in_middle(ctx, me.position) {
+        let Some(r) = route(ctx) else {
+            return Failure;
+        };
+        let anchor = is_anchor(ctx);
+        if in_center(ctx, me.position) || (self.0.borrow().last_in_base && !anchor) {
             return Failure;
         }
-        // No route (none for this ship, or not worked out yet): straight-
-        // line distance, so the bot still fights.
-        let route = current_route(ctx);
-        let at = route.as_ref().map(|r| r.nearest(me.position));
-        // A pushing rusher fights what is in its way to the enemy tile (or
-        // close enough to threaten it); enemies it has passed are its
-        // teammates' (owner's design: touch the tile once nobody is in the
-        // way).
-        let pushing = !is_anchor(ctx) && !ctx.bb.value_or(LAST_IN_BASE, false);
-        let goal = match (&route, ctx.bb.value::<Vector2f>(ENEMY_TILE)) {
-            (Some(r), Some(t)) if pushing => Some(r.nearest(t)),
-            _ => None,
-        };
-        let mut best: Option<(f32, u16)> = None;
-        for t in enemies(ctx) {
-            if !valid_target(ctx, &t) {
+        let g = super::graph(ctx);
+        let bot_node = r.nearest_bfs(&g.regions, me.position);
+        let mut result = Failure;
+        let mut target = None;
+        let mut shortest = f32::MAX;
+        let players: Vec<_> = ctx.players().collect();
+        for p in &players {
+            if !valid_in_base(ctx, &me, p, anchor) {
                 continue;
             }
-            if let (Some(r), Some(at), Some(goal)) = (&route, at, goal) {
-                let en = r.nearest(t.position);
-                let ahead = (at.min(goal)..=at.max(goal)).contains(&en);
-                if !ahead && me.position.distance(t.position) > SELF_DEFENCE {
-                    continue;
-                }
-            }
-            let d = match (&route, at) {
-                (Some(r), Some(at)) => r.distance(at, r.nearest(t.position)),
-                _ => me.position.distance(t.position),
+            let enemy_node = r.nearest_bfs(&g.regions, p.position);
+            let d = match (bot_node, enemy_node) {
+                (Some(a), Some(b)) => r.distance(a, b),
+                _ => 0.0,
             };
-            if best.is_none_or(|b| d < b.0) {
-                best = Some((d, t.id));
+            if d < shortest {
+                shortest = d;
+                target = Some(p.id);
+                result = Success;
             }
         }
-        set_target(ctx, best.map(|b| b.1))
+        self.0.borrow_mut().target = target;
+        result
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baseduel::team::{SetBaseNode, LAST_IN_BASE};
+    use crate::baseduel::team::{SetRegionNode, SortBaseTeamsNode};
     use crate::baseduel::testkit::*;
     use crate::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
-    use crate::zero::behavior::{BehaviorNode, ExecuteResult, PlayerRef};
     use sim::settings::ShipKind::*;
 
-    fn target(b: &Bot) -> Option<u16> {
-        b.bb.value::<PlayerRef>(TARGET_KEY).map(|r| r.0)
-    }
-
-    fn face_up(w: &mut sim::world::World, i: usize) {
-        w.players[i].ship.rotation = 0;
+    fn find(w: &sim::world::World, b: &mut Bot, me: u16, base: bool) -> Option<u16> {
+        b.run(w, me, |ctx, s| {
+            SortBaseTeamsNode(s.clone()).execute(ctx);
+            SetRegionNode(s.clone()).execute(ctx);
+            if base {
+                FindEnemyInBaseNode(s).execute(ctx)
+            } else {
+                FindEnemyInCenterNode(s).execute(ctx)
+            }
+        });
+        b.state.borrow().target
     }
 
     #[test]
-    fn middle_picks_cheapest_with_turning() {
-        // 1 is 6 tiles ahead, 2 is 5 tiles behind: turning round costs more.
+    fn center_picks_cheapest() {
         let mut w = world(&[
-            (Warbird, 0, (510, 510)),
-            (Warbird, 1, (510, 504)),
-            (Warbird, 1, (510, 515)),
+            (Warbird, 0, (512, 512)),
+            (Warbird, 1, (520, 512)),
+            (Warbird, 1, (505, 505)),
         ]);
-        face_up(&mut w, 0);
+        // Facing right: the one ahead is cheaper than the one behind.
+        w.players[0].ship.rotation = 10_000;
         let mut b = Bot::new(ROLE_RUSHER);
-        let r = b.with(&w, 0, playing(), |ctx| FindInMiddleNode.execute(ctx));
-        assert_eq!(r, ExecuteResult::Success);
-        assert_eq!(target(&b), Some(1));
+        assert_eq!(find(&w, &mut b, 0, false), Some(1));
+        // Facing up-left: turning makes the nearer one dearer.
+        w.players[0].ship.rotation = 35_000;
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(find(&w, &mut b, 0, false), Some(2));
     }
 
     #[test]
-    fn middle_sticks_to_current_target() {
-        let mut w = world(&[
-            (Warbird, 0, (510, 520)),
-            (Warbird, 1, (510, 510)),
-            (Warbird, 1, (512, 508)),
-        ]);
-        face_up(&mut w, 0);
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.with(&w, 0, playing(), |ctx| FindInMiddleNode.execute(ctx));
-        assert_eq!(target(&b), Some(1), "nearest first");
-        b.bb.set(TARGET_KEY, PlayerRef(2));
-        b.with(&w, 0, playing(), |ctx| FindInMiddleNode.execute(ctx));
-        assert_eq!(target(&b), Some(2), "not 2.5 times dearer: kept");
-    }
-
-    #[test]
-    fn base_picks_nearest_along_route_not_straight_line() {
-        // 2 is nearer in a straight line (19.3 vs 20) but further along
-        // the base (25 vs 20).
+    fn center_stickiness_is_literal() {
+        // Marvin keeps the current target only when its cost is under a
+        // 2.5th of the best: here the new one is far cheaper, so it wins.
         let w = world(&[
-            (Warbird, 0, (130, 111)),
-            (Warbird, 1, (110, 111)),
-            (Warbird, 1, (148, 118)),
+            (Warbird, 0, (512, 512)),
+            (Warbird, 1, (520, 512)),
+            (Warbird, 1, (506, 512)),
         ]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        b.state.borrow_mut().target = Some(1);
+        let t = find(&w, &mut b, 0, false);
+        let c1 = b.with(&w, 0, playing(), |ctx| {
+            let me = ctx.self_player().unwrap();
+            (
+                cost(ctx, &me, &ctx.player(1).unwrap()),
+                cost(ctx, &me, &ctx.player(2).unwrap()),
+            )
+        });
+        let best = if c1.0 <= c1.1 { 1 } else { 2 };
+        assert_eq!(t, Some(best));
+    }
+
+    #[test]
+    fn base_takes_any_enemy_in_area_nearest_along_route() {
+        // Far off screen along the route: still a target in the base.
+        let w = world(&[
+            (Warbird, 0, (108, 111)),
+            (Warbird, 1, (148, 148)),
+            (Warbird, 1, (140, 111)),
+        ]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(find(&w, &mut b, 0, true), Some(2));
+    }
+
+    #[test]
+    fn last_rusher_leaves_base_targets_to_anchor_logic() {
+        let w = world(&[
+            (Warbird, 0, (108, 111)),
+            (Spider, 0, (512, 512)),
+            (Warbird, 1, (140, 111)),
+        ]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(find(&w, &mut b, 0, true), None);
         let mut b = Bot::new(ROLE_ANCHOR);
-        let r = b.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert_eq!(r, ExecuteResult::Success);
-        assert_eq!(target(&b), Some(1));
+        assert_eq!(find(&w, &mut b, 0, true), Some(2));
     }
 
     #[test]
-    fn skips_safe_tile_and_cloaked() {
-        let mut w = world(&[
-            (Warbird, 0, (510, 510)),
-            (Warbird, 1, (510, 506)),
-            (Warbird, 1, (515, 510)),
-        ]);
-        w.map.set(510, 506, sim::map::TILE_SAFE);
-        w.players[2].ship.status |= sim::ship::flags::STEALTH | sim::ship::flags::CLOAK;
+    fn skips_target_on_safe_tile() {
+        let mut w = world(&[(Warbird, 0, (108, 111)), (Warbird, 1, (140, 111))]);
+        w.map.set(140, 111, sim::map::TILE_SAFE);
         let mut b = Bot::new(ROLE_RUSHER);
-        let r = b.with(&w, 0, playing(), |ctx| FindInMiddleNode.execute(ctx));
-        assert_eq!(r, ExecuteResult::Failure);
-        assert_eq!(target(&b), None);
-    }
-
-    #[test]
-    fn base_without_a_route_still_fights() {
-        // The base's tiles are walled apart (no route): the bot still
-        // takes the nearest enemy it can reach.
-        let mut w = world(&[(Warbird, 0, (120, 111)), (Warbird, 1, (130, 111))]);
-        for x in 147..=150 {
-            w.map.set(x, 130, crate::baseduel::testkit::WALL);
-        }
-        let mut b = Bot::new(ROLE_RUSHER);
-        let r = b.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert!(
-            b.cache.events.iter().any(|e| e.ends_with("none")),
-            "{:?}",
-            b.cache.events
-        );
-        assert_eq!(r, ExecuteResult::Success);
-        assert_eq!(target(&b), Some(1));
-    }
-
-    #[test]
-    fn rusher_ignores_enemies_it_has_passed() {
-        // Freq 0's rusher heads for tile 1 (148,148). An enemy far behind
-        // it (toward our own tile) isn't in its way: it goes for the tile.
-        let w = world(&[(Warbird, 0, (140, 111)), (Warbird, 1, (108, 111))]);
-        let mut r = Bot::new(ROLE_RUSHER);
-        let found = r.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert_eq!(found, ExecuteResult::Failure, "not in the way: tag instead");
-        let mut a = Bot::new(ROLE_ANCHOR);
-        let found = a.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert_eq!(found, ExecuteResult::Success, "the anchor still guards");
-        // An enemy ahead, between it and the tile: fight it.
-        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (148, 125))]);
-        let mut r = Bot::new(ROLE_RUSHER);
-        let found = r.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert_eq!(found, ExecuteResult::Success);
-        // One close behind: it defends itself.
-        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (124, 111))]);
-        let mut r = Bot::new(ROLE_RUSHER);
-        let found = r.with(&w, 0, playing(), |ctx| {
-            SetBaseNode.execute(ctx);
-            FindInBaseNode.execute(ctx)
-        });
-        assert_eq!(found, ExecuteResult::Success, "within 10 tiles");
-    }
-
-    #[test]
-    fn last_in_base_still_targets() {
-        // The last bot in the base plays like the anchor (holds back on the
-        // route home, firing): it keeps its target, rusher or anchor.
-        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (120, 111))]);
-        for role in [ROLE_RUSHER, ROLE_ANCHOR] {
-            let mut b = Bot::new(role);
-            let r = b.with(&w, 0, playing(), |ctx| {
-                SetBaseNode.execute(ctx);
-                ctx.bb.set(LAST_IN_BASE, true);
-                FindInBaseNode.execute(ctx)
-            });
-            assert_eq!(r, ExecuteResult::Success, "role {role}");
-        }
+        assert_eq!(find(&w, &mut b, 0, true), None);
     }
 }

@@ -80,6 +80,7 @@ pub struct Bot {
     pub bb: Blackboard,
     pub bot: BotController,
     pub cache: MapCache,
+    pub state: super::Shared,
 }
 
 impl Bot {
@@ -110,5 +111,17 @@ impl Bot {
             dt: 0.01,
         };
         f(&mut ctx)
+    }
+
+    /// Run `f` with player `me`'s context (the match playing [`BASE`])
+    /// and the bot's shared state.
+    pub fn run<T>(
+        &mut self,
+        w: &World,
+        me: u16,
+        f: impl FnOnce(&mut ExecuteContext, super::Shared) -> T,
+    ) -> T {
+        let s = self.state.clone();
+        self.with(w, me, playing(), |ctx| f(ctx, s))
     }
 }

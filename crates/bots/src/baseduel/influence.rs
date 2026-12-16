@@ -48,6 +48,11 @@ impl Influence {
             .unwrap_or(0.0)
     }
 
+    #[cfg(test)]
+    pub fn set_for_test(&mut self, p: Vector2f, value: f32) {
+        self.set(p.x, p.y, value);
+    }
+
     fn set(&mut self, x: f32, y: f32, value: f32) {
         if !valid(x, y) {
             return;

@@ -2,151 +2,122 @@
 //! `DevaSetRegion`, but told by the match), and the ship's toggles
 //! (Marvin `DevaToggleStatus`).
 
+use super::{in_center, ok, Shared};
 use crate::zero::behavior::ExecuteResult::{self, *};
-use crate::zero::behavior::{BehaviorNode, ExecuteContext, ZPlayer, SPECTATOR};
-use crate::zero::math::{v2, Vector2f};
+use crate::zero::behavior::{BehaviorNode, ExecuteContext, SPECTATOR};
+use crate::zero::math::v2;
 use sim::ship::flags;
 
-/// Blackboard: a living teammate (us included) is in the base.
-pub const TEAM_IN_BASE: &str = "bd_team_in_base";
-/// A living enemy is in the base.
-pub const ENEMY_IN_BASE: &str = "bd_enemy_in_base";
-/// No other living teammate is outside the middle (never for a team of
-/// one).
-pub const LAST_IN_BASE: &str = "bd_last_in_base";
-/// Our team's warp-in tile and the enemy's (tile centres; none between
-/// rounds).
-pub const OWN_TILE: &str = "bd_own_tile";
-pub const ENEMY_TILE: &str = "bd_enemy_tile";
-/// Ticks between two toggle presses (Marvin waits 800 ms).
-pub const STATUS_DELAY: u32 = 80;
+/// Marvin's 800 ms between toggle presses (ticks).
+pub const TOGGLE_DELAY: u32 = 80;
 
-/// The middle: team 0's `[Spawn]` centre, else the map's centre.
-pub fn middle_point(ctx: &ExecuteContext) -> Vector2f {
-    let (x, y) = sim::spawn::spawn_area(&ctx.world.arena, 0).map_or((512, 512), |(x, y, _)| (x, y));
-    v2(x as f32 + 0.5, y as f32 + 0.5)
-}
-
-/// `p` can reach the middle without warping (Marvin: region-connected to
-/// the centre spawn).
-pub fn in_middle(ctx: &mut ExecuteContext, p: Vector2f) -> bool {
-    let m = middle_point(ctx);
-    ctx.regions_connected(p, m)
-}
-
-/// Players in the duel (freq 0 or 1, in a ship).
-fn duelists(ctx: &ExecuteContext) -> Vec<ZPlayer> {
-    ctx.players()
-        .filter(|p| p.frequency <= 1 && p.ship < SPECTATOR)
-        .collect()
-}
-
-/// Our teammates (not us).
-pub fn teammates(ctx: &ExecuteContext) -> Vec<ZPlayer> {
-    let Some(me) = ctx.self_player() else {
-        return Vec::new();
-    };
-    duelists(ctx)
-        .into_iter()
-        .filter(|p| p.frequency == me.frequency && p.id != me.id)
-        .collect()
-}
-
-/// The other team's players.
-pub fn enemies(ctx: &ExecuteContext) -> Vec<ZPlayer> {
-    let Some(me) = ctx.self_player() else {
-        return Vec::new();
-    };
-    duelists(ctx)
-        .into_iter()
-        .filter(|p| p.frequency != me.frequency)
-        .collect()
-}
-
-/// Alive (not exploding or waiting to come back).
-pub fn alive(p: &ZPlayer) -> bool {
-    p.enter_delay <= 0.0
-}
-
-/// Marvin `SortBaseTeams`.
-pub struct SortTeamsNode;
-impl BehaviorNode for SortTeamsNode {
+/// `SortBaseTeams`.
+pub struct SortBaseTeamsNode(pub Shared);
+impl BehaviorNode for SortBaseTeamsNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let Some(me) = ctx.self_player() else {
             return Success;
         };
-        let team = teammates(ctx);
-        let foes = enemies(ctx);
-        let outside =
-            |ctx: &mut ExecuteContext, p: &ZPlayer| alive(p) && !in_middle(ctx, p.position);
-        let me_in = outside(ctx, &me);
-        let mates_in = team.iter().filter(|p| outside(ctx, p)).count();
-        let enemy_in = foes.iter().any(|p| outside(ctx, p));
-        ctx.bb.set(TEAM_IN_BASE, me_in || mates_in > 0);
-        ctx.bb.set(ENEMY_IN_BASE, enemy_in);
-        ctx.bb.set(LAST_IN_BASE, !team.is_empty() && mates_in == 0);
+        let (mut team, mut enemies) = (Vec::new(), Vec::new());
+        let (mut team_in, mut enemy_in, mut last) = (false, false, true);
+        let players: Vec<_> = ctx.players().filter(|p| p.ship < SPECTATOR).collect();
+        for p in players {
+            if p.frequency > 1 {
+                continue;
+            }
+            let center = in_center(ctx, p.position);
+            let valid = super::rays::valid(p.position.x, p.position.y);
+            if p.frequency == me.frequency {
+                team.push(p.id);
+                if !center && valid {
+                    team_in = true;
+                }
+                if !center && !p.is_respawning() && p.id != me.id {
+                    last = false;
+                }
+            } else {
+                enemies.push(p.id);
+                if !center && valid {
+                    enemy_in = true;
+                }
+            }
+        }
+        if team.len() <= 1 {
+            last = false;
+        }
+        let mut s = self.0.borrow_mut();
+        s.team = team;
+        s.enemies = enemies;
+        s.team_in_base = team_in;
+        s.enemy_in_base = enemy_in;
+        s.last_in_base = last;
         Success
     }
 }
 
-/// The match tells us the base: our tile and the enemy's.
-pub struct SetBaseNode;
-impl BehaviorNode for SetBaseNode {
+/// `DevaSetRegion`: the match tells us the base; our warp-in tile is the
+/// team guard point, theirs the enemy guard point.
+pub struct SetRegionNode(pub Shared);
+impl BehaviorNode for SetRegionNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let tiles = ctx.duel.and_then(|d| d.tiles);
+        let mut s = self.0.borrow_mut();
         match (tiles, ctx.self_player()) {
             (Some(t), Some(me)) if me.frequency <= 1 => {
                 let c = |(x, y): (i64, i64)| v2(x as f32 + 0.5, y as f32 + 0.5);
                 let f = me.frequency as usize;
-                ctx.bb.set(OWN_TILE, c(t[f]));
-                ctx.bb.set(ENEMY_TILE, c(t[1 - f]));
+                s.own_tile = Some(c(t[f]));
+                s.enemy_tile = Some(c(t[1 - f]));
             }
             _ => {
-                ctx.bb.erase(OWN_TILE);
-                ctx.bb.erase(ENEMY_TILE);
+                s.own_tile = None;
+                s.enemy_tile = None;
             }
         }
         Success
     }
 }
 
-/// Marvin `DevaToggleStatus` with its Devastation choices: X-radar on when
-/// the ship has it; multifire, stealth and cloak off. One press at a
-/// time, [`STATUS_DELAY`] ticks apart; `Failure` the tick it presses.
-#[derive(Default)]
-pub struct StatusNode {
-    next: u32,
-}
-impl BehaviorNode for StatusNode {
+/// `DevaToggleStatus` with Devastation's choices: multifire off, X-radar
+/// on, stealth and cloak off.
+pub struct ToggleStatusNode(pub Shared);
+impl BehaviorNode for ToggleStatusNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let Some(p) = ctx.world.players.get(ctx.me as usize) else {
             return Success;
         };
-        let s = &p.ship;
-        let has = |f: u8| s.capability & f != 0;
-        let on = |f: u8| s.status & f != 0;
-        let want_multi = s.multifire;
-        let want_x = has(flags::XRADAR) && !on(flags::XRADAR);
-        let want_stealth = has(flags::STEALTH) && on(flags::STEALTH);
-        let want_cloak = has(flags::CLOAK) && on(flags::CLOAK);
-        if !(want_multi || want_x || want_stealth || want_cloak) {
+        let sh = &p.ship;
+        let has = |f: u8| sh.capability & f != 0;
+        let on = |f: u8| sh.status & f != 0;
+        if sh.multifire {
+            ctx.bot.input.multifire = true;
+            return Failure;
+        }
+        let tick = ctx.tick();
+        let wants = [
+            (has(flags::XRADAR) && !on(flags::XRADAR), 0usize),
+            (has(flags::STEALTH) && on(flags::STEALTH), 1),
+            (has(flags::CLOAK) && on(flags::CLOAK), 2),
+        ];
+        for (want, i) in wants {
+            if !want {
+                continue;
+            }
+            let mut s = self.0.borrow_mut();
+            let ready = s.last_toggle[i].is_none_or(|t| tick.wrapping_sub(t) >= TOGGLE_DELAY);
+            if ready {
+                s.last_toggle[i] = Some(tick);
+                let input = &mut ctx.bot.input;
+                match i {
+                    0 => input.xradar = true,
+                    1 => input.stealth = true,
+                    _ => input.cloak = true,
+                }
+                return Failure;
+            }
             return Success;
         }
-        if ctx.tick() < self.next {
-            return Success;
-        }
-        self.next = ctx.tick() + STATUS_DELAY;
-        let i = &mut ctx.bot.input;
-        if want_multi {
-            i.multifire = true;
-        } else if want_x {
-            i.xradar = true;
-        } else if want_stealth {
-            i.stealth = true;
-        } else {
-            i.cloak = true;
-        }
-        Failure
+        ok(true)
     }
 }
 
@@ -154,115 +125,43 @@ impl BehaviorNode for StatusNode {
 mod tests {
     use super::*;
     use crate::baseduel::testkit::*;
-    use crate::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
-    use crate::zero::behavior::ExecuteResult;
-    use crate::zero::math::v2;
     use sim::settings::ShipKind::*;
 
-    const MID: (i64, i64) = (512, 512);
-    const IN_BASE: (i64, i64) = (120, 111);
-
     #[test]
-    fn sort_team_and_enemy_in_base() {
-        // 0: bot (freq 0, middle); 1: teammate in base; 2: enemy in base;
-        // 3: someone on freq 5 in the base (not in the duel).
+    fn sorts_teams_and_flags() {
         let w = world(&[
-            (Warbird, 0, MID),
-            (Warbird, 0, IN_BASE),
-            (Warbird, 1, (130, 111)),
-            (Warbird, 5, (140, 111)),
+            (Warbird, 0, (512, 512)),
+            (Spider, 0, (120, 111)),
+            (Warbird, 1, (512, 510)),
         ]);
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.with(&w, 0, playing(), |ctx| {
-            assert_eq!(SortTeamsNode.execute(ctx), ExecuteResult::Success);
-            assert_eq!(ctx.bb.value::<bool>(TEAM_IN_BASE), Some(true));
-            assert_eq!(ctx.bb.value::<bool>(ENEMY_IN_BASE), Some(true));
-            assert_eq!(
-                ctx.bb.value::<bool>(LAST_IN_BASE),
-                Some(false),
-                "bot is in the middle"
-            );
-            assert_eq!(teammates(ctx).iter().map(|p| p.id).collect::<Vec<_>>(), [1]);
-            assert_eq!(enemies(ctx).iter().map(|p| p.id).collect::<Vec<_>>(), [2]);
-        });
+        let mut b = Bot::new(0);
+        b.run(&w, 0, |ctx, s| SortBaseTeamsNode(s).execute(ctx));
+        let s = b.state.borrow();
+        assert_eq!(s.team, vec![0, 1]);
+        assert_eq!(s.enemies, vec![2]);
+        assert!(s.team_in_base && !s.enemy_in_base && !s.last_in_base);
     }
 
     #[test]
-    fn last_in_base_when_the_only_teammate_alive_outside_the_middle() {
-        let mut w = world(&[
-            (Warbird, 0, IN_BASE),
-            (Warbird, 0, (125, 111)),
-            (Warbird, 1, (140, 111)),
-        ]);
-        w.players[1].enter_delay = 300; // teammate dead
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.with(&w, 0, playing(), |ctx| {
-            SortTeamsNode.execute(ctx);
-            assert_eq!(ctx.bb.value::<bool>(LAST_IN_BASE), Some(true));
-        });
+    fn last_in_base_when_no_other_mate_out() {
+        let w = world(&[(Warbird, 0, (120, 111)), (Spider, 0, (512, 512))]);
+        let mut b = Bot::new(0);
+        b.run(&w, 0, |ctx, s| SortBaseTeamsNode(s).execute(ctx));
+        assert!(b.state.borrow().last_in_base);
+        // A team of one is never "last".
+        let w = world(&[(Warbird, 0, (120, 111))]);
+        let mut b = Bot::new(0);
+        b.run(&w, 0, |ctx, s| SortBaseTeamsNode(s).execute(ctx));
+        assert!(!b.state.borrow().last_in_base);
     }
 
     #[test]
-    fn last_in_base_false_for_team_of_one() {
-        let w = world(&[(Warbird, 0, IN_BASE), (Warbird, 1, (140, 111))]);
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.with(&w, 0, playing(), |ctx| {
-            SortTeamsNode.execute(ctx);
-            assert_eq!(ctx.bb.value::<bool>(LAST_IN_BASE), Some(false));
-        });
-    }
-
-    #[test]
-    fn set_base_uses_duel_tiles_per_freq() {
-        let w = world(&[(Warbird, 0, MID), (Warbird, 1, MID)]);
-        let mut b = Bot::new(ROLE_ANCHOR);
-        b.with(&w, 1, playing(), |ctx| {
-            assert_eq!(SetBaseNode.execute(ctx), ExecuteResult::Success);
-            assert_eq!(ctx.bb.value::<Vector2f>(OWN_TILE), Some(v2(148.5, 148.5)));
-            assert_eq!(ctx.bb.value::<Vector2f>(ENEMY_TILE), Some(v2(106.5, 111.5)));
-        });
-    }
-
-    #[test]
-    fn no_base_erases_tiles() {
-        let w = world(&[(Warbird, 0, MID)]);
-        let mut b = Bot::new(ROLE_ANCHOR);
-        b.with(&w, 0, playing(), |ctx| SetBaseNode.execute(ctx));
-        b.with(&w, 0, None, |ctx| {
-            assert_eq!(SetBaseNode.execute(ctx), ExecuteResult::Success);
-            assert!(!ctx.bb.has(OWN_TILE) && !ctx.bb.has(ENEMY_TILE));
-        });
-    }
-
-    #[test]
-    fn in_middle_by_region() {
-        let w = world(&[(Warbird, 0, MID)]);
-        let mut b = Bot::new(ROLE_ANCHOR);
-        b.with(&w, 0, playing(), |ctx| {
-            assert!(in_middle(ctx, v2(505.5, 510.5)));
-            assert!(!in_middle(ctx, v2(120.5, 111.5)));
-        });
-    }
-
-    #[test]
-    fn status_turns_xradar_on_once() {
-        let mut w = world(&[(Spider, 0, MID)]);
-        w.players[0].ship.capability |= sim::ship::flags::XRADAR;
-        w.players[0].ship.status &= !sim::ship::flags::XRADAR;
-        let mut b = Bot::new(ROLE_RUSHER);
-        let mut node = StatusNode::default();
-        let r = b.with(&w, 0, playing(), |ctx| node.execute(ctx));
-        assert_eq!(r, ExecuteResult::Failure, "pressed this tick");
-        assert!(b.bot.input.xradar);
-        for t in 1..STATUS_DELAY {
-            w.tick += 1;
-            b.bot.input = sim::ship::Input::NONE;
-            b.with(&w, 0, playing(), |ctx| node.execute(ctx));
-            assert!(!b.bot.input.xradar, "waits {STATUS_DELAY} ticks (t {t})");
-        }
-        w.players[0].ship.status |= sim::ship::flags::XRADAR;
-        w.tick += 1;
-        let r = b.with(&w, 0, playing(), |ctx| node.execute(ctx));
-        assert_eq!(r, ExecuteResult::Success, "on: nothing to do");
+    fn set_region_from_match() {
+        let w = world(&[(Warbird, 1, (512, 512))]);
+        let mut b = Bot::new(0);
+        b.run(&w, 0, |ctx, s| SetRegionNode(s).execute(ctx));
+        let s = b.state.borrow();
+        assert_eq!(s.own_tile, Some(v2(148.5, 148.5)));
+        assert_eq!(s.enemy_tile, Some(v2(106.5, 111.5)));
     }
 }

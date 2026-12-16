@@ -1,23 +1,27 @@
-//! A Base Duel bot's brain: its tree, blackboard and controls. Built like
-//! a zero bot's (zero's blackboard, steering, movement and energy guesses,
-//! used as they are), but a brain of its own.
+//! A Base Duel bot's brain, run as My-Marvin's `Bot::Update` runs it:
+//! steering cleared, the tree run, wall feelers when the next path point
+//! is near, then the steering turned into keys and the override cleared.
 
-use super::combat::{AIM_ERROR_KEY, NERF_KEY};
-use super::target::REACTION_KEY;
-use super::team::{in_middle, ENEMY_TILE};
-use super::{aim_error_radians, tree, ROLE_KEY};
+use super::steer::{MMe, Override};
+use super::{tree, Shared, State, NERF_KEY, ROLE_KEY};
 use crate::brain::MapCache;
 use crate::skill::Skill;
 use crate::zero::behavior::{Blackboard, BotController, ExecuteContext, Node};
 use crate::zero::math::Vector2f;
-use crate::zero::steering::{actuate, Me};
 use sim::rng::VieRng;
 use sim::ship::Input;
 use sim::world::World;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// `kNearbyTurn` and `kMaxAvoidDistance` (tiles).
+pub const NEARBY_TURN: f32 = 20.0;
+pub const MAX_AVOID_DISTANCE: f32 = 35.0;
 
 /// One Base Duel bot.
 pub struct BaseDuelBrain {
     tree: Node,
+    pub state: Shared,
     pub bb: Blackboard,
     pub bot: BotController,
     pub skill: Skill,
@@ -29,21 +33,21 @@ pub struct BaseDuelBrain {
     tagged: Option<Vector2f>,
 }
 
-/// The aim error is drawn again this often (ticks).
-pub const AIM_REROLL: u32 = 50;
 /// A bot on the same tile (±1) this long, alive in the base, is logged
 /// as stuck (ticks).
 pub const STUCK_TICKS: u32 = 1000;
 
 impl BaseDuelBrain {
-    /// A bot of `role` (`super::ROLE_ANCHOR` / `ROLE_RUSHER`).
+    /// A bot of `role` (`super::ROLE_ANCHOR` / `ROLE_RUSHER`); Easy is
+    /// Marvin's "Nerf" difficulty.
     pub fn new(role: i32, skill: Skill) -> Self {
         let mut bb = Blackboard::default();
         bb.set(ROLE_KEY, role);
         bb.set(NERF_KEY, skill == Skill::Easy);
-        bb.set(REACTION_KEY, skill.reaction_ticks());
+        let state: Shared = Rc::new(RefCell::new(State::default()));
         Self {
-            tree: tree(),
+            tree: tree(&state),
+            state,
             bb,
             bot: BotController::default(),
             skill,
@@ -54,8 +58,7 @@ impl BaseDuelBrain {
         }
     }
 
-    /// This tick's keys for player `me`: nothing while dead or gone; else
-    /// the tree runs and the steering becomes movement keys.
+    /// This tick's keys for player `me`: nothing while dead or gone.
     pub fn think(
         &mut self,
         world: &World,
@@ -65,28 +68,19 @@ impl BaseDuelBrain {
     ) -> Input {
         self.bot.last_input = self.bot.input;
         self.bot.input = Input::NONE;
-        self.bot.steering.reset();
         let Some(p) = world.players.get(me as usize) else {
             return Input::NONE;
         };
         if p.left || !p.in_game || p.spectating || p.is_dead() {
             self.was_alive = false;
-            self.bot.energy.update(world, rng);
             return Input::NONE;
         }
         if !self.was_alive {
             // A new life: the old path belongs to the old one.
             self.was_alive = true;
-            self.bot.mover.path.clear();
+            self.state.borrow_mut().path.clear();
         }
-        if let Some(m) = Me::read(world, me) {
-            self.bot.mover.observe(world, &m);
-        }
-        self.bot.energy.update(world, rng);
-        if world.tick.is_multiple_of(AIM_REROLL) || !self.bb.has(AIM_ERROR_KEY) {
-            let e = aim_error_radians(self.skill.aim_error(rng));
-            self.bb.set(AIM_ERROR_KEY, e);
-        }
+        self.state.borrow_mut().steer.reset();
         let duel = cache.duel;
         let mut ctx = ExecuteContext {
             bb: &mut self.bb,
@@ -101,10 +95,25 @@ impl BaseDuelBrain {
         };
         self.tree.execute(&mut ctx);
         let (stuck, tagged, logged) = (&mut self.stuck, &mut self.tagged, &mut self.stuck_logged);
-        log_events(&mut ctx, stuck, logged, tagged);
+        log_events(&mut ctx, &self.state, stuck, logged, tagged);
+        drop(ctx);
+        let map = crate::zero::map::ZMap::new(&world.map);
         let mut input = self.bot.input;
-        if let Some(m) = Me::read(world, me) {
-            actuate(&m, &self.bot.steering, &mut input);
+        if let Some(m) = MMe::read(world, me) {
+            let mut s = self.state.borrow_mut();
+            let near = s
+                .path
+                .first()
+                .is_some_and(|p| p.distance_sq(m.position) < NEARBY_TURN * NEARBY_TURN);
+            if near {
+                s.steer.avoid_walls(&m, map, MAX_AVOID_DISTANCE);
+            }
+            let keys = s.steer.steer(&m, 0.01, s.ov);
+            s.ov = Override::None;
+            input.forward |= keys.forward;
+            input.backward |= keys.backward;
+            input.left |= keys.left;
+            input.right |= keys.right;
         }
         self.bot.input = input;
         input
@@ -115,6 +124,7 @@ impl BaseDuelBrain {
 /// [`STUCK_TICKS`] in the base, and a bot touching the enemy tile.
 fn log_events(
     ctx: &mut ExecuteContext,
+    state: &Shared,
     stuck: &mut Option<((u16, u16), u32)>,
     logged: &mut bool,
     tagged: &mut Option<Vector2f>,
@@ -124,7 +134,7 @@ fn log_events(
     };
     let tile = (me.position.x as u16, me.position.y as u16);
     let tick = ctx.tick();
-    if in_middle(ctx, me.position) {
+    if super::in_center(ctx, me.position) {
         *stuck = None;
         *logged = false;
     } else {
@@ -143,7 +153,7 @@ fn log_events(
             }
         }
     }
-    let enemy_tile = ctx.bb.value::<Vector2f>(ENEMY_TILE);
+    let enemy_tile = state.borrow().enemy_tile;
     if let Some(t) = enemy_tile {
         if me.position.distance(t) <= 1.0 && *tagged != Some(t) {
             *tagged = Some(t);

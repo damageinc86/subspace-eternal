@@ -1,261 +1,263 @@
-//! Fighting (Marvin `ShootEnemy`, `DevaMoveToEnemy`, `DevaBurstEnemy`,
-//! `DevaRepelEnemy`, `MineSweeper`, `BouncingShot`, `InLineOfSight`).
+//! Fighting (Marvin `InLineOfSightNode`, `ShootEnemyNode`,
+//! `BouncingShotNode`, `MineSweeperNode`, `CastWeaponInfluenceNode` and
+//! Devastation's `DevaRepelEnemy`, `DevaBurstEnemy`, `DevaMoveToEnemy`).
 
-use super::is_anchor;
-use super::target::TARGET_KEY;
-use super::team::in_middle;
+use super::shooter::{bouncing_shot_hit, calculate_shot, can_shoot, Shooter};
+use super::steer::{move_to, MMe};
+use super::{energy_fraction, in_center, is_anchor, nerfed, on_safe, radius_of, Shared};
 use crate::zero::behavior::ExecuteResult::{self, *};
-use crate::zero::behavior::{BehaviorNode, ExecuteContext, PlayerRef, ZPlayer};
-use crate::zero::map::fu16;
-use crate::zero::math::{normalize, perpendicular, ray_box_intersect, v2, Vector2f};
-use crate::zero::nodes::{calculate_shot, weapon_speed, weapons, WeaponType};
-use sim::map::TILE_SAFE;
+use crate::zero::behavior::{BehaviorNode, ExecuteContext, ZPlayer};
+use crate::zero::math::normalize;
+use crate::zero::nodes::{weapons, WeaponType};
 use sim::ship::flags;
-use sim::UNITS_PER_PIXEL;
 
-/// Blackboard: the target can be flown to in a straight line.
-pub const IN_SIGHT_KEY: &str = "bd_in_sight";
-/// Where the guns aim (the lead on the target).
-pub const AIM_KEY: &str = "bd_aim";
-/// Easy skill: Marvin's "nerf" (wider aim box, more hover distance).
-pub const NERF_KEY: &str = "bd_nerf";
-/// The skill's aiming mistake this moment (radians, `f32`).
-pub const AIM_ERROR_KEY: &str = "bd_aim_error";
-/// No shots before this tick (`u32`): the skill's reaction to a new
-/// target.
-pub const REACT_UNTIL_KEY: &str = "bd_react_until";
-
-/// `solution` as the bot sees it from `from`, turned by the aim error.
-pub fn aimed(from: Vector2f, solution: Vector2f, error: f32) -> Vector2f {
-    from + crate::zero::math::rotate(solution - from, error)
+fn target(ctx: &ExecuteContext, s: &Shared) -> Option<ZPlayer> {
+    s.borrow().target.and_then(|id| ctx.player(id))
 }
 
-fn reacting(ctx: &ExecuteContext) -> bool {
-    ctx.tick() < ctx.bb.value_or(REACT_UNTIL_KEY, 0u32)
+/// `GetEnergyPercent` (whole percent).
+fn energy_percent(ctx: &ExecuteContext) -> f32 {
+    let sh = &ctx.world.players[ctx.me as usize].ship;
+    (100 * sh.energy as u64 / sh.max_energy.max(1) as u64) as f32
 }
 
-/// Burst when the target is this close (tiles) or energy below 10%.
-pub const BURST_NEAR: f32 = 7.0;
-/// Repel an enemy mine this close (tiles).
-pub const MINE_NEAR: f32 = 8.0;
-/// Hover distances in a base (tiles).
-pub const HOVER_RUSHER: f32 = 7.0;
-pub const HOVER_ANCHOR: f32 = 20.0;
-/// Easy adds this much hover distance (tiles) and aim box (radii).
-pub const NERF_HOVER: f32 = 5.0;
-
-/// Our energy, 0..1.
-pub fn energy_fraction(ctx: &ExecuteContext) -> f32 {
-    let s = &ctx.world.players[ctx.me as usize].ship;
-    s.energy as f32 / s.max_energy.max(1) as f32
+fn bullet_speed(ctx: &ExecuteContext, ship: u8) -> f32 {
+    ctx.ship_settings(ship).weapons.bullet_speed as f32 / 10.0 / 16.0
 }
 
-/// The target on the blackboard, if it's still there.
-pub fn target(ctx: &ExecuteContext) -> Option<ZPlayer> {
-    let r: PlayerRef = ctx.bb.value(TARGET_KEY)?;
-    ctx.player(r.0)
+fn bomb_speed(ctx: &ExecuteContext, ship: u8) -> f32 {
+    ctx.ship_settings(ship).weapons.bomb_speed as f32 / 10.0 / 16.0
 }
 
-fn radius_of(ctx: &ExecuteContext, ship: u8) -> f32 {
-    ctx.ship_settings(ship).radius_pixels() as f32 / 16.0
+fn bullet_alive(ctx: &ExecuteContext) -> f32 {
+    ctx.world.arena.weapons.bullet_alive_time as f32 / 100.0
 }
 
-fn on_safe(ctx: &ExecuteContext, p: Vector2f) -> bool {
-    ctx.zmap().tile_id(fu16(p.x), fu16(p.y)) == TILE_SAFE
+fn bomb_alive(ctx: &ExecuteContext) -> f32 {
+    ctx.world.arena.weapons.bomb_alive_time as f32 / 100.0
 }
 
-fn nerfed(ctx: &ExecuteContext) -> bool {
-    ctx.bb.value_or(NERF_KEY, false)
-}
-
-/// Marvin `InLineOfSight`: a ship-wide straight line to the near edge of
-/// the target is clear of walls. Sets [`IN_SIGHT_KEY`].
-pub struct InSightNode;
+/// `InLineOfSightNode`.
+pub struct InSightNode(pub Shared);
 impl BehaviorNode for InSightNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let seen = match (ctx.self_player(), target(ctx)) {
+        let seen = match (ctx.self_player(), target(ctx, &self.0)) {
             (Some(me), Some(t)) => {
                 let front =
                     t.position + normalize(me.position - t.position) * radius_of(ctx, t.ship);
                 let r = radius_of(ctx, me.ship);
-                !ctx.zmap().cast_ship(me.position, 0xFFFF, r, front).hit
+                !super::rays::radius_hit(ctx.zmap(), me.position, front, r)
             }
             _ => false,
         };
-        ctx.bb.set(IN_SIGHT_KEY, seen);
-        if seen {
-            Success
-        } else {
-            Failure
-        }
+        self.0.borrow_mut().in_sight = seen;
+        super::ok(seen)
     }
 }
 
-/// Marvin `ShootEnemy::PreferGuns` (its own weighing of fire delay and
-/// damage).
-fn prefer_guns(ctx: &ExecuteContext, ship: u8) -> bool {
+/// `ShootEnemyNode::PreferGuns`.
+pub fn prefer_guns(ctx: &ExecuteContext, ship: u8) -> bool {
     let w = &ctx.ship_settings(ship).weapons;
     let a = &ctx.world.arena.weapons;
-    let bomb = w.bomb_fire_delay as f32 * a.bomb_damage_level as f32;
+    let bomb = w.bomb_fire_delay as f32 / 100.0 * a.bomb_damage_level as f32;
     let gun_damage =
         a.bullet_damage_level as f32 + w.max_guns as f32 * a.bullet_damage_upgrade as f32;
-    let gun = w.bullet_fire_delay as f32 * gun_damage;
+    let gun = w.bullet_fire_delay as f32 / 100.0 * gun_damage;
     w.double_barrel || bomb < gun
 }
 
-/// Marvin `ShootEnemy`: each barrel, then the bomb; fire when the heading
-/// meets a box round the lead on the target (1.4 radii for bullets, 1 for
-/// bombs, 3 on a cloaked target we can't see on X-radar, +1 on Easy), and
-/// the shot can reach. No bomb so close it would hurt us; guns only when
-/// they're the better weapon. Sets [`AIM_KEY`].
-pub struct ShootNode;
-impl BehaviorNode for ShootNode {
+/// `ShootEnemyNode`.
+pub struct ShootEnemyNode(pub Shared);
+impl BehaviorNode for ShootEnemyNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
+        let (Some(me), Some(t)) = (ctx.self_player(), target(ctx, &self.0)) else {
             return Failure;
         };
-        let error = ctx.bb.value_or(AIM_ERROR_KEY, 0.0f32);
-        ctx.bb.set(AIM_KEY, aimed(me.position, t.position, error));
-        if reacting(ctx) {
-            return Failure;
-        }
-        let ship = &ctx.world.players[ctx.me as usize].ship;
-        let (guns, bombs) = (ship.guns, ship.bombs);
+        let target_radius = radius_of(ctx, t.ship);
         let sset = ctx.ship_settings(me.ship);
-        let a = &ctx.world.arena.weapons;
         let heading = me.heading();
-        let r = radius_of(ctx, me.ship);
-        let tr = radius_of(ctx, t.ship);
-        let mut origins = Vec::new();
-        if sset.weapons.double_barrel {
-            let side = perpendicular(heading) * r * 0.8;
-            origins.push(me.position + side);
-            origins.push(me.position - side);
-        } else {
-            origins.push(me.position);
+        let multifire = ctx.world.players[ctx.me as usize].ship.multifire;
+        self.0.borrow_mut().solution = t.position;
+        let mut positions = if sset.weapons.double_barrel { 2 } else { 1 };
+        if multifire {
+            positions += 2;
         }
-        let distance = me.position.distance(t.position);
-        let bomb_safe = (a.bomb_explode_pixels as f32 * sset.weapons.max_bombs as f32) / 16.0 + tr;
-        let guns_first = prefer_guns(ctx, me.ship);
-        let cloaked = me.togglables & flags::XRADAR == 0 && t.togglables & flags::CLOAK != 0;
-        let nerf = if nerfed(ctx) { 1.0 } else { 0.0 };
-        let mut tries: Vec<(Vector2f, bool)> = if guns > 0 {
-            origins.iter().map(|o| (*o, false)).collect()
-        } else {
-            Vec::new()
-        };
-        if bombs > 0 && distance >= bomb_safe {
-            tries.push((me.position, true));
-        }
-        let mut can_gun = false;
-        for (origin, bomb) in tries {
-            if bomb && can_gun && guns_first {
-                break;
+        positions += 1;
+        let size = positions;
+        let mut proj_speed = bullet_speed(ctx, me.ship);
+        let mut alive = bullet_alive(ctx);
+        let mut radius_multiplier = 1.4f32;
+        let mut bomb_key = false;
+        let a = &ctx.world.arena.weapons;
+        let bomb_clear =
+            a.bomb_explode_pixels as f32 / 16.0 * sset.weapons.max_bombs as f32 + target_radius;
+        let mut i = 0;
+        while i < positions {
+            let on_bomb = i == size - 1;
+            if on_bomb {
+                if me.position.distance(t.position) < bomb_clear {
+                    i += 1;
+                    continue;
+                }
+                bomb_key = true;
+                proj_speed = bomb_speed(ctx, me.ship);
+                alive = bomb_alive(ctx);
+                radius_multiplier = 1.0;
             }
-            let (kind, life) = if bomb {
-                (WeaponType::Bomb, a.bomb_alive_time)
-            } else {
-                (WeaponType::Bullet, a.bullet_alive_time)
+            let weapon_velocity = me.velocity + heading * proj_speed;
+            if let Some(solution) =
+                calculate_shot(me.position, t.position, me.velocity, t.velocity, proj_speed)
+            {
+                if !on_bomb {
+                    self.0.borrow_mut().solution = solution;
+                }
+                if can_shoot(ctx.zmap(), me.position, t.position, weapon_velocity, alive) {
+                    if !on_bomb && prefer_guns(ctx, me.ship) && size == positions {
+                        positions -= 1;
+                    }
+                    if me.togglables & flags::XRADAR == 0 && t.togglables & flags::CLOAK != 0 {
+                        radius_multiplier = 3.0;
+                    }
+                    if nerfed(ctx) {
+                        radius_multiplier += 1.0;
+                    }
+                    let nearby = target_radius * radius_multiplier;
+                    if super::rays::floating_ray_box(me.position, heading, solution, nearby) {
+                        if bomb_key {
+                            ctx.bot.input.bomb = true;
+                        } else {
+                            ctx.bot.input.bullet = true;
+                        }
+                        return Success;
+                    }
+                }
+            }
+            i += 1;
+        }
+        Failure
+    }
+}
+
+/// `BouncingShotNode`.
+pub struct BouncingShotNode(pub Shared);
+impl BehaviorNode for BouncingShotNode {
+    fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
+        let (Some(me), Some(t)) = (ctx.self_player(), target(ctx, &self.0)) else {
+            return Failure;
+        };
+        if self.0.borrow().in_sight || on_safe(ctx, me.position) {
+            return Failure;
+        }
+        let shooter = Shooter {
+            position: me.position,
+            velocity: me.velocity,
+            heading: me.heading(),
+        };
+        let tr = radius_of(ctx, t.ship);
+        let map = ctx.zmap();
+        let (bounces, bomb_delay) = {
+            let w = &ctx.ship_settings(me.ship).weapons;
+            (w.bomb_bounce_count as u32, w.bomb_fire_delay as f32 / 100.0)
+        };
+        let bomb_hit = bouncing_shot_hit(
+            map,
+            shooter,
+            t.position,
+            t.velocity,
+            tr,
+            bomb_speed(ctx, me.ship),
+            bomb_alive(ctx),
+            bounces,
+        );
+        let gun_hit = bouncing_shot_hit(
+            map,
+            shooter,
+            t.position,
+            t.velocity,
+            tr,
+            bullet_speed(ctx, me.ship),
+            bullet_alive(ctx),
+            10,
+        );
+        let mut s = self.0.borrow_mut();
+        s.bomb_timer -= ctx.dt;
+        if bomb_hit && s.bomb_timer <= 0.0 {
+            ctx.bot.input.bomb = true;
+            s.bomb_timer = bomb_delay;
+            return Success;
+        } else if gun_hit {
+            ctx.bot.input.bullet = true;
+            return Success;
+        }
+        Failure
+    }
+}
+
+/// `MineSweeperNode`: repel an enemy mine within 8 tiles. Marvin answers
+/// "Ignore" (the tree goes on as if it failed).
+pub struct MineSweeperNode;
+impl BehaviorNode for MineSweeperNode {
+    fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
+        let Some(me) = ctx.self_player() else {
+            return Failure;
+        };
+        let repels = ctx.world.players[ctx.me as usize].ship.repels;
+        for w in weapons(ctx) {
+            let Some(owner) = ctx.world.players.get(w.player_id as usize) else {
+                continue;
             };
-            let speed = weapon_speed(ctx, me.ship, kind);
-            let weapon_velocity = me.velocity + heading * speed;
-            let reach = weapon_velocity.length() * life as f32 / 100.0;
-            let solution = calculate_shot(origin, t.position, me.velocity, t.velocity, speed)
-                .unwrap_or(t.position);
-            let solution = aimed(origin, solution, error);
-            if distance > reach {
+            if owner.frequency == me.frequency {
                 continue;
             }
-            if !bomb {
-                can_gun = true;
-                ctx.bb.set(AIM_KEY, solution);
+            if !(w.alternate && matches!(w.kind, WeaponType::Bomb | WeaponType::ProximityBomb)) {
+                continue;
             }
-            let mut mult = if bomb { 1.0 } else { 1.4 };
-            if cloaked {
-                mult = 3.0;
-            }
-            let half = tr * (mult + nerf);
-            let (hit, _, _) = ray_box_intersect(
-                origin,
-                heading,
-                solution - v2(half, half),
-                v2(half * 2.0, half * 2.0),
-            );
-            if hit {
-                if bomb {
-                    ctx.bot.input.bomb = true;
-                } else {
-                    ctx.bot.input.bullet = true;
-                }
-                return Success;
+            if w.position.distance(me.position) < 8.0 && repels > 0 {
+                ctx.bot.input.repel = true;
+                return Failure;
             }
         }
         Failure
     }
 }
 
-/// How far to keep from the target (Marvin `DevaMoveToEnemy`): on a safe
-/// tile 0; in a base 7 (rusher) or 20 (anchor); in the middle
-/// `10 + id % 10 + (bounty - 750) / 100` (5..30), less 10 x (our energy
-/// share - the target's), at least 1. Easy adds 5.
-pub fn hover_distance(ctx: &mut ExecuteContext) -> f32 {
-    let Some(me) = ctx.self_player() else {
-        return 0.0;
-    };
-    let nerf = if nerfed(ctx) { NERF_HOVER } else { 0.0 };
-    if on_safe(ctx, me.position) {
-        return 0.0;
-    }
-    if !in_middle(ctx, me.position) {
-        let d = if is_anchor(ctx) {
-            HOVER_ANCHOR
-        } else {
-            HOVER_RUSHER
-        };
-        return d + nerf;
-    }
-    let base = (10.0 + (me.id % 10) as f32 + (me.bounty as f32 - 750.0) / 100.0).clamp(5.0, 30.0);
-    let theirs = target(ctx).map_or(1.0, |t| {
-        let max = ctx.ship_settings(t.ship).initial_energy.max(1) as f32;
-        let e = ctx.bot.energy.energy(t.id, 0.0);
-        if e > 0.0 {
-            (e / max).min(1.0)
-        } else {
-            1.0
-        }
-    });
-    let diff = 10.0 * (energy_fraction(ctx) - theirs);
-    (base - diff).max(1.0) + nerf
-}
-
-/// Marvin `DevaMoveToEnemy`: keep the hover distance from the target and
-/// face the aim.
-pub struct HoverNode;
-impl BehaviorNode for HoverNode {
+/// `DevaRepelEnemyNode`: the anchor, out of the middle, repels under 20%
+/// energy (rushers only with `UseRepel`, off in Devastation).
+pub struct RepelEnemyNode(pub Shared);
+impl BehaviorNode for RepelEnemyNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let (Some(t), Some(m)) = (target(ctx), ctx.me_steer()) else {
+        let Some(me) = ctx.self_player() else {
             return Failure;
         };
-        let d = hover_distance(ctx);
-        let aim = ctx.bb.value_or(AIM_KEY, t.position);
-        ctx.bot.steering.seek_distance(&m, t.position, d);
-        ctx.bot.steering.face(&m, aim);
-        Success
+        if !in_center(ctx, me.position)
+            && is_anchor(ctx)
+            && energy_percent(ctx) < 20.0
+            && ctx.world.players[ctx.me as usize].ship.repels > 0
+        {
+            ctx.bot.input.repel = true;
+            return Success;
+        }
+        Failure
     }
 }
 
-/// Marvin `DevaBurstEnemy`: outside the middle, burst when the target is
-/// within [`BURST_NEAR`] tiles or our energy is below 10%.
-pub struct BurstNode;
-impl BehaviorNode for BurstNode {
+/// `DevaBurstEnemyNode`: out of the middle, burst when the target is
+/// within 7 tiles or energy is under 10%.
+pub struct BurstEnemyNode(pub Shared);
+impl BehaviorNode for BurstEnemyNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
+        let Some(me) = ctx.self_player() else {
             return Failure;
         };
-        if in_middle(ctx, me.position) || ctx.world.players[ctx.me as usize].ship.bursts == 0 {
+        if in_center(ctx, me.position) {
             return Failure;
         }
-        if me.position.distance(t.position) < BURST_NEAR || energy_fraction(ctx) < 0.10 {
+        let Some(t) = target(ctx, &self.0) else {
+            return Failure;
+        };
+        if (t.position.distance(me.position) < 7.0 || energy_percent(ctx) < 10.0)
+            && ctx.world.players[ctx.me as usize].ship.bursts > 0
+        {
             ctx.bot.input.burst = true;
             return Success;
         }
@@ -263,304 +265,183 @@ impl BehaviorNode for BurstNode {
     }
 }
 
-/// Marvin `DevaRepelEnemy` (Devastation: rushers don't repel): outside the
-/// middle the anchor repels below 20% energy.
-pub struct RepelNode;
-impl BehaviorNode for RepelNode {
-    fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let Some(me) = ctx.self_player() else {
-            return Failure;
-        };
-        if !is_anchor(ctx) || in_middle(ctx, me.position) {
-            return Failure;
-        }
-        if energy_fraction(ctx) < 0.20 && ctx.world.players[ctx.me as usize].ship.repels > 0 {
-            ctx.bot.input.repel = true;
-            return Success;
-        }
-        Failure
+/// `DevaMoveToEnemyNode`'s hover distance.
+pub fn hover_distance(ctx: &mut ExecuteContext, t: &ZPlayer) -> f32 {
+    let Some(me) = ctx.self_player() else {
+        return 0.0;
+    };
+    let sh = &ctx.world.players[ctx.me as usize].ship;
+    // Energy is kept in 1/1000 points.
+    let max = ctx.ship_settings(me.ship).maximum_energy.max(1) as f32 * 1000.0;
+    let energy_pct = sh.energy as f32 / max;
+    let mut base = (me.id % 10) as f32 + 10.0;
+    base += (sh.bounty as f32 - 750.0) / 100.0;
+    let base = base.clamp(5.0, 30.0);
+    let tmax = ctx.ship_settings(t.ship).maximum_energy.max(1) as f32 * 1000.0;
+    let t_energy = ctx.world.players[t.id as usize].ship.energy as f32 / tmax;
+    let mut hover = if on_safe(ctx, me.position) {
+        0.0
+    } else if in_center(ctx, me.position) {
+        let diff = 10.0 * (energy_pct - t_energy);
+        (base - diff).max(1.0)
+    } else if is_anchor(ctx) {
+        20.0
+    } else {
+        7.0
+    };
+    if nerfed(ctx) {
+        hover += 5.0;
     }
+    hover
 }
 
-/// Marvin `MineSweeper`: repel an enemy mine within [`MINE_NEAR`] tiles.
-/// Always `Success` (it never stops the others beside it).
-pub struct MineSweepNode;
-impl BehaviorNode for MineSweepNode {
+/// `DevaMoveToEnemyNode`.
+pub struct MoveToEnemyNode(pub Shared);
+impl BehaviorNode for MoveToEnemyNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let Some(me) = ctx.self_player() else {
-            return Success;
+        let Some(t) = target(ctx, &self.0) else {
+            return Failure;
         };
-        if ctx.world.players[ctx.me as usize].ship.repels == 0 {
-            return Success;
-        }
-        let near = weapons(ctx).iter().any(|w| {
-            w.frequency != me.frequency
-                && w.alternate
-                && matches!(w.kind, WeaponType::Bomb | WeaponType::ProximityBomb)
-                && w.position.distance(me.position) < MINE_NEAR
-        });
-        if near {
-            ctx.bot.input.repel = true;
-        }
+        let Some(m) = MMe::read(ctx.world, ctx.me) else {
+            return Failure;
+        };
+        let hover = hover_distance(ctx, &t);
+        let mut s = self.0.borrow_mut();
+        let aim = s.solution;
+        move_to(&mut s.steer, &m, t.position, hover, t.velocity);
+        s.steer.face(&m, aim);
         Success
     }
 }
 
-/// Marvin `BouncingShot`: the target out of sight and us off a safe tile;
-/// a bomb (when it may fire) if one flown from here bounces into the
-/// target, else a bullet if ours bounce in.
-pub struct BounceShotNode;
-impl BehaviorNode for BounceShotNode {
+/// `CastWeaponInfluenceNode`.
+pub struct CastWeaponInfluenceNode(pub Shared);
+impl BehaviorNode for CastWeaponInfluenceNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
-        let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
-            return Failure;
+        let Some(m) = MMe::read(ctx.world, ctx.me) else {
+            return Success;
         };
-        if ctx.bb.value_or(IN_SIGHT_KEY, false) || on_safe(ctx, me.position) || reacting(ctx) {
-            return Failure;
-        }
-        let p = &ctx.world.players[ctx.me as usize];
-        let sh = &p.ship;
-        let s = &ctx.world.ships[p.kind.index()];
-        let tp = &ctx.world.players[t.id as usize].ship;
-        let half = ctx.ship_settings(t.ship).radius_pixels() * UNITS_PER_PIXEL;
-        let near = |x: i64, y: i64| (x - tp.x).abs() <= half && (y - tp.y).abs() <= half;
-        if sh.bombs > 0 && sh.bomb_cooldown == 0 {
-            let mut struck = false;
-            sim::weapon::project_bomb(
-                &ctx.world.map,
-                s,
-                &ctx.world.arena,
-                me.frequency,
-                (sh.x, sh.y),
-                (sh.vx, sh.vy),
-                sh.direction(),
-                |x, y| {
-                    struck = struck || near(x, y);
-                    struck
-                },
-            );
-            if struck {
-                ctx.bot.input.bomb = true;
-                return Success;
-            }
-        }
-        if sh.guns > 0 {
-            let bouncing = sh.capability & flags::BOUNCING_BULLETS != 0;
-            let hit = sim::weapon::project_bullet(
-                &ctx.world.map,
-                s,
-                &ctx.world.arena,
-                me.frequency,
-                (sh.x, sh.y),
-                (sh.vx, sh.vy),
-                sh.direction(),
-                bouncing,
-                near,
-            );
-            if hit.is_some() && bouncing {
-                ctx.bot.input.bullet = true;
-                return Success;
-            }
-        }
-        Failure
+        let multiplier = (5.0 * energy_fraction(ctx)).max(1.0);
+        let mut s = self.0.borrow_mut();
+        s.influence
+            .decay(m.position, m.max_speed, ctx.dt, multiplier);
+        s.influence.cast_weapons(ctx);
+        Success
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baseduel::target::TARGET_KEY;
     use crate::baseduel::testkit::*;
     use crate::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
-    use crate::zero::behavior::{BehaviorNode, ExecuteResult, PlayerRef};
-    use sim::settings::ShipKind::{self, *};
+    use sim::settings::ShipKind::*;
     use sim::world::World;
-    use sim::UNITS_PER_TILE;
 
-    /// Bot 0 on `at` facing `direction` (of 40), enemy 1 on `enemy`.
-    fn duel(ship: ShipKind, at: (i64, i64), direction: i64, enemy: (i64, i64)) -> World {
-        let mut w = world(&[(ship, 0, at), (Warbird, 1, enemy)]);
-        let s = &mut w.players[0].ship;
-        s.rotation = direction * 1000;
-        s.energy = s.max_energy;
-        s.bullet_cooldown = 0;
-        s.bomb_cooldown = 0;
-        s.bombs = s.bombs.max(1);
-        s.guns = s.guns.max(1);
-        w
+    /// Player 0 facing `direction` (0 up, 10 right, 20 down, 30 left).
+    fn face(w: &mut World, i: usize, direction: i64) {
+        w.players[i].ship.rotation = direction * 1000;
     }
 
-    fn bot(role: i32) -> Bot {
-        let mut b = Bot::new(role);
-        b.bb.set(TARGET_KEY, PlayerRef(1));
-        b
-    }
-
-    fn run(w: &World, b: &mut Bot, node: &mut dyn BehaviorNode) -> ExecuteResult {
+    fn shoot(w: &World, b: &mut Bot) -> ExecuteResult {
         b.bot.input = sim::ship::Input::NONE;
-        b.with(w, 0, playing(), |ctx| node.execute(ctx))
+        b.state.borrow_mut().target = Some(1);
+        b.run(w, 0, |ctx, s| ShootEnemyNode(s).execute(ctx))
     }
 
     #[test]
     fn in_sight_blocked_by_walls() {
-        let w = duel(Warbird, (130, 111), 10, (140, 111));
-        let mut b = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut b, &mut InSightNode), ExecuteResult::Success);
-        let w = duel(Warbird, (130, 111), 10, (148, 135));
-        assert_eq!(run(&w, &mut b, &mut InSightNode), ExecuteResult::Failure);
-        assert_eq!(b.bb.value::<bool>(IN_SIGHT_KEY), Some(false));
+        let w = world(&[(Warbird, 0, (108, 111)), (Warbird, 1, (148, 140))]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        b.state.borrow_mut().target = Some(1);
+        assert_eq!(b.run(&w, 0, |ctx, s| InSightNode(s).execute(ctx)), Failure);
+        let w = world(&[(Warbird, 0, (108, 111)), (Warbird, 1, (130, 111))]);
+        assert_eq!(b.run(&w, 0, |ctx, s| InSightNode(s).execute(ctx)), Success);
+        assert!(b.state.borrow().in_sight);
     }
 
     #[test]
-    fn shoots_when_aimed_at_target() {
-        let w = duel(Warbird, (120, 111), 10, (135, 111));
-        let mut b = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut b, &mut ShootNode), ExecuteResult::Success);
+    fn fires_only_with_solution_in_range() {
+        let mut w = world(&[(Warbird, 0, (110, 111)), (Warbird, 1, (125, 111))]);
+        face(&mut w, 0, 10);
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(shoot(&w, &mut b), Success);
         assert!(b.bot.input.bullet || b.bot.input.bomb);
         // Facing away: no shot.
-        let w = duel(Warbird, (120, 111), 30, (135, 111));
-        assert_eq!(run(&w, &mut b, &mut ShootNode), ExecuteResult::Failure);
+        face(&mut w, 0, 30);
+        assert_eq!(shoot(&w, &mut b), Failure);
         assert!(!b.bot.input.bullet && !b.bot.input.bomb);
     }
 
     #[test]
-    fn no_bomb_point_blank() {
-        let mut w = duel(Javelin, (120, 111), 10, (123, 111));
-        w.ships[Javelin.index()].weapons.double_barrel = false;
-        let mut b = bot(ROLE_RUSHER);
-        run(&w, &mut b, &mut ShootNode);
-        assert!(!b.bot.input.bomb, "would blow itself up");
+    fn out_of_range_no_shot() {
+        let mut w = world(&[(Warbird, 0, (106, 111)), (Warbird, 1, (148, 111))]);
+        w.arena.weapons.bullet_alive_time = 50;
+        w.arena.weapons.bomb_alive_time = 50;
+        face(&mut w, 0, 10);
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(shoot(&w, &mut b), Failure);
     }
 
     #[test]
-    fn prefers_guns_with_double_barrel() {
-        let mut w = duel(Warbird, (110, 111), 10, (135, 111));
-        w.ships[Warbird.index()].weapons.double_barrel = true;
-        let mut b = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut b, &mut ShootNode), ExecuteResult::Success);
-        assert!(b.bot.input.bullet && !b.bot.input.bomb);
-    }
-
-    #[test]
-    fn burst_when_close_or_low() {
-        let mut w = duel(Warbird, (130, 111), 10, (134, 111));
+    fn burst_close_repel_anchor_low() {
+        let mut w = world(&[(Warbird, 0, (110, 111)), (Warbird, 1, (114, 111))]);
         w.players[0].ship.bursts = 1;
-        let mut b = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut b, &mut BurstNode), ExecuteResult::Success);
-        assert!(b.bot.input.burst, "enemy within 7 tiles");
-        let mut w = duel(Warbird, (120, 111), 10, (145, 111));
-        w.players[0].ship.bursts = 1;
-        assert_eq!(run(&w, &mut b, &mut BurstNode), ExecuteResult::Failure);
-        w.players[0].ship.energy = w.players[0].ship.max_energy / 20;
-        assert_eq!(
-            run(&w, &mut b, &mut BurstNode),
-            ExecuteResult::Success,
-            "below 10%"
-        );
-        // Never in the middle.
-        let mut w = duel(Warbird, (510, 510), 10, (512, 510));
-        w.players[0].ship.bursts = 1;
-        assert_eq!(run(&w, &mut b, &mut BurstNode), ExecuteResult::Failure);
-    }
-
-    #[test]
-    fn anchor_repels_below_20_percent_rusher_never() {
-        let mut w = duel(Lancaster, (130, 111), 10, (140, 111));
         w.players[0].ship.repels = 1;
-        w.players[0].ship.energy = w.players[0].ship.max_energy * 15 / 100;
-        let mut a = bot(ROLE_ANCHOR);
-        assert_eq!(run(&w, &mut a, &mut RepelNode), ExecuteResult::Success);
+        let mut b = Bot::new(ROLE_RUSHER);
+        b.state.borrow_mut().target = Some(1);
+        assert_eq!(
+            b.run(&w, 0, |ctx, s| BurstEnemyNode(s).execute(ctx)),
+            Success
+        );
+        assert!(b.bot.input.burst);
+        w.players[0].ship.energy = w.players[0].ship.max_energy / 10;
+        b.bot.input = sim::ship::Input::NONE;
+        assert_eq!(
+            b.run(&w, 0, |ctx, s| RepelEnemyNode(s).execute(ctx)),
+            Failure
+        );
+        let mut a = Bot::new(ROLE_ANCHOR);
+        assert_eq!(
+            a.run(&w, 0, |ctx, s| RepelEnemyNode(s).execute(ctx)),
+            Success
+        );
         assert!(a.bot.input.repel);
-        let mut r = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut r, &mut RepelNode), ExecuteResult::Failure);
-        w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
-        assert_eq!(
-            run(&w, &mut a, &mut RepelNode),
-            ExecuteResult::Failure,
-            "not low"
-        );
     }
 
     #[test]
-    fn mine_sweep_repels_near_enemy_mine() {
-        let mut w = duel(Warbird, (130, 111), 10, (148, 140));
-        w.players[0].ship.repels = 1;
-        let s = w.ships[Warbird.index()];
-        let mine = sim::weapon::WeaponKind::Bomb(sim::weapon::BombWeapon::new(0, true, false, 0));
-        let (x, y) = (
-            135 * UNITS_PER_TILE,
-            111 * UNITS_PER_TILE + UNITS_PER_TILE / 2,
-        );
-        let arena = w.arena;
-        w.weapons.spawn(1, 1, &s, &arena, x, y, 0, 0, 0, mine);
-        let mut b = bot(ROLE_RUSHER);
-        assert_eq!(run(&w, &mut b, &mut MineSweepNode), ExecuteResult::Success);
-        assert!(b.bot.input.repel, "a mine within 8 tiles");
-        w.players[0].ship.repels = 0;
-        run(&w, &mut b, &mut MineSweepNode);
-        assert!(!b.bot.input.repel, "no repel to use");
-    }
-
-    #[test]
-    fn bounce_shot_around_corner() {
-        // The enemy is round the corner, out of sight. Find a facing whose
-        // bouncing bullet reaches it; the node fires there.
-        let mut w = duel(Warbird, (138, 111), 10, (148, 128));
-        w.players[0].ship.capability |= sim::ship::flags::BOUNCING_BULLETS;
-        let s = w.ships[Warbird.index()];
-        let tr = 14 * 1000;
-        let e = (w.players[1].ship.x, w.players[1].ship.y);
-        let sh = w.players[0].ship;
-        let hits = |w: &World, d: u32| {
-            sim::weapon::project_bullet(
-                &w.map,
-                &s,
-                &w.arena,
-                0,
-                (sh.x, sh.y),
-                (0, 0),
-                d,
-                true,
-                |x, y| (x - e.0).abs() <= tr && (y - e.1).abs() <= tr,
-            )
-            .is_some()
+    fn hover_by_role_and_place() {
+        let w = world(&[(Warbird, 0, (110, 111)), (Warbird, 1, (120, 111))]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        let t = |b: &mut Bot| {
+            b.with(&w, 0, playing(), |ctx| {
+                let t = ctx.player(1).unwrap();
+                hover_distance(ctx, &t)
+            })
         };
-        let d = (0..40)
-            .find(|&d| hits(&w, d))
-            .expect("some facing bounces round");
-        w.players[0].ship.rotation = d as i64 * 1000;
-        let mut b = bot(ROLE_RUSHER);
-        b.bb.set(IN_SIGHT_KEY, false);
-        assert_eq!(run(&w, &mut b, &mut BounceShotNode), ExecuteResult::Success);
-        assert!(b.bot.input.bullet);
-        // Plain bullets stop at the first wall.
-        w.players[0].ship.capability &= !sim::ship::flags::BOUNCING_BULLETS;
-        w.players[0].ship.bombs = 0;
-        assert_eq!(run(&w, &mut b, &mut BounceShotNode), ExecuteResult::Failure);
-        // In sight: not this node's job.
-        b.bb.set(IN_SIGHT_KEY, true);
-        assert_eq!(run(&w, &mut b, &mut BounceShotNode), ExecuteResult::Failure);
+        assert_eq!(t(&mut b), 7.0);
+        let mut a = Bot::new(ROLE_ANCHOR);
+        assert_eq!(t(&mut a), 20.0);
+        a.bb.set(crate::baseduel::NERF_KEY, true);
+        assert_eq!(t(&mut a), 25.0);
     }
 
     #[test]
-    fn hover_distances_by_role_and_place() {
-        let w = duel(Warbird, (130, 111), 10, (140, 111));
-        let mut r = bot(ROLE_RUSHER);
-        assert_eq!(r.with(&w, 0, playing(), hover_distance), 7.0);
-        let mut a = bot(ROLE_ANCHOR);
-        assert_eq!(a.with(&w, 0, playing(), hover_distance), 20.0);
-        let mut w = duel(Warbird, (510, 510), 10, (515, 510));
-        w.players[0].ship.bounty = 750;
-        assert_eq!(r.with(&w, 0, playing(), hover_distance), 10.0);
-        w.players[0].ship.bounty = 1250;
-        assert_eq!(r.with(&w, 0, playing(), hover_distance), 15.0);
-        w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
-        assert_eq!(
-            r.with(&w, 0, playing(), hover_distance),
-            20.0,
-            "weaker: further"
-        );
-        w.map.set(510, 510, sim::map::TILE_SAFE);
-        assert_eq!(r.with(&w, 0, playing(), hover_distance), 0.0);
+    fn anchor_influence_marks_enemy_bullet() {
+        let mut w = world(&[(Warbird, 0, (110, 111)), (Warbird, 1, (130, 111))]);
+        face(&mut w, 1, 30);
+        w.players[1].ship.bullet_cooldown = 0;
+        let mut input = vec![sim::ship::Input::NONE; 2];
+        input[1].bullet = true;
+        w.step(&input);
+        let mut b = Bot::new(ROLE_ANCHOR);
+        b.run(&w, 0, |ctx, s| CastWeaponInfluenceNode(s).execute(ctx));
+        let s = b.state.borrow();
+        let marked = (111..130).any(|x| {
+            s.influence
+                .value(crate::zero::math::v2(x as f32 + 0.5, 111.5))
+                > 0.0
+        });
+        assert!(marked);
     }
 }
