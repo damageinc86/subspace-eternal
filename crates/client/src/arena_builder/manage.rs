@@ -263,6 +263,34 @@ pub fn save(base: &Path, path: &Path, p: &pack::ArenaPack) -> Result<(), String>
     apply(&updates)
 }
 
+/// Put `mode_text` in every arena pack whose game mode is called
+/// `mode_name` (any letter case), and in each pack's copies inside zone
+/// crates. Returns the packs changed, by name.
+pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for folder in pack::folders(base) {
+        for entry in folder.packs {
+            let Ok(mut p) = pack::read(&entry.path) else {
+                continue;
+            };
+            let holds = modes::parse(&p.mode)
+                .map(|m| m.name.eq_ignore_ascii_case(mode_name))
+                .unwrap_or(false);
+            if !holds || p.mode == mode_text {
+                continue;
+            }
+            p.mode = mode_text.to_owned();
+            save(base, &entry.path, &p)?;
+            crate::freeze_log::event(format_args!(
+                "arena pack {} now has the new {mode_name}",
+                entry.name
+            ));
+            changed.push(entry.name);
+        }
+    }
+    Ok(changed)
+}
+
 pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     crate::ship_editor::sets::valid_name(name)?;
     let old = old_name(path)?;

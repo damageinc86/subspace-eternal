@@ -68,6 +68,9 @@ pub struct ModeBuilder {
     pub scroll: [usize; 7],
     /// The name being typed for Save mode.
     pub naming: Option<String>,
+    /// Save mode named a mode that exists: asking whether to overwrite it
+    /// (the name).
+    pub overwrite: Option<String>,
     /// Exit asked "Leave without saving this mode?".
     pub leaving: bool,
     /// The scanned mode was saved.
@@ -110,6 +113,7 @@ impl ModeBuilder {
             status: None,
             scroll: [0; 7],
             naming: None,
+            overwrite: None,
             leaving: false,
             saved: false,
         };
@@ -295,6 +299,7 @@ impl ModeBuilder {
         self.clear_scan();
         self.saved = saved;
         self.naming = None;
+        self.overwrite = None;
         self.leaving = false;
         self.scan_selected_mode();
     }
@@ -667,6 +672,41 @@ impl ModeBuilder {
         self.status = Some(format!("Saved {name}."));
         Ok(file)
     }
+
+    /// Whether a mode called `name` already exists (Save mode then asks
+    /// whether to overwrite it).
+    pub fn name_taken(&self, name: &str) -> bool {
+        crate::mode_editor::files::exists(&self.base, name)
+    }
+
+    /// Overwrite saved mode `name` with the scanned mode, and update every
+    /// arena pack holding it (owner, 2026-12-15).
+    pub fn save_over(&mut self, name: &str) -> Result<PathBuf, String> {
+        let Some(scan) = &self.scan else {
+            return Err("Scan a map first.".into());
+        };
+        if self.is_base_duel() && scan.bases.is_empty() {
+            return Err(NO_BASES.into());
+        }
+        let text = self.mode_text(name).ok_or("Scan a map first.")?;
+        let file = crate::mode_editor::files::overwrite(&self.base, &text, name)?;
+        let saved = std::fs::read_to_string(&file).unwrap_or(text);
+        let packs = crate::arena_builder::manage::update_mode(&self.base, name, &saved)?;
+        crate::freeze_log::event(format_args!(
+            "mode builder overwrote {name}; {} arena packs updated",
+            packs.len()
+        ));
+        self.saved = true;
+        self.status = Some(match packs.len() {
+            0 => format!("Saved {name} over the old version."),
+            1 => format!("Saved {name} over the old version. Updated 1 arena pack: {}.", packs[0]),
+            n => format!(
+                "Saved {name} over the old version. Updated {n} arena packs: {}.",
+                packs.join(", ")
+            ),
+        });
+        Ok(file)
+    }
 }
 
 fn base_duel_rules(map: &maps::MapEntry, scan: &Scan) -> modes::baseduel::BaseDuelRules {
@@ -1032,6 +1072,58 @@ mod tests {
             .save(&d, "BD test")
             .unwrap_err()
             .contains("already exists"));
+    }
+
+    #[test]
+    fn saving_over_an_existing_name_asks_and_updates_its_arena_packs() {
+        use crate::arena_builder::pack;
+        let d = base("overwrite");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        pick_set(&mut b, "Built-in", "SVS");
+        pick(&mut b, "bd", "bdeg");
+        b.choosing = false;
+        b.save(&d, "Base Duel - bdeg").unwrap();
+        // Two arena packs: one with this mode (an older copy), one without.
+        let mut with = pack::read_bytes(&pack::sample_bytes("with")).unwrap();
+        with.mode = "name = Base Duel - bdeg\nkind = none\n".into();
+        with.mode_name = "Base Duel - bdeg.mode".into();
+        pack::write(&pack::path_for(&d, "with"), &with).unwrap();
+        let other = pack::read_bytes(&pack::sample_bytes("other")).unwrap();
+        pack::write(&pack::path_for(&d, "other"), &other).unwrap();
+
+        // Saving again under the same name: told, and asked.
+        b.naming = Some("Base Duel - bdeg".into());
+        draw::keys(&mut b, &d, &[], 0, true, false);
+        assert_eq!(b.overwrite.as_deref(), Some("Base Duel - bdeg"));
+        assert!(b.naming.is_none());
+        let lines = draw::overwrite_lines("Base Duel - bdeg");
+        assert_eq!(lines[0], "A mode called \"Base Duel - bdeg\" already exists.");
+        assert_eq!(
+            lines[1],
+            "Overwrite the current saved version? (this will update all arena packs that contain this game mode)"
+        );
+
+        // No: back to typing a name, nothing written.
+        draw::click(&mut b, draw::Click::OverwriteNo);
+        assert!(b.overwrite.is_none());
+        assert_eq!(b.naming.as_deref(), Some("Base Duel - bdeg"));
+        let packed = pack::read(&pack::path_for(&d, "with")).unwrap();
+        assert!(packed.mode.contains("kind = none"));
+
+        // Yes: the saved mode and every pack holding it are the new version.
+        draw::keys(&mut b, &d, &[], 0, true, false);
+        draw::click(&mut b, draw::Click::OverwriteYes);
+        assert!(b.overwrite.is_none() && b.saved);
+        let saved = std::fs::read_to_string(d.join("library/modes/Base Duel - bdeg.mode")).unwrap();
+        let packed = pack::read(&pack::path_for(&d, "with")).unwrap();
+        assert_eq!(packed.mode, saved);
+        assert!(matches!(
+            modes::parse(&packed.mode).unwrap().kind,
+            modes::ModeKind::BaseDuel(_)
+        ));
+        assert_eq!(pack::read(&pack::path_for(&d, "other")).unwrap(), other);
+        assert!(b.status.as_deref().unwrap().contains("1 arena pack"), "{:?}", b.status);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

@@ -1458,7 +1458,7 @@ async fn main() {
             // The Game mode builder is asking for a name or about leaving.
             || mode_builder
                 .as_ref()
-                .is_some_and(|b| b.naming.is_some() || b.leaving)
+                .is_some_and(|b| b.naming.is_some() || b.overwrite.is_some() || b.leaving)
             // The ship settings editor is typing or asking: Esc and Enter
             // are its own.
             || ship_editor
@@ -1672,7 +1672,7 @@ async fn main() {
                 && ship_editor.is_none()
                 && mode_builder
                     .as_ref()
-                    .is_none_or(|b| b.naming.is_none() && !b.leaving),
+                    .is_none_or(|b| b.naming.is_none() && b.overwrite.is_none() && !b.leaving),
             "You",
             &keyboard,
         );

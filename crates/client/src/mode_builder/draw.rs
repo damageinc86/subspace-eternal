@@ -34,6 +34,9 @@ pub enum Click {
     Back,
     Yes,
     No,
+    /// "Overwrite the current saved version?" answered.
+    OverwriteYes,
+    OverwriteNo,
 }
 
 /// What the window asks of the screen.
@@ -53,6 +56,15 @@ const PAD: f32 = 8.0;
 const SECTION_GAP: f32 = 20.0;
 const EXIT_GAP: f32 = 6.0;
 const LEAVE_PROMPT: &str = "Leave without saving this mode?";
+
+/// What Save mode says when the name is taken (owner, 2026-12-15), above
+/// its [ Yes ] [ No ].
+pub fn overwrite_lines(name: &str) -> [String; 2] {
+    [
+        format!("A mode called \"{name}\" already exists."),
+        "Overwrite the current saved version? (this will update all arena packs that contain this game mode)".into(),
+    ]
+}
 const SCAN_BLOCK: f32 = 8.0;
 const SCAN_STEP: f32 = SCAN_BLOCK + 2.0;
 
@@ -456,7 +468,26 @@ fn layout_at(
     }
     if !b.choosing || b.leaving {
         y += 4.0;
-        if let Some(name) = &b.naming {
+        if let Some(name) = &b.overwrite {
+            let [taken, question] = overwrite_lines(name);
+            put(&mut out, &mut y, taken, TextColour::White);
+            put(&mut out, &mut y, question, TextColour::White);
+            out.push(Line(
+                X + 8.0,
+                y,
+                "[ Yes ]".into(),
+                TextColour::Yellow,
+                Some(Click::OverwriteYes),
+            ));
+            out.push(Line(
+                X + 80.0,
+                y,
+                "[ No ]".into(),
+                TextColour::Yellow,
+                Some(Click::OverwriteNo),
+            ));
+            y += h;
+        } else if let Some(name) = &b.naming {
             put(&mut out, &mut y, "Save mode as:".into(), TextColour::White);
             let cursor = if cursor_on { "_" } else { "" };
             put(
@@ -1011,6 +1042,15 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         Click::Yes => return Outcome::Exit,
         Click::No => b.leaving = false,
+        Click::OverwriteYes => {
+            if let Some(name) = b.overwrite.take() {
+                if let Err(e) = b.save_over(&name) {
+                    b.status = Some(e);
+                }
+            }
+        }
+        // Back to typing a name.
+        Click::OverwriteNo => b.naming = b.overwrite.take(),
     }
     Outcome::Stay
 }
@@ -1025,6 +1065,14 @@ pub fn keys(
     enter: bool,
     escape: bool,
 ) -> bool {
+    if b.overwrite.is_some() {
+        if escape {
+            click(b, Click::OverwriteNo);
+        } else if enter {
+            click(b, Click::OverwriteYes);
+        }
+        return true;
+    }
     let Some(name) = &mut b.naming else {
         if escape && b.leaving {
             b.leaving = false;
@@ -1055,6 +1103,13 @@ pub fn keys(
         b.naming = None;
     } else if enter {
         let n = name.trim().to_owned();
+        if b.name_taken(&n) {
+            // Ask before replacing it (owner, 2026-12-15).
+            b.naming = None;
+            b.status = None;
+            b.overwrite = Some(n);
+            return true;
+        }
         match b.save(base, &n) {
             Ok(_) => b.naming = None,
             Err(e) => b.status = Some(e),
