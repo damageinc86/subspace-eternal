@@ -9,6 +9,7 @@ pub mod brain;
 pub mod combat;
 pub mod danger;
 pub mod graph;
+pub mod influence;
 pub mod movement;
 pub mod rays;
 pub mod regions;
