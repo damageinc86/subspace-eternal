@@ -1309,3 +1309,29 @@ commits that never reached GitHub. Rebuilt here from GitHub's
   the shared selection file is gone. Opened Base Duel packs lock their own
   settings and map; older Base Duel modes say to overwrite them (owner did,
   it worked).
+
+## 2026-12-15 (evening) — Extended graphics travel with the game mode
+
+Spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`,
+plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
+
+- Done: assignments saved as `graphic` lines in the game mode file;
+  `.arena` packs carry their map's PNGs (`extended/` in the zip) and zone
+  crates carry the packs; graphics drawn in every test arena, the arena
+  builder and zones (`client/src/extended.rs`, `ArenaGraphics`).
+- Graphics editor: [Edit Extended Graphics] enters the test arena at once,
+  live refresh, [Clear All Assignments] then the Save question (Yes saves
+  into the mode and updates packs and crates; No keeps editing); leaving
+  with unsaved assignments asks first; built-ins and the template save an
+  own copy "<mode> - <map>".
+- Arena builder: a Base Duel fork follows a new settings file saved there;
+  an opened pack lists only its own game mode.
+- Earlier this evening: every countdown under the energy bar with leading
+  zeros; the window above the menu bar and the chat under it, wiped on
+  leaving a test arena; the save-new-settings windows sized to their
+  sentence, and the new file saved beside the one it came from in `conf\`.
+- Tests: `owners_flow_graphics_reach_the_zone` walks the owner's whole
+  flow (doors in a new settings file → fork → graphics Yes → pack → zone on
+  a PC without the pictures folder).
+- Next: owner tries the test build; moving countdown timers is later work
+  (owner).

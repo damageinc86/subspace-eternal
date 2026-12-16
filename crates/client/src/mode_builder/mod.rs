@@ -1489,6 +1489,81 @@ mod tests {
     }
 
     #[test]
+    fn owners_flow_graphics_reach_the_zone() {
+        // Owner, 2026-12-15: fork the settings with doors in the arena
+        // builder, save the Base Duel fork, assign graphics and say Yes,
+        // build the pack from the fork, put it in a zone: everything stays.
+        use crate::arena_builder::{picker::Picker, start_from_bytes, ArenaBuilder};
+        use crate::settings_panel::Host;
+        use sim::settings::ShipKind;
+        let d = base("owners-flow");
+        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
+        std::fs::write(
+            d.join("conf/bd/bdeg.conf"),
+            include_str!("../../../../assets/ships/svs.conf"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.join("extended graphics/deva")).unwrap();
+        std::fs::write(d.join("extended graphics/deva/warp.png"), [9, 9, 9]).unwrap();
+        // 1. The Base Duel fork on the original settings.
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
+        pick_set(&mut b, "bd", "bdeg");
+        pick(&mut b, "bd", "bdeg");
+        b.save(&d, "BD fork").unwrap();
+        // 2. Arena builder: doors, saved to a new settings file.
+        let mut p = Picker::new(&d, &d.join("conf"));
+        let start = p.dev_start("BD fork,bd/bdeg,bd/bdeg").unwrap();
+        let (mut g, w) = crate::game::Game::arena(&start, ShipKind::Warbird).unwrap();
+        let mut ab = ArenaBuilder::open(start, w, &d);
+        ab.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
+        ab.save_as("bdeg doors").unwrap();
+        assert!(std::fs::read_to_string(d.join("conf/bd/bdeg doors.conf"))
+            .unwrap()
+            .contains("DoorMode=3"));
+        // 3. Graphics editor: assign, Yes.
+        let mut e = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let fork = e.mode_names().position(|n| n == "BD fork").unwrap();
+        e.choose_mode(fork);
+        pick_set(&mut e, "bd", "bdeg doors");
+        pick(&mut e, "bd", "bdeg");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        e.take_preview().unwrap();
+        e.set_graphic_choice(Assignment::WarpIn, Some(warp()))
+            .unwrap();
+        draw::click(&mut e, draw::Click::SaveGraphicsYes);
+        assert!(!e.unsaved_graphics());
+        // 4. Arena builder on the fork: the pack.
+        let mut p = Picker::new(&d, &d.join("conf"));
+        let start = p.dev_start("BD fork,bd/bdeg doors,bd/bdeg").unwrap();
+        let (_, w) = crate::game::Game::arena(&start, ShipKind::Warbird).unwrap();
+        let mut ab = ArenaBuilder::open(start, w, &d);
+        let path = ab.build("Duel").unwrap();
+        // 5. The zone crate, played.
+        let zone = crate::zonecrate::write_zone(
+            "Zone",
+            &[crate::zonecrate::ZoneArena {
+                name: "duel".into(),
+                source: crate::zonecrate::ArenaSource::Pack(std::fs::read(&path).unwrap()),
+            }],
+        );
+        let zone = crate::zonecrate::read_zone(&zone).unwrap();
+        let crate::zonecrate::ArenaSource::Pack(bytes) = &zone.arenas[0].source else {
+            panic!("not a pack")
+        };
+        // Played on another PC: no extended graphics folder.
+        std::fs::remove_dir_all(d.join("extended graphics")).unwrap();
+        let start = start_from_bytes(bytes, None).unwrap();
+        assert!(start.settings_text.contains("DoorMode=3"), "the door edit");
+        let (g, _) = crate::game::Game::arena(&start, ShipKind::Warbird).unwrap();
+        assert_eq!(
+            g.extended.graphics,
+            [(Assignment::WarpIn, "deva/warp.png".to_owned())]
+        );
+        assert_eq!(g.extended.pictures["deva/warp.png"], [9, 9, 9]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_saved_mode_brings_back_its_graphics() {
         let (d, mut e) = fork_in_editor("reopen-mode");
         draw::click(&mut e, draw::Click::EditGraphics);

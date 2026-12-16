@@ -1601,18 +1601,46 @@ builder**. The Game mode builder lists **only Base Duel** (owner, as in
 #15; restored 2026-12-15): only modes that scan their map belong there.
 The graphics editor and the Arena builder offer every game mode.
 
-After a successful Base Duel scan, **Edit Extended Graphics** appears
-before the question about entering the arena. It opens a folder and PNG
-picker rooted at `extended graphics` beside the game. Selecting an image
-previews it and reveals the assignments offered by the current game mode.
-Base Duel offers **Assign to Warp-In**. The editor displays the current
-binding with **Clear Warp-In** and remembers the choice by map folder
-and filename.
+**Extended graphics travel with the game mode** (owner, 2026-12-15;
+spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
 
-The pilot previews `deva/deva base duel warp in.png` as eight 48-pixel
-frames and loops it below ships at the warp-in points the scan found.
-The effect draws in the Game mode builder's flying test. Zone themes
-and packaging the graphic into an arena are follow-up work.
+- Assignments are saved **in the game mode file**, as lines before
+  `[Details]`: `graphic <slot> = <folder>/<file>` for Base Duel (one map
+  per mode), `graphic <slot> on <maps folder>/<map file> = <folder>/<file>`
+  for other modes. Picture paths are relative to `extended graphics\`
+  beside the game.
+- **The editor flow.** Choose the mode, settings and map, then
+  **[Edit Extended Graphics]**: the test arena starts at once (no "Enter
+  arena to test graphics assignments?" question) with the picture browser
+  open, and every Assign/Clear shows in the arena straight away. Under the
+  assignments: **[ Clear All Assignments ]**, then "Save assignments and
+  return to main Arena Extended graphics editor window? [Yes] [No]". Yes
+  saves into the mode file (a built-in mode or the plain Base Duel template
+  gets an own copy "<mode> - <map>", never overwritten), updates every arena
+  pack of that mode (and its copies in zone crates), and goes back to the
+  columns; No keeps editing. Exit, the hangar or a zone with unsaved
+  assignments asks first. Assignments made before this (the old side
+  folder `library/arena-graphics`) are picked up once, as unsaved, and
+  that folder is never written again.
+- **Packs and zones carry the pictures**: an `.arena` pack stores the PNGs
+  its own map uses under `extended/<folder>/<file>`, so it draws them on any
+  PC with no `extended graphics` folder; a zone crate carries its packs
+  whole. The graphics are drawn wherever the arena is played or edited:
+  the editor's test arena, the Game mode builder's test, the arena builder
+  and zones. Picture packs (`.digits.png` and the rest) stay separate; an
+  assigned graphic takes the place of the pack's picture for that event.
+  With nothing assigned, events are announced in the chat as before.
+- **A Base Duel fork follows its new settings file**: when the arena
+  builder saves arena changes to a new settings file
+  ("Save arena specific changes to new settings file?"), an own Base Duel
+  mode is switched to that file, so the final pack built from the fork
+  keeps the door/spawn edits and the graphics.
+- **"Open existing arena pack" lists only that pack's own game mode**: the
+  window is for renaming, removing, or editing the pack's settings or map,
+  not for picking another mode.
+- Developer option: `SSR_GRAPHICS_EDITOR=1` together with
+  `SSR_MODE_BUILDER=<maps folder>/<map>` opens the graphics editor with
+  [Edit Extended Graphics] pressed (screenshots).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 
