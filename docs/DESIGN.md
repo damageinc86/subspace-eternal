@@ -1034,7 +1034,11 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   chosen before going in (owner); edits are optional.
 - Buttons: **Build arena pack** (asks the arena's name) / **Save pack**
   (an opened pack), **Save as new settings file** (a new name for the
-  settings file kept inside the pack; never written to `conf\`, owner),
+  settings file kept inside the pack; since 2026-12-15 also saved beside
+  the file it was forked from in `conf\` (forks of built-in settings get a
+  folder of their own there), so the settings folder lists it; a file of
+  that name there asks before overwriting; the original is never
+  replaced, owner),
   Revert, Exit (unsaved changes: Save / Save as / Discard / Cancel). A pack
   can't be saved while its settings don't fit its mode.
 - **Packs** (`client/src/arena_builder/pack.rs`, `zip.rs`):

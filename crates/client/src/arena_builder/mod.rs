@@ -117,6 +117,9 @@ pub struct ArenaBuilder {
     base: PathBuf,
     /// The name being typed is the new arena's (not a settings file's).
     naming_pack: bool,
+    /// The settings file on disk this arena was forked from (never
+    /// replaced by Save as).
+    original_settings: Option<PathBuf>,
     /// A saved pack may have changed the zone crate library.
     pub library_changed: bool,
 }
@@ -178,8 +181,10 @@ impl ArenaBuilder {
             warnings,
             base: base.to_owned(),
             naming_pack: false,
+            original_settings: None,
             library_changed: false,
         };
+        b.original_settings = settings_file_of(&b.start.from[0], base);
         b.pack = b.start.pack.clone();
         let mut notes = b.warnings.clone();
         if let Err(e) = b.fits() {
@@ -283,12 +288,21 @@ impl ArenaBuilder {
         crate::ship_editor::sets::valid_name(name)?;
         self.fits()?;
         let new_settings = format!("{name}.conf");
+        // The new settings file also goes beside the file it was forked
+        // from (owner, 2026-12-15), never over that original.
+        let target = (!self.naming_pack).then(|| self.settings_target(name));
+        if let (Some(t), Some(o)) = (&target, &self.original_settings) {
+            if same_file(t, o) {
+                return Err(format!(
+                    "{new_settings} is the settings file this arena was made from: it is never replaced. Type a new name."
+                ));
+            }
+        }
         let collision = if self.naming_pack {
             self.existing_pack(name)?.is_some()
         } else {
-            // Settings are private to an arena pack: never touch conf/ or
-            // another pack's settings merely because the names match.
             self.start.settings_name.eq_ignore_ascii_case(&new_settings)
+                || target.as_deref().is_some_and(file_exists_any_case)
         };
         if collision && !overwrite {
             self.panel.prompt = Some(Prompt::Overwrite);
@@ -304,26 +318,74 @@ impl ArenaBuilder {
             self.naming_pack = false;
             return Ok(());
         }
+        let target = target.expect("settings are being named");
         let old_name = self.start.settings_name.clone();
         let old_label = self.panel.name.clone();
+        let old_from = self.start.from[0].clone();
         self.start.settings_name = new_settings;
         self.panel.name = name.to_owned();
+        self.start.from[0] = target.display().to_string();
+        let restore = |b: &mut Self| {
+            b.start.settings_name = old_name.clone();
+            b.panel.name = old_label.clone();
+            b.start.from[0] = old_from.clone();
+        };
+        if let Err(e) = self.write_settings_copy(&target) {
+            restore(self);
+            return Err(e);
+        }
+        let shown = target
+            .strip_prefix(&self.base)
+            .unwrap_or(&target)
+            .display()
+            .to_string();
         if self.pack.is_some() {
             if let Err(e) = self.rewrite() {
-                self.start.settings_name = old_name;
-                self.panel.name = old_label;
+                restore(self);
                 return Err(e);
             }
-            self.panel.status = Some(format!("The arena's settings file is now {name}.conf."));
+            self.panel.status = Some(format!(
+                "The arena's settings file is now {name}.conf (also saved as {shown})."
+            ));
         } else {
             // Retain the edited document and selected name even if the
             // player cancels this next dialog and resumes flying.
             self.naming_pack = true;
             self.panel.typing = Some(Field::SaveAs(String::new()));
             self.panel.status = Some(format!(
-                "The settings file will be {name}.conf. Now type a name for the arena."
+                "Saved {shown}; the arena will use {name}.conf. Now type a name for the arena."
             ));
         }
+        Ok(())
+    }
+
+    /// Where Save as puts settings file `name`: beside the file the arena's
+    /// settings came from, or for the game's built-in ones in a folder of
+    /// its own in `conf\` (as the arena picker's copies).
+    fn settings_target(&self, name: &str) -> PathBuf {
+        match settings_file_of(&self.start.from[0], &self.base)
+            .as_deref()
+            .and_then(Path::parent)
+        {
+            Some(folder) => folder.join(format!("{name}.conf")),
+            None => self
+                .base
+                .join("conf")
+                .join(name)
+                .join(format!("{name}.conf")),
+        }
+    }
+
+    fn write_settings_copy(&self, target: &Path) -> Result<(), String> {
+        let fail = |e: std::io::Error| format!("Couldn't save {}: {e}", target.display());
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        std::fs::write(target, self.panel.doc.text()).map_err(fail)?;
+        crate::freeze_log::event(format_args!(
+            "arena builder saved settings file {}",
+            target.display()
+        ));
         Ok(())
     }
 
@@ -483,8 +545,8 @@ impl Host for ArenaBuilder {
     }
 
     /// The arena's name (after Build arena pack), or a new name for the
-    /// arena's settings file, kept inside the pack (owner, 2026-12-09:
-    /// never written to `conf\`).
+    /// arena's settings file, kept inside the pack and saved beside the
+    /// file it was forked from (owner, 2026-12-15).
     fn save_as(&mut self, name: &str) -> Result<(), String> {
         self.submit_name(name, false)
     }
@@ -497,6 +559,31 @@ impl Host for ArenaBuilder {
     fn save_as_started(&mut self) {
         self.naming_pack = false;
     }
+}
+
+/// The settings file named by a pack's "from settings" (`from`), if it is
+/// a file on disk (a path, or one relative to the program folder `base`).
+fn settings_file_of(from: &str, base: &Path) -> Option<PathBuf> {
+    let p = PathBuf::from(from);
+    let p = if p.is_absolute() { p } else { base.join(p) };
+    p.is_file().then_some(p)
+}
+
+/// The same file, whatever the letter case (Windows ignores it).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// Whether `path` names a file that exists, in any letter case.
+fn file_exists_any_case(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let low = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().to_lowercase() == low)
+    })
 }
 
 /// Take out the mode's warp spots that aren't open space on `map`, so
@@ -595,17 +682,77 @@ mod tests {
     }
 
     #[test]
-    fn save_as_new_settings_file_stays_in_the_pack() {
+    fn save_as_new_settings_file_goes_in_the_pack_and_next_to_its_original() {
+        // Owner, 2026-12-15: the new settings file is also put beside the
+        // file it was forked from, so the settings folder shows it.
         let d = scratch("saveas");
-        let (_, mut b) = open(svs_start(), &d);
+        std::fs::create_dir_all(d.join("conf/pub")).unwrap();
+        let original = d.join("conf/pub/pub.conf");
+        let text = include_str!("../../../../assets/ships/svs.conf");
+        std::fs::write(&original, text).unwrap();
+        let mut start = svs_start();
+        start.from[0] = original.display().to_string();
+        let (mut g, mut b) = open(start, &d);
         b.build("A").unwrap();
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
         b.save_as("pub turf").unwrap();
         assert_eq!(
             pack::read(&pack::path_for(&d, "A")).unwrap().settings_name,
             "pub turf.conf"
         );
-        assert!(!d.join("conf").exists(), "conf\\ is never written");
+        let copy = std::fs::read_to_string(d.join("conf/pub/pub turf.conf")).unwrap();
+        assert!(copy.contains("DoorMode=3"), "the edited settings");
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            text,
+            "original untouched"
+        );
+        // The original is never replaced.
+        assert!(b.save_as("PUB").unwrap_err().contains("never replaced"));
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
         assert!(b.save_as("bad/name").is_err());
+    }
+
+    #[test]
+    fn save_as_from_built_in_settings_makes_its_own_folder() {
+        // Built-in settings have no file: the copy gets a folder in conf\
+        // as the arena picker's copies do.
+        let d = scratch("saveas-builtin");
+        let mut start = svs_start();
+        start.from[0] = "SVS (built in)".into();
+        let (_, mut b) = open(start, &d);
+        b.build("A").unwrap();
+        b.save_as("my svs").unwrap();
+        assert!(d.join("conf/my svs/my svs.conf").is_file());
+    }
+
+    #[test]
+    fn save_as_onto_another_file_beside_it_asks_first() {
+        let d = scratch("saveas-collide");
+        std::fs::create_dir_all(d.join("conf/pub")).unwrap();
+        let original = d.join("conf/pub/pub.conf");
+        std::fs::write(&original, include_str!("../../../../assets/ships/svs.conf")).unwrap();
+        std::fs::write(d.join("conf/pub/other.conf"), "old").unwrap();
+        let mut start = svs_start();
+        start.from[0] = original.display().to_string();
+        let (mut g, mut b) = open(start, &d);
+        b.build("A").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
+        type_name(&mut b, &mut g, "other");
+        assert_eq!(b.prompt, Some(Prompt::Overwrite));
+        assert_eq!(
+            std::fs::read_to_string(d.join("conf/pub/other.conf")).unwrap(),
+            "old"
+        );
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteYes);
+        assert_ne!(
+            std::fs::read_to_string(d.join("conf/pub/other.conf")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            pack::read(&pack::path_for(&d, "A")).unwrap().settings_name,
+            "other.conf"
+        );
     }
 
     #[test]
