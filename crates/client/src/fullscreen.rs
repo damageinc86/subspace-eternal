@@ -29,9 +29,9 @@ mod imp {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRectEx, EnumThreadWindows, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
-        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, SWP_FRAMECHANGED,
-        WS_POPUP, WS_VISIBLE,
+        EnumThreadWindows, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+        IsZoomed, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, HWND_TOP,
+        SWP_FRAMECHANGED, SW_RESTORE, WS_POPUP, WS_VISIBLE,
     };
 
     /// Before the window exists: window sizes and the mouse in real screen
@@ -57,16 +57,23 @@ mod imp {
                 return r;
             }
             let work = info.rcWork;
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            // The frame and title bar around a window's inside.
-            let mut frame = RECT {
+            // A maximised window is restored first, so it stays a normal
+            // window after the resize.
+            if IsZoomed(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            // The frame and title bar around the window's inside, measured
+            // (right for any monitor's display scaling).
+            let mut outer: RECT = std::mem::zeroed();
+            let mut inner: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut outer);
+            GetClientRect(hwnd, &mut inner);
+            let frame = RECT {
                 left: 0,
                 top: 0,
-                right: 0,
-                bottom: 0,
+                right: (outer.right - outer.left) - (inner.right - inner.left),
+                bottom: (outer.bottom - outer.top) - (inner.bottom - inner.top),
             };
-            AdjustWindowRectEx(&mut frame, style, 0, ex_style);
             let (fw, fh) = (frame.right - frame.left, frame.bottom - frame.top);
             let (ww, wh) = (work.right - work.left, work.bottom - work.top);
             let fit = r.fit_within((ww - fw).max(0) as u32, (wh - fh).max(0) as u32);

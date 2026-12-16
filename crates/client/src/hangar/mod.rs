@@ -113,6 +113,7 @@ impl Default for HangarInput {
 }
 
 /// The hangar picture animated: its sheet of frames.
+#[derive(Clone)]
 struct BackFrames {
     sheet: Texture2D,
     w: f32,
@@ -265,38 +266,24 @@ impl Hangar {
             None => layout::parse(BUILT_IN_LAYOUT).expect("built-in hangar layout"),
         };
         let own_back = find_file("back.png");
-        let back_frames = layout.frames.as_ref().and_then(|f| {
-            // An own still `back.png` without its own animation replaces
-            // the animated hangar.
-            let own_sheet = find_file(&f.file);
-            if own_back.is_some() && own_sheet.is_none() {
-                return None;
-            }
-            let img = own_sheet.or_else(|| load_picture(&f.file))?;
-            let columns = img.width / f.w.max(1);
-            let rows = img.height / f.h.max(1);
-            let frames = (columns * rows) as usize;
-            if frames == 0 {
-                crate::freeze_log::event(format_args!(
-                    "ERROR hangar {} smaller than one frame",
-                    f.file
-                ));
-                return None;
-            }
-            let mut durations = f.durations.clone();
-            durations.resize(frames, durations.last().copied().unwrap_or(100));
-            crate::freeze_log::event(format_args!(
-                "hangar animation {}: {frames} frames, {} ms loop",
-                f.file,
-                durations.iter().sum::<u32>()
-            ));
-            Some(BackFrames {
-                sheet: tex(&img),
-                w: f.w as f32,
-                h: f.h as f32,
-                columns,
-                durations,
+        // The sheet is big (60 frames): decoded once and kept for every
+        // return to the hangar (the same layout entry, the same own files).
+        thread_local! {
+            static SHEET: std::cell::RefCell<Option<(layout::Frames, bool, Option<BackFrames>)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let key = layout.frames.clone().map(|f| (f, own_back.is_some()));
+        let cached = SHEET.with(|c| {
+            c.borrow().as_ref().and_then(|(f, own, b)| {
+                (key.as_ref() == Some(&(f.clone(), *own))).then(|| b.clone())
             })
+        });
+        let back_frames = cached.unwrap_or_else(|| {
+            let loaded = Self::load_back_frames(layout.frames.as_ref(), own_back.is_some());
+            if let Some((f, own)) = key {
+                SHEET.with(|c| *c.borrow_mut() = Some((f, own, loaded.clone())));
+            }
+            loaded
         });
         let back = own_back
             .or_else(|| load_picture("back.png"))
@@ -325,6 +312,43 @@ impl Hangar {
         let mut h = Self::for_test(layout, last_ship, landing);
         h.tex = Some(textures);
         h
+    }
+
+    /// The animated hangar's sheet of frames.
+    fn load_back_frames(frames: Option<&layout::Frames>, own_back: bool) -> Option<BackFrames> {
+        frames.and_then(|f| {
+            // An own still `back.png` without its own animation replaces
+            // the animated hangar.
+            let own_sheet = find_file(&f.file);
+            if own_back && own_sheet.is_none() {
+                return None;
+            }
+            let img = own_sheet.or_else(|| load_picture(&f.file))?;
+            let columns = img.width / f.w.max(1);
+            let rows = img.height / f.h.max(1);
+            let frames = (columns * rows) as usize;
+            if frames == 0 {
+                crate::freeze_log::event(format_args!(
+                    "ERROR hangar {} smaller than one frame",
+                    f.file
+                ));
+                return None;
+            }
+            let mut durations = f.durations.clone();
+            durations.resize(frames, durations.last().copied().unwrap_or(100));
+            crate::freeze_log::event(format_args!(
+                "hangar animation {}: {frames} frames, {} ms loop",
+                f.file,
+                durations.iter().sum::<u32>()
+            ));
+            Some(BackFrames {
+                sheet: tex(&img),
+                w: f.w as f32,
+                h: f.h as f32,
+                columns,
+                durations,
+            })
+        })
     }
 
     /// Replace only ship pictures, preserving the hangar's layout, state and animations.
