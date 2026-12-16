@@ -1583,11 +1583,12 @@ scanned once a game mode is chosen (future custom modes will need their
 own map links). Assigned extended graphics still come back when the same
 mode and map are picked again.
 
-**No Zones in any editor's menu bar** (owner, 2026-12-15): Zones is for
-the hangar and for switching zones from a zone. The ship settings editor
-and the arena builder show Ships, Arenas, To Hangar; the Game mode
-builder and the Arena Extended graphics editor show Ships, Arenas, To
-Hangar, Options. Both bars are centred, and Z doesn't open Zones there.
+**Editor menu bars: Ships and To Hangar only** (owner, 2026-12-15):
+Arenas shows the arenas of the zone you are in, Zones is for switching
+zones, and Options belongs to the hangar and zones, so none of them is in
+an editor. The ship settings editor, the arena builder, the Game mode
+builder and the Arena Extended graphics editor show only Ships and To
+Hangar, centred; A, Z and O open nothing there.
 
 **Window and chat in both windows** (owner, 2026-12-15): the window always
 ends above the menu bar; the chat (and the line being typed) is drawn

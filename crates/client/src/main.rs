@@ -1407,10 +1407,8 @@ async fn main() {
                         tiles_tex = texture(&art::tileset_for(bytes));
                         radar.forget();
                         effects = combat::Effects::default();
-                        menu.set_mode(if ship_editor.is_some() {
+                        menu.set_mode(if ship_editor.is_some() || mode_builder.is_some() {
                             ui::BarMode::Editor
-                        } else if mode_builder.is_some() {
-                            ui::BarMode::Builder
                         } else {
                             ui::BarMode::Game
                         });

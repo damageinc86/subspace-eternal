@@ -178,14 +178,11 @@ pub enum Menu {
 pub enum BarMode {
     Game,
     Hangar,
-    /// The ship settings editor's and the arena builder's arena: Ships,
-    /// Arenas, To Hangar (no Options, owner 2026-12-08; no Zones, owner
-    /// 2026-12-15).
+    /// Every editor's arena (ship settings editor, arena builder, Game
+    /// mode builder, Arena Extended graphics editor): Ships and To Hangar
+    /// only. Arenas, Zones and Options are for the hangar and zones
+    /// (owner, 2026-12-15).
     Editor,
-    /// The Game mode builder's and the Arena Extended graphics editor's
-    /// arena: Ships, Arenas, To Hangar, Options (no Zones: it is for the
-    /// hangar and zones; owner, 2026-12-15).
-    Builder,
 }
 
 /// The zones in the Zones list (the directory fills this in later).
@@ -449,10 +446,8 @@ const fn centred<const N: usize>(pick: [usize; N]) -> [Slot; N] {
     out
 }
 
-/// Ships, Arenas, To Hangar.
-const EDITOR_SLOTS: [Slot; 3] = centred([0, 1, 3]);
-/// Ships, Arenas, To Hangar, Options.
-const BUILDER_SLOTS: [Slot; 4] = centred([0, 1, 3, 4]);
+/// Ships, To Hangar.
+const EDITOR_SLOTS: [Slot; 2] = centred([0, 3]);
 
 /// The buttons of a bar.
 fn slots(mode: BarMode) -> &'static [Slot] {
@@ -460,7 +455,6 @@ fn slots(mode: BarMode) -> &'static [Slot] {
         BarMode::Game => &SLOTS,
         BarMode::Hangar => &HANGAR_SLOTS,
         BarMode::Editor => &EDITOR_SLOTS,
-        BarMode::Builder => &BUILDER_SLOTS,
     }
 }
 
@@ -517,7 +511,7 @@ impl BarState {
     pub(crate) fn shift(&self) -> f32 {
         match self.mode {
             BarMode::Game => BAR_SHIFT,
-            BarMode::Hangar | BarMode::Editor | BarMode::Builder => 0.0,
+            BarMode::Hangar | BarMode::Editor => 0.0,
         }
     }
 
@@ -1064,7 +1058,7 @@ impl MenuBar {
                     self.open_menu(menu);
                 }
             }
-            if is_key_pressed(KeyCode::O) && matches!(self.mode, BarMode::Game | BarMode::Builder) {
+            if is_key_pressed(KeyCode::O) && self.mode == BarMode::Game {
                 action = Some(Action::OpenSettings);
             }
             if action.is_some() {
@@ -1647,48 +1641,29 @@ mod tests {
     }
 
     #[test]
-    fn editor_bars_have_no_zones() {
-        // Owner, 2026-12-08: the ship settings editor's bar has no Options;
-        // owner, 2026-12-15: no editor's bar has Zones (it is for the
-        // hangar and zones).
-        let menus = |m| slots(m).iter().map(|s| s.menu).collect::<Vec<_>>();
-        assert_eq!(
-            menus(BarMode::Editor),
-            [Menu::Ships, Menu::Arenas, Menu::Hangar]
-        );
-        assert_eq!(
-            menus(BarMode::Builder),
-            [Menu::Ships, Menu::Arenas, Menu::Hangar, Menu::Options]
-        );
-        for mode in [BarMode::Editor, BarMode::Builder] {
-            // Centred: as far right of the middle as it starts left of it.
-            let s = slots(mode);
-            let last = &s[s.len() - 1];
-            let b = BarState::new(mode);
-            assert_eq!(b.shift() + s[0].left, -(b.shift() + last.left + last.width));
-            // Z (or anything else) never opens Zones; arrowing never
-            // reaches it.
-            let mut b = BarState::new(mode);
-            b.open = Some(Menu::Ships);
-            b.open_menu(Menu::Zones);
-            assert_eq!(b.open, Some(Menu::Ships));
-            for _ in 0..8 {
-                b.keys(MenuKeys {
-                    right: true,
-                    ..Default::default()
-                });
-                assert_ne!(b.open, Some(Menu::Zones));
-            }
-        }
-        // Arrowing along the ship editor's bar never reaches Options.
+    fn editor_bar_is_ships_and_to_hangar() {
+        // Owner, 2026-12-15: Zones, Arenas and Options are for the hangar
+        // and zones; every editor's bar has only Ships and To Hangar.
+        let s = slots(BarMode::Editor);
+        let menus: Vec<Menu> = s.iter().map(|s| s.menu).collect();
+        assert_eq!(menus, [Menu::Ships, Menu::Hangar]);
+        // Centred: as far right of the middle as it starts left of it.
+        let b = BarState::new(BarMode::Editor);
+        assert_eq!(b.shift() + s[0].left, -(b.shift() + s[1].left + s[1].width));
+        // Nothing opens Arenas, Zones or Options; arrowing stays on the two.
         let mut b = BarState::new(BarMode::Editor);
-        b.open = Some(Menu::Hangar);
-        for _ in 0..3 {
+        b.open = Some(Menu::Ships);
+        for m in [Menu::Arenas, Menu::Zones, Menu::Options] {
+            b.open_menu(m);
+            assert_eq!(b.open, Some(Menu::Ships));
+        }
+        for _ in 0..6 {
             let a = b.keys(MenuKeys {
                 right: true,
                 ..Default::default()
             });
             assert_ne!(a, Some(Action::OpenSettings));
+            assert!(matches!(b.open, Some(Menu::Ships | Menu::Hangar)));
         }
     }
 
