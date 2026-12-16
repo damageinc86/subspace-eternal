@@ -86,6 +86,13 @@ pub struct State {
     pub solution: Vector2f,
     /// `BBKey::BombTimer` (seconds).
     pub bomb_timer: f32,
+    /// This tick, the anchor sees its target here and backs off facing it.
+    pub face_enemy: Option<Vector2f>,
+    /// Seconds until the anchor lays its next mine (bdl finals replay).
+    pub mine_timer: f32,
+    /// Gun shots a rusher has fired since its last bomb (bdl finals
+    /// replay: about one bomb in six shots).
+    pub shots_since_bomb: u32,
     pub team_in_base: bool,
     pub enemy_in_base: bool,
     pub last_in_base: bool,
@@ -285,6 +292,9 @@ pub fn tree(s: &Shared) -> Node {
                         par_any(vec![
                             n(BurstEnemyNode(s.clone())),
                             n(MineSweeperNode),
+                            // League anchors bomb what they see (bdl
+                            // finals replay, owner 2026-12-16).
+                            n(AnchorBombNode(s.clone())),
                             anchor_path(),
                         ]),
                     ]),
@@ -314,6 +324,7 @@ pub fn tree(s: &Shared) -> Node {
             n(IsAnchorNode),
             n(NotInCenterNode),
             n(CastWeaponInfluenceNode(s.clone())),
+            n(AnchorMineNode(s.clone())),
             failure(),
         ]),
         sel(vec![

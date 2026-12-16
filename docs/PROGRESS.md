@@ -1417,3 +1417,24 @@ chose to replicate it with `!lagattach on/off`. Done in the game
 anchor wedged on a wall: Marvin's wall feelers pulled it in (fixed, test
 `avoid_walls_never_pulls_into_a_wall`). Diagnostics added (ignored tests):
 `stuck_bots`, `anchor_deaths`.
+
+## 2026-12-16 (14:00) — League play from the bdl finals replay
+
+Owner asked me to watch the bdl finals replay (Exile v Tycoon, 5-1) and
+propose behaviour; then: "please initiate all the proposed changes 1-7".
+Measured from the replay's recorded tracks and 38,500 shots (in the
+browser), then built: anchor distance 30 along / 28 straight / back off
+inside 15; anchor bombs from 27 tiles every 3 s and guns while reloading;
+anchor backs off facing the enemy; anchor mines every 30 s; rusher spacing
+5; rusher hover just inside gun reach, staggered per bot, a bomb every
+sixth shot, repel when low and close. No change to re-entry (ours is
+faster than the humans'). Rulings: rushers press in to 7 tiles when they
+outnumber the enemy in the base (rounds had stopped), and never back into
+a wall to keep their distance (a one-hour standoff on SVS settings).
+New ignored diagnostic `replay_stats` prints the replay's numbers for our
+bots (`BD_LEAGUE=1` for league settings). Details and measurements in
+DESIGN "Base Duel bots".
+Open: rounds in bot-only matches are rarer than the league's (2-3 an hour
+vs 8; our bots re-attach instantly, which makes wipes hard); rushers still
+sit closer to each other and to the enemy than league players; anchors
+nearly still ~14% of the time (league 3-14%). Owner to playtest.

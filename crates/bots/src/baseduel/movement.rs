@@ -167,7 +167,7 @@ impl BehaviorNode for RusherBasePathNode {
     }
 }
 
-/// `AnchorBasePathNode`: hold 45 tiles (plus braking distance and an
+/// `AnchorBasePathNode`: hold [`ANCHOR_DISTANCE`] (Marvin: 45) tiles (plus braking distance and an
 /// energy margin) back along the route from the enemy; closer, or with
 /// enemy fire ahead, back off flying in reverse; on a safe tile with
 /// nowhere to back off to, sit and shoot.
@@ -230,10 +230,15 @@ impl BehaviorNode for AnchorBasePathNode {
             desired_distance += desired_distance * 0.5 * (0.5 - ours / (ours + theirs));
         }
         let path_length = base.distance(bot_node, enemy_node);
+        // League anchors also keep a straight-line distance from every
+        // enemy in the base (bdl finals replay, owner 2026-12-16): round
+        // a corner a rusher can be close in a line yet far along the route.
+        let nearest = nearest_enemy_in_base(ctx, &me, &g.regions);
         let mut s = self.0.borrow_mut();
         let mut desired = fore;
         let mut ov = Override::Forward;
         if path_length < desired_distance
+            || nearest < ANCHOR_KEEP
             || avoid(map, &s.influence, m.position, m.velocity, m.thrust)
         {
             desired = aft;
@@ -251,7 +256,12 @@ impl BehaviorNode for AnchorBasePathNode {
         }
         let safe = on_safe(ctx, m.position);
         let backing_nowhere = ov == Override::Reverse && desired.distance(m.position) < 2.0;
-        if (safe || backing_nowhere || s.still_ticks >= STILL_TICKS) && bot_node < base.points.len()
+        // An enemy inside 15 tiles: only back off (the keep-moving step
+        // can go toward the enemy), unless there is nowhere to back off to.
+        let danger = nearest < ANCHOR_DANGER && !backing_nowhere;
+        if (safe || backing_nowhere || s.still_ticks >= STILL_TICKS)
+            && !danger
+            && bot_node < base.points.len()
         {
             let hold = base.nearest_by_distance(desired);
             desired = keep_moving(&mut s, &base, hold, high_side, m.position);
@@ -265,8 +275,15 @@ impl BehaviorNode for AnchorBasePathNode {
     }
 }
 
-/// Marvin's anchor distance (tiles along the route).
-pub const ANCHOR_DISTANCE: f32 = 45.0;
+/// The anchor's distance along the route (tiles). Marvin keeps 45; league
+/// anchors hold about 26-30 tiles from the nearest enemy in a straight
+/// line (bdl finals replay, owner 2026-12-16), close enough to bomb
+/// (27 tiles), with [`ANCHOR_KEEP`] guarding corners.
+pub const ANCHOR_DISTANCE: f32 = 30.0;
+/// League anchors keep at least this far (tiles, straight line) from every
+/// enemy in the base; most anchor deaths came inside 15.
+pub const ANCHOR_KEEP: f32 = 28.0;
+pub const ANCHOR_DANGER: f32 = 15.0;
 /// Slower than this (tiles/s) counts as sitting still.
 pub const STILL_SPEED: f32 = 2.0;
 /// Sitting still this long (ticks) makes the anchor move on.
@@ -313,6 +330,49 @@ pub fn weapon_reach(ctx: &ExecuteContext, p: &ZPlayer, closing: f32) -> f32 {
     let w = &ctx.ship_settings(p.ship).weapons;
     let a = &ctx.world.arena.weapons;
     (closing + w.bullet_speed as f32 / 160.0) * a.bullet_alive_time as f32 / 100.0
+}
+
+/// Straight-line distance (tiles) to the nearest living enemy in our area
+/// (`f32::MAX` with none).
+pub fn nearest_enemy_in_base(
+    ctx: &ExecuteContext,
+    me: &ZPlayer,
+    regions: &super::regions::Regions,
+) -> f32 {
+    ctx.players()
+        .filter(|p| {
+            p.frequency != me.frequency
+                && p.frequency <= 1
+                && p.ship <= 7
+                && !p.is_respawning()
+                && regions
+                    .is_connected((p.position.x, p.position.y), (me.position.x, me.position.y))
+        })
+        .map(|p| p.position.distance(me.position))
+        .fold(f32::MAX, f32::min)
+}
+
+/// Living duelists in our area: (our team, us included; theirs).
+pub fn base_counts(
+    ctx: &ExecuteContext,
+    me: &ZPlayer,
+    regions: &super::regions::Regions,
+) -> (u32, u32) {
+    let (mut ours, mut theirs) = (0, 0);
+    for p in ctx.players() {
+        if p.frequency > 1 || p.ship > 7 || p.is_respawning() {
+            continue;
+        }
+        if !regions.is_connected((p.position.x, p.position.y), (me.position.x, me.position.y)) {
+            continue;
+        }
+        if p.frequency == me.frequency {
+            ours += 1;
+        } else {
+            theirs += 1;
+        }
+    }
+    (ours, theirs)
 }
 
 /// Marvin's switched-off `CalculateTeamThreat`, completed: each living
@@ -406,6 +466,22 @@ mod tests {
         assert_eq!(s.ov, Override::Reverse);
         // Backing off toward our own tile (low x along the corridor).
         assert!(s.path.last().unwrap().x < 130.0, "{:?}", s.path.last());
+    }
+
+    #[test]
+    fn anchor_keeps_league_straight_line_distance() {
+        // Round the L's corner: ~37 tiles along the route but ~26 in a
+        // straight line, inside the 28 league anchors keep (bdl finals
+        // replay, owner 2026-12-16): back off.
+        let mut w = world(&[(Terrier, 0, (130, 111)), (Spider, 1, (148, 130))]);
+        w.arena.weapons.bullet_alive_time = 50;
+        let b = anchor_run(&w);
+        assert_eq!(b.state.borrow().ov, Override::Reverse);
+        // Further down the leg (~41 straight, ~55 along): come forward.
+        let mut w = world(&[(Terrier, 0, (130, 111)), (Spider, 1, (148, 148))]);
+        w.arena.weapons.bullet_alive_time = 50;
+        let b = anchor_run(&w);
+        assert_eq!(b.state.borrow().ov, Override::Forward);
     }
 
     #[test]

@@ -45,6 +45,33 @@ pub fn play_match_seeded(per_team: usize, skill: Skill, max_ticks: u32, seed: i3
 
 thread_local! {
     static SEED: std::cell::Cell<i32> = const { std::cell::Cell::new(11) };
+    /// Play with the bdl league's settings (read from the finals replay,
+    /// owner 2026-12-16) instead of SVS.
+    static LEAGUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The bdl league settings seen in the finals replay that matter to the
+/// bots: short bullets, long bouncing bombs, a small blast, fast guns, and
+/// Terriers and Spiders that start with bombs.
+pub fn league_settings(world: &mut World) {
+    let a = &mut world.arena.weapons;
+    a.bullet_alive_time = 65;
+    a.bomb_alive_time = 250;
+    a.bomb_explode_pixels = 18;
+    for kind in [ShipKind::Terrier, ShipKind::Spider] {
+        let s = &mut world.ships[kind as usize];
+        s.weapons.bomb_speed = 4300;
+        s.weapons.initial_bombs = s.weapons.initial_bombs.max(1);
+        s.weapons.max_bombs = s.weapons.max_bombs.max(3);
+    }
+    let t = &mut world.ships[ShipKind::Terrier as usize];
+    t.weapons.bullet_speed = 3200;
+    t.weapons.bomb_bounce_count = 3;
+    t.maximum_energy = 2800;
+    let sp = &mut world.ships[ShipKind::Spider as usize];
+    sp.weapons.bullet_speed = 4100;
+    sp.weapons.bomb_bounce_count = 2;
+    sp.maximum_energy = 2700;
 }
 
 /// [`play_match`], calling `watch` after every tick.
@@ -76,6 +103,9 @@ pub fn play_match_watched(
     }; 4];
     world.flags_off = true;
     world.warp_off = true;
+    if LEAGUE.with(|l| l.get()) {
+        league_settings(&mut world);
+    }
     // A field of greens round the middle (the owner's Base Duel setup, so
     // players prize up to AttachBounty before attaching), seeded as the
     // game seeds them.
@@ -342,6 +372,184 @@ mod tests {
             }
         });
         eprintln!("anchor deaths {deaths} kills {kills}");
+    }
+
+    /// The numbers measured from the bdl finals replay (owner, 2026-12-16),
+    /// for our bots: anchor and rusher distance to the nearest enemy,
+    /// rusher gap to the nearest teammate, time still, what the anchors
+    /// fire, and time from reappearing to attaching.
+    #[test]
+    #[ignore = "diagnostic: run with --release -- --ignored --nocapture"]
+    fn replay_stats() {
+        use sim::weapon::WeaponKind as K;
+        let tile = 16000.0f64;
+        let mut anchor_enemy = vec![];
+        let mut rusher_enemy = vec![];
+        let mut rusher_mate = vec![];
+        let mut rusher_rusher = vec![];
+        let (mut kills, mut anchor_deaths) = (0, 0);
+        LEAGUE.with(|l| l.set(std::env::var("BD_LEAGUE").is_ok()));
+        let (mut a_still, mut a_n) = (0, 0);
+        let mut a_fire: std::collections::BTreeMap<&str, u32> = Default::default();
+        let mut r_fire: std::collections::BTreeMap<&str, u32> = Default::default();
+        let mut reappeared: std::collections::HashMap<u16, u32> = Default::default();
+        let mut was_dead: std::collections::HashSet<u16> = Default::default();
+        let mut attach_after = vec![];
+        let p = play_match_watched(5, Skill::Normal, HOUR, &mut |t, w, b| {
+            let role = |id: u16| {
+                b.brain(id)
+                    .and_then(|br| br.duel.as_ref())
+                    .and_then(|d| d.bb.value::<i32>("bd_role"))
+            };
+            let centre = |q: &sim::player::Player| {
+                ((q.ship.x as f64 / tile - 512.0).hypot(q.ship.y as f64 / tile - 512.0)) < 45.0
+            };
+            for e in &w.events {
+                match e {
+                    sim::world::Event::Fired { player, kind } => {
+                        let name = match kind {
+                            K::Bullet(_) => "bullet",
+                            K::BouncingBullet(_) => "bouncebullet",
+                            K::Bomb(b) | K::ProximityBomb(b) if b.mine => "mine",
+                            K::Bomb(_) | K::ProximityBomb(_) => "bomb",
+                            K::Repel => "repel",
+                            K::Burst { .. } => "burst",
+                            _ => "other",
+                        };
+                        let m = if role(*player) == Some(1) {
+                            &mut a_fire
+                        } else {
+                            &mut r_fire
+                        };
+                        *m.entry(name).or_default() += 1;
+                    }
+                    sim::world::Event::Killed { player, .. } => {
+                        kills += 1;
+                        if role(*player) == Some(1) {
+                            anchor_deaths += 1;
+                        }
+                    }
+                    sim::world::Event::Attached { player, .. } => {
+                        if let Some(t0) = reappeared.remove(player) {
+                            attach_after.push((t - t0) as f64 / 100.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for q in w.players.iter().filter(|q| !q.left && !q.spectating) {
+                if q.is_dead() {
+                    was_dead.insert(q.id);
+                    reappeared.remove(&q.id);
+                    continue;
+                }
+                if was_dead.remove(&q.id) && centre(q) {
+                    reappeared.insert(q.id, t);
+                }
+            }
+            if std::env::var("BD_DUMP").is_ok() && t % 60_000 == 59_999 {
+                for q in w.players.iter().filter(|q| !q.left) {
+                    let st = b.brain(q.id).and_then(|br| br.duel.as_ref()).map(|d| {
+                        let s = d.state.borrow();
+                        (
+                            s.target,
+                            s.in_sight,
+                            s.path.last().map(|v| (v.x as i32, v.y as i32)),
+                        )
+                    });
+                    eprintln!(
+                        "t{t} id{} f{} role{:?} pos ({},{}) v ({},{}) dead {} att {:?} safe {} {:?}",
+                        q.id, q.frequency, role(q.id), q.ship.x / 16000, q.ship.y / 16000,
+                        q.ship.vx / 160, q.ship.vy / 160, q.is_dead(), q.attached_to,
+                        w.map.get(q.ship.x / 16000, q.ship.y / 16000) == sim::map::TILE_SAFE,
+                        st
+                    );
+                }
+            }
+            if t % 20 != 0 {
+                return;
+            }
+            let alive: Vec<_> = w
+                .players
+                .iter()
+                .filter(|q| !q.left && !q.is_dead() && q.attached_to.is_none() && !centre(q))
+                .collect();
+            for q in &alive {
+                let d = |o: &&&sim::player::Player| {
+                    ((o.ship.x - q.ship.x) as f64).hypot((o.ship.y - q.ship.y) as f64) / tile
+                };
+                let enemy = alive
+                    .iter()
+                    .filter(|o| o.frequency != q.frequency)
+                    .map(|o| d(&o))
+                    .fold(f64::MAX, f64::min);
+                let mate = alive
+                    .iter()
+                    .filter(|o| o.frequency == q.frequency && o.id != q.id)
+                    .map(|o| d(&o))
+                    .fold(f64::MAX, f64::min);
+                if role(q.id) == Some(1) {
+                    a_n += 1;
+                    let speed = (q.ship.vx as f64).hypot(q.ship.vy as f64) / 160.0;
+                    if speed < 2.0 {
+                        a_still += 1;
+                    }
+                    if enemy < f64::MAX {
+                        anchor_enemy.push(enemy);
+                    }
+                } else {
+                    if enemy < f64::MAX {
+                        rusher_enemy.push(enemy);
+                    }
+                    if mate < f64::MAX {
+                        rusher_mate.push(mate);
+                    }
+                    let rr = alive
+                        .iter()
+                        .filter(|o| {
+                            o.frequency == q.frequency && o.id != q.id && role(o.id) != Some(1)
+                        })
+                        .map(|o| d(&o))
+                        .fold(f64::MAX, f64::min);
+                    if rr < f64::MAX {
+                        rusher_rusher.push(rr);
+                    }
+                }
+            }
+        });
+        let pct = |v: &mut Vec<f64>, q: f64| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            v[((v.len() - 1) as f64 * q) as usize]
+        };
+        eprintln!(
+            "league settings {}; kills {} (league ~3300), anchor deaths {} (league 28)\n\
+             rounds {:?} winner {:?}\n\
+             anchor→enemy median {:.1} p10 {:.1} (league 26-30, p10 14-16); still {:.1}% (league 3-14%)\n\
+             rusher→enemy median {:.1} p10 {:.1} (league 18-19, p10 8-9)\n\
+             rusher→mate median {:.1} (league 5.4); →nearest rusher {:.1}\n\
+             reappear→attach median {:.2}s p90 {:.2}s n {} (league 0.64s, p90 1.58s)\n\
+             anchor fires {:?}\nrusher fires {:?}",
+            LEAGUE.with(|l| l.get()),
+            kills,
+            anchor_deaths,
+            p.rounds,
+            p.winner,
+            pct(&mut anchor_enemy, 0.5),
+            pct(&mut anchor_enemy, 0.1),
+            100.0 * a_still as f64 / a_n.max(1) as f64,
+            pct(&mut rusher_enemy, 0.5),
+            pct(&mut rusher_enemy, 0.1),
+            pct(&mut rusher_mate, 0.5),
+            pct(&mut rusher_rusher, 0.5),
+            pct(&mut attach_after, 0.5),
+            pct(&mut attach_after, 0.9),
+            attach_after.len(),
+            a_fire,
+            r_fire,
+        );
     }
 
     /// 60 minutes of game time.

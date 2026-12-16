@@ -130,6 +130,23 @@ impl BaseDuelBrain {
             {
                 keys = unstick_keys(m.heading, crate::zero::math::normalize(s.steer.delta));
             }
+            // Facing the enemy it sees, the anchor backs off nose first to
+            // it and can aim its bombs (set by `AnchorBombNode`).
+            if let Some(enemy) = s.face_enemy {
+                // Only while moving: nearly stopped, never sitting still
+                // comes first (the unstick keys above).
+                if anchor
+                    && s.steer.delta.length_sq() > 0.0
+                    && m.velocity.length() >= super::movement::STILL_SPEED
+                {
+                    let to_enemy = crate::zero::math::normalize(enemy - m.position);
+                    let way = crate::zero::math::normalize(s.steer.delta);
+                    if let Some(k) = face_enemy_keys(m.heading, to_enemy, way) {
+                        keys = k;
+                    }
+                }
+            }
+            s.face_enemy = None;
             s.ov = Override::None;
             input.forward |= keys.forward;
             input.backward |= keys.backward;
@@ -170,6 +187,38 @@ pub fn unstick_keys(heading: Vector2f, way: Vector2f) -> Input {
     keys
 }
 
+/// League anchors back off facing the enemy rather than turning round
+/// (bdl finals replay, owner 2026-12-16: backwards over half the time
+/// they move). When the way to go runs along the line to the enemy
+/// (within about 45 degrees, either direction), keys that turn the nose to
+/// the enemy and thrust forward or back along the way; `None` when the way
+/// runs across that line (a corner), where the path's own steering is
+/// kept.
+pub fn face_enemy_keys(heading: Vector2f, to_enemy: Vector2f, way: Vector2f) -> Option<Input> {
+    if to_enemy.dot(way).abs() < FACE_ENEMY_DOT {
+        return None;
+    }
+    let mut keys = Input::NONE;
+    let cross = heading.x * to_enemy.y - heading.y * to_enemy.x;
+    if heading.dot(to_enemy) < UNSTICK_ALIGNED {
+        if cross < 0.0 {
+            keys.left = true;
+        } else {
+            keys.right = true;
+        }
+    }
+    let along = heading.dot(way);
+    if along > TURN_THRUST_DOT {
+        keys.forward = true;
+    } else if along < -TURN_THRUST_DOT {
+        keys.backward = true;
+    }
+    Some(keys)
+}
+
+/// The way must run within about 45 degrees of the enemy's line.
+pub const FACE_ENEMY_DOT: f32 = 0.7;
+
 /// Lined up closely enough to stop turning (cosine of about 9 degrees).
 pub const UNSTICK_ALIGNED: f32 = 0.988;
 
@@ -178,9 +227,11 @@ fn rusher_spacing_off(bb: &Blackboard) -> bool {
 }
 
 /// Rushers stay at least this far (tiles) from each other: a bomb's blast
-/// (the arena's `BombExplodePixels`), and never under 3 tiles.
+/// (the arena's `BombExplodePixels`), and never under 5 tiles, the gap
+/// league rushers keep (bdl finals replay, owner 2026-12-16).
+pub const MIN_SPACING: f32 = 5.0;
 pub fn spacing(world: &World) -> f32 {
-    (world.arena.weapons.bomb_explode_pixels as f32 / 16.0).max(3.0)
+    (world.arena.weapons.bomb_explode_pixels as f32 / 16.0).max(MIN_SPACING)
 }
 
 /// Keep rushers apart (owner, 2026-12-16; not in Marvin): bots that detach
@@ -290,6 +341,22 @@ mod tests {
     }
 
     #[test]
+    fn anchor_backs_away_nose_to_the_enemy() {
+        use crate::zero::math::v2;
+        // Enemy to the right, backing off to the left, facing it: reverse.
+        let k = face_enemy_keys(v2(1.0, 0.0), v2(1.0, 0.0), v2(-1.0, 0.0)).unwrap();
+        assert!(k.backward && !k.forward && !k.left && !k.right);
+        // Facing away from the enemy while backing off: turn to face it.
+        let k = face_enemy_keys(v2(-1.0, 0.0), v2(1.0, 0.0), v2(-1.0, 0.0)).unwrap();
+        assert!(k.left || k.right);
+        // Coming forward toward it, facing it: thrust forward.
+        let k = face_enemy_keys(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)).unwrap();
+        assert!(k.forward && !k.backward);
+        // The way runs across the enemy's line (a corner): leave steering be.
+        assert!(face_enemy_keys(v2(1.0, 0.0), v2(1.0, 0.0), v2(0.0, 1.0)).is_none());
+    }
+
+    #[test]
     fn rushers_on_one_spot_part_sideways() {
         let w = world(&[(Spider, 0, (120, 111)), (Spider, 0, (120, 111))]);
         let (mut a, mut b) = (MSteer::default(), MSteer::default());
@@ -302,6 +369,19 @@ mod tests {
             a.delta,
             b.delta
         );
+    }
+
+    #[test]
+    fn rushers_keep_league_spacing() {
+        // The bdl finals replay: rushers keep about 5 tiles from the
+        // nearest teammate (owner, 2026-12-16).
+        // The league's small bomb blast (BombExplodePixels 18).
+        let mut w = world(&[(Spider, 0, (120, 111)), (Spider, 0, (124, 111))]);
+        w.arena.weapons.bomb_explode_pixels = 18;
+        assert_eq!(spacing(&w), 5.0);
+        let mut a = MSteer::default();
+        keep_apart(&w, 0, &MMe::read(&w, 0).unwrap(), &mut a);
+        assert!(a.delta.x < 0.0, "4 tiles apart is too close: {:?}", a.delta);
     }
 
     #[test]
@@ -350,9 +430,15 @@ mod tests {
         let mut rng = VieRng::new(1);
         let mut still = 0;
         let mut longest = 0;
+        // The anchor now bombs what it sees; keep the enemy alive so the
+        // test stays about sitting still with an enemy near.
+        w.arena.weapons.bomb_damage_level = 0;
+        w.arena.weapons.bullet_damage_level = 0;
+        w.arena.weapons.bullet_damage_upgrade = 0;
         for _ in 0..1000 {
             let i = bot.think(&w, 0, &mut cache, &mut rng);
             w.step(&[i, Input::NONE]);
+            assert!(!w.players[1].is_dead(), "enemy killed");
             if MMe::read(&w, 0).unwrap().velocity.length() < STILL {
                 still += 1;
                 longest = longest.max(still);

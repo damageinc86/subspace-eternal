@@ -1749,6 +1749,45 @@ Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
   nearly stopped ship into a wall (the ray walk reports a wall just past a
   short feeler, which turns its push negative); only walls within the
   feeler count. This was wedging anchors against base walls.
+- **League play, from the bdl finals replay** (owner, 2026-12-16: "please
+  initiate all the proposed changes 1-7"; replay
+  `ss-replay.pages.dev/?r=bdl-bd202611151432`, Exile v Tycoon, measured
+  from its recorded positions and shots). Beyond Marvin:
+  1. *Anchor distance*: holds 30 tiles along the route (Marvin 45) and
+     at least 28 in a straight line from every enemy in the base
+     (`ANCHOR_KEEP`); with an enemy inside 15 (`ANCHOR_DANGER`) it only
+     backs off. League anchors: median 26-30, most deaths inside 15.
+  2. *Anchor bombs*: Marvin's anchor never fires at a target it sees; ours
+     bombs it from up to 27 tiles, no more than every 3 s
+     (`AnchorBombNode`; out of sight Marvin's bouncing shot, same 3 s), and
+     fires its gun while bombs reload. League anchors: ~90% of kills by
+     bomb, median 27 tiles, every 3.0 s.
+  3. *Backs off facing the enemy*: while moving along the enemy's line
+     (within ~45 degrees) the anchor keeps its nose on the enemy it sees and
+     thrusts forward or back (`face_enemy_keys`); nearly stopped, never
+     sitting still comes first. League anchors fly backwards over half the
+     time.
+  4. *Anchor mines*: one every 30 s while enemies are in the base
+     (`AnchorMineNode`; ~110 an hour each in the replay).
+  5. *Rusher spacing*: at least 5 tiles (`MIN_SPACING`; league median 5.4).
+  6. *Rusher fighting distance*: hover just inside bullet reach (0.9 ×
+     reach, at most 15) plus 1.5 tiles per bot (by id, so they don't share
+     a spot); a bomb on every sixth shot (`RUSHER_BOMB_EVERY`); repel
+     under 30% energy with the target within 13 tiles. Ruling (not in the
+     replay's numbers): with more of us than them in the base, rushers
+     press in to Marvin's 7 tiles, or rounds stop ending (bot-only matches
+     fell to none an hour); with a wall within 3 tiles behind, a rusher
+     holds instead of backing off (long default guns pinned rushers on a
+     room's walls for an hour).
+  7. *Re-entry*: no change. League players attach a median 0.64 s after
+     reappearing; ours, auto-prized, in about 0.01 s.
+  Measured with the ignored test `replay_stats` (`BD_LEAGUE=1` plays with
+  the league's settings, `league_settings`): an hour of bot 5 v 5 on
+  league settings gives ~3,000-3,400 kills (league 3,300), anchor deaths
+  ~9-11 (league 28: 5 and 23), anchors ~29 tiles out, ~350-500 anchor
+  bombs and ~200 mines, 1 rusher bomb in 6-10 shots, 2-3 rounds (league
+  8). Rushers still measure ~3.5 tiles to the nearest teammate (league
+  5.4) and ~15 to the nearest enemy (league 18-19).
 - **Builder defaults** (owner, 2026-12-16): 5 v 5, the owner and four
   bots on team 0, five on team 1; Terrier anchors, Spider rushers.
 - **Warp home** (Marvin `DevaWarpNode`): a bot out of the middle with no
