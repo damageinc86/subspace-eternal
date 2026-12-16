@@ -116,12 +116,13 @@ pub enum ZeroBehavior {
 
 impl ZeroBehavior {
     /// Registered as zero's `TwController::CreateBehaviors` does.
-    pub const ALL: [ZeroBehavior; 5] = [
+    /// Base Duel isn't one of them: it's started by its own behaviours,
+    /// and the Trench Wars `!behaviors` list stays zero's.
+    pub const ALL: [ZeroBehavior; 4] = [
         ZeroBehavior::Basing,
         ZeroBehavior::Solo,
         ZeroBehavior::Turret,
         ZeroBehavior::Team,
-        ZeroBehavior::BaseDuel,
     ];
 
     pub fn name(self) -> &'static str {
