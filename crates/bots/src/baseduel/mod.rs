@@ -5,12 +5,13 @@
 //! crate's zero parts (plushmonkey's zero, MIT), which it uses as they are.
 
 pub mod attach;
-pub mod rays;
-pub mod regions;
 pub mod brain;
 pub mod combat;
 pub mod danger;
+pub mod graph;
 pub mod movement;
+pub mod rays;
+pub mod regions;
 pub mod route;
 pub mod target;
 pub mod team;
