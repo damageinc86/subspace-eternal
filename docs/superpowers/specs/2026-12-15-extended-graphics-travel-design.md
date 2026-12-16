@@ -54,6 +54,18 @@ door or spawn edits made in another editor (and the other way round).
    settings edits (doors, spawns; saved to the pack and beside the
    original settings file) never touch the assignments.
 
+6. **Building the final pack from the fork keeps everything (owner).**
+   The owner's usual last step: pick the forked Base Duel mode in the
+   arena builder and build the arena pack for a zone crate, with every
+   earlier edit intact (graphics, map, and the door/spawn edits made in
+   the arena builder). So when the arena builder saves a new settings
+   file (Save arena specific changes to new settings file) for an arena
+   whose mode is the owner's own Base Duel mode, the mode file's locked
+   settings file (`settings folder` / `settings` lines) is changed to the
+   new file, and packs holding that mode keep their own settings. The
+   next pack built from the mode locks in the edited settings. Plain
+   **Save pack** (no new settings file) changes only that pack.
+
 ## Non-goals
 
 - Moving counters or graphics around the screen (owner: later).
