@@ -333,12 +333,18 @@ impl ArenaBuilder {
         self.start.settings_name = new_settings;
         self.panel.name = name.to_owned();
         self.start.from[0] = target.display().to_string();
+        let old_mode_text = self.start.mode_text.clone();
         let restore = |b: &mut Self| {
             b.start.settings_name = old_name.clone();
             b.panel.name = old_label.clone();
             b.start.from[0] = old_from.clone();
+            b.start.mode_text = old_mode_text.clone();
         };
         if let Err(e) = self.write_settings_copy(&target) {
+            restore(self);
+            return Err(e);
+        }
+        if let Err(e) = self.fork_follows(&target) {
             restore(self);
             return Err(e);
         }
@@ -382,6 +388,38 @@ impl ArenaBuilder {
                 .join(name)
                 .join(format!("{name}.conf")),
         }
+    }
+
+    /// The owner's own Base Duel mode now locks in the settings file just
+    /// saved at `target` (owner, 2026-12-15: the final pack built from the
+    /// fork keeps these edits), and so does this arena's copy of it.
+    /// Built-in modes and other kinds of mode are left alone.
+    fn fork_follows(&mut self, target: &Path) -> Result<(), String> {
+        if !matches!(self.mode.kind, modes::ModeKind::BaseDuel(_)) {
+            return Ok(());
+        }
+        let file = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let folder = target
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.start.mode_text = modes::baseduel::set_settings(&self.start.mode_text, &folder, &file);
+        let own = crate::mode_editor::files::list(&self.base)
+            .into_iter()
+            .find(|m| m.own.is_some() && m.name.eq_ignore_ascii_case(&self.mode.name));
+        if let Some(entry) = own {
+            let text = modes::baseduel::set_settings(&entry.text, &folder, &file);
+            crate::mode_editor::files::overwrite(&self.base, &text, &entry.name)?;
+            crate::freeze_log::event(format_args!(
+                "game mode {} now uses settings {folder}/{file}",
+                entry.name
+            ));
+        }
+        Ok(())
     }
 
     fn write_settings_copy(&self, target: &Path) -> Result<(), String> {
@@ -773,6 +811,65 @@ mod tests {
         assert!(b.save_as("PUB").unwrap_err().contains("never replaced"));
         assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
         assert!(b.save_as("bad/name").is_err());
+    }
+
+    #[test]
+    fn save_as_moves_a_base_duel_fork_to_the_new_settings_file() {
+        // Owner, 2026-12-15: the final pack built from the fork keeps the
+        // arena builder's door/spawn edits.
+        let d = scratch("fork-follows");
+        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
+        let original = d.join("conf/bd/bdeg.conf");
+        std::fs::write(&original, include_str!("../../../../assets/ships/svs.conf")).unwrap();
+        let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl");
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: bdeg.len() as u64,
+            map_check: modes::baseduel::crc32(bdeg),
+            bases: modes::bdscan::scan(&sim::map::TileMap::from_lvl(bdeg).unwrap()).bases,
+            settings_folder: Some("bd".into()),
+            settings_file: Some("bdeg.conf".into()),
+            ..Default::default()
+        };
+        let text = modes::baseduel::mode_text("BD fork", &rules);
+        crate::mode_editor::files::create(&d, &text, "BD fork").unwrap();
+        let start = Start {
+            mode_name: "BD fork.mode".into(),
+            mode_text: text,
+            settings_name: "bdeg.conf".into(),
+            settings_text: include_str!("../../../../assets/ships/svs.conf").into(),
+            map_name: "bdeg.lvl".into(),
+            map: bdeg.to_vec(),
+            pack: None,
+            graphics: None,
+            from: [
+                original.display().to_string(),
+                "bd/bdeg.lvl".into(),
+                d.join("library/modes/BD fork.mode").display().to_string(),
+            ],
+            extended: Default::default(),
+        };
+        let (_, mut b) = open(start, &d);
+        b.build("Duel").unwrap();
+        b.save_as("bdeg doors").unwrap();
+        let saved = std::fs::read_to_string(d.join("library/modes/BD fork.mode")).unwrap();
+        let modes::ModeKind::BaseDuel(r) = modes::parse(&saved).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(r.settings_folder.as_deref(), Some("bd"));
+        assert_eq!(r.settings_file.as_deref(), Some("bdeg doors.conf"));
+        assert_eq!(b.start.mode_text, saved, "the pack's copy too");
+    }
+
+    #[test]
+    fn save_as_leaves_a_built_in_mode_alone() {
+        let d = scratch("builtin-mode-alone");
+        let (_, mut b) = open(svs_start(), &d);
+        b.build("A").unwrap();
+        let before = b.start.mode_text.clone();
+        b.save_as("pub doors").unwrap();
+        assert_eq!(b.start.mode_text, before);
+        assert!(!d.join("library/modes").exists());
     }
 
     #[test]
