@@ -326,6 +326,7 @@ impl BehaviorNode for CastWeaponInfluenceNode {
         s.influence
             .decay(m.position, m.max_speed, ctx.dt, multiplier);
         s.influence.cast_weapons(ctx);
+        s.influence.cast_players(ctx);
         Success
     }
 }
@@ -424,6 +425,21 @@ mod tests {
         assert_eq!(t(&mut a), 20.0);
         a.bb.set(crate::baseduel::NERF_KEY, true);
         assert_eq!(t(&mut a), 25.0);
+    }
+
+    #[test]
+    fn anchor_influence_marks_ahead_of_enemy_ship() {
+        let mut w = world(&[(Terrier, 0, (110, 111)), (Warbird, 1, (130, 111))]);
+        face(&mut w, 1, 30);
+        let mut b = Bot::new(ROLE_ANCHOR);
+        b.run(&w, 0, |ctx, s| CastWeaponInfluenceNode(s).execute(ctx));
+        let s = b.state.borrow();
+        let v = |x: i64| {
+            s.influence
+                .value(crate::zero::math::v2(x as f32 + 0.5, 111.5))
+        };
+        assert!(v(125) > 0.0, "ahead of its nose");
+        assert_eq!(v(135), 0.0, "not behind it");
     }
 
     #[test]

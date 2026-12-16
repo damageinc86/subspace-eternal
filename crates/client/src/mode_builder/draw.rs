@@ -1756,9 +1756,9 @@ mod tests {
     fn bot_clicks_change_the_teams() {
         let mut b = flying();
         click(&mut b, Click::BotSize(1, 1));
-        assert_eq!(b.bots.sizes, [2, 4]);
+        assert_eq!(b.bots.sizes, [4, 6]);
         click(&mut b, Click::BotSize(0, -1));
-        assert_eq!(b.bots.sizes, [1, 4]);
+        assert_eq!(b.bots.sizes, [3, 6]);
         click(&mut b, Click::BotSkill);
         assert_eq!(b.bots.skill, ::bots::skill::Skill::Hard);
         let ship = b.bots.rows[0].ship;
@@ -1787,14 +1787,14 @@ mod tests {
         let mut b = flying();
         click(&mut b, Click::AddBots);
         match b.take_bot_request() {
-            Some(crate::mode_builder::BotRequest::Load(specs)) => assert_eq!(specs.len(), 5),
+            Some(crate::mode_builder::BotRequest::Load(specs)) => assert_eq!(specs.len(), 9),
             other => panic!("{other:?}"),
         }
         // Edits while in play reload them.
         click(&mut b, Click::BotSize(1, 1));
         assert!(matches!(
             b.take_bot_request(),
-            Some(crate::mode_builder::BotRequest::Load(s)) if s.len() == 6
+            Some(crate::mode_builder::BotRequest::Load(s)) if s.len() == 10
         ));
         click(&mut b, Click::RemoveBots);
         assert_eq!(
@@ -1813,7 +1813,7 @@ mod tests {
         b.follow_owner(1);
         assert_eq!(b.take_bot_request(), None, "both teams still have 2+ bots");
         b.follow_owner(0);
-        click(&mut b, Click::BotSize(0, -1));
+        click(&mut b, Click::BotSize(0, -3));
         b.take_bot_request();
         b.follow_owner(5);
         assert!(

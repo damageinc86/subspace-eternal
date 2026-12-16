@@ -1392,3 +1392,17 @@ plan `docs/superpowers/plans/2026-12-16-base-duel-bots-marvin-port.md`.
   thread (one ~0.4 s pause); attach target recomputed every tick.
 - Next: owner plays in the Game mode builder and says what differs from
   Marvin in a real Devastation duel.
+
+## 2026-12-16 (07:40) — Anchor safety, anchors never still, rushers apart, 5 v 5 defaults
+
+Owner's playtest (07:29 log): "way better", but anchors died too easily
+(team wipes), rushers bunched, an anchor sat on a corner. No live code in
+the reference folder judges safety better (Marvin's live anchor is what we
+had; zero's Devastation anchor tree is empty; other bots have no base
+duel). He chose Marvin's switched-off ideas (enemy gun reach, team
+threat, ships as danger), a rushers-apart rule, "anchors cannot sit
+still", and 5 v 5 Terrier/Spider defaults. All in DESIGN "Base Duel bots".
+Tests: anchors keep moving on their tile, at a corner and in a corridor
+without creeping forward; rushers on one spot part; 5 v 5 bot-only: 1
+anchor death in 10 minutes (`anchor_deaths`, ignored diagnostic).
+Open: bot-only rounds are now long (about one an hour); watch real games.

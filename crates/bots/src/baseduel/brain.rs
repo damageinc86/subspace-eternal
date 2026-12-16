@@ -20,6 +20,9 @@ pub const MAX_AVOID_DISTANCE: f32 = 35.0;
 /// Marvin updates at most 60 times a second; its turn budget per update
 /// (`max_turn_this_frame`) is worked out for that frame time.
 pub const MARVIN_FRAME: f32 = 1.0 / 60.0;
+/// A nearly stopped anchor thrusts while turning when its way is within
+/// about 70 degrees of its nose or tail.
+pub const TURN_THRUST_DOT: f32 = 0.35;
 
 /// One Base Duel bot.
 pub struct BaseDuelBrain {
@@ -111,7 +114,22 @@ impl BaseDuelBrain {
             if near {
                 s.steer.avoid_walls(&m, map, MAX_AVOID_DISTANCE);
             }
-            let keys = s.steer.steer(&m, MARVIN_FRAME, s.ov);
+            if !rusher_spacing_off(&self.bb) {
+                keep_apart(world, me, &m, &mut s.steer);
+            }
+            let mut keys = s.steer.steer(&m, MARVIN_FRAME, s.ov);
+            // An anchor never sits still (owner, 2026-12-16): Marvin turns
+            // on the spot until it faces its way before thrusting, and can
+            // spin against a wall. Nearly stopped, the anchor turns
+            // whichever end (nose or tail) is nearer its way, and thrusts
+            // that way as soon as it is roughly lined up.
+            let anchor = self.bb.value::<i32>(ROLE_KEY) == Some(super::ROLE_ANCHOR);
+            if anchor
+                && m.velocity.length() < super::movement::STILL_SPEED
+                && s.steer.delta.length_sq() > 0.0
+            {
+                keys = unstick_keys(m.heading, crate::zero::math::normalize(s.steer.delta));
+            }
             s.ov = Override::None;
             input.forward |= keys.forward;
             input.backward |= keys.backward;
@@ -121,6 +139,85 @@ impl BaseDuelBrain {
         self.bot.input = input;
         input
     }
+}
+
+/// Movement keys for a nearly stopped anchor wanting to go `way`: turn the
+/// nearer end of the ship (nose or tail) toward it, thrust that end's way
+/// once within about 70 degrees.
+pub fn unstick_keys(heading: Vector2f, way: Vector2f) -> Input {
+    let mut keys = Input::NONE;
+    let along = heading.dot(way);
+    let end = if along >= 0.0 {
+        heading
+    } else {
+        heading * -1.0
+    };
+    let cross = end.x * way.y - end.y * way.x;
+    let aligned = end.dot(way);
+    // Screen y points down: a negative cross means "turn left".
+    if aligned < UNSTICK_ALIGNED {
+        if cross < 0.0 {
+            keys.left = true;
+        } else {
+            keys.right = true;
+        }
+    }
+    if along > TURN_THRUST_DOT {
+        keys.forward = true;
+    } else if along < -TURN_THRUST_DOT {
+        keys.backward = true;
+    }
+    keys
+}
+
+/// Lined up closely enough to stop turning (cosine of about 9 degrees).
+pub const UNSTICK_ALIGNED: f32 = 0.988;
+
+fn rusher_spacing_off(bb: &Blackboard) -> bool {
+    bb.value::<i32>(ROLE_KEY) == Some(super::ROLE_ANCHOR)
+}
+
+/// Rushers stay at least this far (tiles) from each other: a bomb's blast
+/// (the arena's `BombExplodePixels`), and never under 3 tiles.
+pub fn spacing(world: &World) -> f32 {
+    (world.arena.weapons.bomb_explode_pixels as f32 / 16.0).max(3.0)
+}
+
+/// Keep rushers apart (owner, 2026-12-16; not in Marvin): bots that detach
+/// together otherwise make identical moves and die to one bomb. Each
+/// teammate nearer than [`spacing`] pushes us away, harder the nearer it
+/// is; two on the same spot part sideways by id.
+pub fn keep_apart(world: &World, me: u16, m: &MMe, steer: &mut super::steer::MSteer) {
+    let Some(p) = world.players.get(me as usize) else {
+        return;
+    };
+    let gap = spacing(world);
+    let mut push = Vector2f::default();
+    for q in &world.players {
+        if q.id == me || q.left || !q.in_game || q.spectating || q.is_dead() {
+            continue;
+        }
+        if q.frequency != p.frequency || q.attached_to.is_some() {
+            continue;
+        }
+        let at = crate::zero::steering::to_tiles(q.ship.x, q.ship.y);
+        let d = m.position.distance(at);
+        if d >= gap {
+            continue;
+        }
+        let away = if d > 0.01 {
+            crate::zero::math::normalize(m.position - at)
+        } else {
+            let side = crate::zero::math::perpendicular(m.heading);
+            if me < q.id {
+                side
+            } else {
+                side * -1.0
+            }
+        };
+        push += away * ((gap - d) / gap) * m.max_speed;
+    }
+    steer.delta += push;
 }
 
 /// Session-log lines: a bot sitting on one tile (±1) for
@@ -168,4 +265,149 @@ fn log_events(
     } else {
         *tagged = None;
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::baseduel::steer::MSteer;
+    use crate::baseduel::testkit::*;
+    use crate::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
+    use sim::settings::ShipKind::*;
+
+    #[test]
+    fn unstick_keys_use_nearer_end() {
+        use crate::zero::math::v2;
+        // Facing right, way up-right: nose turns left, thrust forward.
+        let k = unstick_keys(v2(1.0, 0.0), crate::zero::math::normalize(v2(1.0, -1.0)));
+        assert!(k.left && k.forward && !k.backward);
+        // Facing right, way left: tail already lined up, thrust backward.
+        let k = unstick_keys(v2(1.0, 0.0), v2(-1.0, 0.0));
+        assert!(!k.left && !k.right && k.backward);
+        // Facing right, way straight down: turn, no thrust yet.
+        let k = unstick_keys(v2(1.0, 0.0), v2(0.0, 1.0));
+        assert!((k.left || k.right) && !k.forward && !k.backward);
+    }
+
+    #[test]
+    fn rushers_on_one_spot_part_sideways() {
+        let w = world(&[(Spider, 0, (120, 111)), (Spider, 0, (120, 111))]);
+        let (mut a, mut b) = (MSteer::default(), MSteer::default());
+        keep_apart(&w, 0, &MMe::read(&w, 0).unwrap(), &mut a);
+        keep_apart(&w, 1, &MMe::read(&w, 1).unwrap(), &mut b);
+        assert!(a.delta.length() > 0.0);
+        assert!(
+            a.delta.dot(b.delta) < 0.0,
+            "opposite ways: {:?} {:?}",
+            a.delta,
+            b.delta
+        );
+    }
+
+    #[test]
+    fn rushers_far_apart_left_alone() {
+        let w = world(&[(Spider, 0, (110, 111)), (Spider, 0, (130, 111))]);
+        let mut a = MSteer::default();
+        keep_apart(&w, 0, &MMe::read(&w, 0).unwrap(), &mut a);
+        assert_eq!(a.delta, Vector2f::default());
+    }
+
+    #[test]
+    fn rushers_detaching_together_spread_out() {
+        // Two rushers on one spot, same keys from the tree: after a second
+        // they are more than a bomb's blast apart.
+        let mut w = world(&[
+            (Spider, 0, (125, 111)),
+            (Spider, 0, (125, 111)),
+            (Warbird, 1, (148, 140)),
+        ]);
+        let mut cache = MapCache::default();
+        cache.duel = playing();
+        let mut bots = [
+            BaseDuelBrain::new(ROLE_RUSHER, Skill::Normal),
+            BaseDuelBrain::new(ROLE_RUSHER, Skill::Normal),
+        ];
+        let mut rng = VieRng::new(1);
+        for _ in 0..150 {
+            let i0 = bots[0].think(&w, 0, &mut cache, &mut rng);
+            let i1 = bots[1].think(&w, 1, &mut cache, &mut rng);
+            w.step(&[i0, i1, Input::NONE]);
+        }
+        let a = MMe::read(&w, 0).unwrap().position;
+        let b = MMe::read(&w, 1).unwrap().position;
+        assert!(a.distance(b) >= 2.5, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn anchor_never_sits_still() {
+        // Our anchor on its own warp-in tile (made safe), an enemy close:
+        // Marvin parks there; ours keeps moving.
+        let mut w = world(&[(Terrier, 0, (106, 111)), (Warbird, 1, (125, 111))]);
+        w.map.set(106, 111, sim::map::TILE_SAFE);
+        let mut cache = MapCache::default();
+        cache.duel = playing();
+        let mut bot = BaseDuelBrain::new(ROLE_ANCHOR, Skill::Normal);
+        let mut rng = VieRng::new(1);
+        let mut still = 0;
+        let mut longest = 0;
+        for _ in 0..1000 {
+            let i = bot.think(&w, 0, &mut cache, &mut rng);
+            w.step(&[i, Input::NONE]);
+            if MMe::read(&w, 0).unwrap().velocity.length() < STILL {
+                still += 1;
+                longest = longest.max(still);
+            } else {
+                still = 0;
+            }
+        }
+        assert!(longest < 100, "still for {longest} ticks");
+        // And it stays back near its own tile, never creeping at the enemy.
+        let x = MMe::read(&w, 0).unwrap().position.x;
+        assert!(x < 116.0, "crept forward to {x}");
+    }
+
+    /// Longest run of nearly still ticks for anchor 0 with an enemy at
+    /// `enemy` over `ticks`, and the furthest it got toward the enemy end
+    /// of the route (largest x + y).
+    fn anchor_run(anchor: (i64, i64), enemy: (i64, i64), ticks: u32) -> (u32, f32) {
+        let mut w = world(&[(Terrier, 0, anchor), (Warbird, 1, enemy)]);
+        let mut cache = MapCache::default();
+        cache.duel = playing();
+        let mut bot = BaseDuelBrain::new(ROLE_ANCHOR, Skill::Normal);
+        let mut rng = VieRng::new(1);
+        let (mut still, mut longest, mut furthest) = (0, 0, 0.0f32);
+        for _ in 0..ticks {
+            let i = bot.think(&w, 0, &mut cache, &mut rng);
+            w.step(&[i, Input::NONE]);
+            let m = MMe::read(&w, 0).unwrap();
+            furthest = furthest.max(m.position.x + m.position.y);
+            if m.velocity.length() < STILL {
+                still += 1;
+                longest = longest.max(still);
+            } else {
+                still = 0;
+            }
+        }
+        (longest, furthest)
+    }
+
+    #[test]
+    fn anchor_keeps_moving_at_a_corner() {
+        // On the L's corner with the enemy close down the other leg.
+        let (longest, _) = anchor_run((148, 112), (148, 130), 1500);
+        assert!(longest < 100, "still for {longest} ticks");
+    }
+
+    #[test]
+    fn anchor_keeps_moving_in_a_corridor() {
+        let (longest, furthest) = anchor_run((125, 111), (148, 120), 1500);
+        assert!(longest < 100, "still for {longest} ticks");
+        assert!(
+            furthest < 125.0 + 111.0 + 8.0,
+            "crept toward the enemy: {furthest}"
+        );
+    }
+
+    /// Nearly still (tiles/s) in the tests above.
+    const STILL: f32 = 1.0;
 }

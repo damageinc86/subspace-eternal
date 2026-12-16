@@ -1103,10 +1103,10 @@ mod tests {
             .iter()
             .all(|b| b.spec.skill == ::bots::skill::Skill::Hard));
         // One fewer on team 1: only that one leaves.
-        teams.set_size(1, 2);
+        teams.set_size(1, 4);
         apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
         let after = ids(&world);
-        assert_eq!(after.len(), 4);
+        assert_eq!(after.len(), 8);
         assert!(after.iter().all(|id| before.contains(id)));
     }
 
@@ -1120,11 +1120,11 @@ mod tests {
         apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
         assert_eq!(
             world.players.iter().filter(|p| !p.left).count(),
-            6,
-            "5 bots and the owner"
+            10,
+            "9 bots and the owner (5 v 5)"
         );
         let freqs: Vec<u16> = world.players.iter().skip(1).map(|p| p.frequency).collect();
-        assert_eq!(freqs, [0, 0, 1, 1, 1]);
+        assert_eq!(freqs, [0, 0, 0, 0, 1, 1, 1, 1, 1]);
         apply_bot_request(BotRequest::Recall, &mut runner, &mut world, me);
         assert_eq!(world.players.iter().filter(|p| !p.left).count(), 1);
     }

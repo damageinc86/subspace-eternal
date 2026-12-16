@@ -199,7 +199,9 @@ impl BehaviorNode for AnchorBasePathNode {
         let high_side = bot_node > enemy_node;
         let fore = base.forward_los(map, &g.regions, m.position, bot_node, radius, high_side);
         let aft = base.rear_los(map, &g.regions, m.position, bot_node, radius, high_side);
-        let _enemy_fore = base.forward_los(
+        // Marvin's switched-off "enemy reach" (owner, 2026-12-16): how fast
+        // the enemy closes along the route toward us.
+        let enemy_fore = base.forward_los(
             map,
             &g.regions,
             enemy.position,
@@ -207,13 +209,26 @@ impl BehaviorNode for AnchorBasePathNode {
             enemy_radius,
             high_side,
         );
+        let enemy_to_anchor = normalize(enemy_fore - enemy.position);
+        let enemy_closing =
+            (normalize(enemy.velocity).dot(enemy_to_anchor) * enemy.velocity.length()).max(0.0);
         let to_fore = normalize(fore - m.position);
         let bot_speed = normalize(m.velocity).dot(to_fore) * m.velocity.length();
         let initial = enemy.velocity.length() + bot_speed;
         let time_to_zero = initial.abs() / m.thrust;
         let braking = (initial / 2.0) * time_to_zero;
         let energy_modifier = 10.0 * (1.0 - energy_fraction(ctx));
-        let desired_distance = 45.0 + braking + energy_modifier;
+        // Marvin keeps 45 tiles; held further when the enemy's weapons
+        // reach further than that (its commented-out
+        // `enemy.weapon_travel` line).
+        let held = ANCHOR_DISTANCE.max(weapon_reach(ctx, &enemy, enemy_closing));
+        let mut desired_distance = held + braking + energy_modifier;
+        // Marvin's switched-off team-threat balance: up to a quarter
+        // further back when the enemy team is stronger, closer when ours is.
+        let (ours, theirs) = team_threats(ctx, &me, &g.regions);
+        if ours + theirs > 0.0 {
+            desired_distance += desired_distance * 0.5 * (0.5 - ours / (ours + theirs));
+        }
         let path_length = base.distance(bot_node, enemy_node);
         let mut s = self.0.borrow_mut();
         let mut desired = fore;
@@ -224,15 +239,108 @@ impl BehaviorNode for AnchorBasePathNode {
             desired = aft;
             ov = Override::Reverse;
         }
-        if on_safe(ctx, m.position) && desired == aft {
-            ctx.bot.input.bullet = true;
-            s.path.clear();
+        // Never sit still (owner, 2026-12-16: "anchors absolutely cannot
+        // sit still on a corner tile, or any tile"). Marvin parks on a safe
+        // tile, and stops when it can't see any route point behind it (a
+        // corner); instead keep moving along the route, a few points back
+        // then a few ahead, and on a safe tile keep firing as Marvin does.
+        if m.velocity.length() < STILL_SPEED {
+            s.still_ticks = s.still_ticks.saturating_add(1);
         } else {
-            create_path(ctx, &mut s, m.position, desired, radius);
+            s.still_ticks = 0;
         }
+        let safe = on_safe(ctx, m.position);
+        let backing_nowhere = ov == Override::Reverse && desired.distance(m.position) < 2.0;
+        if (safe || backing_nowhere || s.still_ticks >= STILL_TICKS) && bot_node < base.points.len()
+        {
+            let hold = base.nearest_by_distance(desired);
+            desired = keep_moving(&mut s, &base, hold, high_side, m.position);
+        }
+        if safe && ov == Override::Reverse {
+            ctx.bot.input.bullet = true;
+        }
+        create_path(ctx, &mut s, m.position, desired, radius);
         s.ov = ov;
         Success
     }
+}
+
+/// Marvin's anchor distance (tiles along the route).
+pub const ANCHOR_DISTANCE: f32 = 45.0;
+/// Slower than this (tiles/s) counts as sitting still.
+pub const STILL_SPEED: f32 = 2.0;
+/// Sitting still this long (ticks) makes the anchor move on.
+pub const STILL_TICKS: u32 = 25;
+/// How far along the route (points, about a tile each) the anchor moves
+/// back and forth instead of sitting still.
+pub const KEEP_MOVING_POINTS: isize = 6;
+
+/// Instead of sitting still at Marvin's holding spot (route point
+/// `hold`), go back and forth between it and a point a few route points
+/// behind it (further from the enemy); at the end of the route, where
+/// there is nothing behind, a few points in front of it.
+fn keep_moving(
+    s: &mut super::State,
+    base: &super::search::Route,
+    hold: usize,
+    high_side: bool,
+    at: Vector2f,
+) -> Vector2f {
+    let n = base.points.len() as isize;
+    // Behind = away from the enemy along the route.
+    let back_step: isize = if high_side { 1 } else { -1 };
+    let point = |steps: isize| base.points[(hold as isize + steps).clamp(0, n - 1) as usize];
+    let spot = point(0);
+    let behind = point(back_step * KEEP_MOVING_POINTS);
+    let other = if behind.distance(spot) > 2.0 {
+        behind
+    } else {
+        point(-back_step * KEEP_MOVING_POINTS)
+    };
+    let mut target = if s.keep_moving_ahead { other } else { spot };
+    if target.distance(at) < 2.0 {
+        s.keep_moving_ahead = !s.keep_moving_ahead;
+        target = if s.keep_moving_ahead { other } else { spot };
+    }
+    target
+}
+
+/// How far `p`'s guns reach toward us, closing at `closing` tiles/s:
+/// (closing + bullet speed) × bullet alive time (Marvin's
+/// `enemy_weapon_travel_`; bullets only, as Marvin: bombs live far longer
+/// and would push the anchor all the way home).
+pub fn weapon_reach(ctx: &ExecuteContext, p: &ZPlayer, closing: f32) -> f32 {
+    let w = &ctx.ship_settings(p.ship).weapons;
+    let a = &ctx.world.arena.weapons;
+    (closing + w.bullet_speed as f32 / 160.0) * a.bullet_alive_time as f32 / 100.0
+}
+
+/// Marvin's switched-off `CalculateTeamThreat`, completed: each living
+/// duelist in our area counts its energy (0-1) times its weapon reach;
+/// ours (us included) and theirs.
+pub fn team_threats(
+    ctx: &ExecuteContext,
+    me: &ZPlayer,
+    regions: &super::regions::Regions,
+) -> (f32, f32) {
+    let (mut ours, mut theirs) = (0.0, 0.0);
+    for p in ctx.players() {
+        if p.frequency > 1 || p.ship > 7 || p.is_respawning() {
+            continue;
+        }
+        if !regions.is_connected((p.position.x, p.position.y), (me.position.x, me.position.y)) {
+            continue;
+        }
+        let sh = &ctx.world.players[p.id as usize].ship;
+        let energy = sh.energy as f32 / sh.max_energy.max(1) as f32;
+        let t = energy * weapon_reach(ctx, &p, 0.0);
+        if p.frequency == me.frequency {
+            ours += t;
+        } else {
+            theirs += t;
+        }
+    }
+    (ours, theirs)
 }
 
 /// `DevaPatrolBaseNode`: no target in the base: go to the enemy's tile
@@ -301,8 +409,35 @@ mod tests {
     }
 
     #[test]
+    fn anchor_holds_further_from_long_guns() {
+        // Enemy guns reach ~100 tiles: even ~80 tiles away the anchor backs off.
+        let mut w = world(&[(Lancaster, 0, (125, 111)), (Warbird, 1, (148, 148))]);
+        w.arena.weapons.bullet_alive_time = 1000;
+        let b = anchor_run(&w);
+        assert_eq!(b.state.borrow().ov, Override::Reverse);
+    }
+
+    #[test]
+    fn stronger_enemy_team_means_further_back() {
+        let w = world(&[
+            (Lancaster, 0, (125, 111)),
+            (Warbird, 1, (148, 148)),
+            (Warbird, 1, (148, 140)),
+        ]);
+        let mut b = Bot::new(ROLE_ANCHOR);
+        let (ours, theirs) = b.with(&w, 0, playing(), |ctx| {
+            let me = ctx.self_player().unwrap();
+            let g = crate::baseduel::graph(ctx);
+            team_threats(ctx, &me, &g.regions)
+        });
+        assert!(theirs > ours && ours > 0.0, "{ours} {theirs}");
+    }
+
+    #[test]
     fn anchor_goes_fore_when_far() {
-        let w = world(&[(Lancaster, 0, (106, 111)), (Warbird, 1, (148, 148))]);
+        let mut w = world(&[(Lancaster, 0, (106, 111)), (Warbird, 1, (148, 148))]);
+        // Short guns: Marvin's own 45 tiles decide.
+        w.arena.weapons.bullet_alive_time = 100;
         // Route length here is ~80 tiles; enemy at the far end.
         let b = anchor_run(&w);
         let s = b.state.borrow();

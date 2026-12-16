@@ -27,6 +27,10 @@ pub struct BotRow {
     pub anchor: bool,
 }
 
+/// Default ships (owner, 2026-12-16): Terrier anchors, Spider rushers.
+pub const ANCHOR_SHIP: ShipKind = ShipKind::Terrier;
+pub const RUSHER_SHIP: ShipKind = ShipKind::Spider;
+
 /// The section's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotTeams {
@@ -40,7 +44,8 @@ pub struct BotTeams {
 }
 
 impl Default for BotTeams {
-    /// Two bots with the owner on team 0, three on team 1, Normal.
+    /// 5 v 5 (owner, 2026-12-16): the owner and four bots on team 0, five
+    /// on team 1; each team a Terrier anchor and Spider rushers; Normal.
     fn default() -> Self {
         let mut t = BotTeams {
             sizes: [0, 0],
@@ -49,8 +54,8 @@ impl Default for BotTeams {
             scroll: 0,
             owner: Some(0),
         };
-        t.set_size(0, 2);
-        t.set_size(1, 3);
+        t.set_size(0, 4);
+        t.set_size(1, 5);
         t
     }
 }
@@ -71,7 +76,7 @@ impl BotTeams {
         }
     }
 
-    /// Team `team` gets `n` bots (0..=8): new ones at its end (Warbird
+    /// Team `team` gets `n` bots (0..=8): new ones at its end (Spider
     /// rushers, the next free name), the last ones go.
     pub fn set_size(&mut self, team: u16, n: u8) {
         let n = n.min(MAX_PER_TEAM);
@@ -84,7 +89,7 @@ impl BotTeams {
                 let name = self.free_name();
                 self.rows.push(BotRow {
                     name,
-                    ship: ShipKind::Warbird,
+                    ship: RUSHER_SHIP,
                     team,
                     anchor: false,
                 });
@@ -166,7 +171,7 @@ impl BotTeams {
     }
 
     /// One anchor on each team that needs one (the existing anchor, else
-    /// the first bot, which flies a Lancaster as it becomes one); none on a
+    /// the first bot, which flies a Terrier as it becomes one); none on a
     /// team that doesn't. Sizes follow the rows.
     fn fix_anchors(&mut self) {
         for team in 0..2u16 {
@@ -180,8 +185,8 @@ impl BotTeams {
                     continue;
                 }
                 let now = Some(i) == pick && !kept;
-                if now && !r.anchor && first_anchor.is_none() && r.ship == ShipKind::Warbird {
-                    r.ship = ShipKind::Lancaster;
+                if now && !r.anchor && first_anchor.is_none() && r.ship == RUSHER_SHIP {
+                    r.ship = ANCHOR_SHIP;
                 }
                 r.anchor = now;
                 kept |= now;
@@ -211,19 +216,23 @@ mod tests {
     }
 
     #[test]
-    fn defaults_two_and_three() {
+    fn defaults_five_v_five() {
         let t = BotTeams::default();
-        assert_eq!(t.sizes, [2, 3]);
-        assert_eq!((team(&t, 0).len(), team(&t, 1).len()), (2, 3));
+        assert_eq!(t.sizes, [4, 5]);
+        assert_eq!((team(&t, 0).len(), team(&t, 1).len()), (4, 5));
         assert_eq!(t.skill, Skill::Normal);
         assert_eq!(t.owner, Some(0));
         let first = team(&t, 1)[0];
-        assert!(first.anchor && first.ship == ShipKind::Lancaster);
+        assert!(first.anchor && first.ship == ShipKind::Terrier);
         assert!(team(&t, 1)[1..]
             .iter()
-            .all(|r| !r.anchor && r.ship == ShipKind::Warbird));
+            .all(|r| !r.anchor && r.ship == ShipKind::Spider));
+        assert!(team(&t, 0)[0].anchor && team(&t, 0)[0].ship == ShipKind::Terrier);
         let names: Vec<&str> = t.rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]);
+        assert_eq!(
+            names,
+            ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India"]
+        );
     }
 
     #[test]
@@ -284,7 +293,7 @@ mod tests {
         let a = t.rows.iter().position(|r| r.team == 1 && r.anchor).unwrap();
         t.cycle_team(a);
         assert_eq!(t.rows[a].team, 0);
-        assert_eq!(t.sizes, [3, 2]);
+        assert_eq!(t.sizes, [5, 4]);
         assert_eq!((anchors(&t, 0), anchors(&t, 1)), (1, 1));
     }
 
@@ -305,7 +314,7 @@ mod tests {
             ..Default::default()
         };
         let specs = t.specs();
-        assert_eq!(specs.len(), 5);
+        assert_eq!(specs.len(), 9);
         for (s, r) in specs.iter().zip(&t.rows) {
             assert_eq!(s.freq, Freq::Fixed(r.team));
             assert_eq!(s.skill, Skill::Hard);

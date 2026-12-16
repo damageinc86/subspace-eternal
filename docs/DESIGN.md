@@ -1714,6 +1714,29 @@ Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
   bot's energy to full"): as Marvin's `Attach()` does, the runner fills a
   waiting bot's energy just before its F7, so it attaches at once; only
   then, so bots can still be killed.
+- **Anchor safety beyond Marvin's live code** (owner, 2026-12-16: anchors
+  died too easily, causing team wipes; he chose Marvin's own switched-off
+  ideas, completed): the anchor holds the larger of 45 tiles and the
+  enemy's gun reach ((closing speed + bullet speed) × bullet alive time;
+  bullets only, as Marvin's line); up to a quarter further back when the
+  enemy team is stronger (each duelist in the area counts energy × gun
+  reach), closer when ours is; enemy ships mark the influence map ahead
+  of them (10 tiles + 3/4 of their speed, three wide, by energy), so the
+  anchor backs off from ships as well as shots.
+- **Anchors never sit still** (owner, 2026-12-16: "anchors absolutely
+  cannot sit still on a corner tile, or any tile"): where Marvin would
+  park (its safe tile, a corner where it can't see behind it, or 0.25 s
+  nearly still) the anchor goes back and forth along the route between
+  its holding spot and 6 points further back (6 ahead at the end of the
+  route), firing while on a safe tile; nearly stopped, it turns its
+  nearer end (nose or tail) toward its way and thrusts, instead of
+  Marvin's turn-then-thrust.
+- **Rushers keep apart** (owner, 2026-12-16; not in Marvin): a teammate
+  nearer than a bomb's blast (`BombExplodePixels`, at least 3 tiles)
+  pushes a rusher away, so bots that detach together don't die to one
+  bomb.
+- **Builder defaults** (owner, 2026-12-16): 5 v 5, the owner and four
+  bots on team 0, five on team 1; Terrier anchors, Spider rushers.
 - **Warp home** (Marvin `DevaWarpNode`): a bot out of the middle with no
   enemy in the base presses Warp when Marvin's 30 s timer runs out.
 - **The match tells the bots** (read-only `bots::duelview::DuelView`) the
@@ -1734,8 +1757,9 @@ Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
   (with times), auto-prize, attaches, a bot stuck 10 s off a safe tile, a
   bot touching the enemy tile.
 - Measured: 16 bots 0.39 ms per tick (release); the path graph for a ship
-  size is built once, about 0.4 s, when first needed; 3 v 3 on bdeg plays
-  4-5 rounds an hour, won by tags.
+  size is built once, about 0.4 s, when first needed. With the anchor
+  safety, bot-only 3 v 3 on bdeg plays long rounds (about one an hour:
+  anchors seldom die without a human pushing).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 

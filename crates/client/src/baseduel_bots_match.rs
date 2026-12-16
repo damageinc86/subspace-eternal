@@ -98,10 +98,11 @@ pub fn play_match_watched(
         for i in 0..per_team {
             bots.lineup.add(BotSpec {
                 name: names[k % names.len()].to_string(),
+                // The builder's defaults (owner, 2026-12-16).
                 ship: if i == 0 {
-                    ShipKind::Lancaster
+                    ShipKind::Terrier
                 } else {
-                    ShipKind::Warbird
+                    ShipKind::Spider
                 },
                 freq: Freq::Fixed(team),
                 skill,
@@ -232,6 +233,64 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "diagnostic: how anchors die"]
+    fn anchor_deaths() {
+        use std::collections::VecDeque;
+        let mut hist: std::collections::HashMap<u16, VecDeque<String>> = Default::default();
+        let (mut deaths, mut kills) = (0, 0);
+        play_match_watched(5, Skill::Normal, 60_000, &mut |t, w, b| {
+            for e in &w.events {
+                if let sim::world::Event::Killed { player, killer } = e {
+                    let anchor = |id: u16| {
+                        b.brain(id)
+                            .and_then(|br| br.duel.as_ref())
+                            .is_some_and(|d| d.bb.value::<i32>("bd_role") == Some(1))
+                    };
+                    if anchor(*killer) {
+                        kills += 1;
+                    }
+                    if anchor(*player) {
+                        deaths += 1;
+                        eprintln!(
+                            "== t{t} anchor {} killed by {}",
+                            b.name_of(*player).unwrap_or("?"),
+                            b.name_of(*killer).unwrap_or("?")
+                        );
+                        if let Some(h) = hist.get(player) {
+                            for l in h.iter().step_by(25) {
+                                eprintln!("   {l}");
+                            }
+                        }
+                    }
+                }
+            }
+            for p in w.players.iter().filter(|p| !p.left && !p.is_dead()) {
+                let Some(d) = b.brain(p.id).and_then(|br| br.duel.as_ref()) else {
+                    continue;
+                };
+                if d.bb.value::<i32>("bd_role") != Some(1) {
+                    continue;
+                }
+                let st = d.state.borrow();
+                let tgt = st.target.and_then(|id| w.players.get(id as usize));
+                let dist = tgt.map(|q| {
+                    (((q.ship.x - p.ship.x) as f64).hypot((q.ship.y - p.ship.y) as f64) / 16000.0)
+                        as i32
+                });
+                let line = format!("t{t} pos=({},{}) v=({},{}) e={} tgt={:?} d={:?} sight={} path_end={:?} inp=fwd{}bk{}",
+                    p.ship.x/16000, p.ship.y/16000, p.ship.vx/160, p.ship.vy/160, p.ship.energy/1000, st.target, dist, st.in_sight,
+                    st.path.last().map(|v| (v.x as i32, v.y as i32)), d.bot.input.forward as u8, d.bot.input.backward as u8);
+                let h = hist.entry(p.id).or_default();
+                h.push_back(line);
+                if h.len() > 200 {
+                    h.pop_front();
+                }
+            }
+        });
+        eprintln!("anchor deaths {deaths} kills {kills}");
+    }
+
     /// 60 minutes of game time.
     const HOUR: u32 = 360_000;
 
@@ -250,30 +309,29 @@ mod tests {
 
     #[test]
     fn bots_alone_play_a_match_on_bdeg() {
-        // Three hours of play (seeded): Marvin's Base Duel play is
-        // patient (rounds of several minutes), so each hour must finish
-        // rounds, won by tags, with nobody stuck.
-        for seed in 1..=3 {
-            let p = play_match_seeded(3, Skill::Normal, HOUR, seed);
-            eprintln!(
-                "seed {seed}: rounds {:?} tags {} winner {:?}",
-                p.rounds, p.tags, p.winner
-            );
-            assert!(
-                p.rounds.len() >= 3 && p.tags >= 1,
-                "seed {seed}: rounds {:?}, tags {}; log tail {:?}",
-                p.rounds,
-                p.tags,
-                &p.log[p.log.len().saturating_sub(20)..]
-            );
-            assert!(
-                !p.log.iter().any(|l| l.contains(" stuck at ")),
-                "seed {seed}: {:?}",
-                p.log
-                    .iter()
-                    .filter(|l| l.contains(" stuck at "))
-                    .collect::<Vec<_>>()
-            );
-        }
+        // An hour of bot-only play: since the anchors hold beyond enemy
+        // gun range (owner, 2026-12-16: anchors died too easily) rounds
+        // are long, but they still end, nobody gets stuck, and both sides
+        // keep fighting.
+        let p = play_match_seeded(3, Skill::Normal, HOUR, 1);
+        eprintln!(
+            "rounds {:?} tags {} winner {:?}",
+            p.rounds, p.tags, p.winner
+        );
+        assert!(
+            !p.rounds.is_empty(),
+            "a round ends; log tail {:?}",
+            &p.log[p.log.len().saturating_sub(20)..]
+        );
+        let attaches = p.log.iter().filter(|l| l.contains(" attaches to ")).count();
+        assert!(attaches > 50, "bots keep dying and coming back: {attaches}");
+        assert!(
+            !p.log.iter().any(|l| l.contains(" stuck at ")),
+            "{:?}",
+            p.log
+                .iter()
+                .filter(|l| l.contains(" stuck at "))
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -273,6 +273,47 @@ impl Influence {
     }
 }
 
+impl Influence {
+    /// Marvin's switched-off `CastPlayer`, completed (owner, 2026-12-16):
+    /// each enemy ship on screen marks the tiles ahead of it, 10 tiles
+    /// plus three quarters of its speed (more when flying the way it
+    /// faces), three wide, stopping at walls, as strong as its energy is
+    /// full.
+    pub fn cast_players(&mut self, ctx: &ExecuteContext) {
+        let Some(me) = ctx.self_player() else {
+            return;
+        };
+        let map = ctx.zmap();
+        let half = v2(1920.0 / 2.0 / 16.0, 1080.0 / 2.0 / 16.0);
+        let (lo, hi) = (me.position - half, me.position + half);
+        let players: Vec<_> = ctx.players().collect();
+        for p in players {
+            if p.frequency == me.frequency || p.ship > 7 || p.is_respawning() {
+                continue;
+            }
+            let at = p.position;
+            if !(at.x >= lo.x && at.x <= hi.x && at.y >= lo.y && at.y <= hi.y) {
+                continue;
+            }
+            if !valid(at.x, at.y) || map.is_solid_v(at, 0xFFFF) {
+                continue;
+            }
+            let speed = p.velocity.length();
+            let heading = p.heading();
+            let dir = if speed > 0.0 {
+                normalize(p.velocity)
+            } else {
+                heading
+            };
+            let rotation_offset = (normalize(p.velocity) + heading).length();
+            let length = speed * rotation_offset * 0.75 + 10.0;
+            let sh = &ctx.world.players[p.id as usize].ship;
+            let value = sh.energy as f32 / sh.max_energy.max(1) as f32;
+            self.cast(map, at, dir, length, Width::Three, value, true);
+        }
+    }
+}
+
 /// `AnchorBasePathNode::AvoidInfluence`: a mark on the bot's line of
 /// travel within its braking distance (stopping at a wall).
 pub fn avoid(
