@@ -1409,6 +1409,8 @@ async fn main() {
                         effects = combat::Effects::default();
                         menu.set_mode(if ship_editor.is_some() {
                             ui::BarMode::Editor
+                        } else if mode_builder.is_some() {
+                            ui::BarMode::Builder
                         } else {
                             ui::BarMode::Game
                         });

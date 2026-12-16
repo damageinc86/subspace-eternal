@@ -1335,3 +1335,6 @@ plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
   a PC without the pictures folder).
 - Next: owner tries the test build; moving countdown timers is later work
   (owner).
+- Later: no Zones button in any editor's menu bar (owner): ship settings
+  editor and arena builder show Ships, Arenas, To Hangar; Game mode builder
+  and graphics editor add Options (`ui::BarMode::Builder`).
