@@ -196,20 +196,18 @@ impl Route {
         let mut last = self.points[index];
         let sees = |p: Vector2f| !radius_edge_hit(map, &edge, position, p, radius);
         if count_down {
-            for i in (0..=index).rev() {
-                if sees(self.points[i]) {
-                    last = self.points[i];
-                } else {
+            for &p in self.points[..=index].iter().rev() {
+                if !sees(p) {
                     break;
                 }
+                last = p;
             }
         } else {
-            for i in index..self.points.len() {
-                if sees(self.points[i]) {
-                    last = self.points[i];
-                } else {
+            for &p in &self.points[index..] {
+                if !sees(p) {
                     break;
                 }
+                last = p;
             }
         }
         last

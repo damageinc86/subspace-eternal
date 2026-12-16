@@ -109,10 +109,9 @@ pub fn can_shoot(
         return false;
     }
     let (x, y) = (position.x as i64, position.y as i64);
-    if (0..1024).contains(&x) && (0..1024).contains(&y) && map.tile_id(x as u16, y as u16) == SAFE {
-        return false;
-    }
-    true
+    let on_safe =
+        (0..1024).contains(&x) && (0..1024).contains(&y) && map.tile_id(x as u16, y as u16) == SAFE;
+    !on_safe
 }
 
 #[cfg(test)]
