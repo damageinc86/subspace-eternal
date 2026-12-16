@@ -4,6 +4,7 @@
 //! licence; see `docs/DESIGN.md`, "Base Duel bots"), written here on this
 //! crate's zero parts (plushmonkey's zero, MIT), which it uses as they are.
 
+pub mod attach;
 pub mod brain;
 pub mod route;
 pub mod team;
@@ -16,6 +17,24 @@ use crate::zero::behavior::*;
 pub const ROLE_KEY: &str = "bd_role";
 pub const ROLE_RUSHER: i32 = 0;
 pub const ROLE_ANCHOR: i32 = 1;
+
+/// Our role is the anchor's.
+pub fn is_anchor(ctx: &ExecuteContext) -> bool {
+    ctx.bb.value::<i32>(ROLE_KEY) == Some(ROLE_ANCHOR)
+}
+
+/// The current base's route for our ship (`None` between rounds, while
+/// it's being worked out, or if the base has none).
+pub fn current_route(ctx: &mut ExecuteContext) -> Option<route::BaseRoute> {
+    let d = ctx.duel?;
+    let (base, tiles) = (d.base?, d.tiles?);
+    let p = ctx.world.players.get(ctx.me as usize)?;
+    let radius_px = ctx.world.ships[p.kind.index()].radius_pixels();
+    let tick = ctx.world.tick;
+    ctx.cache
+        .base_route(&ctx.world.map, tick, base, tiles, radius_px)
+        .cloned()
+}
 
 /// The Base Duel tree.
 pub fn tree() -> Node {
