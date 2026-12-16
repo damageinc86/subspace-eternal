@@ -37,6 +37,36 @@ pub const ROLE_ANCHOR: i32 = 1;
 /// Marvin's `CombatDifficulty::Nerf` (our Easy skill), on the blackboard.
 pub const NERF_KEY: &str = "bd_nerf";
 
+/// Marvin's `AllowLagAttaching` (on by default), on the blackboard.
+pub const LAG_KEY: &str = "bd_lagattach";
+
+/// Whether this bot may pick a teammate who has just died to attach to.
+pub fn lag_attaching(bb: &Blackboard) -> bool {
+    bb.value_or(LAG_KEY, true)
+}
+
+/// Marvin's `!lagattach [on|off]` for one bot: its answer.
+pub fn lagattach_command(bb: &mut Blackboard, arg: &str) -> String {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "" => format!(
+            "lag attaching currently {}.",
+            if lag_attaching(bb) { "ON" } else { "OFF" }
+        ),
+        "on" => {
+            bb.set(LAG_KEY, true);
+            "Turning lag attaching ON.".into()
+        }
+        "off" => {
+            bb.set(LAG_KEY, false);
+            "Turning lag attaching OFF.".into()
+        }
+        _ => {
+            "Use \"!lagattach on\" or \"!lagattach off\" or \"!lagattach\" (sends current status)."
+                .into()
+        }
+    }
+}
+
 /// What Marvin's nodes share through its blackboard and its `Bot`: the
 /// path being followed, this tick's steering, the influence map, the
 /// target and the team picture.

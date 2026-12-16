@@ -234,6 +234,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "diagnostic: what a stuck bot is doing"]
+    fn stuck_bots() {
+        use std::collections::VecDeque;
+        let mut hist: std::collections::HashMap<u16, VecDeque<String>> = Default::default();
+        let mut done: std::collections::HashSet<u16> = Default::default();
+        let mut sat: std::collections::HashMap<u16, ((i64, i64), u32)> = Default::default();
+        play_match_watched(3, Skill::Normal, HOUR, &mut |t, w, b| {
+            for p in w.players.iter().filter(|p| !p.left) {
+                let Some(d) = b.brain(p.id).and_then(|br| br.duel.as_ref()) else {
+                    continue;
+                };
+                let st = d.state.borrow();
+                let line = format!(
+                    "t{t} {} dir={} delta={:?} role={:?} dead={} pos=({:.1},{:.1}) v=({},{}) att={:?} e={} tgt={:?} sight={} path0={:?} pathN={:?} keys=f{}b{}l{}r{} tin={} ein={} last={}",
+                    b.name_of(p.id).unwrap_or("?"), p.ship.direction(), st.steer.delta, d.bb.value::<i32>("bd_role"), p.is_dead(),
+                    p.ship.x as f32 / 16000.0, p.ship.y as f32 / 16000.0, p.ship.vx / 160, p.ship.vy / 160,
+                    p.attached_to, p.ship.energy / 1000, st.target, st.in_sight,
+                    st.path.first().map(|v| (v.x as i32, v.y as i32)), st.path.last().map(|v| (v.x as i32, v.y as i32)),
+                    d.bot.input.forward as u8, d.bot.input.backward as u8, d.bot.input.left as u8, d.bot.input.right as u8,
+                    st.team_in_base, st.enemy_in_base, st.last_in_base);
+                let h = hist.entry(p.id).or_default();
+                h.push_back(line);
+                if h.len() > 1100 {
+                    h.pop_front();
+                }
+            }
+            for p in w.players.iter().filter(|p| !p.left && !p.is_dead()) {
+                if b.brain(p.id).and_then(|br| br.duel.as_ref()).is_none() {
+                    continue;
+                }
+                let tile = (p.ship.x / 16000, p.ship.y / 16000);
+                let e = sat.entry(p.id).or_insert((tile, t));
+                if (e.0 .0 - tile.0).abs() > 1 || (e.0 .1 - tile.1).abs() > 1 {
+                    *e = (tile, t);
+                }
+                if t - e.1 == 1000 && (tile.0 - 512).abs() > 40 && done.insert(p.id) {
+                    eprintln!(
+                        "== {} still at {:?} since t{}",
+                        b.name_of(p.id).unwrap_or("?"),
+                        tile,
+                        e.1
+                    );
+                    if let Some(h) = hist.get(&p.id) {
+                        for x in h.iter().step_by(50) {
+                            eprintln!("  {x}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     #[ignore = "diagnostic: how anchors die"]
     fn anchor_deaths() {
         use std::collections::VecDeque;

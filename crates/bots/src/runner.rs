@@ -305,6 +305,16 @@ impl Runner {
         let sender_freq = sender
             .and_then(|s| world.players.get(s as usize))
             .map(|p| p.frequency);
+        // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
+        // 2026-12-16). Said publicly it sets every Base Duel bot (one
+        // answer); privately, just that bot.
+        let lag_arg = {
+            let t = text.trim();
+            let lower = t.to_ascii_lowercase();
+            (lower == "!lagattach" || lower.starts_with("!lagattach "))
+                .then(|| t["!lagattach".len()..].to_string())
+        };
+        let mut lag_answered = false;
         for id in 0..self.brains.len() as u16 {
             if Some(id) == sender {
                 continue;
@@ -317,6 +327,23 @@ impl Runner {
                 _ => true,
             };
             if !hears {
+                continue;
+            }
+            if let (Some(arg), Some(Brain { duel: Some(d), .. })) =
+                (&lag_arg, self.brains[id as usize].as_mut())
+            {
+                let answer = crate::baseduel::lagattach_command(&mut d.bb, arg);
+                let private = matches!(chat, ChatType::Private | ChatType::RemotePrivate);
+                if private || !lag_answered {
+                    lag_answered = true;
+                    out.push((
+                        id,
+                        crate::brain::Reply::Private {
+                            to: sender_name.to_string(),
+                            text: answer,
+                        },
+                    ));
+                }
                 continue;
             }
             let Some(Brain {
@@ -425,6 +452,72 @@ mod tests {
         let bot = (0..w.players.len() as u16).find(|&i| i != me).unwrap();
         w.step(&vec![Input::NONE; w.players.len()]);
         (w, me, bot, r)
+    }
+
+    #[test]
+    fn lagattach_command_switches_base_duel_bots() {
+        use crate::zero::commands::ChatType;
+        let (w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let on = |r: &Runner| {
+            let d = r.brains[bot as usize]
+                .as_ref()
+                .unwrap()
+                .duel
+                .as_ref()
+                .unwrap();
+            crate::baseduel::lag_attaching(&d.bb)
+        };
+        assert!(on(&r), "Marvin's default: on");
+        let text = |v: &[(u16, crate::brain::Reply)]| match &v[0].1 {
+            crate::brain::Reply::Private { text, .. } | crate::brain::Reply::Public(text) => {
+                text.clone()
+            }
+        };
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Public,
+            None,
+            "!lagattach off",
+        );
+        assert!(!on(&r));
+        assert_eq!(out.len(), 1, "one answer for all bots");
+        assert_eq!(text(&out), "Turning lag attaching OFF.");
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Private,
+            Some(bot),
+            "!lagattach",
+        );
+        assert_eq!(text(&out), "lag attaching currently OFF.");
+        r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Private,
+            Some(bot),
+            "!lagattach on",
+        );
+        assert!(on(&r));
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Public,
+            None,
+            "!lagattach maybe",
+        );
+        assert_eq!(
+            text(&out),
+            "Use \"!lagattach on\" or \"!lagattach off\" or \"!lagattach\" (sends current status)."
+        );
     }
 
     #[test]

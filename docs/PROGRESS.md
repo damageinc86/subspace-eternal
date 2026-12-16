@@ -1406,3 +1406,14 @@ Tests: anchors keep moving on their tile, at a corner and in a corridor
 without creeping forward; rushers on one spot part; 5 v 5 bot-only: 1
 anchor death in 10 minutes (`anchor_deaths`, ignored diagnostic).
 Open: bot-only rounds are now long (about one an hour); watch real games.
+
+## 2026-12-16 (11:50) — Lag attaching, `!lagattach`, wall-feeler fix
+
+Owner: "that performed much better"; asked about "lag attach" in the
+reference folder (found: Marvin's `AllowLagAttaching` + `!lagattach`,
+zero's 0.7 s `kLagAttachTime`, ASSS `PAttach` not checking for death) and
+chose to replicate it with `!lagattach on/off`. Done in the game
+(`sim::attach`) and the bots. While testing, a bot-only match showed an
+anchor wedged on a wall: Marvin's wall feelers pulled it in (fixed, test
+`avoid_walls_never_pulls_into_a_wall`). Diagnostics added (ignored tests):
+`stuck_bots`, `anchor_deaths`.

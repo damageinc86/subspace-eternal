@@ -119,8 +119,16 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
         let Some(p) = ctx.player(id) else {
             continue;
         };
-        // Marvin allows "lag attaching" (to a teammate just killed).
-        if in_base(p.position) {
+        // Marvin's "lag attaching" (to a teammate just killed), when on
+        // (`!lagattach`); as the game allows it (0.7 s after a death).
+        let alive = !p.is_respawning();
+        let lag = super::lag_attaching(ctx.bb)
+            && ctx
+                .world
+                .players
+                .get(id as usize)
+                .is_some_and(sim::attach::lag_attachable);
+        if in_base(p.position) && (alive || lag) {
             let d = r.path_distance(&g.regions, p.position, best_enemy_to_team.1);
             if d < closest {
                 closest = d;
@@ -227,6 +235,32 @@ mod tests {
             (Spider, 0, (140, 111)),
             (Warbird, 1, (110, 111)),
         ]);
+        let mut b = Bot::new(ROLE_RUSHER);
+        run(&w, &mut b, 0);
+        assert_eq!(b.bot.input.attach, Some(1));
+    }
+
+    #[test]
+    fn lag_attach_to_teammate_just_killed_only_when_on() {
+        // Teammate 2 (nearest the lead enemy) died 0.3 s ago; 1 is alive.
+        let mut w = world(&[
+            (Warbird, 0, MID),
+            (Spider, 0, (108, 111)),
+            (Spider, 0, (140, 111)),
+            (Warbird, 1, (148, 125)),
+        ]);
+        let arena = w.arena;
+        w.players[2].kill(&arena);
+        w.players[2].explosion_ticks = sim::player::EXPLOSION_TICKS - 30;
+        let mut b = Bot::new(ROLE_RUSHER);
+        run(&w, &mut b, 0);
+        assert_eq!(b.bot.input.attach, Some(2), "lag attach (Marvin's default)");
+        let mut b = Bot::new(ROLE_RUSHER);
+        b.bb.set(crate::baseduel::LAG_KEY, false);
+        run(&w, &mut b, 0);
+        assert_eq!(b.bot.input.attach, Some(1), "off: only living teammates");
+        // Past the 0.7 s window: no longer attachable, not chosen.
+        w.players[2].explosion_ticks = 0;
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(1));

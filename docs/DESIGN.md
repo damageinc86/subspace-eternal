@@ -1735,6 +1735,20 @@ Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
   nearer than a bomb's blast (`BombExplodePixels`, at least 3 tiles)
   pushes a rusher away, so bots that detach together don't die to one
   bomb.
+- **Lag attaching** (owner, 2026-12-16: "replicate that behavior ...
+  with the command !lagattach on/off"). The game: a teammate who died
+  less than 0.7 s ago can still be attached to; the attacher lands where
+  the ship blew up and is free at once (ASSS `PAttach` never checks for
+  death, only the client refuses; zero's `kLagAttachTime` is 0.7 s;
+  `sim::attach::LAG_ATTACH_TICKS`). Applies to everyone. The bots:
+  Marvin's `AllowLagAttaching` (on by default) lets a bot choose such a
+  teammate; `!lagattach on|off` (no argument: current status) switches
+  it, said publicly for every Base Duel bot (one answer), privately for
+  that bot, answering with Marvin's texts.
+- **Wall feelers fixed** (2026-12-16): Marvin's `AvoidWalls` can pull a
+  nearly stopped ship into a wall (the ray walk reports a wall just past a
+  short feeler, which turns its push negative); only walls within the
+  feeler count. This was wedging anchors against base walls.
 - **Builder defaults** (owner, 2026-12-16): 5 v 5, the owner and four
   bots on team 0, five on team 1; Terrier anchors, Spider rushers.
 - **Warp home** (Marvin `DevaWarpNode`): a bot out of the middle with no

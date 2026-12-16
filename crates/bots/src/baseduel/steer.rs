@@ -116,7 +116,11 @@ impl MSteer {
             let intensity = f.dot(vdir);
             let check = look_ahead * intensity;
             let r = solid_ray(map, me.position, normalize(f), check);
-            if r.hit {
+            // The grid walk can report a wall just past the feeler's end;
+            // Marvin's formula then turns negative and pulls the ship into
+            // that wall (seen wedging an anchor on bdeg). Only walls within
+            // the feeler push.
+            if r.hit && r.distance <= check {
                 let mult = ((check - r.distance) / check) * 1.5;
                 let nf = normalize(f);
                 force += nf * (-nf.dot(feelers[0])) * mult * me.max_speed;
@@ -296,6 +300,23 @@ mod tests {
         let mut s = MSteer::default();
         s.avoid_walls(&m, ZMap::new(&t), 35.0);
         assert!(s.delta.x < 0.0, "{:?}", s.delta);
+    }
+
+    #[test]
+    fn avoid_walls_never_pulls_into_a_wall() {
+        // Almost stopped against a floor (as an anchor seen wedged on bdeg,
+        // 2026-12-16): the ray walk can report the wall past a tiny
+        // feeler's end, which flipped Marvin's push toward the wall.
+        let mut t = TileMap::empty();
+        for x in 0..100 {
+            t.set(x, 52, 1);
+        }
+        let mut m = me(v2(0.0, -1.0));
+        m.position = v2(50.8, 51.125);
+        m.velocity = v2(-0.12, 0.05);
+        let mut s = MSteer::default();
+        s.avoid_walls(&m, ZMap::new(&t), 35.0);
+        assert!(s.delta.y <= 0.0, "pushed into the floor: {:?}", s.delta);
     }
 
     #[test]
