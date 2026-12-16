@@ -222,7 +222,8 @@ impl Runner {
                 if !self.prized[id] {
                     self.prized[id] = true;
                     if let Some(name) = self.name_of(id as u16) {
-                        self.events.push(format!("{name} given bounty {need} to attach"));
+                        self.events
+                            .push(format!("{name} given bounty {need} to attach"));
                     }
                 }
             }
@@ -421,13 +422,22 @@ mod tests {
     #[test]
     fn auto_prize_sets_attach_bounty() {
         let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
-        let need = w.ships[ShipKind::Warbird.index()].weapons.attach_bounty.max(1);
+        let need = w.ships[ShipKind::Warbird.index()]
+            .weapons
+            .attach_bounty
+            .max(1);
         w.ships[ShipKind::Warbird.index()].weapons.attach_bounty = need;
         w.players[bot as usize].ship.bounty = 0;
         r.events.clear();
         r.manage(&mut w, &[me]);
         assert_eq!(w.players[bot as usize].ship.bounty, need);
-        assert!(r.events.iter().any(|e| e == &format!("Alpha given bounty {need} to attach")), "{:?}", r.events);
+        assert!(
+            r.events
+                .iter()
+                .any(|e| e == &format!("Alpha given bounty {need} to attach")),
+            "{:?}",
+            r.events
+        );
         // Once per life.
         w.players[bot as usize].ship.bounty = 0;
         r.events.clear();

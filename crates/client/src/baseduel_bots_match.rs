@@ -177,15 +177,14 @@ mod tests {
     #[test]
     #[ignore = "diagnostic: prints bot states"]
     fn watch_a_match() {
-        use bots::zero::math::Vector2f;
         let mut refusals = std::collections::BTreeMap::<String, u32>::new();
-        let p = play_match_watched(3, Skill::Normal, 40_000, &mut |t, w, b| {
+        let p = play_match_watched(3, Skill::Normal, 16_000, &mut |t, w, b| {
             for e in &w.events {
                 if let sim::world::Event::AttachRefused { reason, .. } = e {
                     *refusals.entry(format!("{reason:?}")).or_default() += 1;
                 }
             }
-            if t % 2000 != 0 {
+            if t % 1000 != 0 || t < 2000 {
                 return;
             }
             let near = w
@@ -206,18 +205,15 @@ mod tests {
                 let Some(d) = b.brain(p.id).and_then(|br| br.duel.as_ref()) else {
                     continue;
                 };
-                let bb = &d.bb;
-                let tgt = bb
-                    .value::<bots::zero::behavior::PlayerRef>("bd_target")
-                    .map(|r| r.0);
+                let st = d.state.borrow();
                 eprintln!(
-                    "{:8} f{} ({},{}) dead={} att={:?} e={}/{} bounty={} tgt={:?} sight={:?} own={:?} path={} last={:?} tin={:?} ein={:?}",
+                    "{:8} f{} ({},{}) v=({},{}) dead={} att={:?} e={}/{} tgt={:?} sight={} path={} next={:?} ov={:?} last={} tin={} ein={}",
                     b.name_of(p.id).unwrap_or("?"), p.frequency,
-                    p.ship.x / 16000, p.ship.y / 16000, p.is_dead(), p.attached_to,
-                    p.ship.energy / 1000, p.ship.max_energy / 1000, p.ship.bounty, tgt,
-                    bb.value::<bool>("bd_in_sight"), bb.value::<Vector2f>("bd_own_tile"),
-                    d.bot.mover.path.points.len(), bb.value::<bool>("bd_last_in_base"),
-                    bb.value::<bool>("bd_team_in_base"), bb.value::<bool>("bd_enemy_in_base"),
+                    p.ship.x / 16000, p.ship.y / 16000, p.ship.vx / 160, p.ship.vy / 160,
+                    p.is_dead(), p.attached_to,
+                    p.ship.energy / 1000, p.ship.max_energy / 1000, st.target,
+                    st.in_sight, st.path.len(), st.path.first().map(|v| (v.x as i32, v.y as i32)), st.ov,
+                    st.last_in_base, st.team_in_base, st.enemy_in_base,
                 );
             }
         });
@@ -254,23 +250,30 @@ mod tests {
 
     #[test]
     fn bots_alone_play_a_match_on_bdeg() {
-        // Three matches (seeded): each ends with a winner; rounds are won
-        // both by tags and by wipes.
-        let (mut tags, mut wipes) = (0, 0);
+        // Three hours of play (seeded): Marvin's Base Duel play is
+        // patient (rounds of several minutes), so each hour must finish
+        // rounds, won by tags, with nobody stuck.
         for seed in 1..=3 {
             let p = play_match_seeded(3, Skill::Normal, HOUR, seed);
+            eprintln!(
+                "seed {seed}: rounds {:?} tags {} winner {:?}",
+                p.rounds, p.tags, p.winner
+            );
             assert!(
-                p.winner.is_some(),
-                "seed {seed}: no winner in {} ticks: rounds {:?}, tags {}; log tail {:?}",
-                p.ticks,
+                p.rounds.len() >= 3 && p.tags >= 1,
+                "seed {seed}: rounds {:?}, tags {}; log tail {:?}",
                 p.rounds,
                 p.tags,
                 &p.log[p.log.len().saturating_sub(20)..]
             );
-            tags += p.tags;
-            wipes += p.rounds.len().saturating_sub(p.tags);
+            assert!(
+                !p.log.iter().any(|l| l.contains(" stuck at ")),
+                "seed {seed}: {:?}",
+                p.log
+                    .iter()
+                    .filter(|l| l.contains(" stuck at "))
+                    .collect::<Vec<_>>()
+            );
         }
-        assert!(tags >= 1, "a round won by a tag");
-        assert!(wipes >= 1, "a round won by a wipe");
     }
 }

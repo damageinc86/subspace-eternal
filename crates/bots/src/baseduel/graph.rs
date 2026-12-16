@@ -178,7 +178,7 @@ pub fn occupy_center(map: ZMap, position: Vector2f, radius: f32) -> Vector2f {
                 let (y0, y1) = if cy > sy { (cy - d, cy) } else { (cy, cy + d) };
                 let min = v2(x0 as f32, y0 as f32);
                 let max = v2(x1 as f32 + 1.0, y1 as f32 + 1.0);
-                accum = accum + (min + max) * 0.5;
+                accum += (min + max) * 0.5;
                 count += 1;
             }
         }
@@ -200,17 +200,19 @@ impl MGraph {
             weight: vec![1.0; N * N],
         };
         let mut rects: Vec<OccupiedRect> = Vec::with_capacity(256);
-        // `SetTraversabletiles`.
+        // `SetTraversabletiles` and `CalculateEdges` in one pass: both
+        // start from the squares a ship could sit in round each tile (a
+        // tile the ship can overlap is one with at least one such square).
         for y in 0..N as u16 {
             for x in 0..N as u16 {
                 if map.is_solid(x, y, FREQ) {
                     continue;
                 }
                 let at = v2(x as f32, y as f32);
-                if map.can_overlap_tile(at, radius, FREQ) {
-                    let i = idx(x, y);
+                let n = map.all_occupied_rects(at, radius, FREQ, &mut rects, false);
+                let i = idx(x, y);
+                if n > 0 {
                     g.flags[i] |= TRAVERSABLE;
-                    let n = map.all_occupied_rects(at, radius, FREQ, &mut rects, false);
                     if n == 2
                         && rects[0].start_x != rects[1].start_x
                         && rects[0].start_y != rects[1].start_y
@@ -218,20 +220,10 @@ impl MGraph {
                         g.flags[i] |= DIAGONAL_GAP;
                     }
                 }
-            }
-        }
-        // `CalculateEdges`.
-        for y in 0..N as u16 {
-            for x in 0..N as u16 {
-                if map.is_solid(x, y, FREQ) {
-                    continue;
-                }
-                let n =
-                    map.all_occupied_rects(v2(x as f32, y as f32), radius, FREQ, &mut rects, false);
                 let mut e = Edges::default();
                 let (mut north, mut south) = (false, false);
-                for (i, &(ox, oy)) in OFFSETS.iter().enumerate() {
-                    let needs = match i {
+                for (k, &(ox, oy)) in OFFSETS.iter().enumerate() {
+                    let needs = match k {
                         NW | NE => Some(north),
                         SW | SE => Some(south),
                         _ => None,
@@ -247,37 +239,46 @@ impl MGraph {
                     if !rects[..n].iter().any(|r| r.contains(p)) {
                         continue;
                     }
-                    e.set(i);
-                    if i == NORTH {
+                    e.set(k);
+                    if k == NORTH {
                         north = true;
                     }
-                    if i == SOUTH {
+                    if k == SOUTH {
                         south = true;
                     }
                 }
-                g.edges[idx(x, y)] = e;
+                g.edges[i] = e;
             }
         }
-        // `SetMapWeights`.
+        // `SetMapWeights`. A table of wall counts lets open tiles with no
+        // wall in reach skip the search (same answers, much faster).
         let int_radius = (radius + 0.5) as i32;
         let close = 5 + int_radius;
-        for y in 0..N as u16 {
-            for x in 0..N as u16 {
-                if map.is_solid(x, y, FREQ) {
+        let solid_grid: Vec<bool> = (0..N * N)
+            .map(|i| map.is_solid((i % N) as u16, (i / N) as u16, FREQ))
+            .collect();
+        let walls = WallCount::new(&solid_grid);
+        for y in 0..N as i32 {
+            for x in 0..N as i32 {
+                if solid_grid[y as usize * N + x as usize] {
                     continue;
                 }
-                let mut distance = wall_distance(map, x as i32, y as i32, close);
-                if distance < 1.0 {
-                    distance = 1.0;
-                }
-                let w = if distance <= int_radius as f32 {
-                    100.0
-                } else if distance < close as f32 {
-                    close as f32 / distance
+                let w = if walls.any(x - close, y - close, x + close, y + close) {
+                    let mut distance = wall_distance(&solid_grid, x, y, close);
+                    if distance < 1.0 {
+                        distance = 1.0;
+                    }
+                    if distance <= int_radius as f32 {
+                        100.0
+                    } else if distance < close as f32 {
+                        close as f32 / distance
+                    } else {
+                        1.0
+                    }
                 } else {
                     1.0
                 };
-                g.weight[idx(x, y)] = w;
+                g.weight[y as usize * N + x as usize] = w;
             }
         }
         g
@@ -299,8 +300,8 @@ impl MGraph {
         };
         if self.flags[idx(x as u16, y as u16)] & DIAGONAL_GAP != 0 {
             let dir = (x - px, y - py);
-            for i in 0..8 {
-                if !edges.is_set(i) || OFFSETS[i] != dir {
+            for (i, &offset) in OFFSETS.iter().enumerate() {
+                if !edges.is_set(i) || offset != dir {
                     continue;
                 }
                 let east_west = || {
@@ -494,12 +495,16 @@ impl MGraph {
 }
 
 /// `Pathfinder::GetWallDistance`: distance to the nearest wall within the
-/// square of half-size `r` (very large when none).
-fn wall_distance(map: ZMap, x: i32, y: i32, r: i32) -> f32 {
+/// square of half-size `r` (very large when none). Off the map is wall.
+fn wall_distance(solid: &[bool], x: i32, y: i32, r: i32) -> f32 {
     let mut closest = f32::MAX;
     for oy in -r..=r {
         for ox in -r..=r {
-            if solid(map, x + ox, y + oy) {
+            let (cx, cy) = (x + ox, y + oy);
+            let wall = !(0..N as i32).contains(&cx)
+                || !(0..N as i32).contains(&cy)
+                || solid[cy as usize * N + cx as usize];
+            if wall {
                 let d = (ox * ox + oy * oy) as f32;
                 if d < closest {
                     closest = d;
@@ -508,6 +513,41 @@ fn wall_distance(map: ZMap, x: i32, y: i32, r: i32) -> f32 {
         }
     }
     closest.sqrt()
+}
+
+/// Wall counts over rectangles (a summed-area table; off the map counts
+/// as wall).
+struct WallCount {
+    sum: Vec<u32>,
+}
+
+impl WallCount {
+    fn new(solid: &[bool]) -> Self {
+        let w = N + 1;
+        let mut sum = vec![0u32; w * w];
+        for y in 0..N {
+            let mut row = 0;
+            for x in 0..N {
+                row += solid[y * N + x] as u32;
+                sum[(y + 1) * w + x + 1] = sum[y * w + x + 1] + row;
+            }
+        }
+        WallCount { sum }
+    }
+
+    /// Any wall in the inclusive rectangle (any part off the map counts).
+    fn any(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+        let n = N as i32;
+        if x0 < 0 || y0 < 0 || x1 >= n || y1 >= n {
+            return true;
+        }
+        let w = N + 1;
+        let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize + 1, y1 as usize + 1);
+        let s = self.sum[y1 * w + x1] + self.sum[y0 * w + x0]
+            - self.sum[y0 * w + x1]
+            - self.sum[y1 * w + x0];
+        s > 0
+    }
 }
 
 /// `Pathfinder::CreatePath`: keep `path` if it still ends within 3 tiles
@@ -555,6 +595,20 @@ mod tests {
 
     fn graph(m: &TileMap) -> MGraph {
         MGraph::build(ZMap::new(m), R)
+    }
+
+    #[test]
+    fn traversable_matches_can_overlap() {
+        let m = room();
+        let g = graph(&m);
+        let z = ZMap::new(&m);
+        for y in 15..65u16 {
+            for x in 15..65u16 {
+                let want =
+                    !z.is_solid(x, y, FREQ) && z.can_overlap_tile(v2(x as f32, y as f32), R, FREQ);
+                assert_eq!(g.is_traversable(x, y), want, "{x},{y}");
+            }
+        }
     }
 
     #[test]

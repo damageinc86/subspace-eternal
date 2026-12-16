@@ -71,7 +71,7 @@ impl MSteer {
 
     pub fn seek(&mut self, me: &MMe, target: Vector2f, multiplier: f32) {
         let desired = normalize(target - me.position) * me.max_speed * multiplier;
-        self.delta = self.delta + (desired - me.velocity);
+        self.delta += desired - me.velocity;
     }
 
     pub fn arrive(&mut self, me: &MMe, target: Vector2f, target_velocity: Vector2f) {
@@ -83,7 +83,7 @@ impl MSteer {
             .sqrt()
             .min(max_speed);
         let desired = normalize(to_target) * closing + target_velocity;
-        self.delta = self.delta + (desired - me.velocity);
+        self.delta += desired - me.velocity;
     }
 
     pub fn face(&mut self, me: &MMe, target: Vector2f) {
@@ -97,7 +97,7 @@ impl MSteer {
     /// `AvoidWalls`.
     pub fn avoid_walls(&mut self, me: &MMe, map: ZMap, max_look_ahead: f32) {
         const COUNT: usize = 29;
-        const DEG: f32 = 3.14159 / 180.0;
+        const DEG: f32 = crate::zero::math::ZERO_PI / 180.0;
         let mut feelers = [Vector2f::default(); COUNT];
         feelers[0] = normalize(me.velocity);
         let mut i = 1;
@@ -119,12 +119,12 @@ impl MSteer {
             if r.hit {
                 let mult = ((check - r.distance) / check) * 1.5;
                 let nf = normalize(f);
-                force = force + nf * (-nf.dot(feelers[0])) * mult * me.max_speed;
+                force += nf * (-nf.dot(feelers[0])) * mult * me.max_speed;
                 count += 1;
             }
         }
         if count > 0 {
-            self.delta = self.delta + force * (1.0 / count as f32);
+            self.delta += force * (1.0 / count as f32);
         }
     }
 

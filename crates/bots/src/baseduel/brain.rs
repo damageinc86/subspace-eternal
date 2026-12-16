@@ -134,7 +134,8 @@ fn log_events(
     };
     let tile = (me.position.x as u16, me.position.y as u16);
     let tick = ctx.tick();
-    if super::in_center(ctx, me.position) {
+    // Sitting on a safe tile is Marvin's anchor holding: not stuck.
+    if super::in_center(ctx, me.position) || super::on_safe(ctx, me.position) {
         *stuck = None;
         *logged = false;
     } else {
