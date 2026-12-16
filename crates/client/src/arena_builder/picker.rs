@@ -928,6 +928,11 @@ impl Picker {
                 });
                 i
             });
+        // An opened pack is edited, not rebuilt: its own game mode is the
+        // only one listed (owner, 2026-12-15).
+        let own = d.modes.swap_remove(mi);
+        d.modes = vec![own];
+        let mi = 0;
         d.mode = mi;
         d.set_folder = sfi;
         d.set = Some(si);
@@ -2419,6 +2424,53 @@ mod tests {
         assert_eq!(dp.set, Some(s), "the settings file is still chosen");
         assert_eq!(dp.folders[dp.folder].name, "bd");
         assert_eq!(p.status.as_deref(), Some(LOCKED_NOTE));
+    }
+
+    #[test]
+    fn an_opened_pack_lists_only_its_own_mode() {
+        // Owner, 2026-12-15: an opened pack is edited, not rebuilt.
+        let (d, _, mut p) = setup("only-own-mode");
+        let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
+        pack::write(
+            &pack::path_for(&d, "Mine"),
+            &pack::ArenaPack {
+                name: "Mine".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode: original.mode_text.clone(),
+                graphics: None,
+                from: original.from.clone(),
+                extended: Default::default(),
+            },
+        )
+        .unwrap();
+        assert!(p.modes.len() > 1);
+        p.choose(Hit::OpenPack);
+        let draft = &p.draft.as_ref().unwrap().picker;
+        let names: Vec<&str> = draft.modes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [modes::parse(&original.mode_text).unwrap().name.as_str()]
+        );
+        assert_eq!(draft.mode, 0);
+        // The settings and map columns still work.
+        assert!(p.pack_ready());
+        let built = p
+            .draft
+            .as_ref()
+            .unwrap()
+            .picker
+            .folders
+            .iter()
+            .position(|f| f.name == BUILT_IN)
+            .unwrap();
+        p.choose(Hit::Folder(built));
+        p.choose(Hit::Map(1));
+        let draft = &p.draft.as_ref().unwrap().picker;
+        assert_eq!(draft.folders[draft.folder].name, BUILT_IN);
     }
 
     #[test]
