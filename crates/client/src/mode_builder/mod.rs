@@ -262,6 +262,94 @@ impl ModeBuilder {
         self.clear_scan();
         self.saved = saved;
         self.scan_selected_mode();
+        self.fill_linked();
+    }
+
+    /// The settings folder and file, maps folder and map the Game mode
+    /// builder linked to the chosen Base Duel mode, when the graphics
+    /// editor shows it.
+    fn linked(&self) -> Option<&modes::baseduel::BaseDuelRules> {
+        if self.workspace != Workspace::ArenaGraphicsEditor {
+            return None;
+        }
+        match self.existing_mode()?.kind.as_ref()? {
+            modes::ModeKind::BaseDuel(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The linked settings file (index in `sets`), if it is on this PC.
+    fn linked_set(&self) -> Option<usize> {
+        let r = self.linked()?;
+        let (folder, file) = (r.settings_folder.as_deref()?, r.settings_file.as_deref()?);
+        self.sets.iter().position(|s| {
+            s.folder.eq_ignore_ascii_case(folder) && s.file_name.eq_ignore_ascii_case(file)
+        })
+    }
+
+    /// The linked maps folder and map, if they are on this PC.
+    fn linked_map(&self) -> Option<(usize, usize)> {
+        let r = self.linked()?;
+        let folder = r.map_folder.as_deref()?;
+        let f = self
+            .folders
+            .iter()
+            .position(|x| x.name.eq_ignore_ascii_case(folder))?;
+        let m = self.folders[f]
+            .maps
+            .iter()
+            .position(|x| x.file.eq_ignore_ascii_case(&r.map))?;
+        Some((f, m))
+    }
+
+    /// Pick what the chosen mode is linked to (owner, 2026-12-15: the user
+    /// need not remember it); say which linked file is missing.
+    fn fill_linked(&mut self) {
+        let Some(r) = self.linked() else { return };
+        let mut missing = Vec::new();
+        if let (Some(folder), Some(file)) = (&r.settings_folder, &r.settings_file) {
+            if self.linked_set().is_none() {
+                missing.push(format!("settings file {folder}\\{file}"));
+            }
+        }
+        if let Some(folder) = &r.map_folder {
+            if self.linked_map().is_none() {
+                missing.push(format!("map {folder}\\{}", r.map));
+            }
+        }
+        if let Some(i) = self.linked_set() {
+            self.choose_set(i);
+        }
+        if let Some((f, m)) = self.linked_map() {
+            self.choose_map(f, m);
+        }
+        crate::freeze_log::event(format_args!(
+            "{} filled in the linked settings and map of {}{}",
+            self.workspace.title(),
+            self.mode_name(),
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!("; missing: {}", missing.join(", "))
+            }
+        ));
+        if !missing.is_empty() {
+            self.status = Some(format!(
+                "This mode was built with {}, which isn't on this PC.",
+                missing.join(" and ")
+            ));
+        }
+    }
+
+    /// Whether the settings columns are locked in with the chosen mode.
+    pub(super) fn settings_locked(&self) -> bool {
+        self.linked_set().is_some_and(|i| self.set == Some(i))
+    }
+
+    /// Whether the map columns are locked in with the chosen mode.
+    pub(super) fn map_locked(&self) -> bool {
+        self.linked_map()
+            .is_some_and(|(f, m)| self.folder == f && self.map == Some(m))
     }
 
     fn return_to_picker(&mut self) {
@@ -1680,6 +1768,98 @@ mod tests {
         let copy =
             std::fs::read_to_string(d.join("library/modes/Base Duel - bdeg 2.mode")).unwrap();
         assert!(copy.contains("graphic warp-in = deva/warp.png"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A Base Duel fork saved by the Game mode builder on `conf/bd/bdeg`
+    /// and `bd/bdeg`, and the graphics editor opened with nothing chosen.
+    fn linked_fork(name: &str) -> (PathBuf, ModeBuilder) {
+        let d = base(name);
+        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
+        std::fs::write(
+            d.join("conf/bd/bdeg.conf"),
+            include_str!("../../../../assets/ships/svs.conf"),
+        )
+        .unwrap();
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
+        pick_set(&mut b, "bd", "bdeg");
+        pick(&mut b, "bd", "bdeg");
+        b.save(&d, "BD fork").unwrap();
+        (
+            d.clone(),
+            ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor),
+        )
+    }
+
+    #[test]
+    fn choosing_a_linked_mode_fills_in_its_settings_and_map() {
+        // Owner, 2026-12-15: the editor fills in what the Game mode
+        // builder linked; only [Edit Extended Graphics] is left to click.
+        let (d, mut e) = linked_fork("linked-fills");
+        let fork = e.mode_names().position(|n| n == "BD fork").unwrap();
+        draw::click(&mut e, draw::Click::Kind(fork));
+        let set = &e.sets[e.set.expect("settings file chosen")];
+        assert_eq!((set.folder.as_str(), set.name.as_str()), ("bd", "bdeg"));
+        assert!(e.set_folder_open && e.map_folder_open);
+        assert_eq!(e.folders[e.folder].name, "bd");
+        assert_eq!(e.chosen().unwrap().name, "bdeg");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        let start = e.take_preview().expect("straight into the arena");
+        assert_eq!(start.settings_name, "bdeg.conf");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_linked_modes_settings_and_map_are_locked_in() {
+        let (d, mut e) = linked_fork("linked-locked");
+        let fork = e.mode_names().position(|n| n == "BD fork").unwrap();
+        draw::click(&mut e, draw::Click::Kind(fork));
+        let (set, folder, map) = (e.set, e.folder, e.map);
+        let svs = e.sets.iter().position(|s| s.name == "SVS").unwrap();
+        draw::click(&mut e, draw::Click::SetFolder(0));
+        draw::click(&mut e, draw::Click::Set(svs));
+        draw::click(&mut e, draw::Click::Folder(0));
+        draw::click(&mut e, draw::Click::Map(0));
+        assert_eq!((e.set, e.folder, e.map), (set, folder, map));
+        assert!(e.status.as_deref().is_some_and(|s| s.contains("locked in")));
+        // Another mode unlocks them.
+        draw::click(&mut e, draw::Click::Kind(0));
+        draw::click(&mut e, draw::Click::Set(svs));
+        assert_eq!(e.set, Some(svs));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_missing_linked_file_is_named() {
+        let (d, _) = linked_fork("linked-missing");
+        std::fs::remove_file(d.join("conf/bd/bdeg.conf")).unwrap();
+        let mut e = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let fork = e.mode_names().position(|n| n == "BD fork").unwrap();
+        draw::click(&mut e, draw::Click::Kind(fork));
+        assert_eq!(e.set, None);
+        assert_eq!(e.chosen().unwrap().name, "bdeg", "the map is still filled");
+        assert!(e.status.as_deref().is_some_and(|s| s.contains("bdeg.conf")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_game_mode_builder_fills_nothing_in() {
+        let (d, _) = linked_fork("builder-no-fill");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        draw::click(&mut b, draw::Click::Kind(0));
+        assert_eq!((b.set, b.map), (None, None));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn esc_while_flying_keeps_the_graphics_window() {
+        // Owner, 2026-12-15: the window stays while testing (Esc also opens
+        // the menu bar).
+        let (d, mut e) = fork_in_editor("esc-keeps");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        e.take_preview().unwrap();
+        draw::keys(&mut e, &d, &[], 0, false, true);
+        assert!(e.graphics.is_some() && !e.choosing);
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -8,6 +8,10 @@ use crate::ui::{fit_text, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use std::time::Instant;
 
+/// Said when a locked-in column is clicked.
+const LOCKED_NOTE: &str =
+    "These are locked in with this Base Duel mode: it was built with this settings file and map.";
+
 /// What a click on the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
@@ -1077,6 +1081,10 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
     }
     match c {
         Click::Kind(i) => b.choose_mode(i),
+        Click::SetFolder(_) | Click::Set(_) if b.settings_locked() => {
+            b.status = Some(LOCKED_NOTE.into());
+        }
+        Click::Folder(_) | Click::Map(_) if b.map_locked() => b.status = Some(LOCKED_NOTE.into()),
         Click::SetFolder(i) => b.open_set_folder(i),
         Click::Set(i) => b.choose_set(i),
         Click::Back => b.return_to_picker(),
@@ -1180,9 +1188,14 @@ pub fn keys(
                 .is_some_and(|browser| browser.confirm_clear)
             {
                 click(b, Click::CancelClearGraphics);
-            } else {
-                b.close_graphics();
+                return true;
             }
+            // While flying the window stays (owner, 2026-12-15); Esc is
+            // the menu bar's.
+            if !b.choosing {
+                return false;
+            }
+            b.close_graphics();
             return true;
         }
         return false;

@@ -1635,6 +1635,16 @@ spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
   mode that is already there. Saving a mode over an old version in the
   Game mode builder keeps the old version's graphic lines. An opened pack
   keeps its own pictures (they win over this PC's folder).
+- **A linked mode fills itself in** (owner, 2026-12-15): choosing an own
+  Base Duel mode in the graphics editor picks and highlights the settings
+  folder and file and the maps folder and map the Game mode builder linked
+  to it, and locks them (a click says they're locked in), so only [Edit
+  Extended Graphics] is left to click. A linked file missing on this PC is
+  named; the rest is still filled in. Future map-scanning modes (Payload)
+  should do the same.
+- **The window stays while testing**: after [Edit Extended Graphics], the
+  graphics window stays on screen while flying, through `.startbd` and the
+  match; Esc goes to the menu bar instead of closing it.
 - **Packs and zones carry the pictures**: an `.arena` pack stores the PNGs
   its own map uses under `extended/<folder>/<file>`, so it draws them on any
   PC with no `extended graphics` folder; a zone crate carries its packs

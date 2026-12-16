@@ -1337,3 +1337,7 @@ plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
   (owner).
 - Later: every editor's menu bar shows only Ships and To Hangar (owner:
   Arenas, Zones and Options are for the hangar and zones).
+- Later: the graphics editor fills in (and locks) the settings and map a
+  Base Duel mode was linked to; the graphics window no longer closes on Esc
+  while flying (owner saw it change after `.startbd`; not reproduced here —
+  ask for the session log if it still happens).
