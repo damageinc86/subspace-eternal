@@ -1584,6 +1584,14 @@ ends above the menu bar; the chat (and the line being typed) is drawn
 under its see-through background; the chat is wiped whenever a test arena
 is left (Back to the columns, a new test arena, or the hangar).
 
+**Counters, game-wide** (owner, 2026-12-15): every mode's countdown is
+drawn just under the energy bar, the size and place Trench Wars turf's
+pack uses (two 24 x 34 digits, 28 apart, the block centred, 4 under the
+energy anchor), in Base Duel's yellow. Assigned `.digits.png` counters go
+there too, at their own size (shrunk only to fit). Every counter shows at
+least two digits with a leading zero ("05"), for built-in modes, modes we
+build later and custom digit sheets.
+
 Engineering lists **Arena Extended graphics editor** above **Game mode
 builder**. The Game mode builder lists **only Base Duel** (owner, as in
 #15; restored 2026-12-15): only modes that scan their map belong there.

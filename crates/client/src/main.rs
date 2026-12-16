@@ -2111,7 +2111,6 @@ async fn main() {
             }
         }
         // The big countdown number, unless the mode's pictures show it.
-        let base_duel = matches!(game.mode_info.kind, modes::ModeKind::BaseDuel(_));
         if let Some((n, until, slot)) = countdown {
             if get_time() >= until
                 || (hud_pictures.name.is_some()
@@ -2125,27 +2124,10 @@ async fn main() {
                 .is_some_and(|(slot, builder)| builder.draw_graphic_countdown(slot, n))
             {
                 // The arena's own countdown picture.
-            } else if base_duel {
-                // Base Duel: the counter digits in yellow (owner).
-                let scale = 2.0;
-                let top = countdown_bottom() - 34.0 * scale;
-                counter.draw(
-                    &counter_digits::countdown_text(n),
-                    view::ui_w() / 2.0,
-                    top,
-                    scale,
-                );
             } else {
-                let t = n.to_string();
-                let size = 72.0;
-                let d = measure_text(&t, None, size as u16, 1.0);
-                draw_text(
-                    &t,
-                    (view::ui_w() - d.width) / 2.0,
-                    view::ui_h() * 0.35,
-                    size,
-                    Color::new(1.0, 0.85, 0.2, 1.0),
-                );
+                // Every mode: the counter digits under the energy bar, at
+                // the Trench Wars turf size, two digits (owner, 2026-12-15).
+                counter.draw_countdown(n, view::ui_w());
             }
         }
         // Chat sits just above the menu bar, left of the radar.

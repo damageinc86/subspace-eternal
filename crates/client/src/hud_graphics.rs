@@ -12,6 +12,12 @@ use std::collections::BTreeMap;
 /// on the owner's Continuum screenshot).
 const ENERGY_Y: f32 = 23.0;
 
+/// The top of a countdown's digits: 4 under the energy anchor, as the
+/// Trench Wars pack places them.
+pub fn counter_top() -> f32 {
+    ENERGY_Y + 4.0
+}
+
 /// The point an anchor measures from, in HUD pixels, for a HUD `w` by `h`.
 /// Centre-based anchors use the middle column rounded down, as the
 /// original client. Anchors for parts of the screen not matched yet

@@ -518,11 +518,15 @@ impl ModeBuilder {
 
     pub fn draw_graphic_countdown(&self, slot: Assignment, seconds: u32) -> bool {
         if let Some(graphic) = self.loaded_graphics.get(&slot).filter(|_| !self.choosing) {
+            // Every counter sits just under the energy bar, where Trench
+            // Wars turf draws its countdown, at the sheet's own size
+            // (shrunk only to fit; owner, 2026-12-15).
             let (w, h) = (crate::view::ui_w(), crate::view::ui_h());
+            let top = crate::counter_digits::counter_top();
             if slot == Assignment::FlagHoldTimer {
-                graphic.draw_number(seconds, w / 2.0, 27.0, w * 0.45, 24.0);
+                graphic.draw_number(seconds, (w / 2.0).floor(), top, w * 0.45, 24.0);
             } else {
-                graphic.draw_number(seconds, w / 2.0, h * 0.25, w * 0.8, h * 0.18);
+                graphic.draw_number(seconds, (w / 2.0).floor(), top, w * 0.45, h * 0.18);
             }
             return true;
         }

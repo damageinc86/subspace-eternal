@@ -55,6 +55,12 @@ fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// A counter's digits: always at least two, with a leading zero ("05";
+/// owner, 2026-12-15, for every mode and every digit sheet).
+pub fn number_text(value: u32) -> String {
+    format!("{value:02}")
+}
+
 pub(super) fn is_digit_sheet(file: &str) -> bool {
     file.to_ascii_lowercase().ends_with(".digits.png")
 }
@@ -217,7 +223,7 @@ impl Graphic {
     }
 
     pub fn draw_number(&self, value: u32, center: f32, top: f32, max_width: f32, max_height: f32) {
-        let number = value.to_string();
+        let number = number_text(value);
         let (width, height) = self.sheet.frame_size();
         let size = vec2(width as f32, height as f32);
         let scale = (max_width / (size.x * number.len() as f32))
@@ -274,5 +280,19 @@ impl Graphic {
                 crate::draw_map_sub(&self.texture, x, y, frame);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::*;
+
+    #[test]
+    fn digit_sheets_always_show_leading_zeros() {
+        // Owner, 2026-12-15: game-wide, a counter shows "05", not "5".
+        assert_eq!(number_text(5), "05");
+        assert_eq!(number_text(0), "00");
+        assert_eq!(number_text(10), "10");
+        assert_eq!(number_text(123), "123");
     }
 }
