@@ -162,7 +162,9 @@ brackets.
     plus turning time, sticking to the current target unless another
     is 2.5x cheaper.
   - In the base [`FindEnemyInBase`]: nearest enemy along the base
-    route. Rushers who are *last in base* skip this (they patrol home).
+    route. (Revised after review, 2026-12-16: the last bot in the base,
+    rusher too, keeps fighting as the anchor does; a pushing rusher only
+    takes enemies between it and the enemy tile or within 10 tiles.)
   - Never a target: dead, same team, on a safe tile, not reachable, or
     hidden (cloak, stealth and X-radar rules as our perception already
     does).

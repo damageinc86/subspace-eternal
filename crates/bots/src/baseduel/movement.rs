@@ -4,7 +4,9 @@
 
 use super::combat::{energy_fraction, target};
 use super::danger::SharedDanger;
-use super::team::{alive, enemies, in_middle, teammates, ENEMY_TILE, LAST_IN_BASE, OWN_TILE};
+use super::team::{
+    alive, enemies, in_middle, teammates, ENEMY_IN_BASE, ENEMY_TILE, LAST_IN_BASE, OWN_TILE,
+};
 use super::{current_route, is_anchor};
 use crate::zero::behavior::ExecuteResult::{self, *};
 use crate::zero::behavior::{BehaviorNode, ExecuteContext};
@@ -237,11 +239,22 @@ impl BehaviorNode for PrizeUpNode {
         if !in_middle(ctx, me.position) {
             return Failure;
         }
+        // While a round is on, only greens at home (the team's [Spawn]
+        // area, as the match measures it; else safe tiles): a team with
+        // nobody in the base must count as home, or it can't be wiped.
+        let round_on = ctx.duel.is_some_and(|d| d.playing);
+        let area = sim::spawn::spawn_area(&ctx.world.arena, me.frequency);
+        let map = &ctx.world.map;
+        let at_home = |x: i64, y: i64| match area {
+            Some((cx, cy, r)) => (x - cx).abs() <= r && (y - cy).abs() <= r,
+            None => map.get(x, y) == sim::map::TILE_SAFE,
+        };
         let mut greens: Vec<(f32, Vector2f)> = ctx
             .world
             .greens
             .list
             .iter()
+            .filter(|g| !round_on || at_home(g.x, g.y))
             .map(|g| {
                 let p = v2(g.x as f32 + 0.5, g.y as f32 + 0.5);
                 (p.distance(me.position), p)
@@ -277,11 +290,10 @@ impl BehaviorNode for PatrolBaseNode {
             ctx.bot.mover.path.clear();
             return Failure;
         }
-        let to = if ctx.bb.value_or(LAST_IN_BASE, false) {
-            own
-        } else {
-            theirs
-        };
+        // Last in the base: home to guard our tile while an enemy is in
+        // the base; with none, nothing to guard: go and tag.
+        let guard = ctx.bb.value_or(LAST_IN_BASE, false) && ctx.bb.value_or(ENEMY_IN_BASE, false);
+        let to = if guard { own } else { theirs };
         go_to(ctx, to);
         Success
     }
@@ -476,14 +488,39 @@ mod tests {
         w.greens.list.push(green(506, 510));
         w.greens.list.push(green(120, 111)); // in a base: not reachable
         let mut b = Bot::new(ROLE_RUSHER);
-        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        let r = b.with(&w, 0, None, |ctx| PrizeUpNode.execute(ctx));
         assert_eq!(r, ExecuteResult::Success);
         let goal = b.bot.mover.path.goal();
         assert!(goal.distance(v2(506.5, 510.5)) < 1.5, "nearest: {goal:?}");
         w.greens.list.clear();
         let mut b = Bot::new(ROLE_RUSHER);
-        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        let r = b.with(&w, 0, None, |ctx| PrizeUpNode.execute(ctx));
         assert_eq!(r, ExecuteResult::Failure, "no greens: patrol instead");
+    }
+
+    #[test]
+    fn during_a_round_greens_only_in_the_spawn_area() {
+        // A team with nobody in the base must be able to count as home
+        // (wiped): bots don't roam the middle for greens while a round is on.
+        let mut w = world(&[(Warbird, 0, (512, 512))]);
+        let green = |x: i64, y: i64| sim::greens::Green {
+            x,
+            y,
+            px: x * sim::UNITS_PER_TILE,
+            py: y * sim::UNITS_PER_TILE,
+            prize_id: 1,
+            remaining_ticks: 1000,
+            age_ticks: 0,
+        };
+        w.greens.list.push(green(520, 520)); // outside the 5-tile spawn area
+        let mut b = Bot::new(ROLE_RUSHER);
+        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        assert_eq!(r, ExecuteResult::Failure, "round on: stays home");
+        let r = b.with(&w, 0, None, |ctx| PrizeUpNode.execute(ctx));
+        assert_eq!(r, ExecuteResult::Success, "between rounds: goes for it");
+        w.greens.list.push(green(514, 510)); // inside
+        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        assert_eq!(r, ExecuteResult::Success);
     }
 
     #[test]
@@ -508,14 +545,26 @@ mod tests {
             goal.distance(v2(148.5, 148.5)) < 2.0,
             "enemy tile: {goal:?}"
         );
+        // Last in the base with an enemy in it: home to guard our tile.
         let mut b = Bot::new(ROLE_RUSHER);
         b.with(&w, 0, playing(), |ctx| {
             SetBaseNode.execute(ctx);
             ctx.bb.set(LAST_IN_BASE, true);
+            ctx.bb.set(crate::baseduel::team::ENEMY_IN_BASE, true);
             PatrolBaseNode.execute(ctx)
         });
         let goal = b.bot.mover.path.goal();
         assert!(goal.distance(v2(106.5, 111.5)) < 2.0, "home: {goal:?}");
+        // Last, but no enemy in the base: nothing to guard, go and tag.
+        let mut b = Bot::new(ROLE_RUSHER);
+        b.with(&w, 0, playing(), |ctx| {
+            SetBaseNode.execute(ctx);
+            ctx.bb.set(LAST_IN_BASE, true);
+            ctx.bb.set(crate::baseduel::team::ENEMY_IN_BASE, false);
+            PatrolBaseNode.execute(ctx)
+        });
+        let goal = b.bot.mover.path.goal();
+        assert!(goal.distance(v2(148.5, 148.5)) < 2.0, "tag: {goal:?}");
     }
 
     #[test]

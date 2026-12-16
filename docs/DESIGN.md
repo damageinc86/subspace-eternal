@@ -1690,15 +1690,18 @@ Design: `docs/superpowers/specs/2026-12-15-base-duel-bots-design.md`, plan
   another is 2.5x cheaper; base: nearest along the base route) → repel /
   in sight: fight / out of sight: bouncing shot with route moves → no
   enemy: prize up, patrol the middle, or go for the enemy tile (home when
-  last in the base) and sit on it firing.
+  last in the base while an enemy is in it) and sit on it firing. A
+  pushing rusher only fights enemies between it and the enemy tile (or
+  within 10 tiles); ones it has passed are its teammates', so it can tag.
+  With no route for a base, targets go by straight-line distance.
 - **Roles**: one **anchor** a team keeps 45 tiles + braking distance + up
   to 10 (low energy) from the enemy along the route, backing off facing
   the enemy when nearer or when danger lies ahead; it fires while holding
   (Claude's call; Marvin's anchor only positioned). **Rushers** drive
   their path to the target (never turning to an enemy behind walls). The
-  last bot alive in the base holds like the anchor, unless it is alone
-  against at most one enemy (then it pushes; two holding bots stalled
-  rounds).
+  last bot alive in the base (rusher too) keeps fighting and holds like
+  the anchor, unless it is alone against at most one enemy (then it
+  pushes; two holding bots stalled rounds).
 - **Fighting** (Marvin's values): burst within 7 tiles or below 10%
   energy; anchor repels below 20% (rushers never); repel an enemy mine
   within 8 tiles; no bomb so close it would hurt; guns preferred with a
@@ -1711,9 +1714,12 @@ Design: `docs/superpowers/specs/2026-12-15-base-duel-bots-design.md`, plan
   both teams are in the base attaches to the teammate best placed along
   the route (Marvin's leak rule; the anchor takes the one nearest its own
   tile), only with full energy and the settings' AttachBounty, and only to
-  ships that take turrets; lets go on arrival. Below AttachBounty it
-  **prizes up** on the middle's greens (Claude's call; Marvin's
-  Devastation needs no bounty).
+  ships that take turrets and aren't turrets themselves; lets go on
+  arrival. Waiting (energy, a refused try) never stops the rest of the
+  brain. Below AttachBounty it **prizes up** on the middle's greens
+  (Claude's call; Marvin's Devastation needs no bounty): between rounds up
+  to 60 tiles away, during a round only inside its team's `[Spawn]` area,
+  so a team with nobody in the base counts as home and can be wiped.
 - **Skill**: aim error re-drawn every 0.5 s, a reaction delay on a new
   target, Easy also Marvin's "nerf" (+1 radius aim box, +5 hover).
 - **Game mode builder: Bots section** (after a scan, above Save): Team 0
@@ -1721,14 +1727,16 @@ Design: `docs/superpowers/specs/2026-12-15-base-duel-bots-design.md`, plan
   Team, Role: click to change; wheel scrolls), [ Add bots ] [ Remove bots
   ]. Defaults: you + 2 v 3, anchor Lancaster, rushers Warbird, Normal. One
   anchor a team; a lone bot (the owner counts as a teammate) is a rusher.
-  Edits reload bots in play; Back and Exit send them away. Not saved with
+  Edits update bots in play in place (an unchanged bot stays where it is;
+  a new ship or team re-enters it); Back and Exit send them away. Not saved with
   the mode (bots in packs come later). `SSR_MODE_BUILDER_BOTS=1` adds the
   default bots (screenshots).
 - **Session log**: bots joining/leaving (ship, role, skill), routes built,
   attaches, a bot stuck 10 s, a bot touching the enemy tile.
-- Measured: 16 bots 0.38 ms per tick (release); a 3 v 3 match on bdeg
-  ends with a winner in a few minutes of game time (test with a field of
-  greens round the middle, as the owner's bdeg.conf).
+- Measured: 16 bots 0.32 ms per tick (release); 3 v 3 matches on bdeg end
+  with a winner in 4-9 minutes of game time, both teams winning, rounds by
+  tags and wipes (test with a field of greens round the middle, as the
+  owner's bdeg.conf).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 

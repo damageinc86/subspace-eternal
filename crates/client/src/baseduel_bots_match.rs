@@ -34,7 +34,17 @@ pub struct Played {
 /// Lancaster, then rushers in Warbirds). Plays from `.startbd` until a
 /// team wins the match or `max_ticks` pass.
 pub fn play_match(per_team: usize, skill: Skill, max_ticks: u32) -> Played {
+    play_match_seeded(per_team, skill, max_ticks, 11)
+}
+
+/// [`play_match`] with the bots' dice seeded by `seed`.
+pub fn play_match_seeded(per_team: usize, skill: Skill, max_ticks: u32, seed: i32) -> Played {
+    SEED.with(|s| s.set(seed));
     play_match_watched(per_team, skill, max_ticks, &mut |_, _, _| {})
+}
+
+thread_local! {
+    static SEED: std::cell::Cell<i32> = const { std::cell::Cell::new(11) };
 }
 
 /// [`play_match`], calling `watch` after every tick.
@@ -78,7 +88,8 @@ pub fn play_match_watched(
     }
     world.greens.set_seed(7);
     let mut game = Match::new(&mode);
-    let mut bots = Bots::new(11);
+    let mut bots = Bots::new(SEED.with(|s| s.get()));
+    world.greens.set_seed(7 + SEED.with(|s| s.get()));
     let names = [
         "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel",
     ];
@@ -150,6 +161,18 @@ pub fn play_match_watched(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "diagnostic: several matches"]
+    fn many_matches() {
+        for seed in 1..=8 {
+            let p = play_match_seeded(3, Skill::Normal, 360_000, seed);
+            eprintln!(
+                "seed {seed}: winner {:?} rounds {:?} tags {} ticks {}",
+                p.winner, p.rounds, p.tags, p.ticks
+            );
+        }
+    }
 
     #[test]
     #[ignore = "diagnostic: prints bot states"]
@@ -231,22 +254,24 @@ mod tests {
 
     #[test]
     fn bots_alone_play_a_match_on_bdeg() {
-        let p = play_match(3, Skill::Normal, HOUR);
-        let wipes = p.rounds.len() - p.tags.min(p.rounds.len());
-        assert!(
-            p.winner.is_some(),
-            "no winner in {} ticks: rounds {:?}, tags {}; log tail {:?}",
-            p.ticks,
-            p.rounds,
-            p.tags,
-            &p.log[p.log.len().saturating_sub(20)..]
-        );
-        assert!(p.tags >= 1, "a round won by a tag: {p:?}");
-        assert!(
-            wipes >= 1,
-            "a round won by a wipe: rounds {:?} tags {}",
-            p.rounds,
-            p.tags
-        );
+        // Three matches (seeded): each ends with a winner; rounds are won
+        // both by tags and by wipes.
+        let (mut tags, mut wipes) = (0, 0);
+        for seed in 1..=3 {
+            let p = play_match_seeded(3, Skill::Normal, HOUR, seed);
+            assert!(
+                p.winner.is_some(),
+                "seed {seed}: no winner in {} ticks: rounds {:?}, tags {}; log tail {:?}",
+                p.ticks,
+                p.rounds,
+                p.tags,
+                &p.log[p.log.len().saturating_sub(20)..]
+            );
+            tags += p.tags;
+            wipes += p.rounds.len().saturating_sub(p.tags);
+        }
+        assert!(tags >= 1, "a round won by a tag");
+        assert!(wipes >= 1, "a round won by a wipe");
     }
+
 }

@@ -1806,6 +1806,26 @@ mod tests {
     }
 
     #[test]
+    fn owner_changing_team_reloads_only_when_roles_change() {
+        let mut b = flying();
+        click(&mut b, Click::AddBots);
+        b.take_bot_request();
+        b.follow_owner(1);
+        assert_eq!(b.take_bot_request(), None, "both teams still have 2+ bots");
+        b.follow_owner(0);
+        click(&mut b, Click::BotSize(0, -1));
+        b.take_bot_request();
+        b.follow_owner(5);
+        assert!(
+            matches!(
+                b.take_bot_request(),
+                Some(crate::mode_builder::BotRequest::Load(_))
+            ),
+            "team 0's lone bot is a rusher now"
+        );
+    }
+
+    #[test]
     fn change_and_exit_recall_bots() {
         let mut b = flying();
         click(&mut b, Click::AddBots);

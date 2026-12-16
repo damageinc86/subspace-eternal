@@ -54,11 +54,12 @@ impl BehaviorNode for AttachNode {
             return Success;
         };
         let p = &ctx.world.players[ctx.me as usize];
-        if p.ship.energy < p.ship.max_energy {
-            // F7 needs full energy: wait for it.
-            return Failure;
+        if p.ship.energy < p.ship.max_energy || ctx.tick() < self.next_try {
+            // F7 needs full energy, and a refused try waits a moment: the
+            // rest of the brain runs meanwhile (prizing up, dodging).
+            return Success;
         }
-        if ctx.tick() >= self.next_try {
+        {
             self.next_try = ctx.tick() + ATTACH_RETRY;
             ctx.bot.input.attach = Some(target);
             if self.logged != Some(target) {
@@ -68,6 +69,7 @@ impl BehaviorNode for AttachNode {
                     .push(format!("player {} attaches to player {target}", me.id));
             }
         }
+        // F7 pressed this tick: nothing else.
         Failure
     }
 }
@@ -88,9 +90,10 @@ pub fn attach_choice(ctx: &mut ExecuteContext, route: Option<&BaseRoute>) -> Opt
             .turret_limit as usize;
         limit > 0 && ctx.world.turrets_of(p.id).len() < limit
     };
+    // A teammate riding someone as a turret can't carry one (F7 refused).
     let mates: Vec<_> = teammates(ctx)
         .into_iter()
-        .filter(|p| in_base(ctx, p) && takes_turrets(ctx, p))
+        .filter(|p| in_base(ctx, p) && takes_turrets(ctx, p) && p.attach_parent.is_none())
         .collect();
     if mates.is_empty() {
         return None;
@@ -303,10 +306,65 @@ mod tests {
         let mut b = Bot::new(ROLE_RUSHER);
         assert_eq!(
             run(&w, &mut b, 0),
-            ExecuteResult::Failure,
-            "waits in the middle"
+            ExecuteResult::Success,
+            "the rest of the brain runs meanwhile"
         );
         assert_eq!(b.bot.input.attach, None);
+    }
+
+    #[test]
+    fn skips_teammate_who_is_a_turret() {
+        let mut w = ready(world(&[
+            (Lancaster, 0, MID),
+            (Spider, 0, (108, 111)),
+            (Spider, 0, (140, 111)),
+            (Warbird, 1, (148, 140)),
+        ]));
+        w.players[1].attached_to = Some(2);
+        let mut b = Bot::new(ROLE_ANCHOR);
+        run(&w, &mut b, 0);
+        assert_eq!(
+            b.bot.input.attach,
+            Some(2),
+            "1 rides 2: F7 on 1 would be refused"
+        );
+    }
+
+    #[test]
+    fn between_tries_the_tree_runs() {
+        let mut w = ready(world(&[
+            (Warbird, 0, MID),
+            (Spider, 0, (120, 111)),
+            (Warbird, 1, (148, 140)),
+        ]));
+        let mut b = Bot::new(ROLE_RUSHER);
+        let mut node = AttachNode::default();
+        let tick = |w: &World, b: &mut Bot, node: &mut AttachNode| {
+            b.bot.input = sim::ship::Input::NONE;
+            b.with(w, 0, playing(), |ctx| {
+                SortTeamsNode.execute(ctx);
+                SetBaseNode.execute(ctx);
+                node.execute(ctx)
+            })
+        };
+        assert_eq!(
+            tick(&w, &mut b, &mut node),
+            ExecuteResult::Failure,
+            "F7 pressed"
+        );
+        w.tick += 1;
+        assert_eq!(
+            tick(&w, &mut b, &mut node),
+            ExecuteResult::Success,
+            "refused: carry on"
+        );
+        assert_eq!(b.bot.input.attach, None);
+        w.tick += ATTACH_RETRY;
+        assert_eq!(
+            tick(&w, &mut b, &mut node),
+            ExecuteResult::Failure,
+            "tries again"
+        );
     }
 
     #[test]

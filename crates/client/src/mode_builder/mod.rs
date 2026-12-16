@@ -39,14 +39,31 @@ pub fn apply_bot_request(
     use ::bots::lineup::{BringIn, Lineup, Teams};
     match request {
         BotRequest::Load(specs) => {
-            let mut lineup = Lineup::default();
+            // In place, by name: a bot whose line didn't change stays where
+            // it is (a new skill or role is a new brain, a new ship or team
+            // re-enters it); only rows added or taken away come or go. A
+            // whole team re-entering mid-round would count as wiped.
+            let lineup = &mut runner.lineup;
+            if !lineup.deploy_all {
+                *lineup = Lineup::default();
+            }
+            lineup
+                .bots
+                .retain(|b| specs.iter().any(|s| s.name == b.spec.name));
             for spec in specs {
-                lineup.add(spec);
+                match lineup.bots.iter_mut().find(|b| b.spec.name == spec.name) {
+                    Some(b) => {
+                        b.spec = spec;
+                        b.held = false;
+                    }
+                    None => {
+                        lineup.add(spec);
+                    }
+                }
             }
             lineup.dispersal.bring_in = BringIn::AllAtOnce;
             lineup.dispersal.teams = Teams::AsSet;
             lineup.deploy_all = true;
-            runner.lineup = lineup;
             runner.manage(world, &[me]);
         }
         BotRequest::Recall => runner.recall_all(world),
@@ -413,6 +430,16 @@ impl ModeBuilder {
         if self.bots_in_play {
             self.bots_in_play = false;
             self.bot_request = Some(BotRequest::Recall);
+        }
+    }
+
+    /// The owner flies on `freq` now: the "You +" line and the anchors
+    /// follow, and bots in play reload only if a role changed.
+    pub fn follow_owner(&mut self, freq: u16) {
+        let before = self.bots.specs();
+        self.bots.set_owner(freq);
+        if self.bots.specs() != before {
+            self.bots_changed();
         }
     }
 
@@ -1031,6 +1058,57 @@ pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_keep_unchanged_bots_in_play() {
+        let mut world = sim::world::World::new(sim::map::TileMap::empty());
+        let me = world.add_player(sim::settings::ShipKind::Warbird, 0);
+        world.step(&[sim::ship::Input::NONE]);
+        let mut runner = ::bots::runner::Runner::new(1);
+        let mut teams = self::bots::BotTeams::default();
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        world.step(&vec![sim::ship::Input::NONE; world.players.len()]);
+        let ids = |w: &sim::world::World| -> Vec<u16> {
+            w.players
+                .iter()
+                .filter(|p| !p.left && p.id != me)
+                .map(|p| p.id)
+                .collect()
+        };
+        let before = ids(&world);
+        // Put every bot somewhere: a bot that re-entered would be back at
+        // a start position.
+        for (n, &id) in before.iter().enumerate() {
+            let s = &mut world.players[id as usize].ship;
+            s.x = (100 + n as i64 * 10) * sim::UNITS_PER_TILE;
+            s.y = 100 * sim::UNITS_PER_TILE;
+        }
+        let at = |w: &sim::world::World| -> Vec<(i64, i64)> {
+            w.players
+                .iter()
+                .filter(|p| !p.left && p.id != me)
+                .map(|p| (p.ship.x, p.ship.y))
+                .collect()
+        };
+        let placed = at(&world);
+        // Skill for all: the same players stay in (new brains, no re-entry).
+        teams.skill = ::bots::skill::Skill::Hard;
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        world.step(&vec![sim::ship::Input::NONE; world.players.len()]);
+        assert_eq!(ids(&world), before);
+        assert_eq!(at(&world), placed, "nobody left and came back");
+        assert!(runner
+            .lineup
+            .bots
+            .iter()
+            .all(|b| b.spec.skill == ::bots::skill::Skill::Hard));
+        // One fewer on team 1: only that one leaves.
+        teams.set_size(1, 2);
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        let after = ids(&world);
+        assert_eq!(after.len(), 4);
+        assert!(after.iter().all(|id| before.contains(id)));
+    }
 
     #[test]
     fn bot_requests_bring_bots_in_and_out() {

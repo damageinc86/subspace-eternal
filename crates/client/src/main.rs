@@ -1571,16 +1571,12 @@ async fn main() {
             // follows the owner's team, and its requests reach the test
             // arena's bots.
             if !b.choosing {
-                let owner = b.bots.owner;
                 let freq = game
                     .world
                     .players
                     .get(game.me as usize)
                     .map_or(0, |p| p.frequency);
-                b.bots.set_owner(freq);
-                if b.bots.owner != owner {
-                    b.bots_changed();
-                }
+                b.follow_owner(freq);
             }
             if let Some(request) = b.take_bot_request() {
                 freeze_log::event(format_args!(

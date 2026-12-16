@@ -1,15 +1,20 @@
 //! Picking an enemy (Marvin `FindEnemyInCenter`, `FindEnemyInBase`).
 
-use super::team::{alive, enemies, in_middle, LAST_IN_BASE};
+use super::team::{alive, enemies, in_middle, ENEMY_TILE, LAST_IN_BASE};
 use super::{current_route, is_anchor};
 use crate::zero::behavior::ExecuteResult::{self, *};
 use crate::zero::behavior::{BehaviorNode, ExecuteContext, PlayerRef, ZPlayer};
 use crate::zero::map::fu16;
+use crate::zero::math::Vector2f;
 use crate::zero::nodes::is_visible;
 use sim::map::TILE_SAFE;
 
 /// Blackboard: the enemy we're after.
 pub const TARGET_KEY: &str = "bd_target";
+/// A pushing rusher still fights an enemy this close (tiles) that isn't
+/// in its way.
+pub const SELF_DEFENCE: f32 = 10.0;
+
 /// The current target is kept unless another is this much cheaper.
 pub const STICKINESS: f32 = 2.5;
 
@@ -107,8 +112,8 @@ impl BehaviorNode for FindInMiddleNode {
 }
 
 /// Marvin `FindEnemyInBase`: out of the middle, the enemy nearest along
-/// the base route. A rusher that is last in the base looks for nobody
-/// (it heads home).
+/// the base route. A rusher last in the base keeps fighting too: it holds
+/// back on the anchor's terms (owner's design: "plays like an anchor").
 pub struct FindInBaseNode;
 impl BehaviorNode for FindInBaseNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
@@ -118,19 +123,35 @@ impl BehaviorNode for FindInBaseNode {
         if in_middle(ctx, me.position) {
             return Failure;
         }
-        if ctx.bb.value_or(LAST_IN_BASE, false) && !is_anchor(ctx) {
-            return set_target(ctx, None);
-        }
-        let Some(route) = current_route(ctx) else {
-            return set_target(ctx, None);
+        // No route (none for this ship, or not worked out yet): straight-
+        // line distance, so the bot still fights.
+        let route = current_route(ctx);
+        let at = route.as_ref().map(|r| r.nearest(me.position));
+        // A pushing rusher fights what is in its way to the enemy tile (or
+        // close enough to threaten it); enemies it has passed are its
+        // teammates' (owner's design: touch the tile once nobody is in the
+        // way).
+        let pushing = !is_anchor(ctx) && !ctx.bb.value_or(LAST_IN_BASE, false);
+        let goal = match (&route, ctx.bb.value::<Vector2f>(ENEMY_TILE)) {
+            (Some(r), Some(t)) if pushing => Some(r.nearest(t)),
+            _ => None,
         };
-        let at = route.nearest(me.position);
         let mut best: Option<(f32, u16)> = None;
         for t in enemies(ctx) {
             if !valid_target(ctx, &t) {
                 continue;
             }
-            let d = route.distance(at, route.nearest(t.position));
+            if let (Some(r), Some(at), Some(goal)) = (&route, at, goal) {
+                let en = r.nearest(t.position);
+                let ahead = (at.min(goal)..=at.max(goal)).contains(&en);
+                if !ahead && me.position.distance(t.position) > SELF_DEFENCE {
+                    continue;
+                }
+            }
+            let d = match (&route, at) {
+                (Some(r), Some(at)) => r.distance(at, r.nearest(t.position)),
+                _ => me.position.distance(t.position),
+            };
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, t.id));
             }
@@ -221,21 +242,75 @@ mod tests {
     }
 
     #[test]
-    fn rusher_last_in_base_finds_none() {
-        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (120, 111))]);
+    fn base_without_a_route_still_fights() {
+        // The base's tiles are walled apart (no route): the bot still
+        // takes the nearest enemy it can reach.
+        let mut w = world(&[(Warbird, 0, (120, 111)), (Warbird, 1, (130, 111))]);
+        for x in 147..=150 {
+            w.map.set(x, 130, crate::baseduel::testkit::WALL);
+        }
         let mut b = Bot::new(ROLE_RUSHER);
         let r = b.with(&w, 0, playing(), |ctx| {
             SetBaseNode.execute(ctx);
-            ctx.bb.set(LAST_IN_BASE, true);
             FindInBaseNode.execute(ctx)
         });
-        assert_eq!(r, ExecuteResult::Failure);
-        let mut a = Bot::new(ROLE_ANCHOR);
-        let r = a.with(&w, 0, playing(), |ctx| {
+        assert!(
+            b.cache.events.iter().any(|e| e.ends_with("none")),
+            "{:?}",
+            b.cache.events
+        );
+        assert_eq!(r, ExecuteResult::Success);
+        assert_eq!(target(&b), Some(1));
+    }
+
+    #[test]
+    fn rusher_ignores_enemies_it_has_passed() {
+        // Freq 0's rusher heads for tile 1 (148,148). An enemy far behind
+        // it (toward our own tile) isn't in its way: it goes for the tile.
+        let w = world(&[(Warbird, 0, (140, 111)), (Warbird, 1, (108, 111))]);
+        let mut r = Bot::new(ROLE_RUSHER);
+        let found = r.with(&w, 0, playing(), |ctx| {
             SetBaseNode.execute(ctx);
-            ctx.bb.set(LAST_IN_BASE, true);
             FindInBaseNode.execute(ctx)
         });
-        assert_eq!(r, ExecuteResult::Success, "anchors still fight");
+        assert_eq!(found, ExecuteResult::Failure, "not in the way: tag instead");
+        let mut a = Bot::new(ROLE_ANCHOR);
+        let found = a.with(&w, 0, playing(), |ctx| {
+            SetBaseNode.execute(ctx);
+            FindInBaseNode.execute(ctx)
+        });
+        assert_eq!(found, ExecuteResult::Success, "the anchor still guards");
+        // An enemy ahead, between it and the tile: fight it.
+        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (148, 125))]);
+        let mut r = Bot::new(ROLE_RUSHER);
+        let found = r.with(&w, 0, playing(), |ctx| {
+            SetBaseNode.execute(ctx);
+            FindInBaseNode.execute(ctx)
+        });
+        assert_eq!(found, ExecuteResult::Success);
+        // One close behind: it defends itself.
+        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (124, 111))]);
+        let mut r = Bot::new(ROLE_RUSHER);
+        let found = r.with(&w, 0, playing(), |ctx| {
+            SetBaseNode.execute(ctx);
+            FindInBaseNode.execute(ctx)
+        });
+        assert_eq!(found, ExecuteResult::Success, "within 10 tiles");
+    }
+
+    #[test]
+    fn last_in_base_still_targets() {
+        // The last bot in the base plays like the anchor (holds back on the
+        // route home, firing): it keeps its target, rusher or anchor.
+        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (120, 111))]);
+        for role in [ROLE_RUSHER, ROLE_ANCHOR] {
+            let mut b = Bot::new(role);
+            let r = b.with(&w, 0, playing(), |ctx| {
+                SetBaseNode.execute(ctx);
+                ctx.bb.set(LAST_IN_BASE, true);
+                FindInBaseNode.execute(ctx)
+            });
+            assert_eq!(r, ExecuteResult::Success, "role {role}");
+        }
     }
 }
