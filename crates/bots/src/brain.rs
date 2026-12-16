@@ -17,6 +17,10 @@ use sim::ship::Input;
 use sim::world::World;
 use std::sync::Arc;
 
+/// New Base Duel routes built per tick, for all bots together (as the
+/// crate's path budget: at most 2 searches a tick).
+pub const BASE_ROUTE_BUILDS_PER_TICK: u32 = 2;
+
 /// One bot's brain.
 pub struct Brain {
     pub behaviour: Option<Behaviour>,
@@ -617,6 +621,13 @@ pub struct MapCache {
     pub duel: Option<crate::duelview::DuelView>,
     /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
     pub events: Vec<String>,
+    /// Base Duel routes by (base number, ship radius in pixels); `None`
+    /// inside: no route (not tried again).
+    base_routes:
+        std::collections::HashMap<(u32, i64), Option<crate::zero::baseduel::route::BaseRoute>>,
+    /// The tick `base_route_builds` counts for.
+    base_route_tick: u32,
+    base_route_builds: u32,
 }
 
 impl MapCache {
@@ -683,6 +694,52 @@ impl MapCache {
             },
         );
         path
+    }
+
+    /// Base `base`'s route from its freq 0 tile to its freq 1 tile
+    /// (`tiles`) for ships of `radius_px`, built when first asked for: at
+    /// most [`BASE_ROUTE_BUILDS_PER_TICK`] new routes a tick for all bots
+    /// (`None` while waiting). A base with no route answers `None` from
+    /// then on.
+    pub fn base_route(
+        &mut self,
+        map: &TileMap,
+        tick: u32,
+        base: u32,
+        tiles: [(i64, i64); 2],
+        radius_px: i64,
+    ) -> Option<&crate::zero::baseduel::route::BaseRoute> {
+        use crate::zero::baseduel::route::BaseRoute;
+        use crate::zero::math::v2;
+        let key = (base, radius_px);
+        if !self.base_routes.contains_key(&key) {
+            if self.base_route_tick != tick {
+                self.base_route_tick = tick;
+                self.base_route_builds = 0;
+            }
+            if self.base_route_builds >= BASE_ROUTE_BUILDS_PER_TICK {
+                return None;
+            }
+            self.base_route_builds += 1;
+            let started = std::time::Instant::now();
+            let centre = |(x, y): (i64, i64)| v2(x as f32 + 0.5, y as f32 + 0.5);
+            let (from, to) = (centre(tiles[0]), centre(tiles[1]));
+            let path = {
+                let (graph, search) = self.zero_graph(map, radius_px);
+                find_path(graph, search, ZMap::new(map), from, to, 0xFFFF)
+            };
+            let route = (!path.points.is_empty()).then(|| BaseRoute::new(path.points));
+            self.events.push(match &route {
+                Some(r) => format!(
+                    "Base Duel route: base {base} radius {radius_px}: {:.0} tiles in {:.1} ms",
+                    r.distance(0, r.points.len() - 1),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+                None => format!("Base Duel route: base {base} radius {radius_px}: none"),
+            });
+            self.base_routes.insert(key, route);
+        }
+        self.base_routes.get(&key).and_then(|r| r.as_ref())
     }
 
     /// The map's Trench Wars flag room, if it has one.
