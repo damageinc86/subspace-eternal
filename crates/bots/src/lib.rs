@@ -6,6 +6,7 @@
 //! allowed for the zero port ([`zero`]), as zero uses it; it only chooses
 //! keys, the physics stays integer in `sim`.
 pub mod admin;
+pub mod baseduel;
 pub mod basing;
 pub mod behaviours;
 pub mod brain;

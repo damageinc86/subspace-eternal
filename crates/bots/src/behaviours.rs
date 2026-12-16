@@ -172,14 +172,13 @@ impl Behaviour {
             b if b.is_zero_basing() => Some(ZeroBehavior::Basing),
             Behaviour::ZeroSolo => Some(ZeroBehavior::Solo),
             Behaviour::ZeroTurret => Some(ZeroBehavior::Turret),
-            Behaviour::BaseDuelAnchor | Behaviour::BaseDuelRusher => Some(ZeroBehavior::BaseDuel),
             _ => None,
         }
     }
 
     /// A Base Duel bot's role (`crate::zero::baseduel::ROLE_*`).
     pub fn base_duel_role(self) -> Option<i32> {
-        use crate::zero::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
+        use crate::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
         match self {
             Behaviour::BaseDuelAnchor => Some(ROLE_ANCHOR),
             Behaviour::BaseDuelRusher => Some(ROLE_RUSHER),
@@ -296,9 +295,9 @@ fn turret() -> Node {
 mod tests {
     #[test]
     fn base_duel_behaviours_parse_and_start_zero() {
-        use crate::brain::{Brain, ZeroBehavior};
+        use crate::baseduel::ROLE_KEY;
+        use crate::brain::Brain;
         use crate::skill::Skill;
-        use crate::zero::baseduel::ROLE_KEY;
         assert_eq!(
             Behaviour::parse("bd anchor"),
             Some(Behaviour::BaseDuelAnchor)
@@ -309,12 +308,13 @@ mod tests {
         );
         for b in [Behaviour::BaseDuelAnchor, Behaviour::BaseDuelRusher] {
             assert!(Behaviour::ALL.contains(&b));
-            assert_eq!(b.zero_start(), Some(ZeroBehavior::BaseDuel));
+            assert_eq!(b.zero_start(), None, "not a zero bot");
         }
         let anchor = Brain::new(Behaviour::BaseDuelAnchor, Skill::Normal, 1);
-        assert_eq!(anchor.zero.unwrap().bb.value::<i32>(ROLE_KEY), Some(1));
+        assert!(anchor.zero.is_none());
+        assert_eq!(anchor.duel.unwrap().bb.value::<i32>(ROLE_KEY), Some(1));
         let rusher = Brain::new(Behaviour::BaseDuelRusher, Skill::Normal, 1);
-        assert_eq!(rusher.zero.unwrap().bb.value::<i32>(ROLE_KEY), Some(0));
+        assert_eq!(rusher.duel.unwrap().bb.value::<i32>(ROLE_KEY), Some(0));
     }
 
     use super::*;

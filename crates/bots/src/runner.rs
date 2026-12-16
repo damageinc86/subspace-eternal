@@ -356,7 +356,7 @@ mod tests {
             }
             w.step(&all);
         }
-        let z = r.brain(bot).unwrap().zero.as_ref().unwrap();
+        let z = r.brain(bot).unwrap().duel.as_ref().unwrap();
         assert_eq!(z.bb.value::<i32>("bd_seen_base"), Some(7));
     }
 

@@ -27,6 +27,8 @@ pub struct Brain {
     /// zero's own basing bot (Trench Wars base behaviours), when this is
     /// one.
     pub zero: Option<ZeroBrain>,
+    /// A Base Duel bot's own brain, when this is one.
+    pub duel: Option<crate::baseduel::brain::BaseDuelBrain>,
     pub skill: Skill,
     tree: Node,
     pub bb: Blackboard,
@@ -39,11 +41,10 @@ impl Brain {
         let mut b = Self::with_tree(behaviour.tree(), skill, seed);
         b.behaviour = Some(behaviour);
         if let Some(start) = behaviour.zero_start() {
-            let mut z = ZeroBrain::starting(start);
-            if let Some(role) = behaviour.base_duel_role() {
-                z.bb.set(crate::zero::baseduel::ROLE_KEY, role);
-            }
-            b.zero = Some(z);
+            b.zero = Some(ZeroBrain::starting(start));
+        }
+        if let Some(role) = behaviour.base_duel_role() {
+            b.duel = Some(crate::baseduel::brain::BaseDuelBrain::new(role));
         }
         b
     }
@@ -53,6 +54,7 @@ impl Brain {
         Self {
             behaviour: None,
             zero: None,
+            duel: None,
             skill,
             tree,
             bb: Blackboard::default(),
@@ -68,6 +70,9 @@ impl Brain {
         };
         if let Some(z) = self.zero.as_mut() {
             return z.think(world, me, cache, &mut self.rng);
+        }
+        if let Some(d) = self.duel.as_mut() {
+            return d.think(world, me, cache, &mut self.rng);
         }
         if p.left || !p.in_game || p.is_dead() {
             self.bb.was_alive = false;
@@ -114,14 +119,10 @@ pub enum ZeroBehavior {
     Solo,
     Turret,
     Team,
-    /// Base Duel bot teams (Marvin's Devastation brain).
-    BaseDuel,
 }
 
 impl ZeroBehavior {
     /// Registered as zero's `TwController::CreateBehaviors` does.
-    /// Base Duel isn't one of them: it's started by its own behaviours,
-    /// and the Trench Wars `!behaviors` list stays zero's.
     pub const ALL: [ZeroBehavior; 4] = [
         ZeroBehavior::Basing,
         ZeroBehavior::Solo,
@@ -135,7 +136,6 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => "solo",
             ZeroBehavior::Turret => "turret",
             ZeroBehavior::Team => "team",
-            ZeroBehavior::BaseDuel => "baseduel",
         }
     }
 
@@ -151,7 +151,6 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => other::solo_initialize(ctx),
             ZeroBehavior::Turret => other::turret_initialize(ctx),
             ZeroBehavior::Team => other::team_initialize(ctx),
-            ZeroBehavior::BaseDuel => crate::zero::baseduel::on_initialize(ctx),
         }
     }
 
@@ -162,7 +161,6 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => other::solo_tree(),
             ZeroBehavior::Turret => other::turret_tree(),
             ZeroBehavior::Team => other::team_tree(),
-            ZeroBehavior::BaseDuel => crate::zero::baseduel::tree(),
         }
     }
 }
@@ -623,8 +621,7 @@ pub struct MapCache {
     pub events: Vec<String>,
     /// Base Duel routes by (base number, ship radius in pixels); `None`
     /// inside: no route (not tried again).
-    base_routes:
-        std::collections::HashMap<(u32, i64), Option<crate::zero::baseduel::route::BaseRoute>>,
+    base_routes: std::collections::HashMap<(u32, i64), Option<crate::baseduel::route::BaseRoute>>,
     /// The tick `base_route_builds` counts for.
     base_route_tick: u32,
     base_route_builds: u32,
@@ -708,8 +705,8 @@ impl MapCache {
         base: u32,
         tiles: [(i64, i64); 2],
         radius_px: i64,
-    ) -> Option<&crate::zero::baseduel::route::BaseRoute> {
-        use crate::zero::baseduel::route::BaseRoute;
+    ) -> Option<&crate::baseduel::route::BaseRoute> {
+        use crate::baseduel::route::BaseRoute;
         use crate::zero::math::v2;
         let key = (base, radius_px);
         if !self.base_routes.contains_key(&key) {
