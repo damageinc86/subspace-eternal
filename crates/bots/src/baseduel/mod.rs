@@ -5,6 +5,7 @@
 //! crate's zero parts (plushmonkey's zero, MIT), which it uses as they are.
 
 pub mod attach;
+pub mod rays;
 pub mod brain;
 pub mod combat;
 pub mod danger;
