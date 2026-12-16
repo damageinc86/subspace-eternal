@@ -7,6 +7,8 @@
 pub mod attach;
 pub mod brain;
 pub mod combat;
+pub mod danger;
+pub mod movement;
 pub mod route;
 pub mod target;
 pub mod team;
