@@ -1341,3 +1341,26 @@ plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
   Base Duel mode was linked to; the graphics window no longer closes on Esc
   while flying (owner saw it change after `.startbd`; not reproduced here —
   ask for the session log if it still happens).
+
+## 2026-12-16 — Base Duel bot teams (branch `base-duel-bots-behavior-test`)
+
+Spec `docs/superpowers/specs/2026-12-15-base-duel-bots-design.md`, plan
+`docs/superpowers/plans/2026-12-15-base-duel-bots.md`; DESIGN "Base Duel
+bots".
+
+- Done: a new bot set (`bots/src/baseduel/`): anchor and rusher brains
+  after My-Marvin's Devastation Base Duel bot (facts only: no licence) on
+  our zero parts; the match shares its base with the bots; Bots section in
+  the Game mode builder; `sim::weapon::project_bullet`; log lines.
+- Tests: every node; `bots_alone_play_a_match_on_bdeg` (3 v 3 on bdeg to a
+  winner, tag and wipe rounds; client crate); `match_budget` (ignored,
+  timing: 0.38 ms a tick for 16 bots); `watch_a_match` (ignored,
+  diagnostic print of every bot's state).
+- Found while testing: rushers froze turning toward enemies behind walls;
+  dead bots froze when F7 was refused for low bounty; last bots on both
+  sides held back forever. All fixed with tests (see DESIGN).
+- Next: owner plays with the bots in the Game mode builder on his bdeg
+  settings and says what to tune (hover distances, anchor distance,
+  greens). Bots in arena packs later.
+- Open: the match test copies a field of greens round the middle; the
+  owner's real `[Prize]` settings may differ.
