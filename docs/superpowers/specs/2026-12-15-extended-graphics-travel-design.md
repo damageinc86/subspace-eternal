@@ -66,6 +66,13 @@ door or spawn edits made in another editor (and the other way round).
    next pack built from the mode locks in the edited settings. Plain
    **Save pack** (no new settings file) changes only that pack.
 
+7. **Opening an existing pack lists only its own game mode (owner,
+   2026-12-15).** After "Open/edit existing .arena pack", the game modes
+   column shows only the selected pack's mode, not the whole list: that
+   window is for renaming, removing, or changing the pack's settings or
+   map and saving it back to the same pack, not for building a new one.
+   For a Base Duel pack its settings and map stay locked (as now).
+
 ## Non-goals
 
 - Moving counters or graphics around the screen (owner: later).
