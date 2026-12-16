@@ -67,6 +67,9 @@ pub struct Game {
     /// The zone's game mode (its rules and the "Game mode details" text),
     /// running, and what it said since the screen last looked.
     pub mode_info: modes::Mode,
+    /// The arena's extended graphics (owner, 2026-12-15): from its mode's
+    /// `graphic` lines and its pictures.
+    pub extended: crate::extended::ExtendedPlan,
     pub mode: modes::Runner,
     pub mode_out: Vec<modes::Out>,
     /// The zone crate this game came from and its file name, if any (in
@@ -282,6 +285,7 @@ impl Game {
             bot_notices: Vec::new(),
             cfg: sim::cfg::Cfg::parse(sim::settings::SVS_CFG),
             mode_info: modes::Mode::none(),
+            extended: crate::extended::ExtendedPlan::none(),
             mode: modes::Runner::new(&modes::Mode::none()),
             mode_out: Vec::new(),
             zone: None,
@@ -944,6 +948,7 @@ impl Game {
         let mut g = Self::build(world, kind, None);
         g.cfg = cfg;
         g.mode = modes::Runner::new(&mode);
+        g.extended = crate::extended::ExtendedPlan::for_arena(&mode, start);
         g.mode_info = mode;
         g.apply_mode_rules();
         Ok((g, warnings))
@@ -1970,6 +1975,54 @@ mod region_tests {
             extended: Default::default(),
         };
         Game::arena(&start, ShipKind::Warbird).unwrap().0
+    }
+
+    #[test]
+    fn arena_from_a_pack_has_its_extended_plan() {
+        // Owner, 2026-12-15: an arena pack's graphics reach the game.
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: BDEG.len() as u64,
+            map_check: modes::baseduel::crc32(BDEG),
+            bases: modes::bdscan::scan(&TileMap::from_lvl(BDEG).unwrap()).bases,
+            ..Default::default()
+        };
+        let text = modes::set_extended(
+            &modes::baseduel::mode_text("BD", &rules),
+            None,
+            &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
+        );
+        let pack = crate::arena_builder::pack::ArenaPack {
+            name: "Duel".into(),
+            settings_name: "svs.conf".into(),
+            settings: include_str!("../../../assets/ships/svs.conf").into(),
+            map_name: "bdeg.lvl".into(),
+            map: BDEG.to_vec(),
+            mode_name: "bd.mode".into(),
+            mode: text,
+            graphics: None,
+            from: Default::default(),
+            extended: [("deva/warp.png".to_owned(), vec![1, 2, 3])].into(),
+        };
+        let start = crate::arena_builder::start_from_bytes(
+            &crate::arena_builder::pack::encode(&pack),
+            None,
+        )
+        .unwrap();
+        let g = Game::arena(&start, ShipKind::Warbird).unwrap().0;
+        assert_eq!(
+            g.extended.graphics,
+            vec![(
+                modes::baseduel::GraphicSlot::WarpIn,
+                "deva/warp.png".to_owned()
+            )]
+        );
+        assert_eq!(g.extended.warp_in.len(), 96, "both pads of all 48 bases");
+        assert_eq!(
+            g.extended.pictures.get("deva/warp.png"),
+            Some(&vec![1, 2, 3])
+        );
+        assert!(base_duel_game().extended.graphics.is_empty());
     }
 
     #[test]

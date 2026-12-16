@@ -4,8 +4,10 @@
 //! an arena pack.
 
 use crate::arena_builder::Start;
-use std::collections::BTreeMap;
+use modes::baseduel::GraphicSlot;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The folder beside the game holding the pictures.
 pub const ROOT: &str = "extended graphics";
@@ -55,6 +57,149 @@ pub fn pictures_from_disk(
     (pictures, warnings)
 }
 
+/// What an arena's extended graphics are, without any textures (tests have
+/// no screen): which picture each event uses, the pictures, and the
+/// warp-in tiles. `id` changes with every new plan, so the screen knows
+/// when to load its textures again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendedPlan {
+    pub id: u64,
+    pub graphics: Vec<(GraphicSlot, String)>,
+    pub pictures: BTreeMap<String, Vec<u8>>,
+    pub warp_in: BTreeSet<(i64, i64)>,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+impl ExtendedPlan {
+    /// No graphics (always id 0).
+    pub fn none() -> Self {
+        Self {
+            id: 0,
+            graphics: Vec::new(),
+            pictures: BTreeMap::new(),
+            warp_in: BTreeSet::new(),
+        }
+    }
+
+    pub fn new(
+        graphics: Vec<(GraphicSlot, String)>,
+        pictures: BTreeMap<String, Vec<u8>>,
+        warp_in: BTreeSet<(i64, i64)>,
+    ) -> Self {
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            graphics,
+            pictures,
+            warp_in,
+        }
+    }
+
+    /// An arena's plan: `mode`'s graphics for its map, `start`'s pictures,
+    /// and a Base Duel mode's warp-in tiles (both teams', every base).
+    pub fn for_arena(mode: &modes::Mode, start: &Start) -> Self {
+        let graphics = mode.graphics_for(&map_key(start));
+        if graphics.is_empty() {
+            return Self::none();
+        }
+        let warp_in = match &mode.kind {
+            modes::ModeKind::BaseDuel(r) => r.bases.iter().flat_map(|b| b.warp).collect(),
+            _ => BTreeSet::new(),
+        };
+        Self::new(graphics, start.extended.clone(), warp_in)
+    }
+}
+
+/// An arena's extended graphics ready to draw (textures from its plan).
+#[derive(Default)]
+pub struct ArenaGraphics {
+    id: u64,
+    loaded: BTreeMap<GraphicSlot, crate::mode_builder::graphics::Graphic>,
+    warp_in: BTreeSet<(i64, i64)>,
+}
+
+impl ArenaGraphics {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Textures for `plan`'s pictures; a picture that's missing or can't
+    /// be read is left out with a warning.
+    pub fn load(plan: &ExtendedPlan) -> (Self, Vec<String>) {
+        let mut loaded = BTreeMap::new();
+        let mut warnings = Vec::new();
+        for (slot, name) in &plan.graphics {
+            let made = plan
+                .pictures
+                .get(name)
+                .ok_or_else(|| format!("{name} isn't in this arena"))
+                .and_then(|bytes| crate::mode_builder::graphics::Graphic::from_bytes(name, bytes));
+            match made {
+                Ok(g) => {
+                    loaded.insert(*slot, g);
+                }
+                Err(e) => warnings.push(format!("{}: {e}", slot.label())),
+            }
+        }
+        (
+            Self {
+                id: plan.id,
+                loaded,
+                warp_in: plan.warp_in.clone(),
+            },
+            warnings,
+        )
+    }
+
+    /// The plan these textures were made from.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn has(&self, slot: GraphicSlot) -> bool {
+        self.loaded.contains_key(&slot)
+    }
+
+    /// The warp-in picture on every warp-in tile.
+    pub fn draw_world(&self, cam: (f32, f32), tick: u64) {
+        if let Some(g) = self.loaded.get(&GraphicSlot::WarpIn) {
+            g.draw_world(&self.warp_in, cam, tick);
+        }
+    }
+
+    /// A counter just under the energy bar, where Trench Wars turf draws
+    /// its countdown, at the sheet's own size (shrunk only to fit; owner,
+    /// 2026-12-15). Whether there was one to draw.
+    pub fn draw_countdown(&self, slot: GraphicSlot, seconds: u32) -> bool {
+        let Some(g) = self.loaded.get(&slot) else {
+            return false;
+        };
+        let (w, h) = (crate::view::ui_w(), crate::view::ui_h());
+        let top = crate::counter_digits::counter_top();
+        let max_h = if slot == GraphicSlot::FlagHoldTimer {
+            24.0
+        } else {
+            h * 0.18
+        };
+        g.draw_number(seconds, (w / 2.0).floor(), top, w * 0.45, max_h);
+        true
+    }
+
+    /// A result banner (its own picture, or its fallback's). Whether there
+    /// was one to draw.
+    pub fn draw_result(&self, slot: GraphicSlot, elapsed: f64) -> bool {
+        let Some(g) = self
+            .loaded
+            .get(&slot)
+            .or_else(|| self.loaded.get(&slot.fallback()?))
+        else {
+            return false;
+        };
+        g.draw_banner(elapsed, crate::view::ui_w(), crate::view::ui_h() * 0.18);
+        true
+    }
+}
+
 /// Fill a fresh arena's pictures from `base`'s `extended graphics`
 /// folder (missing ones go to the session log).
 pub fn fill_from_disk(base: &Path, start: &mut Start) {
@@ -71,6 +216,16 @@ pub fn fill_from_disk(base: &Path, start: &mut Start) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_plan_has_its_own_id() {
+        let a = ExtendedPlan::none();
+        let b = ExtendedPlan::new(Vec::new(), BTreeMap::new(), Default::default());
+        let c = ExtendedPlan::new(Vec::new(), BTreeMap::new(), Default::default());
+        assert_ne!(b.id, c.id);
+        assert_ne!(a.id, b.id);
+        assert_eq!(a.id, ExtendedPlan::none().id, "no graphics: one id");
+    }
 
     #[test]
     fn missing_pictures_are_skipped_with_a_warning() {

@@ -46,7 +46,6 @@ pub struct ModeBuilder {
     existing_modes: Vec<crate::mode_editor::files::ModeEntry>,
     assigned_graphics: BTreeMap<Assignment, graphics::Asset>,
     warp_in_tiles: BTreeSet<(i64, i64)>,
-    loaded_graphics: BTreeMap<Assignment, graphics::Graphic>,
     pub kind: usize,
     /// Settings files (Built-in, then `conf\` folders), as the arena
     /// builder lists them; the chosen one is in force while flying.
@@ -102,7 +101,6 @@ impl ModeBuilder {
             },
             assigned_graphics: BTreeMap::new(),
             warp_in_tiles: BTreeSet::new(),
-            loaded_graphics: BTreeMap::new(),
             kind: BASE_DUEL,
             sets: crate::arena_builder::picker::load_sets(&base.join("conf")),
             set_folder: 0,
@@ -272,7 +270,6 @@ impl ModeBuilder {
         self.graphic_slots.clear();
         self.assigned_graphics.clear();
         self.warp_in_tiles.clear();
-        self.loaded_graphics.clear();
         self.scan = None;
         self.scan_animation_started = None;
         self.preview_declined = false;
@@ -456,7 +453,6 @@ impl ModeBuilder {
         } else {
             self.assigned_graphics.remove(&slot);
         }
-        self.loaded_graphics.remove(&slot);
         Ok(())
     }
 
@@ -504,50 +500,6 @@ impl ModeBuilder {
         self.status = (!errors.is_empty()).then(|| errors.join(" "));
     }
 
-    pub fn draw_world_graphics(&self, cam: (f32, f32), tick: u64) {
-        if !self.choosing {
-            if let Some(graphic) = self.loaded_graphics.get(&Assignment::WarpIn) {
-                graphic.draw_world(&self.warp_in_tiles, cam, tick);
-            }
-        }
-    }
-
-    pub fn has_graphic(&self, slot: Assignment) -> bool {
-        !self.choosing && self.loaded_graphics.contains_key(&slot)
-    }
-
-    pub fn draw_graphic_countdown(&self, slot: Assignment, seconds: u32) -> bool {
-        if let Some(graphic) = self.loaded_graphics.get(&slot).filter(|_| !self.choosing) {
-            // Every counter sits just under the energy bar, where Trench
-            // Wars turf draws its countdown, at the sheet's own size
-            // (shrunk only to fit; owner, 2026-12-15).
-            let (w, h) = (crate::view::ui_w(), crate::view::ui_h());
-            let top = crate::counter_digits::counter_top();
-            if slot == Assignment::FlagHoldTimer {
-                graphic.draw_number(seconds, (w / 2.0).floor(), top, w * 0.45, 24.0);
-            } else {
-                graphic.draw_number(seconds, (w / 2.0).floor(), top, w * 0.45, h * 0.18);
-            }
-            return true;
-        }
-        false
-    }
-
-    pub fn draw_graphic_result(&self, slot: Assignment, elapsed: f64) -> bool {
-        if self.choosing {
-            return false;
-        }
-        let graphic = self
-            .loaded_graphics
-            .get(&slot)
-            .or_else(|| self.loaded_graphics.get(&slot.fallback()?));
-        if let Some(graphic) = graphic {
-            graphic.draw_banner(elapsed, crate::view::ui_w(), crate::view::ui_h() * 0.18);
-            return true;
-        }
-        false
-    }
-
     fn scan_progress(&self, now: Instant) -> Option<f32> {
         if !self.choosing {
             return None;
@@ -565,13 +517,10 @@ impl ModeBuilder {
             self.status = Some("Choose a settings file to fly the map.".into());
         } else {
             self.preview_requested = true;
-            self.loaded_graphics.clear();
             self.status = None;
             for (&slot, asset) in &self.assigned_graphics {
                 match graphics::Graphic::load(&self.base, asset) {
-                    Ok(graphic) => {
-                        self.loaded_graphics.insert(slot, graphic);
-                    }
+                    Ok(_) => {}
                     Err(error) => {
                         let message = format!("{}: {error}", slot.label());
                         crate::freeze_log::event(format_args!("mode builder graphic: {message}"));
@@ -590,9 +539,17 @@ impl ModeBuilder {
         let m = self.chosen()?;
         let set = self.sets.get(self.set?)?;
         let name = self.default_name();
+        // The test arena's mode carries the assignments being made, so it
+        // draws them as any arena does.
+        let mode_text = self.mode_text(&name)?;
+        let mode_text = modes::set_extended(
+            &mode_text,
+            self.graphics_map_key().as_deref(),
+            &self.assignment_list(),
+        );
         let mut start = Start {
             mode_name: format!("{name}.mode"),
-            mode_text: self.mode_text(&name)?,
+            mode_text,
             settings_name: set.file_name.clone(),
             settings_text: set.doc.text(),
             map_name: m.file.clone(),
@@ -612,6 +569,28 @@ impl ModeBuilder {
         self.graphics = None;
         self.scan_animation_started = None;
         Some(start)
+    }
+
+    /// The assignments, as the mode file writes them.
+    fn assignment_list(&self) -> Vec<(Assignment, String)> {
+        self.assigned_graphics
+            .iter()
+            .map(|(slot, asset)| (*slot, asset.choice()))
+            .collect()
+    }
+
+    /// Which map the mode's `graphic` lines name (None: a Base Duel mode's
+    /// own map).
+    fn graphics_map_key(&self) -> Option<String> {
+        if self.is_base_duel() {
+            return None;
+        }
+        let m = self.chosen()?;
+        Some(format!(
+            "{}/{}",
+            self.folders.get(self.folder)?.name,
+            m.file
+        ))
     }
 
     /// "Base Duel - bdeg".

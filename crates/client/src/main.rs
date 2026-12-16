@@ -401,6 +401,8 @@ async fn main() {
     // SSR_ARENA_PICKER=1 opens it at start (screenshots).
     // Engineering > Game mode builder: its window, over its own game.
     let mut mode_builder: Option<mode_builder::ModeBuilder> = None;
+    // The arena's extended graphics, ready to draw.
+    let mut arena_gfx = extended::ArenaGraphics::none();
     let mut arena_picker: Option<arena_builder::picker::Picker> =
         std::env::var("SSR_ARENA_PICKER").ok().map(|_| {
             arena_builder::picker::Picker::new(
@@ -1775,16 +1777,23 @@ async fn main() {
         }
         // What the game mode says: messages (with their sounds) and the
         // countdown before a round.
-        if let Some(builder) = &mode_builder {
-            if let Some(slot) = game
-                .events
-                .iter()
-                .filter_map(modes::graphic_slot_for_event)
-                .filter(|&slot| builder.has_graphic(slot))
-                .min()
-            {
-                graphic_cue = Some((slot, get_time(), 1.5));
+        // The arena's extended graphics: textures again whenever its plan
+        // changes (a new arena, or the graphics editor's live changes).
+        if arena_gfx.id() != game.extended.id {
+            let (g, warnings) = extended::ArenaGraphics::load(&game.extended);
+            for w in warnings {
+                freeze_log::event(format_args!("extended graphics: {w}"));
             }
+            arena_gfx = g;
+        }
+        if let Some(slot) = game
+            .events
+            .iter()
+            .filter_map(modes::graphic_slot_for_event)
+            .filter(|&slot| arena_gfx.has(slot))
+            .min()
+        {
+            graphic_cue = Some((slot, get_time(), 1.5));
         }
         for out in std::mem::take(&mut game.mode_out) {
             match out {
@@ -1796,9 +1805,7 @@ async fn main() {
                 }
                 modes::Out::Countdown(n) => {
                     let slot = modes::baseduel::GraphicSlot::NextRoundCountdown;
-                    let custom = mode_builder
-                        .as_ref()
-                        .is_some_and(|builder| builder.has_graphic(slot));
+                    let custom = arena_gfx.has(slot);
                     countdown = Some((n, get_time() + 1.0, custom.then_some(slot)));
                 }
                 modes::Out::DuelCountdown { slot, seconds } => {
@@ -1807,19 +1814,14 @@ async fn main() {
                 modes::Out::RoundWon { .. } => {
                     let slot = modes::baseduel::GraphicSlot::RoundResult;
                     if matches!(game.mode_info.kind, modes::ModeKind::Turf(_))
-                        && mode_builder
-                            .as_ref()
-                            .is_some_and(|builder| builder.has_graphic(slot))
+                        && arena_gfx.has(slot)
                     {
                         graphic_cue = Some((slot, get_time(), 3.0));
                     }
                 }
                 modes::Out::RoundStarted => {
                     let slot = modes::baseduel::GraphicSlot::RoundStarted;
-                    if mode_builder
-                        .as_ref()
-                        .is_some_and(|builder| builder.has_graphic(slot))
-                    {
+                    if arena_gfx.has(slot) {
                         graphic_cue = Some((slot, get_time(), ROUND_STARTED_GRAPHIC_SECONDS));
                     }
                     if countdown.is_some_and(|(_, _, slot)| slot.is_some()) {
@@ -1864,12 +1866,14 @@ async fn main() {
         let mut mode_objects = game
             .mode
             .screen_objects(hud_graphics::viewer_team(game.player()));
-        if let Some(builder) = &mode_builder {
+        {
+            // An assigned extended graphic hides the picture pack's own
+            // pictures for the same event.
             use modes::baseduel::GraphicSlot;
             mode_objects.retain(|id| match id {
-                10000..=10039 | 10060 => !builder.has_graphic(GraphicSlot::FlagHoldTimer),
-                10040..=10059 => !builder.has_graphic(GraphicSlot::NextRoundCountdown),
-                10500..=10501 => !builder.has_graphic(GraphicSlot::RoundResult),
+                10000..=10039 | 10060 => !arena_gfx.has(GraphicSlot::FlagHoldTimer),
+                10040..=10059 => !arena_gfx.has(GraphicSlot::NextRoundCountdown),
+                10500..=10501 => !arena_gfx.has(GraphicSlot::RoundResult),
                 _ => true,
             });
         }
@@ -1970,9 +1974,7 @@ async fn main() {
         );
         freeze_log.stage("world_render", game.tick);
         draw_objects(&game, &art, &object_tex, cam);
-        if let Some(b) = &mode_builder {
-            b.draw_world_graphics(cam, game.tick);
-        }
+        arena_gfx.draw_world(cam, game.tick);
         if let Some(ed) = ship_editor.as_ref().and_then(Editor::ship_ref) {
             ed.targets
                 .draw(&game, &menu.font, |x, y| to_screen(cam, x, y));
@@ -2091,19 +2093,17 @@ async fn main() {
             let elapsed = get_time() - since;
             if elapsed >= duration {
                 graphic_cue = None;
-            } else if let Some(builder) = &mode_builder {
-                builder.draw_graphic_result(slot, elapsed);
+            } else {
+                arena_gfx.draw_result(slot, elapsed);
             }
         }
-        if let (Some(builder), Some(seconds)) = (&mode_builder, game.mode.hold_seconds()) {
-            builder.draw_graphic_countdown(modes::baseduel::GraphicSlot::FlagHoldTimer, seconds);
+        if let Some(seconds) = game.mode.hold_seconds() {
+            arena_gfx.draw_countdown(modes::baseduel::GraphicSlot::FlagHoldTimer, seconds);
         }
         // A game mode's announcement (Base Duel's round and match results).
         if let Some((t, until, slot)) = &announce {
             if get_time() < *until {
-                let has_banner = mode_builder.as_ref().is_some_and(|builder| {
-                    builder.draw_graphic_result(*slot, 3.0 - (*until - get_time()))
-                });
+                let has_banner = arena_gfx.draw_result(*slot, 3.0 - (*until - get_time()));
                 if !has_banner {
                     draw_announcement(&raptor, t);
                 }
@@ -2114,16 +2114,10 @@ async fn main() {
         // The big countdown number, unless the mode's pictures show it.
         if let Some((n, until, slot)) = countdown {
             if get_time() >= until
-                || (hud_pictures.name.is_some()
-                    && !slot
-                        .zip(mode_builder.as_ref())
-                        .is_some_and(|(slot, builder)| builder.has_graphic(slot)))
+                || (hud_pictures.name.is_some() && !slot.is_some_and(|slot| arena_gfx.has(slot)))
             {
                 countdown = None;
-            } else if slot
-                .zip(mode_builder.as_ref())
-                .is_some_and(|(slot, builder)| builder.draw_graphic_countdown(slot, n))
-            {
+            } else if slot.is_some_and(|slot| arena_gfx.draw_countdown(slot, n)) {
                 // The arena's own countdown picture.
             } else {
                 // Every mode: the counter digits under the energy bar, at

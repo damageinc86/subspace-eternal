@@ -159,24 +159,31 @@ impl Browser {
     }
 }
 
-pub(super) struct Graphic {
+pub(crate) struct Graphic {
     sheet: Sheet,
     texture: Texture2D,
 }
 
 impl Graphic {
-    pub fn load(base: &Path, asset: &Asset) -> Result<Self, String> {
-        let mut image = art::decode_file(&asset.path(base))
+    pub(super) fn load(base: &Path, asset: &Asset) -> Result<Self, String> {
+        let bytes = std::fs::read(asset.path(base))
+            .map_err(|_| format!("Couldn't load {} as a PNG (4096 px max).", asset.choice()))?;
+        Self::from_bytes(&asset.choice(), &bytes)
+    }
+
+    /// A picture named `name` (`folder/file`; `.digits.png`: ten digit
+    /// cells) from its PNG bytes.
+    pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Self, String> {
+        let mut image = art::decode(bytes)
             .filter(|i| i.width <= 4096 && i.height <= 4096)
-            .ok_or_else(|| format!("Couldn't load {} as a PNG (4096 px max).", asset.choice()))?;
+            .ok_or_else(|| format!("Couldn't load {name} as a PNG (4096 px max)."))?;
         // The pilot's 192 x 96 sheet has eight 48 x 48 frames. Other
         // dimensions are shown as a single image.
-        let (columns, rows) = if asset.uses_digits() {
+        let (columns, rows) = if is_digit_sheet(name) {
             if image.width < 10 || !image.width.is_multiple_of(10) {
-                return Err(format!(
-                    "{} needs ten equal digit cells, 0 through 9.",
-                    asset.name()
-                ));
+                let short = name.rsplit('/').next().unwrap_or(name);
+                let short = short.strip_suffix(".png").unwrap_or(short);
+                return Err(format!("{short} needs ten equal digit cells, 0 through 9."));
             }
             (10, 1)
         } else if (image.width, image.height) == (192, 96) {
