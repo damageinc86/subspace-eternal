@@ -273,5 +273,4 @@ mod tests {
         assert!(tags >= 1, "a round won by a tag");
         assert!(wipes >= 1, "a round won by a wipe");
     }
-
 }
