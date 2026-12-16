@@ -1341,3 +1341,13 @@ plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
   Base Duel mode was linked to; the graphics window no longer closes on Esc
   while flying (owner saw it change after `.startbd`; not reproduced here —
   ask for the session log if it still happens).
+
+## 2026-12-15 (night) — #18 merged; hand-off for Base Duel bot teams
+
+- #18 squash-merged by the owner (0cf31aa).
+- `docs/HANDOFF.md` rewritten for the next chat: Base Duel bot teams with
+  brains translated from open source. Found: zero's Devastation/Extreme
+  Games base-duel code (MIT; `bd`, `bdd`, `bdeg` arenas; Rusher/Anchor
+  roles) and Marvin's Devastation base-duel trees and referee in the
+  owner's `baked-cake-marv-master.zip` (no licence found: facts only until
+  one is).
