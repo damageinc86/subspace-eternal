@@ -7,6 +7,7 @@
 pub mod attach;
 pub mod brain;
 pub mod route;
+pub mod target;
 pub mod team;
 #[cfg(test)]
 pub mod testkit;
