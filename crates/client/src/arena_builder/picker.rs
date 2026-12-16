@@ -508,9 +508,11 @@ impl Picker {
                     }
                     self.follow(Column::Sets);
                 }
-                None => self.status = Some(format!(
+                None => {
+                    self.status = Some(format!(
                     "This mode's settings file {folder}/{file} isn't there any more: choose one."
-                )),
+                ))
+                }
             }
         }
         let fits = |f: &MapFolder| f.maps.iter().any(|m| r.fits_map(&m.file, &m.bytes));

@@ -45,6 +45,21 @@ pub fn fit_pixels(window: (f32, f32), size: (i32, i32), pixel: u32) -> (f32, f32
     )
 }
 
+/// A fit (scale, left, top) moved down so the picture's bottom is on the
+/// window's bottom edge (owner, 2026-12-15: the hangar is always "secured"
+/// to the bottom of the window).
+pub fn on_bottom(fit: (f32, f32, f32), window: (f32, f32), size: (i32, i32)) -> (f32, f32, f32) {
+    let (s, x, _) = fit;
+    (s, x, (window.1 - size.1 as f32 * s).max(0.0).floor())
+}
+
+/// A parked or flying ship's size on screen: its in-game size (owner,
+/// 2026-12-15), `world` screen pixels to a game pixel as in a zone, times
+/// the spot's own scale.
+pub fn ship_size(spot_scale: u32, world: f32) -> f32 {
+    SHIP_PX * spot_scale as f32 * world
+}
+
 /// Which frame of an animation shows `ms` milliseconds in, each frame
 /// shown for its own time, looping.
 pub fn frame_at(ms: u64, durations: &[u32]) -> usize {
@@ -72,9 +87,11 @@ pub fn to_picture(p: (f32, f32), fit: (f32, f32, f32)) -> (i32, i32) {
 }
 
 /// The parking spot (index into `l.spots`) whose ship covers `p`.
-pub fn spot_at(l: &Layout, p: (i32, i32)) -> Option<usize> {
+/// `zoom`: picture pixels a ship's game pixel covers on screen (ships are
+/// drawn at their in-game size whatever the hangar's scale).
+pub fn spot_at(l: &Layout, p: (i32, i32), zoom: f32) -> Option<usize> {
     l.spots.iter().position(|s| {
-        let half = SHIP_PX / 2.0 * s.scale as f32;
+        let half = SHIP_PX / 2.0 * s.scale as f32 * zoom;
         ((p.0 - s.x) as f32).abs() < half && ((p.1 - s.y) as f32).abs() < half
     })
 }
@@ -222,6 +239,41 @@ mod tests {
     }
 
     #[test]
+    fn the_hangar_sits_on_the_bottom_of_the_window() {
+        // Owner, 2026-12-15: the picture's bottom always on the window's.
+        let f = |w, h| on_bottom(fit_pixels((w, h), (1920, 1080), 3), (w, h), (1920, 1080));
+        assert_eq!(f(1920.0, 1080.0), (1.0, 0.0, 0.0));
+        let (s, x, y) = f(1600.0, 900.0);
+        assert!((s - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!((x, y), (160.0, 180.0), "centred across, down on the bottom");
+        let (s, x, y) = f(1280.0, 1024.0);
+        assert!(
+            (y + 1080.0 * s - 1024.0).abs() < 0.5,
+            "bottom edge on the window's"
+        );
+        assert_eq!(x, 0.0);
+    }
+
+    #[test]
+    fn hangar_ships_are_their_in_game_size() {
+        // Owner, 2026-12-15: as big as in a zone, whatever the hangar's
+        // scale: 36 screen pixels at the game's 1x.
+        assert_eq!(ship_size(1, 1.0), 36.0);
+        assert_eq!(ship_size(1, 2.0), 72.0);
+        assert_eq!(ship_size(2, 1.0), 72.0);
+    }
+
+    #[test]
+    fn a_full_size_ship_is_clicked_on_all_of_it() {
+        let l = parse(include_str!("../../../../assets/hangar/layout.txt")).unwrap();
+        let s = &l.spots[0];
+        // The hangar at 2/3 size: a ship 36 screen pixels across covers 54
+        // picture pixels, so 24 off its centre is still on it.
+        assert_eq!(spot_at(&l, (s.x + 24, s.y), 1.5), Some(s.ship));
+        assert_eq!(spot_at(&l, (s.x + 24, s.y), 1.0), None);
+    }
+
+    #[test]
     fn hangar_frames_follow_their_own_durations_and_loop() {
         let d = [70, 80, 70];
         assert_eq!(frame_at(0, &d), 0);
@@ -244,8 +296,8 @@ mod tests {
     fn hits() {
         let l = parse(include_str!("../../../../assets/hangar/layout.txt")).unwrap();
         let s = &l.spots[0];
-        assert_eq!(spot_at(&l, (s.x, s.y)), Some(s.ship));
-        assert_eq!(spot_at(&l, (960, 600)), None);
+        assert_eq!(spot_at(&l, (s.x, s.y), 1.0), Some(s.ship));
+        assert_eq!(spot_at(&l, (960, 600), 1.0), None);
     }
 
     #[test]

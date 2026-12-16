@@ -762,6 +762,9 @@ pixels per art pixel** (2 at 1280x720, 3 at 1920x1080, 4 at 2560x1440; at
 traced from the picture (inside the amber trim, under the blue barrier,
 the side door alcoves open, the bottom door housing shut) and the lockers,
 the data terminal console and the two crates are solid (`block` lines).
+The picture's bottom always sits on the window's bottom edge, and the
+ships are always drawn at their in-game size (as in a zone) whatever the
+hangar's scale (owner, 2026-12-15).
 Ships park in two lanes beside the landing square, the Nightwasp on it;
 the station labels sit where the art pack mounts its signs. The nebula on
 the right is now the Pixel Space **dark_nebula** (32 frames), same place
@@ -1549,6 +1552,22 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
   `SSR_STATS_OPEN=1` or `=match` (open the stats window).
 
 ## Per-arena extended graphics pilot
+
+**Save mode as... over an existing name** (owner, 2026-12-15): it says
+'A mode called "<name>" already exists.' and asks "Overwrite the current
+saved version? (this will update all arena packs that contain this game
+mode) [Yes] [No]". Yes replaces the saved mode (never a built-in one) and
+puts the new version in every arena pack whose mode has that name, and in
+those packs' copies inside zone crates; No goes back to typing a name.
+
+**Base Duel locks its settings file and map in the arena builder** (owner,
+2026-12-15): a Base Duel mode saved by the Game mode builder records its
+settings folder and file and its maps folder (`settings folder`,
+`settings`, `map folder` lines). Choosing it in the arena builder picks
+and highlights all four columns, and they can't be changed (a click says
+they're locked in); the builder then only finishes the `.arena` pack.
+Older Base Duel modes lock just their map; re-save them to lock the
+settings file too.
 
 Engineering lists **Arena Extended graphics editor** above **Game mode
 builder**. The Game mode builder lists **only Base Duel** (owner, as in

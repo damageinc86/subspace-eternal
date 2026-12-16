@@ -270,7 +270,10 @@ pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<
     let mut changed = Vec::new();
     for folder in pack::folders(base) {
         for entry in folder.packs {
-            let Ok(mut p) = pack::read(&entry.path) else {
+            let Some(mut p) = std::fs::read(&entry.path)
+                .ok()
+                .and_then(|b| pack::read_bytes(&b).ok())
+            else {
                 continue;
             };
             let holds = modes::parse(&p.mode)

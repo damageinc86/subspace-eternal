@@ -393,7 +393,14 @@ impl Hangar {
     /// How the hangar picture fills a window: (scale, left, top), in
     /// whole art pixels for pixel art.
     pub fn fit(&self, window: (f32, f32)) -> (f32, f32, f32) {
-        logic::fit_pixels(window, self.layout.size, self.layout.pixel)
+        let f = logic::fit_pixels(window, self.layout.size, self.layout.pixel);
+        logic::on_bottom(f, window, self.layout.size)
+    }
+
+    /// Picture pixels a ship's game pixel covers on screen: ships are
+    /// drawn at their in-game size (owner, 2026-12-15).
+    fn ship_zoom(&self, window: (f32, f32)) -> f32 {
+        crate::view::world_scale() / self.fit(window).0.max(0.01)
     }
 
     /// How bright the flown ship's outline is now.
@@ -654,7 +661,7 @@ impl Hangar {
         let picked = ShipKind::ALL.iter().position(|k| *k == self.picked);
         input
             .mouse
-            .and_then(|p| logic::spot_at(&self.layout, p))
+            .and_then(|p| logic::spot_at(&self.layout, p, self.ship_zoom(input.screen)))
             .filter(|&i| Some(self.layout.spots[i].ship) != picked)
     }
 
@@ -801,7 +808,9 @@ impl Hangar {
         };
         let (sx, sy, sw, sh) = art::ship_rect(frame, index, direction);
         let src = Rect::new(sx as f32, sy as f32, sw as f32, sh as f32);
-        let size = logic::SHIP_PX * scale * s;
+        // In-game size, whatever the hangar's scale (owner, 2026-12-15).
+        let world = crate::view::world_scale();
+        let size = logic::ship_size(scale.max(1.0) as u32, world);
         let (x, y) = (
             (ox + centre.0 * s - size / 2.0).round(),
             (oy + centre.1 * s - size / 2.0).round(),
@@ -821,13 +830,13 @@ impl Hangar {
         };
         // A shadow on the deck, down and to the right (owner: easier to
         // see the ship).
-        let off = (4.0 * s).max(2.0).round();
+        let off = (4.0 * world).max(2.0).round();
         draw(shape, x + off, y + off, Color::new(0.0, 0.0, 0.0, 0.45));
         // The highlight: the ship's own shape in neon green, one pixel
         // bigger all round, under the ship (it follows the contours).
         if outline > 0.0 {
             let c = Color::new(0.4, 1.0, 0.45, 0.9 * outline);
-            let d = s.max(1.0).round();
+            let d = world.max(1.0).round();
             for (dx, dy) in [
                 (-d, 0.0),
                 (d, 0.0),
@@ -996,6 +1005,14 @@ mod tests {
         };
         h.update(&click, &mut bar);
         assert_eq!(h.picked(), ShipKind::Spider);
+    }
+
+    #[test]
+    fn the_hangar_fit_keeps_its_bottom_on_the_window_bottom() {
+        let (h, _) = hangar();
+        let (s, x, y) = h.fit((1600.0, 900.0));
+        assert_eq!((x, y), (160.0, 180.0));
+        assert!((y + 1080.0 * s - 900.0).abs() < 0.5);
     }
 
     #[test]

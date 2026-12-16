@@ -1292,3 +1292,19 @@ commits that never reached GitHub. Rebuilt here from GitHub's
 - Open: at 1920x1080 the new hangar fills the screen, so the nebula's old
   spot (1735, 540) is mostly behind the right door. Asked the owner where
   it should go.
+
+## 2026-12-15 (later) — Owner's follow-ups on `extended-graphics-new-attempt`
+
+- Dark nebula frames committed to the private art repository
+  (`art-upload/hangar/nebula/`, cut from the owner's sprite sheet); CI
+  bakes 65 licensed files.
+- Save mode over a taken name: overwrite question; Yes updates every arena
+  pack (and zone crate copies) holding the mode (`files::overwrite`,
+  `manage::update_mode`).
+- Base Duel modes record settings folder/file and maps folder; the arena
+  builder fills and locks them.
+- Hangar: bottom on the window's bottom; ships at in-game size (clicks
+  match the bigger ships).
+- Minor, not done: the Game mode builder and the graphics editor share
+  `mode-builder-selection.txt`, so the builder resets the editor's
+  remembered mode to Base Duel.
