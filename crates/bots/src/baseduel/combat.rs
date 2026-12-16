@@ -55,17 +55,20 @@ pub const RUSHER_BOMB_EVERY: u32 = 6;
 /// close (tiles); replay rushers repelled at a median 13 tiles.
 pub const RUSHER_REPEL_ENERGY: f32 = 30.0;
 pub const RUSHER_REPEL_RANGE: f32 = 13.0;
-/// Rushers' hover distances differ by this much (tiles) between bots.
-pub const RUSHER_HOVER_STEP: f32 = 1.5;
-/// The rushers' base hover distance is at most the league's 15 tiles,
-/// however far the guns reach.
-pub const RUSHER_HOVER_MAX: f32 = 15.0;
-/// A rusher backs off to its hover distance only with this much room
-/// (tiles) behind it.
-pub const BACK_OFF_ROOM: f32 = 3.0;
-/// The anchor lays a mine this often (seconds) while enemies are in the
-/// base (replay: ~110 mines an hour each).
-pub const ANCHOR_MINE_EVERY: f32 = 30.0;
+/// Anchor mines (bdl finals replay, owner 2026-12-16): laid in an open
+/// room or junction (at least [`MINE_EXITS`] of the four ways open for
+/// [`MINE_EXIT_LENGTH`] tiles), the enemy out of sight between
+/// [`MINE_ENEMY_MIN`] and [`MINE_ENEMY_MAX`] tiles off; a pair, the second
+/// [`MINE_PAIR_SPACING`] tiles on within [`MINE_PAIR_WINDOW`] seconds;
+/// then not for [`MINE_BURST_GAP`] seconds (replay: a burst every ~47 s,
+/// 1-2 mines ~3.6 tiles apart, enemy median 27 tiles, 99% unseen).
+pub const MINE_EXITS: usize = 3;
+pub const MINE_EXIT_LENGTH: f32 = 4.0;
+pub const MINE_ENEMY_MIN: f32 = 14.0;
+pub const MINE_ENEMY_MAX: f32 = 40.0;
+pub const MINE_PAIR_SPACING: f32 = 3.0;
+pub const MINE_PAIR_WINDOW: f32 = 3.0;
+pub const MINE_BURST_GAP: f32 = 45.0;
 
 /// Would a weapon fired now (bomb or gun) hit `t`? Marvin's
 /// `ShootEnemyNode` aim test for one weapon.
@@ -137,26 +140,66 @@ impl BehaviorNode for AnchorBombNode {
     }
 }
 
-/// The anchor lays a mine every half minute while enemies are in the base
-/// (bdl finals replay, owner 2026-12-16). Always succeeds.
+/// The anchor mines open ground the enemy has to cross (see
+/// [`MINE_EXITS`]). Always succeeds: it only presses the mine key while
+/// the anchor goes on moving as before.
 pub struct AnchorMineNode(pub Shared);
 impl BehaviorNode for AnchorMineNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let Some(me) = ctx.self_player() else {
             return Success;
         };
-        let mut s = self.0.borrow_mut();
-        s.mine_timer -= ctx.dt;
-        if s.enemy_in_base
-            && s.mine_timer <= 0.0
-            && !in_center(ctx, me.position)
-            && !on_safe(ctx, me.position)
+        let target = target(ctx, &self.0);
         {
+            let mut s = self.0.borrow_mut();
+            s.mine_timer -= ctx.dt;
+            if let Some((at, left)) = s.mine_pair {
+                s.mine_pair = (left - ctx.dt > 0.0).then_some((at, left - ctx.dt));
+            }
+        }
+        let Some(t) = target else {
+            return Success;
+        };
+        let distance = me.position.distance(t.position);
+        let (enemy_in_base, seen) = {
+            let s = self.0.borrow();
+            (s.enemy_in_base, s.in_sight)
+        };
+        if !enemy_in_base
+            || seen
+            || !(MINE_ENEMY_MIN..=MINE_ENEMY_MAX).contains(&distance)
+            || in_center(ctx, me.position)
+            || on_safe(ctx, me.position)
+            || !open_ground(ctx, me.position)
+        {
+            return Success;
+        }
+        let mut s = self.0.borrow_mut();
+        let lay = match s.mine_pair {
+            Some((first, _)) => me.position.distance(first) >= MINE_PAIR_SPACING,
+            None => s.mine_timer <= 0.0,
+        };
+        if lay {
             ctx.bot.input.mine = true;
-            s.mine_timer = ANCHOR_MINE_EVERY;
+            if s.mine_pair.take().is_none() {
+                s.mine_pair = Some((me.position, MINE_PAIR_WINDOW));
+                s.mine_timer = MINE_BURST_GAP;
+            }
         }
         Success
     }
+}
+
+/// An open room or junction: at least [`MINE_EXITS`] of the four ways
+/// clear for [`MINE_EXIT_LENGTH`] tiles.
+fn open_ground(ctx: &ExecuteContext, at: crate::zero::math::Vector2f) -> bool {
+    use crate::zero::math::v2;
+    let map = ctx.zmap();
+    [v2(1.0, 0.0), v2(-1.0, 0.0), v2(0.0, 1.0), v2(0.0, -1.0)]
+        .iter()
+        .filter(|&&d| !super::rays::solid_ray(map, at, d, MINE_EXIT_LENGTH).hit)
+        .count()
+        >= MINE_EXITS
 }
 
 /// `InLineOfSightNode`.
@@ -433,11 +476,6 @@ pub fn hover_distance(ctx: &mut ExecuteContext, t: &ZPlayer) -> f32 {
     let base = base.clamp(5.0, 30.0);
     let tmax = ctx.ship_settings(t.ship).maximum_energy.max(1) as f32 * 1000.0;
     let t_energy = ctx.world.players[t.id as usize].ship.energy as f32 / tmax;
-    let outnumber = {
-        let g = super::graph(ctx);
-        let (ours, theirs) = super::movement::base_counts(ctx, &me, &g.regions);
-        ours > theirs
-    };
     let mut hover = if on_safe(ctx, me.position) {
         0.0
     } else if in_center(ctx, me.position) {
@@ -445,17 +483,8 @@ pub fn hover_distance(ctx: &mut ExecuteContext, t: &ZPlayer) -> f32 {
         (base - diff).max(1.0)
     } else if is_anchor(ctx) {
         20.0
-    } else if outnumber {
-        // More of us in the base than them: press in to finish it (wipe
-        // or tag) at Marvin's distance.
-        7.0
     } else {
-        // League rushers fight just inside bullet reach (bdl finals replay,
-        // owner 2026-12-16: shots at a median 15 tiles, a median 18 from
-        // the nearest enemy); Marvin's 7. Each rusher its own distance,
-        // 1.5 tiles apart, so they don't all hover on one spot.
-        (0.9 * gun_reach(ctx, me.ship)).clamp(7.0, RUSHER_HOVER_MAX)
-            + (me.id % 4) as f32 * RUSHER_HOVER_STEP
+        7.0
     };
     if nerfed(ctx) {
         hover += 5.0;
@@ -473,18 +502,7 @@ impl BehaviorNode for MoveToEnemyNode {
         let Some(m) = MMe::read(ctx.world, ctx.me) else {
             return Failure;
         };
-        let mut hover = hover_distance(ctx, &t);
-        // Never back into a wall to keep the distance (bdeg: rushers
-        // pinned on a room's far walls for an hour): with a wall close
-        // behind, hold where we are.
-        let d = m.position.distance(t.position);
-        if d < hover && !is_anchor(ctx) {
-            let away = normalize(m.position - t.position);
-            let r = super::rays::solid_ray(ctx.zmap(), m.position, away, BACK_OFF_ROOM);
-            if r.hit {
-                hover = d;
-            }
-        }
+        let hover = hover_distance(ctx, &t);
         let mut s = self.0.borrow_mut();
         let aim = s.solution;
         move_to(&mut s.steer, &m, t.position, hover, t.velocity);
@@ -601,9 +619,7 @@ mod tests {
                 hover_distance(ctx, &t)
             })
         };
-        // Long default bullets: capped at 15 (league guns: 15 too, see
-        // `rusher_hovers_inside_gun_reach`).
-        assert_eq!(t(&mut b), 15.0);
+        assert_eq!(t(&mut b), 7.0);
         let mut a = Bot::new(ROLE_ANCHOR);
         assert_eq!(t(&mut a), 20.0);
         a.bb.set(crate::baseduel::NERF_KEY, true);
@@ -696,86 +712,64 @@ mod tests {
         assert_eq!(repel(&w, &mut b), Failure, "20 tiles: too far");
     }
 
-    #[test]
-    fn rusher_hovers_inside_gun_reach() {
-        let mut w = world(&[(Spider, 0, (110, 111)), (Spider, 1, (130, 111))]);
-        league_guns(&mut w);
-        let mut b = Bot::new(ROLE_RUSHER);
-        let h = b.with(&w, 0, playing(), |ctx| {
-            let t = ctx.player(1).unwrap();
-            hover_distance(ctx, &t)
-        });
-        assert!((h - 15.0).abs() < 0.1, "{h}");
-        // Another rusher hovers a little further out.
-        let w2 = world(&[
-            (Spider, 0, (110, 111)),
-            (Spider, 1, (130, 111)),
-            (Spider, 0, (112, 111)),
-            (Spider, 1, (132, 111)),
-        ]);
-        let mut w2 = w2;
-        league_guns(&mut w2);
-        let h2 = b.with(&w2, 2, playing(), |ctx| {
-            let t = ctx.player(1).unwrap();
-            hover_distance(ctx, &t)
-        });
-        assert!((h2 - 18.0).abs() < 0.1, "{h2}");
-    }
-
-    #[test]
-    fn rushers_press_in_when_they_outnumber_the_enemy() {
-        // Two of us against one in the base: close to Marvin's 7 tiles to
-        // finish it (rounds end by wipes and base tags).
-        let mut w = world(&[
-            (Spider, 0, (110, 111)),
-            (Spider, 1, (130, 111)),
-            (Spider, 0, (112, 111)),
-        ]);
-        league_guns(&mut w);
-        let mut b = Bot::new(ROLE_RUSHER);
-        let h = b.with(&w, 0, playing(), |ctx| {
-            let t = ctx.player(1).unwrap();
-            hover_distance(ctx, &t)
-        });
-        assert_eq!(h, 7.0);
-    }
-
-    #[test]
-    fn rusher_never_backs_into_a_wall_to_hover() {
-        // Long default guns would have the rusher hover far out; with the
-        // corridor's end 2 tiles behind it, it holds instead of pinning
-        // itself on the wall (seen on bdeg: rushers stood for an hour).
-        let w = world(&[(Spider, 0, (107, 111)), (Spider, 1, (120, 111))]);
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.state.borrow_mut().target = Some(1);
-        b.run(&w, 0, |ctx, s| MoveToEnemyNode(s).execute(ctx));
-        let d = b.state.borrow().steer.delta;
-        assert!(d.x >= -0.01, "pushed into the wall behind: {d:?}");
-        // With room behind, it does back off to its distance.
-        let w = world(&[(Spider, 0, (125, 111)), (Spider, 1, (135, 111))]);
-        let mut b = Bot::new(ROLE_RUSHER);
-        b.state.borrow_mut().target = Some(1);
-        b.run(&w, 0, |ctx, s| MoveToEnemyNode(s).execute(ctx));
-        assert!(b.state.borrow().steer.delta.x < 0.0);
-    }
-
-    #[test]
-    fn anchor_lays_a_mine_every_half_minute() {
-        let w = world(&[(Terrier, 0, (110, 111)), (Spider, 1, (135, 111))]);
-        let mut a = Bot::new(ROLE_ANCHOR);
-        a.state.borrow_mut().enemy_in_base = true;
-        let mut mines = 0;
-        for _ in 0..6000 {
-            a.bot.input = sim::ship::Input::NONE;
-            a.run(&w, 0, |ctx, s| AnchorMineNode(s).execute(ctx));
-            mines += a.bot.input.mine as u32;
+    /// The test base with an open room cut into the corridor at 118-130.
+    fn room_world(anchor: (i64, i64), enemy: (i64, i64)) -> World {
+        let mut w = world(&[(Terrier, 0, anchor), (Spider, 1, enemy)]);
+        for x in 118..=130 {
+            for y in 101..=113 {
+                w.map.set(x, y, 0);
+            }
         }
-        assert_eq!(mines, 2, "one a half minute over a minute");
-        a.state.borrow_mut().enemy_in_base = false;
-        a.state.borrow_mut().mine_timer = 0.0;
+        w
+    }
+
+    fn mine_tick(w: &World, a: &mut Bot) -> bool {
         a.bot.input = sim::ship::Input::NONE;
-        a.run(&w, 0, |ctx, s| AnchorMineNode(s).execute(ctx));
-        assert!(!a.bot.input.mine, "no enemy in the base: no mine");
+        a.run(w, 0, |ctx, s| AnchorMineNode(s).execute(ctx));
+        a.bot.input.mine
+    }
+
+    fn mining_anchor() -> Bot {
+        let a = Bot::new(ROLE_ANCHOR);
+        {
+            let mut s = a.state.borrow_mut();
+            s.enemy_in_base = true;
+            s.target = Some(1);
+            s.in_sight = false;
+        }
+        a
+    }
+
+    #[test]
+    fn anchor_mines_an_open_room_the_enemy_must_cross() {
+        // bdl finals replay: anchors mine open rooms and junctions, the
+        // enemy out of sight about 14-40 tiles off, in pairs a few tiles
+        // apart, then not again for a while.
+        let mut w = room_world((124, 107), (148, 135));
+        let mut a = mining_anchor();
+        assert!(mine_tick(&w, &mut a), "open room, enemy unseen ~37 off");
+        assert!(!mine_tick(&w, &mut a), "not two on one spot");
+        place(&mut w, 0, (127, 107));
+        assert!(mine_tick(&w, &mut a), "the pair's second, 3 tiles on");
+        place(&mut w, 0, (121, 107));
+        assert!(!mine_tick(&w, &mut a), "a pair at most, then wait");
+    }
+
+    #[test]
+    fn anchor_does_not_mine_corridors_or_in_sight() {
+        // A plain corridor (no room): no mine.
+        let w = world(&[(Terrier, 0, (112, 111)), (Spider, 1, (148, 135))]);
+        let mut a = mining_anchor();
+        assert!(!mine_tick(&w, &mut a), "corridor");
+        // The enemy in sight: fight, don't mine.
+        let w = room_world((124, 107), (148, 135));
+        let mut a = mining_anchor();
+        a.state.borrow_mut().in_sight = true;
+        assert!(!mine_tick(&w, &mut a), "enemy in sight");
+        // The enemy too close.
+        let w = room_world((124, 107), (130, 112));
+        let mut a = mining_anchor();
+        assert!(!mine_tick(&w, &mut a), "enemy close");
     }
 
     #[test]

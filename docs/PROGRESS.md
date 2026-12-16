@@ -1438,3 +1438,16 @@ Open: rounds in bot-only matches are rarer than the league's (2-3 an hour
 vs 8; our bots re-attach instantly, which makes wipes hard); rushers still
 sit closer to each other and to the enemy than league players; anchors
 nearly still ~14% of the time (league 3-14%). Owner to playtest.
+
+## 2026-12-16 (14:45) — League play reworked as enhancements
+
+Owner: anchors hovered round their own warp-in tile; "enhance our last set
+of behaviors ... not completely replace them"; mines must go where the
+league anchors put them; "go back to our previous rusher movement as
+well". Done: anchor and rusher movement back as before (Marvin's 45-tile
+hold, 7-tile rusher hover); kept anchor bombs/guns, facing the enemy only
+while backing off, rusher bombs/repel/spacing. Mines re-analysed in the
+replay (where and when each was laid) and rebuilt: open rooms/junctions,
+enemy unseen 14-40 tiles off, pairs, 45 s apart. See DESIGN.
+Open: anchors die much less, so bot-only rounds are rarer (owner to
+decide whether that's wanted); owner to playtest.

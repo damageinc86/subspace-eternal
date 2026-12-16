@@ -88,8 +88,11 @@ pub struct State {
     pub bomb_timer: f32,
     /// This tick, the anchor sees its target here and backs off facing it.
     pub face_enemy: Option<Vector2f>,
-    /// Seconds until the anchor lays its next mine (bdl finals replay).
+    /// Seconds until the anchor may start its next pair of mines, and the
+    /// pair's first mine with the seconds left to lay the second (bdl
+    /// finals replay).
     pub mine_timer: f32,
+    pub mine_pair: Option<(Vector2f, f32)>,
     /// Gun shots a rusher has fired since its last bomb (bdl finals
     /// replay: about one bomb in six shots).
     pub shots_since_bomb: u32,

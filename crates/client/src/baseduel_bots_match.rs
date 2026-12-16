@@ -389,6 +389,9 @@ mod tests {
         let mut rusher_rusher = vec![];
         let (mut kills, mut anchor_deaths) = (0, 0);
         LEAGUE.with(|l| l.set(std::env::var("BD_LEAGUE").is_ok()));
+        if let Some(seed) = std::env::var("BD_SEED").ok().and_then(|v| v.parse().ok()) {
+            SEED.with(|s| s.set(seed));
+        }
         let (mut a_still, mut a_n) = (0, 0);
         let mut a_fire: std::collections::BTreeMap<&str, u32> = Default::default();
         let mut r_fire: std::collections::BTreeMap<&str, u32> = Default::default();

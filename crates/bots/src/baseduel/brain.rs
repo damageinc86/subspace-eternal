@@ -135,7 +135,10 @@ impl BaseDuelBrain {
             if let Some(enemy) = s.face_enemy {
                 // Only while moving: nearly stopped, never sitting still
                 // comes first (the unstick keys above).
+                // Only while backing off (owner, 2026-12-16: keep our fast
+                // travel through the base as it was).
                 if anchor
+                    && s.ov == Override::Reverse
                     && s.steer.delta.length_sq() > 0.0
                     && m.velocity.length() >= super::movement::STILL_SPEED
                 {
