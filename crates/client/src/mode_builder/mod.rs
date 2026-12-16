@@ -4,6 +4,7 @@
 //! The Arena Extended graphics editor shares the arena picker and flying
 //! preview so graphics can be assigned and tested against the mode's events.
 
+pub mod bots;
 pub mod draw;
 pub(crate) mod graphics;
 
@@ -15,6 +16,42 @@ use modes::bdscan::Scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// What the Bots section asks of the test arena's bots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotRequest {
+    /// Bring in exactly these bots (the ones already in come back as
+    /// listed).
+    Load(Vec<::bots::set::BotSpec>),
+    /// Send every bot away.
+    Recall,
+}
+
+/// Act on a Bots section request in the test arena (owner `me`): load
+/// the listed bots, all brought in at once on their own teams, or send
+/// them all away.
+pub fn apply_bot_request(
+    request: BotRequest,
+    runner: &mut ::bots::runner::Runner,
+    world: &mut sim::world::World,
+    me: u16,
+) {
+    use ::bots::lineup::{BringIn, Lineup, Teams};
+    match request {
+        BotRequest::Load(specs) => {
+            let mut lineup = Lineup::default();
+            for spec in specs {
+                lineup.add(spec);
+            }
+            lineup.dispersal.bring_in = BringIn::AllAtOnce;
+            lineup.dispersal.teams = Teams::AsSet;
+            lineup.deploy_all = true;
+            runner.lineup = lineup;
+            runner.manage(world, &[me]);
+        }
+        BotRequest::Recall => runner.recall_all(world),
+    }
+}
 
 /// The kinds of mode the builder makes.
 const BASE_DUEL_LABEL: &str = "Base Duel";
@@ -86,6 +123,11 @@ pub struct ModeBuilder {
     live_dirty: bool,
     /// The scanned mode was saved.
     pub saved: bool,
+    /// The Bots section (Base Duel bot teams for the test arena).
+    pub bots: self::bots::BotTeams,
+    /// The section's bots are in the arena.
+    pub bots_in_play: bool,
+    bot_request: Option<BotRequest>,
 }
 
 impl ModeBuilder {
@@ -132,6 +174,9 @@ impl ModeBuilder {
             unsaved: false,
             live_dirty: false,
             saved: false,
+            bots: Default::default(),
+            bots_in_play: false,
+            bot_request: None,
         };
         builder.scan_selected_mode();
         builder
@@ -352,7 +397,34 @@ impl ModeBuilder {
             .is_some_and(|(f, m)| self.folder == f && self.map == Some(m))
     }
 
+    /// What the Bots section asks of the arena's bots, once.
+    pub fn take_bot_request(&mut self) -> Option<BotRequest> {
+        self.bot_request.take()
+    }
+
+    /// Bring the listed bots in.
+    pub fn add_bots(&mut self) {
+        self.bots_in_play = true;
+        self.bot_request = Some(BotRequest::Load(self.bots.specs()));
+    }
+
+    /// Send the bots away.
+    pub(super) fn remove_bots(&mut self) {
+        if self.bots_in_play {
+            self.bots_in_play = false;
+            self.bot_request = Some(BotRequest::Recall);
+        }
+    }
+
+    /// The list changed: bots in play follow it.
+    pub fn bots_changed(&mut self) {
+        if self.bots_in_play {
+            self.bot_request = Some(BotRequest::Load(self.bots.specs()));
+        }
+    }
+
     fn return_to_picker(&mut self) {
+        self.remove_bots();
         self.choosing = true;
         let saved = self.saved;
         self.clear_scan();
@@ -959,6 +1031,25 @@ pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_requests_bring_bots_in_and_out() {
+        let mut world = sim::world::World::new(sim::map::TileMap::empty());
+        let me = world.add_player(sim::settings::ShipKind::Warbird, 0);
+        world.step(&[sim::ship::Input::NONE]);
+        let mut runner = ::bots::runner::Runner::new(1);
+        let teams = self::bots::BotTeams::default();
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        assert_eq!(
+            world.players.iter().filter(|p| !p.left).count(),
+            6,
+            "5 bots and the owner"
+        );
+        let freqs: Vec<u16> = world.players.iter().skip(1).map(|p| p.frequency).collect();
+        assert_eq!(freqs, [0, 0, 1, 1, 1]);
+        apply_bot_request(BotRequest::Recall, &mut runner, &mut world, me);
+        assert_eq!(world.players.iter().filter(|p| !p.left).count(), 1);
+    }
 
     /// A window with Base Duel picked (nothing is chosen on opening).
     fn opened(mut b: ModeBuilder) -> ModeBuilder {
