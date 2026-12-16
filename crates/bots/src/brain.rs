@@ -35,7 +35,11 @@ impl Brain {
         let mut b = Self::with_tree(behaviour.tree(), skill, seed);
         b.behaviour = Some(behaviour);
         if let Some(start) = behaviour.zero_start() {
-            b.zero = Some(ZeroBrain::starting(start));
+            let mut z = ZeroBrain::starting(start);
+            if let Some(role) = behaviour.base_duel_role() {
+                z.bb.set(crate::zero::baseduel::ROLE_KEY, role);
+            }
+            b.zero = Some(z);
         }
         b
     }
@@ -106,15 +110,18 @@ pub enum ZeroBehavior {
     Solo,
     Turret,
     Team,
+    /// Base Duel bot teams (Marvin's Devastation brain).
+    BaseDuel,
 }
 
 impl ZeroBehavior {
     /// Registered as zero's `TwController::CreateBehaviors` does.
-    pub const ALL: [ZeroBehavior; 4] = [
+    pub const ALL: [ZeroBehavior; 5] = [
         ZeroBehavior::Basing,
         ZeroBehavior::Solo,
         ZeroBehavior::Turret,
         ZeroBehavior::Team,
+        ZeroBehavior::BaseDuel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -123,6 +130,7 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => "solo",
             ZeroBehavior::Turret => "turret",
             ZeroBehavior::Team => "team",
+            ZeroBehavior::BaseDuel => "baseduel",
         }
     }
 
@@ -138,6 +146,7 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => other::solo_initialize(ctx),
             ZeroBehavior::Turret => other::turret_initialize(ctx),
             ZeroBehavior::Team => other::team_initialize(ctx),
+            ZeroBehavior::BaseDuel => crate::zero::baseduel::on_initialize(ctx),
         }
     }
 
@@ -148,6 +157,7 @@ impl ZeroBehavior {
             ZeroBehavior::Solo => other::solo_tree(),
             ZeroBehavior::Turret => other::turret_tree(),
             ZeroBehavior::Team => other::team_tree(),
+            ZeroBehavior::BaseDuel => crate::zero::baseduel::tree(),
         }
     }
 }
@@ -231,6 +241,7 @@ impl ZeroBrain {
             .players
             .get(me as usize)
             .and_then(|p| cache.zero_tw(world, world.ships[p.kind.index()].radius_pixels()));
+        let duel = cache.duel;
         let mut ctx = crate::zero::behavior::ExecuteContext {
             bb: &mut self.bb,
             world,
@@ -238,6 +249,7 @@ impl ZeroBrain {
             bot: &mut self.bot,
             cache,
             tw,
+            duel,
             rng,
             dt: 0.01,
         };
@@ -600,6 +612,10 @@ pub struct MapCache {
     /// The arena's `DoorMode`, for Trench Wars' flag room (set by
     /// [`MapCache::zero_tw`]).
     door_mode: i16,
+    /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
+    pub duel: Option<crate::duelview::DuelView>,
+    /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
+    pub events: Vec<String>,
 }
 
 impl MapCache {

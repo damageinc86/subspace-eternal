@@ -313,6 +313,19 @@ impl Duel {
         Some(format!("{:02}:{:02}", secs / 60, secs % 60))
     }
 
+    /// What bots need to know (base number, the two warp-in tiles by
+    /// freq, round on), reported only while a round is on: between rounds
+    /// and before `.startbd` there is no base to play.
+    pub fn view(&self) -> (Option<u32>, Option<[(i64, i64); 2]>, bool) {
+        match (self.state, self.base) {
+            (State::Playing, Some(b)) => {
+                let base = &self.rules.bases[b];
+                (Some(base.number), Some(base.warp), true)
+            }
+            _ => (None, None, false),
+        }
+    }
+
     /// One line for `?time` and the details window.
     pub fn status(&self) -> String {
         match self.score_line() {
@@ -522,6 +535,19 @@ mod tests {
         let out = run(w, r, 800);
         assert_eq!(started(&out), 1, "{out:?}");
         base_now(w)
+    }
+
+    #[test]
+    fn view_reports_current_base_and_tiles() {
+        let (mut w, mut r) = (world(), runner());
+        assert_eq!(r.duel_view(), Some((None, None, false)));
+        r.command(&mut w, 0, ".startbd", &name).unwrap();
+        run(&mut w, &mut r, 500);
+        assert_eq!(r.duel_view(), Some((None, None, false)), "countdown");
+        run(&mut w, &mut r, 500);
+        let b = base_now(&w);
+        let tiles = rules().bases[b as usize - 1].warp;
+        assert_eq!(r.duel_view(), Some((Some(b), Some(tiles), true)));
     }
 
     #[test]

@@ -53,6 +53,13 @@ impl Runner {
         self.duel.as_mut()?.command(world, player, text, name)
     }
 
+    /// Base Duel's view for bots (see [`Duel::view`]); `None` for other
+    /// modes.
+    #[allow(clippy::type_complexity)]
+    pub fn duel_view(&self) -> Option<(Option<u32>, Option<[(i64, i64); 2]>, bool)> {
+        self.duel.as_ref().map(Duel::view)
+    }
+
     /// Base Duel's stats (rounds and matches); `None` for other modes.
     pub fn stats(&self) -> Option<&crate::stats::Recorder> {
         self.stats.as_ref()

@@ -219,6 +219,8 @@ pub struct ExecuteContext<'a> {
     pub bot: &'a mut BotController,
     pub cache: &'a mut MapCache,
     pub tw: Option<Arc<TrenchWars>>,
+    /// The Base Duel match, when one runs (see [`crate::duelview`]).
+    pub duel: Option<crate::duelview::DuelView>,
     pub rng: &'a mut VieRng,
     pub dt: f32,
 }
@@ -577,6 +579,7 @@ mod tests {
             bot: &mut bot,
             cache: &mut cache,
             tw: None,
+            duel: None,
             rng: &mut rng,
             dt: 0.01,
         };

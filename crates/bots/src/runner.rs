@@ -25,6 +25,9 @@ pub struct Runner {
     /// `!help`.
     pub arena_name: String,
     pub owner: String,
+    /// Lines for the session log (bots added, routes built, attaches...);
+    /// the game takes them each tick.
+    pub events: Vec<String>,
 }
 
 impl Runner {
@@ -38,6 +41,7 @@ impl Runner {
             note: None,
             arena_name: String::new(),
             owner: String::new(),
+            events: Vec::new(),
         }
     }
 
@@ -180,6 +184,11 @@ impl Runner {
         }
     }
 
+    /// The Base Duel match as bots see it this tick (`None`: no Base Duel).
+    pub fn set_duel(&mut self, view: Option<crate::duelview::DuelView>) {
+        self.cache.duel = view;
+    }
+
     /// Every bot's keys for this tick, by player id.
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
         let mut out = Vec::new();
@@ -189,6 +198,7 @@ impl Runner {
                 out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
             }
         }
+        self.events.append(&mut self.cache.events);
         out
     }
 
@@ -312,6 +322,42 @@ mod tests {
         r.lineup.deploy_all = true;
         r.manage(&mut w, &[me]);
         (w, me, r)
+    }
+
+    #[test]
+    fn duel_view_reaches_the_brain() {
+        use crate::behaviours::Behaviour;
+        use crate::duelview::DuelView;
+        use crate::set::{BotSpec, Freq};
+        use crate::skill::Skill;
+        let (mut w, me) = arena();
+        let mut r = Runner::new(42);
+        r.lineup.add(BotSpec {
+            name: "Alpha".into(),
+            ship: ShipKind::Lancaster,
+            freq: Freq::Fixed(0),
+            skill: Skill::Normal,
+            behaviour: Behaviour::BaseDuelAnchor,
+        });
+        r.lineup.dispersal.bring_in = BringIn::AllAtOnce;
+        r.lineup.deploy_all = true;
+        r.manage(&mut w, &[me]);
+        let bot = (0..w.players.len() as u16).find(|&i| i != me).unwrap();
+        r.set_duel(Some(DuelView {
+            base: Some(7),
+            tiles: Some([(10, 10), (20, 20)]),
+            playing: true,
+        }));
+        for _ in 0..80 {
+            let inputs = r.inputs(&w);
+            let mut all = vec![Input::NONE; w.players.len()];
+            for (id, i) in inputs {
+                all[id as usize] = i;
+            }
+            w.step(&all);
+        }
+        let z = r.brain(bot).unwrap().zero.as_ref().unwrap();
+        assert_eq!(z.bb.value::<i32>("bd_seen_base"), Some(7));
     }
 
     #[test]

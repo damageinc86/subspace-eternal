@@ -23,10 +23,15 @@ pub enum Behaviour {
     ZeroSolo,
     /// zero's Trench Wars `turret` (its bomber riders fight: owner).
     ZeroTurret,
+    /// Base Duel team anchor (Marvin's Devastation brain; owner,
+    /// 2026-12-15).
+    BaseDuelAnchor,
+    /// Base Duel team rusher.
+    BaseDuelRusher,
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 9] = [
+    pub const ALL: [Behaviour; 11] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -36,6 +41,8 @@ impl Behaviour {
         Behaviour::BaseJavelin,
         Behaviour::ZeroSolo,
         Behaviour::ZeroTurret,
+        Behaviour::BaseDuelAnchor,
+        Behaviour::BaseDuelRusher,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +56,8 @@ impl Behaviour {
             Behaviour::BaseJavelin => "Base Javelin",
             Behaviour::ZeroSolo => "Zero solo",
             Behaviour::ZeroTurret => "Zero turret",
+            Behaviour::BaseDuelAnchor => "Base Duel anchor",
+            Behaviour::BaseDuelRusher => "Base Duel rusher",
         }
     }
 
@@ -65,6 +74,8 @@ impl Behaviour {
             "base javelin" | "basejavelin" | "base jav" => Some(Behaviour::BaseJavelin),
             "zero solo" | "zerosolo" => Some(Behaviour::ZeroSolo),
             "zero turret" | "zeroturret" => Some(Behaviour::ZeroTurret),
+            "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
+            "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
             _ => None,
         }
     }
@@ -96,6 +107,12 @@ impl Behaviour {
             }
             Behaviour::ZeroTurret => {
                 "Zero turret: zero's Trench Wars turret team: a Terrier carries the others, who ride it and shoot."
+            }
+            Behaviour::BaseDuelAnchor => {
+                "Base Duel anchor: holds the base for its team at a safe distance, backs off from incoming fire; teammates attach to it."
+            }
+            Behaviour::BaseDuelRusher => {
+                "Base Duel rusher: pushes through the base toward the enemy tile and touches it to win the round."
             }
         }
     }
@@ -155,6 +172,17 @@ impl Behaviour {
             b if b.is_zero_basing() => Some(ZeroBehavior::Basing),
             Behaviour::ZeroSolo => Some(ZeroBehavior::Solo),
             Behaviour::ZeroTurret => Some(ZeroBehavior::Turret),
+            Behaviour::BaseDuelAnchor | Behaviour::BaseDuelRusher => Some(ZeroBehavior::BaseDuel),
+            _ => None,
+        }
+    }
+
+    /// A Base Duel bot's role (`crate::zero::baseduel::ROLE_*`).
+    pub fn base_duel_role(self) -> Option<i32> {
+        use crate::zero::baseduel::{ROLE_ANCHOR, ROLE_RUSHER};
+        match self {
+            Behaviour::BaseDuelAnchor => Some(ROLE_ANCHOR),
+            Behaviour::BaseDuelRusher => Some(ROLE_RUSHER),
             _ => None,
         }
     }
@@ -172,6 +200,7 @@ impl Behaviour {
             Behaviour::BaseJavelin => crate::basing::javelin(),
             Behaviour::ZeroSolo => duelist(),
             Behaviour::ZeroTurret => turret(),
+            Behaviour::BaseDuelAnchor | Behaviour::BaseDuelRusher => duelist(),
         }
     }
 }
@@ -265,6 +294,29 @@ fn turret() -> Node {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn base_duel_behaviours_parse_and_start_zero() {
+        use crate::brain::{Brain, ZeroBehavior};
+        use crate::skill::Skill;
+        use crate::zero::baseduel::ROLE_KEY;
+        assert_eq!(
+            Behaviour::parse("bd anchor"),
+            Some(Behaviour::BaseDuelAnchor)
+        );
+        assert_eq!(
+            Behaviour::parse("Base Duel rusher"),
+            Some(Behaviour::BaseDuelRusher)
+        );
+        for b in [Behaviour::BaseDuelAnchor, Behaviour::BaseDuelRusher] {
+            assert!(Behaviour::ALL.contains(&b));
+            assert_eq!(b.zero_start(), Some(ZeroBehavior::BaseDuel));
+        }
+        let anchor = Brain::new(Behaviour::BaseDuelAnchor, Skill::Normal, 1);
+        assert_eq!(anchor.zero.unwrap().bb.value::<i32>(ROLE_KEY), Some(1));
+        let rusher = Brain::new(Behaviour::BaseDuelRusher, Skill::Normal, 1);
+        assert_eq!(rusher.zero.unwrap().bb.value::<i32>(ROLE_KEY), Some(0));
+    }
+
     use super::*;
     use crate::brain::{Brain, MapCache};
     use crate::perceive::tests::world_with;

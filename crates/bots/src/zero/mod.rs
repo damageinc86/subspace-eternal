@@ -6,6 +6,7 @@
 //! The game's physics stays in `sim` (integer, deterministic): zero only
 //! decides which keys a bot presses, and the floating-point maths here is
 //! deterministic too on one machine.
+pub mod baseduel;
 pub mod basing;
 pub mod behavior;
 pub mod commands;
