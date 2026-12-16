@@ -423,6 +423,12 @@ fn slots(mode: BarMode) -> &'static [Slot] {
 const BAR_SHIFT: f32 = -128.0;
 const BUTTON_H: f32 = 22.0;
 const BOTTOM_GAP: f32 = 5.0;
+
+/// Where the menu bar's buttons start (HUD pixels from the top) in a HUD
+/// `hud_height` tall: windows end above it.
+pub fn bar_top(hud_height: f32) -> f32 {
+    hud_height - BOTTOM_GAP - BUTTON_H
+}
 /// The zone frame art is wider than its button: its left edge sits 105 px
 /// left of the button.
 const ZONES_ART_LEFT: f32 = -80.0;

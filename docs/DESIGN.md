@@ -1579,6 +1579,11 @@ scanned once a game mode is chosen (future custom modes will need their
 own map links). Assigned extended graphics still come back when the same
 mode and map are picked again.
 
+**Window and chat in both windows** (owner, 2026-12-15): the window always
+ends above the menu bar; the chat (and the line being typed) is drawn
+under its see-through background; the chat is wiped whenever a test arena
+is left (Back to the columns, a new test arena, or the hangar).
+
 Engineering lists **Arena Extended graphics editor** above **Game mode
 builder**. The Game mode builder lists **only Base Duel** (owner, as in
 #15; restored 2026-12-15): only modes that scan their map belong there.

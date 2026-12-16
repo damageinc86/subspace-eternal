@@ -853,7 +853,7 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
     let layout = layout_at(
         b,
         crate::view::ui_w(),
-        crate::view::ui_h(),
+        room(crate::view::ui_h()),
         Instant::now(),
         crate::ui::cursor_on(),
     );
@@ -924,14 +924,20 @@ pub fn takes_mouse(playing: bool, settings_open: bool, menu_open: bool, window_o
     playing && !settings_open && !menu_open && !window_over
 }
 
+/// The height the window may use: it ends above the menu bar (owner,
+/// 2026-12-15).
+pub fn room(ui_height: f32) -> f32 {
+    crate::ui::bar_top(ui_height) - 4.0
+}
+
 /// The click at `(mx, my)`, if any.
 pub fn hit(b: &ModeBuilder, mouse: (f32, f32)) -> Option<Click> {
-    layout(b, crate::view::ui_w(), crate::view::ui_h()).hit(mouse)
+    layout(b, crate::view::ui_w(), room(crate::view::ui_h())).hit(mouse)
 }
 
 /// Scroll the list under the mouse by `rows`.
 pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
-    let layout = layout(b, crate::view::ui_w(), crate::view::ui_h());
+    let layout = layout(b, crate::view::ui_w(), room(crate::view::ui_h()));
     if let Some(browser) = &mut b.graphics {
         let counts = [
             browser.folders.len(),
@@ -1478,6 +1484,32 @@ mod tests {
         assert!(!takes_mouse(true, true, false, false), "Settings open");
         assert!(!takes_mouse(true, false, true, false), "menu bar open");
         assert!(!takes_mouse(true, false, false, true), "a window on top");
+    }
+
+    #[test]
+    fn the_window_ends_above_the_menu_bar() {
+        // Owner, 2026-12-15: in both the Game mode builder and the graphics
+        // editor, on any screen size, whatever is showing.
+        for (w, h) in [
+            (1280.0, 720.0),
+            (1024.0, 768.0),
+            (1920.0, 1080.0),
+            (800.0, 600.0),
+        ] {
+            let bar = crate::ui::bar_top(h);
+            for mut b in [builder(), graphics_editor()] {
+                b.choose_folder(0);
+                let picking = layout(&b, w, room(h));
+                assert!(
+                    picking.bottom <= bar - 2.0,
+                    "{w}x{h}: {} vs bar {bar}",
+                    picking.bottom
+                );
+                b.choosing = false;
+                let flying = layout(&b, w, room(h));
+                assert!(flying.bottom <= bar - 2.0, "{w}x{h} flying");
+            }
+        }
     }
 
     #[test]

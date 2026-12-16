@@ -1500,6 +1500,9 @@ async fn main() {
         }
         // Input and flying preview for the active mode workspace.
         if let Some(b) = &mut mode_builder {
+            // Leaving a test arena (Back to the columns) wipes its chat
+            // (owner, 2026-12-15).
+            let was_flying = !b.choosing;
             let mouse = view::ui_mouse();
             // Only while naming: otherwise the letters are the chat's.
             let typed: Vec<char> = if b.naming.is_some() {
@@ -1539,9 +1542,14 @@ async fn main() {
                     }
                 }
             }
+            if was_flying && b.choosing {
+                chat.wipe();
+            }
             if let Some(start) = b.take_preview() {
                 match Game::arena(&start, game.kind()) {
                     Ok((mut g, _)) => {
+                        // A fresh test arena starts with a clean chat.
+                        chat.wipe();
                         g.start_greens(dev_seed());
                         freeze_log::event(format_args!(
                             "{} flying {}",
@@ -1634,6 +1642,10 @@ async fn main() {
             Some(ui::Action::ReturnToHangar) => {
                 // Going to the hangar ends this game; the ship flies home.
                 freeze_log::event("left the game for the hangar");
+                if mode_builder.is_some() {
+                    // Nothing from a builder's test arena carries over.
+                    chat.wipe();
+                }
                 menu.set_mode(ui::BarMode::Hangar);
                 sounds.hold(sound::Sfx::Thrust, false);
                 screen = Screen::Hangar(Box::new(hangar::Hangar::new(&art, game.kind(), true)));
@@ -2036,7 +2048,15 @@ async fn main() {
             );
         }
         // The Game mode builder's panel, under the two windows above it.
+        // The chat (and the line being typed) goes under its see-through
+        // background (owner, 2026-12-15).
         if let Some(b) = &mode_builder {
+            chat.draw(
+                &menu.font,
+                view::ui_h() - 32.0,
+                view::ui_w() - radar.small_box() - 6.0 - radar::CORNER_INSET - 2.0,
+                menu.selectable(),
+            );
             mode_builder::draw::draw(b, &menu.font);
         }
         details.draw(&game, &menu.font);
@@ -2144,13 +2164,15 @@ async fn main() {
             &marks,
         );
         freeze_log.stage("chat_ui", game.tick);
-        chat.draw(
-            &menu.font,
-            view::ui_h() - 32.0,
-            // Chat runs up to the radar, as in the reference client.
-            view::ui_w() - radar.small_box() - 6.0 - radar::CORNER_INSET - 2.0,
-            menu.selectable(),
-        );
+        if mode_builder.is_none() {
+            chat.draw(
+                &menu.font,
+                view::ui_h() - 32.0,
+                // Chat runs up to the radar, as in the reference client.
+                view::ui_w() - radar.small_box() - 6.0 - radar::CORNER_INSET - 2.0,
+                menu.selectable(),
+            );
+        }
         if let Some(ed) = &ship_editor {
             settings_panel::panel::draw(
                 ed.host_ref(),
