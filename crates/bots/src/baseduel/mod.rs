@@ -14,6 +14,7 @@ pub mod rays;
 pub mod regions;
 pub mod route;
 pub mod search;
+pub mod steer;
 pub mod target;
 pub mod team;
 #[cfg(test)]
