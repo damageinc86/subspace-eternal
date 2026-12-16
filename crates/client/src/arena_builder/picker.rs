@@ -777,7 +777,7 @@ impl Picker {
             }),
             None => format!("{}.mode", m.key),
         };
-        Some(Start {
+        let mut start = Start {
             mode_name,
             mode_text: m.text.clone(),
             settings_name: s.file_name.clone(),
@@ -798,7 +798,10 @@ impl Picker {
                     None => format!("{} (built in)", m.name),
                 },
             ],
-        })
+            extended: Default::default(),
+        };
+        crate::extended::fill_from_disk(&self.base, &mut start);
+        Some(start)
     }
 
     /// Source metadata was written on Windows or Unix. Do not rely on the
@@ -2390,6 +2393,7 @@ mod tests {
                 mode: start.mode_text.clone(),
                 graphics: None,
                 from: start.from.clone(),
+                extended: Default::default(),
             },
         )
         .unwrap();
@@ -2537,6 +2541,7 @@ mod tests {
             mode: include_str!("../../../../assets/modes/vie-turf.mode").into(),
             graphics: None,
             from: Default::default(),
+            extended: Default::default(),
         };
         let path = super::super::pack::path_for(&d, "A");
         super::super::pack::write(&path, &pack).unwrap();
@@ -2573,6 +2578,7 @@ mod tests {
                 mode: original.mode_text.clone(),
                 graphics: None,
                 from: original.from.clone(),
+                extended: Default::default(),
             },
         )
         .unwrap();

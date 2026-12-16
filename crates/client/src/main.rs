@@ -20,6 +20,7 @@ mod commands;
 mod controls;
 mod counter_digits;
 mod display;
+mod extended;
 mod freeze_log;
 mod fullscreen;
 mod game;

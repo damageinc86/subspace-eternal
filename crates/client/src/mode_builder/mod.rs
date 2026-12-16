@@ -590,7 +590,7 @@ impl ModeBuilder {
         let m = self.chosen()?;
         let set = self.sets.get(self.set?)?;
         let name = self.default_name();
-        let start = Start {
+        let mut start = Start {
             mode_name: format!("{name}.mode"),
             mode_text: self.mode_text(&name)?,
             settings_name: set.file_name.clone(),
@@ -601,10 +601,13 @@ impl ModeBuilder {
             graphics: None,
             from: [
                 format!("{}/{}", set.folder, set.name),
-                format!("{}/{}", self.folders[self.folder].name, m.name),
+                // The map's key as `graphic ... on` lines name it.
+                format!("{}/{}", self.folders[self.folder].name, m.file),
                 name,
             ],
+            extended: Default::default(),
         };
+        crate::extended::fill_from_disk(&self.base, &mut start);
         self.choosing = false;
         self.graphics = None;
         self.scan_animation_started = None;

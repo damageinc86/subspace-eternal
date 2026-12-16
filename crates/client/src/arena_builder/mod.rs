@@ -38,6 +38,8 @@ pub struct Start {
     pub graphics: Option<(String, crate::library::PackFiles)>,
     /// Where the settings, map and mode were copied from.
     pub from: [String; 3],
+    /// The extended graphics' pictures (name `folder/file` → PNG).
+    pub extended: BTreeMap<String, Vec<u8>>,
 }
 
 /// The picture pack's files as they go into an `.arena` (pack.txt first).
@@ -98,6 +100,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
         pack: path.map(Path::to_owned),
         graphics,
         from: p.from,
+        extended: p.extended,
     })
 }
 
@@ -219,6 +222,11 @@ impl ArenaBuilder {
                 .as_ref()
                 .map(|(n, p)| (n.clone(), graphics_files(p))),
             from: self.start.from.clone(),
+            extended: crate::extended::used_pictures(
+                &self.start.mode_text,
+                &crate::extended::map_key(&self.start),
+                &self.start.extended,
+            ),
         }
     }
 
@@ -638,6 +646,7 @@ mod tests {
                 "Built-in/svs".into(),
                 "Standard VIE flag game".into(),
             ],
+            extended: Default::default(),
         }
     }
 
@@ -658,6 +667,52 @@ mod tests {
         assert!(b
             .set_value_in(&mut g, "Warbird", "MaximumSpeed", "1")
             .is_err());
+    }
+
+    /// A start whose mode names a warp-in picture (and one for another
+    /// map), with the pictures in hand.
+    fn start_with_pictures() -> Start {
+        let mut s = svs_start();
+        s.mode_text = modes::set_extended(
+            &s.mode_text,
+            Some("Built-in/svs"),
+            &[(
+                modes::baseduel::GraphicSlot::FlagClaimed,
+                "deva/claim.png".into(),
+            )],
+        );
+        s.mode_text = modes::set_extended(
+            &s.mode_text,
+            Some("jav/other.lvl"),
+            &[(
+                modes::baseduel::GraphicSlot::FlagTaken,
+                "deva/other.png".into(),
+            )],
+        );
+        s.extended.insert("deva/claim.png".into(), vec![7, 7]);
+        s.extended.insert("deva/other.png".into(), vec![8]);
+        s
+    }
+
+    #[test]
+    fn a_built_pack_carries_its_mode_pictures() {
+        let d = scratch("pictures");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("A").unwrap();
+        let start = start_from_pack(&path).unwrap();
+        assert_eq!(start.extended.get("deva/claim.png"), Some(&vec![7, 7]));
+        assert!(start.mode_text.contains("deva/claim.png"));
+    }
+
+    #[test]
+    fn building_ignores_pictures_the_map_does_not_use() {
+        let d = scratch("pictures-other");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("A").unwrap();
+        assert!(!start_from_pack(&path)
+            .unwrap()
+            .extended
+            .contains_key("deva/other.png"));
     }
 
     #[test]
@@ -986,6 +1041,7 @@ mod tests {
                 mode: s.mode_text.clone(),
                 graphics: None,
                 from: s.from.clone(),
+                extended: Default::default(),
             };
             let f = scratch("bd-pack").join("bd.arena");
             pack::write(&f, &p).unwrap();

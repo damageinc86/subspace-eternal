@@ -1190,6 +1190,7 @@ mod tests {
             pack: None,
             graphics: None,
             from: Default::default(),
+            extended: Default::default(),
         }
     }
 
@@ -1966,6 +1967,7 @@ mod region_tests {
             pack: None,
             graphics: None,
             from: Default::default(),
+            extended: Default::default(),
         };
         Game::arena(&start, ShipKind::Warbird).unwrap().0
     }
