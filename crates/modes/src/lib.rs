@@ -209,6 +209,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut bd_map = None;
     let mut bd_size = None;
     let mut bd_check = None;
+    let mut bd_map_folder = None;
+    let mut bd_settings_folder = None;
+    let mut bd_settings = None;
     let mut bases = Vec::new();
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim_start_matches('\u{feff}').trim();
@@ -255,6 +258,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                 })
             }
             "map" => bd_map = Some(value.to_owned()),
+            "map folder" => bd_map_folder = Some(value.to_owned()),
+            "settings folder" => bd_settings_folder = Some(value.to_owned()),
+            "settings" => bd_settings = Some(value.to_owned()),
             "map size" => {
                 bd_size = Some(
                     value
@@ -321,6 +327,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
             map_size: bd_size.ok_or("missing \"map size = ...\"")?,
             map_check: bd_check.ok_or("missing \"map check = ...\"")?,
             bases,
+            map_folder: bd_map_folder,
+            settings_folder: bd_settings_folder,
+            settings_file: bd_settings,
         }),
         Some(_) => ModeKind::None,
         None => return Err("missing \"kind = ...\"".into()),

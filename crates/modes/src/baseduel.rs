@@ -77,14 +77,22 @@ impl Base {
     }
 }
 
-/// What a Base Duel mode holds: its map and the bases found on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a Base Duel mode holds: its map and the bases found on it, and
+/// the settings file and maps folder it was built with (the arena builder
+/// locks them in; owner, 2026-12-15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BaseDuelRules {
     /// The map's file name (`bdeg.lvl`).
     pub map: String,
     pub map_size: u64,
     pub map_check: u32,
     pub bases: Vec<Base>,
+    /// The maps folder the map was in (`bd`).
+    pub map_folder: Option<String>,
+    /// The settings file it was built with: folder (`Built-in` for the
+    /// game's own) and file name (`bdeg.conf`).
+    pub settings_folder: Option<String>,
+    pub settings_file: Option<String>,
 }
 
 impl BaseDuelRules {
@@ -129,6 +137,15 @@ pub fn mode_text(name: &str, rules: &BaseDuelRules) -> String {
     t.push_str(&format!("map = {}\n", rules.map));
     t.push_str(&format!("map size = {}\n", rules.map_size));
     t.push_str(&format!("map check = {:08x}\n", rules.map_check));
+    if let Some(f) = &rules.map_folder {
+        t.push_str(&format!("map folder = {f}\n"));
+    }
+    if let Some(f) = &rules.settings_folder {
+        t.push_str(&format!("settings folder = {f}\n"));
+    }
+    if let Some(f) = &rules.settings_file {
+        t.push_str(&format!("settings = {f}\n"));
+    }
     for b in &rules.bases {
         let [(x0, y0), (x1, y1)] = b.warp;
         t.push_str(&format!(
@@ -178,6 +195,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mode_text_keeps_its_settings_file_and_maps_folder() {
+        let r = BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: 10,
+            map_check: 0xdead_beef,
+            map_folder: Some("bd".into()),
+            settings_folder: Some("Built-in".into()),
+            settings_file: Some("svs.conf".into()),
+            ..Default::default()
+        };
+        let text = mode_text("BD", &r);
+        assert!(text.contains("map folder = bd\n"), "{text}");
+        assert!(text.contains("settings folder = Built-in\n"));
+        assert!(text.contains("settings = svs.conf\n"));
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&text).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back, r);
+        // Older modes without them still read.
+        let old = mode_text(
+            "BD",
+            &BaseDuelRules {
+                map_folder: None,
+                settings_folder: None,
+                settings_file: None,
+                ..r
+            },
+        );
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&old).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back.settings_file, None);
+    }
+
+    #[test]
     fn crc32_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
@@ -200,6 +252,7 @@ mod tests {
                     warp: [(5, 6), (7, 8)],
                 },
             ],
+            ..Default::default()
         };
         let text = mode_text("Base Duel - bdeg", &r);
         assert!(text.contains("map check = 0123abcd\n"), "{text}");
@@ -245,6 +298,7 @@ mod tests {
             map_size: 3,
             map_check: crc32(&bytes),
             bases: vec![],
+            ..Default::default()
         };
         assert!(r.fits_map("BDEG.lvl", &bytes));
         assert!(!r.fits_map("other.lvl", &bytes));
@@ -264,6 +318,7 @@ mod tests {
             map_size: 0,
             map_check: 0,
             bases: vec![],
+            ..Default::default()
         });
         assert_eq!(k.label(), "Base Duel (built from a map)");
     }

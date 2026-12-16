@@ -814,6 +814,7 @@ mod tests {
             map_size: bdeg.len() as u64,
             map_check: modes::baseduel::crc32(&bdeg),
             bases: vec![],
+            ..Default::default()
         };
         let mut start = svs_start();
         start.mode_name = "bd.mode".into();

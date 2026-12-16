@@ -407,6 +407,7 @@ mod tests {
                     warp: [(300, 300), (340, 300)],
                 },
             ],
+            ..Default::default()
         }
     }
 

@@ -1954,6 +1954,7 @@ mod region_tests {
             map_size: BDEG.len() as u64,
             map_check: modes::baseduel::crc32(BDEG),
             bases: modes::bdscan::scan(&TileMap::from_lvl(BDEG).unwrap()).bases,
+            ..Default::default()
         };
         let start = crate::arena_builder::Start {
             mode_name: "bd.mode".into(),

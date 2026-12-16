@@ -654,7 +654,15 @@ impl ModeBuilder {
         if let Some(entry) = self.existing_mode() {
             return Some(modes::set_name(&entry.text, name));
         }
-        Some(modes::baseduel::mode_text(name, &base_duel_rules(m, scan)))
+        let mut rules = base_duel_rules(m, scan);
+        // The settings file and maps folder go with the mode: the arena
+        // builder locks them in (owner, 2026-12-15).
+        rules.map_folder = self.folders.get(self.folder).map(|f| f.name.clone());
+        if let Some(set) = self.set.and_then(|i| self.sets.get(i)) {
+            rules.settings_folder = Some(set.folder.clone());
+            rules.settings_file = Some(set.file_name.clone());
+        }
+        Some(modes::baseduel::mode_text(name, &rules))
     }
 
     /// Save the scanned mode as `name` in `library/modes` of `base`.
@@ -699,7 +707,10 @@ impl ModeBuilder {
         self.saved = true;
         self.status = Some(match packs.len() {
             0 => format!("Saved {name} over the old version."),
-            1 => format!("Saved {name} over the old version. Updated 1 arena pack: {}.", packs[0]),
+            1 => format!(
+                "Saved {name} over the old version. Updated 1 arena pack: {}.",
+                packs[0]
+            ),
             n => format!(
                 "Saved {name} over the old version. Updated {n} arena packs: {}.",
                 packs.join(", ")
@@ -715,6 +726,7 @@ fn base_duel_rules(map: &maps::MapEntry, scan: &Scan) -> modes::baseduel::BaseDu
         map_size: map.bytes.len() as u64,
         map_check: modes::baseduel::crc32(&map.bytes),
         bases: scan.bases.clone(),
+        ..Default::default()
     }
 }
 
@@ -1066,7 +1078,13 @@ mod tests {
         assert_eq!(file, d.join("library/modes/BD test.mode"));
         let saved = modes::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(saved.name, "BD test");
-        assert_eq!(saved.kind, m.kind);
+        let modes::ModeKind::BaseDuel(sr) = &saved.kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(sr.bases, r.bases);
+        assert_eq!(sr.map_folder.as_deref(), Some("bd"));
+        assert_eq!(sr.settings_folder.as_deref(), Some("Built-in"));
+        assert_eq!(sr.settings_file.as_deref(), Some("svs.conf"));
         assert!(b.saved);
         assert!(b
             .save(&d, "BD test")
@@ -1097,7 +1115,10 @@ mod tests {
         assert_eq!(b.overwrite.as_deref(), Some("Base Duel - bdeg"));
         assert!(b.naming.is_none());
         let lines = draw::overwrite_lines("Base Duel - bdeg");
-        assert_eq!(lines[0], "A mode called \"Base Duel - bdeg\" already exists.");
+        assert_eq!(
+            lines[0],
+            "A mode called \"Base Duel - bdeg\" already exists."
+        );
         assert_eq!(
             lines[1],
             "Overwrite the current saved version? (this will update all arena packs that contain this game mode)"
@@ -1122,7 +1143,11 @@ mod tests {
             modes::ModeKind::BaseDuel(_)
         ));
         assert_eq!(pack::read(&pack::path_for(&d, "other")).unwrap(), other);
-        assert!(b.status.as_deref().unwrap().contains("1 arena pack"), "{:?}", b.status);
+        assert!(
+            b.status.as_deref().unwrap().contains("1 arena pack"),
+            "{:?}",
+            b.status
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 
