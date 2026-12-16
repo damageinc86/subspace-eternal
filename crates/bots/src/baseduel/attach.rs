@@ -43,10 +43,21 @@ impl BehaviorNode for AttachNode {
         if me.frequency > 1 || !both_in || !alive(&me) || !in_middle(ctx, me.position) {
             return Success;
         }
+        // The settings' AttachBounty: below it, F7 is refused; go on and
+        // collect greens in the middle instead of waiting forever.
+        let p = &ctx.world.players[ctx.me as usize];
+        if p.ship.bounty < ctx.world.ships[p.kind.index()].weapons.attach_bounty {
+            return Success;
+        }
         let route = current_route(ctx);
         let Some(target) = attach_choice(ctx, route.as_ref()) else {
             return Success;
         };
+        let p = &ctx.world.players[ctx.me as usize];
+        if p.ship.energy < p.ship.max_energy {
+            // F7 needs full energy: wait for it.
+            return Failure;
+        }
         if ctx.tick() >= self.next_try {
             self.next_try = ctx.tick() + ATTACH_RETRY;
             ctx.bot.input.attach = Some(target);
@@ -70,9 +81,16 @@ pub fn attach_choice(ctx: &mut ExecuteContext, route: Option<&BaseRoute>) -> Opt
     let in_base = |ctx: &mut ExecuteContext, p: &crate::zero::behavior::ZPlayer| {
         alive(p) && !in_middle(ctx, p.position)
     };
+    // Only ships that take turrets, with room for one more.
+    let takes_turrets = |ctx: &ExecuteContext, p: &crate::zero::behavior::ZPlayer| {
+        let limit = ctx.world.ships[(p.ship as usize).min(8)]
+            .weapons
+            .turret_limit as usize;
+        limit > 0 && ctx.world.turrets_of(p.id).len() < limit
+    };
     let mates: Vec<_> = teammates(ctx)
         .into_iter()
-        .filter(|p| in_base(ctx, p))
+        .filter(|p| in_base(ctx, p) && takes_turrets(ctx, p))
         .collect();
     if mates.is_empty() {
         return None;
@@ -120,6 +138,17 @@ mod tests {
 
     const MID: (i64, i64) = (512, 512);
 
+    /// Everyone has the bounty F7 needs, and every ship takes a turret.
+    fn ready(mut w: World) -> World {
+        for i in 0..w.ships.len() {
+            w.ships[i].weapons.turret_limit = w.ships[i].weapons.turret_limit.max(1);
+        }
+        for p in w.players.iter_mut() {
+            p.ship.bounty = w.ships[p.kind.index()].weapons.attach_bounty;
+        }
+        w
+    }
+
     /// Sort teams, then run the attach node once for player `me`.
     fn run(w: &World, b: &mut Bot, me: u16) -> ExecuteResult {
         b.bot.input = sim::ship::Input::NONE;
@@ -132,11 +161,11 @@ mod tests {
 
     #[test]
     fn attaches_when_both_teams_in_base() {
-        let w = world(&[
+        let w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (120, 111)),
             (Warbird, 1, (148, 140)),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         assert_eq!(run(&w, &mut b, 0), ExecuteResult::Failure, "stops the tree");
         assert_eq!(b.bot.input.attach, Some(1));
@@ -149,11 +178,11 @@ mod tests {
 
     #[test]
     fn no_attach_when_enemy_not_in_base() {
-        let w = world(&[
+        let w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (120, 111)),
             (Warbird, 1, MID),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         assert_eq!(run(&w, &mut b, 0), ExecuteResult::Success);
         assert_eq!(b.bot.input.attach, None);
@@ -161,12 +190,12 @@ mod tests {
 
     #[test]
     fn anchor_takes_teammate_nearest_own_tile() {
-        let w = world(&[
+        let w = ready(world(&[
             (Lancaster, 0, MID),
             (Spider, 0, (108, 111)),
             (Spider, 0, (140, 111)),
             (Warbird, 1, (148, 140)),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_ANCHOR);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(1));
@@ -175,12 +204,12 @@ mod tests {
     #[test]
     fn leak_takes_teammate_nearest_own_tile() {
         // The enemy got past both teammates, nearer our tile than they are.
-        let w = world(&[
+        let w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (120, 111)),
             (Spider, 0, (140, 111)),
             (Warbird, 1, (110, 111)),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(1));
@@ -190,12 +219,12 @@ mod tests {
     fn team_leak_takes_teammate_nearest_own_tile() {
         // Teammate 2 got past the enemy, nearer their tile than any enemy:
         // without the leak rule the pick would be 2 (nearest the enemy).
-        let w = world(&[
+        let w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (112, 111)),
             (Spider, 0, (148, 146)),
             (Warbird, 1, (148, 120)),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(1));
@@ -203,12 +232,12 @@ mod tests {
 
     #[test]
     fn otherwise_takes_teammate_nearest_leading_enemy() {
-        let w = world(&[
+        let w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (115, 111)),
             (Spider, 0, (140, 111)),
             (Warbird, 1, (148, 140)),
-        ]);
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(2));
@@ -216,11 +245,11 @@ mod tests {
 
     #[test]
     fn detaches_after_arrival() {
-        let mut w = world(&[
+        let mut w = ready(world(&[
             (Warbird, 0, (120, 111)),
             (Spider, 0, (120, 111)),
             (Warbird, 1, (148, 140)),
-        ]);
+        ]));
         w.players[0].attached_to = Some(1);
         let mut b = Bot::new(ROLE_RUSHER);
         assert_eq!(run(&w, &mut b, 0), ExecuteResult::Failure);
@@ -228,12 +257,65 @@ mod tests {
     }
 
     #[test]
-    fn target_leaves_mid_attach() {
-        let mut w = world(&[
+    fn low_bounty_doesnt_freeze_the_bot() {
+        let mut w = ready(world(&[
             (Warbird, 0, MID),
             (Spider, 0, (120, 111)),
             (Warbird, 1, (148, 140)),
-        ]);
+        ]));
+        w.ships[Warbird.index()].weapons.attach_bounty = 20;
+        w.players[0].ship.bounty = 5;
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(
+            run(&w, &mut b, 0),
+            ExecuteResult::Success,
+            "goes on (prizes up)"
+        );
+        assert_eq!(b.bot.input.attach, None);
+        w.players[0].ship.bounty = 20;
+        assert_eq!(run(&w, &mut b, 0), ExecuteResult::Failure);
+        assert_eq!(b.bot.input.attach, Some(1));
+    }
+
+    #[test]
+    fn skips_teammates_who_take_no_turrets() {
+        let mut w = ready(world(&[
+            (Warbird, 0, MID),
+            (Warbird, 0, (108, 111)),
+            (Spider, 0, (140, 111)),
+            (Warbird, 1, (148, 140)),
+        ]));
+        w.ships[Warbird.index()].weapons.turret_limit = 0;
+        w.ships[Spider.index()].weapons.turret_limit = 2;
+        let mut b = Bot::new(ROLE_ANCHOR);
+        run(&w, &mut b, 0);
+        assert_eq!(b.bot.input.attach, Some(2), "the Warbird takes no turrets");
+    }
+
+    #[test]
+    fn waits_for_full_energy() {
+        let mut w = ready(world(&[
+            (Warbird, 0, MID),
+            (Spider, 0, (120, 111)),
+            (Warbird, 1, (148, 140)),
+        ]));
+        w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
+        let mut b = Bot::new(ROLE_RUSHER);
+        assert_eq!(
+            run(&w, &mut b, 0),
+            ExecuteResult::Failure,
+            "waits in the middle"
+        );
+        assert_eq!(b.bot.input.attach, None);
+    }
+
+    #[test]
+    fn target_leaves_mid_attach() {
+        let mut w = ready(world(&[
+            (Warbird, 0, MID),
+            (Spider, 0, (120, 111)),
+            (Warbird, 1, (148, 140)),
+        ]));
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         w.players[0].attached_to = Some(1);

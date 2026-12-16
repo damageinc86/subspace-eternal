@@ -12,6 +12,8 @@ mod add_zone;
 mod arena_builder;
 mod art;
 mod banner;
+#[cfg(test)]
+mod baseduel_bots_match;
 mod bot_editor;
 mod bot_files;
 mod chat;

@@ -34,6 +34,10 @@ enum State {
     Between(u32),
 }
 
+/// What bots are told: the base number, freq 0's and freq 1's warp-in
+/// tiles, and whether a round is on.
+pub type BotView = (Option<u32>, Option<[(i64, i64); 2]>, bool);
+
 /// A Base Duel match in progress, or waiting for `.startbd`.
 #[derive(Clone, Debug)]
 pub struct Duel {
@@ -316,7 +320,7 @@ impl Duel {
     /// What bots need to know (base number, the two warp-in tiles by
     /// freq, round on), reported only while a round is on: between rounds
     /// and before `.startbd` there is no base to play.
-    pub fn view(&self) -> (Option<u32>, Option<[(i64, i64); 2]>, bool) {
+    pub fn view(&self) -> BotView {
         match (self.state, self.base) {
             (State::Playing, Some(b)) => {
                 let base = &self.rules.bases[b];

@@ -44,7 +44,7 @@ impl Brain {
             b.zero = Some(ZeroBrain::starting(start));
         }
         if let Some(role) = behaviour.base_duel_role() {
-            b.duel = Some(crate::baseduel::brain::BaseDuelBrain::new(role));
+            b.duel = Some(crate::baseduel::brain::BaseDuelBrain::new(role, skill));
         }
         b
     }

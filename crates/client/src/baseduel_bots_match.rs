@@ -1,0 +1,252 @@
+//! Base Duel bot teams playing whole matches on the owner's bdeg map, as
+//! the game runs them (bots, world, match; `Game::run_tick`'s order).
+
+use bots::behaviours::Behaviour;
+use bots::duelview::DuelView;
+use bots::lineup::{BringIn, Teams};
+use bots::runner::Runner as Bots;
+use bots::set::{BotSpec, Freq};
+use bots::skill::Skill;
+use modes::baseduel::BaseDuelRules;
+use modes::turf::Out;
+use modes::{Mode, ModeKind, Runner as Match};
+use sim::map::TileMap;
+use sim::settings::{ShipKind, SpawnArea};
+use sim::ship::Input;
+use sim::world::World;
+
+pub const BDEG: &[u8] = include_bytes!("../../../testdata/bdeg/bdeg.lvl");
+
+/// What a match produced.
+#[derive(Debug, Default)]
+pub struct Played {
+    pub winner: Option<u16>,
+    pub rounds: Vec<u16>,
+    pub tags: usize,
+    pub ticks: u32,
+    pub log: Vec<String>,
+    /// Time the bots took (bringing in, thinking), all ticks together.
+    pub bot_time: std::time::Duration,
+}
+
+/// bdeg with its scan, the middle spawn set (as the owner's bdeg.conf
+/// does), and a lineup of `per_team` bots a side (first an anchor in a
+/// Lancaster, then rushers in Warbirds). Plays from `.startbd` until a
+/// team wins the match or `max_ticks` pass.
+pub fn play_match(per_team: usize, skill: Skill, max_ticks: u32) -> Played {
+    play_match_watched(per_team, skill, max_ticks, &mut |_, _, _| {})
+}
+
+/// [`play_match`], calling `watch` after every tick.
+pub fn play_match_watched(
+    per_team: usize,
+    skill: Skill,
+    max_ticks: u32,
+    watch: &mut dyn FnMut(u32, &World, &Bots),
+) -> Played {
+    let map = TileMap::from_lvl(BDEG).expect("bdeg.lvl");
+    let scan = modes::bdscan::scan(&map);
+    let rules = BaseDuelRules {
+        map: "bdeg.lvl".into(),
+        bases: scan.bases,
+        ..Default::default()
+    };
+    let mode = Mode {
+        name: "Base Duel - bdeg".into(),
+        kind: ModeKind::BaseDuel(rules),
+        details: vec![],
+        graphics: None,
+        extended: vec![],
+    };
+    let mut world = World::new(map);
+    world.arena.spawns = [SpawnArea {
+        x: 512,
+        y: 508,
+        radius: 4,
+    }; 4];
+    world.flags_off = true;
+    world.warp_off = true;
+    // A field of greens round the middle (the owner's Base Duel setup, so
+    // players prize up to AttachBounty before attaching), seeded as the
+    // game seeds them.
+    {
+        let a = &mut world.arena.weapons;
+        a.prize_factor = 8000;
+        a.minimum_virtual = 64;
+        a.upgrade_virtual = 0;
+        a.prize_hide_count = 20;
+    }
+    world.greens.set_seed(7);
+    let mut game = Match::new(&mode);
+    let mut bots = Bots::new(11);
+    let names = [
+        "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel",
+    ];
+    let mut k = 0;
+    for team in 0..2u16 {
+        for i in 0..per_team {
+            bots.lineup.add(BotSpec {
+                name: names[k % names.len()].to_string(),
+                ship: if i == 0 {
+                    ShipKind::Lancaster
+                } else {
+                    ShipKind::Warbird
+                },
+                freq: Freq::Fixed(team),
+                skill,
+                behaviour: if i == 0 {
+                    Behaviour::BaseDuelAnchor
+                } else {
+                    Behaviour::BaseDuelRusher
+                },
+            });
+            k += 1;
+        }
+    }
+    bots.lineup.dispersal.bring_in = BringIn::AllAtOnce;
+    bots.lineup.dispersal.teams = Teams::AsSet;
+    bots.lineup.deploy_all = true;
+    let mut played = Played::default();
+    let name_of = |bots: &Bots, id: u16| bots.name_of(id).unwrap_or("?").to_string();
+    let mut started = false;
+    for t in 0..max_ticks {
+        let start = std::time::Instant::now();
+        bots.manage(&mut world, &[]);
+        bots.set_duel(game.duel_view().map(|(base, tiles, playing)| DuelView {
+            base,
+            tiles,
+            playing,
+        }));
+        let mut inputs = vec![Input::NONE; world.players.len()];
+        for (id, i) in bots.inputs(&world) {
+            inputs[id as usize] = i;
+        }
+        played.bot_time += start.elapsed();
+        played.log.append(&mut bots.events);
+        world.step(&inputs);
+        let out = game.tick(&mut world, &|id| name_of(&bots, id));
+        watch(t, &world, &bots);
+        if !started && t == 200 {
+            started = true;
+            game.command(&mut world, 0, ".startbd", &|id| name_of(&bots, id));
+        }
+        for o in out {
+            match o {
+                Out::RoundWon { team } => played.rounds.push(team),
+                Out::Tag { .. } => played.tags += 1,
+                Out::MatchWon { team } => {
+                    played.winner = Some(team);
+                    played.ticks = t;
+                    return played;
+                }
+                _ => {}
+            }
+        }
+    }
+    played.ticks = max_ticks;
+    played
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "diagnostic: prints bot states"]
+    fn watch_a_match() {
+        use bots::zero::math::Vector2f;
+        let mut refusals = std::collections::BTreeMap::<String, u32>::new();
+        let p = play_match_watched(3, Skill::Normal, 40_000, &mut |t, w, b| {
+            for e in &w.events {
+                if let sim::world::Event::AttachRefused { reason, .. } = e {
+                    *refusals.entry(format!("{reason:?}")).or_default() += 1;
+                }
+            }
+            if t % 2000 != 0 {
+                return;
+            }
+            let near = w
+                .greens
+                .list
+                .iter()
+                .filter(|g| (g.x - 512).abs() < 60 && (g.y - 508).abs() < 60)
+                .count();
+            eprintln!(
+                "--- tick {t} greens {} near middle {near} attach_bounty {:?}",
+                w.greens.list.len(),
+                w.ships
+                    .iter()
+                    .map(|s| s.weapons.attach_bounty)
+                    .collect::<Vec<_>>()
+            );
+            for p in w.players.iter().filter(|p| !p.left) {
+                let Some(d) = b.brain(p.id).and_then(|br| br.duel.as_ref()) else {
+                    continue;
+                };
+                let bb = &d.bb;
+                let tgt = bb
+                    .value::<bots::zero::behavior::PlayerRef>("bd_target")
+                    .map(|r| r.0);
+                eprintln!(
+                    "{:8} f{} ({},{}) dead={} att={:?} e={}/{} bounty={} tgt={:?} sight={:?} own={:?} path={} last={:?} tin={:?} ein={:?}",
+                    b.name_of(p.id).unwrap_or("?"), p.frequency,
+                    p.ship.x / 16000, p.ship.y / 16000, p.is_dead(), p.attached_to,
+                    p.ship.energy / 1000, p.ship.max_energy / 1000, p.ship.bounty, tgt,
+                    bb.value::<bool>("bd_in_sight"), bb.value::<Vector2f>("bd_own_tile"),
+                    d.bot.mover.path.points.len(), bb.value::<bool>("bd_last_in_base"),
+                    bb.value::<bool>("bd_team_in_base"), bb.value::<bool>("bd_enemy_in_base"),
+                );
+            }
+        });
+        eprintln!("refusals {refusals:?}");
+        eprintln!(
+            "rounds {:?} tags {} winner {:?}",
+            p.rounds, p.tags, p.winner
+        );
+        for l in p
+            .log
+            .iter()
+            .filter(|l| l.contains("route") || l.contains("touches"))
+            .take(30)
+        {
+            eprintln!("{l}");
+        }
+    }
+
+    /// 60 minutes of game time.
+    const HOUR: u32 = 360_000;
+
+    #[test]
+    #[ignore = "timing: run with --release -- --ignored"]
+    fn match_budget() {
+        // 16 Base Duel bots (8 a side) over a minute of play.
+        let p = play_match(8, Skill::Normal, 6_000);
+        let per_tick = p.bot_time / p.ticks.max(1);
+        println!("16 Base Duel bots: {per_tick:?} per tick");
+        assert!(
+            per_tick.as_micros() < 2000,
+            "{per_tick:?} per tick is over the 2 ms budget"
+        );
+    }
+
+    #[test]
+    fn bots_alone_play_a_match_on_bdeg() {
+        let p = play_match(3, Skill::Normal, HOUR);
+        let wipes = p.rounds.len() - p.tags.min(p.rounds.len());
+        assert!(
+            p.winner.is_some(),
+            "no winner in {} ticks: rounds {:?}, tags {}; log tail {:?}",
+            p.ticks,
+            p.rounds,
+            p.tags,
+            &p.log[p.log.len().saturating_sub(20)..]
+        );
+        assert!(p.tags >= 1, "a round won by a tag: {p:?}");
+        assert!(
+            wipes >= 1,
+            "a round won by a wipe: rounds {:?} tags {}",
+            p.rounds,
+            p.tags
+        );
+    }
+}

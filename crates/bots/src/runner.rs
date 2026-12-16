@@ -55,6 +55,9 @@ impl Runner {
 
     /// A bot leaves: its player goes, everyone forgets it.
     fn leave(&mut self, world: &mut World, id: u16) {
+        if let Some(name) = self.name_of(id) {
+            self.events.push(format!("{name} leaves"));
+        }
         world.remove_player(id);
         *self.brain_mut(id) = None;
         for b in self.brains.iter_mut().flatten() {
@@ -177,6 +180,13 @@ impl Runner {
                     }
                     let seed = self.seed ^ ((id as i32) << 16) ^ tick as i32;
                     *self.brain_mut(id) = Some(Brain::new(spec.behaviour, spec.skill, seed));
+                    self.events.push(format!(
+                        "{} joins freq {freq}: {:?}, {}, {}",
+                        spec.name,
+                        spec.ship,
+                        spec.behaviour.name(),
+                        spec.skill.name()
+                    ));
                     self.lineup.entered(bot, id, freq, tick);
                     self.last_entry_tick = tick.max(1);
                 }
@@ -198,8 +208,37 @@ impl Runner {
                 out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
             }
         }
-        self.events.append(&mut self.cache.events);
+        let lines = std::mem::take(&mut self.cache.events);
+        for line in lines {
+            let named = self.named(&line);
+            self.events.push(named);
+        }
         out
+    }
+
+    /// `line` with each "player N" of a bot replaced by its name.
+    fn named(&self, line: &str) -> String {
+        let words: Vec<&str> = line.split(' ').collect();
+        let mut out: Vec<String> = Vec::with_capacity(words.len());
+        let mut i = 0;
+        while i < words.len() {
+            let name = (words[i] == "player")
+                .then(|| words.get(i + 1))
+                .flatten()
+                .and_then(|n| n.parse::<u16>().ok())
+                .and_then(|id| self.name_of(id));
+            match name {
+                Some(n) => {
+                    out.push(n.to_string());
+                    i += 2;
+                }
+                None => {
+                    out.push(words[i].to_string());
+                    i += 1;
+                }
+            }
+        }
+        out.join(" ")
     }
 
     /// A chat line `sender` (named `sender_name`, of security `level`)
@@ -357,7 +396,40 @@ mod tests {
             w.step(&all);
         }
         let z = r.brain(bot).unwrap().duel.as_ref().unwrap();
-        assert_eq!(z.bb.value::<i32>("bd_seen_base"), Some(7));
+        // Freq 0's tile is (10, 10): the brain saw the match's base.
+        assert_eq!(
+            z.bb.value::<crate::zero::math::Vector2f>(crate::baseduel::team::OWN_TILE),
+            Some(crate::zero::math::v2(10.5, 10.5))
+        );
+    }
+
+    #[test]
+    fn bot_events_use_names_and_log_joins() {
+        let (mut w, _me, mut r) = deployed(0);
+        assert!(
+            r.events
+                .iter()
+                .any(|e| e.starts_with("Raptor joins freq 1:")),
+            "{:?}",
+            r.events
+        );
+        r.events.clear();
+        r.cache.events.push("player 1 attaches to player 2".into());
+        r.cache
+            .events
+            .push("player 12 touches the enemy tile".into());
+        r.inputs(&w);
+        assert_eq!(r.events[0], "Raptor attaches to Viper");
+        assert_eq!(
+            r.events[1], "player 12 touches the enemy tile",
+            "unknown ids stay"
+        );
+        r.recall_all(&mut w);
+        assert!(
+            r.events.iter().any(|e| e == "Raptor leaves"),
+            "{:?}",
+            r.events
+        );
     }
 
     #[test]

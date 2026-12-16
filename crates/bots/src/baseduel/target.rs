@@ -50,9 +50,17 @@ fn cost(ctx: &ExecuteContext, me: &ZPlayer, t: &ZPlayer) -> f32 {
     dist / m.max_speed.max(0.01) + turning
 }
 
+/// Ticks the skill takes to react to a new target (`u32`, set by the
+/// brain).
+pub const REACTION_KEY: &str = "bd_reaction";
+
 fn set_target(ctx: &mut ExecuteContext, t: Option<u16>) -> ExecuteResult {
     match t {
         Some(id) => {
+            if ctx.bb.value::<PlayerRef>(TARGET_KEY).map(|r| r.0) != Some(id) {
+                let until = ctx.tick() + ctx.bb.value_or(REACTION_KEY, 0u32);
+                ctx.bb.set(super::combat::REACT_UNTIL_KEY, until);
+            }
             ctx.bb.set(TARGET_KEY, PlayerRef(id));
             Success
         }

@@ -4,13 +4,13 @@
 
 use super::combat::{energy_fraction, target};
 use super::danger::SharedDanger;
-use super::team::{in_middle, ENEMY_TILE, LAST_IN_BASE, OWN_TILE};
+use super::team::{alive, enemies, in_middle, teammates, ENEMY_TILE, LAST_IN_BASE, OWN_TILE};
 use super::{current_route, is_anchor};
 use crate::zero::behavior::ExecuteResult::{self, *};
 use crate::zero::behavior::{BehaviorNode, ExecuteContext};
 use crate::zero::map::fu16;
 use crate::zero::math::{normalize, v2, Vector2f};
-use crate::zero::nodes::{weapon_speed, GoToNode, WeaponType};
+use crate::zero::nodes::GoToNode;
 use sim::map::TILE_SAFE;
 use sim::world::World;
 
@@ -44,8 +44,7 @@ fn on_safe(ctx: &ExecuteContext, p: Vector2f) -> bool {
 }
 
 /// Marvin `RusherBasePath`: out of the middle, a rusher (not last in the
-/// base) paths to its target; when it would reach bullet range before it
-/// could turn a full circle, it turns to face the target as it goes.
+/// base) paths to its target, driving forward along the path.
 pub struct RusherRouteNode;
 impl BehaviorNode for RusherRouteNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
@@ -58,25 +57,9 @@ impl BehaviorNode for RusherRouteNode {
         if current_route(ctx).is_none() {
             return Failure;
         }
-        if go_to(ctx, t.position) == Failure {
-            return Failure;
-        }
-        let life = ctx.world.arena.weapons.bullet_alive_time as f32 / 100.0;
-        let range = (weapon_speed(ctx, me.ship, WeaponType::Bullet) + me.velocity.length()) * life;
-        let distance = ctx
-            .bot
-            .mover
-            .path_distance(me.position)
-            .max(me.position.distance(t.position))
-            - range;
-        let speed = me.velocity.length().max(0.01);
-        let rate = ctx.world.players[ctx.me as usize].ship.rotation_rate.max(1) as f32;
-        if distance / speed < 400.0 / rate {
-            if let Some(m) = ctx.me_steer() {
-                ctx.bot.steering.face(&m, t.position);
-            }
-        }
-        Success
+        // Marvin's "forward" override: keep driving along the path, nose
+        // first (it never faces an enemy it can't see).
+        go_to(ctx, t.position)
     }
 }
 
@@ -121,13 +104,33 @@ impl AnchorRouteNode {
     }
 }
 
+/// Whether we hold back on the anchor's terms: the anchor (or a rusher
+/// last in the base), out of the middle, unless we're alone in the base
+/// against at most one enemy (both sides holding back would leave the
+/// round stuck; one against one, we push).
+pub fn holding(ctx: &mut ExecuteContext) -> bool {
+    let Some(me) = ctx.self_player() else {
+        return false;
+    };
+    if !(is_anchor(ctx) || ctx.bb.value_or(LAST_IN_BASE, false)) || in_middle(ctx, me.position) {
+        return false;
+    }
+    let in_base = |ctx: &mut ExecuteContext, p: &crate::zero::behavior::ZPlayer| {
+        alive(p) && !in_middle(ctx, p.position)
+    };
+    let mates = teammates(ctx);
+    let foes = enemies(ctx);
+    let mates_in = mates.iter().filter(|p| in_base(ctx, p)).count();
+    let foes_in = foes.iter().filter(|p| in_base(ctx, p)).count();
+    !(mates_in == 0 && foes_in <= 1)
+}
+
 impl BehaviorNode for AnchorRouteNode {
     fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
         let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
             return Failure;
         };
-        if !(is_anchor(ctx) || ctx.bb.value_or(LAST_IN_BASE, false)) || in_middle(ctx, me.position)
-        {
+        if !holding(ctx) {
             return Failure;
         }
         let Some(route) = current_route(ctx) else {
@@ -218,6 +221,44 @@ impl BehaviorNode for PatrolMiddleNode {
     }
 }
 
+/// Greens further than this (tiles) aren't chased.
+pub const PRIZE_RANGE: f32 = 60.0;
+
+/// Prizing up (the owner's Base Duel middle has a field of greens, so
+/// players reach the settings' AttachBounty before attaching; not in
+/// Marvin, whose Devastation needs no bounty): in the middle with nobody
+/// to fight, fly to the nearest green we can reach.
+pub struct PrizeUpNode;
+impl BehaviorNode for PrizeUpNode {
+    fn execute(&mut self, ctx: &mut ExecuteContext) -> ExecuteResult {
+        let Some(me) = ctx.self_player() else {
+            return Failure;
+        };
+        if !in_middle(ctx, me.position) {
+            return Failure;
+        }
+        let mut greens: Vec<(f32, Vector2f)> = ctx
+            .world
+            .greens
+            .list
+            .iter()
+            .map(|g| {
+                let p = v2(g.x as f32 + 0.5, g.y as f32 + 0.5);
+                (p.distance(me.position), p)
+            })
+            .filter(|(d, _)| *d <= PRIZE_RANGE)
+            .collect();
+        greens.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, p) in greens {
+            if ctx.regions_connected(me.position, p) {
+                go_to(ctx, p);
+                return Success;
+            }
+        }
+        Failure
+    }
+}
+
 /// Marvin `DevaPatrolBase`: in the base with nobody to fight, fly to the
 /// enemy tile (home to ours when last in the base). On the enemy tile:
 /// stay and fire (`Failure`).
@@ -280,7 +321,11 @@ mod tests {
 
     #[test]
     fn anchor_backs_off_when_enemy_close() {
-        let w = world(&[(Lancaster, 0, (130, 111)), (Warbird, 1, (140, 111))]);
+        let w = world(&[
+            (Lancaster, 0, (130, 111)),
+            (Warbird, 1, (140, 111)),
+            (Warbird, 0, (115, 111)),
+        ]);
         let mut b = with_target(ROLE_ANCHOR);
         assert_eq!(
             anchor_route(&w, &mut b, Default::default()),
@@ -296,7 +341,11 @@ mod tests {
 
     #[test]
     fn anchor_advances_when_far() {
-        let w = world(&[(Lancaster, 0, (107, 111)), (Warbird, 1, (148, 146))]);
+        let w = world(&[
+            (Lancaster, 0, (107, 111)),
+            (Warbird, 1, (148, 146)),
+            (Warbird, 0, (110, 111)),
+        ]);
         let mut b = with_target(ROLE_ANCHOR);
         assert_eq!(
             anchor_route(&w, &mut b, Default::default()),
@@ -311,7 +360,11 @@ mod tests {
 
     #[test]
     fn anchor_backs_off_from_danger() {
-        let mut w = world(&[(Lancaster, 0, (107, 111)), (Warbird, 1, (148, 146))]);
+        let mut w = world(&[
+            (Lancaster, 0, (107, 111)),
+            (Warbird, 1, (148, 146)),
+            (Warbird, 0, (108, 112)),
+        ]);
         w.players[0].ship.vx = 3000; // moving right
         let danger: Rc<RefCell<DangerMap>> = Default::default();
         for x in 108..118 {
@@ -328,7 +381,11 @@ mod tests {
 
     #[test]
     fn last_rusher_uses_anchor_route_others_dont() {
-        let w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (140, 111))]);
+        let w = world(&[
+            (Warbird, 0, (130, 111)),
+            (Warbird, 1, (140, 111)),
+            (Warbird, 1, (145, 111)),
+        ]);
         let mut b = with_target(ROLE_RUSHER);
         assert_eq!(
             anchor_route(&w, &mut b, Default::default()),
@@ -338,6 +395,24 @@ mod tests {
         assert_eq!(
             anchor_route(&w, &mut b, Default::default()),
             ExecuteResult::Success
+        );
+    }
+
+    #[test]
+    fn lone_bot_pushes_a_lone_enemy() {
+        // Alone in the base against one enemy: holding back would leave
+        // the round stuck, so it doesn't hold.
+        let w = world(&[(Lancaster, 0, (130, 111)), (Warbird, 1, (140, 111))]);
+        let mut b = with_target(ROLE_ANCHOR);
+        assert_eq!(
+            anchor_route(&w, &mut b, Default::default()),
+            ExecuteResult::Failure
+        );
+        let mut r = with_target(ROLE_RUSHER);
+        r.bb.set(LAST_IN_BASE, true);
+        assert_eq!(
+            anchor_route(&w, &mut r, Default::default()),
+            ExecuteResult::Failure
         );
     }
 
@@ -353,7 +428,10 @@ mod tests {
         });
         assert_eq!(r, ExecuteResult::Success);
         assert!(b.bot.steering.force.x > 0.0, "toward the enemy");
-        assert!(b.bot.steering.rotation != 0.0, "turns to face it");
+        assert_eq!(
+            b.bot.steering.rotation, 0.0,
+            "follows its path; doesn't turn to an enemy it can't see (it would thrust backwards)"
+        );
         let mut a = with_target(ROLE_ANCHOR);
         let r = a.with(&w, 0, playing(), |ctx| RusherRouteNode.execute(ctx));
         assert_eq!(r, ExecuteResult::Failure, "anchors don't rush");
@@ -380,6 +458,32 @@ mod tests {
             ctx.bb.value_or(PATROL_INDEX, 99usize)
         });
         assert_eq!(next, (first + 1) % 8, "reached: next point");
+    }
+
+    #[test]
+    fn prize_up_goes_to_nearest_green() {
+        let mut w = world(&[(Warbird, 0, (512, 512))]);
+        let green = |x: i64, y: i64| sim::greens::Green {
+            x,
+            y,
+            px: x * sim::UNITS_PER_TILE,
+            py: y * sim::UNITS_PER_TILE,
+            prize_id: 1,
+            remaining_ticks: 1000,
+            age_ticks: 0,
+        };
+        w.greens.list.push(green(520, 520));
+        w.greens.list.push(green(506, 510));
+        w.greens.list.push(green(120, 111)); // in a base: not reachable
+        let mut b = Bot::new(ROLE_RUSHER);
+        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        assert_eq!(r, ExecuteResult::Success);
+        let goal = b.bot.mover.path.goal();
+        assert!(goal.distance(v2(506.5, 510.5)) < 1.5, "nearest: {goal:?}");
+        w.greens.list.clear();
+        let mut b = Bot::new(ROLE_RUSHER);
+        let r = b.with(&w, 0, playing(), |ctx| PrizeUpNode.execute(ctx));
+        assert_eq!(r, ExecuteResult::Failure, "no greens: patrol instead");
     }
 
     #[test]

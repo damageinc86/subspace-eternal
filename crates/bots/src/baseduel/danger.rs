@@ -86,7 +86,7 @@ impl DangerMap {
                     break;
                 }
                 self.mark(p);
-                p = p + dir * STEP;
+                p += dir * STEP;
                 travelled += STEP;
             }
         }
@@ -127,7 +127,7 @@ mod tests {
 
     fn bullet(w: &mut sim::world::World, at: (i64, i64), direction: u32) {
         let s = w.ships[Warbird.index()];
-        let arena = w.arena.clone();
+        let arena = w.arena;
         let kind = sim::weapon::WeaponKind::Bullet(sim::weapon::BulletWeapon {
             level: 0,
             multi: false,
@@ -169,7 +169,7 @@ mod tests {
     fn own_team_shots_are_not_danger() {
         let mut w = world(&[(Lancaster, 0, (140, 111)), (Warbird, 0, (110, 111))]);
         let s = w.ships[Warbird.index()];
-        let arena = w.arena.clone();
+        let arena = w.arena;
         let kind = sim::weapon::WeaponKind::Bullet(sim::weapon::BulletWeapon {
             level: 0,
             multi: false,

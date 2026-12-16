@@ -55,8 +55,7 @@ impl Runner {
 
     /// Base Duel's view for bots (see [`Duel::view`]); `None` for other
     /// modes.
-    #[allow(clippy::type_complexity)]
-    pub fn duel_view(&self) -> Option<(Option<u32>, Option<[(i64, i64); 2]>, bool)> {
+    pub fn duel_view(&self) -> Option<crate::duel::BotView> {
         self.duel.as_ref().map(Duel::view)
     }
 

@@ -19,6 +19,20 @@ pub const IN_SIGHT_KEY: &str = "bd_in_sight";
 pub const AIM_KEY: &str = "bd_aim";
 /// Easy skill: Marvin's "nerf" (wider aim box, more hover distance).
 pub const NERF_KEY: &str = "bd_nerf";
+/// The skill's aiming mistake this moment (radians, `f32`).
+pub const AIM_ERROR_KEY: &str = "bd_aim_error";
+/// No shots before this tick (`u32`): the skill's reaction to a new
+/// target.
+pub const REACT_UNTIL_KEY: &str = "bd_react_until";
+
+/// `solution` as the bot sees it from `from`, turned by the aim error.
+pub fn aimed(from: Vector2f, solution: Vector2f, error: f32) -> Vector2f {
+    from + crate::zero::math::rotate(solution - from, error)
+}
+
+fn reacting(ctx: &ExecuteContext) -> bool {
+    ctx.tick() < ctx.bb.value_or(REACT_UNTIL_KEY, 0u32)
+}
 
 /// Burst when the target is this close (tiles) or energy below 10%.
 pub const BURST_NEAR: f32 = 7.0;
@@ -100,7 +114,11 @@ impl BehaviorNode for ShootNode {
         let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
             return Failure;
         };
-        ctx.bb.set(AIM_KEY, t.position);
+        let error = ctx.bb.value_or(AIM_ERROR_KEY, 0.0f32);
+        ctx.bb.set(AIM_KEY, aimed(me.position, t.position, error));
+        if reacting(ctx) {
+            return Failure;
+        }
         let ship = &ctx.world.players[ctx.me as usize].ship;
         let (guns, bombs) = (ship.guns, ship.bombs);
         let sset = ctx.ship_settings(me.ship);
@@ -144,6 +162,7 @@ impl BehaviorNode for ShootNode {
             let reach = weapon_velocity.length() * life as f32 / 100.0;
             let solution = calculate_shot(origin, t.position, me.velocity, t.velocity, speed)
                 .unwrap_or(t.position);
+            let solution = aimed(origin, solution, error);
             if distance > reach {
                 continue;
             }
@@ -176,9 +195,9 @@ impl BehaviorNode for ShootNode {
 }
 
 /// How far to keep from the target (Marvin `DevaMoveToEnemy`): on a safe
-/// tile 0; in a base 7 (rusher) or 20 (anchor); in the middle 10 + id % 10
-/// + (bounty - 750) / 100 (5..30), less 10 x (our energy share - the
-/// target's), at least 1. Easy adds 5.
+/// tile 0; in a base 7 (rusher) or 20 (anchor); in the middle
+/// `10 + id % 10 + (bounty - 750) / 100` (5..30), less 10 x (our energy
+/// share - the target's), at least 1. Easy adds 5.
 pub fn hover_distance(ctx: &mut ExecuteContext) -> f32 {
     let Some(me) = ctx.self_player() else {
         return 0.0;
@@ -296,7 +315,7 @@ impl BehaviorNode for BounceShotNode {
         let (Some(me), Some(t)) = (ctx.self_player(), target(ctx)) else {
             return Failure;
         };
-        if ctx.bb.value_or(IN_SIGHT_KEY, false) || on_safe(ctx, me.position) {
+        if ctx.bb.value_or(IN_SIGHT_KEY, false) || on_safe(ctx, me.position) || reacting(ctx) {
             return Failure;
         }
         let p = &ctx.world.players[ctx.me as usize];
@@ -472,7 +491,7 @@ mod tests {
             135 * UNITS_PER_TILE,
             111 * UNITS_PER_TILE + UNITS_PER_TILE / 2,
         );
-        let arena = w.arena.clone();
+        let arena = w.arena;
         w.weapons.spawn(1, 1, &s, &arena, x, y, 0, 0, 0, mine);
         let mut b = bot(ROLE_RUSHER);
         assert_eq!(run(&w, &mut b, &mut MineSweepNode), ExecuteResult::Success);
@@ -491,7 +510,7 @@ mod tests {
         let s = w.ships[Warbird.index()];
         let tr = 14 * 1000;
         let e = (w.players[1].ship.x, w.players[1].ship.y);
-        let sh = w.players[0].ship.clone();
+        let sh = w.players[0].ship;
         let hits = |w: &World, d: u32| {
             sim::weapon::project_bullet(
                 &w.map,
@@ -527,21 +546,21 @@ mod tests {
     fn hover_distances_by_role_and_place() {
         let w = duel(Warbird, (130, 111), 10, (140, 111));
         let mut r = bot(ROLE_RUSHER);
-        assert_eq!(r.with(&w, 0, playing(), |ctx| hover_distance(ctx)), 7.0);
+        assert_eq!(r.with(&w, 0, playing(), hover_distance), 7.0);
         let mut a = bot(ROLE_ANCHOR);
-        assert_eq!(a.with(&w, 0, playing(), |ctx| hover_distance(ctx)), 20.0);
+        assert_eq!(a.with(&w, 0, playing(), hover_distance), 20.0);
         let mut w = duel(Warbird, (510, 510), 10, (515, 510));
         w.players[0].ship.bounty = 750;
-        assert_eq!(r.with(&w, 0, playing(), |ctx| hover_distance(ctx)), 10.0);
+        assert_eq!(r.with(&w, 0, playing(), hover_distance), 10.0);
         w.players[0].ship.bounty = 1250;
-        assert_eq!(r.with(&w, 0, playing(), |ctx| hover_distance(ctx)), 15.0);
+        assert_eq!(r.with(&w, 0, playing(), hover_distance), 15.0);
         w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
         assert_eq!(
-            r.with(&w, 0, playing(), |ctx| hover_distance(ctx)),
+            r.with(&w, 0, playing(), hover_distance),
             20.0,
             "weaker: further"
         );
         w.map.set(510, 510, sim::map::TILE_SAFE);
-        assert_eq!(r.with(&w, 0, playing(), |ctx| hover_distance(ctx)), 0.0);
+        assert_eq!(r.with(&w, 0, playing(), hover_distance), 0.0);
     }
 }
