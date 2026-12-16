@@ -57,6 +57,11 @@ pub struct ModeBuilder {
     pub choosing: bool,
     pub folders: Vec<MapFolder>,
     pub folder: usize,
+    /// Nothing is chosen when the window opens (owner, 2026-12-15): a game
+    /// mode, a settings folder and a maps folder only count once picked.
+    pub mode_picked: bool,
+    pub set_folder_open: bool,
+    pub map_folder_open: bool,
     pub map: Option<usize>,
     pub scan: Option<Scan>,
     scan_animation_started: Option<Instant>,
@@ -105,6 +110,9 @@ impl ModeBuilder {
             choosing: true,
             folders: maps::folders(base),
             folder: 0,
+            mode_picked: false,
+            set_folder_open: false,
+            map_folder_open: false,
             map: None,
             scan: None,
             scan_animation_started: None,
@@ -117,79 +125,8 @@ impl ModeBuilder {
             leaving: false,
             saved: false,
         };
-        builder.restore_selection();
         builder.scan_selected_mode();
         builder
-    }
-
-    fn selection_path(&self) -> PathBuf {
-        self.base.join("mode-builder-selection.txt")
-    }
-
-    fn remember_selection(&self) {
-        let mode = self.existing_mode().map_or("", |entry| entry.key.as_str());
-        let folder = &self.folders[self.folder].name;
-        let map = self.chosen().map_or("", |entry| entry.file.as_str());
-        let set = self.set.and_then(|i| self.sets.get(i));
-        let settings_folder = set.map_or("", |entry| entry.folder.as_str());
-        let settings = set.map_or("", |entry| entry.file_name.as_str());
-        let text = format!("mode={mode}\nfolder={folder}\nmap={map}\nsettings-folder={settings_folder}\nsettings={settings}\n");
-        if let Err(error) = std::fs::write(self.selection_path(), text) {
-            crate::freeze_log::event(format_args!("mode builder selection: {error}"));
-        }
-    }
-
-    fn restore_selection(&mut self) {
-        let Ok(text) = std::fs::read_to_string(self.selection_path()) else {
-            return;
-        };
-        let value = |key: &str| {
-            text.lines()
-                .filter_map(|line| line.split_once('='))
-                .find_map(|(name, value)| (name == key).then_some(value))
-        };
-        if let Some(mode) = value("mode").filter(|mode| !mode.is_empty()) {
-            if let Some(index) = self
-                .existing_modes
-                .iter()
-                .position(|entry| entry.key == mode)
-            {
-                self.kind = index + 1;
-                self.scroll[5] = self.kind;
-            }
-        }
-        if let Some(folder) = value("folder") {
-            if let Some(index) = self.folders.iter().position(|entry| entry.name == folder) {
-                self.folder = index;
-                self.scroll[0] = index;
-                if let Some(map) = value("map") {
-                    self.map = self.folders[index]
-                        .maps
-                        .iter()
-                        .position(|entry| entry.file == map);
-                    self.scroll[1] = self.map.unwrap_or(0);
-                }
-            }
-        }
-        if let (Some(folder), Some(file)) = (value("settings-folder"), value("settings")) {
-            self.set = self
-                .sets
-                .iter()
-                .position(|set| set.folder == folder && set.file_name == file);
-            if self.set.is_some() {
-                self.set_folder = self
-                    .set_folders()
-                    .iter()
-                    .position(|name| name == folder)
-                    .unwrap_or(0);
-                self.scroll[3] = self.set_folder;
-                self.scroll[4] = self
-                    .sets_in_folder()
-                    .iter()
-                    .position(|index| Some(*index) == self.set)
-                    .unwrap_or(0);
-            }
-        }
     }
 
     /// The settings folders, in list order.
@@ -205,6 +142,9 @@ impl ModeBuilder {
 
     /// The settings files of the open settings folder (indices in `sets`).
     pub fn sets_in_folder(&self) -> Vec<usize> {
+        if !self.set_folder_open {
+            return Vec::new();
+        }
         let folders = self.set_folders();
         let Some(f) = folders.get(self.set_folder) else {
             return Vec::new();
@@ -212,6 +152,28 @@ impl ModeBuilder {
         (0..self.sets.len())
             .filter(|&i| self.sets[i].folder == *f)
             .collect()
+    }
+
+    /// Open settings folder `i` (its files are listed).
+    pub fn open_set_folder(&mut self, i: usize) {
+        if i >= self.set_folders().len() {
+            return;
+        }
+        if self.set_folder != i {
+            self.set_folder = i;
+            self.scroll[4] = 0;
+        }
+        self.set_folder_open = true;
+    }
+
+    /// The open maps folder's maps (none until a maps folder is chosen).
+    pub fn maps_in_folder(&self) -> &[maps::MapEntry] {
+        if !self.map_folder_open {
+            return &[];
+        }
+        self.folders
+            .get(self.folder)
+            .map_or(&[][..], |f| f.maps.as_slice())
     }
 
     /// Choose the settings file used when flying the preview.
@@ -223,21 +185,21 @@ impl ModeBuilder {
             ));
             if let Some(f) = self.set_folders().iter().position(|f| *f == s.folder) {
                 self.set_folder = f;
+                self.set_folder_open = true;
             }
             self.set = Some(i);
             self.status = None;
-            self.remember_selection();
         }
     }
 
     pub fn choose_folder(&mut self, folder: usize) {
-        if self.folder != folder && folder < self.folders.len() {
+        if (!self.map_folder_open || self.folder != folder) && folder < self.folders.len() {
+            self.map_folder_open = true;
             self.folder = folder;
             self.map = None;
             self.scroll[1] = 0;
             self.clear_scan();
             self.scan_selected_mode();
-            self.remember_selection();
         }
     }
 
@@ -252,12 +214,12 @@ impl ModeBuilder {
             return;
         }
         let saved = self.saved && self.folder == folder && self.map == Some(map);
+        self.map_folder_open = true;
         self.folder = folder;
         self.map = Some(map);
         self.clear_scan();
         self.saved = saved;
         self.scan_selected_mode();
-        self.remember_selection();
     }
 
     fn existing_mode(&self) -> Option<&crate::mode_editor::files::ModeEntry> {
@@ -275,22 +237,23 @@ impl ModeBuilder {
     }
 
     pub(super) fn is_base_duel(&self) -> bool {
-        self.kind == BASE_DUEL
-            || self
-                .existing_mode()
-                .is_some_and(|entry| matches!(entry.kind, Some(modes::ModeKind::BaseDuel(_))))
+        self.mode_picked
+            && (self.kind == BASE_DUEL
+                || self
+                    .existing_mode()
+                    .is_some_and(|entry| matches!(entry.kind, Some(modes::ModeKind::BaseDuel(_)))))
     }
 
-    fn choose_mode(&mut self, index: usize) {
+    pub fn choose_mode(&mut self, index: usize) {
         if index > self.existing_modes.len() {
             return;
         }
-        let saved = self.saved && self.kind == index;
+        let saved = self.saved && self.mode_picked && self.kind == index;
         self.kind = index;
+        self.mode_picked = true;
         self.clear_scan();
         self.saved = saved;
         self.scan_selected_mode();
-        self.remember_selection();
     }
 
     fn return_to_picker(&mut self) {
@@ -326,6 +289,11 @@ impl ModeBuilder {
     }
 
     fn scan_selected_mode(&mut self) {
+        if !self.mode_picked {
+            // Waiting for a game mode (owner, 2026-12-15).
+            self.graphic_slots.clear();
+            return;
+        }
         self.graphic_slots = self
             .existing_mode()
             .and_then(|entry| entry.kind.as_ref())
@@ -737,6 +705,12 @@ pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
 mod tests {
     use super::*;
 
+    /// A window with Base Duel picked (nothing is chosen on opening).
+    fn opened(mut b: ModeBuilder) -> ModeBuilder {
+        b.choose_mode(0);
+        b
+    }
+
     fn base(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ssr-mb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -769,13 +743,70 @@ mod tests {
     }
 
     #[test]
+    fn both_windows_open_with_nothing_chosen() {
+        // Owner, 2026-12-15: no game mode, settings folder, settings file,
+        // maps folder or map is picked on opening, even after earlier use;
+        // the settings files and maps columns stay empty until a folder is
+        // chosen.
+        let d = base("nothing-chosen");
+        for workspace in [Workspace::GameModeBuilder, Workspace::ArenaGraphicsEditor] {
+            let mut b = ModeBuilder::new(&d, workspace);
+            pick_set(&mut b, "Built-in", "SVS");
+            b.choose_mode(0);
+            pick(&mut b, "bd", "bdeg");
+            assert!(b.scan.is_some());
+            drop(b);
+            let b = ModeBuilder::new(&d, workspace);
+            assert!(!b.mode_picked, "{workspace:?}");
+            assert!(!b.set_folder_open && b.set.is_none());
+            assert!(
+                b.sets_in_folder().is_empty(),
+                "no settings files listed yet"
+            );
+            assert!(!b.map_folder_open && b.map.is_none());
+            assert!(b.maps_in_folder().is_empty(), "no maps listed yet");
+            assert!(b.scan.is_none());
+            assert!(b.graphics_assignments().is_empty(), "no mode, no events");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_map_waits_for_a_game_mode_before_scanning() {
+        let d = base("waits-for-mode");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let bd = b.folders.iter().position(|f| f.name == "bd").unwrap();
+        b.choose_folder(bd);
+        assert!(b.map_folder_open);
+        assert!(!b.maps_in_folder().is_empty());
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.scan.is_none(), "no game mode chosen yet");
+        b.choose_mode(0);
+        assert!(b.mode_picked && b.is_base_duel());
+        assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_first_folder_can_be_opened_by_clicking_it() {
+        let d = base("first-folder");
+        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        b.choose_folder(0);
+        assert!(b.map_folder_open && b.folder == 0);
+        b.open_set_folder(0);
+        assert!(b.set_folder_open && b.set_folder == 0);
+        assert!(!b.sets_in_folder().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn game_mode_builder_lists_only_base_duel() {
         // Only modes that need a map scanned belong in the Game mode
         // builder (owner; as in #15). The graphics editor lists them all.
         let d = base("only-base-duel");
-        let b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         assert_eq!(b.mode_names().collect::<Vec<_>>(), ["Base Duel"]);
-        let g = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let g = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         assert!(g.mode_names().any(|n| n == "Trench Wars turf"));
         assert!(g.mode_names().count() > 1);
         std::fs::remove_dir_all(d).unwrap();
@@ -784,13 +815,13 @@ mod tests {
     #[test]
     fn game_mode_builder_ignores_a_remembered_other_mode() {
         let d = base("remembered-mode");
-        let mut g = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut g = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         let turf = g
             .mode_names()
             .position(|name| name == "Trench Wars turf")
             .unwrap();
         g.choose_mode(turf);
-        let b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         assert!(b.is_base_duel());
         assert_eq!(b.mode_name(), "Base Duel");
         std::fs::remove_dir_all(d).unwrap();
@@ -820,7 +851,7 @@ mod tests {
     #[test]
     fn mode_catalog_is_available_before_a_map_and_refreshes_on_reselect() {
         let d = base("graphics-before-map");
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         assert!(b.chosen().is_none());
         assert!(b.can_edit_graphics());
         assert!(b.graphics_assignments().contains(&Assignment::TeamWipe));
@@ -852,7 +883,7 @@ mod tests {
     #[test]
     fn reopening_rebuilds_the_scan_and_restores_assignments() {
         let d = base("graphics-reopen");
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         let turf = b
             .mode_names()
             .position(|name| name == "Trench Wars turf")
@@ -873,10 +904,14 @@ mod tests {
         );
 
         drop(b);
-        let reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        // Reopened, nothing is chosen; picking the same mode and map again
+        // brings the assignment back.
+        let mut reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        assert!(!reopened.mode_picked && reopened.chosen().is_none());
+        reopened.choose_mode(turf);
+        pick_set(&mut reopened, "Built-in", "Trench Wars");
+        pick(&mut reopened, "bd", "bdeg");
         assert_eq!(reopened.mode_name(), "Trench Wars turf");
-        assert_eq!(reopened.chosen().unwrap().file, "bdeg.lvl");
-        assert_eq!(reopened.sets[reopened.set.unwrap()].name, "Trench Wars");
         assert!(reopened.scan.is_some() && reopened.scan_animation_started.is_some());
         assert_eq!(
             reopened.assigned_graphic(Assignment::NextRoundCountdown),
@@ -885,12 +920,12 @@ mod tests {
 
         // The Game mode builder only makes Base Duel: the turf graphics
         // stay with turf.
-        let builder = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let builder = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         assert!(!builder.can_edit_graphics());
         assert_eq!(builder.mode_name(), "Base Duel");
 
         std::fs::remove_file(d.join("maps/bd/bdeg.lvl")).unwrap();
-        let reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let reopened = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         assert!(reopened.chosen().is_none() && reopened.scan.is_none());
         assert!(reopened.can_edit_graphics());
         assert!(reopened
@@ -909,7 +944,7 @@ mod tests {
             "name = No Countdown\nkind = turf\ncountdown = 0\n",
         )
         .unwrap();
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut b, "bd", "bdeg");
         assert!(b.graphics_assignments().contains(&Assignment::TeamWipe));
         let turf = b
@@ -946,7 +981,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"image bytes").unwrap();
         let asset = graphics::Asset::from_choice("demo/result.png").unwrap();
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut b, "bd", "other");
         b.set_graphic_choice(Assignment::TeamWipe, Some(asset.clone()))
             .unwrap();
@@ -966,7 +1001,7 @@ mod tests {
     #[test]
     fn countdown_choices_are_independent_for_the_same_map() {
         let d = base("countdown-choices");
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut b, "bd", "bdeg");
         let gold = graphics::Asset::from_choice("bdeg/gold.digits.png").unwrap();
         let blue = graphics::Asset::from_choice("bdeg/blue.digits.png").unwrap();
@@ -974,7 +1009,7 @@ mod tests {
             .unwrap();
         b.set_graphic_choice(Assignment::NextRoundCountdown, Some(blue.clone()))
             .unwrap();
-        let mut reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut reopened = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut reopened, "bd", "bdeg");
         assert_eq!(
             reopened.assigned_graphic(Assignment::MatchStartCountdown),
@@ -1000,7 +1035,7 @@ mod tests {
     fn warp_in_choice_survives_reopening_and_only_applies_to_its_map() {
         let d = base("warp-in-choice");
         std::fs::copy(d.join("maps/bd/bdeg.lvl"), d.join("maps/bd/other.lvl")).unwrap();
-        let mut builder = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut builder = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut builder, "bd", "bdeg");
         assert_eq!(builder.warp_in_tiles.len(), 96);
         let asset = graphics::Asset::from_choice("another folder/my graphic.PNG").unwrap();
@@ -1010,7 +1045,7 @@ mod tests {
         assert_eq!(builder.assigned_graphic(Assignment::WarpIn), Some(&asset));
         pick(&mut builder, "bd", "other");
         assert!(builder.assigned_graphic(Assignment::WarpIn).is_none());
-        let mut reopened = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut reopened = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut reopened, "bd", "bdeg");
         assert_eq!(reopened.assigned_graphic(Assignment::WarpIn), Some(&asset));
         reopened
@@ -1027,7 +1062,7 @@ mod tests {
         std::fs::create_dir_all(d.join("conf/bd")).unwrap();
         let text = "[Spawn]\nTeam0-X=512\nTeam0-Y=512\n";
         std::fs::write(d.join("conf/bd/bdeg.conf"), text).unwrap();
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         assert!(b.set_folders().contains(&"bd".to_owned()));
         pick(&mut b, "bd", "bdeg");
         pick_set(&mut b, "bd", "bdeg");
@@ -1041,7 +1076,7 @@ mod tests {
     #[test]
     fn selection_scans_before_settings_are_chosen() {
         let d = base("needs");
-        let mut b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
         pick(&mut b, "bd", "bdeg");
         assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         assert!(b.choosing);
@@ -1057,7 +1092,7 @@ mod tests {
     #[test]
     fn scan_then_fly_then_save() {
         let d = base("fly");
-        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         assert!(b.scan.is_none());
         pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "bd", "bdeg");
@@ -1096,7 +1131,7 @@ mod tests {
     fn saving_over_an_existing_name_asks_and_updates_its_arena_packs() {
         use crate::arena_builder::pack;
         let d = base("overwrite");
-        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "bd", "bdeg");
         b.choosing = false;
@@ -1154,7 +1189,7 @@ mod tests {
     #[test]
     fn no_bases_cannot_be_saved() {
         let d = base("none");
-        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         pick_set(&mut b, "Built-in", "SVS");
         pick(&mut b, "Built-in", "svs");
         b.request_preview();
@@ -1169,7 +1204,7 @@ mod tests {
     #[test]
     fn a_new_selection_replaces_the_previous_scan() {
         let d = base("map");
-        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
         pick(&mut b, "bd", "bdeg");
         assert!(matches!(&b.scan, Some(s) if s.bases.len() == 48));
         b.preview_declined = true;

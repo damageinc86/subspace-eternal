@@ -1269,12 +1269,18 @@ async fn main() {
                                         .as_deref()
                                         .and_then(|s| s.split_once('/'))
                                         .unwrap_or(("Built-in", "SVS"));
-                                    if let Some(i) =
-                                        b.sets.iter().position(|s| s.folder == sf && s.name == sn)
+                                    if let Some(i) = b
+                                        .sets
+                                        .iter()
+                                        .position(|s| s.folder == sf && s.name == sn)
+                                        .filter(|_| map.contains('/'))
                                     {
                                         b.choose_set(i);
                                     }
                                     if let Some((f, m)) = map.split_once('/') {
+                                        // Base Duel: nothing is chosen on
+                                        // opening.
+                                        b.choose_mode(0);
                                         let fi = b.folders.iter().position(|x| x.name == f);
                                         let mi = fi.and_then(|fi| {
                                             b.folders[fi].maps.iter().position(|x| x.name == m)

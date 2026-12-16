@@ -1569,6 +1569,16 @@ they're locked in); the builder then only finishes the `.arena` pack.
 Older Base Duel modes lock just their map; re-save them to lock the
 settings file too.
 
+**Nothing chosen on opening** (owner, 2026-12-15): the Game mode builder
+and the Arena Extended graphics editor open with no game mode, settings
+folder, settings file, maps folder or map picked, and remember nothing
+from last time (the shared `mode-builder-selection.txt` is no longer
+used). The settings files column is empty until a settings folder is
+chosen, the maps column until a maps folder is chosen, and a map is only
+scanned once a game mode is chosen (future custom modes will need their
+own map links). Assigned extended graphics still come back when the same
+mode and map are picked again.
+
 Engineering lists **Arena Extended graphics editor** above **Game mode
 builder**. The Game mode builder lists **only Base Duel** (owner, as in
 #15; restored 2026-12-15): only modes that scan their map belong there.

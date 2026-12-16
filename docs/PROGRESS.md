@@ -1305,6 +1305,7 @@ commits that never reached GitHub. Rebuilt here from GitHub's
   builder fills and locks them.
 - Hangar: bottom on the window's bottom; ships at in-game size (clicks
   match the bigger ships).
-- Minor, not done: the Game mode builder and the graphics editor share
-  `mode-builder-selection.txt`, so the builder resets the editor's
-  remembered mode to Base Duel.
+- Game mode builder and graphics editor open with nothing chosen (owner);
+  the shared selection file is gone. Opened Base Duel packs lock their own
+  settings and map; older Base Duel modes say to overwrite them (owner did,
+  it worked).

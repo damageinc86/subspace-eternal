@@ -253,7 +253,7 @@ fn layout_at(
         let kinds = b
             .mode_names()
             .enumerate()
-            .map(|(i, k)| (k.to_string(), i == b.kind, Click::Kind(i)))
+            .map(|(i, k)| (k.to_string(), b.mode_picked && i == b.kind, Click::Kind(i)))
             .collect();
         lists[5] = (c0, y, settings_rows);
         list(&mut out, c0, y, kinds, b.scroll[5], settings_rows, col);
@@ -261,7 +261,13 @@ fn layout_at(
             .set_folders()
             .into_iter()
             .enumerate()
-            .map(|(i, f)| (f, i == b.set_folder, Click::SetFolder(i)))
+            .map(|(i, f)| {
+                (
+                    f,
+                    b.set_folder_open && i == b.set_folder,
+                    Click::SetFolder(i),
+                )
+            })
             .collect();
         lists[3] = (c1, y, settings_rows);
         list(
@@ -314,21 +320,22 @@ fn layout_at(
             .folders
             .iter()
             .enumerate()
-            .map(|(i, f)| (f.name.clone(), i == b.folder, Click::Folder(i)))
+            .map(|(i, f)| {
+                (
+                    f.name.clone(),
+                    b.map_folder_open && i == b.folder,
+                    Click::Folder(i),
+                )
+            })
             .collect();
         lists[0] = (c1, y, map_rows);
         list(&mut out, c1, y, map_folders, b.scroll[0], map_rows, col);
         let maps = b
-            .folders
-            .get(b.folder)
-            .map(|f| {
-                f.maps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| (m.name.clone(), b.map == Some(i), Click::Map(i)))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .maps_in_folder()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.name.clone(), b.map == Some(i), Click::Map(i)))
+            .collect();
         lists[1] = (c2, y, map_rows);
         list(&mut out, c2, y, maps, b.scroll[1], map_rows, col);
         y += map_rows as f32 * h;
@@ -945,7 +952,7 @@ pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
     }
     let lens = [
         b.folders.len(),
-        b.folders.get(b.folder).map_or(0, |f| f.maps.len()),
+        b.maps_in_folder().len(),
         layout.result_rows,
         b.set_folders().len(),
         b.sets_in_folder().len(),
@@ -987,12 +994,7 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
     }
     match c {
         Click::Kind(i) => b.choose_mode(i),
-        Click::SetFolder(i) => {
-            if b.set_folder != i {
-                b.set_folder = i;
-                b.scroll[4] = 0;
-            }
-        }
+        Click::SetFolder(i) => b.open_set_folder(i),
         Click::Set(i) => b.choose_set(i),
         Click::Back => b.return_to_picker(),
         Click::Folder(i) => b.choose_folder(i),
@@ -1122,18 +1124,24 @@ pub fn keys(
 mod tests {
     use super::*;
 
+    /// A window with Base Duel picked (nothing is chosen on opening).
+    fn opened(mut b: ModeBuilder) -> ModeBuilder {
+        b.choose_mode(0);
+        b
+    }
+
     fn builder() -> ModeBuilder {
-        ModeBuilder::new(
+        opened(ModeBuilder::new(
             &std::env::temp_dir().join("ssr-mb-draw-none"),
             Workspace::GameModeBuilder,
-        )
+        ))
     }
 
     fn graphics_editor() -> ModeBuilder {
-        ModeBuilder::new(
+        opened(ModeBuilder::new(
             &std::env::temp_dir().join("ssr-age-draw-none"),
             Workspace::ArenaGraphicsEditor,
-        )
+        ))
     }
 
     #[test]
@@ -1304,6 +1312,7 @@ mod tests {
     #[test]
     fn map_click_shows_results_then_asks_before_entering() {
         let mut b = builder();
+        b.choose_folder(b.folder);
         let svs = b.folders[b.folder]
             .maps
             .iter()
