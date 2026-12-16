@@ -1451,3 +1451,16 @@ replay (where and when each was laid) and rebuilt: open rooms/junctions,
 enemy unseen 14-40 tiles off, pairs, 45 s apart. See DESIGN.
 Open: anchors die much less, so bot-only rounds are rarer (owner to
 decide whether that's wanted); owner to playtest.
+
+## 2026-12-16 (15:20) — Anchors attach to living rushers, last stand, faster travel
+
+Owner's 14:10 log: wiped the enemy bots while their anchor sat in the
+middle; "Alpha attaches to Alpha" lines. Cause: the attach choice could
+pick a dead teammate or the bot itself; fixed (tests). Owner: anchors hold
+their own warp-in tile as a last stand; bots too slow through the base;
+keep rushers 5 apart. Done: last stand; corners passed at speed, thrust
+while turning, side wall feelers no longer brake, afterburner on clear
+ways and for a retreating anchor. `replay_stats` now measures travel
+speed; league settings include the replay's ship speeds. See DESIGN.
+Open: travel still slower than league players (~8-9 vs ~15 tiles/s free;
+fights ~6-7 vs ~11). Owner to playtest.

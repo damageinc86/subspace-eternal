@@ -116,6 +116,8 @@ pub struct State {
     /// Ticks the anchor has been nearly still, and which way along the
     /// route it is moving to keep from sitting still.
     pub still_ticks: u32,
+    /// This tick the anchor holds its own warp-in tile (last stand).
+    pub holding_tile: bool,
     pub keep_moving_ahead: bool,
     /// Tick of the last attach press (Marvin's 100 ms cooldown).
     pub last_attach: Option<u32>,

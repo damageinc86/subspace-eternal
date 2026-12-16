@@ -1775,13 +1775,37 @@ Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
     the time.
   - *Rushers*: a bomb on every sixth shot (`RUSHER_BOMB_EVERY`); repel
     under 30% energy with the target within 13 tiles; at least 5 tiles
-    apart (`MIN_SPACING`).
+    apart (`MIN_SPACING`; owner, 2026-12-16: "a good change", keep it).
   - Re-entry: no change (league 0.64 s after reappearing; ours ~0.01 s).
   Measured with the ignored test `replay_stats` (`BD_LEAGUE=1` league
   settings, `BD_SEED`): league settings, an hour: ~3,500 kills (league
   3,300), anchors ~30 tiles out, ~750 bombs, ~150 mines. Anchors now die
   far less than before (0-4 an hour on SVS settings vs 7), and bot-only
   rounds are rarer (0-1 an hour vs 2-6 on the same seeds).
+- **Attaching only to a living teammate** (owner, 2026-12-16 log: anchors
+  sat in the middle while their last rushers died): Marvin's
+  `SetAttachTarget` could pick a dead teammate still lying in the base (the
+  anchor's rule: nearest our tile) or the bot itself (the fallback).
+  Candidates must be alive, or just killed with lag attaching on, and never
+  ourselves; with none, no press.
+- **Last stand on the warp-in tile** (owner, 2026-12-16): pushed back onto
+  its own warp-in (safe) tile, wanting to back off further, the anchor
+  holds still there and fires, so teammates can attach there and break
+  out; it leaves when Marvin's rule says go forward. The one exception to
+  "never sit still".
+- **Faster through the base** (owner, 2026-12-16: "very slow to traverse
+  the base ... more nimble"; bdl finals replay: rushers travel ~15 tiles/s
+  with no enemy near, ours did ~7): (1) path points the path goes on from
+  are passed at speed (`arrive_through`: full speed straight on, 45% at a
+  right angle), only the end is arrived at (Marvin brakes to a stop at
+  every point); (2) thrust while finishing a turn once within ~35 degrees
+  (`THRUST_CONE`; Marvin waits until lined up); (3) wall feelers off to
+  the side push sideways, only the straight-ahead one brakes (Marvin's
+  corridor side walls braked ships hard); (4) the afterburner (never used
+  by Marvin) while thrusting with half energy or more and no enemy within
+  40 tiles, and while the anchor backs off. Measured (`replay_stats`,
+  league settings): free travel ~8-9 tiles/s (fastest tenth ~15) vs ~7
+  (13) before; league 14.7 (21.7).
 - **Builder defaults** (owner, 2026-12-16): 5 v 5, the owner and four
   bots on team 0, five on team 1; Terrier anchors, Spider rushers.
 - **Warp home** (Marvin `DevaWarpNode`): a bot out of the middle with no

@@ -24,7 +24,10 @@ impl BehaviorNode for AttachNode {
         };
         if me.frequency <= 1 && both_in && in_center(ctx, me.position) && !me.is_respawning() {
             self.0.borrow_mut().attach_wanted = true;
-            let target = attach_target(ctx, &self.0.borrow());
+            let Some(target) = attach_target(ctx, &self.0.borrow()) else {
+                // Nobody we can attach to: wait in the middle.
+                return Failure;
+            };
             let tick = ctx.tick();
             // Marvin's `Attach()` fills the energy as it presses F7; the
             // runner does that before the next tick's press (the game
@@ -64,13 +67,29 @@ impl BehaviorNode for AttachNode {
 /// nearer our tile than any teammate, or a teammate nearer theirs than
 /// any enemy, or we're the anchor, the teammate nearest our tile; else
 /// the teammate in the base (alive or not) nearest the enemy who is
-/// nearest our tile. With no route, the first of our team.
-pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
-    let Some(me) = ctx.self_player() else {
-        return 0;
+/// nearest our tile. With no route, the first of our team. Only a
+/// teammate who can be attached to counts: alive (or just killed, with
+/// lag attaching on), never ourselves (owner, 2026-12-16: anchors tried a
+/// dead rusher while the living ones died; bots "attached to" themselves).
+/// `None`: nobody to attach to.
+pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> Option<u16> {
+    let me = ctx.self_player()?;
+    let lag_on = super::lag_attaching(ctx.bb);
+    let attachable = |ctx: &ExecuteContext, id: u16| {
+        id != me.id
+            && ctx.player(id).is_some_and(|p| {
+                p.frequency == me.frequency
+                    && (!p.is_respawning()
+                        || (lag_on
+                            && ctx
+                                .world
+                                .players
+                                .get(id as usize)
+                                .is_some_and(sim::attach::lag_attachable)))
+            })
     };
     let Some(r) = route(ctx) else {
-        return s.team.first().copied().unwrap_or(s.selected);
+        return s.team.iter().copied().find(|&id| attachable(ctx, id));
     };
     let g = super::graph(ctx);
     let first = r.points[0];
@@ -78,8 +97,9 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
     let enemy_guard = s.enemy_tile.unwrap_or(v2(0.0, 0.0));
     let in_base = |p: Vector2f| g.regions.is_connected((p.x, p.y), (first.x, first.y));
     // With no candidate Marvin keeps the player selected before.
-    let mut best_team_to_team = (f32::MAX, s.selected);
-    let mut best_team_to_enemy = (f32::MAX, s.selected);
+    let kept = attachable(ctx, s.selected).then_some(s.selected);
+    let mut best_team_to_team = (f32::MAX, kept);
+    let mut best_team_to_enemy = (f32::MAX, kept);
     let mut best_enemy_to_team = (f32::MAX, v2(0.0, 0.0));
     let mut best_enemy_to_enemy = f32::MAX;
     let players: Vec<_> = ctx
@@ -93,11 +113,14 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
         let to_team = r.path_distance(&g.regions, p.position, team_guard);
         let to_enemy = r.path_distance(&g.regions, p.position, enemy_guard);
         if p.frequency == me.frequency {
+            if !attachable(ctx, p.id) {
+                continue;
+            }
             if to_team < best_team_to_team.0 {
-                best_team_to_team = (to_team, p.id);
+                best_team_to_team = (to_team, Some(p.id));
             }
             if to_enemy < best_team_to_enemy.0 {
-                best_team_to_enemy = (to_enemy, p.id);
+                best_team_to_enemy = (to_enemy, Some(p.id));
             }
         } else {
             if to_team < best_enemy_to_team.0 {
@@ -113,7 +136,7 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
     if team_leak || enemy_leak || super::is_anchor(ctx) {
         return best_team_to_team.1;
     }
-    let mut selected = s.selected;
+    let mut selected = kept;
     let mut closest = f32::MAX;
     for &id in &s.team {
         let Some(p) = ctx.player(id) else {
@@ -121,18 +144,11 @@ pub fn attach_target(ctx: &mut ExecuteContext, s: &State) -> u16 {
         };
         // Marvin's "lag attaching" (to a teammate just killed), when on
         // (`!lagattach`); as the game allows it (0.7 s after a death).
-        let alive = !p.is_respawning();
-        let lag = super::lag_attaching(ctx.bb)
-            && ctx
-                .world
-                .players
-                .get(id as usize)
-                .is_some_and(sim::attach::lag_attachable);
-        if in_base(p.position) && (alive || lag) {
+        if in_base(p.position) && attachable(ctx, id) {
             let d = r.path_distance(&g.regions, p.position, best_enemy_to_team.1);
             if d < closest {
                 closest = d;
-                selected = id;
+                selected = Some(id);
             }
         }
     }
@@ -264,6 +280,44 @@ mod tests {
         let mut b = Bot::new(ROLE_RUSHER);
         run(&w, &mut b, 0);
         assert_eq!(b.bot.input.attach, Some(1));
+    }
+
+    #[test]
+    fn anchor_attaches_to_a_living_rusher_not_a_dead_one() {
+        // Owner, 2026-12-16: anchors sat in the middle while their last
+        // rushers died. The rusher nearest our tile (1) is dead (long past
+        // lag attaching); 2, further in, is alive: attach to 2.
+        let mut w = world(&[
+            (Terrier, 0, MID),
+            (Spider, 0, (108, 111)),
+            (Spider, 0, (135, 111)),
+            (Warbird, 1, (148, 140)),
+        ]);
+        let arena = w.arena;
+        w.players[1].kill(&arena);
+        w.players[1].explosion_ticks = 0;
+        let mut b = Bot::new(ROLE_ANCHOR);
+        run(&w, &mut b, 0);
+        assert_eq!(b.bot.input.attach, Some(2));
+    }
+
+    #[test]
+    fn never_attaches_to_itself() {
+        // No teammate alive in the base: no press at all, never ourselves.
+        let mut w = world(&[
+            (Terrier, 0, MID),
+            (Spider, 0, (108, 111)),
+            (Warbird, 1, (148, 140)),
+        ]);
+        let arena = w.arena;
+        w.players[1].kill(&arena);
+        w.players[1].explosion_ticks = 0;
+        for role in [ROLE_ANCHOR, ROLE_RUSHER] {
+            let mut b = Bot::new(role);
+            b.state.borrow_mut().selected = 0;
+            run(&w, &mut b, 0);
+            assert_ne!(b.bot.input.attach, Some(0), "role {role}");
+        }
     }
 
     #[test]

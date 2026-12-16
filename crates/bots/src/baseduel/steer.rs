@@ -19,6 +19,11 @@ pub enum Override {
     Reverse,
 }
 
+/// Through a right-angle corner, the speed kept (fraction of top speed).
+pub const CORNER_SPEED: f32 = 0.45;
+/// Thrust while still turning once within about 35 degrees (cosine).
+pub const THRUST_CONE: f32 = 0.82;
+
 /// The bot's ship as Marvin's steering reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MMe {
@@ -86,6 +91,23 @@ impl MSteer {
         self.delta += desired - me.velocity;
     }
 
+    /// `Arrive` at a path point that isn't the path's end (owner,
+    /// 2026-12-16: bots crawled through the base; Marvin brakes to a stop
+    /// at every point): brake only enough to take the turn to `next`,
+    /// arriving with a speed that is the full speed when the path runs
+    /// straight on and [`CORNER_SPEED`] of it at a right angle or worse.
+    pub fn arrive_through(&mut self, me: &MMe, target: Vector2f, next: Vector2f) {
+        let max_speed = me.max_speed + 1.0;
+        let to_target = target - me.position;
+        let distance = to_target.length();
+        let turn = normalize(to_target).dot(normalize(next - target));
+        let carry = me.max_speed * ((1.0 + turn) / 2.0).clamp(CORNER_SPEED, 1.0);
+        let closing = (carry * carry + 2.0 * me.thrust * distance)
+            .sqrt()
+            .min(max_speed);
+        self.delta += normalize(to_target) * closing - me.velocity;
+    }
+
     pub fn face(&mut self, me: &MMe, target: Vector2f) {
         let to_target = target - me.position;
         let have = self.rotation.unwrap_or(0.0);
@@ -111,8 +133,9 @@ impl MSteer {
         let look_ahead = max_look_ahead * (speed / me.max_speed);
         let mut force = v2(0.0, 0.0);
         let mut count = 0;
+        let mut brake = v2(0.0, 0.0);
         let vdir = normalize(me.velocity);
-        for f in feelers {
+        for (i, f) in feelers.into_iter().enumerate() {
             let intensity = f.dot(vdir);
             let check = look_ahead * intensity;
             let r = solid_ray(map, me.position, normalize(f), check);
@@ -123,13 +146,23 @@ impl MSteer {
             if r.hit && r.distance <= check {
                 let mult = ((check - r.distance) / check) * 1.5;
                 let nf = normalize(f);
-                force += nf * (-nf.dot(feelers[0])) * mult * me.max_speed;
-                count += 1;
+                let push = nf * (-nf.dot(feelers[0])) * mult * me.max_speed;
+                if i == 0 {
+                    // A wall straight ahead brakes, at full strength.
+                    brake = push;
+                } else {
+                    // Walls off to the side push us sideways, not back
+                    // (owner, 2026-12-16: corridor side walls braked ships
+                    // to a crawl).
+                    force += push - vdir * push.dot(vdir);
+                    count += 1;
+                }
             }
         }
         if count > 0 {
             self.delta += force * (1.0 / count as f32);
         }
+        self.delta += brake;
     }
 
     /// `Steer(dt, override)`: the keys for this tick.
@@ -171,7 +204,9 @@ impl MSteer {
             return input;
         }
         let can_face = abs < max_turn * 2.0 || abs <= deadzone;
-        if !can_face {
+        // Thrust while finishing a turn (owner, 2026-12-16: "more nimble");
+        // Marvin waits until lined up.
+        if !can_face && abs.cos() < THRUST_CONE {
             return input;
         }
         if heading.dot(desired) < 0.0 {
@@ -233,6 +268,36 @@ mod tests {
     }
 
     #[test]
+    fn carries_speed_through_path_points() {
+        // Owner, 2026-12-16: bots crawl through the base (league rushers
+        // travel ~15 tiles/s, ours ~7): Marvin brakes to a stop at every
+        // path point. 2 tiles short of a point the path runs straight on
+        // from: full speed.
+        let m = me(v2(1.0, 0.0));
+        let mut s = MSteer::default();
+        s.arrive_through(&m, v2(52.0, 50.0), v2(80.0, 50.0));
+        assert!(s.delta.x > 20.0, "straight on: {:?}", s.delta);
+        // A right-angle corner: slower, but not a stop (Marvin's arrive
+        // would ask sqrt(2 * 10 * 2) ~ 6.3).
+        let mut s = MSteer::default();
+        s.arrive_through(&m, v2(52.0, 50.0), v2(52.0, 80.0));
+        assert!(s.delta.x > 8.0 && s.delta.x < 20.0, "corner: {:?}", s.delta);
+    }
+
+    #[test]
+    fn thrusts_while_finishing_a_turn() {
+        // About 25 degrees off: Marvin waits until lined up; ours thrusts
+        // while it turns.
+        let m = me(v2(1.0, 0.0));
+        let s = MSteer {
+            delta: v2(10.0, 4.7),
+            rotation: None,
+        };
+        let i = s.steer(&m, 0.01, Override::None);
+        assert!(i.forward && (i.left || i.right), "{i:?}");
+    }
+
+    #[test]
     fn steer_reverses_when_target_behind() {
         let m = me(v2(1.0, 0.0));
         let s = MSteer {
@@ -252,7 +317,7 @@ mod tests {
         };
         let i = s.steer(&m, 0.01, Override::Forward);
         assert!(i.left || i.right);
-        assert!(!i.forward && !i.backward, "can't face it this tick");
+        assert!(!i.forward && !i.backward, "facing away: no thrust yet");
     }
 
     #[test]
@@ -300,6 +365,31 @@ mod tests {
         let mut s = MSteer::default();
         s.avoid_walls(&m, ZMap::new(&t), 35.0);
         assert!(s.delta.x < 0.0, "{:?}", s.delta);
+    }
+
+    #[test]
+    fn corridor_side_walls_do_not_brake() {
+        // Flying fast down a 4-tile corridor (as on bdeg): the side walls
+        // used to brake the ship (owner, 2026-12-16: bots crawl through the
+        // base); only a wall ahead should push.
+        let mut t = TileMap::empty();
+        for x in 0..200 {
+            t.set(x, 48, 1);
+            t.set(x, 53, 1);
+        }
+        let mut m = me(v2(1.0, 0.0));
+        m.position = v2(50.5, 50.5);
+        m.velocity = v2(18.0, 0.0);
+        let mut s = MSteer::default();
+        s.avoid_walls(&m, ZMap::new(&t), 35.0);
+        assert!(s.delta.x > -0.5, "braked by side walls: {:?}", s.delta);
+        // A wall straight ahead still pushes back.
+        for y in 0..100 {
+            t.set(60, y, 1);
+        }
+        let mut s = MSteer::default();
+        s.avoid_walls(&m, ZMap::new(&t), 35.0);
+        assert!(s.delta.x < -1.0, "wall ahead: {:?}", s.delta);
     }
 
     #[test]

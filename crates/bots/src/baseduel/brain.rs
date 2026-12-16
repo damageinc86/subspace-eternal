@@ -86,7 +86,11 @@ impl BaseDuelBrain {
             self.was_alive = true;
             self.state.borrow_mut().path.clear();
         }
-        self.state.borrow_mut().steer.reset();
+        {
+            let mut s = self.state.borrow_mut();
+            s.steer.reset();
+            s.holding_tile = false;
+        }
         let duel = cache.duel;
         let mut ctx = ExecuteContext {
             bb: &mut self.bb,
@@ -125,6 +129,7 @@ impl BaseDuelBrain {
             // that way as soon as it is roughly lined up.
             let anchor = self.bb.value::<i32>(ROLE_KEY) == Some(super::ROLE_ANCHOR);
             if anchor
+                && !s.holding_tile
                 && m.velocity.length() < super::movement::STILL_SPEED
                 && s.steer.delta.length_sq() > 0.0
             {
@@ -150,6 +155,18 @@ impl BaseDuelBrain {
                 }
             }
             s.face_enemy = None;
+            let energy = {
+                let sh = &p.ship;
+                sh.energy as f32 / sh.max_energy.max(1) as f32
+            };
+            if afterburner_wanted(
+                keys.forward || keys.backward,
+                energy,
+                nearest_enemy(world, me),
+                anchor && s.ov == Override::Reverse,
+            ) {
+                input.afterburner = true;
+            }
             s.ov = Override::None;
             input.forward |= keys.forward;
             input.backward |= keys.backward;
@@ -188,6 +205,49 @@ pub fn unstick_keys(heading: Vector2f, way: Vector2f) -> Input {
         keys.backward = true;
     }
     keys
+}
+
+/// The afterburner (not in Marvin): on while thrusting with at least
+/// [`AFTERBURNER_ENERGY`] of full energy and no enemy within
+/// [`AFTERBURNER_CLEAR`] tiles (bdl finals replay: league players burn
+/// when the way is clear), or while the anchor backs off (owner,
+/// 2026-12-16: retreat "as quickly as possible").
+pub fn afterburner_wanted(
+    thrusting: bool,
+    energy: f32,
+    nearest_enemy: f32,
+    anchor_backing: bool,
+) -> bool {
+    thrusting
+        && energy >= AFTERBURNER_ENERGY
+        && (nearest_enemy > AFTERBURNER_CLEAR || anchor_backing)
+}
+
+pub const AFTERBURNER_ENERGY: f32 = 0.5;
+pub const AFTERBURNER_CLEAR: f32 = 40.0;
+
+/// Straight-line distance (tiles) from player `me` to the nearest living
+/// enemy duelist (`f32::MAX` with none).
+fn nearest_enemy(world: &World, me: u16) -> f32 {
+    let Some(p) = world.players.get(me as usize) else {
+        return f32::MAX;
+    };
+    world
+        .players
+        .iter()
+        .filter(|q| {
+            !q.left
+                && q.in_game
+                && !q.spectating
+                && !q.is_dead()
+                && q.frequency != p.frequency
+                && q.frequency <= 1
+        })
+        .map(|q| {
+            ((q.ship.x - p.ship.x) as f32).hypot((q.ship.y - p.ship.y) as f32)
+                / sim::UNITS_PER_TILE as f32
+        })
+        .fold(f32::MAX, f32::min)
 }
 
 /// League anchors back off facing the enemy rather than turning round
@@ -344,6 +404,24 @@ mod tests {
     }
 
     #[test]
+    fn afterburner_on_the_way_and_when_the_anchor_backs_off() {
+        // League players burn when the way is clear (bdl finals replay:
+        // the fastest tenth of rusher travel is at afterburner speed).
+        assert!(afterburner_wanted(true, 0.9, 60.0, false), "clear way");
+        assert!(!afterburner_wanted(true, 0.9, 20.0, false), "enemy near");
+        assert!(
+            !afterburner_wanted(false, 0.9, 60.0, false),
+            "not thrusting"
+        );
+        assert!(!afterburner_wanted(true, 0.3, 60.0, false), "low energy");
+        // Owner, 2026-12-16: the anchor retreats as quickly as possible.
+        assert!(
+            afterburner_wanted(true, 0.9, 10.0, true),
+            "anchor backing off"
+        );
+    }
+
+    #[test]
     fn anchor_backs_away_nose_to_the_enemy() {
         use crate::zero::math::v2;
         // Enemy to the right, backing off to the left, facing it: reverse.
@@ -422,37 +500,38 @@ mod tests {
     }
 
     #[test]
-    fn anchor_never_sits_still() {
-        // Our anchor on its own warp-in tile (made safe), an enemy close:
-        // Marvin parks there; ours keeps moving.
+    fn anchor_holds_its_own_safe_tile_when_pushed_back() {
+        // Owner, 2026-12-16: pushed back to its warp-in (safe) tile, the
+        // anchor stays on it so teammates can attach there and break out,
+        // until it is safe to push out again.
         let mut w = world(&[(Terrier, 0, (106, 111)), (Warbird, 1, (125, 111))]);
         w.map.set(106, 111, sim::map::TILE_SAFE);
         let mut cache = MapCache::default();
         cache.duel = playing();
         let mut bot = BaseDuelBrain::new(ROLE_ANCHOR, Skill::Normal);
         let mut rng = VieRng::new(1);
-        let mut still = 0;
-        let mut longest = 0;
-        // The anchor now bombs what it sees; keep the enemy alive so the
-        // test stays about sitting still with an enemy near.
+        // Keep the enemy alive: the test is about where the anchor stays.
         w.arena.weapons.bomb_damage_level = 0;
         w.arena.weapons.bullet_damage_level = 0;
         w.arena.weapons.bullet_damage_upgrade = 0;
-        for _ in 0..1000 {
+        let home = crate::zero::math::v2(106.5, 111.5);
+        let mut furthest = 0.0f32;
+        for t in 0..1000 {
             let i = bot.think(&w, 0, &mut cache, &mut rng);
             w.step(&[i, Input::NONE]);
-            assert!(!w.players[1].is_dead(), "enemy killed");
-            if MMe::read(&w, 0).unwrap().velocity.length() < STILL {
-                still += 1;
-                longest = longest.max(still);
-            } else {
-                still = 0;
+            if t > 100 {
+                furthest = furthest.max(MMe::read(&w, 0).unwrap().position.distance(home));
             }
         }
-        assert!(longest < 100, "still for {longest} ticks");
-        // And it stays back near its own tile, never creeping at the enemy.
+        assert!(furthest < 1.5, "left its tile: {furthest}");
+        // The enemy gone far back: push out again.
+        place(&mut w, 1, (148, 148));
+        for _ in 0..300 {
+            let i = bot.think(&w, 0, &mut cache, &mut rng);
+            w.step(&[i, Input::NONE]);
+        }
         let x = MMe::read(&w, 0).unwrap().position.x;
-        assert!(x < 116.0, "crept forward to {x}");
+        assert!(x > 112.0, "stayed home with the way clear: {x}");
     }
 
     /// Longest run of nearly still ticks for anchor 0 with an enemy at

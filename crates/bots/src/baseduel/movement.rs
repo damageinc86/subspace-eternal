@@ -57,8 +57,16 @@ impl BehaviorNode for FollowPathNode {
         if path.len() == 1 && path[0].distance_sq(m.position) < 2.0 * 2.0 {
             path.clear();
         }
+        // Keep speed through points the path goes on from; stop only at
+        // its end (owner, 2026-12-16: faster through the base).
+        let next = path.get(1).copied();
         s.path = path;
-        move_to(&mut s.steer, &m, current, 0.0, v2(0.0, 0.0));
+        match next {
+            Some(next) if current.distance(m.position) > 0.5 => {
+                s.steer.arrive_through(&m, current, next)
+            }
+            _ => move_to(&mut s.steer, &m, current, 0.0, v2(0.0, 0.0)),
+        }
         Success
     }
 }
@@ -250,6 +258,23 @@ impl BehaviorNode for AnchorBasePathNode {
             s.still_ticks = 0;
         }
         let safe = on_safe(ctx, m.position);
+        // Last stand (owner, 2026-12-16): pushed back onto our own warp-in
+        // (safe) tile, hold still on it so teammates can attach there and
+        // break out, until Marvin's rule says it is safe to go forward.
+        let home = s.own_tile.map(|t| v2(t.x.floor() + 0.5, t.y.floor() + 0.5));
+        if safe
+            && ov == Override::Reverse
+            && home.is_some_and(|h| h.distance(m.position) < HOME_HOLD_RADIUS)
+        {
+            let h = home.unwrap_or(m.position);
+            s.path.clear();
+            s.holding_tile = true;
+            s.still_ticks = 0;
+            move_to(&mut s.steer, &m, h, 0.0, v2(0.0, 0.0));
+            ctx.bot.input.bullet = true;
+            s.ov = ov;
+            return Success;
+        }
         let backing_nowhere = ov == Override::Reverse && desired.distance(m.position) < 2.0;
         if (safe || backing_nowhere || s.still_ticks >= STILL_TICKS) && bot_node < base.points.len()
         {
@@ -267,6 +292,8 @@ impl BehaviorNode for AnchorBasePathNode {
 
 /// Marvin's anchor distance (tiles along the route).
 pub const ANCHOR_DISTANCE: f32 = 45.0;
+/// The anchor holds its own warp-in tile when within this (tiles) of it.
+pub const HOME_HOLD_RADIUS: f32 = 1.5;
 /// Slower than this (tiles/s) counts as sitting still.
 pub const STILL_SPEED: f32 = 2.0;
 /// Sitting still this long (ticks) makes the anchor move on.

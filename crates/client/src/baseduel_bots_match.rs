@@ -64,6 +64,20 @@ pub fn league_settings(world: &mut World) {
         s.weapons.initial_bombs = s.weapons.initial_bombs.max(1);
         s.weapons.max_bombs = s.weapons.max_bombs.max(3);
     }
+    // Flying (replay settings): speed, thrust, turning, cheap afterburners.
+    for (kind, speed, max_speed, thrust, max_thrust, rot, max_rot) in [
+        (ShipKind::Spider, 3000, 3500, 24, 31, 325, 360),
+        (ShipKind::Terrier, 2950, 3400, 30, 31, 280, 300),
+    ] {
+        let s = &mut world.ships[kind as usize];
+        s.initial_speed = speed;
+        s.maximum_speed = max_speed;
+        s.initial_thrust = thrust;
+        s.maximum_thrust = max_thrust;
+        s.initial_rotation = rot;
+        s.maximum_rotation = max_rot;
+        s.afterburner_energy = 1;
+    }
     let t = &mut world.ships[ShipKind::Terrier as usize];
     t.weapons.bullet_speed = 3200;
     t.weapons.bomb_bounce_count = 3;
@@ -291,10 +305,16 @@ mod tests {
                 }
             }
             for p in w.players.iter().filter(|p| !p.left && !p.is_dead()) {
-                if b.brain(p.id).and_then(|br| br.duel.as_ref()).is_none() {
+                let Some(d) = b.brain(p.id).and_then(|br| br.duel.as_ref()) else {
+                    continue;
+                };
+                // The anchor's last stand on its own warp-in tile is meant.
+                let holding = d.state.borrow().holding_tile;
+                let tile = (p.ship.x / 16000, p.ship.y / 16000);
+                if holding {
+                    sat.insert(p.id, (tile, t));
                     continue;
                 }
-                let tile = (p.ship.x / 16000, p.ship.y / 16000);
                 let e = sat.entry(p.id).or_insert((tile, t));
                 if (e.0 .0 - tile.0).abs() > 1 || (e.0 .1 - tile.1).abs() > 1 {
                     *e = (tile, t);
@@ -387,6 +407,7 @@ mod tests {
         let mut rusher_enemy = vec![];
         let mut rusher_mate = vec![];
         let mut rusher_rusher = vec![];
+        let (mut r_free, mut r_fight, mut a_free, mut a_fight) = (vec![], vec![], vec![], vec![]);
         let (mut kills, mut anchor_deaths) = (0, 0);
         LEAGUE.with(|l| l.set(std::env::var("BD_LEAGUE").is_ok()));
         if let Some(seed) = std::env::var("BD_SEED").ok().and_then(|v| v.parse().ok()) {
@@ -491,9 +512,17 @@ mod tests {
                     .filter(|o| o.frequency == q.frequency && o.id != q.id)
                     .map(|o| d(&o))
                     .fold(f64::MAX, f64::min);
-                if role(q.id) == Some(1) {
+                let v = (q.ship.vx as f64).hypot(q.ship.vy as f64) / 160.0;
+                let anchor = role(q.id) == Some(1);
+                match (anchor, enemy > 40.0) {
+                    (true, true) => a_free.push(v),
+                    (true, false) => a_fight.push(v),
+                    (false, true) => r_free.push(v),
+                    (false, false) => r_fight.push(v),
+                }
+                if anchor {
                     a_n += 1;
-                    let speed = (q.ship.vx as f64).hypot(q.ship.vy as f64) / 160.0;
+                    let speed = v;
                     if speed < 2.0 {
                         a_still += 1;
                     }
@@ -534,6 +563,7 @@ mod tests {
              rusher→enemy median {:.1} p10 {:.1} (league 18-19, p10 8-9)\n\
              rusher→mate median {:.1} (league 5.4); →nearest rusher {:.1}\n\
              reappear→attach median {:.2}s p90 {:.2}s n {} (league 0.64s, p90 1.58s)\n\
+             speed (tiles/s) rusher free {:.1}/p90 {:.1} fight {:.1} (league 14.7/21.7, 10.9); anchor free {:.1}/p90 {:.1} fight {:.1} (league 11.9/19.3, 9.9)\n\
              anchor fires {:?}\nrusher fires {:?}",
             LEAGUE.with(|l| l.get()),
             kills,
@@ -550,6 +580,12 @@ mod tests {
             pct(&mut attach_after, 0.5),
             pct(&mut attach_after, 0.9),
             attach_after.len(),
+            pct(&mut r_free, 0.5),
+            pct(&mut r_free, 0.9),
+            pct(&mut r_fight, 0.5),
+            pct(&mut a_free, 0.5),
+            pct(&mut a_free, 0.9),
+            pct(&mut a_fight, 0.5),
             a_fire,
             r_fire,
         );
