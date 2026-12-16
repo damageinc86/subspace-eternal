@@ -704,6 +704,60 @@ pub fn project_bomb(
     None
 }
 
+/// Where a bullet fired now from `(x, y)` with ship velocity `(vx, vy)` and
+/// facing `direction` would first strike something, for bots to look
+/// ahead (a bouncing bullet when `bouncing`, else a plain one that stops
+/// at the first wall): the bullet `spawn` would make, flown tick by tick
+/// with the same wall reactions. `hit` is asked at each position (units).
+/// Returns that position and the tick, or `None` if it stops first. A
+/// look-ahead only: nothing in the game changes.
+#[allow(clippy::too_many_arguments)]
+pub fn project_bullet(
+    map: &TileMap,
+    s: &ShipSettings,
+    arena: &ArenaSettings,
+    frequency: u16,
+    (x, y): (i64, i64),
+    (vx, vy): (i64, i64),
+    direction: u32,
+    bouncing: bool,
+    mut hit: impl FnMut(i64, i64) -> bool,
+) -> Option<(i64, i64, u32)> {
+    let b = BulletWeapon {
+        level: 0,
+        multi: false,
+        link: None,
+    };
+    let kind = if bouncing {
+        WeaponKind::BouncingBullet(b)
+    } else {
+        WeaponKind::Bullet(b)
+    };
+    let heading = direction as i64 * 9 * ANGLE_PER_DEGREE;
+    let mut w = make(
+        u16::MAX,
+        frequency,
+        s,
+        arena,
+        x / UNITS_PER_PIXEL * UNITS_PER_PIXEL,
+        y / UNITS_PER_PIXEL * UNITS_PER_PIXEL,
+        vx,
+        vy,
+        heading,
+        kind,
+    );
+    for t in 1..=w.remaining_ticks {
+        match integrate(map, &mut w, 0) {
+            Outcome::Continue => {}
+            _ => return None,
+        }
+        if hit(w.x, w.y) {
+            return Some((w.x, w.y, t));
+        }
+    }
+    None
+}
+
 /// `speed` along `angle`.
 #[allow(clippy::too_many_arguments)]
 fn make(
@@ -1374,6 +1428,31 @@ mod projection_tests {
     use crate::settings::ShipKind;
     use crate::ship::Input;
     use crate::world::{Event, World};
+
+    #[test]
+    fn project_bullet_bounces_off_wall() {
+        let mut map = TileMap::empty();
+        for y in 490..540 {
+            map.set(520, y, 1);
+        }
+        let mut w = World::new(map);
+        w.add_player(ShipKind::Warbird, 0);
+        w.step(&[Input::NONE]);
+        let s = w.ships[ShipKind::Warbird.index()];
+        let start = (510 * UNITS_PER_TILE, 515 * UNITS_PER_TILE);
+        let behind = |x: i64, _y: i64| x < 506 * UNITS_PER_TILE;
+        // Facing straight right (direction 10 of 40).
+        let bounced = project_bullet(&w.map, &s, &w.arena, 0, start, (0, 0), 10, true, behind);
+        assert!(
+            bounced.is_some(),
+            "a bouncing bullet comes back past the ship"
+        );
+        let plain = project_bullet(&w.map, &s, &w.arena, 0, start, (0, 0), 10, false, behind);
+        assert_eq!(plain, None, "a plain one stops at the wall");
+        let ahead = |x: i64, _y: i64| x > 515 * UNITS_PER_TILE;
+        let hit = project_bullet(&w.map, &s, &w.arena, 0, start, (0, 0), 10, false, ahead);
+        assert!(hit.is_some_and(|(x, _, t)| x > 515 * UNITS_PER_TILE && t > 0));
+    }
 
     #[test]
     fn project_bomb_matches_the_real_bounce_and_explosion() {

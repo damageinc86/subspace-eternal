@@ -6,6 +6,7 @@
 
 pub mod attach;
 pub mod brain;
+pub mod combat;
 pub mod route;
 pub mod target;
 pub mod team;
