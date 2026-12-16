@@ -448,6 +448,7 @@ mod tests {
             kind: ModeKind::BaseDuel(rules()),
             details: vec![],
             graphics: None,
+            extended: vec![],
         })
     }
 

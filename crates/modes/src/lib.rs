@@ -154,6 +154,66 @@ pub fn set_details(text: &str, lines: &[String]) -> String {
     out
 }
 
+/// `text` with the `graphic` lines for `map` (None: the unkeyed set)
+/// replaced by `set`, written before `[Details]`; other lines stay.
+pub fn set_extended(
+    text: &str,
+    map: Option<&str>,
+    set: &[(baseduel::GraphicSlot, String)],
+) -> String {
+    let mut head = Vec::new();
+    let mut tail = Vec::new();
+    let mut in_details = false;
+    for line in text.lines() {
+        if !in_details && is_details(line) {
+            in_details = true;
+        }
+        if in_details {
+            tail.push(line.to_owned());
+            continue;
+        }
+        let ours = graphic_key(line).is_some_and(|(_, m)| match (m, map) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        });
+        if !ours {
+            head.push(line.to_owned());
+        }
+    }
+    while head.last().is_some_and(|l| l.trim().is_empty()) {
+        head.pop();
+    }
+    for (slot, picture) in set {
+        head.push(match map {
+            Some(m) => format!("graphic {} on {m} = {picture}", slot.id()),
+            None => format!("graphic {} = {picture}", slot.id()),
+        });
+    }
+    let mut out = head.join("\n");
+    out.push('\n');
+    if !tail.is_empty() {
+        out.push('\n');
+        out.push_str(&tail.join("\n"));
+        out.push('\n');
+    }
+    out
+}
+
+/// A `graphic <slot>[ on <map>] = ...` line's slot text and map.
+fn graphic_key(line: &str) -> Option<(String, Option<String>)> {
+    let t = line.trim();
+    if t.starts_with(';') {
+        return None;
+    }
+    let (key, _) = t.split_once('=')?;
+    let rest = key.trim().strip_prefix("graphic ")?;
+    Some(match rest.split_once(" on ") {
+        Some((slot, map)) => (slot.trim().to_owned(), Some(map.trim().to_owned())),
+        None => (rest.trim().to_owned(), None),
+    })
+}
+
 /// A game mode file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mode {
@@ -164,6 +224,19 @@ pub struct Mode {
     /// The picture pack (library name) whose screen pictures the rules
     /// switch on and off (`graphics = NAME`).
     pub graphics: Option<String>,
+    /// Extended graphics assigned in the Arena Extended graphics editor
+    /// (`graphic <slot> [on <maps folder>/<map>] = <folder>/<file>`).
+    pub extended: Vec<ExtendedGraphic>,
+}
+
+/// One extended graphic: which event, which map (None: a Base Duel mode's
+/// own map, or every map), which picture (relative to `extended
+/// graphics\`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendedGraphic {
+    pub slot: baseduel::GraphicSlot,
+    pub map: Option<String>,
+    pub picture: String,
 }
 
 impl Mode {
@@ -174,7 +247,22 @@ impl Mode {
             kind: ModeKind::None,
             details: Vec::new(),
             graphics: None,
+            extended: Vec::new(),
         }
+    }
+
+    /// The graphics for an arena on map `map_key` (`bd/bdeg.lvl`): a Base
+    /// Duel mode's own set, or the set saved for that map.
+    pub fn graphics_for(&self, map_key: &str) -> Vec<(baseduel::GraphicSlot, String)> {
+        let base_duel = matches!(self.kind, ModeKind::BaseDuel(_));
+        self.extended
+            .iter()
+            .filter(|g| match &g.map {
+                None => base_duel,
+                Some(m) => !base_duel && m.eq_ignore_ascii_case(map_key),
+            })
+            .map(|g| (g.slot, g.picture.clone()))
+            .collect()
     }
 
     /// The lines "Game mode details" shows.
@@ -209,6 +297,7 @@ pub fn parse(text: &str) -> Result<Mode, String> {
     let mut bd_map = None;
     let mut bd_size = None;
     let mut bd_check = None;
+    let mut extended = Vec::new();
     let mut bd_map_folder = None;
     let mut bd_settings_folder = None;
     let mut bd_settings = None;
@@ -239,6 +328,16 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                 .parse::<u32>()
                 .map_err(|_| err(&format!("{key} must be a whole number of seconds")))
         };
+        if let Some((slot, map)) = graphic_key(line) {
+            let slot = baseduel::GraphicSlot::from_id(&slot)
+                .ok_or_else(|| err(&format!("unknown graphics event \"{slot}\"")))?;
+            extended.push(ExtendedGraphic {
+                slot,
+                map,
+                picture: value.to_owned(),
+            });
+            continue;
+        }
         match key.as_str() {
             "name" => name = Some(value.to_owned()),
             "graphics" => graphics = (!value.is_empty()).then(|| value.to_ascii_lowercase()),
@@ -339,12 +438,74 @@ pub fn parse(text: &str) -> Result<Mode, String> {
         kind,
         details,
         graphics,
+        extended,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphic_lines_round_trip() {
+        use baseduel::GraphicSlot::*;
+        let text = "name = BD\nkind = turf\ngraphic warp-in = deva/warp.png\ngraphic round-result on bd/bdeg.lvl = gold/win.png\n\n[Details]\nOne line.\n";
+        let m = parse(text).unwrap();
+        assert_eq!(
+            m.extended,
+            vec![
+                ExtendedGraphic {
+                    slot: WarpIn,
+                    map: None,
+                    picture: "deva/warp.png".into()
+                },
+                ExtendedGraphic {
+                    slot: RoundResult,
+                    map: Some("bd/bdeg.lvl".into()),
+                    picture: "gold/win.png".into()
+                },
+            ]
+        );
+        assert_eq!(
+            m.graphics_for("BD/BDEG.LVL"),
+            vec![(RoundResult, "gold/win.png".to_owned())]
+        );
+        let changed = set_extended(
+            text,
+            None,
+            &[(MatchStartCountdown, "red/red.digits.png".into())],
+        );
+        let m2 = parse(&changed).unwrap();
+        assert_eq!(m2.extended.len(), 2);
+        assert!(changed.contains("graphic match-start-countdown = red/red.digits.png"));
+        assert!(
+            !changed.contains("deva/warp.png"),
+            "the unkeyed set replaced"
+        );
+        assert!(changed.contains("graphic round-result on bd/bdeg.lvl = gold/win.png"));
+        assert!(
+            changed.trim_end().ends_with("One line."),
+            "[Details] kept: {changed}"
+        );
+        assert_eq!(m2.details, vec!["One line.".to_owned()]);
+        // Base Duel takes the unkeyed set.
+        let bd = parse(&set_extended(
+            &baseduel::mode_text("BD", &baseduel::BaseDuelRules::default()),
+            None,
+            &[(WarpIn, "deva/warp.png".into())],
+        ))
+        .unwrap();
+        assert_eq!(
+            bd.graphics_for("any/map.lvl"),
+            vec![(WarpIn, "deva/warp.png".to_owned())]
+        );
+    }
+
+    #[test]
+    fn unknown_graphic_slot_is_an_error() {
+        let e = parse("kind = none\ngraphic nonsense = a/b.png\n").unwrap_err();
+        assert!(e.contains("line 2"), "{e}");
+    }
 
     const TRENCH: &str = include_str!("../../../assets/modes/trench-turf.mode");
     const NONE: &str = include_str!("../../../assets/modes/none.mode");
