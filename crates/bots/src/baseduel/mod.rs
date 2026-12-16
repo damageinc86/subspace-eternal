@@ -6,6 +6,7 @@
 
 pub mod attach;
 pub mod rays;
+pub mod regions;
 pub mod brain;
 pub mod combat;
 pub mod danger;
