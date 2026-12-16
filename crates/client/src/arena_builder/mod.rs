@@ -569,9 +569,12 @@ fn settings_file_of(from: &str, base: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// The same file, whatever the letter case (Windows ignores it).
+/// The same file: the same folder on disk (however the path is spelled,
+/// `\` or `/`) and the same name in any letter case (Windows ignores it).
 fn same_file(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    let folder = |p: &Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    name(a).is_some() && name(a) == name(b) && folder(a).is_some() && folder(a) == folder(b)
 }
 
 /// Whether `path` names a file that exists, in any letter case.
@@ -707,7 +710,11 @@ mod tests {
             text,
             "original untouched"
         );
-        // The original is never replaced.
+        // The original is never replaced, however its path is spelled.
+        assert!(same_file(
+            &d.join("conf").join("pub").join("PUB.conf"),
+            &d.join("conf/pub/pub.conf")
+        ));
         assert!(b.save_as("PUB").unwrap_err().contains("never replaced"));
         assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
         assert!(b.save_as("bad/name").is_err());
