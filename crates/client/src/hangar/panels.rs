@@ -2,6 +2,7 @@
 //! tools; those not built yet say "Coming soon."), the Local VS. note, and
 //! "Quit game?".
 
+use crate::mode_builder::Workspace;
 use crate::ui::{self, BitmapFont, MenuKeys, TextColour};
 use macroquad::prelude::*;
 
@@ -12,7 +13,8 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
         &[
             "Ship settings editor",
             "Arena builder",
-            "Game mode builder",
+            Workspace::ArenaGraphicsEditor.title(),
+            Workspace::GameModeBuilder.title(),
             "Game mode editor",
             "Bot set editor",
             "Map editor",
@@ -61,8 +63,8 @@ pub enum PanelResult {
     OpenModeEditor,
     /// Engineering > Arena builder was chosen.
     OpenArenaBuilder,
-    /// Engineering > Game mode builder was chosen.
-    OpenModeBuilder,
+    /// Engineering > Game mode builder or Arena Extended graphics editor.
+    OpenModeWorkspace(Workspace),
     OpenShipsetSelector,
     OpenGraphicsPackSelector,
     OpenSoundPackSelector,
@@ -75,12 +77,15 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
     match (station, line) {
         (0, 0) => Some(PanelResult::OpenShipSettings),
         (0, 1) => Some(PanelResult::OpenArenaBuilder),
-        (0, 2) => Some(PanelResult::OpenModeBuilder),
-        (0, 3) => Some(PanelResult::OpenModeEditor),
-        (0, 4) => Some(PanelResult::OpenBotEditor),
-        (0, 7) => Some(PanelResult::OpenShipsetSelector),
-        (0, 8) => Some(PanelResult::OpenGraphicsPackSelector),
-        (0, 9) => Some(PanelResult::OpenSoundPackSelector),
+        (0, 2) => Some(PanelResult::OpenModeWorkspace(
+            Workspace::ArenaGraphicsEditor,
+        )),
+        (0, 3) => Some(PanelResult::OpenModeWorkspace(Workspace::GameModeBuilder)),
+        (0, 4) => Some(PanelResult::OpenModeEditor),
+        (0, 5) => Some(PanelResult::OpenBotEditor),
+        (0, 8) => Some(PanelResult::OpenShipsetSelector),
+        (0, 9) => Some(PanelResult::OpenGraphicsPackSelector),
+        (0, 10) => Some(PanelResult::OpenSoundPackSelector),
         (2, 0) => Some(PanelResult::OpenZoneCrateBuilder),
         _ => None,
     }
@@ -262,12 +267,13 @@ mod tests {
     }
 
     #[test]
-    fn engineering_order_settings_arena_modes_bots() {
+    fn engineering_order_settings_arena_graphics_modes_bots() {
         assert_eq!(
-            &station_entries(0)[..5],
+            &station_entries(0)[..6],
             [
                 "Ship settings editor",
                 "Arena builder",
+                "Arena Extended graphics editor",
                 "Game mode builder",
                 "Game mode editor",
                 "Bot set editor"
@@ -278,14 +284,23 @@ mod tests {
         p.update(&keys(|k| k.down = true));
         assert_eq!(
             p.update(&keys(|k| k.enter = true)),
-            PanelResult::OpenModeBuilder
+            PanelResult::OpenModeWorkspace(Workspace::ArenaGraphicsEditor)
         );
-        let mut p = Panel::station(0);
-        assert_eq!(p.click_line(2), PanelResult::OpenModeBuilder);
-        let mut p = Panel::station(0);
-        assert_eq!(p.click_line(3), PanelResult::OpenModeEditor);
-        let mut p = Panel::station(0);
-        assert_eq!(p.click_line(4), PanelResult::OpenBotEditor);
+        assert_eq!(
+            p.click_line(2),
+            PanelResult::OpenModeWorkspace(Workspace::ArenaGraphicsEditor)
+        );
+        p.update(&keys(|k| k.down = true));
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true)),
+            PanelResult::OpenModeWorkspace(Workspace::GameModeBuilder)
+        );
+        assert_eq!(
+            p.click_line(3),
+            PanelResult::OpenModeWorkspace(Workspace::GameModeBuilder)
+        );
+        assert_eq!(p.click_line(4), PanelResult::OpenModeEditor);
+        assert_eq!(p.click_line(5), PanelResult::OpenBotEditor);
     }
 
     #[test]
@@ -303,7 +318,7 @@ mod tests {
     #[test]
     fn bot_editor_entry_opens_editor() {
         let mut p = Panel::station(0);
-        for _ in 0..4 {
+        for _ in 0..5 {
             p.update(&keys(|k| k.down = true));
         }
         assert_eq!(
@@ -311,10 +326,10 @@ mod tests {
             PanelResult::OpenBotEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(4), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(5), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
-        for _ in 0..5 {
+        for _ in 0..6 {
             p.update(&keys(|k| k.down = true));
         }
         assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
@@ -336,18 +351,15 @@ mod tests {
 
     #[test]
     fn entries_match_spec() {
-        assert_eq!(station_entries(0).len(), 10);
+        assert_eq!(station_entries(0).len(), 11);
         assert!(
             (0..4)
                 .flat_map(station_entries)
                 .all(|e| !e.contains("Stellar")),
             "Stellar Frontier set aside (owner, 2026-12-01)"
         );
-        assert_eq!(station_entries(0)[2], "Game mode builder");
-        assert_eq!(station_entries(0)[3], "Game mode editor");
-        assert_eq!(station_entries(0)[4], "Bot set editor");
-        assert_eq!(station_entries(0)[5], "Map editor");
-        assert_eq!(station_entries(0)[6], "Tileset editor");
+        assert_eq!(station_entries(0)[6], "Map editor");
+        assert_eq!(station_entries(0)[7], "Tileset editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Zone crate builder"]);
@@ -368,7 +380,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let index = 7 + offset;
+            let index = 8 + offset;
             assert_eq!(station_entries(0)[index], label);
             let mut panel = Panel::station(0);
             assert_eq!(panel.click_line(index), expected);

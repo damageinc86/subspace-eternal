@@ -22,6 +22,11 @@ use std::path::{Path, PathBuf};
 
 const ROW_H: f32 = 14.0;
 const TOP: f32 = 28.0;
+/// Said when a locked column is clicked.
+const LOCKED_NOTE: &str =
+    "These are locked in with this Base Duel mode: it was built with this settings file and map.";
+/// Said for a Base Duel mode saved before modes kept their settings file.
+const RESAVE_NOTE: &str = "This Base Duel mode was saved before modes kept their settings file: overwrite it in the Game mode builder to lock its settings file in.";
 const EDIT_WAIT: &str = "Choose a game mode, compatible settings file, and map.";
 const OPEN: &str = "[ Open/edit existing .arena pack ]";
 /// The columns' shares of the window's width.
@@ -186,6 +191,9 @@ pub struct Picker {
     pub set: Option<usize>,
     pub folder: usize,
     pub map: Option<usize>,
+    /// A Base Duel mode's own settings file (index in `sets`): the one it
+    /// was built with, or an opened pack's own; locked in.
+    pinned_set: Option<usize>,
     /// The line with the keys in each column (choosable rows only).
     pub cursor: [usize; 6],
     /// Rows scrolled past in each column (and the packs list).
@@ -269,6 +277,7 @@ impl Picker {
             set: None,
             folder: 0,
             map: None,
+            pinned_set: None,
             cursor: [0; 6],
             scroll: [0; 6],
             page: Page::Main,
@@ -449,6 +458,86 @@ impl Picker {
             modes::ModeKind::BaseDuel(r) => Some(r),
             _ => None,
         }
+    }
+
+    /// A Base Duel mode's settings file is locked in: it was recorded with
+    /// the mode and is the one chosen (owner, 2026-12-15).
+    fn settings_locked(&self) -> bool {
+        self.base_duel().is_some() && self.pinned_set.is_some() && self.set == self.pinned_set
+    }
+
+    /// A Base Duel mode's map (and so its maps folder) is locked in.
+    fn map_locked(&self) -> bool {
+        self.base_duel().is_some() && self.map.is_some()
+    }
+
+    /// Whether the chosen game mode locks any columns (a Base Duel mode
+    /// brings its own settings file and map; the arena builder only
+    /// finishes the arena pack).
+    pub fn locked(&self) -> bool {
+        self.settings_locked() || self.map_locked()
+    }
+
+    /// Choose and show a Base Duel mode's own settings file, maps folder
+    /// and map.
+    fn lock_in(&mut self) {
+        self.pinned_set = None;
+        let Some(r) = self.base_duel().cloned() else {
+            return;
+        };
+        if r.settings_file.is_none() {
+            // Saved before modes kept their settings file.
+            self.status = Some(RESAVE_NOTE.into());
+        }
+        if let (Some(folder), Some(file)) = (&r.settings_folder, &r.settings_file) {
+            let found = self
+                .sets
+                .iter()
+                .position(|s| s.folder == *folder && s.file_name.eq_ignore_ascii_case(file));
+            match found {
+                Some(i) => {
+                    if let Some(f) = self.set_folders().iter().position(|n| n == folder) {
+                        self.set_folder = f;
+                        self.cursor[1] = f;
+                        self.follow(Column::SetFolders);
+                    }
+                    self.set = Some(i);
+                    self.pinned_set = Some(i);
+                    if let Some(c) = self
+                        .column_hits(Column::Sets)
+                        .iter()
+                        .position(|h| *h == Hit::Set(i))
+                    {
+                        self.cursor[2] = c;
+                    }
+                    self.follow(Column::Sets);
+                }
+                None => {
+                    self.status = Some(format!(
+                    "This mode's settings file {folder}/{file} isn't there any more: choose one."
+                ))
+                }
+            }
+        }
+        let fits = |f: &MapFolder| f.maps.iter().any(|m| r.fits_map(&m.file, &m.bytes));
+        let folder = r
+            .map_folder
+            .as_ref()
+            .and_then(|n| self.folders.iter().position(|f| f.name == *n && fits(f)))
+            .or_else(|| self.folders.iter().position(fits));
+        if let Some(f) = folder {
+            self.folder = f;
+            self.cursor[3] = f;
+            self.follow(Column::Folders);
+            self.map = Some(0);
+            self.cursor[4] = 0;
+            self.follow(Column::Maps);
+        }
+        crate::freeze_log::event(format_args!(
+            "arena builder: Base Duel locks settings {} and map {}",
+            self.settings_locked(),
+            self.map_locked()
+        ));
     }
 
     /// For a Base Duel mode whose map isn't in the open folder: where it is.
@@ -688,7 +777,7 @@ impl Picker {
             }),
             None => format!("{}.mode", m.key),
         };
-        Some(Start {
+        let mut start = Start {
             mode_name,
             mode_text: m.text.clone(),
             settings_name: s.file_name.clone(),
@@ -709,7 +798,10 @@ impl Picker {
                     None => format!("{} (built in)", m.name),
                 },
             ],
-        })
+            extended: Default::default(),
+        };
+        crate::extended::fill_from_disk(&self.base, &mut start);
+        Some(start)
     }
 
     /// Source metadata was written on Windows or Unix. Do not rely on the
@@ -836,9 +928,17 @@ impl Picker {
                 });
                 i
             });
+        // An opened pack is edited, not rebuilt: its own game mode is the
+        // only one listed (owner, 2026-12-15).
+        let own = d.modes.swap_remove(mi);
+        d.modes = vec![own];
+        let mi = 0;
         d.mode = mi;
         d.set_folder = sfi;
         d.set = Some(si);
+        // A Base Duel pack keeps its own settings file and map (owner,
+        // 2026-12-15).
+        d.pinned_set = d.base_duel().is_some().then_some(si);
         d.folder = mfi;
         d.map = d
             .maps()
@@ -1046,6 +1146,9 @@ impl Picker {
             start.map = original.map.clone();
             start.from[1] = original.from[1].clone();
         }
+        // The pack's own pictures win; this PC's folder only fills gaps
+        // (a played pack uses its own copies).
+        start.extended.extend(original.extended.clone());
         Some(start)
     }
 
@@ -1058,13 +1161,13 @@ impl Picker {
                 p.choose(Hit::Mode(c[0]));
             }
             1 => {
-                if p.set_folder != c[1] {
+                if p.set_folder != c[1] && !p.locked() {
                     p.set = None;
                 }
                 p.choose(Hit::SetFolder(c[1]));
             }
             2 => {
-                if p.set_folder != c[1] {
+                if p.set_folder != c[1] && !p.locked() {
                     p.set = None;
                 }
                 p.choose(Hit::SetFolder(c[1]));
@@ -1178,7 +1281,7 @@ impl Picker {
                         // Match creation workflow, but changing the settings
                         // folder must not leave a hidden prior file selected.
                         if let Hit::SetFolder(i) = hit {
-                            if i != d.picker.set_folder {
+                            if i != d.picker.set_folder && !d.picker.locked() {
                                 d.picker.set = None;
                             }
                         }
@@ -1193,6 +1296,17 @@ impl Picker {
             return None;
         }
         self.status = None;
+        // A Base Duel mode's own settings file and map can't be changed
+        // here (owner, 2026-12-15).
+        let locked = match hit {
+            Hit::SetFolder(_) | Hit::Set(_) | Hit::Copy(_) => self.settings_locked(),
+            Hit::Folder(_) | Hit::Map(_) => self.map_locked(),
+            _ => false,
+        };
+        if locked {
+            self.status = Some(LOCKED_NOTE.into());
+            return None;
+        }
         match hit {
             Hit::Mode(i) => {
                 if let Some(m) = self.modes.get(i) {
@@ -1211,7 +1325,12 @@ impl Picker {
                         self.set = None;
                     }
                     crate::freeze_log::event(format_args!("arena builder: mode {name}"));
-                    self.focus(Column::SetFolders);
+                    self.lock_in();
+                    if self.locked() && self.ready() {
+                        self.focus(Column::Buttons);
+                    } else {
+                        self.focus(Column::SetFolders);
+                    }
                 }
             }
             Hit::SetFolder(i) => {
@@ -2143,17 +2262,31 @@ mod tests {
 
     /// A Base Duel mode built for `bdeg.lvl` in `library/modes`, and that
     /// map plus another in `maps/bd`.
-    fn base_duel_setup() -> (PathBuf, Picker) {
-        let (d, conf, _) = setup("bd");
+    fn base_duel_setup(name: &str) -> (PathBuf, Picker) {
+        let (d, conf, _) = setup(&format!("bd-{name}"));
         let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl");
         let scan = modes::bdscan::scan(&sim::map::TileMap::from_lvl(bdeg).unwrap());
         let rules = modes::baseduel::BaseDuelRules {
             map: "bdeg.lvl".into(),
             map_size: bdeg.len() as u64,
             map_check: modes::baseduel::crc32(bdeg),
-            bases: scan.bases,
+            bases: scan.bases.clone(),
+            ..Default::default()
+        };
+        // A second mode saved with its settings file and maps folder
+        // locked in (owner, 2026-12-15).
+        let locked = modes::baseduel::BaseDuelRules {
+            map_folder: Some("bd".into()),
+            settings_folder: Some("tw".into()),
+            settings_file: Some("tw-vie.conf".into()),
+            ..rules.clone()
         };
         std::fs::create_dir_all(d.join("library/modes")).unwrap();
+        std::fs::write(
+            d.join("library/modes/bd locked.mode"),
+            modes::baseduel::mode_text("BD locked", &locked),
+        )
+        .unwrap();
         std::fs::write(
             d.join("library/modes/bd.mode"),
             modes::baseduel::mode_text("BD", &rules),
@@ -2172,21 +2305,214 @@ mod tests {
 
     #[test]
     fn base_duel_mode_offers_only_its_map() {
-        let (_d, mut p) = base_duel_setup();
+        let (_d, mut p) = base_duel_setup("t1");
         choose_mode(&mut p, "BD");
         open_folder(&mut p, "tw");
         assert!(p.incompatible().is_empty(), "any settings file fits");
-        let f = p.folders.iter().position(|f| f.name == "bd").unwrap();
-        p.choose(Hit::Folder(f));
+        // Its maps folder opens by itself, showing only its own map, and
+        // stays (owner, 2026-12-15).
+        assert_eq!(p.folders[p.folder].name, "bd");
         let shown: Vec<String> = p.maps().iter().map(|m| m.name.clone()).collect();
         assert_eq!(shown, ["bdeg"]);
         let jav = p.folders.iter().position(|f| f.name == "jav").unwrap();
         p.choose(Hit::Folder(jav));
-        assert!(p.maps().is_empty());
+        assert_eq!(p.folders[p.folder].name, "bd");
+        assert_eq!(p.status.as_deref(), Some(LOCKED_NOTE));
+    }
+
+    #[test]
+    fn base_duel_mode_shows_and_locks_its_settings_file_and_map() {
+        let (_d, mut p) = base_duel_setup("t2");
+        choose_mode(&mut p, "BD locked");
+        // Everything is chosen at once, on show.
+        assert_eq!(p.set_folders()[p.set_folder], "tw");
+        let s = p.set.expect("the settings file is chosen");
         assert_eq!(
-            p.status.as_deref(),
-            Some("This mode was built for bdeg.lvl; it's in another maps folder.")
+            (p.sets[s].folder.as_str(), p.sets[s].file_name.as_str()),
+            ("tw", "tw-vie.conf")
         );
+        assert_eq!(p.folders[p.folder].name, "bd");
+        assert_eq!(p.maps()[p.map.expect("the map is chosen")].file, "bdeg.lvl");
+        assert!(p.locked());
+        assert!(p.ready(), "only the arena pack is left to finish");
+        // None of the four can be changed.
+        open_folder(&mut p, "pub");
+        let other = set(&p, "pub", "pub");
+        p.choose(Hit::Set(other));
+        let jav = p.folders.iter().position(|f| f.name == "jav").unwrap();
+        p.choose(Hit::Folder(jav));
+        p.choose(Hit::Map(0));
+        assert_eq!(p.set_folders()[p.set_folder], "tw");
+        assert_eq!(p.set, Some(s));
+        assert_eq!(p.folders[p.folder].name, "bd");
+        assert_eq!(p.maps()[p.map.unwrap()].file, "bdeg.lvl");
+        assert!(
+            p.status.as_deref().unwrap().contains("locked"),
+            "{:?}",
+            p.status
+        );
+        // Another mode unlocks them.
+        choose_mode(&mut p, "Standard VIE flag game");
+        assert!(!p.locked());
+        open_folder(&mut p, "pub");
+        assert_eq!(p.set_folders()[p.set_folder], "pub");
+    }
+
+    #[test]
+    fn an_older_base_duel_mode_locks_the_map_it_was_built_for() {
+        // Saved before settings were recorded: its map is still found and
+        // locked; the settings file stays the player's choice.
+        let (_d, mut p) = base_duel_setup("t3");
+        choose_mode(&mut p, "BD");
+        assert_eq!(p.folders[p.folder].name, "bd");
+        assert_eq!(p.maps()[p.map.unwrap()].file, "bdeg.lvl");
+        assert!(p.set.is_none());
+        open_folder(&mut p, "pub");
+        assert_eq!(p.set_folders()[p.set_folder], "pub");
+    }
+
+    #[test]
+    fn an_older_base_duel_mode_says_to_resave_it() {
+        let (_d, mut p) = base_duel_setup("t4");
+        choose_mode(&mut p, "BD");
+        assert_eq!(p.status.as_deref(), Some(RESAVE_NOTE));
+        choose_mode(&mut p, "BD locked");
+        assert_ne!(p.status.as_deref(), Some(RESAVE_NOTE));
+    }
+
+    #[test]
+    fn an_opened_base_duel_pack_keeps_its_own_settings_and_map() {
+        let (d, mut p) = base_duel_setup("t5");
+        // A pack made with the older mode (no settings recorded) and tw-vie.
+        choose_mode(&mut p, "BD");
+        open_folder(&mut p, "tw");
+        let s = set(&p, "tw", "tw-vie");
+        p.choose(Hit::Set(s));
+        let start = p.start().unwrap();
+        pack::write(
+            &pack::path_for(&d, "Duel"),
+            &pack::ArenaPack {
+                name: "Duel".into(),
+                settings_name: start.settings_name.clone(),
+                settings: start.settings_text.clone(),
+                map_name: start.map_name.clone(),
+                map: start.map.clone(),
+                mode_name: start.mode_name.clone(),
+                mode: start.mode_text.clone(),
+                graphics: None,
+                from: start.from.clone(),
+                extended: Default::default(),
+            },
+        )
+        .unwrap();
+        p.choose(Hit::OpenPack);
+        let pub_folder = {
+            let dp = &p.draft.as_ref().unwrap().picker;
+            assert!(dp.locked());
+            dp.set_folders().iter().position(|f| f == "pub").unwrap()
+        };
+        p.choose(Hit::SetFolder(pub_folder));
+        let jav = p
+            .draft
+            .as_ref()
+            .unwrap()
+            .picker
+            .folders
+            .iter()
+            .position(|f| f.name == "jav")
+            .unwrap();
+        p.choose(Hit::Folder(jav));
+        let dp = &p.draft.as_ref().unwrap().picker;
+        assert_eq!(dp.set_folders()[dp.set_folder], "tw");
+        assert_eq!(dp.set, Some(s), "the settings file is still chosen");
+        assert_eq!(dp.folders[dp.folder].name, "bd");
+        assert_eq!(p.status.as_deref(), Some(LOCKED_NOTE));
+    }
+
+    #[test]
+    fn an_opened_pack_keeps_its_own_pictures() {
+        // A pack made on another PC: its pictures are only in the pack.
+        let (d, _, mut p) = setup("own-pictures");
+        let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
+        let mode = modes::set_extended(
+            &original.mode_text,
+            Some("jav/a.lvl"),
+            &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
+        );
+        pack::write(
+            &pack::path_for(&d, "Mine"),
+            &pack::ArenaPack {
+                name: "Mine".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode,
+                graphics: None,
+                from: original.from.clone(),
+                extended: [("deva/warp.png".to_owned(), vec![9, 9, 9])].into(),
+            },
+        )
+        .unwrap();
+        // This PC has a different picture of that name: the pack's wins.
+        std::fs::create_dir_all(d.join("extended graphics/deva")).unwrap();
+        std::fs::write(d.join("extended graphics/deva/warp.png"), [1]).unwrap();
+        p.choose(Hit::OpenPack);
+        let start = p.edited_start().unwrap();
+        assert_eq!(start.extended["deva/warp.png"], [9, 9, 9]);
+        // And with no folder at all.
+        std::fs::remove_dir_all(d.join("extended graphics")).unwrap();
+        let start = p.edited_start().unwrap();
+        assert_eq!(start.extended["deva/warp.png"], [9, 9, 9]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_opened_pack_lists_only_its_own_mode() {
+        // Owner, 2026-12-15: an opened pack is edited, not rebuilt.
+        let (d, _, mut p) = setup("only-own-mode");
+        let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
+        pack::write(
+            &pack::path_for(&d, "Mine"),
+            &pack::ArenaPack {
+                name: "Mine".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode: original.mode_text.clone(),
+                graphics: None,
+                from: original.from.clone(),
+                extended: Default::default(),
+            },
+        )
+        .unwrap();
+        assert!(p.modes.len() > 1);
+        p.choose(Hit::OpenPack);
+        let draft = &p.draft.as_ref().unwrap().picker;
+        let names: Vec<&str> = draft.modes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [modes::parse(&original.mode_text).unwrap().name.as_str()]
+        );
+        assert_eq!(draft.mode, 0);
+        // The settings and map columns still work.
+        assert!(p.pack_ready());
+        let built = p
+            .draft
+            .as_ref()
+            .unwrap()
+            .picker
+            .folders
+            .iter()
+            .position(|f| f.name == BUILT_IN)
+            .unwrap();
+        p.choose(Hit::Folder(built));
+        p.choose(Hit::Map(1));
+        let draft = &p.draft.as_ref().unwrap().picker;
+        assert_eq!(draft.folders[draft.folder].name, BUILT_IN);
     }
 
     #[test]
@@ -2309,6 +2635,7 @@ mod tests {
             mode: include_str!("../../../../assets/modes/vie-turf.mode").into(),
             graphics: None,
             from: Default::default(),
+            extended: Default::default(),
         };
         let path = super::super::pack::path_for(&d, "A");
         super::super::pack::write(&path, &pack).unwrap();
@@ -2345,6 +2672,7 @@ mod tests {
                 mode: original.mode_text.clone(),
                 graphics: None,
                 from: original.from.clone(),
+                extended: Default::default(),
             },
         )
         .unwrap();

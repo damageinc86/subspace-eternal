@@ -1,33 +1,51 @@
 # Hangar layout: where everything sits, in the picture's own pixels.
-# Picture: the owner's "Hangar 18" (2026-12-01), a top-down hangar deck,
-# blue energy barrier along the top (open to space). 1 picture pixel is
-# 1 game pixel: ships are their in-game size on the deck.
+# Picture: the owner's "Hangar 18" pixel-art hangar (Hangar-FullPack,
+# no_signs, 2026-12-13): 640x360 art, 3 picture pixels to an art pixel
+# (owner: "pixel perfect at 300%"), so the picture is 1920x1080 and ships
+# are their in-game size on the deck. The blue energy barrier along the
+# top is open to space.
 size 1920 1080
+pixel 3
 
-# The flyable floor (inside the cream rim). The blue barrier and the walls
-# are outside it. Includes the door alcove on the right.
-deck 512,402 1350,402 1350,605 1465,605 1465,740 1350,740 1350,890 1222,1018 640,1018 512,890
+# The animated hangar (lights, terminal, the barrier's flowing energy):
+# 640x360 frames, 6 across and 10 down, read left to right; each frame's
+# time in milliseconds (60 frames, a 5-second loop).
+frames "animation.png" 640 360
+durations 70 80 70 100 90 90 90 90 70 80 70 90 80 90 90 80 90 80 80 70 80 100 100 90 100 90 70 70 80 70 80 70 80 90 90 90 90 90 80 70 80 90 90 80 70 60 50 60 100 80 90 80 90 80 90 100 90 100 90 100
+
+# The flyable floor, traced from the picture's walls: inside the amber
+# trim, under the blue barrier, the side door alcoves open, the bottom
+# door's housing shut.
+deck 960,267 324,267 324,444 234,534 234,546 168,546 168,702 234,702 267,735 267,894 327,954 729,954 810,888 1110,888 1191,954 1593,954 1653,894 1653,735 1686,702 1752,702 1752,546 1686,546 1686,534 1596,444 1596,267
+
+# Solid things standing on the deck (x y w h).
+block 495 270 120 114     # lockers, top left
+block 1296 270 129 114     # lockers, top right
+block 1431 246 144 138     # data terminal console
+block 300 717 78 72     # upper crate
+block 342 786 81 81     # lower crate
 
 # Parked ships: ship (0 Warbird, 1 Javelin, 2 Spider, 3 Leviathan,
 # 4 Terrier, 5 Weasel, 6 Lancaster, 7 Shark, 8 Nightwasp), centre x y,
 # facing 0-39 (0 up, 10 right, 20 down, 30 left), scale.
-# Left lane facing in, right lane facing in, Nightwasp at the bottom.
-spot 0 620 560 10 1
-spot 2 620 680 10 1
-spot 4 620 800 10 1
-spot 6 620 915 10 1
-spot 1 1240 560 30 1
-spot 3 1240 680 30 1
-spot 5 1240 800 30 1
-spot 7 1240 915 30 1
-spot 8 930 945 0 1
+# Left lane facing in, right lane facing in, Nightwasp on the landing pad.
+spot 0 570 420 10 1
+spot 2 570 540 10 1
+spot 4 570 660 10 1
+spot 6 570 780 10 1
+spot 1 1350 420 30 1
+spot 3 1350 540 30 1
+spot 5 1350 660 30 1
+spot 7 1350 780 30 1
+spot 8 960 780 0 1
 
 # Stations, one per corner (owner, 2026-12-01): name, mouse area x y w h,
-# label x y (the label's centre; labels are always shown).
-station "Engineering" 440 170 280 360 590 335
-station "Data Terminal" 1140 170 280 360 1270 335
-station "Storage Depot" 440 860 230 220 560 965
-station "Deployment" 1190 860 230 220 1300 965
+# label x y (the label's centre: where the art pack mounts each sign, on
+# the wall above or below the corner; labels are always shown).
+station "Engineering" 330 200 330 330 498 225
+station "Data Terminal" 1260 200 330 330 1422 225
+station "Storage Depot" 330 790 330 240 498 1002
+station "Deployment" 1260 790 330 240 1422 1002
 
 # Space around the hangar (owner, 2026-12-01). These pictures are licensed
 # for the released game only, not for this public repository, so they are
@@ -35,7 +53,8 @@ station "Deployment" 1190 860 230 220 1300 965
 # ones are simply not drawn). Backdrop: solid, brightness in percent;
 # animations: opacity in percent, then frames a second (owner: Neptune
 # 25% slower than 10, nebula 20% slower than 8; then both 15% slower,
-# owner 2026-12-09: 7.5 -> 6.375, 6.4 -> 5.44).
+# owner 2026-12-09: 7.5 -> 6.375, 6.4 -> 5.44). The nebula is now the
+# Pixel Space dark_nebula (owner, 2026-12-13), same place, same speed.
 backdrop "backdrop.png" 50                 # blue_purple, under the stars
 anim "neptune" 210 210 2 45 6.375           # upper left (Pixel Space: neptune_001)
-anim "nebula" 1735 540 3 45 5.44           # right, middle (Pixel Space: filament_nebula)
+anim "nebula" 1735 540 3 45 5.44           # right, middle (Pixel Space: dark_nebula)

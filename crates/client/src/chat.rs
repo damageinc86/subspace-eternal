@@ -173,6 +173,13 @@ impl Chat {
         self.add(kind, sender, text);
     }
 
+    /// Forget every message and the line being typed (leaving a builder's
+    /// test arena; owner, 2026-12-15).
+    pub fn wipe(&mut self) {
+        self.messages.clear();
+        self.input.clear();
+    }
+
     pub fn add(&mut self, kind: Kind, sender: &str, text: &str) {
         if !sender.is_empty() && self.ignored.iter().any(|n| n.eq_ignore_ascii_case(sender)) {
             return;
@@ -353,6 +360,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn wipe_clears_the_messages_and_the_half_typed_line() {
+        let mut c = Chat::default();
+        c.add(Kind::Arena, "", "Entering arena");
+        c.input = ".startb".into();
+        c.wipe();
+        assert!(c.messages.is_empty() && c.input.is_empty());
+    }
 
     #[test]
     fn prefixes_pick_the_kind() {

@@ -338,8 +338,12 @@ with an `ESC+O` hint; the whole bar moved 96 px left to stay centred.
 Owner, 2026-11-28: **no Accessibility section** (it was going to be font
 colour themes, not now).
 
-- **Video:** Zoom (50-300%, Auto = 100% = one screen pixel per game pixel;
-  shows how many tiles fit; Ctrl+= / Ctrl+- in game), Fullscreen (at once),
+- **Video:** Resolution (owner, 2026-12-13: replaces the Zoom line; presets
+  960x540 to 3840x2160, default 1280x720; the game window's inside in real
+  screen pixels, whatever Windows' display scaling; choosing one leaves
+  either fullscreen and applies at once; a size too big for the screen
+  shrinks to the largest preset that fits; Ctrl+= / Ctrl+- still zoom in
+  game), Fullscreen (at once),
   Vsync (next start), **Screen shake** 0-100% (owner: a slider from full
   strength down to none), **Light effects** 0-100% (see below; default 50%).
 - **HUD:** HUD size (50-300% of an automatic size: 1x up to about 1350 px
@@ -747,6 +751,25 @@ speed.)
 
 ## The hangar v2 (owner, 2026-12-01; built in v0.0.23)
 
+**Hangar 18, pixel art (owner, 2026-12-13; branch
+`extended-graphics-new-attempt`).** The built-in hangar is now the
+owner's pixel-art Hangar 18 (`Hangar-FullPack`, the `no_signs` version):
+640x360 art, 3 picture pixels to an art pixel ("pixel perfect at 300%"),
+animated (60 frames in a 5-second loop: lights, the terminal, the barrier's
+flowing energy; each frame for its own time). It is drawn in **whole screen
+pixels per art pixel** (2 at 1280x720, 3 at 1920x1080, 4 at 2560x1440; at
+1366x768 or 1600x900 it stays at 2 with space around it). The walls were
+traced from the picture (inside the amber trim, under the blue barrier,
+the side door alcoves open, the bottom door housing shut) and the lockers,
+the data terminal console and the two crates are solid (`block` lines).
+The picture's bottom always sits on the window's bottom edge, and the
+ships are always drawn at their in-game size (as in a zone) whatever the
+hangar's scale (owner, 2026-12-15).
+Ships park in two lanes beside the landing square, the Nightwasp on it;
+the station labels sit where the art pack mounts its signs. The nebula on
+the right is now the Pixel Space **dark_nebula** (32 frames), same place
+and speed (in the private art repository, `hangar/nebula/`).
+
 Replaces the still picture below (plan:
 `docs/superpowers/plans/2026-12-01-hangar-v2.md`).
 
@@ -1011,7 +1034,11 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   chosen before going in (owner); edits are optional.
 - Buttons: **Build arena pack** (asks the arena's name) / **Save pack**
   (an opened pack), **Save as new settings file** (a new name for the
-  settings file kept inside the pack; never written to `conf\`, owner),
+  settings file kept inside the pack; since 2026-12-15 also saved beside
+  the file it was forked from in `conf\` (forks of built-in settings get a
+  folder of their own there), so the settings folder lists it; a file of
+  that name there asks before overwriting; the original is never
+  replaced, owner),
   Revert, Exit (unsaved changes: Save / Save as / Discard / Cancel). A pack
   can't be saved while its settings don't fit its mode.
 - **Packs** (`client/src/arena_builder/pack.rs`, `zip.rs`):
@@ -1527,6 +1554,116 @@ plan: `docs/superpowers/plans/2026-12-10-base-duel-stage2-builder-rules.md`).
 - Developer options: `SSR_MODE_BUILDER=1` or
   `=[<conf folder>/<set>,]<maps folder>/<map>` (pick and scan), `SSR_STARTBD=1` (type `.startbd` once the map is in),
   `SSR_STATS_OPEN=1` or `=match` (open the stats window).
+
+## Per-arena extended graphics pilot
+
+**Save mode as... over an existing name** (owner, 2026-12-15): it says
+'A mode called "<name>" already exists.' and asks "Overwrite the current
+saved version? (this will update all arena packs that contain this game
+mode) [Yes] [No]". Yes replaces the saved mode (never a built-in one) and
+puts the new version in every arena pack whose mode has that name, and in
+those packs' copies inside zone crates; No goes back to typing a name.
+
+**Base Duel locks its settings file and map in the arena builder** (owner,
+2026-12-15): a Base Duel mode saved by the Game mode builder records its
+settings folder and file and its maps folder (`settings folder`,
+`settings`, `map folder` lines). Choosing it in the arena builder picks
+and highlights all four columns, and they can't be changed (a click says
+they're locked in); the builder then only finishes the `.arena` pack.
+Older Base Duel modes lock just their map; re-save them to lock the
+settings file too.
+
+**Nothing chosen on opening** (owner, 2026-12-15): the Game mode builder
+and the Arena Extended graphics editor open with no game mode, settings
+folder, settings file, maps folder or map picked, and remember nothing
+from last time (the shared `mode-builder-selection.txt` is no longer
+used). The settings files column is empty until a settings folder is
+chosen, the maps column until a maps folder is chosen, and a map is only
+scanned once a game mode is chosen (future custom modes will need their
+own map links). Assigned extended graphics still come back when the same
+mode and map are picked again.
+
+**Editor menu bars: Ships and To Hangar only** (owner, 2026-12-15):
+Arenas shows the arenas of the zone you are in, Zones is for switching
+zones, and Options belongs to the hangar and zones, so none of them is in
+an editor. The ship settings editor, the arena builder, the Game mode
+builder and the Arena Extended graphics editor show only Ships and To
+Hangar, centred; A, Z and O open nothing there.
+
+**Window and chat in both windows** (owner, 2026-12-15): the window always
+ends above the menu bar; the chat (and the line being typed) is drawn
+under its see-through background; the chat is wiped whenever a test arena
+is left (Back to the columns, a new test arena, or the hangar).
+
+**Counters, game-wide** (owner, 2026-12-15): every mode's countdown is
+drawn just under the energy bar, the size and place Trench Wars turf's
+pack uses (two 24 x 34 digits, 28 apart, the block centred, 4 under the
+energy anchor), in Base Duel's yellow. Assigned `.digits.png` counters go
+there too, at their own size (shrunk only to fit). Every counter shows at
+least two digits with a leading zero ("05"), for built-in modes, modes we
+build later and custom digit sheets.
+
+Engineering lists **Arena Extended graphics editor** above **Game mode
+builder**. The Game mode builder lists **only Base Duel** (owner, as in
+#15; restored 2026-12-15): only modes that scan their map belong there.
+The graphics editor and the Arena builder offer every game mode.
+
+**Extended graphics travel with the game mode** (owner, 2026-12-15;
+spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
+
+- Assignments are saved **in the game mode file**, as lines before
+  `[Details]`: `graphic <slot> = <folder>/<file>` for Base Duel (one map
+  per mode), `graphic <slot> on <maps folder>/<map file> = <folder>/<file>`
+  for other modes. Picture paths are relative to `extended graphics\`
+  beside the game.
+- **The editor flow.** Choose the mode, settings and map, then
+  **[Edit Extended Graphics]**: the test arena starts at once (no "Enter
+  arena to test graphics assignments?" question) with the picture browser
+  open, and every Assign/Clear shows in the arena straight away. Under the
+  assignments: **[ Clear All Assignments ]**, then "Save assignments and
+  return to main Arena Extended graphics editor window? [Yes] [No]". Yes
+  saves into the mode file (a built-in mode or the plain Base Duel template
+  gets an own copy "<mode> - <map>", never overwritten), updates every arena
+  pack of that mode (and its copies in zone crates), and goes back to the
+  columns; No keeps editing. Exit, the hangar or a zone with unsaved
+  assignments asks first. Assignments made before this (the old side
+  folder `library/arena-graphics`) are picked up as unsaved until the
+  editor first saves that mode's graphics for the map; that folder is
+  never written again. Saving with nothing assigned writes one
+  `graphic none = none` line, so a cleared set stays cleared. A copy
+  takes the first free name ("<mode> - <map> 2", ...) and never replaces a
+  mode that is already there. Saving a mode over an old version in the
+  Game mode builder keeps the old version's graphic lines. An opened pack
+  keeps its own pictures (they win over this PC's folder).
+- **A linked mode fills itself in** (owner, 2026-12-15): choosing an own
+  Base Duel mode in the graphics editor picks and highlights the settings
+  folder and file and the maps folder and map the Game mode builder linked
+  to it, and locks them (a click says they're locked in), so only [Edit
+  Extended Graphics] is left to click. A linked file missing on this PC is
+  named; the rest is still filled in. Future map-scanning modes (Payload)
+  should do the same.
+- **The window stays while testing**: after [Edit Extended Graphics], the
+  graphics window stays on screen while flying, through `.startbd` and the
+  match; Esc goes to the menu bar instead of closing it.
+- **Packs and zones carry the pictures**: an `.arena` pack stores the PNGs
+  its own map uses under `extended/<folder>/<file>`, so it draws them on any
+  PC with no `extended graphics` folder; a zone crate carries its packs
+  whole. The graphics are drawn wherever the arena is played or edited:
+  the editor's test arena, the Game mode builder's test, the arena builder
+  and zones. Picture packs (`.digits.png` and the rest) stay separate; an
+  assigned graphic takes the place of the pack's picture for that event.
+  With nothing assigned, events are announced in the chat as before.
+- **A Base Duel fork follows its new settings file**: when the arena
+  builder saves arena changes to a new settings file
+  ("Save arena specific changes to new settings file?"), an own Base Duel
+  mode is switched to that file, so the final pack built from the fork
+  keeps the door/spawn edits and the graphics.
+- **"Open existing arena pack" lists only that pack's own game mode**: the
+  window is for renaming, removing, or editing the pack's settings or map,
+  not for picking another mode.
+- Developer option: `SSR_GRAPHICS_EDITOR=1` together with
+  `SSR_MODE_BUILDER=<maps folder>/<map>` opens the graphics editor with
+  [Edit Extended Graphics] pressed (screenshots).
 
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 

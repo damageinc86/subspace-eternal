@@ -4,7 +4,7 @@
 //! its own copies of the three.
 //! Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`.
 
-mod manage;
+pub(crate) mod manage;
 pub mod maps;
 pub mod pack;
 pub mod picker;
@@ -38,6 +38,8 @@ pub struct Start {
     pub graphics: Option<(String, crate::library::PackFiles)>,
     /// Where the settings, map and mode were copied from.
     pub from: [String; 3],
+    /// The extended graphics' pictures (name `folder/file` → PNG).
+    pub extended: BTreeMap<String, Vec<u8>>,
 }
 
 /// The picture pack's files as they go into an `.arena` (pack.txt first).
@@ -98,6 +100,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
         pack: path.map(Path::to_owned),
         graphics,
         from: p.from,
+        extended: p.extended,
     })
 }
 
@@ -117,6 +120,9 @@ pub struct ArenaBuilder {
     base: PathBuf,
     /// The name being typed is the new arena's (not a settings file's).
     naming_pack: bool,
+    /// The settings file on disk this arena was forked from (never
+    /// replaced by Save as).
+    original_settings: Option<PathBuf>,
     /// A saved pack may have changed the zone crate library.
     pub library_changed: bool,
 }
@@ -178,8 +184,10 @@ impl ArenaBuilder {
             warnings,
             base: base.to_owned(),
             naming_pack: false,
+            original_settings: None,
             library_changed: false,
         };
+        b.original_settings = settings_file_of(&b.start.from[0], base);
         b.pack = b.start.pack.clone();
         let mut notes = b.warnings.clone();
         if let Err(e) = b.fits() {
@@ -214,6 +222,11 @@ impl ArenaBuilder {
                 .as_ref()
                 .map(|(n, p)| (n.clone(), graphics_files(p))),
             from: self.start.from.clone(),
+            extended: crate::extended::used_pictures(
+                &self.start.mode_text,
+                &crate::extended::map_key(&self.start),
+                &self.start.extended,
+            ),
         }
     }
 
@@ -283,12 +296,21 @@ impl ArenaBuilder {
         crate::ship_editor::sets::valid_name(name)?;
         self.fits()?;
         let new_settings = format!("{name}.conf");
+        // The new settings file also goes beside the file it was forked
+        // from (owner, 2026-12-15), never over that original.
+        let target = (!self.naming_pack).then(|| self.settings_target(name));
+        if let (Some(t), Some(o)) = (&target, &self.original_settings) {
+            if same_file(t, o) {
+                return Err(format!(
+                    "{new_settings} is the settings file this arena was made from: it is never replaced. Type a new name."
+                ));
+            }
+        }
         let collision = if self.naming_pack {
             self.existing_pack(name)?.is_some()
         } else {
-            // Settings are private to an arena pack: never touch conf/ or
-            // another pack's settings merely because the names match.
             self.start.settings_name.eq_ignore_ascii_case(&new_settings)
+                || target.as_deref().is_some_and(file_exists_any_case)
         };
         if collision && !overwrite {
             self.panel.prompt = Some(Prompt::Overwrite);
@@ -304,26 +326,112 @@ impl ArenaBuilder {
             self.naming_pack = false;
             return Ok(());
         }
+        let target = target.expect("settings are being named");
         let old_name = self.start.settings_name.clone();
         let old_label = self.panel.name.clone();
+        let old_from = self.start.from[0].clone();
         self.start.settings_name = new_settings;
         self.panel.name = name.to_owned();
+        self.start.from[0] = target.display().to_string();
+        let old_mode_text = self.start.mode_text.clone();
+        let restore = |b: &mut Self| {
+            b.start.settings_name = old_name.clone();
+            b.panel.name = old_label.clone();
+            b.start.from[0] = old_from.clone();
+            b.start.mode_text = old_mode_text.clone();
+        };
+        if let Err(e) = self.write_settings_copy(&target) {
+            restore(self);
+            return Err(e);
+        }
+        if let Err(e) = self.fork_follows(&target) {
+            restore(self);
+            return Err(e);
+        }
+        let shown = target
+            .strip_prefix(&self.base)
+            .unwrap_or(&target)
+            .display()
+            .to_string();
         if self.pack.is_some() {
             if let Err(e) = self.rewrite() {
-                self.start.settings_name = old_name;
-                self.panel.name = old_label;
+                restore(self);
                 return Err(e);
             }
-            self.panel.status = Some(format!("The arena's settings file is now {name}.conf."));
+            self.panel.status = Some(format!(
+                "The arena's settings file is now {name}.conf (also saved as {shown})."
+            ));
         } else {
             // Retain the edited document and selected name even if the
             // player cancels this next dialog and resumes flying.
             self.naming_pack = true;
             self.panel.typing = Some(Field::SaveAs(String::new()));
             self.panel.status = Some(format!(
-                "The settings file will be {name}.conf. Now type a name for the arena."
+                "Saved {shown}; the arena will use {name}.conf. Now type a name for the arena."
             ));
         }
+        Ok(())
+    }
+
+    /// Where Save as puts settings file `name`: beside the file the arena's
+    /// settings came from, or for the game's built-in ones in a folder of
+    /// its own in `conf\` (as the arena picker's copies).
+    fn settings_target(&self, name: &str) -> PathBuf {
+        match settings_file_of(&self.start.from[0], &self.base)
+            .as_deref()
+            .and_then(Path::parent)
+        {
+            Some(folder) => folder.join(format!("{name}.conf")),
+            None => self
+                .base
+                .join("conf")
+                .join(name)
+                .join(format!("{name}.conf")),
+        }
+    }
+
+    /// The owner's own Base Duel mode now locks in the settings file just
+    /// saved at `target` (owner, 2026-12-15: the final pack built from the
+    /// fork keeps these edits), and so does this arena's copy of it.
+    /// Built-in modes and other kinds of mode are left alone.
+    fn fork_follows(&mut self, target: &Path) -> Result<(), String> {
+        if !matches!(self.mode.kind, modes::ModeKind::BaseDuel(_)) {
+            return Ok(());
+        }
+        let file = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let folder = target
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.start.mode_text = modes::baseduel::set_settings(&self.start.mode_text, &folder, &file);
+        let own = crate::mode_editor::files::list(&self.base)
+            .into_iter()
+            .find(|m| m.own.is_some() && m.name.eq_ignore_ascii_case(&self.mode.name));
+        if let Some(entry) = own {
+            let text = modes::baseduel::set_settings(&entry.text, &folder, &file);
+            crate::mode_editor::files::overwrite(&self.base, &text, &entry.name)?;
+            crate::freeze_log::event(format_args!(
+                "game mode {} now uses settings {folder}/{file}",
+                entry.name
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_settings_copy(&self, target: &Path) -> Result<(), String> {
+        let fail = |e: std::io::Error| format!("Couldn't save {}: {e}", target.display());
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        std::fs::write(target, self.panel.doc.text()).map_err(fail)?;
+        crate::freeze_log::event(format_args!(
+            "arena builder saved settings file {}",
+            target.display()
+        ));
         Ok(())
     }
 
@@ -483,8 +591,8 @@ impl Host for ArenaBuilder {
     }
 
     /// The arena's name (after Build arena pack), or a new name for the
-    /// arena's settings file, kept inside the pack (owner, 2026-12-09:
-    /// never written to `conf\`).
+    /// arena's settings file, kept inside the pack and saved beside the
+    /// file it was forked from (owner, 2026-12-15).
     fn save_as(&mut self, name: &str) -> Result<(), String> {
         self.submit_name(name, false)
     }
@@ -497,6 +605,34 @@ impl Host for ArenaBuilder {
     fn save_as_started(&mut self) {
         self.naming_pack = false;
     }
+}
+
+/// The settings file named by a pack's "from settings" (`from`), if it is
+/// a file on disk (a path, or one relative to the program folder `base`).
+fn settings_file_of(from: &str, base: &Path) -> Option<PathBuf> {
+    let p = PathBuf::from(from);
+    let p = if p.is_absolute() { p } else { base.join(p) };
+    p.is_file().then_some(p)
+}
+
+/// The same file: the same folder on disk (however the path is spelled,
+/// `\` or `/`) and the same name in any letter case (Windows ignores it).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let folder = |p: &Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    name(a).is_some() && name(a) == name(b) && folder(a).is_some() && folder(a) == folder(b)
+}
+
+/// Whether `path` names a file that exists, in any letter case.
+fn file_exists_any_case(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let low = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().to_lowercase() == low)
+    })
 }
 
 /// Take out the mode's warp spots that aren't open space on `map`, so
@@ -548,6 +684,7 @@ mod tests {
                 "Built-in/svs".into(),
                 "Standard VIE flag game".into(),
             ],
+            extended: Default::default(),
         }
     }
 
@@ -568,6 +705,52 @@ mod tests {
         assert!(b
             .set_value_in(&mut g, "Warbird", "MaximumSpeed", "1")
             .is_err());
+    }
+
+    /// A start whose mode names a warp-in picture (and one for another
+    /// map), with the pictures in hand.
+    fn start_with_pictures() -> Start {
+        let mut s = svs_start();
+        s.mode_text = modes::set_extended(
+            &s.mode_text,
+            Some("Built-in/svs"),
+            &[(
+                modes::baseduel::GraphicSlot::FlagClaimed,
+                "deva/claim.png".into(),
+            )],
+        );
+        s.mode_text = modes::set_extended(
+            &s.mode_text,
+            Some("jav/other.lvl"),
+            &[(
+                modes::baseduel::GraphicSlot::FlagTaken,
+                "deva/other.png".into(),
+            )],
+        );
+        s.extended.insert("deva/claim.png".into(), vec![7, 7]);
+        s.extended.insert("deva/other.png".into(), vec![8]);
+        s
+    }
+
+    #[test]
+    fn a_built_pack_carries_its_mode_pictures() {
+        let d = scratch("pictures");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("A").unwrap();
+        let start = start_from_pack(&path).unwrap();
+        assert_eq!(start.extended.get("deva/claim.png"), Some(&vec![7, 7]));
+        assert!(start.mode_text.contains("deva/claim.png"));
+    }
+
+    #[test]
+    fn building_ignores_pictures_the_map_does_not_use() {
+        let d = scratch("pictures-other");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("A").unwrap();
+        assert!(!start_from_pack(&path)
+            .unwrap()
+            .extended
+            .contains_key("deva/other.png"));
     }
 
     #[test]
@@ -595,17 +778,140 @@ mod tests {
     }
 
     #[test]
-    fn save_as_new_settings_file_stays_in_the_pack() {
+    fn save_as_new_settings_file_goes_in_the_pack_and_next_to_its_original() {
+        // Owner, 2026-12-15: the new settings file is also put beside the
+        // file it was forked from, so the settings folder shows it.
         let d = scratch("saveas");
-        let (_, mut b) = open(svs_start(), &d);
+        std::fs::create_dir_all(d.join("conf/pub")).unwrap();
+        let original = d.join("conf/pub/pub.conf");
+        let text = include_str!("../../../../assets/ships/svs.conf");
+        std::fs::write(&original, text).unwrap();
+        let mut start = svs_start();
+        start.from[0] = original.display().to_string();
+        let (mut g, mut b) = open(start, &d);
         b.build("A").unwrap();
+        b.set_value_in(&mut g, "Door", "DoorMode", "3").unwrap();
         b.save_as("pub turf").unwrap();
         assert_eq!(
             pack::read(&pack::path_for(&d, "A")).unwrap().settings_name,
             "pub turf.conf"
         );
-        assert!(!d.join("conf").exists(), "conf\\ is never written");
+        let copy = std::fs::read_to_string(d.join("conf/pub/pub turf.conf")).unwrap();
+        assert!(copy.contains("DoorMode=3"), "the edited settings");
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            text,
+            "original untouched"
+        );
+        // The original is never replaced, however its path is spelled.
+        assert!(same_file(
+            &d.join("conf").join("pub").join("PUB.conf"),
+            &d.join("conf/pub/pub.conf")
+        ));
+        assert!(b.save_as("PUB").unwrap_err().contains("never replaced"));
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
         assert!(b.save_as("bad/name").is_err());
+    }
+
+    #[test]
+    fn save_as_moves_a_base_duel_fork_to_the_new_settings_file() {
+        // Owner, 2026-12-15: the final pack built from the fork keeps the
+        // arena builder's door/spawn edits.
+        let d = scratch("fork-follows");
+        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
+        let original = d.join("conf/bd/bdeg.conf");
+        std::fs::write(&original, include_str!("../../../../assets/ships/svs.conf")).unwrap();
+        let bdeg = include_bytes!("../../../../testdata/bdeg/bdeg.lvl");
+        let rules = modes::baseduel::BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: bdeg.len() as u64,
+            map_check: modes::baseduel::crc32(bdeg),
+            bases: modes::bdscan::scan(&sim::map::TileMap::from_lvl(bdeg).unwrap()).bases,
+            settings_folder: Some("bd".into()),
+            settings_file: Some("bdeg.conf".into()),
+            ..Default::default()
+        };
+        let text = modes::baseduel::mode_text("BD fork", &rules);
+        crate::mode_editor::files::create(&d, &text, "BD fork").unwrap();
+        let start = Start {
+            mode_name: "BD fork.mode".into(),
+            mode_text: text,
+            settings_name: "bdeg.conf".into(),
+            settings_text: include_str!("../../../../assets/ships/svs.conf").into(),
+            map_name: "bdeg.lvl".into(),
+            map: bdeg.to_vec(),
+            pack: None,
+            graphics: None,
+            from: [
+                original.display().to_string(),
+                "bd/bdeg.lvl".into(),
+                d.join("library/modes/BD fork.mode").display().to_string(),
+            ],
+            extended: Default::default(),
+        };
+        let (_, mut b) = open(start, &d);
+        b.build("Duel").unwrap();
+        b.save_as("bdeg doors").unwrap();
+        let saved = std::fs::read_to_string(d.join("library/modes/BD fork.mode")).unwrap();
+        let modes::ModeKind::BaseDuel(r) = modes::parse(&saved).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(r.settings_folder.as_deref(), Some("bd"));
+        assert_eq!(r.settings_file.as_deref(), Some("bdeg doors.conf"));
+        assert_eq!(b.start.mode_text, saved, "the pack's copy too");
+    }
+
+    #[test]
+    fn save_as_leaves_a_built_in_mode_alone() {
+        let d = scratch("builtin-mode-alone");
+        let (_, mut b) = open(svs_start(), &d);
+        b.build("A").unwrap();
+        let before = b.start.mode_text.clone();
+        b.save_as("pub doors").unwrap();
+        assert_eq!(b.start.mode_text, before);
+        assert!(!d.join("library/modes").exists());
+    }
+
+    #[test]
+    fn save_as_from_built_in_settings_makes_its_own_folder() {
+        // Built-in settings have no file: the copy gets a folder in conf\
+        // as the arena picker's copies do.
+        let d = scratch("saveas-builtin");
+        let mut start = svs_start();
+        start.from[0] = "SVS (built in)".into();
+        let (_, mut b) = open(start, &d);
+        b.build("A").unwrap();
+        b.save_as("my svs").unwrap();
+        assert!(d.join("conf/my svs/my svs.conf").is_file());
+    }
+
+    #[test]
+    fn save_as_onto_another_file_beside_it_asks_first() {
+        let d = scratch("saveas-collide");
+        std::fs::create_dir_all(d.join("conf/pub")).unwrap();
+        let original = d.join("conf/pub/pub.conf");
+        std::fs::write(&original, include_str!("../../../../assets/ships/svs.conf")).unwrap();
+        std::fs::write(d.join("conf/pub/other.conf"), "old").unwrap();
+        let mut start = svs_start();
+        start.from[0] = original.display().to_string();
+        let (mut g, mut b) = open(start, &d);
+        b.build("A").unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::SaveAs);
+        type_name(&mut b, &mut g, "other");
+        assert_eq!(b.prompt, Some(Prompt::Overwrite));
+        assert_eq!(
+            std::fs::read_to_string(d.join("conf/pub/other.conf")).unwrap(),
+            "old"
+        );
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteYes);
+        assert_ne!(
+            std::fs::read_to_string(d.join("conf/pub/other.conf")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            pack::read(&pack::path_for(&d, "A")).unwrap().settings_name,
+            "other.conf"
+        );
     }
 
     #[test]
@@ -814,6 +1120,7 @@ mod tests {
             map_size: bdeg.len() as u64,
             map_check: modes::baseduel::crc32(&bdeg),
             bases: vec![],
+            ..Default::default()
         };
         let mut start = svs_start();
         start.mode_name = "bd.mode".into();
@@ -831,6 +1138,7 @@ mod tests {
                 mode: s.mode_text.clone(),
                 graphics: None,
                 from: s.from.clone(),
+                extended: Default::default(),
             };
             let f = scratch("bd-pack").join("bd.arena");
             pack::write(&f, &p).unwrap();

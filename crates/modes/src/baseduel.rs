@@ -4,6 +4,68 @@
 //! round. The mode file names its map, with the map's size and CRC-32, so
 //! it is only ever played on that map.
 
+// The mode's presentation table defines both its event identifiers and the
+// metadata used by the graphics picker. There is no editor-side slot list.
+macro_rules! graphic_slots {
+    ($($slot:ident => ($id:literal, $label:literal, $digits:literal, $fallback:expr)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum GraphicSlot {
+            $($slot),+
+        }
+
+        const PRESENTATION_SLOTS: &[GraphicSlot] = &[$(GraphicSlot::$slot),+];
+
+        impl GraphicSlot {
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$slot => $id),+ }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$slot => $label),+ }
+            }
+
+            pub fn uses_digits(self) -> bool {
+                match self { $(Self::$slot => $digits),+ }
+            }
+
+            pub fn fallback(self) -> Option<Self> {
+                match self { $(Self::$slot => $fallback),+ }
+            }
+
+            /// The slot with id `id` (`warp-in`), any letter case.
+            pub fn from_id(id: &str) -> Option<Self> {
+                PRESENTATION_SLOTS.iter().copied().find(|s| s.id().eq_ignore_ascii_case(id))
+            }
+        }
+    }
+}
+
+graphic_slots! {
+    WarpIn => ("warp-in", "Warp-In", false, None),
+    MatchStartCountdown => ("match-start-countdown", "Match Start Countdown", true, None),
+    NextRoundCountdown => ("next-round-countdown", "Next Round Countdown", true, None),
+    RoundStarted => ("round-started", "Round Started", false, None),
+    RoundResult => ("round-result", "Round Result", false, None),
+    TeamWipe => ("team-wipe", "Team Wipe", false, Some(GraphicSlot::RoundResult)),
+    BaseTag => ("base-tag", "Base Tag", false, Some(GraphicSlot::RoundResult)),
+    MatchVictory => ("match-victory", "Match Victory", false, None),
+    FlagHoldTimer => ("flag-hold-timer", "Flag Hold Timer", true, None),
+    FlagGameWon => ("flag-game-won", "Flag Game Won", false, None),
+    FlagsDropped => ("flags-dropped", "Flags Dropped", false, None),
+    FlagTaken => ("flag-taken", "Flag Taken", false, None),
+    FlagClaimed => ("flag-claimed", "Flag Claimed", false, None),
+    ShipDestroyed => ("ship-destroyed", "Ship Destroyed", false, None),
+}
+
+pub fn graphic_slots() -> Vec<GraphicSlot> {
+    PRESENTATION_SLOTS
+        .iter()
+        .copied()
+        .take_while(|slot| *slot <= GraphicSlot::MatchVictory)
+        .chain(std::iter::once(GraphicSlot::ShipDestroyed))
+        .collect()
+}
+
 /// One base: its number, its region prefix and each team's warp-in tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
@@ -20,14 +82,22 @@ impl Base {
     }
 }
 
-/// What a Base Duel mode holds: its map and the bases found on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a Base Duel mode holds: its map and the bases found on it, and
+/// the settings file and maps folder it was built with (the arena builder
+/// locks them in; owner, 2026-12-15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BaseDuelRules {
     /// The map's file name (`bdeg.lvl`).
     pub map: String,
     pub map_size: u64,
     pub map_check: u32,
     pub bases: Vec<Base>,
+    /// The maps folder the map was in (`bd`).
+    pub map_folder: Option<String>,
+    /// The settings file it was built with: folder (`Built-in` for the
+    /// game's own) and file name (`bdeg.conf`).
+    pub settings_folder: Option<String>,
+    pub settings_file: Option<String>,
 }
 
 impl BaseDuelRules {
@@ -72,6 +142,15 @@ pub fn mode_text(name: &str, rules: &BaseDuelRules) -> String {
     t.push_str(&format!("map = {}\n", rules.map));
     t.push_str(&format!("map size = {}\n", rules.map_size));
     t.push_str(&format!("map check = {:08x}\n", rules.map_check));
+    if let Some(f) = &rules.map_folder {
+        t.push_str(&format!("map folder = {f}\n"));
+    }
+    if let Some(f) = &rules.settings_folder {
+        t.push_str(&format!("settings folder = {f}\n"));
+    }
+    if let Some(f) = &rules.settings_file {
+        t.push_str(&format!("settings = {f}\n"));
+    }
     for b in &rules.bases {
         let [(x0, y0), (x1, y1)] = b.warp;
         t.push_str(&format!(
@@ -85,6 +164,37 @@ pub fn mode_text(name: &str, rules: &BaseDuelRules) -> String {
         t.push('\n');
     }
     t
+}
+
+/// A Base Duel mode's text with its locked settings file changed to
+/// `folder`/`file` (lines replaced, or added after `map check`).
+pub fn set_settings(text: &str, folder: &str, file: &str) -> String {
+    let key = |l: &str| {
+        l.split_once('=')
+            .map(|(k, _)| k.trim().to_ascii_lowercase())
+            .filter(|_| !l.trim_start().starts_with(';'))
+    };
+    let mut out = Vec::new();
+    let mut put = false;
+    for line in text.lines() {
+        match key(line).as_deref() {
+            Some("settings folder") | Some("settings") => continue,
+            Some("map check") if !put => {
+                out.push(line.to_owned());
+                out.push(format!("settings folder = {folder}"));
+                out.push(format!("settings = {file}"));
+                put = true;
+            }
+            _ => out.push(line.to_owned()),
+        }
+    }
+    if !put {
+        out.insert(out.len().min(2), format!("settings = {file}"));
+        out.insert(out.len().min(2), format!("settings folder = {folder}"));
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
 }
 
 /// Read one `base N = PREFIX x0 y0 x1 y1` line (key already lower-cased).
@@ -121,6 +231,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn set_settings_rewrites_the_locked_settings_file() {
+        let r = BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: 10,
+            map_check: 1,
+            settings_folder: Some("bd".into()),
+            settings_file: Some("bdeg.conf".into()),
+            bases: vec![Base {
+                number: 1,
+                prefix: "EG".into(),
+                warp: [(1, 2), (3, 4)],
+            }],
+            ..Default::default()
+        };
+        let text = set_settings(&mode_text("BD", &r), "bd", "bdeg doors.conf");
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&text).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back.settings_file.as_deref(), Some("bdeg doors.conf"));
+        assert_eq!(back.settings_folder.as_deref(), Some("bd"));
+        assert_eq!(back.bases, r.bases);
+        // A mode that recorded none gets them.
+        let old = mode_text(
+            "BD",
+            &BaseDuelRules {
+                settings_folder: None,
+                settings_file: None,
+                ..r
+            },
+        );
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&set_settings(&old, "pub", "x.conf"))
+            .unwrap()
+            .kind
+        else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back.settings_file.as_deref(), Some("x.conf"));
+    }
+
+    #[test]
+    fn mode_text_keeps_its_settings_file_and_maps_folder() {
+        let r = BaseDuelRules {
+            map: "bdeg.lvl".into(),
+            map_size: 10,
+            map_check: 0xdead_beef,
+            map_folder: Some("bd".into()),
+            settings_folder: Some("Built-in".into()),
+            settings_file: Some("svs.conf".into()),
+            ..Default::default()
+        };
+        let text = mode_text("BD", &r);
+        assert!(text.contains("map folder = bd\n"), "{text}");
+        assert!(text.contains("settings folder = Built-in\n"));
+        assert!(text.contains("settings = svs.conf\n"));
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&text).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back, r);
+        // Older modes without them still read.
+        let old = mode_text(
+            "BD",
+            &BaseDuelRules {
+                map_folder: None,
+                settings_folder: None,
+                settings_file: None,
+                ..r
+            },
+        );
+        let crate::ModeKind::BaseDuel(back) = crate::parse(&old).unwrap().kind else {
+            panic!("not Base Duel")
+        };
+        assert_eq!(back.settings_file, None);
+    }
+
+    #[test]
     fn crc32_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
@@ -143,6 +328,7 @@ mod tests {
                     warp: [(5, 6), (7, 8)],
                 },
             ],
+            ..Default::default()
         };
         let text = mode_text("Base Duel - bdeg", &r);
         assert!(text.contains("map check = 0123abcd\n"), "{text}");
@@ -188,6 +374,7 @@ mod tests {
             map_size: 3,
             map_check: crc32(&bytes),
             bases: vec![],
+            ..Default::default()
         };
         assert!(r.fits_map("BDEG.lvl", &bytes));
         assert!(!r.fits_map("other.lvl", &bytes));
@@ -207,6 +394,7 @@ mod tests {
             map_size: 0,
             map_check: 0,
             bases: vec![],
+            ..Default::default()
         });
         assert_eq!(k.label(), "Base Duel (built from a map)");
     }

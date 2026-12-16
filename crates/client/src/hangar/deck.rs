@@ -25,15 +25,20 @@ pub fn inside(poly: &[(i32, i32)], p: (i32, i32)) -> bool {
 }
 
 /// The deck as tiles (16 picture pixels each): open where the tile's
-/// middle is inside the deck outline, walls everywhere else in and around
-/// the picture.
-pub fn tile_map(deck: &[(i32, i32)]) -> TileMap {
+/// middle is inside the deck outline and not on a solid thing (`blocks`,
+/// x y w h: crates, lockers, consoles), walls everywhere else in and
+/// around the picture.
+pub fn tile_map(deck: &[(i32, i32)], blocks: &[(i32, i32, i32, i32)]) -> TileMap {
     let mut m = TileMap::empty();
     let max_x = deck.iter().map(|p| p.0).max().unwrap_or(0) / 16 + 4;
     let max_y = deck.iter().map(|p| p.1).max().unwrap_or(0) / 16 + 4;
     for ty in 0..=max_y.min(1023) {
         for tx in 0..=max_x.min(1023) {
-            if !inside(deck, (tx * 16 + 8, ty * 16 + 8)) {
+            let c = (tx * 16 + 8, ty * 16 + 8);
+            let on_block = blocks
+                .iter()
+                .any(|&(x, y, w, h)| (x..x + w).contains(&c.0) && (y..y + h).contains(&c.1));
+            if !inside(deck, c) || on_block {
                 m.set(tx as i64, ty as i64, 1);
             }
         }
@@ -45,12 +50,6 @@ pub fn tile_map(deck: &[(i32, i32)]) -> TileMap {
 mod tests {
     use super::*;
 
-    fn deck() -> Vec<(i32, i32)> {
-        crate::hangar::layout::parse(include_str!("../../../../assets/hangar/layout.txt"))
-            .unwrap()
-            .deck
-    }
-
     #[test]
     fn inside_test() {
         let square = [(0, 0), (100, 0), (100, 100), (0, 100)];
@@ -60,24 +59,38 @@ mod tests {
     }
 
     #[test]
-    fn deck_open_walls_and_barrier_solid() {
-        let m = tile_map(&deck());
+    fn hangar_18_walls_scanned_from_the_picture() {
+        // Points in picture pixels (art pixel x 3) on the new Hangar 18.
+        let l = crate::hangar::layout::parse(include_str!("../../../../assets/hangar/layout.txt"))
+            .unwrap();
+        let m = tile_map(&l.deck, &l.blocks);
         let solid = |px: i64, py: i64| m.is_solid(px / 16, py / 16);
-        assert!(!solid(930, 700), "the middle of the deck is open");
-        assert!(!solid(1420, 670), "the right door alcove is open");
-        assert!(solid(930, 380), "the blue barrier is a wall");
-        assert!(solid(930, 200), "space beyond the barrier is shut");
-        assert!(solid(480, 700), "the left wall");
-        assert!(solid(1380, 500), "the right wall above the alcove");
-        assert!(solid(930, 1040), "the bottom wall");
-        assert!(solid(530, 1000), "the cut-off bottom-left corner");
+        assert!(!solid(960, 600), "the landing square is open");
+        assert!(!solid(400, 600), "the left side of the deck");
+        assert!(!solid(1520, 600), "the right side of the deck");
+        assert!(!solid(200, 620), "the left door alcove");
+        assert!(!solid(1720, 620), "the right door alcove");
+        assert!(!solid(960, 300), "under the blue barrier");
+        assert!(solid(960, 230), "the blue barrier is a wall");
+        assert!(solid(960, 100), "space beyond the barrier is shut");
+        assert!(solid(120, 620), "the left door itself");
+        assert!(solid(240, 800), "the left wall");
+        assert!(solid(1680, 800), "the right wall");
+        assert!(solid(960, 1000), "the bottom wall");
+        assert!(solid(960, 930), "the bottom door's housing");
+        assert!(solid(300, 960), "the cut-off bottom-left corner");
+        assert!(solid(550, 330), "the lockers at the top left");
+        assert!(solid(1350, 330), "the lockers at the top right");
+        assert!(solid(1500, 320), "the data terminal console");
+        assert!(solid(340, 750), "the upper crate");
+        assert!(solid(380, 820), "the lower crate");
     }
 
     #[test]
     fn every_spot_is_on_open_deck() {
         let l = crate::hangar::layout::parse(include_str!("../../../../assets/hangar/layout.txt"))
             .unwrap();
-        let m = tile_map(&l.deck);
+        let m = tile_map(&l.deck, &l.blocks);
         for s in &l.spots {
             assert!(!m.is_solid(s.x as i64 / 16, s.y as i64 / 16), "spot {s:?}");
         }

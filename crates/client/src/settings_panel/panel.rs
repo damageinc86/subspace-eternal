@@ -43,6 +43,9 @@ pub struct Layout {
     pub h: f32,
 }
 
+/// The unsaved-changes question.
+const UNSAVED_TEXT: &str = "You have unsaved changes.";
+
 /// The unsaved-changes question's buttons, two to a row (owner,
 /// 2026-12-09: bigger, and with Save as).
 pub const PROMPT_BUTTONS: [(&str, Hit); 4] = [
@@ -156,14 +159,44 @@ impl Layout {
 
     /// The prompt box: x, y, w, h.
     pub fn prompt(&self) -> (f32, f32, f32, f32) {
-        // Wide and tall enough for its buttons' labels (owner, 2026-12-09).
-        let (w, h) = (420.0_f32.min(self.w - 20.0), 104.0);
+        self.prompt_for(UNSAVED_TEXT)
+    }
+
+    /// A small window for `text`: wide enough for its buttons' labels
+    /// (owner, 2026-12-09) and for the whole sentence on one line (owner,
+    /// 2026-12-15), as the panel allows; taller if the sentence must wrap.
+    pub fn prompt_for(&self, text: &str) -> (f32, f32, f32, f32) {
+        let w = Self::prompt_width(text).min(self.w - 20.0);
+        let extra = self.prompt_rows(text).len().saturating_sub(1) as f32 * 14.0;
+        let h = 104.0 + extra;
         (
             ((self.w - w) / 2.0).floor(),
             ((self.h - h) / 2.0).floor(),
             w,
             h,
         )
+    }
+
+    fn prompt_width(text: &str) -> f32 {
+        (text.chars().count() as f32 * 8.0 + 20.0).max(420.0)
+    }
+
+    /// `text`'s lines in its window (wrapped only if the panel is narrow).
+    pub fn prompt_rows(&self, text: &str) -> Vec<String> {
+        let w = Self::prompt_width(text).min(self.w - 20.0);
+        crate::ui::wrap_text(text, crate::ui::BitmapFont::columns(w - 20.0))
+    }
+
+    /// Button `i` of the window for `text`, two to a row.
+    pub fn prompt_button_for(&self, text: &str, i: usize) -> (f32, f32, f32, f32) {
+        const MARGIN: f32 = 10.0;
+        const GAP: f32 = 8.0;
+        const H: f32 = 24.0;
+        let (px, py, pw, ph) = self.prompt_for(text);
+        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+        let bw = ((pw - 2.0 * MARGIN - GAP) / 2.0).floor();
+        let top = py + ph - MARGIN - 2.0 * H - GAP;
+        (px + MARGIN + col * (bw + GAP), top + row * (H + GAP), bw, H)
     }
 
     fn save_confirmation_prompt(&self, question: &str) -> (f32, f32, f32, f32) {
@@ -186,14 +219,7 @@ impl Layout {
     /// Button `i` of the unsaved-changes question, two to a row:
     /// (x, y, w, h).
     pub fn prompt_button(&self, i: usize) -> (f32, f32, f32, f32) {
-        const MARGIN: f32 = 10.0;
-        const GAP: f32 = 8.0;
-        const H: f32 = 24.0;
-        let (px, py, pw, ph) = self.prompt();
-        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
-        let bw = ((pw - 2.0 * MARGIN - GAP) / 2.0).floor();
-        let top = py + ph - MARGIN - 2.0 * H - GAP;
-        (px + MARGIN + col * (bw + GAP), top + row * (H + GAP), bw, H)
+        self.prompt_button_for(UNSAVED_TEXT, i)
     }
 
     /// Value rows from `scroll` with their y, as far as they fit.
@@ -236,7 +262,8 @@ impl Layout {
                 .into_iter()
                 .enumerate()
                 .find(|(i, _)| {
-                    let (bx, by, bw, bh) = self.prompt_button(*i + 2);
+                    let (bx, by, bw, bh) =
+                        self.prompt_button_for(host.overwrite_question(), *i + 2);
                     (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
                 })
                 .map(|(_, hit)| hit);
@@ -768,46 +795,56 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
     }
 
     if let Some(Field::SaveAs(name)) = &ed.typing {
-        let (px, py, pw, ph) = layout.prompt();
+        let (px, py, pw, ph) = layout.prompt_for(name_prompt);
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        let prompt: String = name_prompt
-            .chars()
-            .take(((pw - 20.0) / 8.0) as usize)
-            .collect();
-        text(&prompt, px + 10.0, py + 10.0, TextColour::Green);
+        let rows = layout.prompt_rows(name_prompt);
+        for (i, row) in rows.iter().enumerate() {
+            text(
+                row,
+                px + 10.0,
+                py + 10.0 + i as f32 * 14.0,
+                TextColour::Green,
+            );
+        }
+        let dy = rows.len().saturating_sub(1) as f32 * 14.0;
         text(
             &input_tail(name, BitmapFont::columns(pw - 20.0), true, blink),
             px + 10.0,
-            py + 28.0,
+            py + 28.0 + dy,
             TextColour::Yellow,
         );
         text(
             "Enter: save   Esc: cancel",
             px + 10.0,
-            py + 48.0,
+            py + 48.0 + dy,
             TextColour::Green,
         );
         if let Some(status) = &ed.status {
             let shown: String = status.chars().take(((pw - 20.0) / 8.0) as usize).collect();
-            text(&shown, px + 10.0, py + 70.0, TextColour::Yellow);
+            text(&shown, px + 10.0, py + 70.0 + dy, TextColour::Yellow);
         }
     }
     if ed.prompt == Some(Prompt::Overwrite) {
-        let (px, py, pw, ph) = layout.prompt();
+        let question = host.overwrite_question();
+        let (px, py, pw, ph) = layout.prompt_for(question);
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(
-            host.overwrite_question(),
-            px + 10.0,
-            py + 10.0,
-            TextColour::Yellow,
-        );
+        let rows = layout.prompt_rows(question);
+        for (i, row) in rows.iter().enumerate() {
+            text(
+                row,
+                px + 10.0,
+                py + 10.0 + i as f32 * 14.0,
+                TextColour::Yellow,
+            );
+        }
+        let dy = rows.len().saturating_sub(1) as f32 * 14.0;
         if let Some(Field::SaveAs(name)) = &ed.typing {
-            text(name, px + 10.0, py + 28.0, TextColour::White);
+            text(name, px + 10.0, py + 28.0 + dy, TextColour::White);
         }
         for (i, label) in ["[ Yes ]", "[ No ]"].into_iter().enumerate() {
-            let (bx, by, bw, bh) = layout.prompt_button(i + 2);
+            let (bx, by, bw, bh) = layout.prompt_button_for(question, i + 2);
             draw_rectangle_lines(bx, by, bw, bh, 2.0, line_c);
             text(
                 label,
@@ -848,12 +885,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
         let (px, py, pw, ph) = layout.prompt();
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
-        text(
-            "You have unsaved changes.",
-            px + 10.0,
-            py + 10.0,
-            TextColour::Yellow,
-        );
+        text(UNSAVED_TEXT, px + 10.0, py + 10.0, TextColour::Yellow);
         for (i, (label, _)) in PROMPT_BUTTONS.iter().enumerate() {
             let (bx, by, bw, bh) = layout.prompt_button(i);
             // 2 px: a 1 px line can vanish when the UI is scaled.
@@ -1033,6 +1065,31 @@ mod tests {
                 assert!(by >= y + 10.0 + rows.len() as f32 * 14.0);
             }
         }
+    }
+
+    #[test]
+    fn small_windows_fit_their_whole_sentence() {
+        // Owner, 2026-12-15: "Name of the new settings file (kept in the
+        // arena pack):" was cut off; the window is as wide as its sentence.
+        let text = "Name of the new settings file (kept in the arena pack):";
+        let wide = Layout { w: 760.0, h: 480.0 };
+        let (px, _, pw, _) = wide.prompt_for(text);
+        assert!(pw >= text.len() as f32 * 8.0 + 20.0, "{pw}");
+        assert!(px >= 0.0 && px + pw <= wide.w);
+        assert_eq!(wide.prompt_rows(text), vec![text.to_owned()]);
+        // A short sentence keeps the usual width (room for its buttons).
+        assert_eq!(
+            wide.prompt_for("Overwrite existing settings file?").2,
+            420.0
+        );
+        // Too narrow a panel: the sentence wraps, every word shown.
+        let narrow = Layout { w: 420.0, h: 480.0 };
+        let rows = narrow.prompt_rows(text);
+        assert!(rows.len() > 1);
+        assert_eq!(rows.join(" "), text);
+        let (_, _, pw, ph) = narrow.prompt_for(text);
+        assert!(rows.iter().all(|r| r.len() as f32 * 8.0 <= pw - 20.0));
+        assert!(ph > wide.prompt_for(text).3, "taller for the extra line");
     }
 
     #[test]

@@ -178,8 +178,10 @@ pub enum Menu {
 pub enum BarMode {
     Game,
     Hangar,
-    /// The ship settings editor's arena: the game's bar without Options
-    /// (owner, 2026-12-08).
+    /// Every editor's arena (ship settings editor, arena builder, Game
+    /// mode builder, Arena Extended graphics editor): Ships and To Hangar
+    /// only. Arenas, Zones and Options are for the hangar and zones
+    /// (owner, 2026-12-15).
     Editor,
 }
 
@@ -408,13 +410,51 @@ const HANGAR_SLOTS: [Slot; 4] = [
     },
 ];
 
+/// `n` of the game's buttons (by index into [`SLOTS`]) side by side with
+/// the game's gap between them, centred.
+const fn centred<const N: usize>(pick: [usize; N]) -> [Slot; N] {
+    const GAP: f32 = 105.0;
+    let mut total = GAP * (N as f32 - 1.0);
+    let mut i = 0;
+    while i < N {
+        total += SLOTS[pick[i]].width;
+        i += 1;
+    }
+    let mut out = [const {
+        Slot {
+            menu: Menu::Ships,
+            label: "",
+            left: 0.0,
+            width: 0.0,
+            popup_height: 0.0,
+        }
+    }; N];
+    let mut left = -total / 2.0;
+    let mut i = 0;
+    while i < N {
+        let s = &SLOTS[pick[i]];
+        out[i] = Slot {
+            menu: s.menu,
+            label: s.label,
+            left,
+            width: s.width,
+            popup_height: s.popup_height,
+        };
+        left += s.width + GAP;
+        i += 1;
+    }
+    out
+}
+
+/// Ships, To Hangar.
+const EDITOR_SLOTS: [Slot; 2] = centred([0, 3]);
+
 /// The buttons of a bar.
 fn slots(mode: BarMode) -> &'static [Slot] {
     match mode {
         BarMode::Game => &SLOTS,
         BarMode::Hangar => &HANGAR_SLOTS,
-        // Ships, Arenas, Zones, To Hangar.
-        BarMode::Editor => &SLOTS[..4],
+        BarMode::Editor => &EDITOR_SLOTS,
     }
 }
 
@@ -423,6 +463,12 @@ fn slots(mode: BarMode) -> &'static [Slot] {
 const BAR_SHIFT: f32 = -128.0;
 const BUTTON_H: f32 = 22.0;
 const BOTTOM_GAP: f32 = 5.0;
+
+/// Where the menu bar's buttons start (HUD pixels from the top) in a HUD
+/// `hud_height` tall: windows end above it.
+pub fn bar_top(hud_height: f32) -> f32 {
+    hud_height - BOTTOM_GAP - BUTTON_H
+}
 /// The zone frame art is wider than its button: its left edge sits 105 px
 /// left of the button.
 const ZONES_ART_LEFT: f32 = -80.0;
@@ -596,6 +642,10 @@ impl BarState {
     }
 
     pub fn open_menu(&mut self, menu: Menu) {
+        // Only this bar's own menus (an editor's bar has no Zones).
+        if !slots(self.mode).iter().any(|s| s.menu == menu) {
+            return;
+        }
         if menu == Menu::Hangar && self.open != Some(Menu::Hangar) {
             self.hangar_yes = false;
         }
@@ -1591,26 +1641,29 @@ mod tests {
     }
 
     #[test]
-    fn editor_bar_has_no_options() {
-        // Owner, 2026-12-08: the ship settings editor's bar.
-        let menus: Vec<Menu> = slots(BarMode::Editor).iter().map(|s| s.menu).collect();
-        assert_eq!(
-            menus,
-            [Menu::Ships, Menu::Arenas, Menu::Zones, Menu::Hangar]
-        );
-        // Centred: as far right of the middle as it starts left of it.
+    fn editor_bar_is_ships_and_to_hangar() {
+        // Owner, 2026-12-15: Zones, Arenas and Options are for the hangar
+        // and zones; every editor's bar has only Ships and To Hangar.
         let s = slots(BarMode::Editor);
-        let (left, right) = (s[0].left, s[3].left + s[3].width);
-        assert_eq!(BarState::new(BarMode::Editor).shift() + left, -right);
-        // Arrowing along it never reaches Options.
+        let menus: Vec<Menu> = s.iter().map(|s| s.menu).collect();
+        assert_eq!(menus, [Menu::Ships, Menu::Hangar]);
+        // Centred: as far right of the middle as it starts left of it.
+        let b = BarState::new(BarMode::Editor);
+        assert_eq!(b.shift() + s[0].left, -(b.shift() + s[1].left + s[1].width));
+        // Nothing opens Arenas, Zones or Options; arrowing stays on the two.
         let mut b = BarState::new(BarMode::Editor);
-        b.open = Some(Menu::Hangar);
-        for _ in 0..3 {
+        b.open = Some(Menu::Ships);
+        for m in [Menu::Arenas, Menu::Zones, Menu::Options] {
+            b.open_menu(m);
+            assert_eq!(b.open, Some(Menu::Ships));
+        }
+        for _ in 0..6 {
             let a = b.keys(MenuKeys {
                 right: true,
                 ..Default::default()
             });
             assert_ne!(a, Some(Action::OpenSettings));
+            assert!(matches!(b.open, Some(Menu::Ships | Menu::Hangar)));
         }
     }
 

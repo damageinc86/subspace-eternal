@@ -21,6 +21,9 @@ pub struct ArenaPack {
     pub graphics: Option<(String, BTreeMap<String, Vec<u8>>)>,
     /// Where the settings, map and mode were copied from (for reference).
     pub from: [String; 3],
+    /// The extended graphics the mode's `graphic` lines use on this map
+    /// (picture name `folder/file` → PNG), kept at `extended/<name>`.
+    pub extended: BTreeMap<String, Vec<u8>>,
 }
 
 /// The `arenas` folder next to the game (`base`).
@@ -56,6 +59,9 @@ fn files(p: &ArenaPack) -> Vec<(String, Vec<u8>)> {
         for (f, b) in pics {
             out.push((format!("graphics/{g}/{f}"), b.clone()));
         }
+    }
+    for (name, b) in &p.extended {
+        out.push((format!("extended/{name}"), b.clone()));
     }
     out
 }
@@ -122,6 +128,13 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
             .collect();
         (g, pics)
     });
+    let extended = entries
+        .iter()
+        .filter_map(|(n, b)| {
+            n.strip_prefix("extended/")
+                .map(|f| (f.to_owned(), b.clone()))
+        })
+        .collect();
     let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
     Ok(ArenaPack {
         name: value("name").unwrap_or_default(),
@@ -137,6 +150,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
             value("from map").unwrap_or_default(),
             value("from mode").unwrap_or_default(),
         ],
+        extended,
     })
 }
 
@@ -243,6 +257,7 @@ pub fn sample_bytes(name: &str) -> Vec<u8> {
         mode: include_str!("../../../../assets/modes/vie-flags.mode").into(),
         graphics: None,
         from: Default::default(),
+        extended: Default::default(),
     };
     super::zip::write(&files(&p))
 }
@@ -278,7 +293,25 @@ mod tests {
                 "maps/jav/jav.lvl".into(),
                 "VIE turf (built in)".into(),
             ],
+            extended: Default::default(),
         }
+    }
+
+    #[test]
+    fn extended_pictures_round_trip() {
+        let mut p = sample("x");
+        p.extended.insert("deva/warp.png".into(), vec![1, 2, 3]);
+        let bytes = encode(&p);
+        let names: Vec<String> = super::super::zip::read(&bytes)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert!(
+            names.contains(&"extended/deva/warp.png".to_owned()),
+            "{names:?}"
+        );
+        assert_eq!(read_bytes(&bytes).unwrap(), p);
     }
 
     #[test]

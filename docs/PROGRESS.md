@@ -1250,3 +1250,94 @@ Open questions:
   and merged it himself on GitHub.
 - `docs/HANDOFF.md` rewritten for the next chat: the owner wants to fix
   another agent's branch.
+
+## 2026-12-12 — Per-arena extended graphics pilot
+
+- Added a folder and PNG picker after the Base Duel scan. The map keeps its
+  own selection under the local library and the flying test draws it below
+  ships at the scanned warp-in points.
+- The Windows test package includes the supplied Deva sheet as a transparent
+  PNG. The artwork stays with the test package. Zone themes and exporting
+  graphics with arena packs are follow-up work.
+
+- After the first Windows test, the owner asked to start with a general
+  **Edit Extended Graphics** button. The picker now shows the current
+  game mode's assignments after the user selects an image. Base Duel
+  offers Warp-In in this phase.
+
+## 2026-12-15 — Redo of the other agent's lost work (branch `extended-graphics-new-attempt`)
+
+The owner's ChatGPT session on `extended-graphics-per-arena` made five
+commits that never reached GitHub. Rebuilt here from GitHub's
+`extended-graphics-per-arena` (dba7406) with `main` (#17) merged in:
+
+- **Game mode builder lists only Base Duel** again (as #15 had it); the
+  Arena Extended graphics editor still lists every mode.
+- **Resolution** (Video): choosing a size leaves Fullscreen / Fullscreen
+  windowed and applies at once (the owner's "resolution doesn't switch").
+  On Windows the game is now DPI aware, so a preset is that many real
+  screen pixels at any display scaling (before, Windows blew the window
+  up and blurred it at 125%/150%); the window is centred and shrunk to the
+  largest preset that fits the screen. The log says "window resized to".
+- **Hangar 18 pixel art**, animated, drawn in whole screen pixels per art
+  pixel, walls traced from the picture, crates/lockers/console solid,
+  new parking spots and station labels (`assets/hangar/`).
+- **Nebula**: dark_nebula (Pixel Space) instead of filament, same place
+  and speed. Licensed: the frames are in
+  `reference\Claude outputs\upload-to-artwork-repo\hangar\nebula\` on the
+  owner's PC, for the owner to upload to the private art repository
+  (this session has no access to it).
+- Not verifiable here: the DPI and resize behaviour on Windows (Linux
+  builds and CI only). Ask for the session log if the window misbehaves.
+- Open: at 1920x1080 the new hangar fills the screen, so the nebula's old
+  spot (1735, 540) is mostly behind the right door. Asked the owner where
+  it should go.
+
+## 2026-12-15 (later) — Owner's follow-ups on `extended-graphics-new-attempt`
+
+- Dark nebula frames committed to the private art repository
+  (`art-upload/hangar/nebula/`, cut from the owner's sprite sheet); CI
+  bakes 65 licensed files.
+- Save mode over a taken name: overwrite question; Yes updates every arena
+  pack (and zone crate copies) holding the mode (`files::overwrite`,
+  `manage::update_mode`).
+- Base Duel modes record settings folder/file and maps folder; the arena
+  builder fills and locks them.
+- Hangar: bottom on the window's bottom; ships at in-game size (clicks
+  match the bigger ships).
+- Game mode builder and graphics editor open with nothing chosen (owner);
+  the shared selection file is gone. Opened Base Duel packs lock their own
+  settings and map; older Base Duel modes say to overwrite them (owner did,
+  it worked).
+
+## 2026-12-15 (evening) — Extended graphics travel with the game mode
+
+Spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`,
+plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
+
+- Done: assignments saved as `graphic` lines in the game mode file;
+  `.arena` packs carry their map's PNGs (`extended/` in the zip) and zone
+  crates carry the packs; graphics drawn in every test arena, the arena
+  builder and zones (`client/src/extended.rs`, `ArenaGraphics`).
+- Graphics editor: [Edit Extended Graphics] enters the test arena at once,
+  live refresh, [Clear All Assignments] then the Save question (Yes saves
+  into the mode and updates packs and crates; No keeps editing); leaving
+  with unsaved assignments asks first; built-ins and the template save an
+  own copy "<mode> - <map>".
+- Arena builder: a Base Duel fork follows a new settings file saved there;
+  an opened pack lists only its own game mode.
+- Earlier this evening: every countdown under the energy bar with leading
+  zeros; the window above the menu bar and the chat under it, wiped on
+  leaving a test arena; the save-new-settings windows sized to their
+  sentence, and the new file saved beside the one it came from in `conf\`.
+- Tests: `owners_flow_graphics_reach_the_zone` walks the owner's whole
+  flow (doors in a new settings file → fork → graphics Yes → pack → zone on
+  a PC without the pictures folder).
+- Next: owner tries the test build; moving countdown timers is later work
+  (owner).
+- Later: every editor's menu bar shows only Ships and To Hangar (owner:
+  Arenas, Zones and Options are for the hangar and zones).
+- Later: the graphics editor fills in (and locks) the settings and map a
+  Base Duel mode was linked to; the graphics window no longer closes on Esc
+  while flying (owner saw it change after `.startbd`; not reproduced here —
+  ask for the session log if it still happens).

@@ -263,6 +263,85 @@ pub fn save(base: &Path, path: &Path, p: &pack::ArenaPack) -> Result<(), String>
     apply(&updates)
 }
 
+/// Put `mode_text` in every arena pack whose game mode is called
+/// `mode_name` (any letter case), and in each pack's copies inside zone
+/// crates. Returns the packs changed, by name.
+pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for folder in pack::folders(base) {
+        for entry in folder.packs {
+            let Some(mut p) = std::fs::read(&entry.path)
+                .ok()
+                .and_then(|b| pack::read_bytes(&b).ok())
+            else {
+                continue;
+            };
+            let holds = modes::parse(&p.mode)
+                .map(|m| m.name.eq_ignore_ascii_case(mode_name))
+                .unwrap_or(false);
+            if !holds || p.mode == mode_text {
+                continue;
+            }
+            p.mode = mode_text.to_owned();
+            save(base, &entry.path, &p)?;
+            crate::freeze_log::event(format_args!(
+                "arena pack {} now has the new {mode_name}",
+                entry.name
+            ));
+            changed.push(entry.name);
+        }
+    }
+    Ok(changed)
+}
+
+/// Put a game mode's new extended graphics into every arena pack whose
+/// mode is called `mode_name`, and into those packs' copies in zone crates
+/// (owner, 2026-12-15): the `graphic` lines for `map` (None: a Base Duel
+/// mode's own set) become `set`, everything else in each pack's mode copy
+/// stays, and each pack gets the pictures its own map now uses (from
+/// `pictures`, or the copy it already has). Returns the packs changed.
+pub fn update_mode_graphics(
+    base: &Path,
+    mode_name: &str,
+    map: Option<&str>,
+    set: &[(modes::baseduel::GraphicSlot, String)],
+    pictures: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for folder in pack::folders(base) {
+        for entry in folder.packs {
+            let Some(mut p) = std::fs::read(&entry.path)
+                .ok()
+                .and_then(|b| pack::read_bytes(&b).ok())
+            else {
+                continue;
+            };
+            let holds = modes::parse(&p.mode)
+                .map(|m| m.name.eq_ignore_ascii_case(mode_name))
+                .unwrap_or(false);
+            if !holds {
+                continue;
+            }
+            let text = modes::set_extended(&p.mode, map, set);
+            let mut have = p.extended.clone();
+            have.extend(pictures.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let extended = crate::extended::used_pictures(&text, &p.from[1], &have);
+            if text == p.mode && extended == p.extended {
+                continue;
+            }
+            p.mode = text;
+            p.extended = extended;
+            save(base, &entry.path, &p)?;
+            crate::freeze_log::event(format_args!(
+                "arena pack {} now has {mode_name}'s new extended graphics",
+                entry.name
+            ));
+            changed.push(entry.name);
+        }
+    }
+    Ok(changed)
+}
+
 pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
     crate::ship_editor::sets::valid_name(name)?;
     let old = old_name(path)?;

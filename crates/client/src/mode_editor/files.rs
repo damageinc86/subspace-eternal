@@ -179,6 +179,36 @@ pub fn create(base: &Path, source_text: &str, name: &str) -> Result<PathBuf, Str
     Ok(file)
 }
 
+/// Whether a mode (built-in or own) already has `name` as its file name
+/// or shown name, in any letter case.
+pub fn exists(base: &Path, name: &str) -> bool {
+    let low = name.to_lowercase();
+    list(base)
+        .iter()
+        .any(|m| m.key == low || m.name.to_lowercase() == low)
+}
+
+/// Replace own mode `name` with `source_text` (named `name`), in its own
+/// file. Built-in modes are never replaced this way.
+pub fn overwrite(base: &Path, source_text: &str, name: &str) -> Result<PathBuf, String> {
+    valid_name(name)?;
+    let low = name.to_lowercase();
+    let entry = list(base)
+        .into_iter()
+        .find(|m| m.key == low || m.name.to_lowercase() == low);
+    let file = match entry {
+        Some(ModeEntry { own: Some(p), .. }) => p,
+        Some(_) => {
+            return Err("Built-in modes can't be overwritten. Pick another name.".into());
+        }
+        None => return Err(format!("The mode \"{name}\" isn't there any more.")),
+    };
+    std::fs::write(&file, modes::set_name(source_text, name))
+        .map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
+    crate::freeze_log::event(format_args!("game mode overwritten: {name}"));
+    Ok(file)
+}
+
 /// The player's own file for mode `key`.
 fn own_file(base: &Path, key: &str, what: &str) -> Result<PathBuf, String> {
     let m = list(base).into_iter().find(|m| m.key == key);
@@ -393,6 +423,27 @@ mod tests {
         assert_eq!(p, d.join("library/modes/My VIE turf.mode"));
         assert!(read(p).starts_with("name = My VIE turf\n"));
         assert!(!d.join("library/modes/a").exists());
+    }
+
+    #[test]
+    fn overwrite_replaces_an_own_mode_but_never_a_built_in_one() {
+        let d = scratch("overwrite");
+        create(&d, "name = X\nkind = none\n", "Base Duel - bdeg").unwrap();
+        assert!(exists(&d, "base duel - BDEG"), "names match in any case");
+        assert!(!exists(&d, "Something else"));
+        let file = overwrite(&d, "name = Y\nkind = turf flags\n", "Base Duel - bdeg").unwrap();
+        assert_eq!(file, d.join("library/modes/Base Duel - bdeg.mode"));
+        let text = read(file);
+        assert!(text.contains("name = Base Duel - bdeg"), "{text}");
+        assert!(text.contains("turf flags"), "the new version: {text}");
+        assert!(overwrite(&d, "kind = none\n", "Nobody")
+            .unwrap_err()
+            .contains("isn't there"));
+        let builtin = list(&d).into_iter().find(|m| m.builtin).unwrap();
+        assert!(exists(&d, &builtin.name));
+        assert!(overwrite(&d, "kind = none\n", &builtin.name)
+            .unwrap_err()
+            .contains("Built-in"));
     }
 
     #[test]
