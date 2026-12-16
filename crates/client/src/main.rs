@@ -545,8 +545,17 @@ async fn main() {
     let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
+        // SSR_GRAPHICS_EDITOR=1 with SSR_MODE_BUILDER: the Arena Extended
+        // graphics editor instead (screenshots).
         _ if dev_builder.is_some() => Screen::Joining(
-            join::Join::mode_workspace(kind, mode_builder::Workspace::GameModeBuilder),
+            join::Join::mode_workspace(
+                kind,
+                if std::env::var_os("SSR_GRAPHICS_EDITOR").is_some() {
+                    mode_builder::Workspace::ArenaGraphicsEditor
+                } else {
+                    mode_builder::Workspace::GameModeBuilder
+                },
+            ),
             None,
         ),
         _ if dev_arena.is_some() => Screen::Joining(
@@ -1290,7 +1299,15 @@ async fn main() {
                                         });
                                         if let (Some(fi), Some(mi)) = (fi, mi) {
                                             b.choose_map(fi, mi);
-                                            b.request_preview();
+                                            // In the graphics editor:
+                                            // [Edit Extended Graphics].
+                                            if b.workspace
+                                                == mode_builder::Workspace::ArenaGraphicsEditor
+                                            {
+                                                b.edit_graphics();
+                                            } else {
+                                                b.request_preview();
+                                            }
                                         }
                                     }
                                 }
@@ -1548,6 +1565,11 @@ async fn main() {
             if was_flying && b.choosing {
                 chat.wipe();
             }
+            // The graphics editor's assignments show at once (owner,
+            // 2026-12-15).
+            if let Some(plan) = b.take_live_plan() {
+                game.extended = plan;
+            }
             if let Some(start) = b.take_preview() {
                 match Game::arena(&start, game.kind()) {
                     Ok((mut g, _)) => {
@@ -1615,6 +1637,18 @@ async fn main() {
             if ed.panel().typing.is_some() || ed.panel().prompt.is_some() {
                 input = sim::ship::Input::NONE;
                 pressed = sim::ship::Input::NONE;
+            }
+        }
+        // Unsaved extended graphics: ask before leaving the editor.
+        if let Some(b) = &mut mode_builder {
+            if matches!(
+                chosen,
+                Some(ui::Action::Quit | ui::Action::ReturnToHangar | ui::Action::EnterZone(_))
+            ) && b.unsaved_graphics()
+                && !b.leave_ok
+            {
+                b.leaving = true;
+                chosen = None;
             }
         }
         if matches!(

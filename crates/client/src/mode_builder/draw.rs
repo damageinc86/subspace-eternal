@@ -34,6 +34,10 @@ pub enum Click {
     Back,
     Yes,
     No,
+    /// "Save assignments and return to main Arena Extended graphics editor
+    /// window?" answered (owner, 2026-12-15).
+    SaveGraphicsYes,
+    SaveGraphicsNo,
     /// "Overwrite the current saved version?" answered.
     OverwriteYes,
     OverwriteNo,
@@ -56,6 +60,20 @@ const PAD: f32 = 8.0;
 const SECTION_GAP: f32 = 20.0;
 const EXIT_GAP: f32 = 6.0;
 const LEAVE_PROMPT: &str = "Leave without saving this mode?";
+const LEAVE_GRAPHICS_PROMPT: &str = "Leave without saving these assignments?";
+
+/// The question under [ Clear All Assignments ] (owner, 2026-12-15).
+pub const SAVE_GRAPHICS_PROMPT: &str =
+    "Save assignments and return to main Arena Extended graphics editor window?";
+
+/// What Exit asks in this window.
+fn leave_prompt(b: &ModeBuilder) -> &'static str {
+    if b.workspace == Workspace::ArenaGraphicsEditor {
+        LEAVE_GRAPHICS_PROMPT
+    } else {
+        LEAVE_PROMPT
+    }
+}
 
 /// What Save mode says when the name is taken (owner, 2026-12-15), above
 /// its [ Yes ] [ No ].
@@ -69,7 +87,13 @@ const SCAN_BLOCK: f32 = 8.0;
 const SCAN_STEP: f32 = SCAN_BLOCK + 2.0;
 
 /// The window's lines: (x, y, text, colour, click).
-struct Line(f32, f32, String, TextColour, Option<Click>);
+pub(super) struct Line(
+    pub(super) f32,
+    pub(super) f32,
+    pub(super) String,
+    pub(super) TextColour,
+    pub(super) Option<Click>,
+);
 
 struct ScanBar {
     y: f32,
@@ -84,8 +108,8 @@ struct PickerRules {
     footer: f32,
 }
 
-struct Layout {
-    lines: Vec<Line>,
+pub(super) struct Layout {
+    pub(super) lines: Vec<Line>,
     width: f32,
     bottom: f32,
     rules: Option<PickerRules>,
@@ -138,7 +162,7 @@ fn list(
 
 /// The window's lines now, top to bottom, and where the lists sit (y and
 /// row count, `ModeBuilder::scroll` order) for the wheel.
-fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
+pub(super) fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
     layout_at(b, ui_width, ui_height, Instant::now(), false)
 }
 
@@ -164,6 +188,7 @@ fn layout_at(
     let col = ((available - 2.0 * PAD) / 3.0).floor().clamp(0.0, COL);
     let columns = BitmapFont::columns(available - 2.0 * PAD);
     let preview_prompt = if b.choosing
+        && !editing_graphics
         && b.scan.is_some()
         && progress.is_none()
         && !b.preview_declined
@@ -193,7 +218,7 @@ fn layout_at(
         .as_ref()
         .map_or(0.0, |rows| rows.len() as f32 * h + 4.0);
     let leave_height = if b.leaving {
-        (wrap_text(LEAVE_PROMPT, columns).len() + 1) as f32 * h + 4.0
+        (wrap_text(leave_prompt(b), columns).len() + 1) as f32 * h + 4.0
     } else {
         0.0
     };
@@ -510,7 +535,7 @@ fn layout_at(
                 TextColour::White,
             );
         } else if b.leaving {
-            put(&mut out, &mut y, LEAVE_PROMPT.into(), TextColour::White);
+            put(&mut out, &mut y, leave_prompt(b).into(), TextColour::White);
             out.push(Line(
                 X + 8.0,
                 y,
@@ -778,7 +803,26 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         }
         y += h;
     }
-    if browser.confirm_clear {
+    if b.leaving {
+        for row in wrap_text(leave_prompt(b), cols) {
+            lines.push(Line(left, y, row, TextColour::White, None));
+            y += h;
+        }
+        lines.push(Line(
+            left,
+            y,
+            "[ Yes ]".into(),
+            TextColour::Yellow,
+            Some(Click::Yes),
+        ));
+        lines.push(Line(
+            left + 72.0,
+            y,
+            "[ No ]".into(),
+            TextColour::Yellow,
+            Some(Click::No),
+        ));
+    } else if browser.confirm_clear {
         lines.push(Line(
             left,
             y,
@@ -800,6 +844,39 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
             "[ Cancel ]".into(),
             TextColour::Yellow,
             Some(Click::CancelClearGraphics),
+        ));
+    } else if !b.choosing {
+        // Flying the test arena (owner, 2026-12-15): Clear All first, the
+        // save question below it.
+        lines.push(Line(
+            left,
+            y,
+            "[ Clear All Assignments ]".into(),
+            if has_assignments {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            },
+            has_assignments.then_some(Click::ClearAllGraphics),
+        ));
+        y += h;
+        for row in wrap_text(SAVE_GRAPHICS_PROMPT, cols) {
+            lines.push(Line(left, y, row, TextColour::White, None));
+            y += h;
+        }
+        lines.push(Line(
+            left,
+            y,
+            "[ Yes ]".into(),
+            TextColour::Yellow,
+            Some(Click::SaveGraphicsYes),
+        ));
+        lines.push(Line(
+            left + 72.0,
+            y,
+            "[ No ]".into(),
+            TextColour::Yellow,
+            Some(Click::SaveGraphicsNo),
         ));
     } else {
         lines.push(Line(
@@ -1007,7 +1084,7 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         Click::Map(i) => b.choose_map(b.folder, i),
         Click::PreviewYes => b.request_preview(),
         Click::PreviewNo => b.preview_declined = true,
-        Click::EditGraphics => b.open_graphics(),
+        Click::EditGraphics => b.edit_graphics(),
         Click::GraphicsFolder(i) => {
             if let Some(browser) = &mut b.graphics {
                 browser.folder = Some(i);
@@ -1039,16 +1116,27 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
             _ => b.status = Some("Scan a map first.".into()),
         },
         Click::Exit => {
-            if b.workspace == Workspace::GameModeBuilder
+            let unsaved_mode = b.workspace == Workspace::GameModeBuilder
                 && matches!(b.scan, Some(ref s) if !b.is_base_duel() || !s.bases.is_empty())
-                && !b.saved
-            {
+                && !b.saved;
+            if unsaved_mode || b.unsaved_graphics() {
                 b.leaving = true;
             } else {
                 return Outcome::Exit;
             }
         }
-        Click::Yes => return Outcome::Exit,
+        Click::Yes => {
+            b.leaving = false;
+            b.leave_ok = true;
+            return Outcome::Exit;
+        }
+        Click::SaveGraphicsYes => {
+            if let Err(e) = b.save_assignments() {
+                b.status = Some(e);
+            }
+        }
+        // Keep editing, nothing saved.
+        Click::SaveGraphicsNo => {}
         Click::No => b.leaving = false,
         Click::OverwriteYes => {
             if let Some(name) = b.overwrite.take() {
@@ -1228,12 +1316,10 @@ mod tests {
                 .iter()
                 .find(|l| l.4 == Some(Click::EditGraphics))
                 .unwrap();
-            let launch = preview
-                .lines
-                .iter()
-                .find(|l| l.4 == Some(Click::PreviewYes))
-                .unwrap();
-            assert!(result.1 < edit.1 && edit.1 < launch.1);
+            // The editor no longer asks to enter the arena: [Edit Extended
+            // Graphics] enters it (owner, 2026-12-15).
+            assert!(!preview.lines.iter().any(|l| l.4 == Some(Click::PreviewYes)));
+            assert!(result.1 < edit.1);
             assert_eq!(edit.2, "[ Edit Extended Graphics ]");
             assert!(!preview.lines.iter().any(|l| l.2.starts_with("Warp-In:")));
             assert_eq!(
