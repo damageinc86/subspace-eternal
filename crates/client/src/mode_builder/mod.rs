@@ -368,7 +368,12 @@ impl ModeBuilder {
                     .collect()
             })
             .unwrap_or_default();
-        self.assigned_graphics = if from_mode.is_empty() {
+        // The old side folder only counts until the editor has saved this
+        // mode's graphics for the map (even an empty set).
+        let saved = self.existing_mode().is_some_and(|entry| {
+            modes::graphics_saved(&entry.text, self.graphics_map_key().as_deref())
+        });
+        self.assigned_graphics = if from_mode.is_empty() && !saved {
             self.graphics_assignments()
                 .iter()
                 .filter_map(|&slot| {
@@ -664,7 +669,16 @@ impl ModeBuilder {
         let (name, text, copied) = match own {
             Some((name, text)) => (name, text, false),
             None => {
-                let name = self.default_name();
+                // A copy never replaces a mode that is already there: it
+                // takes the first free name ("<mode> - <map> 2", ...).
+                let first = self.default_name();
+                let name = (1..)
+                    .map(|n| match n {
+                        1 => first.clone(),
+                        n => format!("{first} {n}"),
+                    })
+                    .find(|n| !files::exists(&self.base, n))
+                    .expect("a free name");
                 let text = self.mode_text(&name).ok_or("Choose a map first.")?;
                 (name, text, true)
             }
@@ -797,7 +811,27 @@ impl ModeBuilder {
         if self.is_base_duel() && scan.bases.is_empty() {
             return Err(NO_BASES.into());
         }
-        let text = self.mode_text(name).ok_or("Scan a map first.")?;
+        let mut text = self.mode_text(name).ok_or("Scan a map first.")?;
+        // The saved version's extended graphics stay (they are set in the
+        // graphics editor, not here).
+        let low = name.to_lowercase();
+        if let Some(old) = crate::mode_editor::files::list(&self.base)
+            .into_iter()
+            .find(|m| m.own.is_some() && (m.key == low || m.name.to_lowercase() == low))
+            .and_then(|m| modes::parse(&m.text).ok())
+        {
+            let maps: BTreeSet<Option<String>> =
+                old.extended.iter().map(|g| g.map.clone()).collect();
+            for map in maps {
+                let set: Vec<_> = old
+                    .extended
+                    .iter()
+                    .filter(|g| g.map == map)
+                    .map(|g| (g.slot, g.picture.clone()))
+                    .collect();
+                text = modes::set_extended(&text, map.as_deref(), &set);
+            }
+        }
         let file = crate::mode_editor::files::overwrite(&self.base, &text, name)?;
         let saved = std::fs::read_to_string(&file).unwrap_or(text);
         let packs = crate::arena_builder::manage::update_mode(&self.base, name, &saved)?;
@@ -1560,6 +1594,92 @@ mod tests {
             [(Assignment::WarpIn, "deva/warp.png".to_owned())]
         );
         assert_eq!(g.extended.pictures["deva/warp.png"], [9, 9, 9]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn saving_over_a_mode_keeps_its_graphics() {
+        let (d, mut e) = fork_in_editor("save-over-keeps");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        e.take_preview().unwrap();
+        e.set_graphic_choice(Assignment::WarpIn, Some(warp()))
+            .unwrap();
+        draw::click(&mut e, draw::Click::SaveGraphicsYes);
+        // Game mode builder: save the template over the fork.
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
+        pick_set(&mut b, "Built-in", "SVS");
+        pick(&mut b, "bd", "bdeg");
+        b.save_over("BD fork").unwrap();
+        let saved = std::fs::read_to_string(d.join("library/modes/BD fork.mode")).unwrap();
+        assert_eq!(
+            modes::parse(&saved).unwrap().graphics_for("bd/bdeg.lvl"),
+            [(Assignment::WarpIn, "deva/warp.png".to_owned())]
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn clear_all_then_yes_stays_cleared() {
+        let d = base("clear-stays");
+        std::fs::create_dir_all(d.join("library/arena-graphics/maps/bd")).unwrap();
+        std::fs::write(
+            d.join("library/arena-graphics/maps/bd/bdeg.lvl.warp-in"),
+            "deva/warp.png",
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.join("extended graphics/deva")).unwrap();
+        std::fs::write(d.join("extended graphics/deva/warp.png"), [9, 9, 9]).unwrap();
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
+        pick_set(&mut b, "Built-in", "SVS");
+        pick(&mut b, "bd", "bdeg");
+        b.save(&d, "BD fork").unwrap();
+        let open = |d: &Path| {
+            let mut e = ModeBuilder::new(d, Workspace::ArenaGraphicsEditor);
+            let fork = e.mode_names().position(|n| n == "BD fork").unwrap();
+            e.choose_mode(fork);
+            pick_set(&mut e, "Built-in", "SVS");
+            pick(&mut e, "bd", "bdeg");
+            e
+        };
+        let mut e = open(&d);
+        assert!(e.unsaved_graphics(), "picked up from the old folder");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        e.take_preview().unwrap();
+        draw::click(&mut e, draw::Click::ClearAllGraphics);
+        draw::click(&mut e, draw::Click::ConfirmClearGraphics);
+        assert!(e.assignment_list().is_empty());
+        draw::click(&mut e, draw::Click::SaveGraphicsYes);
+        let e = open(&d);
+        assert!(!e.unsaved_graphics());
+        assert!(e.assignment_list().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn yes_on_the_template_never_replaces_an_own_mode_of_that_name() {
+        let d = base("template-name-taken");
+        std::fs::create_dir_all(d.join("extended graphics/deva")).unwrap();
+        std::fs::write(d.join("extended graphics/deva/warp.png"), [1]).unwrap();
+        // The owner's own mode already uses the default name.
+        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
+        pick_set(&mut b, "Built-in", "SVS");
+        pick(&mut b, "bd", "bdeg");
+        b.save(&d, "Base Duel - bdeg").unwrap();
+        let own = d.join("library/modes/Base Duel - bdeg.mode");
+        let before = std::fs::read_to_string(&own).unwrap();
+        // The plain template, Yes.
+        let mut e = opened(ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor));
+        pick_set(&mut e, "Built-in", "SVS");
+        pick(&mut e, "bd", "bdeg");
+        draw::click(&mut e, draw::Click::EditGraphics);
+        e.take_preview().unwrap();
+        e.set_graphic_choice(Assignment::WarpIn, Some(warp()))
+            .unwrap();
+        draw::click(&mut e, draw::Click::SaveGraphicsYes);
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), before);
+        let copy =
+            std::fs::read_to_string(d.join("library/modes/Base Duel - bdeg 2.mode")).unwrap();
+        assert!(copy.contains("graphic warp-in = deva/warp.png"));
         std::fs::remove_dir_all(d).unwrap();
     }
 

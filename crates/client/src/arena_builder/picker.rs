@@ -1146,6 +1146,9 @@ impl Picker {
             start.map = original.map.clone();
             start.from[1] = original.from[1].clone();
         }
+        // The pack's own pictures win; this PC's folder only fills gaps
+        // (a played pack uses its own copies).
+        start.extended.extend(original.extended.clone());
         Some(start)
     }
 
@@ -2424,6 +2427,45 @@ mod tests {
         assert_eq!(dp.set, Some(s), "the settings file is still chosen");
         assert_eq!(dp.folders[dp.folder].name, "bd");
         assert_eq!(p.status.as_deref(), Some(LOCKED_NOTE));
+    }
+
+    #[test]
+    fn an_opened_pack_keeps_its_own_pictures() {
+        // A pack made on another PC: its pictures are only in the pack.
+        let (d, _, mut p) = setup("own-pictures");
+        let original = p.dev_start("vie-turf,tw/tw,jav/a").unwrap();
+        let mode = modes::set_extended(
+            &original.mode_text,
+            Some("jav/a.lvl"),
+            &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
+        );
+        pack::write(
+            &pack::path_for(&d, "Mine"),
+            &pack::ArenaPack {
+                name: "Mine".into(),
+                settings_name: original.settings_name.clone(),
+                settings: original.settings_text.clone(),
+                map_name: original.map_name.clone(),
+                map: original.map.clone(),
+                mode_name: original.mode_name.clone(),
+                mode,
+                graphics: None,
+                from: original.from.clone(),
+                extended: [("deva/warp.png".to_owned(), vec![9, 9, 9])].into(),
+            },
+        )
+        .unwrap();
+        // This PC has a different picture of that name: the pack's wins.
+        std::fs::create_dir_all(d.join("extended graphics/deva")).unwrap();
+        std::fs::write(d.join("extended graphics/deva/warp.png"), [1]).unwrap();
+        p.choose(Hit::OpenPack);
+        let start = p.edited_start().unwrap();
+        assert_eq!(start.extended["deva/warp.png"], [9, 9, 9]);
+        // And with no folder at all.
+        std::fs::remove_dir_all(d.join("extended graphics")).unwrap();
+        let start = p.edited_start().unwrap();
+        assert_eq!(start.extended["deva/warp.png"], [9, 9, 9]);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

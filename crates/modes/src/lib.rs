@@ -184,6 +184,13 @@ pub fn set_extended(
     while head.last().is_some_and(|l| l.trim().is_empty()) {
         head.pop();
     }
+    if set.is_empty() {
+        // Remembers that this set was saved empty (see `graphics_saved`).
+        head.push(match map {
+            Some(m) => format!("graphic {NONE} on {m} = {NONE}"),
+            None => format!("graphic {NONE} = {NONE}"),
+        });
+    }
     for (slot, picture) in set {
         head.push(match map {
             Some(m) => format!("graphic {} on {m} = {picture}", slot.id()),
@@ -198,6 +205,24 @@ pub fn set_extended(
         out.push('\n');
     }
     out
+}
+
+/// The slot of the line that records a set saved with no graphics.
+const NONE: &str = "none";
+
+/// Whether `text` holds a saved set of graphic lines for `map` (None: the
+/// unkeyed set), even an empty one.
+pub fn graphics_saved(text: &str, map: Option<&str>) -> bool {
+    let mut in_details = false;
+    text.lines().any(|line| {
+        in_details |= is_details(line);
+        !in_details
+            && graphic_key(line).is_some_and(|(_, m)| match (m, map) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            })
+    })
 }
 
 /// A `graphic <slot>[ on <map>] = ...` line's slot text and map.
@@ -329,6 +354,9 @@ pub fn parse(text: &str) -> Result<Mode, String> {
                 .map_err(|_| err(&format!("{key} must be a whole number of seconds")))
         };
         if let Some((slot, map)) = graphic_key(line) {
+            if slot.eq_ignore_ascii_case(NONE) {
+                continue;
+            }
             let slot = baseduel::GraphicSlot::from_id(&slot)
                 .ok_or_else(|| err(&format!("unknown graphics event \"{slot}\"")))?;
             extended.push(ExtendedGraphic {
@@ -587,5 +615,24 @@ mod tests {
         assert_eq!(m.kind, ModeKind::None);
         assert!(!m.needs_flags());
         assert!(!m.details().is_empty());
+    }
+
+    #[test]
+    fn saving_no_graphics_is_remembered() {
+        let base = include_str!("../../../assets/modes/vie-flags.mode");
+        assert!(!graphics_saved(base, Some("jav/a.lvl")));
+        let none = set_extended(base, Some("jav/a.lvl"), &[]);
+        assert!(graphics_saved(&none, Some("jav/a.lvl")));
+        assert!(!graphics_saved(&none, Some("jav/b.lvl")));
+        let m = parse(&none).unwrap();
+        assert!(m.extended.is_empty(), "the marker is no graphic");
+        let one = set_extended(
+            &none,
+            Some("jav/a.lvl"),
+            &[(baseduel::GraphicSlot::WarpIn, "deva/w.png".into())],
+        );
+        assert!(graphics_saved(&one, Some("jav/a.lvl")));
+        assert_eq!(parse(&one).unwrap().extended.len(), 1);
+        assert!(!one.contains("graphic none"), "one marker or the lines");
     }
 }

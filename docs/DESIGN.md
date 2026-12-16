@@ -1620,8 +1620,14 @@ spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
   pack of that mode (and its copies in zone crates), and goes back to the
   columns; No keeps editing. Exit, the hangar or a zone with unsaved
   assignments asks first. Assignments made before this (the old side
-  folder `library/arena-graphics`) are picked up once, as unsaved, and
-  that folder is never written again.
+  folder `library/arena-graphics`) are picked up as unsaved until the
+  editor first saves that mode's graphics for the map; that folder is
+  never written again. Saving with nothing assigned writes one
+  `graphic none = none` line, so a cleared set stays cleared. A copy
+  takes the first free name ("<mode> - <map> 2", ...) and never replaces a
+  mode that is already there. Saving a mode over an old version in the
+  Game mode builder keeps the old version's graphic lines. An opened pack
+  keeps its own pictures (they win over this PC's folder).
 - **Packs and zones carry the pictures**: an `.arena` pack stores the PNGs
   its own map uses under `extended/<folder>/<file>`, so it draws them on any
   PC with no `extended graphics` folder; a zone crate carries its packs
