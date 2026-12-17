@@ -18,18 +18,28 @@ pub fn map_key(start: &Start) -> String {
     start.from[1].clone()
 }
 
-/// The pictures `mode_text` uses on map `map_key`, from `have`.
-pub fn used_pictures(
-    mode_text: &str,
-    map_key: &str,
+/// An arena's graphics: a pack's own list (owner, 2026-12-16; events its
+/// mode doesn't have are left out), else the mode's lines for its map.
+pub fn graphics_of(mode: &modes::Mode, start: &Start) -> Vec<(GraphicSlot, String)> {
+    match &start.assignments {
+        Some(list) => {
+            let slots = mode.kind.graphic_slots();
+            list.iter()
+                .filter(|(slot, _)| slots.contains(slot))
+                .cloned()
+                .collect()
+        }
+        None => mode.graphics_for(&map_key(start)),
+    }
+}
+
+/// The pictures `list` uses, from `have`.
+pub fn pictures_used(
+    list: &[(GraphicSlot, String)],
     have: &BTreeMap<String, Vec<u8>>,
 ) -> BTreeMap<String, Vec<u8>> {
-    let Ok(mode) = modes::parse(mode_text) else {
-        return BTreeMap::new();
-    };
-    mode.graphics_for(map_key)
-        .into_iter()
-        .filter_map(|(_, name)| Some((name.clone(), have.get(&name)?.clone())))
+    list.iter()
+        .filter_map(|(_, name)| Some((name.clone(), have.get(name)?.clone())))
         .collect()
 }
 
@@ -98,7 +108,7 @@ impl ExtendedPlan {
     /// An arena's plan: `mode`'s graphics for its map, `start`'s pictures,
     /// and a Base Duel mode's warp-in tiles (both teams', every base).
     pub fn for_arena(mode: &modes::Mode, start: &Start) -> Self {
-        let graphics = mode.graphics_for(&map_key(start));
+        let graphics = graphics_of(mode, start);
         if graphics.is_empty() {
             return Self::none();
         }
@@ -225,6 +235,41 @@ mod tests {
         assert_ne!(b.id, c.id);
         assert_ne!(a.id, b.id);
         assert_eq!(a.id, ExtendedPlan::none().id, "no graphics: one id");
+    }
+
+    fn start(mode_text: &str, assignments: Option<Vec<(GraphicSlot, String)>>) -> Start {
+        Start {
+            mode_name: "m.mode".into(),
+            mode_text: mode_text.into(),
+            settings_name: "s.conf".into(),
+            settings_text: String::new(),
+            map_name: "k.lvl".into(),
+            map: Vec::new(),
+            pack: None,
+            graphics: None,
+            from: ["s".into(), "k".into(), "m".into()],
+            extended: BTreeMap::new(),
+            assignments,
+        }
+    }
+
+    #[test]
+    fn pack_assignments_win_over_the_modes_lines() {
+        let text = "kind = carry\ngraphic flag-taken on k = a.png\n";
+        let mode = modes::parse(text).unwrap();
+        assert_eq!(
+            graphics_of(&mode, &start(text, None)),
+            vec![(GraphicSlot::FlagTaken, "a.png".to_owned())]
+        );
+        let own = vec![(GraphicSlot::FlagGameWon, "b.png".to_owned())];
+        assert_eq!(graphics_of(&mode, &start(text, Some(own.clone()))), own);
+    }
+
+    #[test]
+    fn unknown_events_are_not_drawn() {
+        let mode = modes::Mode::none();
+        let s = start("", Some(vec![(GraphicSlot::WarpIn, "w.png".to_owned())]));
+        assert!(graphics_of(&mode, &s).is_empty());
     }
 
     #[test]

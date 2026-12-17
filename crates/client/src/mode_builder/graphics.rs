@@ -159,6 +159,16 @@ impl Browser {
     }
 }
 
+/// The preview's size for a picture `native` pixels big in `room` (owner,
+/// 2026-12-16: big enough to see, at least 3/4 size): its own size when it
+/// fits, else shrunk in proportion to fit.
+pub fn preview_box(native: (f32, f32), room: (f32, f32)) -> (f32, f32) {
+    let scale = (room.0 / native.0.max(1.0))
+        .min(room.1 / native.1.max(1.0))
+        .min(1.0);
+    ((native.0 * scale).floor(), (native.1 * scale).floor())
+}
+
 pub(crate) struct Graphic {
     sheet: Sheet,
     texture: Texture2D,
@@ -208,22 +218,33 @@ impl Graphic {
             .frame_rect(art::animation_frame(tick, self.sheet.frames(), LOOP_TICKS))
     }
 
-    pub fn draw_preview(&self, x: f32, y: f32, max_size: f32, seconds: u32) {
+    /// The picture's own size in the preview: one frame, or two digits
+    /// of a digit sheet.
+    pub fn preview_native(&self) -> (f32, f32) {
+        let (w, h) = self.sheet.frame_size();
         if self.sheet.columns == 10 {
-            self.draw_number(seconds, x + max_size / 2.0, y, max_size / 2.0, max_size);
+            (2.0 * w as f32, h as f32)
+        } else {
+            (w as f32, h as f32)
+        }
+    }
+
+    /// Draw the preview into the box `size` at (`x`, `y`) (see
+    /// [`preview_box`]); a digit sheet counts down `seconds`.
+    pub fn draw_preview(&self, x: f32, y: f32, size: (f32, f32), seconds: u32) {
+        if self.sheet.columns == 10 {
+            self.draw_number(seconds, x + size.0 / 2.0, y, size.0, size.1);
             return;
         }
         let (sx, sy, width, height) = self.frame_rect((get_time() * 100.0) as u64);
-        let size = vec2(width as f32, height as f32);
-        let scale = (max_size / size.max_element()).min(1.0);
         draw_texture_ex(
             &self.texture,
             x,
             y,
             WHITE,
             DrawTextureParams {
-                source: Some(Rect::new(sx as f32, sy as f32, size.x, size.y)),
-                dest_size: Some(size * scale),
+                source: Some(Rect::new(sx as f32, sy as f32, width as f32, height as f32)),
+                dest_size: Some(vec2(size.0, size.1)),
                 ..Default::default()
             },
         );
@@ -301,5 +322,26 @@ mod number_tests {
         assert_eq!(number_text(0), "00");
         assert_eq!(number_text(10), "10");
         assert_eq!(number_text(123), "123");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_show_at_full_size_when_they_fit() {
+        // Owner, 2026-12-16: at least 3/4 of the picture's own size (the
+        // old 48 px thumbnail was too small to see).
+        assert_eq!(preview_box((200.0, 60.0), (700.0, 300.0)), (200.0, 60.0));
+        assert_eq!(preview_box((24.0, 34.0), (700.0, 300.0)), (24.0, 34.0));
+    }
+
+    #[test]
+    fn previews_too_big_for_the_window_shrink_to_fit() {
+        let (w, h) = preview_box((1000.0, 200.0), (700.0, 300.0));
+        assert_eq!((w, h), (700.0, 140.0), "kept in proportion");
+        let (w, h) = preview_box((400.0, 600.0), (700.0, 300.0));
+        assert_eq!((w, h), (200.0, 300.0));
     }
 }

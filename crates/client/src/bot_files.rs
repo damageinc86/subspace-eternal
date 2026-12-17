@@ -321,6 +321,7 @@ mod tests {
                 "1v1 duelist",
                 "Target practice",
                 "TW base (16)",
+                "Base Duel bots",
                 "Extra"
             ]
         );

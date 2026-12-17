@@ -1608,40 +1608,45 @@ builder**. The Game mode builder lists **only Base Duel** (owner, as in
 #15; restored 2026-12-15): only modes that scan their map belong there.
 The graphics editor and the Arena builder offer every game mode.
 
-**Extended graphics travel with the game mode** (owner, 2026-12-15;
-spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
+**Extended graphics live in the arena pack** (owner, 2026-12-16; spec
+`docs/superpowers/specs/2026-12-16-pack-extended-graphics-design.md`;
+replaces "travel with the game mode" of 2026-12-15, which made a new
+"<mode> - <map>" game mode for every graphics setup):
 
-- Assignments are saved **in the game mode file**, as lines before
-  `[Details]`: `graphic <slot> = <folder>/<file>` for Base Duel (one map
-  per mode), `graphic <slot> on <maps folder>/<map file> = <folder>/<file>`
-  for other modes. Picture paths are relative to `extended graphics\`
-  beside the game.
-- **The editor flow.** Choose the mode, settings and map, then
-  **[Edit Extended Graphics]**: the test arena starts at once (no "Enter
-  arena to test graphics assignments?" question) with the picture browser
-  open, and every Assign/Clear shows in the arena straight away. Under the
+- The workflow: ship settings editor → arena builder (arena part of the
+  settings, Overwrite or Save as) → build the pack → **Arena Extended
+  graphics editor** on that pack.
+- **The first window lists the arena packs** (grouped as the arenas
+  folders are), each with "<game mode>, <settings file>, <map>" under its
+  name; a pack that can't be read is red with its reason and can't be
+  picked; the wheel scrolls; nothing is chosen on opening; with no packs
+  it says "No arena packs yet: build one in the Arena builder."
+- Picking a pack and **[ Edit Extended Graphics ]** flies that pack's
+  arena (its settings, map and mode, its graphics showing) with the
+  picture browser open; every Assign/Clear shows at once. Under the
   assignments: **[ Clear All Assignments ]**, then "Save assignments and
   return to main Arena Extended graphics editor window? [Yes] [No]". Yes
-  saves into the mode file (a built-in mode or the plain Base Duel template
-  gets an own copy "<mode> - <map>", never overwritten), updates every arena
-  pack of that mode (and its copies in zone crates), and goes back to the
-  columns; No keeps editing. Exit, the hangar or a zone with unsaved
-  assignments asks first. Assignments made before this (the old side
-  folder `library/arena-graphics`) are picked up as unsaved until the
-  editor first saves that mode's graphics for the map; that folder is
-  never written again. Saving with nothing assigned writes one
-  `graphic none = none` line, so a cleared set stays cleared. A copy
-  takes the first free name ("<mode> - <map> 2", ...) and never replaces a
-  mode that is already there. Saving a mode over an old version in the
-  Game mode builder keeps the old version's graphic lines. An opened pack
-  keeps its own pictures (they win over this PC's folder).
-- **A linked mode fills itself in** (owner, 2026-12-15): choosing an own
-  Base Duel mode in the graphics editor picks and highlights the settings
-  folder and file and the maps folder and map the Game mode builder linked
-  to it, and locks them (a click says they're locked in), so only [Edit
-  Extended Graphics] is left to click. A linked file missing on this PC is
-  named; the rest is still filled in. Future map-scanning modes (Payload)
-  should do the same.
+  saves into the pack (its `graphics.txt` and pictures under
+  `extended/`) and its copies inside zone crates, and goes back to the
+  list; No goes back to the pack list without saving (owner, 2026-12-16);
+  leaving with unsaved assignments asks first. The chosen picture is
+  previewed at its own size (shrunk only to fit the window; owner,
+  2026-12-16: at least 3/4 size, the old 48 px thumbnail was too small).
+  **No game mode file is ever written.** A set saved empty is one
+  `graphic none = none` line and stays cleared.
+- **Inside the pack:** `graphics.txt` holds `graphic <slot> = <folder>/<file>`
+  lines, kept apart from the pack's mode and settings, so Save pack, Save
+  as new settings file, renaming a pack and re-saving a game mode (which
+  updates every pack holding it) never change a pack's graphics. Events
+  the pack's mode doesn't have aren't drawn.
+- **Old graphics aren't lost:** a pack without `graphics.txt` uses its
+  mode copy's `graphic` lines for its map; building a pack from a mode with
+  such lines copies them into the new pack. Game mode files keep any old
+  lines (fresh arenas such as the Game mode builder's test still show
+  them); the "<mode> - <map>" copies stay until the owner deletes them.
+- **Base Duel** works the same way: build its pack, then do its graphics
+  in the graphics editor. The Game mode builder's test needs no custom
+  graphics (owner).
 - **The window stays while testing**: after [Edit Extended Graphics], the
   graphics window stays on screen while flying, through `.startbd` and the
   match; Esc goes to the menu bar instead of closing it.
@@ -1661,9 +1666,9 @@ spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
 - **"Open existing arena pack" lists only that pack's own game mode**: the
   window is for renaming, removing, or editing the pack's settings or map,
   not for picking another mode.
-- Developer option: `SSR_GRAPHICS_EDITOR=1` together with
-  `SSR_MODE_BUILDER=<maps folder>/<map>` opens the graphics editor with
-  [Edit Extended Graphics] pressed (screenshots).
+- Developer option: `SSR_GRAPHICS_EDITOR=1` opens the graphics editor's
+  pack list; `SSR_GRAPHICS_EDITOR=<pack name>` also chooses that pack and
+  presses [Edit Extended Graphics] (screenshots).
 
 ## Base Duel bots (owner, 2026-12-15; rebuilt 2026-12-16; branch `base-duel-bots-behavior-test`)
 
@@ -2345,3 +2350,31 @@ Design: `docs/superpowers/specs/2026-12-02-game-mode-graphics-design.md`.
   one bursts on the wall with the thin purple `empburst` ring (as zero's
   client), not the orange bomb explosion (test
   `repelled_emp_mine_bursts_on_the_wall`).
+
+## Menus light up under the mouse (owner, 2026-12-16)
+
+Everything clickable in every menu shows it is ready to be clicked: the
+line or button under the mouse gets the dark green band
+(`ui::HOVER`, `ui::hover_fill`), as the chosen line already does. Added
+to the Game mode builder and Arena Extended graphics editor windows, the
+Graphics pack, Sound pack and banner windows, the stats window's tabs and
+Zone Admin's rows.
+
+## Arenas list: 15 rows (owner, 2026-12-16)
+
+In a zone of several arenas the Arenas list grows upward to 15 arenas
+before it scrolls (`ui::ARENA_ROWS`), and its last row sits clear of the
+-= Arenas =- button.
+
+## Base Duel bots in Zone Admin and the Bot set editor (owner, 2026-12-16)
+
+- Zone Admin > Bot settings has its own **Base Duel bots** page (after
+  Zero bot turret): Base Duel anchors and rushers only (they no longer
+  show on "Bots"); Load lists sets holding them; Add bot adds a Spider
+  rusher.
+- The Bot set editor has a built-in **Base Duel bots** set (5 v 5: per
+  team a Terrier anchor and four Spider rushers, Alpha to Juliet), so
+  names and the lineup can be changed from the hangar; a saved copy
+  replaces the built-in one.
+- The Game mode builder's Bots section names new bots from that set, in
+  order.

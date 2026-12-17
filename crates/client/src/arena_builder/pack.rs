@@ -24,6 +24,22 @@ pub struct ArenaPack {
     /// The extended graphics the mode's `graphic` lines use on this map
     /// (picture name `folder/file` → PNG), kept at `extended/<name>`.
     pub extended: BTreeMap<String, Vec<u8>>,
+    /// The pack's own extended graphics list (`graphics.txt`, owner
+    /// 2026-12-16); None: an older pack without one.
+    pub assignments: Option<Vec<(modes::baseduel::GraphicSlot, String)>>,
+}
+
+impl ArenaPack {
+    /// The graphics this arena shows: its own list, or for an older pack
+    /// the `graphic` lines its mode copy has for its map.
+    pub fn graphics_in_force(&self) -> Vec<(modes::baseduel::GraphicSlot, String)> {
+        match &self.assignments {
+            Some(list) => list.clone(),
+            None => modes::parse(&self.mode)
+                .map(|m| m.graphics_for(&self.from[1]))
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// The `arenas` folder next to the game (`base`).
@@ -63,6 +79,12 @@ fn files(p: &ArenaPack) -> Vec<(String, Vec<u8>)> {
     for (name, b) in &p.extended {
         out.push((format!("extended/{name}"), b.clone()));
     }
+    if let Some(list) = &p.assignments {
+        out.push((
+            "graphics.txt".to_owned(),
+            modes::graphics_list_text(list).into_bytes(),
+        ));
+    }
     out
 }
 
@@ -87,7 +109,6 @@ pub fn write(path: &Path, p: &ArenaPack) -> Result<(), String> {
 }
 
 /// Read the pack at `path`.
-#[cfg(test)]
 pub fn read(path: &Path) -> Result<ArenaPack, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
@@ -136,7 +157,9 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
         })
         .collect();
     let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+    let assignments = get("graphics.txt").map(|b| modes::parse_graphics_list(&text(b)));
     Ok(ArenaPack {
+        assignments,
         name: value("name").unwrap_or_default(),
         settings_name,
         settings: text(settings),
@@ -248,6 +271,7 @@ pub fn check_packs(f: &mut PackFolder) {
 #[cfg(test)]
 pub fn sample_bytes(name: &str) -> Vec<u8> {
     let p = ArenaPack {
+        assignments: None,
         name: name.into(),
         settings_name: "svs.conf".into(),
         settings: crate::ship_editor::sets::templates()[0].1.into(),
@@ -280,6 +304,7 @@ mod tests {
         pics.insert("pack.txt".to_owned(), b"; pictures\n".to_vec());
         pics.insert("0w.png".to_owned(), vec![1, 2, 3]);
         ArenaPack {
+            assignments: None,
             name: name.into(),
             settings_name: "pub.conf".into(),
             settings: "[Flag]\nFlagMode=2\n".into(),
@@ -295,6 +320,47 @@ mod tests {
             ],
             extended: Default::default(),
         }
+    }
+
+    fn zip_names(p: &ArenaPack) -> Vec<String> {
+        super::super::zip::read(&encode(p))
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    #[test]
+    fn graphics_txt_round_trips() {
+        use modes::baseduel::GraphicSlot;
+        let mut p = sample("g");
+        p.assignments = Some(vec![(GraphicSlot::FlagTaken, "red/t.png".into())]);
+        assert_eq!(read_bytes(&encode(&p)).unwrap(), p);
+        assert!(zip_names(&p).contains(&"graphics.txt".to_owned()));
+    }
+
+    #[test]
+    fn cleared_set_stays_cleared() {
+        let mut p = sample("c");
+        p.assignments = Some(vec![]);
+        assert_eq!(read_bytes(&encode(&p)).unwrap().assignments, Some(vec![]));
+    }
+
+    #[test]
+    fn old_pack_uses_its_modes_lines() {
+        use modes::baseduel::GraphicSlot;
+        let mut p = sample("o");
+        p.assignments = None;
+        p.mode =
+            "name = Warzone\nkind = carry\ngraphic flag-taken on red/redstar.lvl = red/t.png\n"
+                .into();
+        p.from[1] = "red/redstar.lvl".into();
+        assert_eq!(
+            p.graphics_in_force(),
+            vec![(GraphicSlot::FlagTaken, "red/t.png".to_owned())]
+        );
+        assert!(!zip_names(&p).contains(&"graphics.txt".to_owned()));
+        assert_eq!(read_bytes(&encode(&p)).unwrap().assignments, None);
     }
 
     #[test]

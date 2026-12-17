@@ -927,11 +927,11 @@ mod tests {
         let mut e = editor();
         e.set = e.sets.len(); // "+ New set"
         e.handle(EditorKey::Enter);
-        // The four built-in sets, then the new one.
-        assert_eq!(e.sets.len(), 5);
-        assert_eq!(e.sets[4].name, "New set 1");
-        assert_eq!(e.sets[4].bots.len(), 1);
-        let b = &e.sets[4].bots[0];
+        // The five built-in sets, then the new one.
+        assert_eq!(e.sets.len(), 6);
+        assert_eq!(e.sets[5].name, "New set 1");
+        assert_eq!(e.sets[5].bots.len(), 1);
+        let b = &e.sets[5].bots[0];
         assert_eq!(
             (b.ship, b.skill, b.behaviour),
             (ShipKind::Warbird, Skill::Normal, Behaviour::PubFighter)

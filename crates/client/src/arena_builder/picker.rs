@@ -778,6 +778,7 @@ impl Picker {
             None => format!("{}.mode", m.key),
         };
         let mut start = Start {
+            assignments: None,
             mode_name,
             mode_text: m.text.clone(),
             settings_name: s.file_name.clone(),
@@ -1124,6 +1125,9 @@ impl Picker {
         let p = &d.picker;
         let mut start = p.start()?;
         start.pack = original.pack.clone();
+        // The pack's own graphics go with it (owner, 2026-12-16); events a
+        // newly chosen mode lacks aren't drawn.
+        start.assignments = original.assignments.clone();
         if p.mode == d.current[0] {
             start.mode_name = original.mode_name.clone();
             start.mode_text = original.mode_text.clone();
@@ -2392,6 +2396,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Duel"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Duel".into(),
                 settings_name: start.settings_name.clone(),
                 settings: start.settings_text.clone(),
@@ -2442,6 +2447,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2476,6 +2482,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2623,9 +2630,54 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_pack_keeps_its_own_graphics() {
+        // Review finding: Open/edit existing .arena pack must carry the
+        // pack's graphics.txt, or Save pack wipes them (owner,
+        // 2026-12-16: the pack keeps its graphics).
+        use modes::baseduel::GraphicSlot;
+        let (d, _, _) = setup("open-graphics");
+        let own = vec![(GraphicSlot::FlagClaimed, "red/t.png".to_owned())];
+        let mut extended = BTreeMap::new();
+        extended.insert("red/t.png".to_owned(), vec![4]);
+        let pack = super::super::pack::ArenaPack {
+            assignments: Some(own.clone()),
+            name: "A".into(),
+            settings_name: "x.conf".into(),
+            settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
+            map_name: "m.lvl".into(),
+            map: include_bytes!("../../../../assets/maps/trench.lvl").to_vec(),
+            mode_name: "vie-turf.mode".into(),
+            mode: include_str!("../../../../assets/modes/vie-turf.mode").into(),
+            graphics: None,
+            from: Default::default(),
+            extended,
+        };
+        let path = super::super::pack::path_for(&d, "A");
+        super::super::pack::write(&path, &pack).unwrap();
+        let mut p = Picker::new(&d, &d.join("conf"));
+        p.choose(Hit::OpenPack);
+        p.choose(Hit::Pack(0));
+        let Some(PickerResult::Launch(s)) = p.choose(Hit::Choice(0)) else {
+            panic!("Yes opens the saved pack")
+        };
+        assert_eq!(s.assignments, Some(own.clone()));
+        assert_eq!(s.extended.get("red/t.png"), Some(&vec![4]));
+        let (mut g, _) = crate::game::Game::arena(&s, sim::settings::ShipKind::Warbird).unwrap();
+        assert_eq!(g.extended.graphics, own, "drawn while editing");
+        let mut b = super::super::ArenaBuilder::open(*s, Vec::new(), &d);
+        crate::settings_panel::Host::set_value_in(&mut b, &mut g, "Periodic", "RewardDelay", "200")
+            .unwrap();
+        crate::settings_panel::Host::save(&mut b).unwrap();
+        let saved = super::super::pack::read(&path).unwrap();
+        assert_eq!(saved.assignments, Some(own), "Save pack keeps them");
+        assert_eq!(saved.extended.get("red/t.png"), Some(&vec![4]));
+    }
+
+    #[test]
     fn opening_a_pack_launches_with_its_copies() {
         let (d, _, _) = setup("open");
         let pack = super::super::pack::ArenaPack {
+            assignments: None,
             name: "A".into(),
             settings_name: "x.conf".into(),
             settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
@@ -2663,6 +2715,7 @@ mod tests {
         pack::write(
             &path,
             &pack::ArenaPack {
+                assignments: None,
                 name: "Preview".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),

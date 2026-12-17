@@ -1464,3 +1464,30 @@ ways and for a retreating anchor. `replay_stats` now measures travel
 speed; league settings include the replay's ship speeds. See DESIGN.
 Open: travel still slower than league players (~8-9 vs ~15 tiles/s free;
 fights ~6-7 vs ~11). Owner to playtest.
+
+## 2026-12-16 (18:45) — Extended graphics live in the arena pack
+
+Owner: the graphics editor made a new game mode ("Warzone - redstar", "...
+2") for every graphics setup; graphics belong to one arena, so they should
+live in its pack. Brainstormed, design and plan approved (approach A:
+the editor lists packs). Done on branch `pack-extended-graphics` (tests
+first, screenshots at 1200x650 and 1920x1080): packs carry `graphics.txt`;
+arenas from packs draw it; the arena builder, pack rename and mode
+re-saves keep it; building a pack copies a mode's old lines; the editor
+lists packs, flies one and saves into it and its zone crate copies, never
+into a mode. See DESIGN "Extended graphics live in the arena pack".
+Open: the linked-mode fill-in code no longer runs (could be removed);
+the owner's old "<mode> - <map>" modes can be deleted in the Game mode
+editor.
+
+## 2026-12-16 (20:00) — Graphics editor follow-ups, menu hover, Arenas list, Base Duel bots page
+
+Owner: [No] on the save question returns to the pack list (done); remove
+the old mode-based graphics editor code (done: mode columns, linked
+fill-in, old side folder, Game mode builder keeping graphic lines,
+`modes::graphics_saved`); show the picture at least 3/4 size (now its own
+size, shrunk only to fit); highlight what's under the mouse in every menu
+(builder windows, pack/sound/banner windows, stats tabs, Zone Admin rows);
+Arenas list 15 rows, clear of its button; "Base Duel bots" page in Zone
+Admin and a built-in "Base Duel bots" set in the Bot set editor (Game mode
+builder names its bots from it). All on branch `pack-extended-graphics`.
