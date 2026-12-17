@@ -1282,7 +1282,13 @@ async fn main() {
                                         b.edit_graphics();
                                     }
                                 }
-                                if let Some(v) = dev_builder.take() {
+                                // SSR_MODE_BUILDER: the Game mode builder's
+                                // settings and map (the graphics editor
+                                // works on packs).
+                                let dev_builder = dev_builder.take().filter(|_| {
+                                    b.workspace == mode_builder::Workspace::GameModeBuilder
+                                });
+                                if let Some(v) = dev_builder {
                                     let (set, map) = match v.split_once(',') {
                                         Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
                                         None => (None, v.clone()),
@@ -1309,15 +1315,7 @@ async fn main() {
                                         });
                                         if let (Some(fi), Some(mi)) = (fi, mi) {
                                             b.choose_map(fi, mi);
-                                            // In the graphics editor:
-                                            // [Edit Extended Graphics].
-                                            if b.workspace
-                                                == mode_builder::Workspace::ArenaGraphicsEditor
-                                            {
-                                                b.edit_graphics();
-                                            } else {
-                                                b.request_preview();
-                                            }
+                                            b.request_preview();
                                         }
                                     }
                                 }

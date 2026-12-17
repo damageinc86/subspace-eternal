@@ -144,7 +144,6 @@ pub struct ModeBuilder {
     base: PathBuf,
     graphics: Option<graphics::Browser>,
     graphic_slots: Vec<Assignment>,
-    existing_modes: Vec<crate::mode_editor::files::ModeEntry>,
     assigned_graphics: BTreeMap<Assignment, graphics::Asset>,
     warp_in_tiles: BTreeSet<(i64, i64)>,
     pub kind: usize,
@@ -213,8 +212,6 @@ impl ModeBuilder {
             // The Game mode builder makes only modes that scan their map
             // (Base Duel; owner, as in #15). The graphics editor offers
             // every game mode.
-            // The graphics editor works on arena packs (owner, 2026-12-16).
-            existing_modes: Vec::new(),
             assigned_graphics: BTreeMap::new(),
             warp_in_tiles: BTreeSet::new(),
             kind: BASE_DUEL,
@@ -342,32 +339,21 @@ impl ModeBuilder {
         self.scan_selected_mode();
     }
 
-    fn existing_mode(&self) -> Option<&crate::mode_editor::files::ModeEntry> {
-        self.existing_modes.get(self.kind.checked_sub(1)?)
-    }
-
+    /// The Game mode builder's modes: Base Duel (owner, as in #15).
     fn mode_names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(BASE_DUEL_LABEL)
-            .chain(self.existing_modes.iter().map(|entry| entry.name.as_str()))
     }
 
+    /// The chosen pack's mode in the graphics editor; else Base Duel.
     fn mode_name(&self) -> &str {
-        if let Some(m) = &self.pack_mode {
-            return &m.name;
-        }
-        self.existing_mode()
-            .map_or(BASE_DUEL_LABEL, |entry| entry.name.as_str())
+        self.pack_mode.as_ref().map_or(BASE_DUEL_LABEL, |m| &m.name)
     }
 
     pub(super) fn is_base_duel(&self) -> bool {
-        if let Some(m) = &self.pack_mode {
-            return matches!(m.kind, modes::ModeKind::BaseDuel(_));
+        match &self.pack_mode {
+            Some(m) => matches!(m.kind, modes::ModeKind::BaseDuel(_)),
+            None => self.mode_picked && self.kind == BASE_DUEL,
         }
-        self.mode_picked
-            && (self.kind == BASE_DUEL
-                || self
-                    .existing_mode()
-                    .is_some_and(|entry| matches!(entry.kind, Some(modes::ModeKind::BaseDuel(_)))))
     }
 
     /// Pick arena pack `i` in the graphics editor: its game mode's events
@@ -419,16 +405,13 @@ impl ModeBuilder {
         self.pack_mode = Some(mode);
     }
 
-    /// The chosen game mode's kind (the pack's in the graphics editor).
+    /// The chosen pack's mode kind (graphics editor).
     fn mode_kind(&self) -> Option<&modes::ModeKind> {
-        match &self.pack_mode {
-            Some(m) => Some(&m.kind),
-            None => self.existing_mode().and_then(|entry| entry.kind.as_ref()),
-        }
+        self.pack_mode.as_ref().map(|m| &m.kind)
     }
 
     pub fn choose_mode(&mut self, index: usize) {
-        if index > self.existing_modes.len() {
+        if index != BASE_DUEL {
             return;
         }
         let saved = self.saved && self.mode_picked && self.kind == index;
@@ -437,94 +420,6 @@ impl ModeBuilder {
         self.clear_scan();
         self.saved = saved;
         self.scan_selected_mode();
-        self.fill_linked();
-    }
-
-    /// The settings folder and file, maps folder and map the Game mode
-    /// builder linked to the chosen Base Duel mode, when the graphics
-    /// editor shows it.
-    fn linked(&self) -> Option<&modes::baseduel::BaseDuelRules> {
-        if self.workspace != Workspace::ArenaGraphicsEditor {
-            return None;
-        }
-        match self.existing_mode()?.kind.as_ref()? {
-            modes::ModeKind::BaseDuel(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    /// The linked settings file (index in `sets`), if it is on this PC.
-    fn linked_set(&self) -> Option<usize> {
-        let r = self.linked()?;
-        let (folder, file) = (r.settings_folder.as_deref()?, r.settings_file.as_deref()?);
-        self.sets.iter().position(|s| {
-            s.folder.eq_ignore_ascii_case(folder) && s.file_name.eq_ignore_ascii_case(file)
-        })
-    }
-
-    /// The linked maps folder and map, if they are on this PC.
-    fn linked_map(&self) -> Option<(usize, usize)> {
-        let r = self.linked()?;
-        let folder = r.map_folder.as_deref()?;
-        let f = self
-            .folders
-            .iter()
-            .position(|x| x.name.eq_ignore_ascii_case(folder))?;
-        let m = self.folders[f]
-            .maps
-            .iter()
-            .position(|x| x.file.eq_ignore_ascii_case(&r.map))?;
-        Some((f, m))
-    }
-
-    /// Pick what the chosen mode is linked to (owner, 2026-12-15: the user
-    /// need not remember it); say which linked file is missing.
-    fn fill_linked(&mut self) {
-        let Some(r) = self.linked() else { return };
-        let mut missing = Vec::new();
-        if let (Some(folder), Some(file)) = (&r.settings_folder, &r.settings_file) {
-            if self.linked_set().is_none() {
-                missing.push(format!("settings file {folder}\\{file}"));
-            }
-        }
-        if let Some(folder) = &r.map_folder {
-            if self.linked_map().is_none() {
-                missing.push(format!("map {folder}\\{}", r.map));
-            }
-        }
-        if let Some(i) = self.linked_set() {
-            self.choose_set(i);
-        }
-        if let Some((f, m)) = self.linked_map() {
-            self.choose_map(f, m);
-        }
-        crate::freeze_log::event(format_args!(
-            "{} filled in the linked settings and map of {}{}",
-            self.workspace.title(),
-            self.mode_name(),
-            if missing.is_empty() {
-                String::new()
-            } else {
-                format!("; missing: {}", missing.join(", "))
-            }
-        ));
-        if !missing.is_empty() {
-            self.status = Some(format!(
-                "This mode was built with {}, which isn't on this PC.",
-                missing.join(" and ")
-            ));
-        }
-    }
-
-    /// Whether the settings columns are locked in with the chosen mode.
-    pub(super) fn settings_locked(&self) -> bool {
-        self.linked_set().is_some_and(|i| self.set == Some(i))
-    }
-
-    /// Whether the map columns are locked in with the chosen mode.
-    pub(super) fn map_locked(&self) -> bool {
-        self.linked_map()
-            .is_some_and(|(f, m)| self.folder == f && self.map == Some(m))
     }
 
     /// What the Bots section asks of the arena's bots, once.
@@ -610,13 +505,7 @@ impl ModeBuilder {
             self.graphic_slots.clear();
             return;
         }
-        self.graphic_slots = self
-            .existing_mode()
-            .and_then(|entry| entry.kind.as_ref())
-            .map_or_else(
-                modes::baseduel::graphic_slots,
-                modes::ModeKind::graphic_slots,
-            );
+        self.graphic_slots = modes::baseduel::graphic_slots();
         crate::freeze_log::event(format_args!(
             "mode builder discovered {} graphics events for {} (arena map: {})",
             self.graphic_slots.len(),
@@ -630,26 +519,11 @@ impl ModeBuilder {
             self.status = Some(format!("{}: {problem}", m.name));
             return;
         }
-        let result = match self.existing_mode().and_then(|entry| entry.kind.as_ref()) {
-            Some(modes::ModeKind::BaseDuel(rules)) => {
-                if !rules.fits_map(&m.file, &m.bytes) {
-                    self.status = Some(format!("This Base Duel mode was built for {}.", rules.map));
-                    return;
-                }
-                Scan {
-                    bases: rules.bases.clone(),
-                    ..Scan::default()
-                }
-            }
-            Some(_) => Scan::default(),
-            None => {
-                let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
-                    self.status = Some(format!("{}: This map can't be read.", m.name));
-                    return;
-                };
-                modes::bdscan::scan(&map)
-            }
+        let Ok(map) = sim::map::TileMap::from_lvl(&m.bytes) else {
+            self.status = Some(format!("{}: This map can't be read.", m.name));
+            return;
         };
+        let result = modes::bdscan::scan(&map);
         crate::freeze_log::event(format_args!(
             "mode builder scan {} on {}: {} graphics slots, {} bases",
             self.mode_name(),
@@ -661,63 +535,8 @@ impl ModeBuilder {
             crate::freeze_log::event(format_args!("mode builder scan warning: {w}"));
         }
         self.warp_in_tiles = result.bases.iter().flat_map(|base| base.warp).collect();
-        // The mode's own saved graphics for this map; or, if it has none,
-        // what the editor kept in its old folder (picked up, then saved
-        // into the mode by Yes; owner, 2026-12-15).
-        let from_mode: BTreeMap<Assignment, graphics::Asset> = self
-            .existing_mode()
-            .and_then(|entry| modes::parse(&entry.text).ok())
-            .map(|mode| {
-                let key = self.graphics_map_key().unwrap_or_default();
-                mode.graphics_for(&key)
-                    .into_iter()
-                    .filter_map(|(slot, name)| Some((slot, graphics::Asset::from_choice(&name)?)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        // The old side folder only counts until the editor has saved this
-        // mode's graphics for the map (even an empty set).
-        let saved = self.existing_mode().is_some_and(|entry| {
-            modes::graphics_saved(&entry.text, self.graphics_map_key().as_deref())
-        });
-        self.assigned_graphics = if from_mode.is_empty() && !saved {
-            self.graphics_assignments()
-                .iter()
-                .filter_map(|&slot| {
-                    let path = self.graphic_choice_path(slot)?;
-                    let choice = std::fs::read_to_string(path).ok()?;
-                    let asset = graphics::Asset::from_choice(&choice)?;
-                    (asset.uses_digits() == slot.uses_digits()).then_some((slot, asset))
-                })
-                .collect()
-        } else {
-            from_mode
-        };
-        if !self.assigned_graphics.is_empty()
-            && self
-                .existing_mode()
-                .is_none_or(|entry| modes::parse(&entry.text).is_ok_and(|m| m.extended.is_empty()))
-        {
-            self.unsaved = true;
-        }
         self.scan = Some(result);
         self.scan_animation_started = Some(Instant::now());
-    }
-
-    fn graphic_choice_path(&self, slot: Assignment) -> Option<PathBuf> {
-        let entry = self.chosen()?;
-        let choices = self.base.join("library").join("arena-graphics");
-        let folder = if self.folder == 0 {
-            choices.join("built-in")
-        } else {
-            choices.join("maps").join(&self.folders[self.folder].name)
-        };
-        let folder = if self.is_base_duel() {
-            folder
-        } else {
-            folder.join(self.existing_mode()?.key.as_str())
-        };
-        Some(folder.join(format!("{}.{}", entry.file, slot.id())))
     }
 
     fn graphics_assignments(&self) -> &[graphics::Assignment] {
@@ -897,14 +716,7 @@ impl ModeBuilder {
         let m = self.chosen()?;
         let set = self.sets.get(self.set?)?;
         let name = self.default_name();
-        // The test arena's mode carries the assignments being made, so it
-        // draws them as any arena does.
         let mode_text = self.mode_text(&name)?;
-        let mode_text = modes::set_extended(
-            &mode_text,
-            self.graphics_map_key().as_deref(),
-            &self.assignment_list(),
-        );
         let mut start = Start {
             assignments: None,
             mode_name: format!("{name}.mode"),
@@ -925,9 +737,7 @@ impl ModeBuilder {
         };
         crate::extended::fill_from_disk(&self.base, &mut start);
         self.choosing = false;
-        if self.workspace != Workspace::ArenaGraphicsEditor {
-            self.graphics = None;
-        }
+        self.graphics = None;
         self.live_dirty = false;
         self.scan_animation_started = None;
         Some(start)
@@ -1022,26 +832,25 @@ impl ModeBuilder {
         Ok(row.path)
     }
 
+    /// No to "Save assignments and return...": back to the pack list
+    /// without saving (owner, 2026-12-16); the pack's saved graphics
+    /// come back.
+    pub fn back_without_saving(&mut self) {
+        crate::freeze_log::event(format_args!(
+            "graphics editor: left the test arena without saving {} assignments",
+            self.assigned_graphics.len()
+        ));
+        self.unsaved = false;
+        self.graphics = None;
+        self.return_to_picker();
+    }
+
     /// The assignments, as the mode file writes them.
     fn assignment_list(&self) -> Vec<(Assignment, String)> {
         self.assigned_graphics
             .iter()
             .map(|(slot, asset)| (*slot, asset.choice()))
             .collect()
-    }
-
-    /// Which map the mode's `graphic` lines name (None: a Base Duel mode's
-    /// own map).
-    fn graphics_map_key(&self) -> Option<String> {
-        if self.is_base_duel() {
-            return None;
-        }
-        let m = self.chosen()?;
-        Some(format!(
-            "{}/{}",
-            self.folders.get(self.folder)?.name,
-            m.file
-        ))
     }
 
     /// "Base Duel - bdeg".
@@ -1056,9 +865,6 @@ impl ModeBuilder {
     pub fn mode_text(&self, name: &str) -> Option<String> {
         let scan = self.scan.as_ref()?;
         let m = self.chosen()?;
-        if let Some(entry) = self.existing_mode() {
-            return Some(modes::set_name(&entry.text, name));
-        }
         let mut rules = base_duel_rules(m, scan);
         // The settings file and maps folder go with the mode: the arena
         // builder locks them in (owner, 2026-12-15).
@@ -1101,27 +907,8 @@ impl ModeBuilder {
         if self.is_base_duel() && scan.bases.is_empty() {
             return Err(NO_BASES.into());
         }
-        let mut text = self.mode_text(name).ok_or("Scan a map first.")?;
-        // The saved version's extended graphics stay (they are set in the
-        // graphics editor, not here).
-        let low = name.to_lowercase();
-        if let Some(old) = crate::mode_editor::files::list(&self.base)
-            .into_iter()
-            .find(|m| m.own.is_some() && (m.key == low || m.name.to_lowercase() == low))
-            .and_then(|m| modes::parse(&m.text).ok())
-        {
-            let maps: BTreeSet<Option<String>> =
-                old.extended.iter().map(|g| g.map.clone()).collect();
-            for map in maps {
-                let set: Vec<_> = old
-                    .extended
-                    .iter()
-                    .filter(|g| g.map == map)
-                    .map(|g| (g.slot, g.picture.clone()))
-                    .collect();
-                text = modes::set_extended(&text, map.as_deref(), &set);
-            }
-        }
+        // Graphics live in arena packs, not in modes (owner, 2026-12-16).
+        let text = self.mode_text(name).ok_or("Scan a map first.")?;
         let file = crate::mode_editor::files::overwrite(&self.base, &text, name)?;
         let saved = std::fs::read_to_string(&file).unwrap_or(text);
         let packs = crate::arena_builder::manage::update_mode(&self.base, name, &saved)?;
@@ -1326,7 +1113,6 @@ mod tests {
             "Standard VIE flag game, pub.conf, svs.lvl"
         );
         assert_eq!(b.pack, None);
-        assert!(b.existing_modes.is_empty());
         assert!(!b.can_edit_graphics());
     }
 
@@ -1604,10 +1390,6 @@ mod tests {
         assert!(e.take_live_plan().is_none(), "once");
         assert!(e.unsaved_graphics());
         assert_eq!(duel_graphics(&d), None, "nothing saved yet");
-        assert!(
-            !d.join("library/arena-graphics").exists(),
-            "the old folder isn't written"
-        );
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1646,17 +1428,21 @@ mod tests {
     }
 
     #[test]
-    fn no_keeps_editing_unsaved() {
+    fn no_goes_back_to_the_pack_list_without_saving() {
+        // Owner, 2026-12-16: [No] on "Save assignments and return to main
+        // Arena Extended graphics editor window?" returns to the main
+        // window; nothing is saved.
         let (d, mut e) = fork_in_editor("no");
         draw::click(&mut e, draw::Click::EditGraphics);
         e.take_preview().unwrap();
         e.set_graphic_choice(Assignment::WarpIn, Some(warp()))
             .unwrap();
         draw::click(&mut e, draw::Click::SaveGraphicsNo);
-        assert!(e.graphics.is_some() && !e.choosing);
-        assert_eq!(e.assigned_graphic(Assignment::WarpIn), Some(&warp()));
-        assert!(e.unsaved_graphics());
-        assert_eq!(duel_graphics(&d), None);
+        assert!(e.choosing && e.graphics.is_none(), "the pack list");
+        assert_eq!(e.pack, Some(0), "the pack still chosen");
+        assert!(e.assigned_graphic(Assignment::WarpIn).is_none());
+        assert!(!e.unsaved_graphics());
+        assert_eq!(duel_graphics(&d), None, "nothing saved");
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1674,48 +1460,6 @@ mod tests {
         draw::click(&mut e, draw::Click::Exit);
         assert_eq!(draw::click(&mut e, draw::Click::Yes), draw::Outcome::Exit);
         assert_eq!(duel_graphics(&d), None, "nothing written on leaving");
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn the_game_mode_builder_never_asks_about_graphics() {
-        let d = base("builder-no-graphics-question");
-        std::fs::create_dir_all(d.join("library/arena-graphics/maps/bd")).unwrap();
-        std::fs::write(
-            d.join("library/arena-graphics/maps/bd/bdeg.lvl.warp-in"),
-            "deva/warp.png",
-        )
-        .unwrap();
-        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
-        pick(&mut b, "bd", "bdeg");
-        assert!(!b.unsaved_graphics());
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
-    fn linked_fork(name: &str) -> (PathBuf, ModeBuilder) {
-        let d = base(name);
-        std::fs::create_dir_all(d.join("conf/bd")).unwrap();
-        std::fs::write(
-            d.join("conf/bd/bdeg.conf"),
-            include_str!("../../../../assets/ships/svs.conf"),
-        )
-        .unwrap();
-        let mut b = opened(ModeBuilder::new(&d, Workspace::GameModeBuilder));
-        pick_set(&mut b, "bd", "bdeg");
-        pick(&mut b, "bd", "bdeg");
-        b.save(&d, "BD fork").unwrap();
-        (
-            d.clone(),
-            ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor),
-        )
-    }
-
-    #[test]
-    fn the_game_mode_builder_fills_nothing_in() {
-        let (d, _) = linked_fork("builder-no-fill");
-        let mut b = ModeBuilder::new(&d, Workspace::GameModeBuilder);
-        draw::click(&mut b, draw::Click::Kind(0));
-        assert_eq!((b.set, b.map), (None, None));
         std::fs::remove_dir_all(d).unwrap();
     }
 

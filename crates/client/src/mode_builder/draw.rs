@@ -8,10 +8,6 @@ use crate::ui::{fit_text, wrap_text, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use std::time::Instant;
 
-/// Said when a locked-in column is clicked.
-const LOCKED_NOTE: &str =
-    "These are locked in with this Base Duel mode: it was built with this settings file and map.";
-
 /// What a click on the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
@@ -322,12 +318,10 @@ fn layout_at(
     let mut scan_bar = None;
     let mut bot_list = (0.0, 0.0, 0);
     let progress = b.scan_progress(now);
-    let editing_graphics = b.workspace == Workspace::ArenaGraphicsEditor;
     let available = (ui_width - X - PAD).max(0.0).floor();
     let col = ((available - 2.0 * PAD) / 3.0).floor().clamp(0.0, COL);
     let columns = BitmapFont::columns(available - 2.0 * PAD);
     let preview_prompt = if b.choosing
-        && !editing_graphics
         && b.scan.is_some()
         && progress.is_none()
         && !b.preview_declined
@@ -335,14 +329,10 @@ fn layout_at(
     {
         b.chosen().map(|map| {
             wrap_text(
-                &if editing_graphics {
-                    format!("Enter arena ({}) to test graphics assignments?", map.name)
-                } else {
-                    format!(
-                        "Enter arena ({}) to test game mode functionality?",
-                        map.name
-                    )
-                },
+                &format!(
+                    "Enter arena ({}) to test game mode functionality?",
+                    map.name
+                ),
                 columns,
             )
         })
@@ -350,8 +340,6 @@ fn layout_at(
         None
     };
     let prompt_rows = preview_prompt.as_ref().map_or(0, |rows| rows.len() + 1);
-    let graphics_controls = b.can_edit_graphics() && progress.is_none() && !b.leaving;
-    let graphics_height = if graphics_controls { h + 4.0 } else { 0.0 };
     let status = b.status.as_ref().map(|s| wrap_text(s, columns));
     let status_height = status
         .as_ref()
@@ -361,14 +349,8 @@ fn layout_at(
     } else {
         0.0
     };
-    let picker_trailing = status_height
-        + leave_height
-        + graphics_height
-        + prompt_rows as f32 * h
-        + 4.0
-        + EXIT_GAP
-        + h
-        + PAD;
+    let picker_trailing =
+        status_height + leave_height + prompt_rows as f32 * h + 4.0 + EXIT_GAP + h + PAD;
     let mut width = if b.choosing { col * 3.0 + 2.0 * PAD } else { W };
     let top = Y + 6.0;
     out.push(Line(
@@ -456,30 +438,8 @@ fn layout_at(
         y += SECTION_GAP;
         heading(&mut out, c1, y, "Map folders:");
         heading(&mut out, c2, y, "Maps:");
-        if editing_graphics {
-            heading(
-                &mut out,
-                c0,
-                y,
-                &format!("Graphics events ({})", b.graphics_assignments().len()),
-            );
-        }
         y += h;
 
-        if editing_graphics {
-            let slots = b.graphics_assignments();
-            lists[6] = (c0, y, map_rows);
-            let scroll = b.scroll[6].min(slots.len().saturating_sub(map_rows));
-            for (row, slot) in slots.iter().skip(scroll).take(map_rows).enumerate() {
-                out.push(Line(
-                    c0,
-                    y + row as f32 * h,
-                    fit_text(slot.label(), col - PAD).into(),
-                    TextColour::White,
-                    None,
-                ));
-            }
-        }
         let map_folders = b
             .folders
             .iter()
@@ -551,13 +511,7 @@ fn layout_at(
         }
         let mut rows: Vec<(String, TextColour)> = Vec::new();
         if !b.is_base_duel() {
-            let count = b.graphics_assignments().len();
-            let summary = match (editing_graphics, count) {
-                (false, _) => "Game mode loaded.".into(),
-                (true, 0) => "No supported graphics assignments in this mode.".into(),
-                (true, _) => format!("{count} graphics assignments found."),
-            };
-            rows.push((summary, TextColour::White));
+            rows.push(("Game mode loaded.".into(), TextColour::White));
         } else if scan.bases.is_empty() {
             rows.push((NO_BASES.into(), TextColour::Red));
         } else {
@@ -598,22 +552,6 @@ fn layout_at(
             out.push(Line(X + PAD, y, text, colour, None));
             y += h;
         }
-        y += 4.0;
-    }
-    if graphics_controls {
-        out.push(Line(
-            X + PAD,
-            y,
-            if b.scan.is_some() {
-                "[ Edit Extended Graphics ]"
-            } else {
-                "[ View Extended Graphics ]"
-            }
-            .into(),
-            TextColour::Yellow,
-            Some(Click::EditGraphics),
-        ));
-        y += h;
         y += 4.0;
     }
     if let Some(prompt) = preview_prompt {
@@ -695,7 +633,7 @@ fn layout_at(
                 bot_list = bot_lines(b, &mut out, &mut y);
             }
             let mut back_x = X + PAD;
-            if !editing_graphics {
+            {
                 let save = if matches!(&b.scan, Some(s) if !b.is_base_duel() || !s.bases.is_empty())
                 {
                     TextColour::Yellow
@@ -1352,10 +1290,6 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
     match c {
         Click::Pack(i) => b.choose_pack(i),
         Click::Kind(i) => b.choose_mode(i),
-        Click::SetFolder(_) | Click::Set(_) if b.settings_locked() => {
-            b.status = Some(LOCKED_NOTE.into());
-        }
-        Click::Folder(_) | Click::Map(_) if b.map_locked() => b.status = Some(LOCKED_NOTE.into()),
         Click::SetFolder(i) => b.open_set_folder(i),
         Click::Set(i) => b.choose_set(i),
         Click::Back => b.return_to_picker(),
@@ -1416,8 +1350,8 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
                 b.status = Some(e);
             }
         }
-        // Keep editing, nothing saved.
-        Click::SaveGraphicsNo => {}
+        // Back to the pack list, nothing saved (owner, 2026-12-16).
+        Click::SaveGraphicsNo => b.back_without_saving(),
         Click::No => b.leaving = false,
         Click::OverwriteYes => {
             if let Some(name) = b.overwrite.take() {

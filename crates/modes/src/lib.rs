@@ -185,7 +185,7 @@ pub fn set_extended(
         head.pop();
     }
     if set.is_empty() {
-        // Remembers that this set was saved empty (see `graphics_saved`).
+        // Remembers that this set was saved empty.
         head.push(match map {
             Some(m) => format!("graphic {NONE} on {m} = {NONE}"),
             None => format!("graphic {NONE} = {NONE}"),
@@ -236,21 +236,6 @@ pub fn parse_graphics_list(text: &str) -> Vec<(baseduel::GraphicSlot, String)> {
 
 /// The slot of the line that records a set saved with no graphics.
 const NONE: &str = "none";
-
-/// Whether `text` holds a saved set of graphic lines for `map` (None: the
-/// unkeyed set), even an empty one.
-pub fn graphics_saved(text: &str, map: Option<&str>) -> bool {
-    let mut in_details = false;
-    text.lines().any(|line| {
-        in_details |= is_details(line);
-        !in_details
-            && graphic_key(line).is_some_and(|(_, m)| match (m, map) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => false,
-            })
-    })
-}
 
 /// A `graphic <slot>[ on <map>] = ...` line's slot text and map.
 fn graphic_key(line: &str) -> Option<(String, Option<String>)> {
@@ -659,10 +644,7 @@ mod tests {
     #[test]
     fn saving_no_graphics_is_remembered() {
         let base = include_str!("../../../assets/modes/vie-flags.mode");
-        assert!(!graphics_saved(base, Some("jav/a.lvl")));
         let none = set_extended(base, Some("jav/a.lvl"), &[]);
-        assert!(graphics_saved(&none, Some("jav/a.lvl")));
-        assert!(!graphics_saved(&none, Some("jav/b.lvl")));
         let m = parse(&none).unwrap();
         assert!(m.extended.is_empty(), "the marker is no graphic");
         let one = set_extended(
@@ -670,7 +652,6 @@ mod tests {
             Some("jav/a.lvl"),
             &[(baseduel::GraphicSlot::WarpIn, "deva/w.png".into())],
         );
-        assert!(graphics_saved(&one, Some("jav/a.lvl")));
         assert_eq!(parse(&one).unwrap().extended.len(), 1);
         assert!(!one.contains("graphic none"), "one marker or the lines");
     }
