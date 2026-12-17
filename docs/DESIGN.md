@@ -1041,6 +1041,25 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   replaced, owner),
   Revert, Exit (unsaved changes: Save / Save as / Discard / Cancel). A pack
   can't be saved while its settings don't fit its mode.
+- **Overwrite existing file?** (owner, 2026-12-16; changes the 2026-12-09
+  "originals are never replaced" rule for this button only): to the right
+  of Save as (on the row below when the panel is too narrow). It asks
+  "Overwrite existing file? [ Yes ] [ No ]" (Y/N keys too), then writes the
+  edits over the settings file the arena uses now (`from settings`: the
+  forked-from file, or the new file after Save as). Not shown for the
+  game's built-in settings. Refused while the settings don't fit the mode.
+  Afterwards nothing is left unsaved (no `*`, Exit doesn't ask); with a
+  pack open, its own copy changes only with Save pack, so that still shows
+  as unsaved and the status says so.
+  Leaving with unsaved edits (no pack open, settings file of his own):
+  the question's Save is **"Save (Overwrite existing file)"**, which writes
+  over that file and leaves; Save as / Discard / Cancel are unchanged
+  (owner, 2026-12-16). Too long for two columns, so the four buttons then
+  stand one to a row.
+- **The flag wait counts at once** (owner, 2026-12-16): editing
+  `EnterGameFlaggingDelay` (and Revert) sets your remaining wait to the new
+  value, so 0 shows the flags straight away. Live zones keep Continuum's
+  rule (the wait is set when you enter).
 - **Packs** (`client/src/arena_builder/pack.rs`, `zip.rs`):
   `arenas\<name>\<name>.arena`, a standard zip holding `arena.txt`
   (`name`, `settings`, `map`, `mode`, `graphics`, `from settings/map/mode`),

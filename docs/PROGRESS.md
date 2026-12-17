@@ -1491,3 +1491,30 @@ size, shrunk only to fit); highlight what's under the mouse in every menu
 Arenas list 15 rows, clear of its button; "Base Duel bots" page in Zone
 Admin and a built-in "Base Duel bots" set in the Bot set editor (Game mode
 builder names its bots from it). All on branch `pack-extended-graphics`.
+## 2026-12-16 (16:45) — Arena builder: Overwrite existing file, flag wait at once
+
+Owner: no flags in the arena builder for any flag mode. Cause: not a break;
+`EnterGameFlaggingDelay=12000` (SVS) hides flags for 2 minutes after
+entering, as Continuum does, and the builder's chat is off (as in the ship
+settings editor), so `?flags now` can't be typed there; builder edits never
+went back into the original `.conf`. Owner chose: an "Overwrite existing
+file?" button beside Save as, with "Overwrite existing file? [Yes] [No]",
+and wait edits taking effect at once. Done on branch
+`arena-builder-overwrite-flag-wait` (tests first, screenshots checked at
+1200x650 and 1920x1080). See DESIGN "Arena builder".
+Open: chat in the arena builder (offered, owner didn't ask for it).
+
+## 2026-12-16 (17:00) — Overwrite leaves nothing unsaved
+
+Owner: after Yes on "Overwrite existing file?", Exit still asked about
+unsaved changes and the name kept its `*`. Fixed (tests first): with no pack
+open the edits now count as saved; with a pack open its copy still needs
+Save pack, and the status line says so.
+
+## 2026-12-16 (17:05) — "Save (Overwrite existing file)" when leaving
+
+Owner: the unsaved-changes question's Save should be "Save (Overwrite
+existing file)", the rest unchanged. Done (tests first; screenshots at
+1200x650 and 1920x1080): for an arena with no pack yet and a settings file
+of his own, Save (or S) writes over that file and leaves. With a pack open
+or built-in settings, Save stays as before.

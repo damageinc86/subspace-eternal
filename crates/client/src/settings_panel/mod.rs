@@ -46,6 +46,19 @@ pub enum Prompt {
     Overwrite,
     /// Confirm saving changes to the current file.
     ConfirmSave(&'static str),
+    /// Confirm writing the edits over the settings file the arena uses
+    /// (owner, 2026-12-16).
+    ConfirmOverwriteOriginal(&'static str),
+}
+
+impl Prompt {
+    /// The question of a plain [ Yes ] [ No ] prompt.
+    pub fn yes_no_question(self) -> Option<&'static str> {
+        match self {
+            Prompt::ConfirmSave(q) | Prompt::ConfirmOverwriteOriginal(q) => Some(q),
+            _ => None,
+        }
+    }
 }
 
 /// A line of the section list.
@@ -433,6 +446,24 @@ pub trait Host {
         "Overwrite existing file?"
     }
     fn confirm_overwrite(&mut self, _name: &str) -> Result<(), String> {
+        Err("Overwrite is not supported here.".into())
+    }
+    /// The label of a button beside Save as that writes the edits over the
+    /// settings file in use; `None`: no such button.
+    fn overwrite_original_label(&self) -> Option<&'static str> {
+        None
+    }
+    /// The question asked before overwriting that file.
+    fn overwrite_original_question(&self) -> &'static str {
+        "Overwrite existing file?"
+    }
+    /// The unsaved-changes question's Save writes over the settings file
+    /// in use (and is named so) instead of saving the usual way.
+    fn unsaved_save_overwrites(&self) -> bool {
+        false
+    }
+    /// Write the edits over the settings file in use.
+    fn overwrite_original(&mut self) -> Result<(), String> {
         Err("Overwrite is not supported here.".into())
     }
     /// Arena name cancellation returns directly to the live editor.
