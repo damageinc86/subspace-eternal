@@ -23,6 +23,8 @@ pub struct Brain {
     /// zero's own basing bot (Trench Wars base behaviours), when this is
     /// one.
     pub zero: Option<ZeroBrain>,
+    /// A Base Duel bot's own brain, when this is one.
+    pub duel: Option<crate::baseduel::brain::BaseDuelBrain>,
     pub skill: Skill,
     tree: Node,
     pub bb: Blackboard,
@@ -37,6 +39,9 @@ impl Brain {
         if let Some(start) = behaviour.zero_start() {
             b.zero = Some(ZeroBrain::starting(start));
         }
+        if let Some(role) = behaviour.base_duel_role() {
+            b.duel = Some(crate::baseduel::brain::BaseDuelBrain::new(role, skill));
+        }
         b
     }
 
@@ -45,6 +50,7 @@ impl Brain {
         Self {
             behaviour: None,
             zero: None,
+            duel: None,
             skill,
             tree,
             bb: Blackboard::default(),
@@ -60,6 +66,9 @@ impl Brain {
         };
         if let Some(z) = self.zero.as_mut() {
             return z.think(world, me, cache, &mut self.rng);
+        }
+        if let Some(d) = self.duel.as_mut() {
+            return d.think(world, me, cache, &mut self.rng);
         }
         if p.left || !p.in_game || p.is_dead() {
             self.bb.was_alive = false;
@@ -231,6 +240,7 @@ impl ZeroBrain {
             .players
             .get(me as usize)
             .and_then(|p| cache.zero_tw(world, world.ships[p.kind.index()].radius_pixels()));
+        let duel = cache.duel;
         let mut ctx = crate::zero::behavior::ExecuteContext {
             bb: &mut self.bb,
             world,
@@ -238,6 +248,7 @@ impl ZeroBrain {
             bot: &mut self.bot,
             cache,
             tw,
+            duel,
             rng,
             dt: 0.01,
         };
@@ -600,6 +611,19 @@ pub struct MapCache {
     /// The arena's `DoorMode`, for Trench Wars' flag room (set by
     /// [`MapCache::zero_tw`]).
     door_mode: i16,
+    /// The Base Duel match this tick (set by [`crate::runner::Runner::set_duel`]).
+    pub duel: Option<crate::duelview::DuelView>,
+    /// Lines for the session log (drained into [`crate::runner::Runner::events`]).
+    pub events: Vec<String>,
+    /// Base Duel (Marvin) path graphs by ship radius (pixels), the search
+    /// scratch they share, and base routes by (base, radius); `None`
+    /// inside: no route (not tried again).
+    md_graphs: Vec<(i64, std::sync::Arc<crate::baseduel::graph::MGraph>)>,
+    md_search: Option<Box<crate::baseduel::graph::MSearch>>,
+    md_routes: std::collections::HashMap<
+        (u32, i64),
+        Option<std::sync::Arc<crate::baseduel::search::Route>>,
+    >,
 }
 
 impl MapCache {
@@ -666,6 +690,71 @@ impl MapCache {
             },
         );
         path
+    }
+
+    /// The Base Duel (Marvin) path graph for ships of `radius_px`,
+    /// built when first asked for (logged with its build time).
+    pub fn md_graph(
+        &mut self,
+        map: &TileMap,
+        radius_px: i64,
+    ) -> std::sync::Arc<crate::baseduel::graph::MGraph> {
+        if let Some((_, g)) = self.md_graphs.iter().find(|e| e.0 == radius_px) {
+            return g.clone();
+        }
+        let started = std::time::Instant::now();
+        let g = std::sync::Arc::new(crate::baseduel::graph::MGraph::build(
+            ZMap::new(map),
+            radius_px as f32 / 16.0,
+        ));
+        self.events.push(format!(
+            "Base Duel path graph: radius {radius_px}: built in {:.0} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        ));
+        self.md_graphs.push((radius_px, g.clone()));
+        g
+    }
+
+    /// The search scratch for [`Self::md_graph`] graphs.
+    pub fn md_search(&mut self) -> &mut crate::baseduel::graph::MSearch {
+        self.md_search.get_or_insert_with(Default::default)
+    }
+
+    /// Base `base`'s route (Marvin `BasePaths`) from its freq 0 tile to
+    /// its freq 1 tile (`tiles`) for ships of `radius_px`, built when first
+    /// asked for; `None` when the base has none.
+    pub fn md_route(
+        &mut self,
+        map: &TileMap,
+        base: u32,
+        tiles: [(i64, i64); 2],
+        radius_px: i64,
+    ) -> Option<std::sync::Arc<crate::baseduel::search::Route>> {
+        use crate::zero::math::v2;
+        let key = (base, radius_px);
+        if !self.md_routes.contains_key(&key) {
+            let g = self.md_graph(map, radius_px);
+            let started = std::time::Instant::now();
+            let centre = |(x, y): (i64, i64)| v2(x as f32 + 0.5, y as f32 + 0.5);
+            let route = crate::baseduel::search::Route::build(
+                &g,
+                self.md_search(),
+                ZMap::new(map),
+                centre(tiles[0]),
+                centre(tiles[1]),
+            );
+            let route = (!route.is_empty()).then(|| std::sync::Arc::new(route));
+            self.events.push(match &route {
+                Some(r) => format!(
+                    "Base Duel route: base {base} radius {radius_px}: {:.0} tiles in {:.1} ms",
+                    r.distance(0, r.points.len() - 1),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+                None => format!("Base Duel route: base {base} radius {radius_px}: none"),
+            });
+            self.md_routes.insert(key, route);
+        }
+        self.md_routes.get(&key).cloned().flatten()
     }
 
     /// The map's Trench Wars flag room, if it has one.

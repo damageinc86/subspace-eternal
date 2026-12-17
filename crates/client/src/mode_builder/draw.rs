@@ -45,6 +45,14 @@ pub enum Click {
     /// "Overwrite the current saved version?" answered.
     OverwriteYes,
     OverwriteNo,
+    /// Bots section: a team's size up or down.
+    BotSize(u16, i8),
+    BotSkill,
+    BotShip(usize),
+    BotTeam(usize),
+    BotRole(usize),
+    AddBots,
+    RemoveBots,
 }
 
 /// What the window asks of the screen.
@@ -122,6 +130,8 @@ pub(super) struct Layout {
     column_width: f32,
     lists: [(f32, f32, usize); 7],
     result_rows: usize,
+    /// The Bots section's rows: x, top and rows shown.
+    pub(super) bot_list: (f32, f32, usize),
 }
 
 impl Layout {
@@ -164,6 +174,125 @@ fn list(
     }
 }
 
+/// The Bots section shows: the Game mode builder flying a scanned Base
+/// Duel map.
+fn bots_section(b: &ModeBuilder) -> bool {
+    b.workspace == Workspace::GameModeBuilder
+        && b.is_base_duel()
+        && b.scan.as_ref().is_some_and(|s| !s.bases.is_empty())
+}
+
+/// The Bots section's lines from `y`; returns where its rows sit.
+fn bot_lines(b: &ModeBuilder, out: &mut Vec<Line>, y: &mut f32) -> (f32, f32, usize) {
+    use super::bots::SHOWN_ROWS;
+    let h = BitmapFont::H;
+    let x = X + PAD;
+    out.push(Line(x, *y, "Bots".into(), TextColour::White, None));
+    *y += h;
+    for team in 0..2u16 {
+        let label = if b.bots.owner == Some(team) {
+            format!("Team {team}: You +")
+        } else {
+            format!("Team {team}:")
+        };
+        let mut cx = x + BitmapFont::width(&label) + BitmapFont::W;
+        out.push(Line(x, *y, label, TextColour::White, None));
+        out.push(Line(
+            cx,
+            *y,
+            "<".into(),
+            TextColour::Yellow,
+            Some(Click::BotSize(team, -1)),
+        ));
+        cx += 2.0 * BitmapFont::W;
+        let n = b.bots.sizes[team as usize].to_string();
+        out.push(Line(cx, *y, n, TextColour::Green, None));
+        cx += 2.0 * BitmapFont::W;
+        out.push(Line(
+            cx,
+            *y,
+            ">".into(),
+            TextColour::Yellow,
+            Some(Click::BotSize(team, 1)),
+        ));
+        *y += h;
+    }
+    out.push(Line(
+        x,
+        *y,
+        format!("Skill: < {} >", b.bots.skill.name()),
+        TextColour::Yellow,
+        Some(Click::BotSkill),
+    ));
+    *y += h;
+    let (ship_x, team_x, role_x) = (
+        x + 9.0 * BitmapFont::W,
+        x + 20.0 * BitmapFont::W,
+        x + 25.0 * BitmapFont::W,
+    );
+    out.push(Line(x, *y, "Name".into(), TextColour::White, None));
+    out.push(Line(ship_x, *y, "Ship".into(), TextColour::White, None));
+    out.push(Line(team_x, *y, "Team".into(), TextColour::White, None));
+    out.push(Line(role_x, *y, "Role".into(), TextColour::White, None));
+    *y += h;
+    let shown = SHOWN_ROWS;
+    let top = *y;
+    let scroll = b.bots.scroll.min(b.bots.rows.len().saturating_sub(shown));
+    for (i, r) in b.bots.rows.iter().enumerate().skip(scroll).take(shown) {
+        out.push(Line(
+            x,
+            *y,
+            fit_text(&r.name, 8.0 * BitmapFont::W).into(),
+            TextColour::Blue,
+            None,
+        ));
+        out.push(Line(
+            ship_x,
+            *y,
+            format!("{:?}", r.ship),
+            TextColour::Yellow,
+            Some(Click::BotShip(i)),
+        ));
+        out.push(Line(
+            team_x,
+            *y,
+            r.team.to_string(),
+            TextColour::Yellow,
+            Some(Click::BotTeam(i)),
+        ));
+        let role = if r.anchor { "Anchor" } else { "Rusher" };
+        out.push(Line(
+            role_x,
+            *y,
+            role.into(),
+            TextColour::Yellow,
+            Some(Click::BotRole(i)),
+        ));
+        *y += h;
+    }
+    *y = top + shown as f32 * h;
+    out.push(Line(
+        x,
+        *y,
+        "[ Add bots ]".into(),
+        TextColour::Yellow,
+        Some(Click::AddBots),
+    ));
+    out.push(Line(
+        x + 14.0 * BitmapFont::W,
+        *y,
+        "[ Remove bots ]".into(),
+        if b.bots_in_play {
+            TextColour::Yellow
+        } else {
+            TextColour::Blue
+        },
+        Some(Click::RemoveBots),
+    ));
+    *y += h + 4.0;
+    (x, top, shown)
+}
+
 /// The window's lines now, top to bottom, and where the lists sit (y and
 /// row count, `ModeBuilder::scroll` order) for the wheel.
 pub(super) fn layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
@@ -186,6 +315,7 @@ fn layout_at(
     let mut result_rows = 0;
     let mut picker_sections = None;
     let mut scan_bar = None;
+    let mut bot_list = (0.0, 0.0, 0);
     let progress = b.scan_progress(now);
     let editing_graphics = b.workspace == Workspace::ArenaGraphicsEditor;
     let available = (ui_width - X - PAD).max(0.0).floor();
@@ -556,6 +686,9 @@ fn layout_at(
             ));
             y += h;
         } else {
+            if bots_section(b) {
+                bot_list = bot_lines(b, &mut out, &mut y);
+            }
             let mut back_x = X + PAD;
             if !editing_graphics {
                 let save = if matches!(&b.scan, Some(s) if !b.is_base_duel() || !s.bases.is_empty())
@@ -640,6 +773,7 @@ fn layout_at(
         column_width: col,
         lists,
         result_rows,
+        bot_list,
     }
 }
 
@@ -926,6 +1060,7 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
             (0.0, 0.0, 0),
         ],
         result_rows: 0,
+        bot_list: (0.0, 0.0, 0),
     }
 }
 
@@ -1017,8 +1152,23 @@ pub fn hit(b: &ModeBuilder, mouse: (f32, f32)) -> Option<Click> {
 }
 
 /// Scroll the list under the mouse by `rows`.
-pub fn wheel(b: &mut ModeBuilder, (mx, my): (f32, f32), rows: i32) {
+pub fn wheel(b: &mut ModeBuilder, mouse: (f32, f32), rows: i32) {
     let layout = layout(b, crate::view::ui_w(), room(crate::view::ui_h()));
+    wheel_at(b, &layout, mouse, rows);
+}
+
+/// [`wheel`] with the window laid out as `layout`.
+fn wheel_at(b: &mut ModeBuilder, layout: &Layout, (mx, my): (f32, f32), rows: i32) {
+    let (bx, btop, bshown) = layout.bot_list;
+    if bshown > 0
+        && (bx..bx + W).contains(&mx)
+        && (btop..btop + bshown as f32 * BitmapFont::H).contains(&my)
+    {
+        let max = b.bots.rows.len().saturating_sub(bshown);
+        let s = &mut b.bots.scroll;
+        *s = (*s).min(max).saturating_add_signed(rows as isize).min(max);
+        return;
+    }
     if let Some(browser) = &mut b.graphics {
         let counts = [
             browser.folders.len(),
@@ -1130,12 +1280,14 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
             if unsaved_mode || b.unsaved_graphics() {
                 b.leaving = true;
             } else {
+                b.remove_bots();
                 return Outcome::Exit;
             }
         }
         Click::Yes => {
             b.leaving = false;
             b.leave_ok = true;
+            b.remove_bots();
             return Outcome::Exit;
         }
         Click::SaveGraphicsYes => {
@@ -1155,6 +1307,34 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         }
         // Back to typing a name.
         Click::OverwriteNo => b.naming = b.overwrite.take(),
+        Click::BotSize(team, d) => {
+            let n = (b.bots.sizes[team as usize] as i16 + d as i16).clamp(0, 8) as u8;
+            b.bots.set_size(team, n);
+            b.bots_changed();
+        }
+        Click::BotSkill => {
+            use ::bots::skill::Skill;
+            b.bots.skill = match b.bots.skill {
+                Skill::Easy => Skill::Normal,
+                Skill::Normal => Skill::Hard,
+                Skill::Hard => Skill::Easy,
+            };
+            b.bots_changed();
+        }
+        Click::BotShip(i) => {
+            b.bots.cycle_ship(i);
+            b.bots_changed();
+        }
+        Click::BotTeam(i) => {
+            b.bots.cycle_team(i);
+            b.bots_changed();
+        }
+        Click::BotRole(i) => {
+            b.bots.set_anchor(i);
+            b.bots_changed();
+        }
+        Click::AddBots => b.add_bots(),
+        Click::RemoveBots => b.remove_bots(),
     }
     Outcome::Stay
 }
@@ -1519,6 +1699,151 @@ mod tests {
             assert_eq!(layout.hit((exit.0 + 4.0, exit.1 + 4.0)), Some(Click::Exit));
             assert!(X + layout.width <= width && layout.bottom <= height);
         }
+    }
+
+    /// Flying a scanned Base Duel map (two bases).
+    fn flying() -> ModeBuilder {
+        let mut b = builder();
+        b.choosing = false;
+        b.scan = Some(modes::bdscan::Scan {
+            bases: vec![
+                modes::baseduel::Base {
+                    number: 1,
+                    prefix: "EG".into(),
+                    warp: [(10, 10), (20, 10)],
+                },
+                modes::baseduel::Base {
+                    number: 2,
+                    prefix: "EG".into(),
+                    warp: [(30, 30), (40, 30)],
+                },
+            ],
+            warnings: vec![],
+        });
+        b
+    }
+
+    fn line<'a>(l: &'a Layout, text: &str) -> Option<&'a Line> {
+        l.lines.iter().find(|x| x.2 == text)
+    }
+
+    #[test]
+    fn panel_shows_bots_section_after_scan() {
+        let b = flying();
+        let l = layout(&b, 1024.0, 768.0);
+        let bots = line(&l, "Bots").expect("a Bots section");
+        let add = line(&l, "[ Add bots ]").expect("Add bots");
+        let save = line(&l, "[ Save mode as... ]").unwrap();
+        assert!(bots.1 < add.1 && add.1 < save.1, "above Save");
+        assert_eq!(add.4, Some(Click::AddBots));
+        assert!(l.lines.iter().any(|x| x.4 == Some(Click::RemoveBots)));
+        assert!(l.lines.iter().any(|x| x.2 == "Team 0: You +"));
+        assert!(l.lines.iter().any(|x| x.2 == "Team 1:"));
+        assert!(l.lines.iter().any(|x| x.4 == Some(Click::BotSize(1, 1))));
+        assert!(l
+            .lines
+            .iter()
+            .any(|x| x.2.starts_with("Alpha") || x.2 == "Alpha"));
+        assert!(l.lines.iter().any(|x| x.4 == Some(Click::BotRole(0))));
+        assert!(l.bottom <= room(768.0), "ends above the menu bar");
+        // Not before a scan, nor in the graphics editor.
+        let mut none = builder();
+        none.choosing = false;
+        assert!(line(&layout(&none, 1024.0, 768.0), "Bots").is_none());
+    }
+
+    #[test]
+    fn bot_clicks_change_the_teams() {
+        let mut b = flying();
+        click(&mut b, Click::BotSize(1, 1));
+        assert_eq!(b.bots.sizes, [4, 6]);
+        click(&mut b, Click::BotSize(0, -1));
+        assert_eq!(b.bots.sizes, [3, 6]);
+        click(&mut b, Click::BotSkill);
+        assert_eq!(b.bots.skill, ::bots::skill::Skill::Hard);
+        let ship = b.bots.rows[0].ship;
+        click(&mut b, Click::BotShip(0));
+        assert_ne!(b.bots.rows[0].ship, ship);
+        click(&mut b, Click::BotTeam(0));
+        assert_eq!(b.bots.rows[0].team, 1);
+    }
+
+    #[test]
+    fn wheel_scrolls_bot_rows() {
+        let mut b = flying();
+        click(&mut b, Click::BotSize(0, 6));
+        click(&mut b, Click::BotSize(1, 5));
+        let l = layout(&b, 1024.0, 768.0);
+        let (x, top, shown) = l.bot_list;
+        assert_eq!(shown, crate::mode_builder::bots::SHOWN_ROWS);
+        wheel_at(&mut b, &l, (x + 4.0, top + 2.0), 3);
+        assert_eq!(b.bots.scroll, 3);
+        wheel_at(&mut b, &l, (x + 4.0, top + 2.0), 30);
+        assert_eq!(b.bots.scroll, b.bots.rows.len() - shown, "stops at the end");
+    }
+
+    #[test]
+    fn click_add_and_remove_bots() {
+        let mut b = flying();
+        click(&mut b, Click::AddBots);
+        match b.take_bot_request() {
+            Some(crate::mode_builder::BotRequest::Load(specs)) => assert_eq!(specs.len(), 9),
+            other => panic!("{other:?}"),
+        }
+        // Edits while in play reload them.
+        click(&mut b, Click::BotSize(1, 1));
+        assert!(matches!(
+            b.take_bot_request(),
+            Some(crate::mode_builder::BotRequest::Load(s)) if s.len() == 10
+        ));
+        click(&mut b, Click::RemoveBots);
+        assert_eq!(
+            b.take_bot_request(),
+            Some(crate::mode_builder::BotRequest::Recall)
+        );
+        click(&mut b, Click::BotSize(1, 1));
+        assert_eq!(b.take_bot_request(), None, "not in play: nothing to reload");
+    }
+
+    #[test]
+    fn owner_changing_team_reloads_only_when_roles_change() {
+        let mut b = flying();
+        click(&mut b, Click::AddBots);
+        b.take_bot_request();
+        b.follow_owner(1);
+        assert_eq!(b.take_bot_request(), None, "both teams still have 2+ bots");
+        b.follow_owner(0);
+        click(&mut b, Click::BotSize(0, -3));
+        b.take_bot_request();
+        b.follow_owner(5);
+        assert!(
+            matches!(
+                b.take_bot_request(),
+                Some(crate::mode_builder::BotRequest::Load(_))
+            ),
+            "team 0's lone bot is a rusher now"
+        );
+    }
+
+    #[test]
+    fn change_and_exit_recall_bots() {
+        let mut b = flying();
+        click(&mut b, Click::AddBots);
+        b.take_bot_request();
+        click(&mut b, Click::Back);
+        assert_eq!(
+            b.take_bot_request(),
+            Some(crate::mode_builder::BotRequest::Recall)
+        );
+        let mut b = flying();
+        b.saved = true;
+        click(&mut b, Click::AddBots);
+        b.take_bot_request();
+        assert_eq!(click(&mut b, Click::Exit), Outcome::Exit);
+        assert_eq!(
+            b.take_bot_request(),
+            Some(crate::mode_builder::BotRequest::Recall)
+        );
     }
 
     #[test]

@@ -153,6 +153,17 @@ Build with `cargo build -p client`, then run
   - After a match it opens by itself for 5 seconds. A click inside keeps
     it open.
 
+## Base Duel bots (branch `base-duel-bots-behavior-test`, 2026-12-16)
+
+- New bot set `bots/src/baseduel/` (see DESIGN "Base Duel bots"), set up
+  from the Game mode builder's Bots section. Since 2026-12-16 it is a
+  step-for-step copy of My-Marvin's Devastation bot (owner's request);
+  when changing it, read the matching Marvin C++ first (owner's
+  `baked-cake-marv-master.zip` in the reference folder) and keep it
+  faithful. `watch_a_match` (ignored test in
+  `client/src/baseduel_bots_match.rs`) prints every bot's state when
+  something looks wrong.
+
 ## Open items
 
 - **Base Duel deferred minors** from the whole-branch review of #11 were

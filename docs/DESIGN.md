@@ -1665,6 +1665,173 @@ spec `docs/superpowers/specs/2026-12-15-extended-graphics-travel-design.md`):
   `SSR_MODE_BUILDER=<maps folder>/<map>` opens the graphics editor with
   [Edit Extended Graphics] pressed (screenshots).
 
+## Base Duel bots (owner, 2026-12-15; rebuilt 2026-12-16; branch `base-duel-bots-behavior-test`)
+
+Design: `docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`
+(first version: `2026-12-15-base-duel-bots-design.md`), plan
+`docs/superpowers/plans/2026-12-16-base-duel-bots-marvin-port.md`.
+
+- **A bot set of its own** (owner: "an entirely new set of bots", zero bots
+  untouched): `bots/src/baseduel/` with its own brain (`BaseDuelBrain`).
+  Behaviours **Base Duel anchor** and **Base Duel rusher** (Bot editor,
+  `?bot do`). The only zero change: `ExecuteContext` has a read-only
+  `duel` field (`None` for zero bots).
+- **A faithful copy of My-Marvin** (owner, 2026-12-16: "rebuild the entire
+  marvin stack as a faithful copy"; the first version, Marvin's tree on our
+  zero parts, played nothing like Base Duel). jonpad01's My-Marvin
+  (owner's `baked-cake-marv-master.zip`,
+  https://github.com/jonpad01/My-Marvin) has **no licence**: read for
+  facts, every line written here. Copied step for step, with Marvin's
+  numbers: ray casts (`rays.rs`), areas and their outer walls
+  (`regions.rs`), path graph, tile weights and A* (`graph.rs`), the base
+  route and "where am I on it" walk (`search.rs`), steering (`steer.rs`:
+  arrive, face, wall feelers, flying in reverse, Forward/Reverse
+  overrides), aiming (`shooter.rs`: intercept, bouncing shots, range), the
+  influence map (`influence.rs`) and every Devastation node in Marvin's
+  tree order (`team`, `attach`, `target`, `combat`, `movement`). The brain
+  runs as Marvin's `Bot::Update`: tree, wall feelers when the next path
+  point is within 20 tiles, steer, override cleared.
+- **What that means in play**: the anchor holds 45 tiles + braking
+  distance + up to 10 (low energy) back along the route from its target
+  and backs off in reverse when nearer or when enemy fire lies ahead; in
+  sight it bursts and dodges but does not shoot (Marvin's anchor only
+  shoots sitting on a safe tile with nowhere to back off). Rushers path
+  to the target, drive forward when they would reach range before
+  turning round, and fire only when the intercept point lies in their
+  line and in range. In the base any enemy in the base's area is a target
+  (no screen limit). No target: patrol the middle, or go for the enemy
+  tile (home when last in the base) and sit on it firing.
+- **Removed** (owner agreed, 2026-12-16): the first version's extras
+  (anchor firing while holding, "push when 1 v 1", rushers ignoring
+  enemies they had passed, last rusher fighting, prizing up on greens).
+- **Auto-prize** (owner, 2026-12-16): the bot runner gives a living Base
+  Duel bot its ship's AttachBounty when below it, so a bot back in the
+  middle attaches at once to a teammate still in the base (logged once per
+  life). Attaching follows Marvin: while both teams are in the base, a
+  bot in the middle attaches (100 ms between presses) to the teammate
+  Marvin's leak rule picks and presses F7 again on arrival. **Full energy
+  to attach** (owner, 2026-12-16: "marvin needs to cheat and set his
+  bot's energy to full"): as Marvin's `Attach()` does, the runner fills a
+  waiting bot's energy just before its F7, so it attaches at once; only
+  then, so bots can still be killed.
+- **Anchor safety beyond Marvin's live code** (owner, 2026-12-16: anchors
+  died too easily, causing team wipes; he chose Marvin's own switched-off
+  ideas, completed): the anchor holds the larger of 45 tiles and the
+  enemy's gun reach ((closing speed + bullet speed) × bullet alive time;
+  bullets only, as Marvin's line); up to a quarter further back when the
+  enemy team is stronger (each duelist in the area counts energy × gun
+  reach), closer when ours is; enemy ships mark the influence map ahead
+  of them (10 tiles + 3/4 of their speed, three wide, by energy), so the
+  anchor backs off from ships as well as shots.
+- **Anchors never sit still** (owner, 2026-12-16: "anchors absolutely
+  cannot sit still on a corner tile, or any tile"): where Marvin would
+  park (its safe tile, a corner where it can't see behind it, or 0.25 s
+  nearly still) the anchor goes back and forth along the route between
+  its holding spot and 6 points further back (6 ahead at the end of the
+  route), firing while on a safe tile; nearly stopped, it turns its
+  nearer end (nose or tail) toward its way and thrusts, instead of
+  Marvin's turn-then-thrust.
+- **Rushers keep apart** (owner, 2026-12-16; not in Marvin): a teammate
+  nearer than a bomb's blast (`BombExplodePixels`, at least 3 tiles)
+  pushes a rusher away, so bots that detach together don't die to one
+  bomb.
+- **Lag attaching** (owner, 2026-12-16: "replicate that behavior ...
+  with the command !lagattach on/off"). The game: a teammate who died
+  less than 0.7 s ago can still be attached to; the attacher lands where
+  the ship blew up and is free at once (ASSS `PAttach` never checks for
+  death, only the client refuses; zero's `kLagAttachTime` is 0.7 s;
+  `sim::attach::LAG_ATTACH_TICKS`). Applies to everyone. The bots:
+  Marvin's `AllowLagAttaching` (on by default) lets a bot choose such a
+  teammate; `!lagattach on|off` (no argument: current status) switches
+  it, said publicly for every Base Duel bot (one answer), privately for
+  that bot, answering with Marvin's texts.
+- **Wall feelers fixed** (2026-12-16): Marvin's `AvoidWalls` can pull a
+  nearly stopped ship into a wall (the ray walk reports a wall just past a
+  short feeler, which turns its push negative); only walls within the
+  feeler count. This was wedging anchors against base walls.
+- **League enhancements, from the bdl finals replay** (owner,
+  2026-12-16; replay `ss-replay.pages.dev/?r=bdl-bd202611151432`,
+  measured from its recorded positions and shots). First built as
+  replacements for our movement (anchor held 28 tiles in a straight line,
+  rushers hovered 15-19); the owner saw anchors circle their own warp-in
+  tile (on bdeg's winding bases a straight line runs through walls) and
+  ruled: "enhance our last set of behaviors ... not completely replace
+  them", movement for anchors and rushers back as before. What stays, on
+  top of the previous movement:
+  - *Anchor bombs* (`AnchorBombNode`): Marvin's anchor never fires at a
+    target it sees; ours bombs it from up to 27 tiles, no more than every
+    3 s (out of sight, Marvin's bouncing shot at the same 3 s), and fires
+    its gun while bombs reload. League anchors: ~90% of kills by bomb,
+    median 27 tiles, every 3.0 s.
+  - *Backs off facing the enemy*: only while backing off (Marvin's
+    reverse), moving along the enemy's line, the anchor keeps its nose on
+    the enemy it sees (`face_enemy_keys`). Forward travel is untouched.
+  - *Anchor mines where the league laid them* (`AnchorMineNode`): in an
+    open room or junction (3 of 4 ways open 4 tiles), the enemy out of
+    sight 14-40 tiles off, a pair 3 tiles apart within 3 s, then not for
+    45 s. Replay: 216 mines in 150 bursts of 1-2, ~3.6 tiles apart, 99%
+    with the enemy unseen, median 27 tiles off, in rooms/junctions, the
+    anchor moving on; an enemy crossed the spot within ~10 s a third of
+    the time.
+  - *Rushers*: a bomb on every sixth shot (`RUSHER_BOMB_EVERY`); repel
+    under 30% energy with the target within 13 tiles; at least 5 tiles
+    apart (`MIN_SPACING`; owner, 2026-12-16: "a good change", keep it).
+  - Re-entry: no change (league 0.64 s after reappearing; ours ~0.01 s).
+  Measured with the ignored test `replay_stats` (`BD_LEAGUE=1` league
+  settings, `BD_SEED`): league settings, an hour: ~3,500 kills (league
+  3,300), anchors ~30 tiles out, ~750 bombs, ~150 mines. Anchors now die
+  far less than before (0-4 an hour on SVS settings vs 7), and bot-only
+  rounds are rarer (0-1 an hour vs 2-6 on the same seeds).
+- **Attaching only to a living teammate** (owner, 2026-12-16 log: anchors
+  sat in the middle while their last rushers died): Marvin's
+  `SetAttachTarget` could pick a dead teammate still lying in the base (the
+  anchor's rule: nearest our tile) or the bot itself (the fallback).
+  Candidates must be alive, or just killed with lag attaching on, and never
+  ourselves; with none, no press.
+- **Last stand on the warp-in tile** (owner, 2026-12-16): pushed back onto
+  its own warp-in (safe) tile, wanting to back off further, the anchor
+  holds still there and fires, so teammates can attach there and break
+  out; it leaves when Marvin's rule says go forward. The one exception to
+  "never sit still".
+- **Faster through the base** (owner, 2026-12-16: "very slow to traverse
+  the base ... more nimble"; bdl finals replay: rushers travel ~15 tiles/s
+  with no enemy near, ours did ~7): (1) path points the path goes on from
+  are passed at speed (`arrive_through`: full speed straight on, 45% at a
+  right angle), only the end is arrived at (Marvin brakes to a stop at
+  every point); (2) thrust while finishing a turn once within ~35 degrees
+  (`THRUST_CONE`; Marvin waits until lined up); (3) wall feelers off to
+  the side push sideways, only the straight-ahead one brakes (Marvin's
+  corridor side walls braked ships hard); (4) the afterburner (never used
+  by Marvin) while thrusting with half energy or more and no enemy within
+  40 tiles, and while the anchor backs off. Measured (`replay_stats`,
+  league settings): free travel ~8-9 tiles/s (fastest tenth ~15) vs ~7
+  (13) before; league 14.7 (21.7).
+- **Builder defaults** (owner, 2026-12-16): 5 v 5, the owner and four
+  bots on team 0, five on team 1; Terrier anchors, Spider rushers.
+- **Warp home** (Marvin `DevaWarpNode`): a bot out of the middle with no
+  enemy in the base presses Warp when Marvin's 30 s timer runs out.
+- **The match tells the bots** (read-only `bots::duelview::DuelView`) the
+  base being played and both warp-in tiles, only while a round is on
+  (Marvin guessed the base from where players were). "The middle" is
+  team 0's `[Spawn]` centre (Marvin: 512,512).
+- **Skill**: Easy is Marvin's "Nerf" (+1 aim box, +5 hover); Normal and
+  Hard play Marvin's normal bot.
+- **Game mode builder: Bots section** (after a scan, above Save): Team 0
+  (You +) / Team 1 sizes 0-8 with `<` `>`, Skill, a list (Name, Ship,
+  Team, Role: click to change; wheel scrolls), [ Add bots ] [ Remove bots
+  ]. Defaults: you + 2 v 3, anchor Lancaster, rushers Warbird, Normal. One
+  anchor a team; a lone bot (the owner counts as a teammate) is a rusher.
+  Edits update bots in play in place; Back and Exit send them away. Not
+  saved with the mode. `SSR_MODE_BUILDER_BOTS=1` adds the default bots
+  (screenshots).
+- **Session log**: bots joining/leaving, the path graph and routes built
+  (with times), auto-prize, attaches, a bot stuck 10 s off a safe tile, a
+  bot touching the enemy tile.
+- Measured: 16 bots 0.39 ms per tick (release); the path graph for a ship
+  size is built once, about 0.4 s, when first needed. With the anchor
+  safety, bot-only 3 v 3 on bdeg plays long rounds (about one an hour:
+  anchors seldom die without a human pushing).
+
 ## Map regions (eLVL) (owner, 2026-12-10; branch `game-mode-builder-base-duel`)
 
 Design: `docs/superpowers/specs/2026-12-10-base-duel-design.md` (Stage 1 of

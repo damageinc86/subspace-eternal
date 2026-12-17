@@ -12,6 +12,8 @@ mod add_zone;
 mod arena_builder;
 mod art;
 mod banner;
+#[cfg(test)]
+mod baseduel_bots_match;
 mod bot_editor;
 mod bot_files;
 mod chat;
@@ -1565,6 +1567,27 @@ async fn main() {
             if was_flying && b.choosing {
                 chat.wipe();
             }
+            // Base Duel bot teams (owner, 2026-12-15): the Bots section
+            // follows the owner's team, and its requests reach the test
+            // arena's bots.
+            if !b.choosing {
+                let freq = game
+                    .world
+                    .players
+                    .get(game.me as usize)
+                    .map_or(0, |p| p.frequency);
+                b.follow_owner(freq);
+            }
+            if let Some(request) = b.take_bot_request() {
+                freeze_log::event(format_args!(
+                    "Game mode builder bots: {}",
+                    match &request {
+                        mode_builder::BotRequest::Load(specs) => format!("{} bots in", specs.len()),
+                        mode_builder::BotRequest::Recall => "all bots out".into(),
+                    }
+                ));
+                mode_builder::apply_bot_request(request, &mut game.bots, &mut game.world, game.me);
+            }
             // The graphics editor's assignments show at once (owner,
             // 2026-12-15).
             if let Some(plan) = b.take_live_plan() {
@@ -1588,6 +1611,11 @@ async fn main() {
                         tiles_tex = texture(&art::tileset_for(&start.map));
                         radar.forget();
                         effects = combat::Effects::default();
+                        // Developer option SSR_MODE_BUILDER_BOTS=1: the
+                        // Bots section's teams come in (screenshots).
+                        if std::env::var_os("SSR_MODE_BUILDER_BOTS").is_some() {
+                            b.add_bots();
+                        }
                         // Developer option SSR_STARTBD=1: type .startbd as
                         // soon as the map is in (screenshots).
                         if std::env::var_os("SSR_STARTBD").is_some() {

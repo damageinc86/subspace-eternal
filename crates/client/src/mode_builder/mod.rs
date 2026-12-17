@@ -4,6 +4,7 @@
 //! The Arena Extended graphics editor shares the arena picker and flying
 //! preview so graphics can be assigned and tested against the mode's events.
 
+pub mod bots;
 pub mod draw;
 pub(crate) mod graphics;
 
@@ -15,6 +16,59 @@ use modes::bdscan::Scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// What the Bots section asks of the test arena's bots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotRequest {
+    /// Bring in exactly these bots (the ones already in come back as
+    /// listed).
+    Load(Vec<::bots::set::BotSpec>),
+    /// Send every bot away.
+    Recall,
+}
+
+/// Act on a Bots section request in the test arena (owner `me`): load
+/// the listed bots, all brought in at once on their own teams, or send
+/// them all away.
+pub fn apply_bot_request(
+    request: BotRequest,
+    runner: &mut ::bots::runner::Runner,
+    world: &mut sim::world::World,
+    me: u16,
+) {
+    use ::bots::lineup::{BringIn, Lineup, Teams};
+    match request {
+        BotRequest::Load(specs) => {
+            // In place, by name: a bot whose line didn't change stays where
+            // it is (a new skill or role is a new brain, a new ship or team
+            // re-enters it); only rows added or taken away come or go. A
+            // whole team re-entering mid-round would count as wiped.
+            let lineup = &mut runner.lineup;
+            if !lineup.deploy_all {
+                *lineup = Lineup::default();
+            }
+            lineup
+                .bots
+                .retain(|b| specs.iter().any(|s| s.name == b.spec.name));
+            for spec in specs {
+                match lineup.bots.iter_mut().find(|b| b.spec.name == spec.name) {
+                    Some(b) => {
+                        b.spec = spec;
+                        b.held = false;
+                    }
+                    None => {
+                        lineup.add(spec);
+                    }
+                }
+            }
+            lineup.dispersal.bring_in = BringIn::AllAtOnce;
+            lineup.dispersal.teams = Teams::AsSet;
+            lineup.deploy_all = true;
+            runner.manage(world, &[me]);
+        }
+        BotRequest::Recall => runner.recall_all(world),
+    }
+}
 
 /// The kinds of mode the builder makes.
 const BASE_DUEL_LABEL: &str = "Base Duel";
@@ -86,6 +140,11 @@ pub struct ModeBuilder {
     live_dirty: bool,
     /// The scanned mode was saved.
     pub saved: bool,
+    /// The Bots section (Base Duel bot teams for the test arena).
+    pub bots: self::bots::BotTeams,
+    /// The section's bots are in the arena.
+    pub bots_in_play: bool,
+    bot_request: Option<BotRequest>,
 }
 
 impl ModeBuilder {
@@ -132,6 +191,9 @@ impl ModeBuilder {
             unsaved: false,
             live_dirty: false,
             saved: false,
+            bots: Default::default(),
+            bots_in_play: false,
+            bot_request: None,
         };
         builder.scan_selected_mode();
         builder
@@ -352,7 +414,44 @@ impl ModeBuilder {
             .is_some_and(|(f, m)| self.folder == f && self.map == Some(m))
     }
 
+    /// What the Bots section asks of the arena's bots, once.
+    pub fn take_bot_request(&mut self) -> Option<BotRequest> {
+        self.bot_request.take()
+    }
+
+    /// Bring the listed bots in.
+    pub fn add_bots(&mut self) {
+        self.bots_in_play = true;
+        self.bot_request = Some(BotRequest::Load(self.bots.specs()));
+    }
+
+    /// Send the bots away.
+    pub(super) fn remove_bots(&mut self) {
+        if self.bots_in_play {
+            self.bots_in_play = false;
+            self.bot_request = Some(BotRequest::Recall);
+        }
+    }
+
+    /// The owner flies on `freq` now: the "You +" line and the anchors
+    /// follow, and bots in play reload only if a role changed.
+    pub fn follow_owner(&mut self, freq: u16) {
+        let before = self.bots.specs();
+        self.bots.set_owner(freq);
+        if self.bots.specs() != before {
+            self.bots_changed();
+        }
+    }
+
+    /// The list changed: bots in play follow it.
+    pub fn bots_changed(&mut self) {
+        if self.bots_in_play {
+            self.bot_request = Some(BotRequest::Load(self.bots.specs()));
+        }
+    }
+
     fn return_to_picker(&mut self) {
+        self.remove_bots();
         self.choosing = true;
         let saved = self.saved;
         self.clear_scan();
@@ -959,6 +1058,76 @@ pub const NO_BASES: &str = "No base duel warp-in/tag points found on this map.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_keep_unchanged_bots_in_play() {
+        let mut world = sim::world::World::new(sim::map::TileMap::empty());
+        let me = world.add_player(sim::settings::ShipKind::Warbird, 0);
+        world.step(&[sim::ship::Input::NONE]);
+        let mut runner = ::bots::runner::Runner::new(1);
+        let mut teams = self::bots::BotTeams::default();
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        world.step(&vec![sim::ship::Input::NONE; world.players.len()]);
+        let ids = |w: &sim::world::World| -> Vec<u16> {
+            w.players
+                .iter()
+                .filter(|p| !p.left && p.id != me)
+                .map(|p| p.id)
+                .collect()
+        };
+        let before = ids(&world);
+        // Put every bot somewhere: a bot that re-entered would be back at
+        // a start position.
+        for (n, &id) in before.iter().enumerate() {
+            let s = &mut world.players[id as usize].ship;
+            s.x = (100 + n as i64 * 10) * sim::UNITS_PER_TILE;
+            s.y = 100 * sim::UNITS_PER_TILE;
+        }
+        let at = |w: &sim::world::World| -> Vec<(i64, i64)> {
+            w.players
+                .iter()
+                .filter(|p| !p.left && p.id != me)
+                .map(|p| (p.ship.x, p.ship.y))
+                .collect()
+        };
+        let placed = at(&world);
+        // Skill for all: the same players stay in (new brains, no re-entry).
+        teams.skill = ::bots::skill::Skill::Hard;
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        world.step(&vec![sim::ship::Input::NONE; world.players.len()]);
+        assert_eq!(ids(&world), before);
+        assert_eq!(at(&world), placed, "nobody left and came back");
+        assert!(runner
+            .lineup
+            .bots
+            .iter()
+            .all(|b| b.spec.skill == ::bots::skill::Skill::Hard));
+        // One fewer on team 1: only that one leaves.
+        teams.set_size(1, 4);
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        let after = ids(&world);
+        assert_eq!(after.len(), 8);
+        assert!(after.iter().all(|id| before.contains(id)));
+    }
+
+    #[test]
+    fn bot_requests_bring_bots_in_and_out() {
+        let mut world = sim::world::World::new(sim::map::TileMap::empty());
+        let me = world.add_player(sim::settings::ShipKind::Warbird, 0);
+        world.step(&[sim::ship::Input::NONE]);
+        let mut runner = ::bots::runner::Runner::new(1);
+        let teams = self::bots::BotTeams::default();
+        apply_bot_request(BotRequest::Load(teams.specs()), &mut runner, &mut world, me);
+        assert_eq!(
+            world.players.iter().filter(|p| !p.left).count(),
+            10,
+            "9 bots and the owner (5 v 5)"
+        );
+        let freqs: Vec<u16> = world.players.iter().skip(1).map(|p| p.frequency).collect();
+        assert_eq!(freqs, [0, 0, 0, 0, 1, 1, 1, 1, 1]);
+        apply_bot_request(BotRequest::Recall, &mut runner, &mut world, me);
+        assert_eq!(world.players.iter().filter(|p| !p.left).count(), 1);
+    }
 
     /// A window with Base Duel picked (nothing is chosen on opening).
     fn opened(mut b: ModeBuilder) -> ModeBuilder {

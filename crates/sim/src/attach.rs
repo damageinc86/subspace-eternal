@@ -15,7 +15,18 @@
 //! - Death, leaving or changing ship detaches a turret and drops a carrier's
 //!   turrets.
 
+//!
+//! "Lag attaching" (owner, 2026-12-16): a teammate who died less than
+//! 0.7 s ago can still be attached to (the ASSS server, `PAttach`, never
+//! checks for death, and zero allows it for 0.7 s of the explosion,
+//! `kLagAttachTime`): the attacher lands where the ship blew up and, having
+//! nothing to ride, is free at once.
+use crate::player::EXPLOSION_TICKS;
 use crate::world::{Event, World};
+
+/// How long after a death the dead ship can still be attached to (zero's
+/// `kLagAttachTime`, 0.7 s).
+pub const LAG_ATTACH_TICKS: u32 = 70;
 
 /// Why F7 did not attach (Continuum's reasons, shown as its messages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +66,11 @@ impl AttachRefusal {
             AttachRefusal::Antiwarped => "Cannot attach while antiwarped.",
         }
     }
+}
+
+/// A dead player still inside the lag-attach window.
+pub fn lag_attachable(t: &crate::player::Player) -> bool {
+    t.is_dead() && EXPLOSION_TICKS.saturating_sub(t.explosion_ticks) < LAG_ATTACH_TICKS
 }
 
 impl World {
@@ -101,6 +117,25 @@ impl World {
             return;
         }
         match self.attach_check(i, target) {
+            Ok(()) if self.players[target as usize].is_dead() => {
+                // Lag attach: to where the ship blew up, and free.
+                let (x, y) = {
+                    let s = &self.players[target as usize].ship;
+                    (s.x, s.y)
+                };
+                let settle = self.arena.weapons.antiwarp_settle_delay as u32;
+                let p = &mut self.players[i];
+                p.ship.x = x;
+                p.ship.y = y;
+                p.ship.vx = 0;
+                p.ship.vy = 0;
+                p.ship.energy = p.ship.energy * 333 / 1000;
+                p.ship.fake_antiwarp_ticks = settle;
+                self.events.push(Event::Attached {
+                    player: id,
+                    carrier: target,
+                });
+            }
             Ok(()) => {
                 let settle = self.arena.weapons.antiwarp_settle_delay as u32;
                 let p = &mut self.players[i];
@@ -138,7 +173,10 @@ impl World {
         if t.frequency != me.frequency {
             return Err(AttachRefusal::NotTeammate);
         }
-        if t.left || !t.in_game || t.is_dead() || t.attached_to.is_some() {
+        if t.left || !t.in_game || t.attached_to.is_some() {
+            return Err(AttachRefusal::Unattachable);
+        }
+        if t.is_dead() && !lag_attachable(t) {
             return Err(AttachRefusal::Unattachable);
         }
         let limit = self.ships[t.kind.index()].weapons.turret_limit as usize;
@@ -258,6 +296,47 @@ mod tests {
         }
         assert_ne!(w.players[1].ship.rotation, r0, "a turret can turn");
         assert!(fired, "a turret can fire");
+    }
+
+    #[test]
+    fn lag_attach_to_teammate_just_killed() {
+        // Continuum: the server takes an attach to a player who has just
+        // died (ASSS `PAttach` doesn't check); the attacher lands where the
+        // ship blew up. zero allows it for 0.7 s of the explosion.
+        let mut w = trench();
+        let arena = w.arena;
+        let at = (w.players[0].ship.x, w.players[0].ship.y);
+        w.players[0].kill(&arena);
+        for _ in 0..(LAG_ATTACH_TICKS - 5) {
+            w.step(&[]);
+        }
+        w.players[1].ship.energy = w.players[1].ship.max_energy;
+        w.players[1].ship.bounty = 5;
+        w.step(&[Input::NONE, f7(0)]);
+        assert_eq!(refused(&w), None);
+        assert!(w.events.contains(&Event::Attached {
+            player: 1,
+            carrier: 0
+        }));
+        assert_eq!((w.players[1].ship.x, w.players[1].ship.y), at);
+        assert_eq!(
+            w.players[1].attached_to, None,
+            "nothing to ride: free at once"
+        );
+    }
+
+    #[test]
+    fn no_lag_attach_after_the_window() {
+        let mut w = trench();
+        let arena = w.arena;
+        w.players[0].kill(&arena);
+        for _ in 0..(LAG_ATTACH_TICKS + 1) {
+            w.step(&[]);
+        }
+        w.players[1].ship.energy = w.players[1].ship.max_energy;
+        w.players[1].ship.bounty = 5;
+        w.step(&[Input::NONE, f7(0)]);
+        assert_eq!(refused(&w), Some(AttachRefusal::Unattachable));
     }
 
     #[test]

@@ -25,6 +25,11 @@ pub struct Runner {
     /// `!help`.
     pub arena_name: String,
     pub owner: String,
+    /// Lines for the session log (bots added, routes built, attaches...);
+    /// the game takes them each tick.
+    pub events: Vec<String>,
+    /// Base Duel bots given their attach bounty this life (by id).
+    prized: Vec<bool>,
 }
 
 impl Runner {
@@ -38,6 +43,8 @@ impl Runner {
             note: None,
             arena_name: String::new(),
             owner: String::new(),
+            events: Vec::new(),
+            prized: Vec::new(),
         }
     }
 
@@ -51,6 +58,9 @@ impl Runner {
 
     /// A bot leaves: its player goes, everyone forgets it.
     fn leave(&mut self, world: &mut World, id: u16) {
+        if let Some(name) = self.name_of(id) {
+            self.events.push(format!("{name} leaves"));
+        }
         world.remove_player(id);
         *self.brain_mut(id) = None;
         for b in self.brains.iter_mut().flatten() {
@@ -173,11 +183,64 @@ impl Runner {
                     }
                     let seed = self.seed ^ ((id as i32) << 16) ^ tick as i32;
                     *self.brain_mut(id) = Some(Brain::new(spec.behaviour, spec.skill, seed));
+                    self.events.push(format!(
+                        "{} joins freq {freq}: {:?}, {}, {}",
+                        spec.name,
+                        spec.ship,
+                        spec.behaviour.name(),
+                        spec.skill.name()
+                    ));
                     self.lineup.entered(bot, id, freq, tick);
                     self.last_entry_tick = tick.max(1);
                 }
             }
         }
+        self.auto_prize(world);
+    }
+
+    /// Auto-prize (owner, 2026-12-16): a living Base Duel bot below its
+    /// ship's AttachBounty is given exactly that bounty, so it can attach
+    /// to a teammate in the base at once (Marvin needs no bounty to
+    /// attach in Devastation). Logged once per life.
+    fn auto_prize(&mut self, world: &mut World) {
+        for id in 0..self.brains.len() {
+            let duel = self.brains[id].as_ref().is_some_and(|b| b.duel.is_some());
+            if self.prized.len() <= id {
+                self.prized.resize(id + 1, false);
+            }
+            let Some(p) = world.players.get_mut(id) else {
+                continue;
+            };
+            let alive = !p.left && p.in_game && !p.spectating && !p.is_dead();
+            if !duel || !alive {
+                self.prized[id] = false;
+                continue;
+            }
+            let need = world.ships[p.kind.index()].weapons.attach_bounty;
+            // Marvin's `Attach()` cheat: full energy the moment it attaches.
+            let wants = self.brains[id]
+                .as_ref()
+                .and_then(|b| b.duel.as_ref())
+                .is_some_and(|d| d.state.borrow().attach_wanted);
+            if wants && p.ship.energy < p.ship.max_energy {
+                p.ship.energy = p.ship.max_energy;
+            }
+            if p.ship.bounty < need {
+                p.ship.bounty = need;
+                if !self.prized[id] {
+                    self.prized[id] = true;
+                    if let Some(name) = self.name_of(id as u16) {
+                        self.events
+                            .push(format!("{name} given bounty {need} to attach"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Base Duel match as bots see it this tick (`None`: no Base Duel).
+    pub fn set_duel(&mut self, view: Option<crate::duelview::DuelView>) {
+        self.cache.duel = view;
     }
 
     /// Every bot's keys for this tick, by player id.
@@ -189,7 +252,37 @@ impl Runner {
                 out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
             }
         }
+        let lines = std::mem::take(&mut self.cache.events);
+        for line in lines {
+            let named = self.named(&line);
+            self.events.push(named);
+        }
         out
+    }
+
+    /// `line` with each "player N" of a bot replaced by its name.
+    fn named(&self, line: &str) -> String {
+        let words: Vec<&str> = line.split(' ').collect();
+        let mut out: Vec<String> = Vec::with_capacity(words.len());
+        let mut i = 0;
+        while i < words.len() {
+            let name = (words[i] == "player")
+                .then(|| words.get(i + 1))
+                .flatten()
+                .and_then(|n| n.parse::<u16>().ok())
+                .and_then(|id| self.name_of(id));
+            match name {
+                Some(n) => {
+                    out.push(n.to_string());
+                    i += 2;
+                }
+                None => {
+                    out.push(words[i].to_string());
+                    i += 1;
+                }
+            }
+        }
+        out.join(" ")
     }
 
     /// A chat line `sender` (named `sender_name`, of security `level`)
@@ -212,6 +305,16 @@ impl Runner {
         let sender_freq = sender
             .and_then(|s| world.players.get(s as usize))
             .map(|p| p.frequency);
+        // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
+        // 2026-12-16). Said publicly it sets every Base Duel bot (one
+        // answer); privately, just that bot.
+        let lag_arg = {
+            let t = text.trim();
+            let lower = t.to_ascii_lowercase();
+            (lower == "!lagattach" || lower.starts_with("!lagattach "))
+                .then(|| t["!lagattach".len()..].to_string())
+        };
+        let mut lag_answered = false;
         for id in 0..self.brains.len() as u16 {
             if Some(id) == sender {
                 continue;
@@ -224,6 +327,23 @@ impl Runner {
                 _ => true,
             };
             if !hears {
+                continue;
+            }
+            if let (Some(arg), Some(Brain { duel: Some(d), .. })) =
+                (&lag_arg, self.brains[id as usize].as_mut())
+            {
+                let answer = crate::baseduel::lagattach_command(&mut d.bb, arg);
+                let private = matches!(chat, ChatType::Private | ChatType::RemotePrivate);
+                if private || !lag_answered {
+                    lag_answered = true;
+                    out.push((
+                        id,
+                        crate::brain::Reply::Private {
+                            to: sender_name.to_string(),
+                            text: answer,
+                        },
+                    ));
+                }
                 continue;
             }
             let Some(Brain {
@@ -312,6 +432,221 @@ mod tests {
         r.lineup.deploy_all = true;
         r.manage(&mut w, &[me]);
         (w, me, r)
+    }
+
+    fn one_bot(behaviour: crate::behaviours::Behaviour) -> (World, u16, u16, Runner) {
+        use crate::set::{BotSpec, Freq};
+        use crate::skill::Skill;
+        let (mut w, me) = arena();
+        let mut r = Runner::new(42);
+        r.lineup.add(BotSpec {
+            name: "Alpha".into(),
+            ship: ShipKind::Warbird,
+            freq: Freq::Fixed(0),
+            skill: Skill::Normal,
+            behaviour,
+        });
+        r.lineup.dispersal.bring_in = BringIn::AllAtOnce;
+        r.lineup.deploy_all = true;
+        r.manage(&mut w, &[me]);
+        let bot = (0..w.players.len() as u16).find(|&i| i != me).unwrap();
+        w.step(&vec![Input::NONE; w.players.len()]);
+        (w, me, bot, r)
+    }
+
+    #[test]
+    fn lagattach_command_switches_base_duel_bots() {
+        use crate::zero::commands::ChatType;
+        let (w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let on = |r: &Runner| {
+            let d = r.brains[bot as usize]
+                .as_ref()
+                .unwrap()
+                .duel
+                .as_ref()
+                .unwrap();
+            crate::baseduel::lag_attaching(&d.bb)
+        };
+        assert!(on(&r), "Marvin's default: on");
+        let text = |v: &[(u16, crate::brain::Reply)]| match &v[0].1 {
+            crate::brain::Reply::Private { text, .. } | crate::brain::Reply::Public(text) => {
+                text.clone()
+            }
+        };
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Public,
+            None,
+            "!lagattach off",
+        );
+        assert!(!on(&r));
+        assert_eq!(out.len(), 1, "one answer for all bots");
+        assert_eq!(text(&out), "Turning lag attaching OFF.");
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Private,
+            Some(bot),
+            "!lagattach",
+        );
+        assert_eq!(text(&out), "lag attaching currently OFF.");
+        r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Private,
+            Some(bot),
+            "!lagattach on",
+        );
+        assert!(on(&r));
+        let out = r.hear(
+            &w,
+            Some(me),
+            "You",
+            0,
+            ChatType::Public,
+            None,
+            "!lagattach maybe",
+        );
+        assert_eq!(
+            text(&out),
+            "Use \"!lagattach on\" or \"!lagattach off\" or \"!lagattach\" (sends current status)."
+        );
+    }
+
+    #[test]
+    fn auto_prize_sets_attach_bounty() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let need = w.ships[ShipKind::Warbird.index()]
+            .weapons
+            .attach_bounty
+            .max(1);
+        w.ships[ShipKind::Warbird.index()].weapons.attach_bounty = need;
+        w.players[bot as usize].ship.bounty = 0;
+        r.events.clear();
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, need);
+        assert!(
+            r.events
+                .iter()
+                .any(|e| e == &format!("Alpha given bounty {need} to attach")),
+            "{:?}",
+            r.events
+        );
+        // Once per life.
+        w.players[bot as usize].ship.bounty = 0;
+        r.events.clear();
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, need);
+        assert!(r.events.is_empty(), "{:?}", r.events);
+    }
+
+    #[test]
+    fn auto_prize_fills_energy_only_when_attaching() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::BaseDuelRusher);
+        let max = w.players[bot as usize].ship.max_energy;
+        w.players[bot as usize].ship.energy = max / 3;
+        r.manage(&mut w, &[me]);
+        assert_eq!(
+            w.players[bot as usize].ship.energy,
+            max / 3,
+            "not attaching: no top-up"
+        );
+        let d = r.brains[bot as usize]
+            .as_ref()
+            .unwrap()
+            .duel
+            .as_ref()
+            .unwrap();
+        d.state.borrow_mut().attach_wanted = true;
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.energy, max);
+    }
+
+    #[test]
+    fn auto_prize_only_base_duel_bots() {
+        let (mut w, me, bot, mut r) = one_bot(crate::behaviours::Behaviour::ZeroTurret);
+        w.ships[ShipKind::Warbird.index()].weapons.attach_bounty = 5;
+        w.players[bot as usize].ship.bounty = 0;
+        w.players[me as usize].ship.bounty = 0;
+        r.manage(&mut w, &[me]);
+        assert_eq!(w.players[bot as usize].ship.bounty, 0);
+        assert_eq!(w.players[me as usize].ship.bounty, 0);
+    }
+
+    #[test]
+    fn duel_view_reaches_the_brain() {
+        use crate::behaviours::Behaviour;
+        use crate::duelview::DuelView;
+        use crate::set::{BotSpec, Freq};
+        use crate::skill::Skill;
+        let (mut w, me) = arena();
+        let mut r = Runner::new(42);
+        r.lineup.add(BotSpec {
+            name: "Alpha".into(),
+            ship: ShipKind::Lancaster,
+            freq: Freq::Fixed(0),
+            skill: Skill::Normal,
+            behaviour: Behaviour::BaseDuelAnchor,
+        });
+        r.lineup.dispersal.bring_in = BringIn::AllAtOnce;
+        r.lineup.deploy_all = true;
+        r.manage(&mut w, &[me]);
+        let bot = (0..w.players.len() as u16).find(|&i| i != me).unwrap();
+        r.set_duel(Some(DuelView {
+            base: Some(7),
+            tiles: Some([(10, 10), (20, 20)]),
+            playing: true,
+        }));
+        for _ in 0..80 {
+            let inputs = r.inputs(&w);
+            let mut all = vec![Input::NONE; w.players.len()];
+            for (id, i) in inputs {
+                all[id as usize] = i;
+            }
+            w.step(&all);
+        }
+        let z = r.brain(bot).unwrap().duel.as_ref().unwrap();
+        // Freq 0's tile is (10, 10): the brain saw the match's base.
+        assert_eq!(
+            z.state.borrow().own_tile,
+            Some(crate::zero::math::v2(10.5, 10.5))
+        );
+    }
+
+    #[test]
+    fn bot_events_use_names_and_log_joins() {
+        let (mut w, _me, mut r) = deployed(0);
+        assert!(
+            r.events
+                .iter()
+                .any(|e| e.starts_with("Raptor joins freq 1:")),
+            "{:?}",
+            r.events
+        );
+        r.events.clear();
+        r.cache.events.push("player 1 attaches to player 2".into());
+        r.cache
+            .events
+            .push("player 12 touches the enemy tile".into());
+        r.inputs(&w);
+        assert_eq!(r.events[0], "Raptor attaches to Viper");
+        assert_eq!(
+            r.events[1], "player 12 touches the enemy tile",
+            "unknown ids stay"
+        );
+        r.recall_all(&mut w);
+        assert!(
+            r.events.iter().any(|e| e == "Raptor leaves"),
+            "{:?}",
+            r.events
+        );
     }
 
     #[test]

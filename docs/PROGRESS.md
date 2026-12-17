@@ -1341,3 +1341,126 @@ plan `docs/superpowers/plans/2026-12-15-extended-graphics-travel.md`.
   Base Duel mode was linked to; the graphics window no longer closes on Esc
   while flying (owner saw it change after `.startbd`; not reproduced here —
   ask for the session log if it still happens).
+
+## 2026-12-16 — Base Duel bot teams (branch `base-duel-bots-behavior-test`)
+
+Spec `docs/superpowers/specs/2026-12-15-base-duel-bots-design.md`, plan
+`docs/superpowers/plans/2026-12-15-base-duel-bots.md`; DESIGN "Base Duel
+bots".
+
+- Done: a new bot set (`bots/src/baseduel/`): anchor and rusher brains
+  after My-Marvin's Devastation Base Duel bot (facts only: no licence) on
+  our zero parts; the match shares its base with the bots; Bots section in
+  the Game mode builder; `sim::weapon::project_bullet`; log lines.
+- Tests: every node; `bots_alone_play_a_match_on_bdeg` (3 v 3 on bdeg to a
+  winner, tag and wipe rounds; client crate); `match_budget` (ignored,
+  timing: 0.38 ms a tick for 16 bots); `watch_a_match` (ignored,
+  diagnostic print of every bot's state).
+- Found while testing: rushers froze turning toward enemies behind walls;
+  dead bots froze when F7 was refused for low bounty; last bots on both
+  sides held back forever. All fixed with tests (see DESIGN).
+- Next: owner plays with the bots in the Game mode builder on his bdeg
+  settings and says what to tune (hover distances, anchor distance,
+  greens). Bots in arena packs later.
+- Open: the match test copies a field of greens round the middle; the
+  owner's real `[Prize]` settings may differ.
+
+## 2026-12-16 (later) — Base Duel bots rebuilt as a faithful Marvin copy
+
+Owner played the first version: "not even close" (anchor flew into
+danger, no shot judging, poor base pathing) and asked for "the entire
+marvin stack as a faithful copy", with bots "auto-prized" to attach at
+once, then (07:02) that Marvin's energy cheat be kept too. Spec
+`docs/superpowers/specs/2026-12-16-base-duel-bots-marvin-port-design.md`,
+plan `docs/superpowers/plans/2026-12-16-base-duel-bots-marvin-port.md`.
+
+- Done: Marvin's ray casts, areas with outer walls, path graph and A*,
+  base route search, steering, aiming, influence map and the whole
+  Devastation tree (incl. warp-home); auto-prize (bounty always, full
+  energy at the attach press); first version's extras removed;
+  `sim::weapon::project_bullet` removed again (sim as before the branch).
+- Tests: every piece against small maps, closed-loop flying in the sim,
+  whole-match test (3 seeds, an hour each: 4 rounds, tags, nobody stuck),
+  `match_budget` 16 bots 0.39 ms a tick. Graph build ~0.4 s once per ship
+  size (logged).
+- Rulings: middle = `[Spawn]` centre; Normal and Hard play Marvin's normal
+  bot (Easy = Nerf); match test asks for rounds, not a winner (Marvin's
+  rounds are long); "stuck" log skips safe tiles; Marvin's ~60-a-second
+  turn budget kept while keys are decided 100 times a second.
+- Deferred (review minors): `GetMaxSpeed` lacks Marvin's gravity term;
+  in-middle hover reads the enemy's true energy; graph built on the game
+  thread (one ~0.4 s pause); attach target recomputed every tick.
+- Next: owner plays in the Game mode builder and says what differs from
+  Marvin in a real Devastation duel.
+
+## 2026-12-16 (07:40) — Anchor safety, anchors never still, rushers apart, 5 v 5 defaults
+
+Owner's playtest (07:29 log): "way better", but anchors died too easily
+(team wipes), rushers bunched, an anchor sat on a corner. No live code in
+the reference folder judges safety better (Marvin's live anchor is what we
+had; zero's Devastation anchor tree is empty; other bots have no base
+duel). He chose Marvin's switched-off ideas (enemy gun reach, team
+threat, ships as danger), a rushers-apart rule, "anchors cannot sit
+still", and 5 v 5 Terrier/Spider defaults. All in DESIGN "Base Duel bots".
+Tests: anchors keep moving on their tile, at a corner and in a corridor
+without creeping forward; rushers on one spot part; 5 v 5 bot-only: 1
+anchor death in 10 minutes (`anchor_deaths`, ignored diagnostic).
+Open: bot-only rounds are now long (about one an hour); watch real games.
+
+## 2026-12-16 (11:50) — Lag attaching, `!lagattach`, wall-feeler fix
+
+Owner: "that performed much better"; asked about "lag attach" in the
+reference folder (found: Marvin's `AllowLagAttaching` + `!lagattach`,
+zero's 0.7 s `kLagAttachTime`, ASSS `PAttach` not checking for death) and
+chose to replicate it with `!lagattach on/off`. Done in the game
+(`sim::attach`) and the bots. While testing, a bot-only match showed an
+anchor wedged on a wall: Marvin's wall feelers pulled it in (fixed, test
+`avoid_walls_never_pulls_into_a_wall`). Diagnostics added (ignored tests):
+`stuck_bots`, `anchor_deaths`.
+
+## 2026-12-16 (14:00) — League play from the bdl finals replay
+
+Owner asked me to watch the bdl finals replay (Exile v Tycoon, 5-1) and
+propose behaviour; then: "please initiate all the proposed changes 1-7".
+Measured from the replay's recorded tracks and 38,500 shots (in the
+browser), then built: anchor distance 30 along / 28 straight / back off
+inside 15; anchor bombs from 27 tiles every 3 s and guns while reloading;
+anchor backs off facing the enemy; anchor mines every 30 s; rusher spacing
+5; rusher hover just inside gun reach, staggered per bot, a bomb every
+sixth shot, repel when low and close. No change to re-entry (ours is
+faster than the humans'). Rulings: rushers press in to 7 tiles when they
+outnumber the enemy in the base (rounds had stopped), and never back into
+a wall to keep their distance (a one-hour standoff on SVS settings).
+New ignored diagnostic `replay_stats` prints the replay's numbers for our
+bots (`BD_LEAGUE=1` for league settings). Details and measurements in
+DESIGN "Base Duel bots".
+Open: rounds in bot-only matches are rarer than the league's (2-3 an hour
+vs 8; our bots re-attach instantly, which makes wipes hard); rushers still
+sit closer to each other and to the enemy than league players; anchors
+nearly still ~14% of the time (league 3-14%). Owner to playtest.
+
+## 2026-12-16 (14:45) — League play reworked as enhancements
+
+Owner: anchors hovered round their own warp-in tile; "enhance our last set
+of behaviors ... not completely replace them"; mines must go where the
+league anchors put them; "go back to our previous rusher movement as
+well". Done: anchor and rusher movement back as before (Marvin's 45-tile
+hold, 7-tile rusher hover); kept anchor bombs/guns, facing the enemy only
+while backing off, rusher bombs/repel/spacing. Mines re-analysed in the
+replay (where and when each was laid) and rebuilt: open rooms/junctions,
+enemy unseen 14-40 tiles off, pairs, 45 s apart. See DESIGN.
+Open: anchors die much less, so bot-only rounds are rarer (owner to
+decide whether that's wanted); owner to playtest.
+
+## 2026-12-16 (15:20) — Anchors attach to living rushers, last stand, faster travel
+
+Owner's 14:10 log: wiped the enemy bots while their anchor sat in the
+middle; "Alpha attaches to Alpha" lines. Cause: the attach choice could
+pick a dead teammate or the bot itself; fixed (tests). Owner: anchors hold
+their own warp-in tile as a last stand; bots too slow through the base;
+keep rushers 5 apart. Done: last stand; corners passed at speed, thrust
+while turning, side wall feelers no longer brake, afterburner on clear
+ways and for a retreating anchor. `replay_stats` now measures travel
+speed; league settings include the replay's ship speeds. See DESIGN.
+Open: travel still slower than league players (~8-9 vs ~15 tiles/s free;
+fights ~6-7 vs ~11). Owner to playtest.

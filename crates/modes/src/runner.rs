@@ -53,6 +53,12 @@ impl Runner {
         self.duel.as_mut()?.command(world, player, text, name)
     }
 
+    /// Base Duel's view for bots (see [`Duel::view`]); `None` for other
+    /// modes.
+    pub fn duel_view(&self) -> Option<crate::duel::BotView> {
+        self.duel.as_ref().map(Duel::view)
+    }
+
     /// Base Duel's stats (rounds and matches); `None` for other modes.
     pub fn stats(&self) -> Option<&crate::stats::Recorder> {
         self.stats.as_ref()

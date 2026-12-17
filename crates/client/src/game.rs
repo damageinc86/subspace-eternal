@@ -422,8 +422,20 @@ impl Game {
         crate::freeze_log::tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
         inputs[self.me as usize] = input;
+        // Base Duel bots learn the base being played (read-only).
+        self.bots
+            .set_duel(self.mode.duel_view().map(|(base, tiles, playing)| {
+                bots::duelview::DuelView {
+                    base,
+                    tiles,
+                    playing,
+                }
+            }));
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
+        }
+        for line in self.bots.events.drain(..) {
+            crate::freeze_log::event(format_args!("bots: {line}"));
         }
         for &(id, i) in &self.scripted {
             if let Some(slot) = inputs.get_mut(id as usize) {
