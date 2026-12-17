@@ -207,6 +207,33 @@ pub fn set_extended(
     out
 }
 
+/// An arena pack's own graphics list (`graphics.txt`, owner 2026-12-16):
+/// one `graphic <slot> = <picture>` line each, or `graphic none = none`
+/// for a set saved empty.
+pub fn graphics_list_text(set: &[(baseduel::GraphicSlot, String)]) -> String {
+    let mut t = set_extended("", None, set);
+    if !t.ends_with('\n') {
+        t.push('\n');
+    }
+    t
+}
+
+/// The graphics in a pack's `graphics.txt`; the `none` line and events
+/// this game doesn't know are skipped.
+pub fn parse_graphics_list(text: &str) -> Vec<(baseduel::GraphicSlot, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (slot, map) = graphic_key(line)?;
+            if map.is_some() {
+                return None;
+            }
+            let slot = baseduel::GraphicSlot::from_id(&slot)?;
+            let (_, picture) = line.split_once('=')?;
+            Some((slot, picture.trim().to_owned()))
+        })
+        .collect()
+}
+
 /// The slot of the line that records a set saved with no graphics.
 const NONE: &str = "none";
 
@@ -473,6 +500,18 @@ pub fn parse(text: &str) -> Result<Mode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_list_round_trips() {
+        use baseduel::GraphicSlot;
+        let set = vec![(GraphicSlot::FlagTaken, "red/taken.png".to_owned())];
+        let t = graphics_list_text(&set);
+        assert_eq!(t, "graphic flag-taken = red/taken.png\n");
+        assert_eq!(parse_graphics_list(&t), set);
+        assert_eq!(graphics_list_text(&[]), "graphic none = none\n");
+        assert!(parse_graphics_list("graphic none = none\n").is_empty());
+        assert!(parse_graphics_list("; c\ngraphic bogus = a.png\n").is_empty());
+    }
 
     #[test]
     fn graphic_lines_round_trip() {
