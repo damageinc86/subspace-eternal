@@ -877,14 +877,9 @@ impl ModeBuilder {
         } else {
             files::create(&self.base, &text, &name)?
         };
-        let pictures = self.assignment_pictures();
-        let packs = crate::arena_builder::manage::update_mode_graphics(
-            &self.base,
-            &name,
-            key.as_deref(),
-            &list,
-            &pictures,
-        )?;
+        // Task 5 saves into the chosen arena pack instead.
+        let packs: Vec<String> = Vec::new();
+        let _ = &key;
         crate::freeze_log::event(format_args!(
             "{} saved {} assignments into {name}; {} arena packs updated",
             self.workspace.title(),
@@ -1604,64 +1599,6 @@ mod tests {
             "Clear All on the line above"
         );
         assert!(at("[ Back ]").is_none());
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn yes_saves_into_the_mode_and_updates_its_packs() {
-        use crate::arena_builder::pack;
-        let (d, mut e) = fork_in_editor("yes");
-        // A pack and a zone crate holding the fork; a pack of another mode.
-        let fork_text = std::fs::read_to_string(d.join("library/modes/BD fork.mode")).unwrap();
-        let mut with = pack::read_bytes(&pack::sample_bytes("Duel")).unwrap();
-        with.name = "Duel".into();
-        with.mode = fork_text;
-        with.mode_name = "BD fork.mode".into();
-        with.map_name = "bdeg.lvl".into();
-        with.map = include_bytes!("../../../../testdata/bdeg/bdeg.lvl").to_vec();
-        with.from[1] = "bd/bdeg.lvl".into();
-        pack::write(&pack::path_for(&d, "Duel"), &with).unwrap();
-        let other = pack::read_bytes(&pack::sample_bytes("Other")).unwrap();
-        pack::write(&pack::path_for(&d, "Other"), &other).unwrap();
-        let zone = crate::zonecrate::write_zone(
-            "Zone",
-            &[crate::zonecrate::ZoneArena {
-                name: "duel".into(),
-                source: crate::zonecrate::ArenaSource::Pack(
-                    std::fs::read(pack::path_for(&d, "Duel")).unwrap(),
-                ),
-            }],
-        );
-        std::fs::create_dir_all(d.join("crates")).unwrap();
-        std::fs::write(d.join("crates/zone.crate"), zone).unwrap();
-
-        draw::click(&mut e, draw::Click::EditGraphics);
-        e.take_preview().unwrap();
-        e.set_graphic_choice(Assignment::WarpIn, Some(warp()))
-            .unwrap();
-        draw::click(&mut e, draw::Click::SaveGraphicsYes);
-
-        let mode = std::fs::read_to_string(d.join("library/modes/BD fork.mode")).unwrap();
-        assert!(mode.contains("graphic warp-in = deva/warp.png"), "{mode}");
-        let duel = pack::read(&pack::path_for(&d, "Duel")).unwrap();
-        assert!(duel.mode.contains("graphic warp-in = deva/warp.png"));
-        assert_eq!(duel.extended.get("deva/warp.png"), Some(&vec![9, 9, 9]));
-        assert_eq!(pack::read(&pack::path_for(&d, "Other")).unwrap(), other);
-        let zone =
-            crate::zonecrate::read_zone(&std::fs::read(d.join("crates/zone.crate")).unwrap())
-                .unwrap();
-        let crate::zonecrate::ArenaSource::Pack(bytes) = &zone.arenas[0].source else {
-            panic!("a pack")
-        };
-        assert!(pack::read_bytes(bytes)
-            .unwrap()
-            .extended
-            .contains_key("deva/warp.png"));
-        assert!(
-            e.graphics.is_none() && e.choosing,
-            "back at the main window"
-        );
-        assert!(!e.unsaved_graphics());
         std::fs::remove_dir_all(d).unwrap();
     }
 

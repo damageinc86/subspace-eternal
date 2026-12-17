@@ -18,21 +18,6 @@ pub fn map_key(start: &Start) -> String {
     start.from[1].clone()
 }
 
-/// The pictures `mode_text` uses on map `map_key`, from `have`.
-pub fn used_pictures(
-    mode_text: &str,
-    map_key: &str,
-    have: &BTreeMap<String, Vec<u8>>,
-) -> BTreeMap<String, Vec<u8>> {
-    let Ok(mode) = modes::parse(mode_text) else {
-        return BTreeMap::new();
-    };
-    mode.graphics_for(map_key)
-        .into_iter()
-        .filter_map(|(_, name)| Some((name.clone(), have.get(&name)?.clone())))
-        .collect()
-}
-
 /// An arena's graphics: a pack's own list (owner, 2026-12-16; events its
 /// mode doesn't have are left out), else the mode's lines for its map.
 pub fn graphics_of(mode: &modes::Mode, start: &Start) -> Vec<(GraphicSlot, String)> {
