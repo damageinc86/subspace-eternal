@@ -151,8 +151,8 @@ old pack's mode lines are used or carried into a new pack.
 - When a pack's map isn't readable or its mode can't be parsed: listed in
   red, can't be picked. Claude's call.
 - A `graphics.txt` line naming an event the pack's mode doesn't have (its
-  mode was later re-saved as another kind) is kept in the file but not
-  drawn. Claude's call.
+  mode was later re-saved as another kind) is not drawn, and is dropped
+  the next time the pack's graphics are saved. Claude's call.
 - Only packs in the arenas folders are listed; copies inside zone crates
   are updated through their pack, not edited on their own. Claude's call.
 - Renaming or removing a pack ("Open/edit existing .arena pack") keeps or
