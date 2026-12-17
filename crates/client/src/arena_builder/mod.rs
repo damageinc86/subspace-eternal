@@ -107,6 +107,21 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
 /// Settings that change the kind of flag game: editing one restarts it.
 const RESTARTS: [&str; 3] = ["FlagMode", "MaxFlags", "CarryFlags"];
 
+/// The wait a new player has before seeing or touching flags.
+const FLAG_WAIT: &str = "EnterGameFlaggingDelay";
+
+/// An edit of the flag wait counts at once in the arena builder (owner,
+/// 2026-12-16): your wait becomes the new value.
+fn set_flag_wait(game: &mut Game, value: &str) {
+    let ticks = value
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0)
+        .clamp(0, u32::MAX as i64) as u32;
+    game.player_mut().flagging_delay = ticks;
+    crate::freeze_log::event(format_args!("arena builder: flag wait now {ticks} ticks"));
+}
+
 /// The arena builder inside the map: the shared panel (arena sections),
 /// the arena's mode, and its pack once built or opened.
 pub struct ArenaBuilder {
@@ -422,6 +437,27 @@ impl ArenaBuilder {
         Ok(())
     }
 
+    /// The settings file on disk the arena uses now (`None`: the game's
+    /// built-in settings, or the file is gone).
+    fn settings_in_use(&self) -> Option<PathBuf> {
+        settings_file_of(&self.start.from[0], &self.base)
+    }
+
+    /// Write the edits over the settings file in use (owner, 2026-12-16:
+    /// asked first). Returns the file as shown to the player.
+    fn overwrite_settings_file(&mut self) -> Result<String, String> {
+        let target = self
+            .settings_in_use()
+            .ok_or("These are the game's built-in settings: use Save as instead.")?;
+        self.fits()?;
+        self.write_settings_copy(&target)?;
+        Ok(target
+            .strip_prefix(&self.base)
+            .unwrap_or(&target)
+            .display()
+            .to_string())
+    }
+
     fn write_settings_copy(&self, target: &Path) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("Couldn't save {}: {e}", target.display());
         if let Some(dir) = target.parent() {
@@ -523,6 +559,21 @@ impl Host for ArenaBuilder {
         self.submit_name(name, true)
     }
 
+    /// Owner, 2026-12-16: beside Save as, for a settings file of his own
+    /// (not the game's built-in ones).
+    fn overwrite_original_label(&self) -> Option<&'static str> {
+        self.settings_in_use().map(|_| "Overwrite existing file?")
+    }
+
+    fn overwrite_original(&mut self) -> Result<(), String> {
+        let result = self.overwrite_settings_file();
+        self.panel.status = Some(match &result {
+            Ok(shown) => format!("Saved over {shown}."),
+            Err(e) => e.clone(),
+        });
+        result.map(|_| ())
+    }
+
     fn cancel_name_to_editor(&self) -> bool {
         true
     }
@@ -548,6 +599,9 @@ impl Host for ArenaBuilder {
         crate::freeze_log::event(format_args!(
             "arena builder edit {section} {key} {old} -> {new}"
         ));
+        if section.eq_ignore_ascii_case("Flag") && key.eq_ignore_ascii_case(FLAG_WAIT) {
+            set_flag_wait(game, new);
+        }
         if section.eq_ignore_ascii_case("Flag")
             && RESTARTS.iter().any(|k| k.eq_ignore_ascii_case(key))
         {
@@ -597,7 +651,19 @@ impl Host for ArenaBuilder {
         self.submit_name(name, false)
     }
 
-    fn reverted(&mut self, _game: &mut Game, _changed: &[(String, String)]) {
+    fn reverted(&mut self, game: &mut Game, changed: &[(String, String)]) {
+        if changed
+            .iter()
+            .any(|(s, k)| s.eq_ignore_ascii_case("Flag") && k.eq_ignore_ascii_case(FLAG_WAIT))
+        {
+            let back = self
+                .panel
+                .doc
+                .get("Flag", FLAG_WAIT)
+                .unwrap_or("0")
+                .to_owned();
+            set_flag_wait(game, &back);
+        }
         crate::freeze_log::event("arena builder reverted");
     }
 
@@ -1214,6 +1280,124 @@ mod tests {
         b.set_value_in(&mut g, "Flag", "MaxFlags", "5").unwrap();
         assert_eq!(g.player().points, 0);
         assert_eq!(b.panel.status.as_deref(), Some("Flag game restarted."));
+    }
+
+    #[test]
+    fn flag_wait_edits_take_effect_at_once() {
+        // Owner, 2026-12-16: changing EnterGameFlaggingDelay in the arena
+        // builder changes the wait you are in right away.
+        let d = scratch("flagwait");
+        let (mut g, mut b) = open(svs_start(), &d);
+        assert!(g.player().flagging_delay > 10_000, "SVS: 2 minutes");
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "0")
+            .unwrap();
+        assert_eq!(g.player().flagging_delay, 0, "flags show now");
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "300")
+            .unwrap();
+        assert_eq!(g.player().flagging_delay, 300);
+        b.revert(&mut g);
+        assert_eq!(g.player().flagging_delay, 12000, "Revert puts it back too");
+    }
+
+    /// An arena forked from `conf/pub/pub.conf` in scratch folder `d`.
+    fn from_own_file(d: &std::path::Path) -> (Game, ArenaBuilder, PathBuf) {
+        std::fs::create_dir_all(d.join("conf/pub")).unwrap();
+        let original = d.join("conf/pub/pub.conf");
+        std::fs::write(&original, include_str!("../../../../assets/ships/svs.conf")).unwrap();
+        let mut start = svs_start();
+        start.from[0] = original.display().to_string();
+        let (g, b) = open(start, d);
+        (g, b, original)
+    }
+
+    #[test]
+    fn overwrite_existing_file_asks_then_saves_over_the_settings_file() {
+        // Owner, 2026-12-16: "Overwrite existing file?" beside the Save as
+        // button, then "Overwrite existing file? [Yes] [No]".
+        let d = scratch("overwrite");
+        let (mut g, mut b, original) = from_own_file(&d);
+        let text = std::fs::read_to_string(&original).unwrap();
+        let layout = panel::Layout { w: 760.0, h: 600.0 };
+        let buttons = layout.buttons(&b);
+        let save_as = buttons.iter().find(|x| x.0 == panel::Hit::SaveAs).unwrap();
+        let over = buttons
+            .iter()
+            .find(|x| x.0 == panel::Hit::OverwriteOriginal)
+            .expect("the button is there");
+        assert_eq!(over.4, "Overwrite existing file?");
+        assert_eq!(over.2, save_as.2, "same row");
+        assert!(over.1 > save_as.1 + save_as.3, "to the right of Save as");
+
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "0")
+            .unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteOriginal);
+        assert_eq!(
+            b.panel.prompt,
+            Some(crate::settings_panel::Prompt::ConfirmOverwriteOriginal(
+                "Overwrite existing file?"
+            ))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            text,
+            "asks first"
+        );
+        // No: nothing written, the edit is kept.
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveNo);
+        assert_eq!(b.panel.prompt, None);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
+        assert_eq!(b.panel.doc.get("Flag", "EnterGameFlaggingDelay"), Some("0"));
+        // Yes: written over the file.
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteOriginal);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
+        let now = std::fs::read_to_string(&original).unwrap();
+        assert!(now.contains("EnterGameFlaggingDelay=0"), "saved");
+        assert!(!now.contains("EnterGameFlaggingDelay=12000"));
+        assert!(b.panel.status.as_deref().unwrap().contains("pub.conf"));
+    }
+
+    #[test]
+    fn overwrite_button_fits_a_narrow_panel_on_its_own_row() {
+        let d = scratch("overwrite-narrow");
+        let (_g, b, _) = from_own_file(&d);
+        let layout = panel::Layout { w: 420.0, h: 600.0 };
+        let buttons = layout.buttons(&b);
+        let save_as = buttons.iter().find(|x| x.0 == panel::Hit::SaveAs).unwrap();
+        let over = buttons
+            .iter()
+            .find(|x| x.0 == panel::Hit::OverwriteOriginal)
+            .unwrap();
+        assert!(over.2 > save_as.2, "a row below");
+        assert!(over.1 >= 0.0 && over.1 + over.3 <= 420.0);
+        assert!(save_as.1 >= 0.0 && save_as.1 + save_as.3 <= 420.0);
+        // The list starts below both rows.
+        assert_eq!(
+            layout.hit(&b, over.1 + 2.0, over.2 + 2.0),
+            Some(panel::Hit::OverwriteOriginal)
+        );
+    }
+
+    #[test]
+    fn no_overwrite_button_for_built_in_settings() {
+        let d = scratch("overwrite-builtin");
+        let (_g, b) = open(svs_start(), &d);
+        let layout = panel::Layout { w: 760.0, h: 600.0 };
+        assert!(!layout
+            .buttons(&b)
+            .iter()
+            .any(|x| x.0 == panel::Hit::OverwriteOriginal));
+    }
+
+    #[test]
+    fn overwrite_refuses_settings_that_do_not_fit_the_mode() {
+        let d = scratch("overwrite-fit");
+        let (mut g, mut b, original) = from_own_file(&d);
+        let text = std::fs::read_to_string(&original).unwrap();
+        b.panel.doc.set("Flag", "FlagMode", "2");
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteOriginal);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
+        assert!(b.panel.status.as_deref().unwrap().contains("don't fit"));
     }
 
     /// A map: a wall tile at (1, 1), nothing else.

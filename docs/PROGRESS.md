@@ -1464,3 +1464,16 @@ ways and for a retreating anchor. `replay_stats` now measures travel
 speed; league settings include the replay's ship speeds. See DESIGN.
 Open: travel still slower than league players (~8-9 vs ~15 tiles/s free;
 fights ~6-7 vs ~11). Owner to playtest.
+
+## 2026-12-16 (16:45) — Arena builder: Overwrite existing file, flag wait at once
+
+Owner: no flags in the arena builder for any flag mode. Cause: not a break;
+`EnterGameFlaggingDelay=12000` (SVS) hides flags for 2 minutes after
+entering, as Continuum does, and the builder's chat is off (as in the ship
+settings editor), so `?flags now` can't be typed there; builder edits never
+went back into the original `.conf`. Owner chose: an "Overwrite existing
+file?" button beside Save as, with "Overwrite existing file? [Yes] [No]",
+and wait edits taking effect at once. Done on branch
+`arena-builder-overwrite-flag-wait` (tests first, screenshots checked at
+1200x650 and 1920x1080). See DESIGN "Arena builder".
+Open: chat in the arena builder (offered, owner didn't ask for it).

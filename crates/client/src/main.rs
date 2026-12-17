@@ -2438,7 +2438,11 @@ fn editor_panel<H: settings_panel::Host + std::ops::DerefMut<Target = settings_p
         return PanelAction::None;
     }
     let pressed = |k: KeyCode| kb.pressed(options::Key::Code(k));
-    if matches!(ed.prompt, Some(settings_panel::Prompt::ConfirmSave(_))) {
+    if ed
+        .prompt
+        .and_then(settings_panel::Prompt::yes_no_question)
+        .is_some()
+    {
         let hit = if pressed(KeyCode::Y) {
             Some(Hit::ConfirmSaveYes)
         } else if pressed(KeyCode::N)

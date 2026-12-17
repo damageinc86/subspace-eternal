@@ -80,6 +80,8 @@ pub enum Hit {
     OverwriteNo,
     ConfirmSaveYes,
     ConfirmSaveNo,
+    /// "Overwrite existing file?" beside Save as.
+    OverwriteOriginal,
 }
 
 const MODE_X: f32 = 8.0;
@@ -95,7 +97,24 @@ fn button_w(label: &str) -> f32 {
 
 impl Layout {
     fn top(&self, host: &dyn Host) -> f32 {
-        TOP + if host.separate_save_as() { 18.0 } else { 0.0 }
+        TOP + self.save_as_rows(host) as f32 * 18.0
+    }
+
+    /// Rows of their own under the top strip for Save as and, if it
+    /// doesn't fit beside it, Overwrite existing file.
+    fn save_as_rows(&self, host: &dyn Host) -> u32 {
+        if !host.separate_save_as() {
+            return 0;
+        }
+        match host.overwrite_original_label() {
+            Some(over) if !self.side_by_side(host.save_as_label(), over) => 2,
+            _ => 1,
+        }
+    }
+
+    /// Whether Save as and Overwrite fit on one row.
+    fn side_by_side(&self, save_as: &str, over: &str) -> bool {
+        button_w(save_as) + 8.0 + button_w(over) <= self.w - 16.0
     }
 
     /// The top strip's buttons: (hit, x, y, w, label).
@@ -118,7 +137,28 @@ impl Layout {
         for (hit, label) in list.into_iter().rev() {
             if hit == Hit::SaveAs && host.separate_save_as() {
                 let w = button_w(label).min(self.w - 16.0);
-                out.push((hit, ((self.w - w) / 2.0).floor(), 40.0, w, label));
+                match host.overwrite_original_label() {
+                    // Owner, 2026-12-16: to the right of Save as.
+                    Some(over) if self.side_by_side(label, over) => {
+                        let ow = button_w(over);
+                        let x0 = ((self.w - (w + 8.0 + ow)) / 2.0).floor();
+                        out.push((hit, x0, 40.0, w, label));
+                        out.push((Hit::OverwriteOriginal, x0 + w + 8.0, 40.0, ow, over));
+                    }
+                    // Too narrow: on the row below.
+                    Some(over) => {
+                        let ow = button_w(over).min(self.w - 16.0);
+                        out.push((hit, ((self.w - w) / 2.0).floor(), 40.0, w, label));
+                        out.push((
+                            Hit::OverwriteOriginal,
+                            ((self.w - ow) / 2.0).floor(),
+                            58.0,
+                            ow,
+                            over,
+                        ));
+                    }
+                    None => out.push((hit, ((self.w - w) / 2.0).floor(), 40.0, w, label)),
+                }
                 continue;
             }
             let w = button_w(label);
@@ -247,7 +287,7 @@ impl Layout {
     /// What is at `(x, y)` (panel coordinates).
     pub fn hit(&self, host: &dyn Host, x: f32, y: f32) -> Option<Hit> {
         let ed = host.panel();
-        if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+        if let Some(question) = ed.prompt.and_then(Prompt::yes_no_question) {
             return [Hit::ConfirmSaveYes, Hit::ConfirmSaveNo]
                 .into_iter()
                 .enumerate()
@@ -366,6 +406,15 @@ fn row_of(ed: &Panel, id: &ValueId) -> Option<Row> {
 /// Act on a click on `hit` (`held`: the button is still down, for slider
 /// drags).
 pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
+    if let Some(Prompt::ConfirmOverwriteOriginal(_)) = host.panel().prompt {
+        if matches!(hit, Hit::ConfirmSaveYes | Hit::ConfirmSaveNo) {
+            host.panel_mut().prompt = None;
+            if hit == Hit::ConfirmSaveYes {
+                let _ = host.overwrite_original();
+            }
+        }
+        return PanelAction::None;
+    }
     if matches!(host.panel().prompt, Some(Prompt::ConfirmSave(_))) {
         if matches!(hit, Hit::ConfirmSaveYes | Hit::ConfirmSaveNo) {
             let ed = host.panel_mut();
@@ -414,6 +463,10 @@ pub fn apply(host: &mut dyn Host, game: &mut Game, hit: Hit) -> PanelAction {
                     return PanelAction::Exit;
                 }
             }
+        }
+        Hit::OverwriteOriginal => {
+            let question = host.overwrite_original_question();
+            host.panel_mut().prompt = Some(Prompt::ConfirmOverwriteOriginal(question));
         }
         Hit::SaveAs => {
             host.save_as_started();
@@ -854,7 +907,7 @@ pub fn draw(host: &dyn Host, layout: Layout, font: &crate::ui::BitmapFont, mouse
             );
         }
     }
-    if let Some(Prompt::ConfirmSave(question)) = ed.prompt {
+    if let Some(question) = ed.prompt.and_then(Prompt::yes_no_question) {
         let (px, py, pw, ph) = layout.save_confirmation_prompt(question);
         draw_rectangle(px, py, pw, ph, BLACK);
         crate::ui::tube_frame(Rect::new(px, py, pw, ph), Color::from_rgba(10, 25, 10, 255));
