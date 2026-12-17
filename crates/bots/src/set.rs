@@ -268,6 +268,10 @@ fn bot(name: &str, ship: ShipKind, freq: Freq, skill: Skill, behaviour: Behaviou
 }
 
 /// The sets that come with the game.
+/// The built-in Base Duel set's name (owner, 2026-12-16): its own entry in
+/// the Bot set editor and on Zone Admin's Base Duel bots page.
+pub const BASE_DUEL_SET: &str = "Base Duel bots";
+
 pub fn builtin_sets() -> Vec<BotSet> {
     use Behaviour::{BaseShark, BaseSpider, BaseTerrier, Duelist, PubFighter, Turret};
     use Freq::{Auto, Fixed};
@@ -334,11 +338,58 @@ pub fn builtin_sets() -> Vec<BotSet> {
             })
             .collect(),
         },
+        // Base Duel 5 v 5 (owner, 2026-12-16): per team a Terrier anchor and
+        // four Spider rushers, as the Game mode builder's teams.
+        BotSet {
+            name: BASE_DUEL_SET.into(),
+            bots: [
+                (0u16, ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]),
+                (1, ["Foxtrot", "Golf", "Hotel", "India", "Juliet"]),
+            ]
+            .into_iter()
+            .flat_map(|(team, names)| {
+                names.into_iter().enumerate().map(move |(i, n)| {
+                    if i == 0 {
+                        bot(n, Terrier, Fixed(team), Normal, Behaviour::BaseDuelAnchor)
+                    } else {
+                        bot(n, Spider, Fixed(team), Normal, Behaviour::BaseDuelRusher)
+                    }
+                })
+            })
+            .collect(),
+        },
     ]
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn base_duel_bots_are_a_built_in_set() {
+        // Owner, 2026-12-16: editable from the hangar's Bot set editor.
+        let sets = builtin_sets();
+        let bd = sets.iter().find(|s| s.name == BASE_DUEL_SET).unwrap();
+        assert_eq!(bd.bots.len(), 10);
+        for team in [0, 1] {
+            let t: Vec<_> = bd
+                .bots
+                .iter()
+                .filter(|b| b.freq == Freq::Fixed(team))
+                .collect();
+            assert_eq!(t.len(), 5);
+            let anchors: Vec<_> = t
+                .iter()
+                .filter(|b| b.behaviour == Behaviour::BaseDuelAnchor)
+                .collect();
+            assert_eq!(anchors.len(), 1);
+            assert_eq!(anchors[0].ship, ShipKind::Terrier);
+            assert!(t
+                .iter()
+                .filter(|b| b.behaviour == Behaviour::BaseDuelRusher)
+                .all(|b| b.ship == ShipKind::Spider));
+        }
+    }
     #[test]
     fn a_basing_bots_behaviour_follows_its_ship_and_back() {
         let mut b = BotSpec {
@@ -401,8 +452,6 @@ mod tests {
         assert_eq!(Freq::parse("8025"), Some(Freq::Fixed(8025)));
     }
 
-    use super::*;
-
     #[test]
     fn tw_base_set_is_5_spiders_2_sharks_1_terrier_per_team() {
         let sets = builtin_sets();
@@ -445,7 +494,8 @@ mod tests {
                 "SVS pub (8)",
                 "1v1 duelist",
                 "Target practice",
-                "TW base (16)"
+                "TW base (16)",
+                "Base Duel bots"
             ]
         );
         for set in &sets {

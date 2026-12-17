@@ -41,26 +41,45 @@ pub struct BotTeams {
     pub scroll: usize,
     /// The team the owner flies on (0 or 1), if either.
     pub owner: Option<u16>,
+    /// Names for new bots, in order: the Bot set editor's "Base Duel bots"
+    /// set (owner, 2026-12-16), then [`NAMES`].
+    pub names: Vec<String>,
 }
 
 impl Default for BotTeams {
     /// 5 v 5 (owner, 2026-12-16): the owner and four bots on team 0, five
     /// on team 1; each team a Terrier anchor and Spider rushers; Normal.
     fn default() -> Self {
+        Self::with_names(Vec::new())
+    }
+}
+
+impl BotTeams {
+    /// The usual teams, new bots named from `names` first.
+    pub fn with_names(names: Vec<String>) -> Self {
         let mut t = BotTeams {
             sizes: [0, 0],
             skill: Skill::Normal,
             rows: Vec::new(),
             scroll: 0,
             owner: Some(0),
+            names,
         };
         t.set_size(0, 4);
         t.set_size(1, 5);
         t
     }
-}
 
-impl BotTeams {
+    /// The names in the library's "Base Duel bots" set (a copy saved by the
+    /// Bot set editor wins over the built-in one).
+    pub fn library_names() -> Vec<String> {
+        let (sets, _) = crate::bot_files::library();
+        sets.into_iter()
+            .find(|s| s.name.eq_ignore_ascii_case(::bots::set::BASE_DUEL_SET))
+            .map(|s| s.bots.into_iter().map(|b| b.name).collect())
+            .unwrap_or_default()
+    }
+
     /// The team line that shows "You +": the owner's freq when it is 0 or
     /// 1.
     pub fn owner_line(owner_freq: u16) -> Option<u16> {
@@ -196,9 +215,11 @@ impl BotTeams {
     }
 
     fn free_name(&self) -> String {
-        NAMES
+        self.names
             .iter()
-            .find(|n| !self.rows.iter().any(|r| r.name == **n))
+            .map(String::as_str)
+            .chain(NAMES)
+            .find(|n| !self.rows.iter().any(|r| r.name == *n))
             .map_or_else(|| format!("Bot {}", self.rows.len() + 1), |n| n.to_string())
     }
 }
@@ -206,6 +227,21 @@ impl BotTeams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bots_take_their_names_from_the_base_duel_set() {
+        // Owner, 2026-12-16: names changed in the Bot set editor show here.
+        let mut set = bots::set::builtin_sets()
+            .into_iter()
+            .find(|s| s.name == bots::set::BASE_DUEL_SET)
+            .unwrap();
+        set.bots[0].name = "Tank".into();
+        let t = BotTeams::with_names(set.bots.iter().map(|b| b.name.clone()).collect());
+        assert_eq!(t.rows[0].name, "Tank");
+        assert_eq!(t.rows.len(), 9, "the usual 4 v 5");
+        let names: std::collections::BTreeSet<_> = t.rows.iter().map(|r| &r.name).collect();
+        assert_eq!(names.len(), 9, "all different");
+    }
 
     fn team(t: &BotTeams, f: u16) -> Vec<&BotRow> {
         t.rows.iter().filter(|r| r.team == f).collect()

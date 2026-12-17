@@ -282,6 +282,15 @@ pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<
             if !holds || p.mode == mode_text {
                 continue;
             }
+            // An older pack's graphics come from its mode copy: keep them
+            // as its own list before the copy is replaced (owner,
+            // 2026-12-16: re-saving a mode never changes a pack's graphics).
+            if p.assignments.is_none() {
+                let kept = p.graphics_in_force();
+                if !kept.is_empty() {
+                    p.assignments = Some(kept);
+                }
+            }
             p.mode = mode_text.to_owned();
             save(base, &entry.path, &p)?;
             crate::freeze_log::event(format_args!(
@@ -294,52 +303,28 @@ pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<
     Ok(changed)
 }
 
-/// Put a game mode's new extended graphics into every arena pack whose
-/// mode is called `mode_name`, and into those packs' copies in zone crates
-/// (owner, 2026-12-15): the `graphic` lines for `map` (None: a Base Duel
-/// mode's own set) become `set`, everything else in each pack's mode copy
-/// stays, and each pack gets the pictures its own map now uses (from
-/// `pictures`, or the copy it already has). Returns the packs changed.
-pub fn update_mode_graphics(
+/// Save graphics `set` into the pack at `path` and its copies in zone
+/// crates (owner, 2026-12-16): its own list, and the pictures the list
+/// uses, from `pictures` (this PC's `extended graphics` folder) or else
+/// the copy the pack already has.
+pub fn save_pack_graphics(
     base: &Path,
-    mode_name: &str,
-    map: Option<&str>,
+    path: &Path,
     set: &[(modes::baseduel::GraphicSlot, String)],
     pictures: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>, String> {
-    let mut changed = Vec::new();
-    for folder in pack::folders(base) {
-        for entry in folder.packs {
-            let Some(mut p) = std::fs::read(&entry.path)
-                .ok()
-                .and_then(|b| pack::read_bytes(&b).ok())
-            else {
-                continue;
-            };
-            let holds = modes::parse(&p.mode)
-                .map(|m| m.name.eq_ignore_ascii_case(mode_name))
-                .unwrap_or(false);
-            if !holds {
-                continue;
-            }
-            let text = modes::set_extended(&p.mode, map, set);
-            let mut have = p.extended.clone();
-            have.extend(pictures.iter().map(|(k, v)| (k.clone(), v.clone())));
-            let extended = crate::extended::used_pictures(&text, &p.from[1], &have);
-            if text == p.mode && extended == p.extended {
-                continue;
-            }
-            p.mode = text;
-            p.extended = extended;
-            save(base, &entry.path, &p)?;
-            crate::freeze_log::event(format_args!(
-                "arena pack {} now has {mode_name}'s new extended graphics",
-                entry.name
-            ));
-            changed.push(entry.name);
-        }
-    }
-    Ok(changed)
+) -> Result<(), String> {
+    let mut p = pack::read(path)?;
+    let mut have = p.extended.clone();
+    have.extend(pictures.iter().map(|(k, v)| (k.clone(), v.clone())));
+    p.extended = crate::extended::pictures_used(set, &have);
+    p.assignments = Some(set.to_vec());
+    save(base, path, &p)?;
+    crate::freeze_log::event(format_args!(
+        "arena pack {} now has {} extended graphics",
+        p.name,
+        set.len()
+    ));
+    Ok(())
 }
 
 pub fn rename(base: &Path, path: &Path, name: &str) -> Result<(), String> {
@@ -468,6 +453,51 @@ mod tests {
             .any(|(n, b)| n == "future.txt" && b == b"keep me"));
         assert_eq!(current[0], files[0]);
         assert!(crate::library::removed_zones(&base).contains("only"));
+    }
+
+    fn graphics_set() -> Vec<(modes::baseduel::GraphicSlot, String)> {
+        vec![(
+            modes::baseduel::GraphicSlot::FlagClaimed,
+            "red/t.png".to_owned(),
+        )]
+    }
+
+    #[test]
+    fn graphics_go_into_the_pack_and_its_crate_copies() {
+        // Owner, 2026-12-16: graphics are saved into the pack, and the
+        // zone crates holding it follow.
+        let (base, path) = fixture("graphics");
+        let mut pictures = std::collections::BTreeMap::new();
+        pictures.insert("red/t.png".to_owned(), vec![4, 2]);
+        save_pack_graphics(&base, &path, &graphics_set(), &pictures).unwrap();
+        let p = pack::read(&path).unwrap();
+        assert_eq!(p.assignments, Some(graphics_set()));
+        assert_eq!(p.extended.get("red/t.png"), Some(&vec![4, 2]));
+        let saved = read(&path).unwrap();
+        let c = zonecrate::read_zone(&read(&base.join("crates/main.crate")).unwrap()).unwrap();
+        let a = c.arenas.iter().find(|a| a.name == "oldarena").unwrap();
+        assert_eq!(a.source, ArenaSource::Pack(saved));
+    }
+
+    #[test]
+    fn a_deleted_picture_keeps_the_packs_copy() {
+        let (base, path) = fixture("graphics-kept");
+        let mut pictures = std::collections::BTreeMap::new();
+        pictures.insert("red/t.png".to_owned(), vec![4, 2]);
+        save_pack_graphics(&base, &path, &graphics_set(), &pictures).unwrap();
+        // The picture is gone from this PC's folder: the pack's copy stays.
+        save_pack_graphics(&base, &path, &graphics_set(), &Default::default()).unwrap();
+        assert_eq!(
+            pack::read(&path).unwrap().extended.get("red/t.png"),
+            Some(&vec![4, 2])
+        );
+    }
+
+    #[test]
+    fn saving_graphics_writes_no_mode_file() {
+        let (base, path) = fixture("graphics-no-mode");
+        save_pack_graphics(&base, &path, &graphics_set(), &Default::default()).unwrap();
+        assert!(!base.join("library/modes").exists());
     }
 
     #[test]

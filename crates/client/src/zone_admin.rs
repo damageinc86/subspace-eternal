@@ -44,10 +44,12 @@ pub enum Page {
     Basing,
     Solo,
     Turret,
+    /// Base Duel anchors and rushers (owner, 2026-12-16).
+    BaseDuel,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Arena,
         Page::BotSettings,
@@ -55,6 +57,7 @@ impl Page {
         Page::Basing,
         Page::Solo,
         Page::Turret,
+        Page::BaseDuel,
     ];
 
     /// Its line in the Zone Admin list.
@@ -67,18 +70,23 @@ impl Page {
             Page::Basing => "Zero bots basing",
             Page::Solo => "Zero bot solo",
             Page::Turret => "Zero bot turret",
+            Page::BaseDuel => "Base Duel bots",
         }
     }
 
     /// A page of bots (with sets).
     pub fn is_bots(self) -> bool {
-        matches!(self, Page::Bots | Page::Basing | Page::Solo | Page::Turret)
+        matches!(
+            self,
+            Page::Bots | Page::Basing | Page::Solo | Page::Turret | Page::BaseDuel
+        )
     }
 
     /// Whether bots with behaviour `b` belong on this page.
     pub fn holds(self, b: Behaviour) -> bool {
         match self {
-            Page::Bots => b.zero_start().is_none(),
+            Page::Bots => b.zero_start().is_none() && !is_base_duel(b),
+            Page::BaseDuel => is_base_duel(b),
             Page::Basing => b.is_zero_basing(),
             Page::Solo => b == Behaviour::ZeroSolo,
             Page::Turret => b == Behaviour::ZeroTurret,
@@ -92,6 +100,7 @@ impl Page {
             Page::Basing => "basing bots",
             Page::Solo => "solo bots",
             Page::Turret => "turret bots",
+            Page::BaseDuel => "Base Duel bots",
             _ => "bots",
         }
     }
@@ -128,6 +137,11 @@ impl Page {
             _ => [238.0, 326.0, 366.0, 422.0, X][c],
         }
     }
+}
+
+/// A Base Duel anchor or rusher.
+fn is_base_duel(b: Behaviour) -> bool {
+    matches!(b, Behaviour::BaseDuelAnchor | Behaviour::BaseDuelRusher)
 }
 
 /// A bot column.
@@ -899,6 +913,19 @@ impl ZoneAdmin {
                     lineup.bots[i].spec.name
                 ));
             }
+            (Page::BaseDuel, 2) => {
+                let i = lineup.add(BotSpec {
+                    name: "Rusher".into(),
+                    ship: crate::mode_builder::bots::RUSHER_SHIP,
+                    freq: Freq::Auto,
+                    skill: Skill::Normal,
+                    behaviour: Behaviour::BaseDuelRusher,
+                });
+                self.status = Some(format!(
+                    "{} added: a Base Duel rusher. Set its ship, freq and behaviour above.",
+                    lineup.bots[i].spec.name
+                ));
+            }
             (Page::Solo, 2) => {
                 let freq = free_freq(lineup).map_or(Freq::Auto, Freq::Fixed);
                 let i = lineup.add(BotSpec {
@@ -1375,8 +1402,12 @@ impl ZoneAdmin {
             );
         };
         let fields = self.page.fields();
+        // The row under the mouse lights up too (owner, 2026-12-16).
+        let (mx, my) = crate::view::ui_mouse();
+        let hovered = self.hit(lineup, library, mx - ox, my - oy).map(|(r, _)| r);
         for (line, ly) in self.lines(lineup) {
-            if selected.is_some_and(|r| line == Line::Row(r)) {
+            let lit = |r: Option<Row>| r.is_some_and(|r| line == Line::Row(r));
+            if lit(selected) || lit(hovered) {
                 draw_rectangle(
                     ox + 136.0,
                     oy + ly - 1.0,
@@ -1606,6 +1637,41 @@ mod tests {
         assert_eq!(
             z.handle(AdminKey::Save, &mut l, &lib),
             AdminResult::SaveZone
+        );
+    }
+
+    #[test]
+    fn base_duel_bots_have_their_own_page() {
+        // Owner, 2026-12-16: "Base Duel bots" in Bot settings.
+        assert!(Page::ALL.contains(&Page::BaseDuel));
+        assert_eq!(Page::BaseDuel.name(), "Base Duel bots");
+        assert!(Page::BaseDuel.is_bots());
+        assert!(Page::BaseDuel.holds(Behaviour::BaseDuelAnchor));
+        assert!(Page::BaseDuel.holds(Behaviour::BaseDuelRusher));
+        assert!(!Page::BaseDuel.holds(Behaviour::PubFighter));
+        assert!(
+            !Page::Bots.holds(Behaviour::BaseDuelAnchor),
+            "only on their page"
+        );
+        assert!(!Page::Bots.holds(Behaviour::BaseDuelRusher));
+        let sets = builtin_sets();
+        let names = |p: Page| -> Vec<String> {
+            page_sets(&sets, p)
+                .into_iter()
+                .map(|i| sets[i].name.clone())
+                .collect()
+        };
+        assert_eq!(names(Page::BaseDuel), ["Base Duel bots"]);
+        assert!(!names(Page::Bots).contains(&"Base Duel bots".to_owned()));
+        let (mut z, mut l, lib) = on_page(Page::BaseDuel);
+        assert!(page_bots(&l, Page::BaseDuel).is_empty());
+        press(&mut z, &mut l, &lib, 2);
+        let added = page_bots(&l, Page::BaseDuel);
+        assert_eq!(added.len(), 1, "Add bot adds a Base Duel bot");
+        let b = &l.bots[added[0]].spec;
+        assert_eq!(
+            (b.ship, b.behaviour),
+            (ShipKind::Spider, Behaviour::BaseDuelRusher)
         );
     }
 

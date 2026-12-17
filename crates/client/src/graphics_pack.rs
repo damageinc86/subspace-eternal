@@ -317,6 +317,11 @@ impl Picker {
         }
         let (ox, oy) = Self::origin();
         let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
+        // Buttons light up under the mouse (owner, 2026-12-16).
+        let button = |s: &str, x: f32, y: f32| {
+            crate::ui::hover_fill(crate::ui::text_rect(ox + x, oy + y, s));
+            font.draw(s, ox + x, oy + y, TextColour::Yellow);
+        };
         tube_frame(Rect::new(ox, oy, W, H), Color::from_rgba(10, 25, 10, 255));
         text(
             "-= Graphics Pack Selector =-",
@@ -337,6 +342,8 @@ impl Picker {
                     14.0,
                     Color::from_rgba(24, 57, 16, 255),
                 );
+            } else {
+                crate::ui::hover_fill(Rect::new(ox + 8.0, oy + y - 1.0, 236.0, 14.0));
             }
             let name: String = if i == 0 {
                 "Default".into()
@@ -380,10 +387,10 @@ impl Picker {
         }
         let status: String = self.status.chars().take(73).collect();
         text(&status, 10.0, 302.0, TextColour::White);
-        text("[Prev]", 256.0, 324.0, TextColour::Yellow);
-        text("[Next]", 316.0, 324.0, TextColour::Yellow);
-        text("[Set]", 450.0, 324.0, TextColour::Yellow);
-        text("[Cancel]", 530.0, 324.0, TextColour::Yellow);
+        button("[Prev]", 256.0, 324.0);
+        button("[Next]", 316.0, 324.0);
+        button("[Set]", 450.0, 324.0);
+        button("[Cancel]", 530.0, 324.0);
     }
 }
 

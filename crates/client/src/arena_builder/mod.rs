@@ -40,6 +40,9 @@ pub struct Start {
     pub from: [String; 3],
     /// The extended graphics' pictures (name `folder/file` → PNG).
     pub extended: BTreeMap<String, Vec<u8>>,
+    /// A pack's own extended graphics list (owner, 2026-12-16); None for
+    /// a fresh arena, whose graphics come from its mode's lines.
+    pub assignments: Option<Vec<(modes::baseduel::GraphicSlot, String)>>,
 }
 
 /// The picture pack's files as they go into an `.arena` (pack.txt first).
@@ -79,6 +82,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
             ));
         }
     }
+    let assignments = Some(p.graphics_in_force());
     let graphics = match p.graphics {
         Some((name, mut files)) => {
             let txt = files
@@ -101,6 +105,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
         graphics,
         from: p.from,
         extended: p.extended,
+        assignments,
     })
 }
 
@@ -223,6 +228,7 @@ impl ArenaBuilder {
     }
 
     fn to_pack(&self, name: &str) -> pack::ArenaPack {
+        let graphics = crate::extended::graphics_of(&self.mode, &self.start);
         pack::ArenaPack {
             name: name.to_owned(),
             settings_name: self.start.settings_name.clone(),
@@ -237,11 +243,9 @@ impl ArenaBuilder {
                 .as_ref()
                 .map(|(n, p)| (n.clone(), graphics_files(p))),
             from: self.start.from.clone(),
-            extended: crate::extended::used_pictures(
-                &self.start.mode_text,
-                &crate::extended::map_key(&self.start),
-                &self.start.extended,
-            ),
+            // The pack keeps its own graphics list (owner, 2026-12-16).
+            extended: crate::extended::pictures_used(&graphics, &self.start.extended),
+            assignments: Some(graphics),
         }
     }
 
@@ -752,6 +756,7 @@ mod tests {
 
     fn svs_start() -> Start {
         Start {
+            assignments: None,
             mode_name: "vie-flags.mode".into(),
             mode_text: include_str!("../../../../assets/modes/vie-flags.mode").into(),
             settings_name: "pub.conf".into(),
@@ -811,6 +816,105 @@ mod tests {
         s.extended.insert("deva/claim.png".into(), vec![7, 7]);
         s.extended.insert("deva/other.png".into(), vec![8]);
         s
+    }
+
+    #[test]
+    fn building_a_pack_carries_the_modes_graphics() {
+        // Owner, 2026-12-16: graphics live in the pack; a mode's old
+        // lines for this map become the pack's own list.
+        let d = scratch("carry-graphics");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("A").unwrap();
+        let p = pack::read(&path).unwrap();
+        assert_eq!(
+            p.assignments,
+            Some(vec![(
+                modes::baseduel::GraphicSlot::FlagClaimed,
+                "deva/claim.png".to_owned()
+            )])
+        );
+        assert_eq!(p.extended.get("deva/claim.png"), Some(&vec![7, 7]));
+    }
+
+    /// A pack in `d` whose own list is FlagTaken → deva/own.png, opened in
+    /// the arena builder.
+    fn pack_with_own_graphics(d: &Path) -> (Game, ArenaBuilder, PathBuf) {
+        let (_, mut b) = open(svs_start(), d);
+        let path = b.build("Own").unwrap();
+        let mut p = pack::read(&path).unwrap();
+        p.assignments = Some(vec![(
+            modes::baseduel::GraphicSlot::FlagTaken,
+            "deva/own.png".into(),
+        )]);
+        p.extended.insert("deva/own.png".into(), vec![5]);
+        pack::write(&path, &p).unwrap();
+        let start = start_from_pack(&path).unwrap();
+        let (g, b) = open(start, d);
+        (g, b, path)
+    }
+
+    fn own_graphics() -> Option<Vec<(modes::baseduel::GraphicSlot, String)>> {
+        Some(vec![(
+            modes::baseduel::GraphicSlot::FlagTaken,
+            "deva/own.png".to_owned(),
+        )])
+    }
+
+    #[test]
+    fn save_pack_and_save_as_keep_the_graphics() {
+        let d = scratch("keep-graphics");
+        let (mut g, mut b, path) = pack_with_own_graphics(&d);
+        assert_eq!(b.start.assignments, own_graphics());
+        b.set_value_in(&mut g, "Flag", "FlagReward", "2000")
+            .unwrap();
+        b.save().unwrap();
+        let p = pack::read(&path).unwrap();
+        assert_eq!(p.assignments, own_graphics());
+        assert_eq!(p.extended.get("deva/own.png"), Some(&vec![5]));
+        b.save_as("other").unwrap();
+        let p = pack::read(&path).unwrap();
+        assert_eq!(p.assignments, own_graphics());
+        assert_eq!(p.extended.get("deva/own.png"), Some(&vec![5]));
+    }
+
+    #[test]
+    fn re_saving_the_mode_leaves_pack_graphics_alone() {
+        let d = scratch("mode-resave");
+        let (_, _, path) = pack_with_own_graphics(&d);
+        let mode = pack::read(&path).unwrap().mode;
+        let name = modes::parse(&mode).unwrap().name;
+        let changed = manage::update_mode(&d, &name, &format!("{mode}\n; new")).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(pack::read(&path).unwrap().assignments, own_graphics());
+    }
+
+    #[test]
+    fn re_saving_the_mode_keeps_an_old_packs_graphics() {
+        // Review finding: an older pack (no graphics.txt) shows its mode
+        // copy's lines; re-saving that mode without them must not lose them.
+        let d = scratch("mode-resave-old");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("Old").unwrap();
+        let mut p = pack::read(&path).unwrap();
+        let before = p.graphics_in_force();
+        assert!(!before.is_empty());
+        p.assignments = None;
+        pack::write(&path, &p).unwrap();
+        let name = modes::parse(&p.mode).unwrap().name;
+        let plain = modes::set_extended(&p.mode, Some("Built-in/svs"), &[]);
+        manage::update_mode(&d, &name, &plain).unwrap();
+        let after = pack::read(&path).unwrap();
+        assert_eq!(after.graphics_in_force(), before);
+    }
+
+    #[test]
+    fn renaming_a_pack_keeps_its_graphics() {
+        let d = scratch("rename-graphics");
+        let (_, _, path) = pack_with_own_graphics(&d);
+        manage::rename(&d, &path, "Renamed").unwrap();
+        let p = pack::read(&pack::path_for(&d, "Renamed")).unwrap();
+        assert_eq!(p.assignments, own_graphics());
+        assert_eq!(p.extended.get("deva/own.png"), Some(&vec![5]));
     }
 
     #[test]
@@ -915,6 +1019,7 @@ mod tests {
         let text = modes::baseduel::mode_text("BD fork", &rules);
         crate::mode_editor::files::create(&d, &text, "BD fork").unwrap();
         let start = Start {
+            assignments: None,
             mode_name: "BD fork.mode".into(),
             mode_text: text,
             settings_name: "bdeg.conf".into(),
@@ -1210,6 +1315,7 @@ mod tests {
         start.map = bdeg;
         let bytes = |s: &Start| {
             let p = pack::ArenaPack {
+                assignments: None,
                 name: "bd".into(),
                 settings_name: s.settings_name.clone(),
                 settings: s.settings_text.clone(),

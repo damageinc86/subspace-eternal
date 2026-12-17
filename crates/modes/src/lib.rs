@@ -185,7 +185,7 @@ pub fn set_extended(
         head.pop();
     }
     if set.is_empty() {
-        // Remembers that this set was saved empty (see `graphics_saved`).
+        // Remembers that this set was saved empty.
         head.push(match map {
             Some(m) => format!("graphic {NONE} on {m} = {NONE}"),
             None => format!("graphic {NONE} = {NONE}"),
@@ -207,23 +207,35 @@ pub fn set_extended(
     out
 }
 
+/// An arena pack's own graphics list (`graphics.txt`, owner 2026-12-16):
+/// one `graphic <slot> = <picture>` line each, or `graphic none = none`
+/// for a set saved empty.
+pub fn graphics_list_text(set: &[(baseduel::GraphicSlot, String)]) -> String {
+    let mut t = set_extended("", None, set);
+    if !t.ends_with('\n') {
+        t.push('\n');
+    }
+    t
+}
+
+/// The graphics in a pack's `graphics.txt`; the `none` line and events
+/// this game doesn't know are skipped.
+pub fn parse_graphics_list(text: &str) -> Vec<(baseduel::GraphicSlot, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (slot, map) = graphic_key(line)?;
+            if map.is_some() {
+                return None;
+            }
+            let slot = baseduel::GraphicSlot::from_id(&slot)?;
+            let (_, picture) = line.split_once('=')?;
+            Some((slot, picture.trim().to_owned()))
+        })
+        .collect()
+}
+
 /// The slot of the line that records a set saved with no graphics.
 const NONE: &str = "none";
-
-/// Whether `text` holds a saved set of graphic lines for `map` (None: the
-/// unkeyed set), even an empty one.
-pub fn graphics_saved(text: &str, map: Option<&str>) -> bool {
-    let mut in_details = false;
-    text.lines().any(|line| {
-        in_details |= is_details(line);
-        !in_details
-            && graphic_key(line).is_some_and(|(_, m)| match (m, map) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => false,
-            })
-    })
-}
 
 /// A `graphic <slot>[ on <map>] = ...` line's slot text and map.
 fn graphic_key(line: &str) -> Option<(String, Option<String>)> {
@@ -475,6 +487,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn graphics_list_round_trips() {
+        use baseduel::GraphicSlot;
+        let set = vec![(GraphicSlot::FlagTaken, "red/taken.png".to_owned())];
+        let t = graphics_list_text(&set);
+        assert_eq!(t, "graphic flag-taken = red/taken.png\n");
+        assert_eq!(parse_graphics_list(&t), set);
+        assert_eq!(graphics_list_text(&[]), "graphic none = none\n");
+        assert!(parse_graphics_list("graphic none = none\n").is_empty());
+        assert!(parse_graphics_list("; c\ngraphic bogus = a.png\n").is_empty());
+    }
+
+    #[test]
     fn graphic_lines_round_trip() {
         use baseduel::GraphicSlot::*;
         let text = "name = BD\nkind = turf\ngraphic warp-in = deva/warp.png\ngraphic round-result on bd/bdeg.lvl = gold/win.png\n\n[Details]\nOne line.\n";
@@ -620,10 +644,7 @@ mod tests {
     #[test]
     fn saving_no_graphics_is_remembered() {
         let base = include_str!("../../../assets/modes/vie-flags.mode");
-        assert!(!graphics_saved(base, Some("jav/a.lvl")));
         let none = set_extended(base, Some("jav/a.lvl"), &[]);
-        assert!(graphics_saved(&none, Some("jav/a.lvl")));
-        assert!(!graphics_saved(&none, Some("jav/b.lvl")));
         let m = parse(&none).unwrap();
         assert!(m.extended.is_empty(), "the marker is no graphic");
         let one = set_extended(
@@ -631,7 +652,6 @@ mod tests {
             Some("jav/a.lvl"),
             &[(baseduel::GraphicSlot::WarpIn, "deva/w.png".into())],
         );
-        assert!(graphics_saved(&one, Some("jav/a.lvl")));
         assert_eq!(parse(&one).unwrap().extended.len(), 1);
         assert!(!one.contains("graphic none"), "one marker or the lines");
     }

@@ -182,6 +182,11 @@ impl Picker {
         }
         let (ox, oy) = Self::origin();
         let text = |s: &str, x: f32, y: f32, c: TextColour| font.draw(s, ox + x, oy + y, c);
+        // Buttons light up under the mouse (owner, 2026-12-16).
+        let button = |s: &str, x: f32, y: f32| {
+            crate::ui::hover_fill(crate::ui::text_rect(ox + x, oy + y, s));
+            font.draw(s, ox + x, oy + y, TextColour::Yellow);
+        };
         tube_frame(Rect::new(ox, oy, W, H), Color::from_rgba(10, 25, 10, 255));
         text("-= Set Banner =-", 156.0, 7.0, TextColour::Green);
         text("Banners", 10.0, 28.0, TextColour::Crimson);
@@ -204,6 +209,8 @@ impl Picker {
                     14.0,
                     Color::from_rgba(24, 57, 16, 255),
                 );
+            } else {
+                crate::ui::hover_fill(Rect::new(ox + 8.0, oy + y - 1.0, 267.0, 14.0));
             }
             let name: String = path
                 .file_name()
@@ -237,8 +244,8 @@ impl Picker {
         }
         let status: String = self.status.chars().take(52).collect();
         text(&status, 10.0, 220.0, TextColour::White);
-        text("[Remove Banner]", 10.0, 248.0, TextColour::Yellow);
-        text("[Set]", 285.0, 248.0, TextColour::Yellow);
-        text("[Cancel]", 350.0, 248.0, TextColour::Yellow);
+        button("[Remove Banner]", 10.0, 248.0);
+        button("[Set]", 285.0, 248.0);
+        button("[Cancel]", 350.0, 248.0);
     }
 }
