@@ -15,6 +15,8 @@ const LOCKED_NOTE: &str =
 /// What a click on the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
+    /// An arena pack in the graphics editor's list (owner, 2026-12-16).
+    Pack(usize),
     Kind(usize),
     SetFolder(usize),
     /// A settings file (index in `sets`).
@@ -308,6 +310,9 @@ fn layout_at(
 ) -> Layout {
     if let Some(browser) = &b.graphics {
         return graphics_layout(b, browser, ui_width, ui_height);
+    }
+    if b.workspace == Workspace::ArenaGraphicsEditor && b.choosing {
+        return pack_list_layout(b, ui_width, ui_height);
     }
     let h = BitmapFont::H;
     let mut out = Vec::new();
@@ -777,6 +782,109 @@ fn layout_at(
     }
 }
 
+/// Said when there are no arena packs to dress up.
+const NO_PACKS: &str = "No arena packs yet: build one in the Arena builder.";
+/// The pack list's widest window.
+const PACKS_W: f32 = 640.0;
+
+/// The graphics editor's first window (owner, 2026-12-16): the arena
+/// packs, each with its game mode, settings file and map under its name;
+/// then [ Edit Extended Graphics ] once one is chosen, and Exit. The list
+/// is `lists[0]`, scrolled a pack at a time by `scroll[0]`.
+fn pack_list_layout(b: &ModeBuilder, ui_width: f32, ui_height: f32) -> Layout {
+    let h = BitmapFont::H;
+    let width = (ui_width - X - PAD).clamp(0.0, PACKS_W).floor();
+    let inner = (width - 2.0 * PAD).max(0.0);
+    let columns = BitmapFont::columns(inner);
+    let mut out = Vec::new();
+    let mut y = Y + 6.0;
+    out.push(Line(
+        X + 8.0,
+        y,
+        b.workspace.title().into(),
+        TextColour::Yellow,
+        None,
+    ));
+    y += h + 4.0;
+    out.push(Line(
+        X + PAD,
+        y,
+        "Arena packs:".into(),
+        TextColour::White,
+        None,
+    ));
+    y += h;
+    let status = b
+        .status
+        .as_ref()
+        .map(|s| wrap_text(s, columns))
+        .unwrap_or_default();
+    let edit = b.can_edit_graphics();
+    let footer =
+        4.0 + status.len() as f32 * h + if edit { h + 4.0 } else { 0.0 } + EXIT_GAP + h + PAD;
+    let top = y;
+    let shown = (((ui_height - top - footer) / (2.0 * h)).floor().max(1.0)) as usize;
+    let scroll = b.scroll[0].min(b.packs.len().saturating_sub(shown));
+    if b.packs.is_empty() {
+        out.push(Line(X + PAD, y, NO_PACKS.into(), TextColour::Green, None));
+        y += h;
+    }
+    for (i, p) in b.packs.iter().enumerate().skip(scroll).take(shown) {
+        let colour = if p.problem.is_some() {
+            TextColour::Red
+        } else if b.pack == Some(i) {
+            TextColour::Yellow
+        } else {
+            TextColour::Blue
+        };
+        let name = fit_text(&format!("  {}", p.name), inner).to_owned();
+        out.push(Line(X + PAD, y, name, colour, Some(Click::Pack(i))));
+        y += h;
+        let under = p.problem.as_deref().unwrap_or(&p.detail);
+        let under = fit_text(&format!("      {under}"), inner).to_owned();
+        out.push(Line(X + PAD, y, under, TextColour::Green, None));
+        y += h;
+    }
+    y += 4.0;
+    for text in status {
+        out.push(Line(X + PAD, y, text, TextColour::Green, None));
+        y += h;
+    }
+    if edit {
+        out.push(Line(
+            X + PAD,
+            y,
+            "[ Edit Extended Graphics ]".into(),
+            TextColour::Yellow,
+            Some(Click::EditGraphics),
+        ));
+        y += h + 4.0;
+    }
+    y += EXIT_GAP;
+    out.push(Line(
+        X + PAD,
+        y,
+        "[ Exit ]".into(),
+        TextColour::Yellow,
+        Some(Click::Exit),
+    ));
+    y += h;
+    let mut lists = [(0.0, 0.0, 0); 7];
+    lists[0] = (X + PAD, top, shown.min(b.packs.len()));
+    Layout {
+        lines: out,
+        width,
+        bottom: y + PAD,
+        rules: None,
+        scan_bar: None,
+        graphic_preview: None,
+        column_width: inner,
+        lists,
+        result_rows: 0,
+        bot_list: (0.0, 0.0, 0),
+    }
+}
+
 fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height: f32) -> Layout {
     let h = BitmapFont::H;
     let width = (ui_width - X - PAD).clamp(0.0, 3.0 * COL + 2.0 * PAD);
@@ -1187,6 +1295,18 @@ fn wheel_at(b: &mut ModeBuilder, layout: &Layout, (mx, my): (f32, f32), rows: i3
         }
         return;
     }
+    if b.workspace == Workspace::ArenaGraphicsEditor && b.choosing {
+        // The pack list: two lines a pack.
+        let (x, top, n) = layout.lists[0];
+        if (x..x + layout.column_width).contains(&mx)
+            && (top..top + n as f32 * 2.0 * BitmapFont::H).contains(&my)
+        {
+            let max = b.packs.len().saturating_sub(n);
+            let s = &mut b.scroll[0];
+            *s = (*s).min(max).saturating_add_signed(rows as isize).min(max);
+        }
+        return;
+    }
     let lens = [
         b.folders.len(),
         b.maps_in_folder().len(),
@@ -1230,6 +1350,7 @@ pub fn click(b: &mut ModeBuilder, c: Click) -> Outcome {
         return Outcome::Stay;
     }
     match c {
+        Click::Pack(i) => b.choose_pack(i),
         Click::Kind(i) => b.choose_mode(i),
         Click::SetFolder(_) | Click::Set(_) if b.settings_locked() => {
             b.status = Some(LOCKED_NOTE.into());
@@ -1410,6 +1531,98 @@ pub fn keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack_editor(name: &str, packs: usize) -> ModeBuilder {
+        let d = crate::mode_builder::tests::base(name);
+        for i in 0..packs {
+            crate::mode_builder::tests::write_pack(&d, &format!("Pack{i:02}"), None);
+        }
+        ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor)
+    }
+
+    fn clickable(l: &Layout, click: Click) -> Option<&Line> {
+        l.lines.iter().find(|x| x.4 == Some(click))
+    }
+
+    #[test]
+    fn pack_rows_are_clickable() {
+        let mut b = pack_editor("draw-pack-rows", 2);
+        let l = layout(&b, 1280.0, 700.0);
+        let row = clickable(&l, Click::Pack(1)).expect("the second pack's row");
+        assert!(row.2.contains("Pack01"));
+        assert_eq!(l.hit((row.0 + 4.0, row.1 + 4.0)), Some(Click::Pack(1)));
+        assert!(l
+            .lines
+            .iter()
+            .any(|x| x.2.contains("Standard VIE flag game, pub.conf, svs.lvl")));
+        click(&mut b, Click::Pack(1));
+        assert_eq!(b.pack, Some(1));
+        let l = layout(&b, 1280.0, 700.0);
+        assert_eq!(clickable(&l, Click::Pack(1)).unwrap().3, TextColour::Yellow);
+    }
+
+    #[test]
+    fn edit_graphics_shows_once_a_pack_is_chosen() {
+        let mut b = pack_editor("draw-pack-edit", 2);
+        assert!(clickable(&layout(&b, 1280.0, 700.0), Click::EditGraphics).is_none());
+        click(&mut b, Click::Pack(0));
+        let l = layout(&b, 1280.0, 700.0);
+        assert_eq!(
+            clickable(&l, Click::EditGraphics).unwrap().2,
+            "[ Edit Extended Graphics ]"
+        );
+        assert!(clickable(&l, Click::Exit).is_some());
+    }
+
+    #[test]
+    fn wheel_scrolls_the_pack_list() {
+        let mut b = pack_editor("draw-pack-wheel", 60);
+        let l = layout(&b, 1280.0, 700.0);
+        let first = clickable(&l, Click::Pack(0)).unwrap();
+        let at = (first.0 + 4.0, first.1 + 4.0);
+        wheel_at(&mut b, &l, at, 3);
+        let l = layout(&b, 1280.0, 700.0);
+        assert!(clickable(&l, Click::Pack(0)).is_none(), "scrolled past");
+        assert!(clickable(&l, Click::Pack(3)).is_some());
+        assert!(clickable(&l, Click::Exit).is_some(), "Exit still shown");
+    }
+
+    #[test]
+    fn the_graphics_panel_names_the_packs_mode() {
+        let mut b = pack_editor("draw-pack-heading", 1);
+        click(&mut b, Click::Pack(0));
+        click(&mut b, Click::EditGraphics);
+        b.take_preview().unwrap();
+        let l = layout(&b, 1280.0, 700.0);
+        assert!(l
+            .lines
+            .iter()
+            .any(|x| x.2 == "Standard VIE flag game assignments"));
+        assert!(!l.lines.iter().any(|x| x.2.contains("Base Duel")));
+    }
+
+    #[test]
+    fn no_packs_says_how_to_make_one() {
+        let b = pack_editor("draw-pack-none", 0);
+        let l = layout(&b, 1280.0, 700.0);
+        assert!(l
+            .lines
+            .iter()
+            .any(|x| x.2 == "No arena packs yet: build one in the Arena builder."));
+    }
+
+    #[test]
+    fn broken_pack_row_is_red() {
+        let b = pack_editor("draw-pack-broken", 1);
+        let d = b.base.clone();
+        let bad = crate::arena_builder::pack::path_for(&d, "Broken");
+        std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        std::fs::write(&bad, b"not a zip").unwrap();
+        let b = ModeBuilder::new(&d, Workspace::ArenaGraphicsEditor);
+        let l = layout(&b, 1280.0, 700.0);
+        let i = b.packs.iter().position(|p| p.name == "Broken").unwrap();
+        assert_eq!(clickable(&l, Click::Pack(i)).unwrap().3, TextColour::Red);
+    }
 
     /// A window with Base Duel picked (nothing is chosen on opening).
     fn opened(mut b: ModeBuilder) -> ModeBuilder {

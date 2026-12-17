@@ -545,14 +545,16 @@ async fn main() {
     // folder>/<map>: also pick them and scan): start in the Game mode
     // builder.
     let mut dev_builder = std::env::var("SSR_MODE_BUILDER").ok();
+    // SSR_GRAPHICS_EDITOR=1 opens the Arena Extended graphics editor's pack
+    // list; =<pack name> also chooses that pack and presses [Edit Extended
+    // Graphics] (screenshots).
+    let mut dev_graphics = std::env::var("SSR_GRAPHICS_EDITOR").ok();
     let mut screen = match screen_var.as_str() {
         _ if ship_editor.is_some() => Screen::Playing,
-        // SSR_GRAPHICS_EDITOR=1 with SSR_MODE_BUILDER: the Arena Extended
-        // graphics editor instead (screenshots).
-        _ if dev_builder.is_some() => Screen::Joining(
+        _ if dev_builder.is_some() || dev_graphics.is_some() => Screen::Joining(
             join::Join::mode_workspace(
                 kind,
-                if std::env::var_os("SSR_GRAPHICS_EDITOR").is_some() {
+                if dev_graphics.is_some() {
                     mode_builder::Workspace::ArenaGraphicsEditor
                 } else {
                     mode_builder::Workspace::GameModeBuilder
@@ -1274,6 +1276,12 @@ async fn main() {
                                 );
                                 // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
                                 // folder>/<map>: pick them and fly the scanned map.
+                                if let Some(name) = dev_graphics.take() {
+                                    if let Some(i) = b.packs.iter().position(|p| p.name == name) {
+                                        b.choose_pack(i);
+                                        b.edit_graphics();
+                                    }
+                                }
                                 if let Some(v) = dev_builder.take() {
                                     let (set, map) = match v.split_once(',') {
                                         Some((a, b)) => (Some(a.to_owned()), b.to_owned()),

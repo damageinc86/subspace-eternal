@@ -348,6 +348,9 @@ impl ModeBuilder {
     }
 
     fn mode_name(&self) -> &str {
+        if let Some(m) = &self.pack_mode {
+            return &m.name;
+        }
         self.existing_mode()
             .map_or(BASE_DUEL_LABEL, |entry| entry.name.as_str())
     }
@@ -1230,7 +1233,7 @@ mod tests {
         b
     }
 
-    fn base(name: &str) -> PathBuf {
+    pub(super) fn base(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ssr-mb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("maps/bd")).unwrap();
@@ -1263,7 +1266,11 @@ mod tests {
 
     /// An arena pack `name` in `d`: SVS settings and map, a carry flag
     /// mode, and its own graphics `set`.
-    fn write_pack(d: &Path, name: &str, set: Option<Vec<(Assignment, String)>>) -> PathBuf {
+    pub(super) fn write_pack(
+        d: &Path,
+        name: &str,
+        set: Option<Vec<(Assignment, String)>>,
+    ) -> PathBuf {
         use crate::arena_builder::pack;
         let path = pack::path_for(d, name);
         let mut extended = BTreeMap::new();
