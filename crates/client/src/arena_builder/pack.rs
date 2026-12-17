@@ -109,7 +109,6 @@ pub fn write(path: &Path, p: &ArenaPack) -> Result<(), String> {
 }
 
 /// Read the pack at `path`.
-#[cfg(test)]
 pub fn read(path: &Path) -> Result<ArenaPack, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;

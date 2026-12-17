@@ -1424,25 +1424,24 @@ mod tests {
         // the settings files and maps columns stay empty until a folder is
         // chosen.
         let d = base("nothing-chosen");
-        for workspace in [Workspace::GameModeBuilder] {
-            let mut b = ModeBuilder::new(&d, workspace);
-            pick_set(&mut b, "Built-in", "SVS");
-            b.choose_mode(0);
-            pick(&mut b, "bd", "bdeg");
-            assert!(b.scan.is_some());
-            drop(b);
-            let b = ModeBuilder::new(&d, workspace);
-            assert!(!b.mode_picked, "{workspace:?}");
-            assert!(!b.set_folder_open && b.set.is_none());
-            assert!(
-                b.sets_in_folder().is_empty(),
-                "no settings files listed yet"
-            );
-            assert!(!b.map_folder_open && b.map.is_none());
-            assert!(b.maps_in_folder().is_empty(), "no maps listed yet");
-            assert!(b.scan.is_none());
-            assert!(b.graphics_assignments().is_empty(), "no mode, no events");
-        }
+        let workspace = Workspace::GameModeBuilder;
+        let mut b = ModeBuilder::new(&d, workspace);
+        pick_set(&mut b, "Built-in", "SVS");
+        b.choose_mode(0);
+        pick(&mut b, "bd", "bdeg");
+        assert!(b.scan.is_some());
+        drop(b);
+        let b = ModeBuilder::new(&d, workspace);
+        assert!(!b.mode_picked, "{workspace:?}");
+        assert!(!b.set_folder_open && b.set.is_none());
+        assert!(
+            b.sets_in_folder().is_empty(),
+            "no settings files listed yet"
+        );
+        assert!(!b.map_folder_open && b.map.is_none());
+        assert!(b.maps_in_folder().is_empty(), "no maps listed yet");
+        assert!(b.scan.is_none());
+        assert!(b.graphics_assignments().is_empty(), "no mode, no events");
         std::fs::remove_dir_all(d).unwrap();
     }
 
