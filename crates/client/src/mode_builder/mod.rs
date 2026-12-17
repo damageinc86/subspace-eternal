@@ -238,7 +238,12 @@ impl ModeBuilder {
             unsaved: false,
             live_dirty: false,
             saved: false,
-            bots: Default::default(),
+            bots: match workspace {
+                Workspace::GameModeBuilder => {
+                    self::bots::BotTeams::with_names(self::bots::BotTeams::library_names())
+                }
+                Workspace::ArenaGraphicsEditor => Default::default(),
+            },
             bots_in_play: false,
             bot_request: None,
         };

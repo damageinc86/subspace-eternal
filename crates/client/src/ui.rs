@@ -240,6 +240,34 @@ pub enum Action {
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 /// Arena lines that fit in the Arenas pop-up.
+/// The band behind a line under the mouse or chosen in a menu list.
+pub const HOVER: Color = Color::new(24.0 / 255.0, 57.0 / 255.0, 16.0 / 255.0, 1.0);
+
+/// Whether `mouse` (UI coordinates) is over `r`.
+pub fn hovered(r: Rect, mouse: (f32, f32)) -> bool {
+    r.contains(vec2(mouse.0, mouse.1))
+}
+
+/// The box a clickable `label` drawn at (`x`, `y`) lights up in.
+pub fn text_rect(x: f32, y: f32, label: &str) -> Rect {
+    Rect::new(
+        x - 2.0,
+        y - 1.0,
+        label.chars().count() as f32 * 8.0 + 4.0,
+        14.0,
+    )
+}
+
+/// Light `r` up when the mouse is over it (owner, 2026-12-16: everything
+/// clickable in every menu shows it is ready to be clicked). True if lit.
+pub fn hover_fill(r: Rect) -> bool {
+    let on = hovered(r, crate::view::ui_mouse());
+    if on {
+        draw_rectangle(r.x, r.y, r.w, r.h, HOVER);
+    }
+    on
+}
+
 /// Arenas shown before the list scrolls (owner, 2026-12-16).
 pub const ARENA_ROWS: usize = 15;
 
@@ -1481,6 +1509,19 @@ pub fn tallfont() -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_is_inside_the_rect_only() {
+        let r = Rect::new(10.0, 20.0, 40.0, 14.0);
+        assert!(hovered(r, (11.0, 21.0)));
+        assert!(hovered(r, (49.0, 33.0)));
+        assert!(!hovered(r, (50.5, 25.0)));
+        assert!(!hovered(r, (5.0, 25.0)));
+        assert_eq!(
+            text_rect(10.0, 20.0, "[Set]"),
+            Rect::new(8.0, 19.0, 44.0, 14.0)
+        );
+    }
 
     #[test]
     fn the_arena_list_holds_15_arenas_above_its_button() {

@@ -1628,7 +1628,10 @@ replaces "travel with the game mode" of 2026-12-15, which made a new
   return to main Arena Extended graphics editor window? [Yes] [No]". Yes
   saves into the pack (its `graphics.txt` and pictures under
   `extended/`) and its copies inside zone crates, and goes back to the
-  list; No keeps editing; leaving with unsaved assignments asks first.
+  list; No goes back to the pack list without saving (owner, 2026-12-16);
+  leaving with unsaved assignments asks first. The chosen picture is
+  previewed at its own size (shrunk only to fit the window; owner,
+  2026-12-16: at least 3/4 size, the old 48 px thumbnail was too small).
   **No game mode file is ever written.** A set saved empty is one
   `graphic none = none` line and stays cleared.
 - **Inside the pack:** `graphics.txt` holds `graphic <slot> = <folder>/<file>`
@@ -2347,3 +2350,31 @@ Design: `docs/superpowers/specs/2026-12-02-game-mode-graphics-design.md`.
   one bursts on the wall with the thin purple `empburst` ring (as zero's
   client), not the orange bomb explosion (test
   `repelled_emp_mine_bursts_on_the_wall`).
+
+## Menus light up under the mouse (owner, 2026-12-16)
+
+Everything clickable in every menu shows it is ready to be clicked: the
+line or button under the mouse gets the dark green band
+(`ui::HOVER`, `ui::hover_fill`), as the chosen line already does. Added
+to the Game mode builder and Arena Extended graphics editor windows, the
+Graphics pack, Sound pack and banner windows, the stats window's tabs and
+Zone Admin's rows.
+
+## Arenas list: 15 rows (owner, 2026-12-16)
+
+In a zone of several arenas the Arenas list grows upward to 15 arenas
+before it scrolls (`ui::ARENA_ROWS`), and its last row sits clear of the
+-= Arenas =- button.
+
+## Base Duel bots in Zone Admin and the Bot set editor (owner, 2026-12-16)
+
+- Zone Admin > Bot settings has its own **Base Duel bots** page (after
+  Zero bot turret): Base Duel anchors and rushers only (they no longer
+  show on "Bots"); Load lists sets holding them; Add bot adds a Spider
+  rusher.
+- The Bot set editor has a built-in **Base Duel bots** set (5 v 5: per
+  team a Terrier anchor and four Spider rushers, Alpha to Juliet), so
+  names and the lineup can be changed from the hangar; a saved copy
+  replaces the built-in one.
+- The Game mode builder's Bots section names new bots from that set, in
+  order.

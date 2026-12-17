@@ -228,7 +228,11 @@ impl StatsWindow {
             } else {
                 TextColour::Blue
             };
-            font.draw(&format!("[{t}]"), rect.x, rect.y, c);
+            let label = format!("[{t}]");
+            if i != self.tab {
+                crate::ui::hover_fill(crate::ui::text_rect(rect.x, rect.y, &label));
+            }
+            font.draw(&label, rect.x, rect.y, c);
         }
         for (n, line) in text.iter().skip(self.scroll).take(ROWS).enumerate() {
             let y = f.y + 8.0 + (n as f32 + 1.5) * BitmapFont::H;
