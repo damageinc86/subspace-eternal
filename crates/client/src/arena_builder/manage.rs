@@ -282,6 +282,15 @@ pub fn update_mode(base: &Path, mode_name: &str, mode_text: &str) -> Result<Vec<
             if !holds || p.mode == mode_text {
                 continue;
             }
+            // An older pack's graphics come from its mode copy: keep them
+            // as its own list before the copy is replaced (owner,
+            // 2026-12-16: re-saving a mode never changes a pack's graphics).
+            if p.assignments.is_none() {
+                let kept = p.graphics_in_force();
+                if !kept.is_empty() {
+                    p.assignments = Some(kept);
+                }
+            }
             p.mode = mode_text.to_owned();
             save(base, &entry.path, &p)?;
             crate::freeze_log::event(format_args!(

@@ -1596,6 +1596,15 @@ async fn main() {
                 ));
                 mode_builder::apply_bot_request(request, &mut game.bots, &mut game.world, game.me);
             }
+            // Graphics saved into a pack: zone crates holding it are read
+            // again, so they show the new graphics at once.
+            if std::mem::take(&mut b.library_changed) {
+                library = library::Library::load().0;
+                zones = zone_crates(&library);
+                zone_index = zone_index_of(&zones, &game, zone_index);
+                menu.state.zones = zone_entries(&zones);
+                menu.state.zone_line = menu.state.zone_line.min(zones.len());
+            }
             // The graphics editor's assignments show at once (owner,
             // 2026-12-15).
             if let Some(plan) = b.take_live_plan() {

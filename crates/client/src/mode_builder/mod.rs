@@ -138,6 +138,9 @@ pub struct ModeBuilder {
     /// The chosen pack's arena and game mode.
     pack_start: Option<Start>,
     pack_mode: Option<modes::Mode>,
+    /// A pack's graphics were saved: zone crates held in memory must be
+    /// read again (taken by the screen).
+    pub library_changed: bool,
     base: PathBuf,
     graphics: Option<graphics::Browser>,
     graphic_slots: Vec<Assignment>,
@@ -203,6 +206,7 @@ impl ModeBuilder {
             pack: None,
             pack_start: None,
             pack_mode: None,
+            library_changed: false,
             base: base.to_owned(),
             graphics: None,
             graphic_slots: Vec::new(),
@@ -1009,6 +1013,7 @@ impl ModeBuilder {
             row.name
         ));
         self.unsaved = false;
+        self.library_changed = true;
         self.graphics = None;
         self.packs = pack_rows(&self.base);
         self.pack = self.packs.iter().position(|p| p.path == row.path);
@@ -1397,6 +1402,10 @@ mod tests {
         );
         assert!(b.choosing && !b.unsaved_graphics());
         assert_eq!(b.pack, Some(1), "still chosen, its graphics reloaded");
+        assert!(
+            std::mem::take(&mut b.library_changed),
+            "zone crates in memory are reloaded (review finding)"
+        );
         assert!(b.assigned_graphic(Assignment::FlagGameWon).is_some());
     }
 

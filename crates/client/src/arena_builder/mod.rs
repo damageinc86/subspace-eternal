@@ -808,6 +808,25 @@ mod tests {
     }
 
     #[test]
+    fn re_saving_the_mode_keeps_an_old_packs_graphics() {
+        // Review finding: an older pack (no graphics.txt) shows its mode
+        // copy's lines; re-saving that mode without them must not lose them.
+        let d = scratch("mode-resave-old");
+        let (_, mut b) = open(start_with_pictures(), &d);
+        let path = b.build("Old").unwrap();
+        let mut p = pack::read(&path).unwrap();
+        let before = p.graphics_in_force();
+        assert!(!before.is_empty());
+        p.assignments = None;
+        pack::write(&path, &p).unwrap();
+        let name = modes::parse(&p.mode).unwrap().name;
+        let plain = modes::set_extended(&p.mode, Some("Built-in/svs"), &[]);
+        manage::update_mode(&d, &name, &plain).unwrap();
+        let after = pack::read(&path).unwrap();
+        assert_eq!(after.graphics_in_force(), before);
+    }
+
+    #[test]
     fn renaming_a_pack_keeps_its_graphics() {
         let d = scratch("rename-graphics");
         let (_, _, path) = pack_with_own_graphics(&d);
