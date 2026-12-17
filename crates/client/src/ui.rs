@@ -240,7 +240,8 @@ pub enum Action {
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 /// Arena lines that fit in the Arenas pop-up.
-pub const ARENA_ROWS: usize = 6;
+/// Arenas shown before the list scrolls (owner, 2026-12-16).
+pub const ARENA_ROWS: usize = 15;
 
 /// A line of the Arenas list: an arena of the zone we're in and how many
 /// players are in it.
@@ -351,7 +352,9 @@ const SLOTS: [Slot; 5] = [
         label: "-= Arenas =-",
         left: -250.0,
         width: 170.0,
-        popup_height: 111.0,
+        // Heading, 15 rows and a small gap above the button (owner,
+        // 2026-12-16: the last arena clear of the button).
+        popup_height: 6.0 + 18.0 + ARENA_ROWS as f32 * BitmapFont::H + 3.0 + BUTTON_H,
     },
     Slot {
         menu: Menu::Zones,
@@ -1480,6 +1483,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_arena_list_holds_15_arenas_above_its_button() {
+        // Owner, 2026-12-16: 15 arenas before it scrolls, and the last
+        // one clear of the -= Arenas =- button.
+        assert_eq!(ARENA_ROWS, 15);
+        let slot = SLOTS.iter().find(|s| s.menu == Menu::Arenas).unwrap();
+        let hud = vec2(1600.0, 900.0);
+        let b = BarState::new(BarMode::Game);
+        let r = b.popup_rect(slot, hud);
+        let button = b.button_rect(slot, hud);
+        let last_row_bottom = r.y + 6.0 + 18.0 - 1.0 + ARENA_ROWS as f32 * BitmapFont::H;
+        assert!(
+            last_row_bottom <= button.y,
+            "{last_row_bottom} > {}",
+            button.y
+        );
+        assert!(button.y - last_row_bottom <= 6.0, "no big empty gap");
+    }
+
+    #[test]
     fn return_to_hangar_accepts_mouse_and_keyboard_answers() {
         let mut bar = BarState::new(BarMode::Game);
         let hud = vec2(1280.0, 720.0);
@@ -1817,7 +1839,7 @@ mod tests {
     #[test]
     fn arenas_list_keys_and_wheel() {
         let mut b = BarState::new(BarMode::Game);
-        b.arenas = (0..10)
+        b.arenas = (0..30)
             .map(|i| ArenaRow {
                 name: format!("A{i}"),
                 count: 0,
@@ -1828,19 +1850,19 @@ mod tests {
             down: true,
             ..Default::default()
         };
-        for _ in 0..7 {
+        for _ in 0..(ARENA_ROWS + 1) {
             b.keys(down);
         }
-        assert_eq!(b.arena_line, 7);
+        assert_eq!(b.arena_line, ARENA_ROWS + 1);
         assert_eq!(b.visible_arena_rows(), 2..2 + ARENA_ROWS);
         let enter = MenuKeys {
             enter: true,
             ..Default::default()
         };
-        assert_eq!(b.keys(enter), Some(Action::EnterArena(7)));
+        assert_eq!(b.keys(enter), Some(Action::EnterArena(ARENA_ROWS + 1)));
         b.open = Some(Menu::Arenas);
         b.wheel(50);
-        assert_eq!(b.arena_line, 9);
+        assert_eq!(b.arena_line, 29, "the wheel reaches the last arena");
         b.wheel(-50);
         assert_eq!((b.arena_line, b.visible_arena_rows().start), (0, 0));
         // No arenas (a one-arena zone): nothing to choose.

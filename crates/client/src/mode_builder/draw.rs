@@ -124,7 +124,8 @@ pub(super) struct Layout {
     bottom: f32,
     rules: Option<PickerRules>,
     scan_bar: Option<ScanBar>,
-    graphic_preview: Option<(f32, f32)>,
+    /// The picture preview's box: x, y, width, height.
+    graphic_preview: Option<(f32, f32, f32, f32)>,
     column_width: f32,
     lists: [(f32, f32, usize); 7],
     result_rows: usize,
@@ -839,7 +840,16 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         .iter()
         .any(|&slot| b.assigned_graphic(slot).is_some());
     let selected_digits = browser.selected_file().map(is_digit_sheet);
-    let footer_rows = 8 + status.len() + assignments.len();
+    // The picture at its own size, or as large as the window allows
+    // (owner, 2026-12-16).
+    let preview_size = browser.preview.as_ref().map(|g| {
+        super::graphics::preview_box(
+            g.preview_native(),
+            (width - 2.0 * PAD, (ui_height * 0.4).max(48.0)),
+        )
+    });
+    let preview_rows = preview_size.map_or(0, |(_, ph)| ((ph + PAD) / h).ceil() as usize);
+    let footer_rows = 8 + status.len() + assignments.len() + preview_rows;
     let file_rows = browser.current_folder().map_or(1, |f| f.files.len());
     let shown = (((ui_height - Y - 2.0 * PAD) / h) as usize)
         .saturating_sub(footer_rows)
@@ -916,11 +926,12 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         }
     }
     let mut y = top + shown as f32 * h + PAD;
-    let graphic_preview = browser
-        .preview
-        .as_ref()
-        .map(|_| (X + width - PAD - 48.0, y));
-    let text_width = width - 2.0 * PAD - if graphic_preview.is_some() { 56.0 } else { 0.0 };
+    let graphic_preview = preview_size.map(|(pw, ph)| {
+        let at = (left, y, pw, ph);
+        y += ph + PAD;
+        at
+    });
+    let text_width = width - 2.0 * PAD;
     let help = if b.scan.is_none() {
         "Choose an arena map to assign graphics."
     } else if b.is_base_duel() && b.warp_in_tiles.is_empty() {
@@ -1081,9 +1092,6 @@ fn graphics_layout(b: &ModeBuilder, browser: &Browser, ui_width: f32, ui_height:
         }
     }
     y += h;
-    if let Some((_, preview_y)) = graphic_preview {
-        y = y.max(preview_y + 48.0);
-    }
     for line in status {
         lines.push(Line(left, y, line, TextColour::Red, None));
         y += h;
@@ -1129,7 +1137,7 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
         1.0,
         Color::new(0.3, 0.6, 0.3, 1.0),
     );
-    if let Some(rules) = layout.rules {
+    if let Some(rules) = &layout.rules {
         let gray = Color::from_rgba(132, 132, 132, 255);
         for y in [rules.split, rules.footer] {
             draw_rectangle(X + PAD, y, (w - 2.0 * PAD).max(0.0), 1.0, gray);
@@ -1164,15 +1172,25 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
             );
         }
     }
-    if let (Some((x, y)), Some(browser)) = (layout.graphic_preview, &b.graphics) {
+    if let (Some((x, y, pw, ph)), Some(browser)) = (layout.graphic_preview, &b.graphics) {
         if let Some(graphic) = &browser.preview {
             let seconds = browser
                 .countdown_preview
                 .map_or(10 - get_time() as u32 % 10, |(total, start)| {
                     total - (start.elapsed().as_secs() % u64::from(total)) as u32
                 });
-            graphic.draw_preview(x, y, 48.0, seconds);
+            graphic.draw_preview(x, y, (pw, ph), seconds);
         }
+    }
+    if let Some(i) = hovered_line(&layout, crate::view::ui_mouse()) {
+        let Line(x, y, t, _, _) = &layout.lines[i];
+        draw_rectangle(
+            x - 2.0,
+            y - 1.0,
+            BitmapFont::width(t) + 4.0,
+            BitmapFont::H + 1.0,
+            Color::from_rgba(24, 57, 16, 255),
+        );
     }
     for Line(x, y, t, c, _) in &layout.lines {
         font.draw(t, *x, *y, *c);
@@ -1269,6 +1287,16 @@ fn wheel_at(b: &mut ModeBuilder, layout: &Layout, (mx, my): (f32, f32), rows: i3
             *s = (*s).min(max).saturating_add_signed(rows as isize).min(max);
         }
     }
+}
+
+/// The clickable line under the mouse at `(mx, my)`, if any (owner,
+/// 2026-12-16: it is highlighted, as menus elsewhere in the game are).
+fn hovered_line(layout: &Layout, (mx, my): (f32, f32)) -> Option<usize> {
+    layout.lines.iter().position(|Line(x, y, text, _, click)| {
+        click.is_some()
+            && (*x..*x + BitmapFont::width(text)).contains(&mx)
+            && (*y..*y + BitmapFont::H).contains(&my)
+    })
 }
 
 /// Act on a click.
@@ -1533,6 +1561,32 @@ mod tests {
             .iter()
             .any(|x| x.2 == "Standard VIE flag game assignments"));
         assert!(!l.lines.iter().any(|x| x.2.contains("Base Duel")));
+    }
+
+    #[test]
+    fn the_line_under_the_mouse_is_highlighted() {
+        // Owner, 2026-12-16: [Assign] (and every clickable line) lights up
+        // under the mouse, as menus elsewhere in the game do.
+        let mut b = pack_editor("draw-hover", 1);
+        click(&mut b, Click::Pack(0));
+        click(&mut b, Click::EditGraphics);
+        b.take_preview().unwrap();
+        let l = layout(&b, 1280.0, 700.0);
+        let i = l
+            .lines
+            .iter()
+            .position(|x| x.4 == Some(Click::SaveGraphicsYes))
+            .expect("a clickable line");
+        let a = &l.lines[i];
+        assert_eq!(hovered_line(&l, (a.0 + 4.0, a.1 + 4.0)), Some(i));
+        let title = l.lines.iter().position(|x| x.4.is_none()).unwrap();
+        let t = &l.lines[title];
+        assert_eq!(
+            hovered_line(&l, (t.0 + 4.0, t.1 + 4.0)),
+            None,
+            "not clickable"
+        );
+        assert_eq!(hovered_line(&l, (5000.0, 5000.0)), None);
     }
 
     #[test]
