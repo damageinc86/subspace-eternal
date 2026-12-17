@@ -1051,6 +1051,11 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   Afterwards nothing is left unsaved (no `*`, Exit doesn't ask); with a
   pack open, its own copy changes only with Save pack, so that still shows
   as unsaved and the status says so.
+  Leaving with unsaved edits (no pack open, settings file of his own):
+  the question's Save is **"Save (Overwrite existing file)"**, which writes
+  over that file and leaves; Save as / Discard / Cancel are unchanged
+  (owner, 2026-12-16). Too long for two columns, so the four buttons then
+  stand one to a row.
 - **The flag wait counts at once** (owner, 2026-12-16): editing
   `EnterGameFlaggingDelay` (and Revert) sets your remaining wait to the new
   value, so 0 shows the flags straight away. Live zones keep Continuum's

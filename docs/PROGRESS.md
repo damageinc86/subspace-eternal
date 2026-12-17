@@ -1484,3 +1484,11 @@ Owner: after Yes on "Overwrite existing file?", Exit still asked about
 unsaved changes and the name kept its `*`. Fixed (tests first): with no pack
 open the edits now count as saved; with a pack open its copy still needs
 Save pack, and the status line says so.
+
+## 2026-12-16 (17:05) — "Save (Overwrite existing file)" when leaving
+
+Owner: the unsaved-changes question's Save should be "Save (Overwrite
+existing file)", the rest unchanged. Done (tests first; screenshots at
+1200x650 and 1920x1080): for an arena with no pack yet and a settings file
+of his own, Save (or S) writes over that file and leaves. With a pack open
+or built-in settings, Save stays as before.

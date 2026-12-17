@@ -457,6 +457,11 @@ pub trait Host {
     fn overwrite_original_question(&self) -> &'static str {
         "Overwrite existing file?"
     }
+    /// The unsaved-changes question's Save writes over the settings file
+    /// in use (and is named so) instead of saving the usual way.
+    fn unsaved_save_overwrites(&self) -> bool {
+        false
+    }
     /// Write the edits over the settings file in use.
     fn overwrite_original(&mut self) -> Result<(), String> {
         Err("Overwrite is not supported here.".into())

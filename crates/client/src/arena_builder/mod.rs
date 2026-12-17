@@ -565,6 +565,12 @@ impl Host for ArenaBuilder {
         self.settings_in_use().map(|_| "Overwrite existing file?")
     }
 
+    /// Owner, 2026-12-16: leaving with unsaved edits offers "Save
+    /// (Overwrite existing file)" (no pack open yet).
+    fn unsaved_save_overwrites(&self) -> bool {
+        self.pack.is_none() && self.settings_in_use().is_some()
+    }
+
     fn overwrite_original(&mut self) -> Result<(), String> {
         let result = self.overwrite_settings_file();
         self.panel.status = Some(match &result {
@@ -1396,6 +1402,61 @@ mod tests {
         panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
         assert!(b.panel.dirty(), "the pack's copy is still the old one");
         assert!(b.panel.status.as_deref().unwrap().contains("Save pack"));
+    }
+
+    #[test]
+    fn unsaved_save_button_overwrites_the_existing_file_and_leaves() {
+        // Owner, 2026-12-16: "Save (S)" becomes "Save (Overwrite existing
+        // file)"; the other choices stay.
+        let d = scratch("unsaved-overwrite");
+        let (mut g, mut b, original) = from_own_file(&d);
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "0")
+            .unwrap();
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::Exit),
+            PanelAction::None
+        );
+        let labels: Vec<&str> = panel::unsaved_buttons(&b).iter().map(|x| x.0).collect();
+        assert_eq!(
+            labels,
+            [
+                "Save (Overwrite existing file)",
+                "Save as (A)",
+                "Discard (D)",
+                "Cancel (Esc)"
+            ]
+        );
+        // Every label fits its button, narrow panel or wide.
+        for w in [420.0, 504.0, 804.0] {
+            let layout = panel::Layout { w, h: 600.0 };
+            let (px, py, pw, ph) = layout.unsaved_prompt(&b);
+            assert!(px >= 0.0 && px + pw <= w);
+            for (i, (label, hit)) in panel::unsaved_buttons(&b).iter().enumerate() {
+                let (bx, by, bw, bh) = layout.unsaved_button(&b, i);
+                assert!(label.len() as f32 * 8.0 <= bw, "{label} at {w}");
+                assert!(by >= py && by + bh <= py + ph);
+                assert_eq!(layout.hit(&b, bx + 2.0, by + 2.0), Some(hit.clone()));
+            }
+        }
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::PromptSave),
+            PanelAction::Exit
+        );
+        assert!(std::fs::read_to_string(&original)
+            .unwrap()
+            .contains("EnterGameFlaggingDelay=0"));
+    }
+
+    #[test]
+    fn unsaved_save_keeps_its_name_for_an_open_pack_or_built_in_settings() {
+        let d = scratch("unsaved-pack");
+        let (mut g, mut b, _) = from_own_file(&d);
+        b.build("A").unwrap();
+        b.set_value_in(&mut g, "Flag", "FlagReward", "2000")
+            .unwrap();
+        assert_eq!(panel::unsaved_buttons(&b)[0].0, "Save (S)");
+        let (_g, b) = open(svs_start(), &scratch("unsaved-builtin"));
+        assert_eq!(panel::unsaved_buttons(&b)[0].0, "Save (S)");
     }
 
     #[test]
