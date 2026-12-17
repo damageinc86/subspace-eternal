@@ -2005,6 +2005,7 @@ mod region_tests {
             &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
         );
         let pack = crate::arena_builder::pack::ArenaPack {
+            assignments: None,
             name: "Duel".into(),
             settings_name: "svs.conf".into(),
             settings: include_str!("../../../assets/ships/svs.conf").into(),

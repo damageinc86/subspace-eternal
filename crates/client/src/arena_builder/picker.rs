@@ -2392,6 +2392,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Duel"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Duel".into(),
                 settings_name: start.settings_name.clone(),
                 settings: start.settings_text.clone(),
@@ -2442,6 +2443,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2476,6 +2478,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),
@@ -2626,6 +2629,7 @@ mod tests {
     fn opening_a_pack_launches_with_its_copies() {
         let (d, _, _) = setup("open");
         let pack = super::super::pack::ArenaPack {
+            assignments: None,
             name: "A".into(),
             settings_name: "x.conf".into(),
             settings: "[Flag]\nFlagMode=2\nCarryFlags=0\n[Periodic]\nRewardDelay=100\n".into(),
@@ -2663,6 +2667,7 @@ mod tests {
         pack::write(
             &path,
             &pack::ArenaPack {
+                assignments: None,
                 name: "Preview".into(),
                 settings_name: original.settings_name.clone(),
                 settings: original.settings_text.clone(),

@@ -209,6 +209,7 @@ impl ArenaBuilder {
 
     fn to_pack(&self, name: &str) -> pack::ArenaPack {
         pack::ArenaPack {
+            assignments: None,
             name: name.to_owned(),
             settings_name: self.start.settings_name.clone(),
             settings: self.panel.doc.text(),
@@ -1129,6 +1130,7 @@ mod tests {
         start.map = bdeg;
         let bytes = |s: &Start| {
             let p = pack::ArenaPack {
+                assignments: None,
                 name: "bd".into(),
                 settings_name: s.settings_name.clone(),
                 settings: s.settings_text.clone(),
