@@ -772,6 +772,7 @@ impl ModeBuilder {
             &self.assignment_list(),
         );
         let mut start = Start {
+            assignments: None,
             mode_name: format!("{name}.mode"),
             mode_text,
             settings_name: set.file_name.clone(),

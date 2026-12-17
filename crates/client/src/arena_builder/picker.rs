@@ -778,6 +778,7 @@ impl Picker {
             None => format!("{}.mode", m.key),
         };
         let mut start = Start {
+            assignments: None,
             mode_name,
             mode_text: m.text.clone(),
             settings_name: s.file_name.clone(),
