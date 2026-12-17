@@ -1048,7 +1048,9 @@ Design: `docs/superpowers/specs/2026-12-09-arena-builder-design.md`
   edits over the settings file the arena uses now (`from settings`: the
   forked-from file, or the new file after Save as). Not shown for the
   game's built-in settings. Refused while the settings don't fit the mode.
-  An open pack's own copy changes only with Save pack.
+  Afterwards nothing is left unsaved (no `*`, Exit doesn't ask); with a
+  pack open, its own copy changes only with Save pack, so that still shows
+  as unsaved and the status says so.
 - **The flag wait counts at once** (owner, 2026-12-16): editing
   `EnterGameFlaggingDelay` (and Revert) sets your remaining wait to the new
   value, so 0 shows the flags straight away. Live zones keep Continuum's

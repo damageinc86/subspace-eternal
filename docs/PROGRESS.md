@@ -1477,3 +1477,10 @@ and wait edits taking effect at once. Done on branch
 `arena-builder-overwrite-flag-wait` (tests first, screenshots checked at
 1200x650 and 1920x1080). See DESIGN "Arena builder".
 Open: chat in the arena builder (offered, owner didn't ask for it).
+
+## 2026-12-16 (17:00) — Overwrite leaves nothing unsaved
+
+Owner: after Yes on "Overwrite existing file?", Exit still asked about
+unsaved changes and the name kept its `*`. Fixed (tests first): with no pack
+open the edits now count as saved; with a pack open its copy still needs
+Save pack, and the status line says so.

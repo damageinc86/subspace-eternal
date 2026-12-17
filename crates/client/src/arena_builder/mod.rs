@@ -568,7 +568,16 @@ impl Host for ArenaBuilder {
     fn overwrite_original(&mut self) -> Result<(), String> {
         let result = self.overwrite_settings_file();
         self.panel.status = Some(match &result {
-            Ok(shown) => format!("Saved over {shown}."),
+            // An open pack keeps its own copy until Save pack.
+            Ok(shown) if self.pack.is_some() => format!(
+                "Saved over {shown}. The arena pack still has the old settings: click Save pack."
+            ),
+            // Owner, 2026-12-16: nothing left unsaved (no asterisk, Exit
+            // doesn't ask).
+            Ok(shown) => {
+                self.panel.mark_saved();
+                format!("Saved over {shown}.")
+            }
             Err(e) => e.clone(),
         });
         result.map(|_| ())
@@ -1354,6 +1363,39 @@ mod tests {
         assert!(now.contains("EnterGameFlaggingDelay=0"), "saved");
         assert!(!now.contains("EnterGameFlaggingDelay=12000"));
         assert!(b.panel.status.as_deref().unwrap().contains("pub.conf"));
+    }
+
+    #[test]
+    fn after_overwrite_nothing_is_left_unsaved() {
+        // Owner, 2026-12-16: Exit still asked about unsaved changes and the
+        // name kept its asterisk after Yes.
+        let d = scratch("overwrite-clean");
+        let (mut g, mut b, _) = from_own_file(&d);
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "0")
+            .unwrap();
+        assert!(b.panel.dirty());
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteOriginal);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
+        assert!(!b.panel.dirty(), "no asterisk");
+        assert_eq!(
+            panel::apply(&mut b, &mut g, panel::Hit::Exit),
+            PanelAction::Exit,
+            "Exit leaves without asking"
+        );
+    }
+
+    #[test]
+    fn after_overwrite_an_open_pack_still_needs_save_pack() {
+        // The pack keeps its own copy: it changes only with Save pack.
+        let d = scratch("overwrite-pack");
+        let (mut g, mut b, _) = from_own_file(&d);
+        b.build("A").unwrap();
+        b.set_value_in(&mut g, "Flag", "EnterGameFlaggingDelay", "0")
+            .unwrap();
+        panel::apply(&mut b, &mut g, panel::Hit::OverwriteOriginal);
+        panel::apply(&mut b, &mut g, panel::Hit::ConfirmSaveYes);
+        assert!(b.panel.dirty(), "the pack's copy is still the old one");
+        assert!(b.panel.status.as_deref().unwrap().contains("Save pack"));
     }
 
     #[test]
