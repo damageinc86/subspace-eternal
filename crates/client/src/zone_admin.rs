@@ -46,10 +46,11 @@ pub enum Page {
     Turret,
     /// Base Duel anchors and rushers (owner, 2026-12-16).
     BaseDuel,
+    Warzone,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
         Page::Arena,
         Page::BotSettings,
@@ -58,6 +59,7 @@ impl Page {
         Page::Solo,
         Page::Turret,
         Page::BaseDuel,
+        Page::Warzone,
     ];
 
     /// Its line in the Zone Admin list.
@@ -71,6 +73,7 @@ impl Page {
             Page::Solo => "Zero bot solo",
             Page::Turret => "Zero bot turret",
             Page::BaseDuel => "Base Duel bots",
+            Page::Warzone => "Warzone Flagging bots",
         }
     }
 
@@ -78,14 +81,15 @@ impl Page {
     pub fn is_bots(self) -> bool {
         matches!(
             self,
-            Page::Bots | Page::Basing | Page::Solo | Page::Turret | Page::BaseDuel
+            Page::Bots | Page::Basing | Page::Solo | Page::Turret | Page::BaseDuel | Page::Warzone
         )
     }
 
     /// Whether bots with behaviour `b` belong on this page.
     pub fn holds(self, b: Behaviour) -> bool {
         match self {
-            Page::Bots => b.zero_start().is_none() && !is_base_duel(b),
+            Page::Bots => b.zero_start().is_none() && !is_base_duel(b) && b != Behaviour::WarzoneFlagging,
+            Page::Warzone => b == Behaviour::WarzoneFlagging,
             Page::BaseDuel => is_base_duel(b),
             Page::Basing => b.is_zero_basing(),
             Page::Solo => b == Behaviour::ZeroSolo,
@@ -101,6 +105,7 @@ impl Page {
             Page::Solo => "solo bots",
             Page::Turret => "turret bots",
             Page::BaseDuel => "Base Duel bots",
+            Page::Warzone => "Warzone Flagging bots",
             _ => "bots",
         }
     }
@@ -912,6 +917,16 @@ impl ZoneAdmin {
                     "{} added: a Base Spider. Set its ship and behaviour above.",
                     lineup.bots[i].spec.name
                 ));
+            }
+            (Page::Warzone, 2) => {
+                let i = lineup.add(BotSpec {
+                    name: "Flagger".into(),
+                    ship: ShipKind::Warbird,
+                    freq: Freq::Auto,
+                    skill: Skill::Normal,
+                    behaviour: Behaviour::WarzoneFlagging,
+                });
+                self.status = Some(format!("{} added: Warzone flagger.", lineup.bots[i].spec.name));
             }
             (Page::BaseDuel, 2) => {
                 let i = lineup.add(BotSpec {
