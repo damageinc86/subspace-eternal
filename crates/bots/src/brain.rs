@@ -136,9 +136,13 @@ impl Brain {
             )
         };
         let target = match role {
-            Some(Role::Deposit(t) | Role::Defend(t) | Role::Stage(t) | Role::Collect(_, t) | Role::Attack(_, t)) => {
-                Some(at_tile(t))
-            }
+            Some(
+                Role::Deposit(t)
+                | Role::Defend(t)
+                | Role::Stage(t)
+                | Role::Collect(_, t)
+                | Role::Attack(_, t),
+            ) => Some(at_tile(t)),
             Some(Role::Intercept(id) | Role::Escort(id)) => world
                 .players
                 .get(id as usize)
@@ -153,8 +157,15 @@ impl Brain {
                             (current.0 + other.ship.vx * 100).clamp(0, limit),
                             (current.1 + other.ship.vy * 100).clamp(0, limit),
                         );
-                        let px = |at: (i64, i64)| (at.0 / sim::UNITS_PER_PIXEL, at.1 / sim::UNITS_PER_PIXEL);
-                        if crate::reach::ship_line_clear(&world.map, px(current), px(predicted), world.ships[p.kind.index()].radius_pixels()) {
+                        let px = |at: (i64, i64)| {
+                            (at.0 / sim::UNITS_PER_PIXEL, at.1 / sim::UNITS_PER_PIXEL)
+                        };
+                        if crate::reach::ship_line_clear(
+                            &world.map,
+                            px(current),
+                            px(predicted),
+                            world.ships[p.kind.index()].radius_pixels(),
+                        ) {
                             return predicted;
                         }
                     }
@@ -164,7 +175,10 @@ impl Brain {
         };
         if let Some(goal) = target {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
-            let hold = matches!(role, Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_)));
+            let hold = matches!(
+                role,
+                Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
+            );
             if hold && near <= 2 * UNITS_PER_TILE {
                 c.bb.goal = Some(goal);
                 c.bb.wish.arrive = Some(goal);
