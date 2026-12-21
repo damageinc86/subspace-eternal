@@ -69,10 +69,19 @@ impl Live {
             Ok(Some(Message::Order { recipient, order })) => (recipient, order),
             Ok(Some(Message::Report(Report::OurBase(grid)))) => {
                 let goal = grid.center();
-                if let Some(at) = self.candidates.iter().map(|b| (i64::from(b.room.0), i64::from(b.room.1)))
+                if let Some(at) = self
+                    .candidates
+                    .iter()
+                    .map(|b| (i64::from(b.room.0), i64::from(b.room.1)))
                     .filter(|&at| distance(at, goal) <= 40)
-                    .filter(|&at| !self.homes.iter().any(|(&f, &h)| f != freq && distance(h, at) < 48))
-                    .min_by_key(|&at| distance(at, goal)) {
+                    .filter(|&at| {
+                        !self
+                            .homes
+                            .iter()
+                            .any(|(&f, &h)| f != freq && distance(h, at) < 48)
+                    })
+                    .min_by_key(|&at| distance(at, goal))
+                {
                     self.homes.insert(freq, at);
                     self.last_tick = None;
                     return vec![(reply_id, "Friendly base designated.".into())];
@@ -82,9 +91,16 @@ impl Live {
             Ok(_) => return Vec::new(),
             Err(e) => return vec![(reply_id, format!("Order rejected: {e:?}"))],
         };
-        let mut eligible: Vec<_> = friendly.iter().filter_map(|&(id, _)| {
-            world.players.get(id as usize).filter(|p| alive(p) && p.frequency == freq)
-        }).filter(|p| recipient.is_none_or(|id| id == p.id)).collect();
+        let mut eligible: Vec<_> = friendly
+            .iter()
+            .filter_map(|&(id, _)| {
+                world
+                    .players
+                    .get(id as usize)
+                    .filter(|p| alive(p) && p.frequency == freq)
+            })
+            .filter(|p| recipient.is_none_or(|id| id == p.id))
+            .collect();
         eligible.sort_by_key(|p| (distance(tile(p), tile(human)), p.id));
         let mut replies = Vec::new();
         for p in eligible {
@@ -93,24 +109,43 @@ impl Live {
                 continue;
             }
             let current = self.role(p.id);
-            if p.ship.flags > 0 || matches!(current, Some(Role::Deposit(_) | Role::AwaitBase | Role::Defend(_))) && order != Order::DefendBase {
+            if p.ship.flags > 0
+                || matches!(
+                    current,
+                    Some(Role::Deposit(_) | Role::AwaitBase | Role::Defend(_))
+                ) && order != Order::DefendBase
+            {
                 if recipient.is_some() {
                     replies.push((p.id, "Holding current flag or defense assignment.".into()));
                 }
                 continue;
             }
-            let enemy_flag = || self.flags.iter().enumerate().filter_map(|(i, f)| match *f {
-                FlagState::OnMap { x, y, owner } if owner != Some(freq) => Some((i, (x,y))),
-                _ => None,
-            }).min_by_key(|&(_, at)| distance(tile(p), at));
-            let nearest_carrier = |friendly: bool| world.players.iter()
-                .filter(|q| alive(q) && q.ship.flags > 0 && (q.frequency == freq) == friendly)
-                .min_by_key(|q| distance(tile(p), tile(q))).map(|q| q.id);
+            let enemy_flag = || {
+                self.flags
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, f)| match *f {
+                        FlagState::OnMap { x, y, owner } if owner != Some(freq) => {
+                            Some((i, (x, y)))
+                        }
+                        _ => None,
+                    })
+                    .min_by_key(|&(_, at)| distance(tile(p), at))
+            };
+            let nearest_carrier = |friendly: bool| {
+                world
+                    .players
+                    .iter()
+                    .filter(|q| alive(q) && q.ship.flags > 0 && (q.frequency == freq) == friendly)
+                    .min_by_key(|q| distance(tile(p), tile(q)))
+                    .map(|q| q.id)
+            };
             let role = match order {
                 Order::HoldGrid(g) => {
                     let at = g.center();
                     let radius = world.ships[p.kind.index()].radius_pixels();
-                    sim::spawn::can_fit(&world.map, at.0 as u16, at.1 as u16, radius).then_some(Role::Defend(at))
+                    sim::spawn::can_fit(&world.map, at.0 as u16, at.1 as u16, radius)
+                        .then_some(Role::Defend(at))
                 }
                 Order::HoldPosition => Some(Role::Defend(tile(p))),
                 Order::DefendBase => self.homes.get(&freq).copied().map(Role::Defend),
@@ -118,17 +153,37 @@ impl Live {
                 Order::GetFlag => enemy_flag().map(|(i, at)| Role::Collect(i, at)),
                 Order::KillCarrier => nearest_carrier(false).map(Role::Intercept),
                 Order::Focus(id) => Some(Role::Intercept(id)),
-                Order::ProtectCarrier | Order::ClearCarrier => nearest_carrier(true).map(Role::Escort),
+                Order::ProtectCarrier | Order::ClearCarrier => {
+                    nearest_carrier(true).map(Role::Escort)
+                }
                 Order::Help | Order::Cover | Order::Regroup => Some(Role::Escort(sender)),
                 Order::Attach if p.attached_to.is_none() => Some(Role::Attach(sender)),
                 Order::Detach if p.attached_to == Some(sender) => Some(Role::Detach(sender)),
                 _ => None,
             };
             if let Some(role) = role {
-                let duration = if order == Order::Help { 500 } else if matches!(order, Order::Attach | Order::Detach) { 1000 } else { 6000 };
-                self.orders.insert(p.id, Manual { sender, frequency: freq, role, issued: world.tick, duration });
+                let duration = if order == Order::Help {
+                    500
+                } else if matches!(order, Order::Attach | Order::Detach) {
+                    1000
+                } else {
+                    6000
+                };
+                self.orders.insert(
+                    p.id,
+                    Manual {
+                        sender,
+                        frequency: freq,
+                        role,
+                        issued: world.tick,
+                        duration,
+                    },
+                );
                 replies.push((p.id, format!("Order accepted: {role:?}")));
-                if !matches!(order, Order::Attach | Order::Detach | Order::DefendBase | Order::PushBase) {
+                if !matches!(
+                    order,
+                    Order::Attach | Order::Detach | Order::DefendBase | Order::PushBase
+                ) {
                     break;
                 }
             } else if recipient.is_some() {
@@ -143,21 +198,29 @@ impl Live {
 
     pub fn effective_role(&mut self, world: &World, id: u16) -> Option<Role> {
         let automatic = self.role(id);
-        let Some(order) = self.orders.get(&id).copied() else { return automatic; };
+        let Some(order) = self.orders.get(&id).copied() else {
+            return automatic;
+        };
         let valid = world.players.get(id as usize).is_some_and(|p| {
-            alive(p) && p.frequency == order.frequency && p.ship.flags == 0
+            alive(p)
+                && p.frequency == order.frequency
+                && p.ship.flags == 0
                 && match order.role {
                     Role::Attach(target) => p.attached_to != Some(target),
                     Role::Detach(target) => p.attached_to == Some(target),
                     _ => true,
                 }
-        }) && world.players.get(order.sender as usize).is_some_and(|p| alive(p) && p.frequency == order.frequency)
+        }) && world
+            .players
+            .get(order.sender as usize)
+            .is_some_and(|p| alive(p) && p.frequency == order.frequency)
             && world.tick.wrapping_sub(order.issued) < order.duration;
         if !valid || matches!(automatic, Some(Role::Deposit(_) | Role::AwaitBase)) {
             self.orders.remove(&id);
             return automatic;
         }
-        if matches!(automatic, Some(Role::Defend(home)) if world.players.iter().any(|p| alive(p) && p.frequency != order.frequency && distance(tile(p), home) <= 60)) {
+        if matches!(automatic, Some(Role::Defend(home)) if world.players.iter().any(|p| alive(p) && p.frequency != order.frequency && distance(tile(p), home) <= 60))
+        {
             self.orders.remove(&id);
             return automatic;
         }
@@ -171,7 +234,11 @@ impl Live {
     }
 
     pub fn refresh(&mut self, world: &World, ids: &[u16]) {
-        if self.map.as_ref().is_none_or(|m| !m.shares_tiles(&world.map)) {
+        if self
+            .map
+            .as_ref()
+            .is_none_or(|m| !m.shares_tiles(&world.map))
+        {
             *self = Self::default();
             self.map = Some(world.map.clone());
             let map = world.map.clone();
@@ -201,7 +268,9 @@ impl Live {
             return;
         }
         if self.flags == world.flag_game.flags
-            && self.last_tick.is_some_and(|t| world.tick.wrapping_sub(t) < 50)
+            && self
+                .last_tick
+                .is_some_and(|t| world.tick.wrapping_sub(t) < 50)
         {
             return;
         }
@@ -217,36 +286,51 @@ impl Live {
                 id,
                 tile: tile(p),
                 carrying: p.ship.flags > 0,
-                energy_pct: (i64::from(p.ship.energy) * 100
-                    / i64::from(p.ship.max_energy.max(1)))
-                .clamp(0, 100) as u8,
+                energy_pct: (i64::from(p.ship.energy) * 100 / i64::from(p.ship.max_energy.max(1)))
+                    .clamp(0, 100) as u8,
             });
         }
         for (&freq, bots) in &teams {
-            let owned: Vec<Tile> = self.flags.iter().filter_map(|f| match *f {
-                FlagState::OnMap { x, y, owner: Some(owner) } if owner == freq => Some((x, y)),
-                _ => None,
-            }).collect();
+            let owned: Vec<Tile> = self
+                .flags
+                .iter()
+                .filter_map(|f| match *f {
+                    FlagState::OnMap {
+                        x,
+                        y,
+                        owner: Some(owner),
+                    } if owner == freq => Some((x, y)),
+                    _ => None,
+                })
+                .collect();
             if !self.homes.contains_key(&freq) {
                 let center = owned.first().copied().unwrap_or(bots[0].tile);
-                let radius = bots.iter().map(|b| {
-                    world.ships[world.players[b.id as usize].kind.index()].radius_pixels()
-                }).max().unwrap_or(14);
+                let radius = bots
+                    .iter()
+                    .map(|b| world.ships[world.players[b.id as usize].kind.index()].radius_pixels())
+                    .max()
+                    .unwrap_or(14);
                 let mut open = world.map.clone();
                 open.doors_closed = 0;
-                let candidate = self.candidates.iter().filter_map(|b| {
-                    let at = (i64::from(b.room.0), i64::from(b.room.1));
-                    if self.homes.values().any(|&h| distance(h, at) < 48)
-                        || !sim::spawn::can_fit(&open, b.room.0, b.room.1, radius)
-                        || self.flags.iter().any(|f| matches!(*f,
+                let candidate = self
+                    .candidates
+                    .iter()
+                    .filter_map(|b| {
+                        let at = (i64::from(b.room.0), i64::from(b.room.1));
+                        if self.homes.values().any(|&h| distance(h, at) < 48)
+                            || !sim::spawn::can_fit(&open, b.room.0, b.room.1, radius)
+                            || self.flags.iter().any(|f| {
+                                matches!(*f,
                             FlagState::OnMap { x, y, owner: Some(other) }
-                            if other != freq && distance((x,y), at) < 48))
-                    {
-                        None
-                    } else {
-                        Some(at)
-                    }
-                }).min_by_key(|&at| distance(at, center));
+                            if other != freq && distance((x,y), at) < 48)
+                            })
+                        {
+                            None
+                        } else {
+                            Some(at)
+                        }
+                    })
+                    .min_by_key(|&at| distance(at, center));
                 if let Some(at) = candidate {
                     self.homes.insert(freq, at);
                 }
@@ -263,9 +347,12 @@ impl Live {
                     if near && !ids.contains(&p.id) && p.ship.flags == 0 {
                         humans_defending += 1;
                     }
-                    if p.ship.flags > 0 && world.players.iter().any(|e| {
-                        alive(e) && e.frequency != freq && distance(tile(e), at) <= 40
-                    }) {
+                    if p.ship.flags > 0
+                        && world
+                            .players
+                            .iter()
+                            .any(|e| alive(e) && e.frequency != freq && distance(tile(e), at) <= 40)
+                    {
                         threatened_carriers.push((p.id, at));
                     }
                 } else {
@@ -278,7 +365,11 @@ impl Live {
                 }
             }
             let objectives = crate::warzone::objectives(&self.flags, freq, |id| {
-                world.players.get(id as usize).filter(|p| alive(p)).map(|p| p.frequency)
+                world
+                    .players
+                    .get(id as usize)
+                    .filter(|p| alive(p))
+                    .map(|p| p.frequency)
             });
             let snapshot = Snapshot {
                 bots,
