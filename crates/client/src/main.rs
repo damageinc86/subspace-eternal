@@ -1848,6 +1848,13 @@ async fn main() {
         }
         freeze_log.stage("sound_events", game.tick);
         play_sounds(&mut game, &sounds);
+        let frequency = game.world.players[game.me as usize].frequency;
+        for (freq, id, text) in std::mem::take(&mut game.bots.warzone_chat) {
+            if freq == frequency {
+                let name = game.bots.name_of(id).unwrap_or("Bot");
+                chat.add(chat::Kind::Team, name, &text);
+            }
+        }
         // ?kill: kill messages in the chat.
         if session.kill_messages {
             kill_messages(&game, &mut chat);
