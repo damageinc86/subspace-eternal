@@ -88,7 +88,9 @@ impl Page {
     /// Whether bots with behaviour `b` belong on this page.
     pub fn holds(self, b: Behaviour) -> bool {
         match self {
-            Page::Bots => b.zero_start().is_none() && !is_base_duel(b) && b != Behaviour::WarzoneFlagging,
+            Page::Bots => {
+                b.zero_start().is_none() && !is_base_duel(b) && b != Behaviour::WarzoneFlagging
+            }
             Page::Warzone => b == Behaviour::WarzoneFlagging,
             Page::BaseDuel => is_base_duel(b),
             Page::Basing => b.is_zero_basing(),
@@ -926,7 +928,10 @@ impl ZoneAdmin {
                     skill: Skill::Normal,
                     behaviour: Behaviour::WarzoneFlagging,
                 });
-                self.status = Some(format!("{} added: Warzone flagger.", lineup.bots[i].spec.name));
+                self.status = Some(format!(
+                    "{} added: Warzone flagger.",
+                    lineup.bots[i].spec.name
+                ));
             }
             (Page::BaseDuel, 2) => {
                 let i = lineup.add(BotSpec {
