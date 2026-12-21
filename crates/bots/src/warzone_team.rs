@@ -61,7 +61,12 @@ fn assign(
     let next = bots
         .iter()
         .filter(|p| !used.contains(&p.id))
-        .min_by_key(|p| (distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2, p.id));
+        .min_by_key(|p| {
+            (
+                distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2,
+                p.id,
+            )
+        });
     if let Some(p) = next {
         used.insert(p.id);
         out.push(Assignment { pilot: p.id, role });
@@ -117,10 +122,14 @@ pub fn plan(s: &Snapshot<'_>) -> Vec<Assignment> {
     // Multiple attackers may converge on a single enemy flag objective.
     // V1 chooses the nearest enemy objective to home; actual attack staging
     // and pressure/failure feedback belong to the execution layer.
-    let enemy = s.objectives.iter().filter_map(|o| match *o {
-        FlagObjective::Recover { flag, tile } => Some((flag, tile)),
-        _ => None,
-    }).min_by_key(|&(flag, tile)| (s.home.map_or(0, |h| distance(h, tile)), flag));
+    let enemy = s
+        .objectives
+        .iter()
+        .filter_map(|o| match *o {
+            FlagObjective::Recover { flag, tile } => Some((flag, tile)),
+            _ => None,
+        })
+        .min_by_key(|&(flag, tile)| (s.home.map_or(0, |h| distance(h, tile)), flag));
     for p in s.bots {
         if used.insert(p.id) {
             let role = enemy.map_or_else(
@@ -140,35 +149,73 @@ mod tests {
 
     #[test]
     fn pressure_reserves_defenders_and_never_reassigns_carrier() {
-        let bots: Vec<_> = (0..6).map(|id| Pilot {
-            id, tile: (i64::from(id), 0), carrying: id == 0, energy_pct: 100,
-        }).collect();
+        let bots: Vec<_> = (0..6)
+            .map(|id| Pilot {
+                id,
+                tile: (i64::from(id), 0),
+                carrying: id == 0,
+                energy_pct: 100,
+            })
+            .collect();
         let mut s = Snapshot {
-            bots: &bots, home: Some((0, 0)), secured_flags: 2,
-            enemies_near_home: 0, humans_defending: 0,
-            threatened_carriers: &[], objectives: &[FlagObjective::Recover { flag: 3, tile: (100, 0) }],
+            bots: &bots,
+            home: Some((0, 0)),
+            secured_flags: 2,
+            enemies_near_home: 0,
+            humans_defending: 0,
+            threatened_carriers: &[],
+            objectives: &[FlagObjective::Recover {
+                flag: 3,
+                tile: (100, 0),
+            }],
             enemy_carriers: &[],
         };
         let low = plan(&s);
         s.enemies_near_home = 3;
         let high = plan(&s);
-        let defenders = |a: &[Assignment]| a.iter().filter(|a| matches!(a.role, Role::Defend(_))).count();
+        let defenders = |a: &[Assignment]| {
+            a.iter()
+                .filter(|a| matches!(a.role, Role::Defend(_)))
+                .count()
+        };
         assert!(defenders(&high) > defenders(&low));
         assert_eq!(high[0].role, Role::Deposit((0, 0)));
         assert_eq!(high.len(), bots.len());
-        assert_eq!(high.iter().filter(|a| matches!(a.role, Role::Attack(..))).count(), 1);
+        assert_eq!(
+            high.iter()
+                .filter(|a| matches!(a.role, Role::Attack(..)))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn neutral_flags_are_not_double_assigned() {
         let bots = [
-            Pilot { id: 1, tile: (0, 0), carrying: false, energy_pct: 100 },
-            Pilot { id: 2, tile: (100, 0), carrying: false, energy_pct: 100 },
+            Pilot {
+                id: 1,
+                tile: (0, 0),
+                carrying: false,
+                energy_pct: 100,
+            },
+            Pilot {
+                id: 2,
+                tile: (100, 0),
+                carrying: false,
+                energy_pct: 100,
+            },
         ];
         let s = Snapshot {
-            bots: &bots, home: None, secured_flags: 0, enemies_near_home: 0,
-            humans_defending: 0, threatened_carriers: &[],
-            objectives: &[FlagObjective::Collect { flag: 0, tile: (1, 0) }],
+            bots: &bots,
+            home: None,
+            secured_flags: 0,
+            enemies_near_home: 0,
+            humans_defending: 0,
+            threatened_carriers: &[],
+            objectives: &[FlagObjective::Collect {
+                flag: 0,
+                tile: (1, 0),
+            }],
             enemy_carriers: &[],
         };
         assert_eq!(plan(&s)[0].role, Role::Collect(0, (1, 0)));
