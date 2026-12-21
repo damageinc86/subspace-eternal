@@ -269,10 +269,20 @@ impl Runner {
         for event in &world.events {
             let (id, text) = match *event {
                 Event::FlagTaken { player, .. } => (player, "I have the flag.".to_owned()),
-                Event::FlagsDropped { player, count } => (player, format!("Dropped {count} flags.")),
+                Event::FlagsDropped { player, count } => {
+                    (player, format!("Dropped {count} flags."))
+                }
                 Event::Killed { player, .. } => (player, "I'm dead.".to_owned()),
-                Event::Attached { player, carrier } => (player, format!("Attached to {}.", self.name_of(carrier).unwrap_or("teammate"))),
-                Event::Detached { player } => (player, "Detached. Reassessing assignment.".to_owned()),
+                Event::Attached { player, carrier } => (
+                    player,
+                    format!(
+                        "Attached to {}.",
+                        self.name_of(carrier).unwrap_or("teammate")
+                    ),
+                ),
+                Event::Detached { player } => {
+                    (player, "Detached. Reassessing assignment.".to_owned())
+                }
                 Event::AttachRefused { player, reason } => (player, reason.message().to_owned()),
                 _ => continue,
             };
