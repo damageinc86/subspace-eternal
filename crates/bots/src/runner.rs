@@ -261,15 +261,21 @@ impl Runner {
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
         let mut out = Vec::new();
         if let Some(live) = &mut self.warzone {
-            let ids: Vec<u16> = self.brains.iter().enumerate().filter_map(|(id, b)| {
-                b.as_ref().map(|_| id as u16)
-            }).collect();
+            let ids: Vec<u16> = self
+                .brains
+                .iter()
+                .enumerate()
+                .filter_map(|(id, b)| b.as_ref().map(|_| id as u16))
+                .collect();
             live.refresh(world, &ids);
         }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
-                let role = self.warzone.as_mut().and_then(|live| live.effective_role(world, id as u16));
+                let role = self
+                    .warzone
+                    .as_mut()
+                    .and_then(|live| live.effective_role(world, id as u16));
                 let input = if self.warzone.is_some() {
                     b.think_warzone(world, id as u16, &mut self.cache, role)
                 } else {
@@ -347,13 +353,28 @@ impl Runner {
                         }
                     }
                 }
-                let friendly: Vec<_> = friendly.iter().map(|(id, name)| (*id, name.as_str())).collect();
-                let enemies: Vec<_> = enemies.iter().map(|(id, name)| (*id, name.as_str())).collect();
+                let friendly: Vec<_> = friendly
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str()))
+                    .collect();
+                let enemies: Vec<_> = enemies
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str()))
+                    .collect();
                 if let Some(live) = &mut self.warzone {
-                    return live.command(world, sender, &friendly, &enemies, text)
-                        .into_iter().map(|(id, text)| (id, crate::brain::Reply::Private {
-                            to: sender_name.to_owned(), text,
-                        })).collect();
+                    return live
+                        .command(world, sender, &friendly, &enemies, text)
+                        .into_iter()
+                        .map(|(id, text)| {
+                            (
+                                id,
+                                crate::brain::Reply::Private {
+                                    to: sender_name.to_owned(),
+                                    text,
+                                },
+                            )
+                        })
+                        .collect();
                 }
             }
             return out;
