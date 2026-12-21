@@ -84,11 +84,20 @@ pub fn scan(map: &TileMap) -> Vec<BaseCandidate> {
                 && neighbors(i).all(|j| clearance[j] <= clearance[i])
         })
         .collect();
-    peaks.sort_unstable_by_key(|&i| (std::cmp::Reverse(depth[i]), std::cmp::Reverse(clearance[i]), i));
+    peaks.sort_unstable_by_key(|&i| {
+        (
+            std::cmp::Reverse(depth[i]),
+            std::cmp::Reverse(clearance[i]),
+            i,
+        )
+    });
     let mut result: Vec<BaseCandidate> = Vec::new();
     for i in peaks {
         let room = tile(i);
-        if result.iter().any(|b| b.room.0.abs_diff(room.0).max(b.room.1.abs_diff(room.1)) < 48) {
+        if result
+            .iter()
+            .any(|b| b.room.0.abs_diff(room.0).max(b.room.1.abs_diff(room.1)) < 48)
+        {
             continue;
         }
         let mut at = i;
