@@ -31,6 +31,7 @@ pub struct Runner {
     /// Base Duel bots given their attach bounty this life (by id).
     prized: Vec<bool>,
     warzone: Option<crate::warzone_live::Live>,
+    pub warzone_chat: Vec<(u16, u16, String)>,
 }
 
 impl Runner {
@@ -47,6 +48,7 @@ impl Runner {
             events: Vec::new(),
             prized: Vec::new(),
             warzone: None,
+            warzone_chat: Vec::new(),
         }
     }
 
@@ -254,6 +256,34 @@ impl Runner {
             self.warzone.get_or_insert_with(Default::default);
         } else {
             self.warzone = None;
+            self.warzone_chat.clear();
+        }
+    }
+
+    /// Broadcast confirmed simulation events to the bot's own frequency.
+    pub fn warzone_events(&mut self, world: &World) {
+        use sim::world::Event;
+        if self.warzone.is_none() {
+            return;
+        }
+        for event in &world.events {
+            let (id, text) = match *event {
+                Event::FlagTaken { player, .. } => (player, "I have the flag.".to_owned()),
+                Event::FlagsDropped { player, count } => (player, format!("Dropped {count} flags.")),
+                Event::Killed { player, .. } => (player, "I'm dead.".to_owned()),
+                Event::Attached { player, carrier } => (player, format!("Attached to {}.", self.name_of(carrier).unwrap_or("teammate"))),
+                Event::Detached { player } => (player, "Detached. Reassessing assignment.".to_owned()),
+                Event::AttachRefused { player, reason } => (player, reason.message().to_owned()),
+                _ => continue,
+            };
+            if self.brain(id).is_none() {
+                continue;
+            }
+            if let Some(p) = world.players.get(id as usize) {
+                if self.warzone_chat.len() < 128 {
+                    self.warzone_chat.push((p.frequency, id, text));
+                }
+            }
         }
     }
 
