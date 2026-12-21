@@ -20,6 +20,7 @@ pub struct Live {
     flags: Vec<FlagState>,
     orders: BTreeMap<u16, Manual>,
     pushes: BTreeMap<u16, (usize, u32, bool)>,
+    reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +90,12 @@ impl Live {
                 }
                 return vec![(reply_id, "No scanned flagroom in that square.".into())];
             }
-            Ok(_) => return Vec::new(),
+            Ok(Some(Message::Report(report))) => {
+                self.reports.insert((freq, sender), (world.tick, report));
+                self.last_tick = None;
+                return Vec::new();
+            }
+            Ok(None) => return Vec::new(),
             Err(e) => return vec![(reply_id, format!("Order rejected: {e:?}"))],
         };
         let mut eligible: Vec<_> = friendly
@@ -229,6 +235,7 @@ impl Live {
     }
 
     pub fn forget(&mut self, id: u16) {
+        self.reports.retain(|&(_, sender), _| sender != id);
         self.orders.remove(&id);
         self.orders.retain(|_, o| o.sender != id);
         self.roles.remove(&id);
@@ -264,6 +271,7 @@ impl Live {
             self.homes.clear();
             self.orders.clear();
             self.pushes.clear();
+            self.reports.clear();
             self.roles.clear();
             self.flags.clear();
             self.last_tick = None;
@@ -277,6 +285,10 @@ impl Live {
             return;
         }
         self.last_tick = Some(world.tick);
+        self.reports.retain(|&(freq, id), (tick, _)| {
+            world.tick.wrapping_sub(*tick) < 1500
+                && world.players.get(id as usize).is_some_and(|p| alive(p) && p.frequency == freq)
+        });
         self.flags.clone_from(&world.flag_game.flags);
         self.roles.clear();
         let mut teams: BTreeMap<u16, Vec<Pilot>> = BTreeMap::new();
@@ -364,6 +376,15 @@ impl Live {
                     if p.ship.flags > 0 {
                         enemy_carriers.push((p.id, at));
                     }
+                }
+            }
+            // Reports can raise caution, but cannot erase actual enemies
+            // or invent flags. Count at most one extra threat per team.
+            if let Some(home) = home {
+                if self.reports.iter().any(|(&(f, _), (_, report))| {
+                    f == freq && matches!(report, crate::warzone::Report::Enemy(grid) if distance(grid.center(), home) <= 60)
+                }) {
+                    enemies_near_home = enemies_near_home.max(1);
                 }
             }
             let objectives = crate::warzone::objectives(&self.flags, freq, |id| {
