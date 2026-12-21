@@ -58,6 +58,78 @@ impl Brain {
         }
     }
 
+    /// Warzone objectives use the ordinary movement and weapon nodes, not
+    /// the Base Duel or Trench Wars role-specific trees.
+    pub fn think_warzone(
+        &mut self,
+        world: &World,
+        me: u16,
+        cache: &mut MapCache,
+        role: Option<crate::warzone_team::Role>,
+    ) -> Input {
+        use crate::nodes;
+        use crate::warzone_team::Role;
+        use sim::UNITS_PER_TILE;
+        let Some(p) = world.players.get(me as usize) else {
+            return Input::NONE;
+        };
+        if p.left || !p.in_game || p.spectating || p.is_dead() {
+            self.bb.was_alive = false;
+            return Input::NONE;
+        }
+        if !self.bb.was_alive {
+            self.bb = Blackboard::default();
+            self.bb.was_alive = true;
+        }
+        if let Some(m) = Me::read(world, me) {
+            self.bb.mover.observe(world, &m);
+        }
+        for timer in &mut self.bb.timers {
+            *timer = timer.saturating_sub(1);
+        }
+        self.bb.wish = Wish::default();
+        let mut c = Ctx {
+            world,
+            me,
+            bb: &mut self.bb,
+            rng: &mut self.rng,
+            skill: self.skill,
+            cache,
+        };
+        let position = (p.ship.x, p.ship.y);
+        let at_tile = |(x, y): (i64, i64)| {
+            (x * UNITS_PER_TILE + UNITS_PER_TILE / 2, y * UNITS_PER_TILE + UNITS_PER_TILE / 2)
+        };
+        let target = match role {
+            Some(Role::Deposit(t) | Role::Defend(t) | Role::Collect(_, t) | Role::Attack(_, t)) => Some(at_tile(t)),
+            Some(Role::Intercept(id) | Role::Escort(id)) => world.players.get(id as usize)
+                .filter(|other| !other.left && other.in_game && !other.spectating && !other.is_dead())
+                .map(|other| (other.ship.x, other.ship.y)),
+            _ => None,
+        };
+        if let Some(goal) = target {
+            let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
+            let hold = matches!(role, Some(Role::Deposit(_) | Role::Defend(_)));
+            if hold && near <= 2 * UNITS_PER_TILE {
+                c.bb.goal = Some(goal);
+                c.bb.wish.arrive = Some(goal);
+            } else {
+                nodes::path_to(&mut c, goal);
+            }
+        }
+        // Never chase a local combat target away from the assigned objective.
+        if nodes::pick_nearest_enemy(&mut c) == crate::tree::Status::Success {
+            nodes::compute_aim(&mut c);
+            if c.bb.wish.arrive.is_none() {
+                nodes::face_aim(&mut c);
+            }
+            nodes::fire_bullet_if_hits(&mut c);
+            nodes::fire_bomb_if_hits(&mut c);
+        }
+        let me_now = Me::read(world, me);
+        steer(&p.ship, me_now.as_ref(), &self.bb.wish)
+    }
+
     /// Decide this tick's keys for player `me`. Nothing while the ship is
     /// dead, gone or not on the map.
     pub fn think(&mut self, world: &World, me: u16, cache: &mut MapCache) -> Input {
