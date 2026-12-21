@@ -44,6 +44,11 @@ Treat reports as timestamped observations or base nominations, not authority to 
 
 Support `rogue, hold e5`, `rogue hold e5`, `@rogue hold e5`, and `hold e5, rogue`. Resolve callsigns against the current friendly roster. Without an address, the team coordinator assigns an appropriate number of available bots; `report in` requests all addressed bots. `rogue nice shot` is conversation. The target in `focus rogue` is an enemy, not the addressed friendly recipient. Reject ambiguous callsigns. Radar squares include `e5`, `c12`, `aa3` only when supported by the current map.
 
+
+### Three-character callsign shorthand
+
+In every addressing form, accept a case-insensitive exact full callsign first, otherwise a prefix of exactly three characters that uniquely identifies a pilot on the current friendly roster. Examples: `rog, hold e5`, `rog hold e5`, `@rog hold e5`, `hold e5, rog`. Do not execute an ambiguous or unknown addressed order or fall back to a team-wide order; reply with clarification when an order is recognized. Ordinary conversation such as `rog nice shot` remains conversation. Resolve identities at command receipt to stable pilot IDs, not mutable prefixes. Apply the same exact-name-first and unique three-character resolution to `focus rog` against the enemy roster separately (proposed extension). Test case variants, exact three-character full names, shared prefixes, all address forms, unknown prefixes, roster changes and ordinary conversation.
+
 ## Execution and acknowledgment
 
 Keep flag carriers on deposit duty and preserve minimum defensive coverage during imminent attacks. Explain deferred/refused orders in team chat. Use the existing attachment eligibility and navigation systems; do not report success until the action is confirmed. Distinguish immediate help from persistent cover. Cancel or reassess assignments on death, team change, round reset, target loss, or superseding valid order. Rate-limit replies and coalesce team acknowledgments except for report in. Proposed additional commands from initial design (defend, attack, regroup, help, status, cancel) may be aliases or extensions after conflict checks.
