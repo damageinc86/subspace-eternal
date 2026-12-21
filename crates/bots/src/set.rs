@@ -271,6 +271,7 @@ fn bot(name: &str, ship: ShipKind, freq: Freq, skill: Skill, behaviour: Behaviou
 /// The built-in Base Duel set's name (owner, 2026-12-16): its own entry in
 /// the Bot set editor and on Zone Admin's Base Duel bots page.
 pub const BASE_DUEL_SET: &str = "Base Duel bots";
+pub const WARZONE_SET: &str = "Warzone Flagging (16)";
 
 pub fn builtin_sets() -> Vec<BotSet> {
     use Behaviour::{BaseShark, BaseSpider, BaseTerrier, Duelist, PubFighter, Turret};
@@ -354,6 +355,21 @@ pub fn builtin_sets() -> Vec<BotSet> {
                     } else {
                         bot(n, Spider, Fixed(team), Normal, Behaviour::BaseDuelRusher)
                     }
+                })
+            })
+            .collect(),
+        },
+        BotSet {
+            name: WARZONE_SET.into(),
+            bots: [
+                (0, ["Rogue", "Viper", "Raptor", "Atlas", "Blitz", "Cobra", "Drift", "Falcon"]),
+                (1, ["Ghost", "Hawk", "Jinx", "Kraken", "Lancer", "Mantis", "Nova", "Onyx"]),
+            ]
+            .into_iter()
+            .flat_map(|(team, names)| {
+                let ships = [Warbird, Javelin, Spider, Terrier, Warbird, Lancaster, Shark, Spider];
+                names.into_iter().zip(ships).map(move |(name, ship)| {
+                    bot(name, ship, Fixed(team), Normal, Behaviour::WarzoneFlagging)
                 })
             })
             .collect(),
@@ -495,7 +511,8 @@ mod tests {
                 "1v1 duelist",
                 "Target practice",
                 "TW base (16)",
-                "Base Duel bots"
+                "Base Duel bots",
+                WARZONE_SET
             ]
         );
         for set in &sets {
