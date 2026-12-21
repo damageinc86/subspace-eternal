@@ -362,12 +362,24 @@ pub fn builtin_sets() -> Vec<BotSet> {
         BotSet {
             name: WARZONE_SET.into(),
             bots: [
-                (0, ["Rogue", "Viper", "Raptor", "Atlas", "Blitz", "Cobra", "Drift", "Falcon"]),
-                (1, ["Ghost", "Hawk", "Jinx", "Kraken", "Lancer", "Mantis", "Nova", "Onyx"]),
+                (
+                    0,
+                    [
+                        "Rogue", "Viper", "Raptor", "Atlas", "Blitz", "Cobra", "Drift", "Falcon",
+                    ],
+                ),
+                (
+                    1,
+                    [
+                        "Ghost", "Hawk", "Jinx", "Kraken", "Lancer", "Mantis", "Nova", "Onyx",
+                    ],
+                ),
             ]
             .into_iter()
             .flat_map(|(team, names)| {
-                let ships = [Warbird, Javelin, Spider, Terrier, Warbird, Lancaster, Shark, Spider];
+                let ships = [
+                    Warbird, Javelin, Spider, Terrier, Warbird, Lancaster, Shark, Spider,
+                ];
                 names.into_iter().zip(ships).map(move |(name, ship)| {
                     bot(name, ship, Fixed(team), Normal, Behaviour::WarzoneFlagging)
                 })
