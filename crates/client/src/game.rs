@@ -431,7 +431,8 @@ impl Game {
                     playing,
                 }
             }));
-        self.bots.set_warzone(matches!(self.mode_info.kind, modes::ModeKind::Warzone));
+        self.bots
+            .set_warzone(matches!(self.mode_info.kind, modes::ModeKind::Warzone));
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
