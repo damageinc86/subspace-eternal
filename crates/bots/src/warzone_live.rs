@@ -19,6 +19,7 @@ pub struct Live {
     last_tick: Option<u32>,
     flags: Vec<FlagState>,
     orders: BTreeMap<u16, Manual>,
+    pushes: BTreeMap<u16, (usize, u32, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -262,6 +263,7 @@ impl Live {
         if world.flag_game.flags.is_empty() {
             self.homes.clear();
             self.orders.clear();
+            self.pushes.clear();
             self.roles.clear();
             self.flags.clear();
             self.last_tick = None;
@@ -381,7 +383,66 @@ impl Live {
                 objectives: &objectives,
                 enemy_carriers: &enemy_carriers,
             };
-            for a in plan(&snapshot) {
+            let mut assignments = plan(&snapshot);
+            let attackers: Vec<_> = assignments
+                .iter()
+                .filter_map(|a| match a.role {
+                    Role::Attack(flag, at) => Some((a.pilot, flag, at)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(&(_, flag, at)) = attackers.first() {
+                let entrance = self.candidates.iter().min_by_key(|b| {
+                    distance((i64::from(b.room.0), i64::from(b.room.1)), at)
+                }).filter(|b| {
+                    distance((i64::from(b.room.0), i64::from(b.room.1)), at) <= 40
+                }).map(|b| (i64::from(b.entrance.0), i64::from(b.entrance.1)));
+                if let Some(entrance) = entrance {
+                    let stage = self.pushes.entry(freq).or_insert((flag, world.tick, false));
+                    if stage.0 != flag {
+                        *stage = (flag, world.tick, false);
+                    }
+                    let ready = attackers.iter().filter(|&&(id, _, _)| {
+                        distance(tile(&world.players[id as usize]), entrance) <= 12
+                    }).count();
+                    if ready == attackers.len() || world.tick.wrapping_sub(stage.1) >= 1500 {
+                        stage.2 = true;
+                    }
+                    if !stage.2 && attackers.len() > 1 {
+                        for a in &mut assignments {
+                            if matches!(a.role, Role::Attack(_, _)) {
+                                a.role = Role::Stage(entrance);
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.pushes.remove(&freq);
+            }
+            // Keep one defender in the room; additional defenders can screen
+            // its narrow approach, provided the selected ship fits there.
+            if let Some(home) = home {
+                if let Some(base) = self.candidates.iter().find(|b| {
+                    (i64::from(b.room.0), i64::from(b.room.1)) == home
+                }) {
+                    let mut kept_room = false;
+                    for a in &mut assignments {
+                        if a.role != Role::Defend(home) {
+                            continue;
+                        }
+                        if !kept_room {
+                            kept_room = true;
+                            continue;
+                        }
+                        let p = &world.players[a.pilot as usize];
+                        let radius = world.ships[p.kind.index()].radius_pixels();
+                        if sim::spawn::can_fit(&world.map, base.entrance.0, base.entrance.1, radius) {
+                            a.role = Role::Defend((i64::from(base.entrance.0), i64::from(base.entrance.1)));
+                        }
+                    }
+                }
+            }
+            for a in assignments {
                 self.roles.insert(a.pilot, a.role);
             }
         }
