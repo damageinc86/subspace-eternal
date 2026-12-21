@@ -97,33 +97,54 @@ impl Brain {
             cache,
         };
         if let Some(Role::Attach(target)) = role {
-            if p.attached_to.is_none() && world.turrets_of(me).is_empty()
+            if p.attached_to.is_none()
+                && world.turrets_of(me).is_empty()
                 && world.players.get(target as usize).is_some_and(|q| {
-                    q.in_game && !q.left && !q.spectating && !q.is_dead()
-                        && q.frequency == p.frequency && q.attached_to.is_none()
-                        && world.turrets_of(target).len() < world.ships[q.kind.index()].weapons.turret_limit as usize
+                    q.in_game
+                        && !q.left
+                        && !q.spectating
+                        && !q.is_dead()
+                        && q.frequency == p.frequency
+                        && q.attached_to.is_none()
+                        && world.turrets_of(target).len()
+                            < world.ships[q.kind.index()].weapons.turret_limit as usize
                 })
                 && p.ship.energy >= p.ship.max_energy
                 && p.ship.bounty >= world.ships[p.kind.index()].weapons.attach_bounty
                 && world.tick % 50 == u32::from(me) % 50
             {
-                return Input { attach: Some(target), ..Input::NONE };
+                return Input {
+                    attach: Some(target),
+                    ..Input::NONE
+                };
             }
             return Input::NONE;
         }
         if let Some(Role::Detach(target)) = role {
             if p.attached_to == Some(target) {
-                return Input { attach: Some(target), ..Input::NONE };
+                return Input {
+                    attach: Some(target),
+                    ..Input::NONE
+                };
             }
         }
         let position = (p.ship.x, p.ship.y);
         let at_tile = |(x, y): (i64, i64)| {
-            (x * UNITS_PER_TILE + UNITS_PER_TILE / 2, y * UNITS_PER_TILE + UNITS_PER_TILE / 2)
+            (
+                x * UNITS_PER_TILE + UNITS_PER_TILE / 2,
+                y * UNITS_PER_TILE + UNITS_PER_TILE / 2,
+            )
         };
         let target = match role {
-            Some(Role::Deposit(t) | Role::Defend(t) | Role::Collect(_, t) | Role::Attack(_, t)) => Some(at_tile(t)),
-            Some(Role::Intercept(id) | Role::Escort(id)) => world.players.get(id as usize)
-                .filter(|other| !other.left && other.in_game && !other.spectating && !other.is_dead())
+            Some(Role::Deposit(t) | Role::Defend(t) | Role::Collect(_, t) | Role::Attack(_, t)) => {
+                Some(at_tile(t))
+            }
+            Some(Role::Intercept(id) | Role::Escort(id)) => world
+                .players
+                .get(id as usize)
+                .filter(|other| {
+                    !other.left && other.in_game && !other.spectating && !other.is_dead()
+                })
                 .map(|other| (other.ship.x, other.ship.y)),
             _ => None,
         };
