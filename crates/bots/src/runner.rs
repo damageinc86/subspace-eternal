@@ -5,6 +5,7 @@
 //! arena manager would: players enter, change ship and leave. Bots fly
 //! through [`Brain::think`], which only reads the world.
 
+use crate::behaviours::Behaviour;
 use crate::brain::{Brain, MapCache};
 use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
@@ -286,7 +287,7 @@ impl Runner {
                 Event::AttachRefused { player, reason } => (player, reason.message().to_owned()),
                 _ => continue,
             };
-            if self.brain(id).is_none() {
+            if !self.is_warzone_bot(id) {
                 continue;
             }
             if let Some(p) = world.players.get(id as usize) {
@@ -305,7 +306,11 @@ impl Runner {
                 .brains
                 .iter()
                 .enumerate()
-                .filter_map(|(id, b)| b.as_ref().map(|_| id as u16))
+                .filter_map(|(id, b)| {
+                    b.as_ref()
+                        .filter(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
+                        .map(|_| id as u16)
+                })
                 .collect();
             live.refresh(world, &ids);
         }
@@ -316,7 +321,9 @@ impl Runner {
                     .warzone
                     .as_mut()
                     .and_then(|live| live.effective_role(world, id as u16));
-                let input = if self.warzone.is_some() {
+                let input = if self.warzone.is_some()
+                    && b.behaviour == Some(Behaviour::WarzoneFlagging)
+                {
                     b.think_warzone(world, id as u16, &mut self.cache, role)
                 } else {
                     b.think(world, id as u16, &mut self.cache)
@@ -387,7 +394,9 @@ impl Runner {
                     }
                     if let Some(name) = self.name_of(p.id) {
                         if Some(p.frequency) == sender_freq {
-                            friendly.push((p.id, name.to_owned()));
+                            if self.is_warzone_bot(p.id) {
+                                friendly.push((p.id, name.to_owned()));
+                            }
                         } else {
                             enemies.push((p.id, name.to_owned()));
                         }
@@ -488,6 +497,11 @@ impl Runner {
     /// The brain driving player `id`, if a bot (for diagnostics).
     pub fn brain(&self, id: u16) -> Option<&Brain> {
         self.brains.get(id as usize).and_then(|b| b.as_ref())
+    }
+
+    fn is_warzone_bot(&self, id: u16) -> bool {
+        self.brain(id)
+            .is_some_and(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
     }
 
     pub fn name_of(&self, id: u16) -> Option<&str> {
