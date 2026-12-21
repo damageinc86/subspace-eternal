@@ -287,7 +287,10 @@ impl Live {
         self.last_tick = Some(world.tick);
         self.reports.retain(|&(freq, id), (tick, _)| {
             world.tick.wrapping_sub(*tick) < 1500
-                && world.players.get(id as usize).is_some_and(|p| alive(p) && p.frequency == freq)
+                && world
+                    .players
+                    .get(id as usize)
+                    .is_some_and(|p| alive(p) && p.frequency == freq)
         });
         self.flags.clone_from(&world.flag_game.flags);
         self.roles.clear();
