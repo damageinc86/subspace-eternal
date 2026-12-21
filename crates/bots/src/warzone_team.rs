@@ -22,6 +22,8 @@ pub enum Role {
     Attack(usize, Tile),
     Intercept(u16),
     Escort(u16),
+    Attach(u16),
+    Detach(u16),
     Reserve,
 }
 
