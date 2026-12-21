@@ -63,6 +63,9 @@ impl Runner {
         if let Some(name) = self.name_of(id) {
             self.events.push(format!("{name} leaves"));
         }
+        if let Some(live) = &mut self.warzone {
+            live.forget(id);
+        }
         world.remove_player(id);
         *self.brain_mut(id) = None;
         for b in self.brains.iter_mut().flatten() {
@@ -266,7 +269,7 @@ impl Runner {
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
-                let role = self.warzone.as_ref().and_then(|live| live.role(id as u16));
+                let role = self.warzone.as_mut().and_then(|live| live.effective_role(world, id as u16));
                 let input = if self.warzone.is_some() {
                     b.think_warzone(world, id as u16, &mut self.cache, role)
                 } else {
@@ -328,6 +331,33 @@ impl Runner {
         let sender_freq = sender
             .and_then(|s| world.players.get(s as usize))
             .map(|p| p.frequency);
+        if self.warzone.is_some() && chat == ChatType::Team {
+            if let Some(sender) = sender.filter(|&id| self.brain(id).is_none()) {
+                let mut friendly = Vec::new();
+                let mut enemies = Vec::new();
+                for p in &world.players {
+                    if p.left || p.spectating {
+                        continue;
+                    }
+                    if let Some(name) = self.name_of(p.id) {
+                        if Some(p.frequency) == sender_freq {
+                            friendly.push((p.id, name.to_owned()));
+                        } else {
+                            enemies.push((p.id, name.to_owned()));
+                        }
+                    }
+                }
+                let friendly: Vec<_> = friendly.iter().map(|(id, name)| (*id, name.as_str())).collect();
+                let enemies: Vec<_> = enemies.iter().map(|(id, name)| (*id, name.as_str())).collect();
+                if let Some(live) = &mut self.warzone {
+                    return live.command(world, sender, &friendly, &enemies, text)
+                        .into_iter().map(|(id, text)| (id, crate::brain::Reply::Private {
+                            to: sender_name.to_owned(), text,
+                        })).collect();
+                }
+            }
+            return out;
+        }
         // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
         // 2026-12-16). Said publicly it sets every Base Duel bot (one
         // answer); privately, just that bot.
