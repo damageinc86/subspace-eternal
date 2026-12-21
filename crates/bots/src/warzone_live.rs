@@ -392,19 +392,23 @@ impl Live {
                 })
                 .collect();
             if let Some(&(_, flag, at)) = attackers.first() {
-                let entrance = self.candidates.iter().min_by_key(|b| {
-                    distance((i64::from(b.room.0), i64::from(b.room.1)), at)
-                }).filter(|b| {
-                    distance((i64::from(b.room.0), i64::from(b.room.1)), at) <= 40
-                }).map(|b| (i64::from(b.entrance.0), i64::from(b.entrance.1)));
+                let entrance = self
+                    .candidates
+                    .iter()
+                    .min_by_key(|b| distance((i64::from(b.room.0), i64::from(b.room.1)), at))
+                    .filter(|b| distance((i64::from(b.room.0), i64::from(b.room.1)), at) <= 40)
+                    .map(|b| (i64::from(b.entrance.0), i64::from(b.entrance.1)));
                 if let Some(entrance) = entrance {
                     let stage = self.pushes.entry(freq).or_insert((flag, world.tick, false));
                     if stage.0 != flag {
                         *stage = (flag, world.tick, false);
                     }
-                    let ready = attackers.iter().filter(|&&(id, _, _)| {
-                        distance(tile(&world.players[id as usize]), entrance) <= 12
-                    }).count();
+                    let ready = attackers
+                        .iter()
+                        .filter(|&&(id, _, _)| {
+                            distance(tile(&world.players[id as usize]), entrance) <= 12
+                        })
+                        .count();
                     if ready == attackers.len() || world.tick.wrapping_sub(stage.1) >= 1500 {
                         stage.2 = true;
                     }
@@ -422,9 +426,11 @@ impl Live {
             // Keep one defender in the room; additional defenders can screen
             // its narrow approach, provided the selected ship fits there.
             if let Some(home) = home {
-                if let Some(base) = self.candidates.iter().find(|b| {
-                    (i64::from(b.room.0), i64::from(b.room.1)) == home
-                }) {
+                if let Some(base) = self
+                    .candidates
+                    .iter()
+                    .find(|b| (i64::from(b.room.0), i64::from(b.room.1)) == home)
+                {
                     let mut kept_room = false;
                     for a in &mut assignments {
                         if a.role != Role::Defend(home) {
@@ -436,8 +442,12 @@ impl Live {
                         }
                         let p = &world.players[a.pilot as usize];
                         let radius = world.ships[p.kind.index()].radius_pixels();
-                        if sim::spawn::can_fit(&world.map, base.entrance.0, base.entrance.1, radius) {
-                            a.role = Role::Defend((i64::from(base.entrance.0), i64::from(base.entrance.1)));
+                        if sim::spawn::can_fit(&world.map, base.entrance.0, base.entrance.1, radius)
+                        {
+                            a.role = Role::Defend((
+                                i64::from(base.entrance.0),
+                                i64::from(base.entrance.1),
+                            ));
                         }
                     }
                 }
