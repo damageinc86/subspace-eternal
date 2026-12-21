@@ -30,6 +30,7 @@ pub struct Runner {
     pub events: Vec<String>,
     /// Base Duel bots given their attach bounty this life (by id).
     prized: Vec<bool>,
+    warzone: Option<crate::warzone_live::Live>,
 }
 
 impl Runner {
@@ -45,6 +46,7 @@ impl Runner {
             owner: String::new(),
             events: Vec::new(),
             prized: Vec::new(),
+            warzone: None,
         }
     }
 
@@ -243,13 +245,34 @@ impl Runner {
         self.cache.duel = view;
     }
 
+    /// Enable objective-driven bots only for an explicit Warzone arena.
+    pub fn set_warzone(&mut self, enabled: bool) {
+        if enabled {
+            self.warzone.get_or_insert_with(Default::default);
+        } else {
+            self.warzone = None;
+        }
+    }
+
     /// Every bot's keys for this tick, by player id.
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
         let mut out = Vec::new();
+        if let Some(live) = &mut self.warzone {
+            let ids: Vec<u16> = self.brains.iter().enumerate().filter_map(|(id, b)| {
+                b.as_ref().map(|_| id as u16)
+            }).collect();
+            live.refresh(world, &ids);
+        }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
-                out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
+                let role = self.warzone.as_ref().and_then(|live| live.role(id as u16));
+                let input = if self.warzone.is_some() {
+                    b.think_warzone(world, id as u16, &mut self.cache, role)
+                } else {
+                    b.think(world, id as u16, &mut self.cache)
+                };
+                out.push((id as u16, input));
             }
         }
         let lines = std::mem::take(&mut self.cache.events);
