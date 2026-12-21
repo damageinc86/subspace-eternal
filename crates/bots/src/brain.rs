@@ -136,7 +136,7 @@ impl Brain {
             )
         };
         let target = match role {
-            Some(Role::Deposit(t) | Role::Defend(t) | Role::Collect(_, t) | Role::Attack(_, t)) => {
+            Some(Role::Deposit(t) | Role::Defend(t) | Role::Stage(t) | Role::Collect(_, t) | Role::Attack(_, t)) => {
                 Some(at_tile(t))
             }
             Some(Role::Intercept(id) | Role::Escort(id)) => world
@@ -145,12 +145,26 @@ impl Brain {
                 .filter(|other| {
                     !other.left && other.in_game && !other.spectating && !other.is_dead()
                 })
-                .map(|other| (other.ship.x, other.ship.y)),
+                .map(|other| {
+                    let current = (other.ship.x, other.ship.y);
+                    if matches!(role, Some(Role::Intercept(_))) {
+                        let limit = 1024 * UNITS_PER_TILE - 1;
+                        let predicted = (
+                            (current.0 + other.ship.vx * 100).clamp(0, limit),
+                            (current.1 + other.ship.vy * 100).clamp(0, limit),
+                        );
+                        let px = |at: (i64, i64)| (at.0 / sim::UNITS_PER_PIXEL, at.1 / sim::UNITS_PER_PIXEL);
+                        if crate::reach::ship_line_clear(&world.map, px(current), px(predicted), world.ships[p.kind.index()].radius_pixels()) {
+                            return predicted;
+                        }
+                    }
+                    current
+                }),
             _ => None,
         };
         if let Some(goal) = target {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
-            let hold = matches!(role, Some(Role::Deposit(_) | Role::Defend(_)));
+            let hold = matches!(role, Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_)));
             if hold && near <= 2 * UNITS_PER_TILE {
                 c.bb.goal = Some(goal);
                 c.bb.wish.arrive = Some(goal);
@@ -159,6 +173,10 @@ impl Brain {
             }
         }
         // Never chase a local combat target away from the assigned objective.
+        if let Some(Role::Intercept(id)) = role {
+            c.bb.target = Some(id);
+            c.bb.target_seen_tick = world.tick;
+        }
         if nodes::pick_nearest_enemy(&mut c) == crate::tree::Status::Success {
             nodes::compute_aim(&mut c);
             if c.bb.wish.arrive.is_none() {
