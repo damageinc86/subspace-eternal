@@ -449,6 +449,7 @@ impl Game {
         }
         crate::freeze_log::tick_stage(3, tick);
         self.world.step(&inputs);
+        self.bots.warzone_events(&self.world);
         if trace {
             eprintln!("perf tick={tick} mode_begin");
         }
