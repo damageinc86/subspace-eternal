@@ -321,13 +321,12 @@ impl Runner {
                     .warzone
                     .as_mut()
                     .and_then(|live| live.effective_role(world, id as u16));
-                let input = if self.warzone.is_some()
-                    && b.behaviour == Some(Behaviour::WarzoneFlagging)
-                {
-                    b.think_warzone(world, id as u16, &mut self.cache, role)
-                } else {
-                    b.think(world, id as u16, &mut self.cache)
-                };
+                let input =
+                    if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
+                        b.think_warzone(world, id as u16, &mut self.cache, role)
+                    } else {
+                        b.think(world, id as u16, &mut self.cache)
+                    };
                 out.push((id as u16, input));
             }
         }
