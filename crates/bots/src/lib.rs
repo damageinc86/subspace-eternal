@@ -26,4 +26,6 @@ pub mod skill;
 pub mod steer;
 pub mod tree;
 pub mod warzone;
+pub mod warzone_map;
+pub mod warzone_team;
 pub mod zero;
