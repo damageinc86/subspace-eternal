@@ -28,5 +28,6 @@ pub mod tree;
 pub mod warzone;
 pub mod warzone_live;
 pub mod warzone_map;
+pub mod warzone_nav;
 pub mod warzone_team;
 pub mod zero;

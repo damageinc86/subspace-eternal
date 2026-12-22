@@ -26,6 +26,7 @@ pub struct Brain {
     /// A Base Duel bot's own brain, when this is one.
     pub duel: Option<crate::baseduel::brain::BaseDuelBrain>,
     pub skill: Skill,
+    warzone_nav: crate::warzone_nav::Navigator,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -51,6 +52,7 @@ impl Brain {
             behaviour: None,
             zero: None,
             duel: None,
+            warzone_nav: Default::default(),
             skill,
             tree,
             bb: Blackboard::default(),
@@ -78,6 +80,7 @@ impl Brain {
             return Input::NONE;
         }
         if !self.bb.was_alive {
+            self.warzone_nav = Default::default();
             self.bb = Blackboard::default();
             self.bb.was_alive = true;
         }
@@ -174,6 +177,7 @@ impl Brain {
                 }),
             _ => None,
         };
+        let mut interior_keys = None;
         if let Some(goal) = target {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
             let hold = matches!(
@@ -185,7 +189,17 @@ impl Brain {
                 c.bb.goal = Some(goal);
                 eprintln!("Warzone player {me}: new destination {role:?}");
             }
-            if hold && near <= UNITS_PER_TILE / 2 {
+            if matches!(role, Some(Role::Deposit(_))) {
+                interior_keys = self.warzone_nav.travel(
+                    world,
+                    me,
+                    crate::zero::steering::to_tiles(goal.0, goal.1),
+                    &mut c.cache.warzone_nav,
+                );
+                if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
+                    c.cache.events.push(format!("Warzone player {me}: interior route unavailable"));
+                }
+            } else if hold && near <= UNITS_PER_TILE / 2 {
                 c.bb.goal = Some(goal);
                 c.bb.wish.arrive = Some(goal);
             } else {
@@ -210,7 +224,14 @@ impl Brain {
             nodes::fire_bomb_if_hits(&mut c);
         }
         let me_now = Me::read(world, me);
-        steer(&p.ship, me_now.as_ref(), &self.bb.wish)
+        let mut keys = steer(&p.ship, me_now.as_ref(), &self.bb.wish);
+        if let Some(interior) = interior_keys {
+            keys.forward = interior.forward;
+            keys.backward = interior.backward;
+            keys.left = interior.left;
+            keys.right = interior.right;
+        }
+        keys
     }
 
     /// Decide this tick's keys for player `me`. Nothing while the ship is
@@ -773,6 +794,7 @@ pub struct MapCache {
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search
     /// scratch they share, and base routes by (base, radius); `None`
     /// inside: no route (not tried again).
+    warzone_nav: crate::warzone_nav::Cache,
     md_graphs: Vec<(i64, std::sync::Arc<crate::baseduel::graph::MGraph>)>,
     md_search: Option<Box<crate::baseduel::graph::MSearch>>,
     md_routes: std::collections::HashMap<
