@@ -143,7 +143,8 @@ pub fn local_strength(world: &World, me: u16, position: Vector2f) -> (f32, f32) 
         }
         let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
         let reach = world.ships[p.kind.index()].weapons.bullet_speed as f32 / 160.0
-            * world.arena.weapons.bullet_alive_time as f32 / 100.0;
+            * world.arena.weapons.bullet_alive_time as f32
+            / 100.0;
         let power = energy.clamp(0.0, 1.0) * reach.max(10.0);
         if p.frequency == frequency {
             friendly += power;
