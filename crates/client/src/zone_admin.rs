@@ -73,7 +73,7 @@ impl Page {
             Page::Solo => "Zero bot solo",
             Page::Turret => "Zero bot turret",
             Page::BaseDuel => "Base Duel bots",
-            Page::Warzone => "Warzone Flagging bots",
+            Page::Warzone => "Warzone Flagging",
         }
     }
 
