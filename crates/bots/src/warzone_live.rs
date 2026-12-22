@@ -20,6 +20,7 @@ pub struct Live {
     flags: Vec<FlagState>,
     orders: BTreeMap<u16, Manual>,
     pushes: BTreeMap<u16, (usize, u32, bool)>,
+    entered: BTreeMap<u16, Tile>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
 }
 
@@ -119,7 +120,7 @@ impl Live {
             if p.ship.flags > 0
                 || matches!(
                     current,
-                    Some(Role::Deposit(_) | Role::AwaitBase | Role::Defend(_))
+                    Some(Role::Deposit(_) | Role::EnterBase(_) | Role::AwaitBase | Role::Defend(_))
                 ) && order != Order::DefendBase
             {
                 if recipient.is_some() {
@@ -222,7 +223,7 @@ impl Live {
             .get(order.sender as usize)
             .is_some_and(|p| alive(p) && p.frequency == order.frequency)
             && world.tick.wrapping_sub(order.issued) < order.duration;
-        if !valid || matches!(automatic, Some(Role::Deposit(_) | Role::AwaitBase)) {
+        if !valid || matches!(automatic, Some(Role::Deposit(_) | Role::EnterBase(_) | Role::AwaitBase)) {
             self.orders.remove(&id);
             return automatic;
         }
@@ -239,6 +240,7 @@ impl Live {
         self.orders.remove(&id);
         self.orders.retain(|_, o| o.sender != id);
         self.roles.remove(&id);
+        self.entered.remove(&id);
     }
 
     pub fn refresh(&mut self, world: &World, ids: &[u16]) {
@@ -271,6 +273,7 @@ impl Live {
             self.homes.clear();
             self.orders.clear();
             self.pushes.clear();
+            self.entered.clear();
             self.reports.clear();
             self.roles.clear();
             self.flags.clear();
@@ -476,7 +479,23 @@ impl Live {
                     }
                 }
             }
-            for a in assignments {
+            for mut a in assignments {
+                if let Role::Deposit(home) = a.role {
+                    if let Some(base) = self.candidates.iter().find(|b| {
+                        (i64::from(b.room.0), i64::from(b.room.1)) == home
+                    }) {
+                        let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                        let at = tile(&world.players[a.pilot as usize]);
+                        if distance(at, mouth) <= 2 || distance(at, home) <= 2 {
+                            self.entered.insert(a.pilot, home);
+                        }
+                        if self.entered.get(&a.pilot) != Some(&home) {
+                            a.role = Role::EnterBase(mouth);
+                        }
+                    }
+                } else {
+                    self.entered.remove(&a.pilot);
+                }
                 self.roles.insert(a.pilot, a.role);
             }
         }
