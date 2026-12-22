@@ -267,6 +267,23 @@ impl Live {
                 }
             }
         }
+        // Resume corridor advancement immediately after an automatic
+        // detachment rather than waiting for the next strategic refresh.
+        if matches!(self.role(id), Some(Role::Detach(_))) {
+            let p = &world.players[id as usize];
+            if p.attached_to.is_none() && !self.orders.contains_key(&id) {
+                if let Some(&room) = self.assault_entered.get(&id) {
+                    if self.attack_rooms.get(&p.frequency) == Some(&room) {
+                        if let Some(base) = self.candidates.iter().find(|b| {
+                            (i64::from(b.room.0), i64::from(b.room.1)) == room
+                        }) {
+                            let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                            self.roles.insert(id, Role::Assault(room, mouth));
+                        }
+                    }
+                }
+            }
+        }
         let automatic = self.role(id);
         // An automatic reinforcement must not remain a turret when the
         // strategic role changes (including after a flag is captured).
@@ -839,6 +856,65 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assault_world() -> (World, Live) {
+        use sim::settings::ShipKind;
+        let mut world = World::new(TileMap::empty());
+        for kind in [ShipKind::Terrier, ShipKind::Warbird, ShipKind::Spider] {
+            let id = world.add_player(kind, 0);
+            let p = &mut world.players[id as usize];
+            p.in_game = true;
+            p.ship.x = 100 * UNITS_PER_TILE;
+            p.ship.y = 100 * UNITS_PER_TILE;
+        }
+        world.flag_game.flags = vec![FlagState::OnMap {
+            x: 120,
+            y: 100,
+            owner: Some(1),
+        }];
+        let live = Live {
+            map: Some(world.map.clone()),
+            candidates: vec![BaseCandidate {
+                room: (120, 100),
+                entrance: (100, 100),
+                depth: 20,
+                clearance: 4,
+            }],
+            ..Live::default()
+        };
+        (world, live)
+    }
+
+    #[test]
+    fn reinforcement_detaches_and_immediately_resumes_assault() {
+        let (mut world, mut live) = assault_world();
+        let mouth = (100, 100);
+        let room = (120, 100);
+        live.attack_rooms.insert(0, room);
+        live.roles.insert(1, Role::Reinforce(0, mouth, room));
+        world.players[1].attached_to = Some(0);
+        assert_eq!(live.effective_role(&world, 1), Some(Role::Detach(0)));
+        world.players[1].attached_to = None;
+        assert_eq!(
+            live.effective_role(&world, 1),
+            Some(Role::Assault(room, mouth))
+        );
+    }
+
+    #[test]
+    fn losing_anchor_promotes_surviving_assault_pilot() {
+        let (mut world, mut live) = assault_world();
+        live.refresh(&world, &[0, 1, 2]);
+        let first = *live.anchors.get(&0).expect("initial anchor");
+        world.players[first as usize].enter_delay = 100;
+        assert_eq!(live.effective_role(&world, first), None);
+        world.tick += 50;
+        live.refresh(&world, &[0, 1, 2]);
+        let next = *live.anchors.get(&0).expect("replacement anchor");
+        assert_ne!(first, next);
+        assert_eq!(live.role(next), Some(Role::Anchor((120, 100), (100, 100))));
+        assert_eq!(live.role(first), None);
+    }
 
     #[test]
     fn screen_moves_only_for_meaningful_gain() {
