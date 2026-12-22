@@ -227,10 +227,13 @@ impl Live {
         if let Some(Role::AssaultMouth(mouth, room)) = self.role(id) {
             if let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) {
                 let at = tile(p);
-                if distance(at, mouth) <= 2 || world.map.regions().iter().any(|r| {
-                    r.name.to_ascii_uppercase().starts_with("BM_")
-                        && r.contains(mouth.0, mouth.1) && r.contains(at.0, at.1)
-                }) {
+                if distance(at, mouth) <= 2
+                    || world.map.regions().iter().any(|r| {
+                        r.name.to_ascii_uppercase().starts_with("BM_")
+                            && r.contains(mouth.0, mouth.1)
+                            && r.contains(at.0, at.1)
+                    })
+                {
                     self.assault_entered.insert(id, room);
                     self.roles.insert(id, Role::Assault(room, mouth));
                 }
@@ -451,20 +454,29 @@ impl Live {
             // A base containing enemy carriers is already an attack objective,
             // even before the flags are deposited. Use the designated mouth
             // and room, not a constantly moving carrier coordinate.
-            let enemy_base = self.candidates.iter().filter_map(|base| {
-                let room = (i64::from(base.room.0), i64::from(base.room.1));
-                let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
-                if home == Some(room) {
-                    return None;
-                }
-                let pressure = objectives.iter().filter(|o| {
-                    matches!(o, crate::warzone::FlagObjective::Recover { tile, .. }
+            let enemy_base = self
+                .candidates
+                .iter()
+                .filter_map(|base| {
+                    let room = (i64::from(base.room.0), i64::from(base.room.1));
+                    let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                    if home == Some(room) {
+                        return None;
+                    }
+                    let pressure = objectives
+                        .iter()
+                        .filter(|o| {
+                            matches!(o, crate::warzone::FlagObjective::Recover { tile, .. }
                         if distance(*tile, room) <= 40)
-                }).count() + enemy_carriers.iter().filter(|(_, at)| {
-                    distance(*at, room) <= 40
-                }).count();
-                (pressure > 0).then_some((pressure, room, mouth))
-            }).max_by_key(|&(pressure, room, _)| (pressure, room));
+                        })
+                        .count()
+                        + enemy_carriers
+                            .iter()
+                            .filter(|(_, at)| distance(*at, room) <= 40)
+                            .count();
+                    (pressure > 0).then_some((pressure, room, mouth))
+                })
+                .max_by_key(|&(pressure, room, _)| (pressure, room));
             if let Some((_, room, mouth)) = enemy_base {
                 // No fifteen-second rally timeout: the first pilot advances
                 // immediately, and eligible reinforcements join its progress.
@@ -492,15 +504,18 @@ impl Live {
                 // Only attach forward to a living pilot already through the
                 // entrance. Detach on arrival, like Marvin's reinforcements.
                 // Reserve capacity during this planning pass.
-                let mut leads: Vec<_> = assignments.iter().filter_map(|a| {
-                    let p = &world.players[a.pilot as usize];
-                    if a.role != Role::Assault(room, mouth) || p.attached_to.is_some() {
-                        return None;
-                    }
-                    let slots = (world.ships[p.kind.index()].weapons.turret_limit as usize)
-                        .saturating_sub(world.turrets_of(p.id).len());
-                    (slots > 0).then_some((p.id, tile(p), slots))
-                }).collect();
+                let mut leads: Vec<_> = assignments
+                    .iter()
+                    .filter_map(|a| {
+                        let p = &world.players[a.pilot as usize];
+                        if a.role != Role::Assault(room, mouth) || p.attached_to.is_some() {
+                            return None;
+                        }
+                        let slots = (world.ships[p.kind.index()].weapons.turret_limit as usize)
+                            .saturating_sub(world.turrets_of(p.id).len());
+                        (slots > 0).then_some((p.id, tile(p), slots))
+                    })
+                    .collect();
                 leads.sort_by_key(|&(id, at, _)| (distance(at, room), id));
                 for a in &mut assignments {
                     let p = &world.players[a.pilot as usize];
@@ -512,14 +527,16 @@ impl Live {
                         self.assault_entered.insert(p.id, room);
                         continue;
                     }
-                    if p.ship.flags != 0 || !world.turrets_of(p.id).is_empty()
+                    if p.ship.flags != 0
+                        || !world.turrets_of(p.id).is_empty()
                         || p.ship.bounty < world.ships[p.kind.index()].weapons.attach_bounty
                         || p.ship.energy < p.ship.max_energy
                     {
                         continue;
                     }
                     if let Some(lead) = leads.iter_mut().find(|(id, at, slots)| {
-                        *id != p.id && *slots > 0
+                        *id != p.id
+                            && *slots > 0
                             && a.role == Role::AssaultMouth(mouth, room)
                             && distance(tile(p), *at) >= 12
                     }) {
