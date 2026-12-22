@@ -256,14 +256,22 @@ impl Navigator {
         // A worker's first waypoint describes its request-time position.
         // Reconnect to a visible forward waypoint if the ship has moved
         // while that request was in flight. Bound ray work per tick.
-        if self.path.front().is_some_and(|&p| {
-            rays::diameter_hit(map, m.position, p, m.radius)
-        }) {
-            let reconnect = self.path.iter().take(48).enumerate().rev().find_map(|(i, &p)| {
-                (p.distance_sq(m.position) <= 400.0
-                    && !rays::diameter_hit(map, m.position, p, m.radius))
+        if self
+            .path
+            .front()
+            .is_some_and(|&p| rays::diameter_hit(map, m.position, p, m.radius))
+        {
+            let reconnect = self
+                .path
+                .iter()
+                .take(48)
+                .enumerate()
+                .rev()
+                .find_map(|(i, &p)| {
+                    (p.distance_sq(m.position) <= 400.0
+                        && !rays::diameter_hit(map, m.position, p, m.radius))
                     .then_some(i)
-            });
+                });
             if let Some(i) = reconnect {
                 self.path.drain(..i);
             }
