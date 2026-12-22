@@ -231,7 +231,7 @@ impl Live {
                 }
             }
         }
-        if let Some(Role::AssaultMouth(mouth, room)) = self.role(id) {
+        if let Some(Role::AssaultMouth(mouth, room) | Role::Reinforce(_, mouth, room)) = self.role(id) {
             if let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) {
                 let at = tile(p);
                 if distance(at, mouth) <= 2
@@ -694,21 +694,68 @@ impl Live {
                             )
                         })
                         .map(|a| a.pilot);
-                    for a in &mut assignments {
-                        if a.role != Role::Defend(home) {
-                            continue;
+                    // Distinct clearance-checked posts around the room and mouth.
+                    // Retain a valid previous post before allocating a new one.
+                    let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                    let mut occupied = vec![home];
+                    let spacing = (world.arena.weapons.bomb_explode_pixels as i64 / 16).max(5);
+                    let mut posts = Vec::new();
+                    for center in [mouth, home] {
+                        for offset in [0, 5, 10, 15] {
+                            for (dx, dy) in [
+                                (offset, 0),
+                                (-offset, 0),
+                                (0, offset),
+                                (0, -offset),
+                                (offset, offset),
+                                (-offset, offset),
+                                (offset, -offset),
+                                (-offset, -offset),
+                            ] {
+                                let at = (center.0 + dx, center.1 + dy);
+                                if (0..1024).contains(&at.0)
+                                    && (0..1024).contains(&at.1)
+                                    && !posts.contains(&at)
+                                    && !world.map.is_safe_tile(world.map.get(at.0, at.1))
+                                {
+                                    posts.push(at);
+                                }
+                            }
                         }
-                        if room_guard == Some(a.pilot) {
+                    }
+                    for a in &mut assignments {
+                        if a.role != Role::Defend(home) || room_guard == Some(a.pilot) {
                             continue;
                         }
                         let p = &world.players[a.pilot as usize];
                         let radius = world.ships[p.kind.index()].radius_pixels();
-                        if sim::spawn::can_fit(&world.map, base.entrance.0, base.entrance.1, radius)
-                        {
-                            a.role = Role::Defend((
-                                i64::from(base.entrance.0),
-                                i64::from(base.entrance.1),
-                            ));
+                        let valid = |at: Tile| {
+                            occupied.iter().all(|&other| distance(at, other) >= spacing)
+                                && sim::spawn::can_fit(
+                                    &world.map,
+                                    at.0 as u16,
+                                    at.1 as u16,
+                                    radius,
+                                )
+                                && crate::reach::ship_line_clear(
+                                    &world.map,
+                                    (at.0 * 16 + 8, at.1 * 16 + 8),
+                                    if distance(at, mouth) <= distance(at, home) {
+                                        (mouth.0 * 16 + 8, mouth.1 * 16 + 8)
+                                    } else {
+                                        (home.0 * 16 + 8, home.1 * 16 + 8)
+                                    },
+                                    radius,
+                                )
+                        };
+                        let prior = match previous_roles.get(&a.pilot) {
+                            Some(Role::Defend(at)) if posts.contains(at) && valid(*at) => Some(*at),
+                            _ => None,
+                        };
+                        let post = prior.or_else(|| posts.iter().copied().find(|&at| valid(at)));
+                        if let Some(at) = post {
+                            occupied.push(at);
+                            a.role = Role::Defend(at);
                         }
                     }
                 }
