@@ -94,6 +94,7 @@ pub struct Navigator {
     combat_tick: Option<u32>,
     progress: Option<(Vector2f, u32)>,
     assault_room: Option<Vector2f>,
+    combat_anchor: bool,
 }
 
 impl Navigator {
@@ -129,8 +130,9 @@ impl Navigator {
             }
             self.breadcrumbs.push_back(m.position);
         }
-        if self.assault_room != Some(room) {
+        if self.assault_room != Some(room) || self.combat_anchor != anchor {
             self.assault_room = Some(room);
+            self.combat_anchor = anchor;
             self.breadcrumbs.clear();
             self.combat_goal = None;
             self.combat_tick = None;
@@ -155,7 +157,10 @@ impl Navigator {
                 let reach = weapons.bullet_speed as f32 / 160.0
                     * world.arena.weapons.bullet_alive_time as f32
                     / 100.0;
+                let (friendly, hostile) = tactics::local_strength(world, id, m.position);
+                let balance = tactics::pressure_margin(friendly, hostile);
                 near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
+                    * balance
             });
         if self
             .combat_tick
@@ -170,9 +175,15 @@ impl Navigator {
                             && !rays::diameter_hit(map, m.position, point, m.radius)
                     }) {
                         goal = rear;
+                    } else if self.combat_goal.is_some_and(|rear| {
+                        rear.distance(at) > near + 2.0
+                            && !rays::diameter_hit(map, m.position, rear, m.radius)
+                    }) {
+                        goal = self.combat_goal.unwrap_or(room);
                     } else {
-                        // No verified retreat route: don't blindly fly into a wall.
-                        goal = m.position;
+                        // Retreat along an available traversable direction, not blindly
+                        // through a wall when no breadcrumb is visible.
+                        goal = tactics::retreat_point(map, &m, at).unwrap_or(m.position);
                     }
                 }
             }
@@ -181,7 +192,7 @@ impl Navigator {
         }
         let goal = self.combat_goal.unwrap_or(room);
         let mut keys = self.navigate(world, id, goal, cache, Some(anchor))?;
-        if anchor && backing {
+        if backing && !rays::diameter_hit(map, m.position, goal, m.radius) {
             if let Some((_, at)) = enemy {
                 let way = normalize(goal - m.position);
                 if let Some(facing) =

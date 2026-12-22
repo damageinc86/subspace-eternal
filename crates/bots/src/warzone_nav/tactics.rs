@@ -128,9 +128,65 @@ pub fn anchor_distance(weapon_reach: f32, closing: f32, thrust: f32, energy: f32
         + 10.0 * (1.0 - energy.clamp(0.0, 1.0))
 }
 
+/// Local combat power combines energy and gun reach of free, living pilots.
+pub fn local_strength(world: &World, me: u16, position: Vector2f) -> (f32, f32) {
+    let frequency = world.players[me as usize].frequency;
+    let mut friendly = 0.0;
+    let mut hostile = 0.0;
+    for p in &world.players {
+        if p.left || !p.in_game || p.spectating || p.is_dead() || p.attached_to.is_some() {
+            continue;
+        }
+        let at = crate::zero::steering::to_tiles(p.ship.x, p.ship.y);
+        if at.distance(position) > 80.0 {
+            continue;
+        }
+        let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
+        let reach = world.ships[p.kind.index()].weapons.bullet_speed as f32 / 160.0
+            * world.arena.weapons.bullet_alive_time as f32 / 100.0;
+        let power = energy.clamp(0.0, 1.0) * reach.max(10.0);
+        if p.frequency == frequency {
+            friendly += power;
+        } else {
+            hostile += power;
+        }
+    }
+    (friendly, hostile)
+}
+
+/// A stronger enemy force warrants more separation; never let local
+/// strength completely override weapon reach and braking distance.
+pub fn pressure_margin(friendly: f32, hostile: f32) -> f32 {
+    1.0 + 0.25 * (hostile - friendly) / (hostile + friendly).max(1.0)
+}
+
+pub fn retreat_point(
+    map: crate::zero::map::ZMap<'_>,
+    me: &MMe,
+    enemy: Vector2f,
+) -> Option<Vector2f> {
+    use crate::zero::math::{normalize, perpendicular};
+    let away = normalize(me.position - enemy);
+    let side = perpendicular(away);
+    [away, normalize(away + side), normalize(away - side)]
+        .into_iter()
+        .flat_map(|dir| [8.0, 4.0, 2.0].map(|d| me.position + dir * d))
+        .find(|&at| {
+            at.distance(enemy) > me.position.distance(enemy) + 1.0
+                && !super::rays::diameter_hit(map, me.position, at, me.radius)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stronger_enemy_increases_retreat_margin() {
+        assert!(pressure_margin(10.0, 100.0) > 1.0);
+        assert!(pressure_margin(100.0, 10.0) < 1.0);
+        assert_eq!(pressure_margin(0.0, 0.0), 1.0);
+    }
 
     #[test]
     fn anchor_gives_more_space_to_long_guns_and_low_energy() {
