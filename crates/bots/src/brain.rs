@@ -27,6 +27,7 @@ pub struct Brain {
     pub duel: Option<crate::baseduel::brain::BaseDuelBrain>,
     pub skill: Skill,
     warzone_nav: crate::warzone_nav::Navigator,
+    warzone_open: crate::warzone_nav::OpenNavigator,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -53,6 +54,7 @@ impl Brain {
             zero: None,
             duel: None,
             warzone_nav: Default::default(),
+            warzone_open: Default::default(),
             skill,
             tree,
             bb: Blackboard::default(),
@@ -81,6 +83,7 @@ impl Brain {
         }
         if !self.bb.was_alive {
             self.warzone_nav = Default::default();
+            self.warzone_open = Default::default();
             self.bb = Blackboard::default();
             self.bb.was_alive = true;
         }
@@ -185,12 +188,16 @@ impl Brain {
                 Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
             );
             if c.bb.goal != Some(goal) {
-                c.bb.mover.path.clear();
-                c.bb.goal = Some(goal);
-                c.cache.events.push(format!(
+                let moved = c.bb.goal.is_none_or(|old| {
+                    (old.0 - goal.0).abs().max((old.1 - goal.1).abs()) >= 3 * UNITS_PER_TILE
+                });
+                if moved {
+                    c.cache.events.push(format!(
                     "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
                     p.ship.flags, p.ship.flag_timer
-                ));
+                    ));
+                }
+                c.bb.goal = Some(goal);
             }
             if matches!(role, Some(Role::Deposit(_))) {
                 interior_keys = self.warzone_nav.travel(
@@ -209,10 +216,15 @@ impl Brain {
                 c.bb.goal = Some(goal);
                 c.bb.wish.arrive = Some(goal);
             } else {
-                if nodes::path_to(&mut c, goal) == crate::tree::Status::Failure
-                    && world.tick % 200 == u32::from(me) % 200
-                {
-                    eprintln!("Warzone player {me}: no path to {role:?}");
+                if let Some(st) = self.warzone_open.travel(
+                    world,
+                    me,
+                    crate::zero::steering::to_tiles(goal.0, goal.1),
+                    &mut c.bb.mover,
+                    &mut c.cache.warzone_nav,
+                ) {
+                    c.bb.wish.move_to = Some(goal);
+                    c.bb.wish.path_steer = Some((st, goal));
                 }
             }
         }

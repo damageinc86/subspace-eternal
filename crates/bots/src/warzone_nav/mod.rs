@@ -10,7 +10,7 @@ use crate::zero::map::ZMap;
 use crate::zero::math::{normalize, v2, Vector2f};
 use sim::ship::Input;
 use sim::world::World;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use steer::{MMe, MSteer, Override};
 
@@ -28,6 +28,7 @@ struct Request {
 #[derive(Default)]
 pub struct Cache {
     worker: Option<SyncSender<Request>>,
+    open_worker: Option<SyncSender<OpenRequest>>,
 }
 
 impl Cache {
@@ -80,11 +81,13 @@ impl Cache {
 
 #[derive(Default)]
 pub struct Navigator {
-    path: Vec<Vector2f>,
+    path: VecDeque<Vector2f>,
     goal: Option<Vector2f>,
     last_search: Option<u32>,
     pending: Option<Receiver<Reply>>,
     pub diagnostic: String,
+    wall_force: Vector2f,
+    wall_tick: Option<u32>,
 }
 
 impl Navigator {
@@ -103,6 +106,8 @@ impl Navigator {
             self.goal = Some(goal);
             self.last_search = None;
             self.pending = None;
+            self.wall_force = Vector2f::default();
+            self.wall_tick = None;
         }
         if m.position.distance(goal) < 0.5 {
             let mut steering = MSteer::default();
@@ -113,7 +118,7 @@ impl Navigator {
             match rx.try_recv() {
                 Ok((path, connected)) => {
                     self.diagnostic = format!("route points={}, connected={connected}, from={:?}, goal={goal:?}, radius={radius}", path.len(), m.position);
-                    self.path = path;
+                    self.path = path.into();
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
@@ -122,7 +127,7 @@ impl Navigator {
         }
         let blocked = self
             .path
-            .first()
+            .front()
             .is_none_or(|&p| rays::diameter_hit(map, m.position, p, m.radius));
         if blocked
             && self.pending.is_none()
@@ -145,12 +150,12 @@ impl Navigator {
             && m.position.x as u16 == self.path[0].x as u16
             && m.position.y as u16 == self.path[0].y as u16
         {
-            self.path.remove(0);
+            self.path.pop_front();
         }
         while self.path.len() > 1
             && !rays::diameter_hit(map, m.position, self.path[1], m.radius * 1.055)
         {
-            self.path.remove(0);
+            self.path.pop_front();
         }
         let current = self.path[0];
         if rays::diameter_hit(map, m.position, current, m.radius) {
@@ -164,7 +169,16 @@ impl Navigator {
             _ => steering.arrive(&m, current, v2(0.0, 0.0)),
         }
         if current.distance_sq(m.position) < 400.0 && m.velocity.length() > 0.1 {
-            steering.avoid_walls(&m, map, 35.0);
+            if self.wall_tick.is_none_or(|t| world.tick.wrapping_sub(t) >= 3) {
+                let mut walls = MSteer::default();
+                walls.avoid_walls(&m, map, 35.0);
+                self.wall_force = walls.delta;
+                self.wall_tick = Some(world.tick);
+            }
+            steering.delta += self.wall_force;
+        } else {
+            self.wall_tick = None;
+            self.wall_force = Vector2f::default();
         }
         let mut keys = steering.steer(&m, 1.0 / 60.0, Override::None);
         // Copied Base Duel near-stationary turn/thrust recovery.
@@ -186,5 +200,122 @@ impl Navigator {
             keys.backward = along < -0.35;
         }
         Some(keys)
+    }
+}
+
+struct OpenRequest {
+    map: sim::map::TileMap,
+    radius: i64,
+    frequency: u32,
+    from: Vector2f,
+    goal: Vector2f,
+    reply: mpsc::Sender<crate::zero::path::Path>,
+}
+
+impl Cache {
+    fn request_open(
+        &mut self,
+        world: &World,
+        me: &crate::zero::steering::Me,
+        goal: Vector2f,
+    ) -> Option<Receiver<crate::zero::path::Path>> {
+        use crate::zero::path::{find_path, Graph, Search};
+        let worker = self.open_worker.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::sync_channel::<OpenRequest>(8);
+            std::thread::spawn(move || {
+                let mut graphs = BTreeMap::new();
+                let mut search = Search::default();
+                let mut previous: Option<sim::map::TileMap> = None;
+                while let Ok(req) = rx.recv() {
+                    if previous.as_ref().is_none_or(|m| !m.shares_tiles(&req.map)) {
+                        graphs.clear();
+                        previous = Some(req.map.clone());
+                    }
+                    let map = ZMap::new(&req.map);
+                    let graph = graphs.entry(req.radius).or_insert_with(|| {
+                        Graph::build(map, req.radius as f32 / 16.0)
+                    });
+                    graph.sync_doors(map);
+                    let path = find_path(graph, &mut search, map, req.from, req.goal, req.frequency);
+                    let _ = req.reply.send(path);
+                }
+            });
+            tx
+        });
+        let (tx, rx) = mpsc::channel();
+        worker.try_send(OpenRequest {
+            map: world.map.clone(),
+            radius: (me.radius * 16.0).round() as i64,
+            frequency: u32::from(me.frequency),
+            from: me.position,
+            goal,
+            reply: tx,
+        }).ok()?;
+        Some(rx)
+    }
+}
+
+/// Keeps Zero's existing open-space steering, but never runs A* on the
+/// simulation thread. Moving targets tolerate a small amount of drift.
+#[derive(Default)]
+pub struct OpenNavigator {
+    goal: Option<Vector2f>,
+    last_request: Option<u32>,
+    pending: Option<Receiver<crate::zero::path::Path>>,
+}
+
+impl OpenNavigator {
+    pub fn travel(
+        &mut self,
+        world: &World,
+        id: u16,
+        goal: Vector2f,
+        mover: &mut crate::zero::movement::Mover,
+        cache: &mut Cache,
+    ) -> Option<crate::zero::steering::Steering> {
+        use crate::zero::steering::{Me, Steering};
+        let me = Me::read(world, id)?;
+        let map = ZMap::new(&world.map);
+        let freq = u32::from(me.frequency);
+        let mut steering = Steering::default();
+        // No graph or A* needed when the destination is directly reachable.
+        if !map.cast_ship(me.position, freq, me.radius, goal).hit {
+            mover.path.clear();
+            self.pending = None;
+            self.goal = None;
+            steering.arrive(&me, goal, 7.0, 0.15);
+            if me.velocity.length_sq() > 64.0 {
+                steering.avoid_walls(&me, map);
+            }
+            return Some(steering);
+        }
+        if self.goal.is_none_or(|g| g.distance_sq(goal) > 9.0) {
+            self.goal = Some(goal);
+            self.pending = None;
+            mover.path.clear();
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(path) => {
+                    mover.path = path;
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
+        let blocked = mover.path.is_empty()
+            || map.cast_ship(me.position, freq, me.radius, mover.path.current()).hit;
+        if blocked && self.pending.is_none()
+            && self.last_request.is_none_or(|t| world.tick.wrapping_sub(t) >= 100)
+        {
+            self.last_request = Some(world.tick);
+            self.pending = cache.request_open(world, &me, goal);
+        }
+        if blocked {
+            return None;
+        }
+        mover.follow(&me, map, world.tick, &mut steering)?;
+        Some(steering)
     }
 }
