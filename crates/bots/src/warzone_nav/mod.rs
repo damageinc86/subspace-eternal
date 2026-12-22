@@ -3,6 +3,7 @@ pub mod graph;
 pub mod rays;
 pub mod regions;
 pub mod steer;
+pub mod tactics;
 #[cfg(test)]
 mod testkit;
 
@@ -88,6 +89,9 @@ pub struct Navigator {
     pub diagnostic: String,
     wall_force: Vector2f,
     wall_tick: Option<u32>,
+    breadcrumbs: VecDeque<Vector2f>,
+    combat_goal: Option<Vector2f>,
+    combat_tick: Option<u32>,
 }
 
 impl Navigator {
@@ -97,6 +101,89 @@ impl Navigator {
         id: u16,
         goal: Vector2f,
         cache: &mut Cache,
+    ) -> Option<Input> {
+        self.navigate(world, id, goal, cache, None)
+    }
+
+    /// Anchor and rusher combat reuse asynchronous navigation.
+    pub fn assault(
+        &mut self,
+        world: &World,
+        id: u16,
+        room: Vector2f,
+        cache: &mut Cache,
+        anchor: bool,
+    ) -> Option<Input> {
+        let m = MMe::read(world, id)?;
+        let p = &world.players[id as usize];
+        let map = ZMap::new(&world.map);
+        if self.breadcrumbs.back().is_none_or(|at| at.distance(m.position) >= 4.0) {
+            if self.breadcrumbs.len() >= 64 {
+                self.breadcrumbs.pop_front();
+            }
+            self.breadcrumbs.push_back(m.position);
+        }
+        let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
+        let mut enemy = None;
+        let mut near = f32::MAX;
+        for q in &world.players {
+            if q.left || !q.in_game || q.spectating || q.is_dead() || q.frequency == p.frequency {
+                continue;
+            }
+            let at = crate::zero::steering::to_tiles(q.ship.x, q.ship.y);
+            let d = m.position.distance(at);
+            if d < near && d <= 100.0 && !rays::diameter_hit(map, m.position, at, 0.0) {
+                near = d;
+                enemy = Some((q, at));
+            }
+        }
+        let backing = anchor && enemy.is_some_and(|(q, _)| {
+            let weapons = &world.ships[q.kind.index()].weapons;
+            let reach = weapons.bullet_speed as f32 / 160.0 * world.arena.weapons.bullet_alive_time as f32 / 100.0;
+            near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
+        });
+        if self.combat_tick.is_none_or(|t| world.tick.wrapping_sub(t) >= 50) {
+            let mut goal = room;
+            if backing {
+                if let Some((_, at)) = enemy {
+                    if let Some(&rear) = self.breadcrumbs.iter().rev().find(|&&point| {
+                        point.distance(m.position) >= 5.0
+                            && point.distance(at) > near + 2.0
+                            && !rays::diameter_hit(map, m.position, point, m.radius)
+                    }) {
+                        goal = rear;
+                    } else {
+                        // No verified retreat route: don't blindly fly into a wall.
+                        goal = m.position;
+                    }
+                }
+            }
+            self.combat_goal = Some(goal);
+            self.combat_tick = Some(world.tick);
+        }
+        let goal = self.combat_goal.unwrap_or(room);
+        let mut keys = self.navigate(world, id, goal, cache, Some(anchor))?;
+        if anchor && backing {
+            if let Some((_, at)) = enemy {
+                let way = normalize(goal - m.position);
+                if let Some(facing) = tactics::face_enemy_keys(m.heading, normalize(at - m.position), way) {
+                    keys = facing;
+                }
+            }
+        }
+        keys.afterburner = tactics::afterburner_wanted(
+            keys.forward || keys.backward, energy, tactics::nearest_enemy(world, id), backing,
+        );
+        Some(keys)
+    }
+
+    fn navigate(
+        &mut self,
+        world: &World,
+        id: u16,
+        goal: Vector2f,
+        cache: &mut Cache,
+        assault: Option<bool>,
     ) -> Option<Input> {
         let m = MMe::read(world, id)?;
         let map = ZMap::new(&world.map);
@@ -182,6 +269,16 @@ impl Navigator {
         } else {
             self.wall_tick = None;
             self.wall_force = Vector2f::default();
+        }
+        if assault == Some(false) {
+            // Use copied rusher separation only where its resulting movement
+            // stays clear of walls; narrow corridors keep route priority.
+            let mut separated = MSteer::default();
+            tactics::keep_apart(world, id, &m, &mut separated);
+            let desired = normalize(steering.delta + separated.delta * 0.35);
+            if !rays::diameter_hit(map, m.position, m.position + desired * 3.0, m.radius) {
+                steering.delta += separated.delta * 0.35;
+            }
         }
         let mut keys = steering.steer(&m, 1.0 / 60.0, Override::None);
         // Copied Base Duel near-stationary turn/thrust recovery.

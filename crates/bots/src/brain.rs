@@ -149,6 +149,7 @@ impl Brain {
                 | Role::Stage(t)
                 | Role::Collect(_, t)
                 | Role::Attack(_, t)
+                | Role::Anchor(t, _)
                 | Role::Assault(t, _)
                 | Role::AssaultMouth(t, _),
             ) => Some(at_tile(t)),
@@ -201,13 +202,16 @@ impl Brain {
                 }
                 c.bb.goal = Some(goal);
             }
-            if matches!(role, Some(Role::Deposit(_) | Role::Assault(..))) {
-                interior_keys = self.warzone_nav.travel(
-                    world,
-                    me,
-                    crate::zero::steering::to_tiles(goal.0, goal.1),
-                    &mut c.cache.warzone_nav,
-                );
+            if matches!(role, Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))) {
+                let destination = crate::zero::steering::to_tiles(goal.0, goal.1);
+                interior_keys = if matches!(role, Some(Role::Deposit(_))) {
+                    self.warzone_nav.travel(world, me, destination, &mut c.cache.warzone_nav)
+                } else {
+                    self.warzone_nav.assault(
+                        world, me, destination, &mut c.cache.warzone_nav,
+                        matches!(role, Some(Role::Anchor(..))),
+                    )
+                };
                 if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
                     c.cache.events.push(format!(
                         "Warzone player {me}: interior route unavailable: {}, flags={}, timer={}",
@@ -250,6 +254,7 @@ impl Brain {
             keys.backward = interior.backward;
             keys.left = interior.left;
             keys.right = interior.right;
+            keys.afterburner = interior.afterburner;
         }
         keys
     }

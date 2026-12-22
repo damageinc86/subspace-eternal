@@ -20,6 +20,7 @@ pub struct Live {
     flags: Vec<FlagState>,
     orders: BTreeMap<u16, Manual>,
     assault_entered: BTreeMap<u16, Tile>,
+    anchors: BTreeMap<u16, u16>,
     entered: BTreeMap<u16, Tile>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
 }
@@ -205,6 +206,12 @@ impl Live {
     }
 
     pub fn effective_role(&mut self, world: &World, id: u16) -> Option<Role> {
+        if !world.players.get(id as usize).is_some_and(alive) {
+            self.assault_entered.remove(&id);
+            self.entered.remove(&id);
+            self.anchors.retain(|_, pilot| *pilot != id);
+            return None;
+        }
         // Entrance crossings must be observed every simulation tick, not
         // just at the strategic planner's half-second cadence.
         if let Some(Role::EnterBase(mouth)) = self.role(id) {
@@ -281,6 +288,7 @@ impl Live {
         self.roles.remove(&id);
         self.entered.remove(&id);
         self.assault_entered.remove(&id);
+        self.anchors.retain(|_, pilot| *pilot != id);
     }
 
     pub fn refresh(&mut self, world: &World, ids: &[u16]) {
@@ -313,6 +321,7 @@ impl Live {
             self.homes.clear();
             self.orders.clear();
             self.assault_entered.clear();
+            self.anchors.clear();
             self.entered.clear();
             self.reports.clear();
             self.roles.clear();
@@ -501,6 +510,34 @@ impl Live {
                         a.role = Role::Assault(room, mouth);
                     }
                 }
+                // Preserve the living anchor rather than switching roles
+                // every planning tick. Prefer a turret-capable ship inside
+                // the base; the last survivor becomes the anchor.
+                let eligible = |id: u16| {
+                    assignments.iter().any(|a| {
+                        a.pilot == id && a.role == Role::Assault(room, mouth)
+                    }) && world.players[id as usize].attached_to.is_none()
+                };
+                let anchor = self.anchors.get(&freq).copied().filter(|&id| eligible(id))
+                    .or_else(|| {
+                        assignments.iter().filter(|a| eligible(a.pilot)).max_by_key(|a| {
+                            let p = &world.players[a.pilot as usize];
+                            (
+                                world.ships[p.kind.index()].weapons.turret_limit > 0,
+                                p.kind == sim::settings::ShipKind::Terrier,
+                                p.ship.energy * 100 / p.ship.max_energy.max(1),
+                                std::cmp::Reverse(a.pilot),
+                            )
+                        }).map(|a| a.pilot)
+                    });
+                if let Some(id) = anchor {
+                    self.anchors.insert(freq, id);
+                    if let Some(a) = assignments.iter_mut().find(|a| a.pilot == id) {
+                        a.role = Role::Anchor(room, mouth);
+                    }
+                } else {
+                    self.anchors.remove(&freq);
+                }
                 // Only attach forward to a living pilot already through the
                 // entrance. Detach on arrival, like Marvin's reinforcements.
                 // Reserve capacity during this planning pass.
@@ -508,7 +545,7 @@ impl Live {
                     .iter()
                     .filter_map(|a| {
                         let p = &world.players[a.pilot as usize];
-                        if a.role != Role::Assault(room, mouth) || p.attached_to.is_some() {
+                        if !matches!(a.role, Role::Assault(..) | Role::Anchor(..)) || p.attached_to.is_some() {
                             return None;
                         }
                         let slots = (world.ships[p.kind.index()].weapons.turret_limit as usize)
@@ -516,7 +553,7 @@ impl Live {
                         (slots > 0).then_some((p.id, tile(p), slots))
                     })
                     .collect();
-                leads.sort_by_key(|&(id, at, _)| (distance(at, room), id));
+                leads.sort_by_key(|&(id, at, _)| (Some(id) != anchor, distance(at, room), id));
                 for a in &mut assignments {
                     let p = &world.players[a.pilot as usize];
                     if !matches!(a.role, Role::Assault(..) | Role::AssaultMouth(..)) {
@@ -545,7 +582,7 @@ impl Live {
                     }
                 }
             } else {
-                self.assault_entered.clear();
+                self.anchors.remove(&freq);
             }
             // Keep one defender in the room; additional defenders can screen
             // its narrow approach, provided the selected ship fits there.
