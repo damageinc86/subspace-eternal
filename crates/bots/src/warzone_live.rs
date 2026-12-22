@@ -21,6 +21,7 @@ pub struct Live {
     orders: BTreeMap<u16, Manual>,
     assault_entered: BTreeMap<u16, Tile>,
     anchors: BTreeMap<u16, u16>,
+    attack_rooms: BTreeMap<u16, Tile>,
     entered: BTreeMap<u16, Tile>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
 }
@@ -44,6 +45,12 @@ fn tile(p: &Player) -> Tile {
 
 fn distance(a: Tile, b: Tile) -> i64 {
     (a.0 - b.0).abs() + (a.1 - b.1).abs()
+}
+
+// Retain an active objective across small pressure changes, but never
+// keep a room that no longer contains an enemy flag objective.
+fn attack_priority(pressure: usize, committed: bool) -> (usize, bool) {
+    (pressure.saturating_add(usize::from(committed)), committed)
 }
 
 impl Live {
@@ -337,6 +344,7 @@ impl Live {
             self.orders.clear();
             self.assault_entered.clear();
             self.anchors.clear();
+            self.attack_rooms.clear();
             self.entered.clear();
             self.reports.clear();
             self.roles.clear();
@@ -529,6 +537,7 @@ impl Live {
             // A base containing enemy carriers is already an attack objective,
             // even before the flags are deposited. Use the designated mouth
             // and room, not a constantly moving carrier coordinate.
+            let prior_room = self.attack_rooms.get(&freq).copied();
             let enemy_base = self
                 .candidates
                 .iter()
@@ -548,15 +557,15 @@ impl Live {
                             .count();
                     (pressure > 0).then_some((pressure, room, mouth))
                 })
-                .max_by_key(|&(pressure, room, _)| (pressure, room));
+                .max_by_key(|&(pressure, room, _)| {
+                    (attack_priority(pressure, prior_room == Some(room)), room)
+                });
             if let Some((_, room, mouth)) = enemy_base {
+                self.attack_rooms.insert(freq, room);
                 // No fifteen-second rally timeout: the first pilot advances
                 // immediately, and eligible reinforcements join its progress.
                 for a in &mut assignments {
-                    let committed = matches!(previous_roles.get(&a.pilot),
-                        Some(Role::Assault(r, _) | Role::Anchor(r, _) | Role::AssaultMouth(_, r) | Role::Reinforce(_, _, r)) if *r == room);
                     if matches!(a.role, Role::Attack(..) | Role::Reserve)
-                        || (committed && matches!(a.role, Role::Intercept(_)))
                         || (owned.is_empty()
                             && !bots.iter().any(|p| p.carrying)
                             && matches!(a.role, Role::Defend(_)))
@@ -663,6 +672,7 @@ impl Live {
                 }
             } else {
                 self.anchors.remove(&freq);
+                self.attack_rooms.remove(&freq);
                 for a in &mut assignments {
                     self.assault_entered.remove(&a.pilot);
                     if a.role != Role::Reserve {
@@ -786,5 +796,16 @@ impl Live {
                 self.roles.insert(a.pilot, a.role);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_assault_survives_small_pressure_changes() {
+        assert!(attack_priority(2, true) > attack_priority(3, false));
+        assert!(attack_priority(4, false) > attack_priority(2, true));
     }
 }
