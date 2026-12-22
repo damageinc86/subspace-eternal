@@ -138,6 +138,7 @@ impl Brain {
         let target = match role {
             Some(
                 Role::Deposit(t)
+                    | Role::EnterBase(t)
                 | Role::Defend(t)
                 | Role::Stage(t)
                 | Role::Collect(_, t)
