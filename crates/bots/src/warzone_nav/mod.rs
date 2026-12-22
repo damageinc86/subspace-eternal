@@ -320,7 +320,8 @@ impl Navigator {
             tactics::keep_apart(world, id, &m, &mut separated);
             let desired = normalize(steering.delta + separated.delta * 0.35);
             if desired.dot(normalize(current - m.position)) > 0.35
-                && !rays::diameter_hit(map, m.position, m.position + desired * 3.0, m.radius) {
+                && !rays::diameter_hit(map, m.position, m.position + desired * 3.0, m.radius)
+            {
                 steering.delta += separated.delta * 0.35;
             }
         }

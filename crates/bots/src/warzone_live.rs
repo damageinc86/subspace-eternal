@@ -427,9 +427,12 @@ impl Live {
             });
             if captured {
                 if let Some(lost) = self.homes.remove(&freq) {
-                    eprintln!("Warzone frequency {freq}: lost base {lost:?}, switching to recovery");
+                    eprintln!(
+                        "Warzone frequency {freq}: lost base {lost:?}, switching to recovery"
+                    );
                 }
-                self.entered.retain(|id, _| !bots.iter().any(|p| p.id == *id));
+                self.entered
+                    .retain(|id, _| !bots.iter().any(|p| p.id == *id));
                 self.anchors.remove(&freq);
             }
             let home = self.homes.get(&freq).copied();
@@ -494,9 +497,14 @@ impl Live {
                 if a.role == Role::AwaitBase {
                     let p = &world.players[a.pilot as usize];
                     let radius = world.ships[p.kind.index()].radius_pixels();
-                    if let Some(base) = self.candidates.iter().filter(|b| {
-                        sim::spawn::can_fit(&world.map, b.room.0, b.room.1, radius)
-                    }).min_by_key(|b| distance(tile(p), (i64::from(b.room.0), i64::from(b.room.1)))) {
+                    if let Some(base) = self
+                        .candidates
+                        .iter()
+                        .filter(|b| sim::spawn::can_fit(&world.map, b.room.0, b.room.1, radius))
+                        .min_by_key(|b| {
+                            distance(tile(p), (i64::from(b.room.0), i64::from(b.room.1)))
+                        })
+                    {
                         let room = (i64::from(base.room.0), i64::from(base.room.1));
                         a.role = Role::Deposit(room);
                         self.homes.entry(freq).or_insert(room);
@@ -531,7 +539,9 @@ impl Live {
                 // immediately, and eligible reinforcements join its progress.
                 for a in &mut assignments {
                     if matches!(a.role, Role::Attack(..) | Role::Reserve)
-                        || (owned.is_empty() && !bots.iter().any(|p| p.carrying) && matches!(a.role, Role::Defend(_)))
+                        || (owned.is_empty()
+                            && !bots.iter().any(|p| p.carrying)
+                            && matches!(a.role, Role::Defend(_)))
                         || matches!(a.role, Role::Intercept(id)
                             if enemy_carriers.iter().any(|&(e, at)| e == id && distance(at, room) <= 40))
                     {
@@ -641,15 +651,18 @@ impl Live {
                         continue;
                     }
                     let p = &world.players[a.pilot as usize];
-                    if let Some(enemy) = world.players.iter()
+                    if let Some(enemy) = world
+                        .players
+                        .iter()
                         .filter(|q| alive(q) && q.frequency != freq)
                         .min_by_key(|q| distance(tile(p), tile(q)))
                     {
                         a.role = Role::Intercept(enemy.id);
-                    } else if let Some(base) = self.candidates.iter().min_by_key(|b|
-                        distance(tile(p), (i64::from(b.entrance.0), i64::from(b.entrance.1))))
-                    {
-                        a.role = Role::Stage((i64::from(base.entrance.0), i64::from(base.entrance.1)));
+                    } else if let Some(base) = self.candidates.iter().min_by_key(|b| {
+                        distance(tile(p), (i64::from(b.entrance.0), i64::from(b.entrance.1)))
+                    }) {
+                        a.role =
+                            Role::Stage((i64::from(base.entrance.0), i64::from(base.entrance.1)));
                     }
                 }
             }
