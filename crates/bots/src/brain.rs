@@ -197,7 +197,9 @@ impl Brain {
                     &mut c.cache.warzone_nav,
                 );
                 if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
-                    c.cache.events.push(format!("Warzone player {me}: interior route unavailable"));
+                    c.cache
+                        .events
+                        .push(format!("Warzone player {me}: interior route unavailable"));
                 }
             } else if hold && near <= UNITS_PER_TILE / 2 {
                 c.bb.goal = Some(goal);
