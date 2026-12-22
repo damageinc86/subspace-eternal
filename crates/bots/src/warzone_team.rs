@@ -21,6 +21,8 @@ pub enum Role {
     Defend(Tile),
     Collect(usize, Tile),
     Attack(usize, Tile),
+    Assault(Tile, Tile),
+    AssaultMouth(Tile, Tile),
     Stage(Tile),
     Intercept(u16),
     Escort(u16),

@@ -19,7 +19,7 @@ pub struct Live {
     last_tick: Option<u32>,
     flags: Vec<FlagState>,
     orders: BTreeMap<u16, Manual>,
-    pushes: BTreeMap<u16, (usize, u32, bool)>,
+    assault_entered: BTreeMap<u16, Tile>,
     entered: BTreeMap<u16, Tile>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
 }
@@ -224,6 +224,18 @@ impl Live {
                 }
             }
         }
+        if let Some(Role::AssaultMouth(mouth, room)) = self.role(id) {
+            if let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) {
+                let at = tile(p);
+                if distance(at, mouth) <= 2 || world.map.regions().iter().any(|r| {
+                    r.name.to_ascii_uppercase().starts_with("BM_")
+                        && r.contains(mouth.0, mouth.1) && r.contains(at.0, at.1)
+                }) {
+                    self.assault_entered.insert(id, room);
+                    self.roles.insert(id, Role::Assault(room, mouth));
+                }
+            }
+        }
         let automatic = self.role(id);
         let Some(order) = self.orders.get(&id).copied() else {
             return automatic;
@@ -265,6 +277,7 @@ impl Live {
         self.orders.retain(|_, o| o.sender != id);
         self.roles.remove(&id);
         self.entered.remove(&id);
+        self.assault_entered.remove(&id);
     }
 
     pub fn refresh(&mut self, world: &World, ids: &[u16]) {
@@ -296,7 +309,7 @@ impl Live {
         if world.flag_game.flags.is_empty() {
             self.homes.clear();
             self.orders.clear();
-            self.pushes.clear();
+            self.assault_entered.clear();
             self.entered.clear();
             self.reports.clear();
             self.roles.clear();
@@ -435,44 +448,87 @@ impl Live {
                 enemy_carriers: &enemy_carriers,
             };
             let mut assignments = plan(&snapshot);
-            let attackers: Vec<_> = assignments
-                .iter()
-                .filter_map(|a| match a.role {
-                    Role::Attack(flag, at) => Some((a.pilot, flag, at)),
-                    _ => None,
-                })
-                .collect();
-            if let Some(&(_, flag, at)) = attackers.first() {
-                let entrance = self
-                    .candidates
-                    .iter()
-                    .min_by_key(|b| distance((i64::from(b.room.0), i64::from(b.room.1)), at))
-                    .filter(|b| distance((i64::from(b.room.0), i64::from(b.room.1)), at) <= 40)
-                    .map(|b| (i64::from(b.entrance.0), i64::from(b.entrance.1)));
-                if let Some(entrance) = entrance {
-                    let stage = self.pushes.entry(freq).or_insert((flag, world.tick, false));
-                    if stage.0 != flag {
-                        *stage = (flag, world.tick, false);
+            // A base containing enemy carriers is already an attack objective,
+            // even before the flags are deposited. Use the designated mouth
+            // and room, not a constantly moving carrier coordinate.
+            let enemy_base = self.candidates.iter().filter_map(|base| {
+                let room = (i64::from(base.room.0), i64::from(base.room.1));
+                let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                if home == Some(room) {
+                    return None;
+                }
+                let pressure = objectives.iter().filter(|o| {
+                    matches!(o, crate::warzone::FlagObjective::Recover { tile, .. }
+                        if distance(*tile, room) <= 40)
+                }).count() + enemy_carriers.iter().filter(|(_, at)| {
+                    distance(*at, room) <= 40
+                }).count();
+                (pressure > 0).then_some((pressure, room, mouth))
+            }).max_by_key(|&(pressure, room, _)| (pressure, room));
+            if let Some((_, room, mouth)) = enemy_base {
+                // No fifteen-second rally timeout: the first pilot advances
+                // immediately, and eligible reinforcements join its progress.
+                for a in &mut assignments {
+                    if matches!(a.role, Role::Attack(..) | Role::Reserve)
+                        || matches!(a.role, Role::Intercept(id)
+                            if enemy_carriers.iter().any(|&(e, at)| e == id && distance(at, room) <= 40))
+                    {
+                        a.role = Role::AssaultMouth(mouth, room);
                     }
-                    let ready = attackers
-                        .iter()
-                        .filter(|&&(id, _, _)| {
-                            distance(tile(&world.players[id as usize]), entrance) <= 12
-                        })
-                        .count();
-                    if ready == attackers.len() || world.tick.wrapping_sub(stage.1) >= 1500 {
-                        stage.2 = true;
+                }
+                for a in &mut assignments {
+                    if a.role != Role::AssaultMouth(mouth, room) {
+                        self.assault_entered.remove(&a.pilot);
+                        continue;
                     }
-                    if !stage.2 && attackers.len() > 1 {
-                        for a in &mut assignments {
-                            if matches!(a.role, Role::Attack(_, _)) {
-                                a.role = Role::Stage(entrance);
-                            }
-                        }
+                    let p = &world.players[a.pilot as usize];
+                    if distance(tile(p), mouth) <= 2 || distance(tile(p), room) <= 2 {
+                        self.assault_entered.insert(a.pilot, room);
+                    }
+                    if self.assault_entered.get(&a.pilot) == Some(&room) {
+                        a.role = Role::Assault(room, mouth);
+                    }
+                }
+                // Only attach forward to a living pilot already through the
+                // entrance. Detach on arrival, like Marvin's reinforcements.
+                // Reserve capacity during this planning pass.
+                let mut leads: Vec<_> = assignments.iter().filter_map(|a| {
+                    let p = &world.players[a.pilot as usize];
+                    if a.role != Role::Assault(room, mouth) || p.attached_to.is_some() {
+                        return None;
+                    }
+                    let slots = (world.ships[p.kind.index()].weapons.turret_limit as usize)
+                        .saturating_sub(world.turrets_of(p.id).len());
+                    (slots > 0).then_some((p.id, tile(p), slots))
+                }).collect();
+                leads.sort_by_key(|&(id, at, _)| (distance(at, room), id));
+                for a in &mut assignments {
+                    let p = &world.players[a.pilot as usize];
+                    if !matches!(a.role, Role::Assault(..) | Role::AssaultMouth(..)) {
+                        continue;
+                    }
+                    if let Some(parent) = p.attached_to {
+                        a.role = Role::Detach(parent);
+                        self.assault_entered.insert(p.id, room);
+                        continue;
+                    }
+                    if p.ship.flags != 0 || !world.turrets_of(p.id).is_empty()
+                        || p.ship.bounty < world.ships[p.kind.index()].weapons.attach_bounty
+                        || p.ship.energy < p.ship.max_energy
+                    {
+                        continue;
+                    }
+                    if let Some(lead) = leads.iter_mut().find(|(id, at, slots)| {
+                        *id != p.id && *slots > 0
+                            && a.role == Role::AssaultMouth(mouth, room)
+                            && distance(tile(p), *at) >= 12
+                    }) {
+                        a.role = Role::Attach(lead.0);
+                        lead.2 -= 1;
                     }
                 }
             } else {
-                self.pushes.remove(&freq);
+                self.assault_entered.clear();
             }
             // Keep one defender in the room; additional defenders can screen
             // its narrow approach, provided the selected ship fits there.

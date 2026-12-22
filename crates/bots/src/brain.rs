@@ -148,7 +148,9 @@ impl Brain {
                 | Role::Defend(t)
                 | Role::Stage(t)
                 | Role::Collect(_, t)
-                | Role::Attack(_, t),
+                | Role::Attack(_, t)
+                | Role::Assault(t, _)
+                | Role::AssaultMouth(t, _),
             ) => Some(at_tile(t)),
             Some(Role::Intercept(id) | Role::Escort(id)) => world
                 .players
@@ -199,7 +201,7 @@ impl Brain {
                 }
                 c.bb.goal = Some(goal);
             }
-            if matches!(role, Some(Role::Deposit(_))) {
+            if matches!(role, Some(Role::Deposit(_) | Role::Assault(..))) {
                 interior_keys = self.warzone_nav.travel(
                     world,
                     me,
