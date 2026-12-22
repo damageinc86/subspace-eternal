@@ -178,9 +178,60 @@ pub fn retreat_point(
         })
 }
 
+/// Warzone-specific item use. Never spend prizes on distant targets or
+/// while sitting in a safe zone. The simulation validates all item use.
+pub fn combat_items(world: &World, id: u16, anchor: bool, keys: &mut Input) {
+    let p = &world.players[id as usize];
+    if p.attached_to.is_some() || (p.ship.repels == 0 && p.ship.bursts == 0) {
+        return;
+    }
+    let position = crate::zero::steering::to_tiles(p.ship.x, p.ship.y);
+    if world.map.is_safe_tile(world.map.get(position.x as i64, position.y as i64)) {
+        return;
+    }
+    let map = crate::zero::map::ZMap::new(&world.map);
+    let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
+    let mut nearest = f32::MAX;
+    for q in &world.players {
+        if q.left || !q.in_game || q.spectating || q.is_dead() || q.frequency == p.frequency {
+            continue;
+        }
+        let at = crate::zero::steering::to_tiles(q.ship.x, q.ship.y);
+        let d = position.distance(at);
+        if d < nearest && d <= 16.0 && !super::rays::diameter_hit(map, position, at, 0.0) {
+            nearest = d;
+        }
+    }
+    let (repel, burst) = item_decision(anchor, energy, nearest);
+    let mine = p.ship.repels > 0
+        && p.ship.repel_cooldown == 0
+        && world.weapons.list.iter().any(|w| {
+            if w.frequency == p.frequency || w.harmless || !w.kind.bomb().is_some_and(|b| b.mine) {
+                return false;
+            }
+            let at = crate::zero::steering::to_tiles(w.x, w.y);
+            position.distance_sq(at) < 64.0 && !super::rays::diameter_hit(map, position, at, 0.0)
+        });
+    keys.repel = p.ship.repels > 0 && p.ship.repel_cooldown == 0 && (mine || repel);
+    keys.burst = p.ship.bursts > 0 && burst && !keys.repel;
+}
+
+fn item_decision(anchor: bool, energy: f32, enemy_distance: f32) -> (bool, bool) {
+    let repel = energy < if anchor { 0.20 } else { 0.30 } && enemy_distance <= 14.0;
+    let burst = enemy_distance <= 7.0 || (energy < 0.10 && enemy_distance <= 12.0);
+    (repel, burst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_require_local_threat() {
+        assert_eq!(item_decision(true, 0.05, 100.0), (false, false));
+        assert_eq!(item_decision(false, 0.25, 12.0), (true, false));
+        assert_eq!(item_decision(true, 1.0, 5.0), (false, true));
+    }
 
     #[test]
     fn stronger_enemy_increases_retreat_margin() {

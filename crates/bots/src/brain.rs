@@ -272,6 +272,14 @@ impl Brain {
             keys.right = interior.right;
             keys.afterburner = interior.afterburner;
         }
+        if world.tick % 5 == u32::from(me) % 5 {
+            crate::warzone_nav::tactics::combat_items(
+                world,
+                me,
+                matches!(role, Some(Role::Anchor(..))),
+                &mut keys,
+            );
+        }
         keys
     }
 

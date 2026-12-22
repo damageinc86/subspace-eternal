@@ -166,6 +166,10 @@ impl Influence {
             if at.distance_sq(position) > 80.0 * 80.0 {
                 continue;
             }
+            if count >= 64 {
+                break;
+            }
+            count += 1;
             let (width, bounces, collide, mut value) = match w.kind {
                 WeaponKind::Repel | WeaponKind::Decoy { .. } => continue,
                 WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) if b.mine => {
@@ -191,10 +195,6 @@ impl Influence {
             if length < 0.1 {
                 continue;
             }
-            if count >= 64 {
-                break;
-            }
-            count += 1;
             let mut from = at;
             let mut dir = normalize(velocity);
             for _ in 0..=bounces {
@@ -239,7 +239,6 @@ pub fn avoid(
     }
     false
 }
-
 
 #[cfg(test)]
 mod tests {

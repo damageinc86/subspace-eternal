@@ -162,8 +162,8 @@ impl Navigator {
             self.influence.refresh(world, id, m.position);
             self.influence_tick = Some(world.tick);
         }
-        let incoming = anchor
-            && influence::avoid(map, &self.influence, m.position, m.velocity, m.thrust);
+        let incoming =
+            anchor && influence::avoid(map, &self.influence, m.position, m.velocity, m.thrust);
         let backing = anchor
             && enemy.is_some_and(|(q, _)| {
                 let weapons = &world.ships[q.kind.index()].weapons;
@@ -173,8 +173,9 @@ impl Navigator {
                 let (friendly, hostile) = tactics::local_strength(world, id, m.position);
                 let balance = tactics::pressure_margin(friendly, hostile);
                 incoming
-                    || near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
-                        * balance
+                    || near
+                        < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
+                            * balance
             });
         if self
             .combat_tick
