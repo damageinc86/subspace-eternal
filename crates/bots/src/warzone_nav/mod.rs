@@ -99,7 +99,11 @@ impl Navigator {
         if m.velocity.length() < 2.0 && steering.delta.length_sq() > 0.0 {
             let way = normalize(steering.delta);
             let along = m.heading.dot(way);
-            let end = if along >= 0.0 { m.heading } else { m.heading * -1.0 };
+            let end = if along >= 0.0 {
+                m.heading
+            } else {
+                m.heading * -1.0
+            };
             let cross = end.x * way.y - end.y * way.x;
             keys = Input::NONE;
             if end.dot(way) < 0.988 {
