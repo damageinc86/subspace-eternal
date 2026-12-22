@@ -255,6 +255,13 @@ impl Live {
             }
         }
         let automatic = self.role(id);
+        // An automatic reinforcement must not remain a turret when the
+        // strategic role changes (including after a flag is captured).
+        if let Some(parent) = world.players[id as usize].attached_to {
+            if !self.orders.contains_key(&id) {
+                return Some(Role::Detach(parent));
+            }
+        }
         let Some(order) = self.orders.get(&id).copied() else {
             return automatic;
         };

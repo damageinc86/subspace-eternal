@@ -314,6 +314,15 @@ impl Navigator {
             steering.arrive(&m, goal, v2(0.0, 0.0));
             return Some(steering.steer(&m, 1.0 / 60.0, Override::None));
         }
+        // A short unobstructed final approach does not need a graph search.
+        // Use the same corridor steering and wall avoidance as routed travel.
+        if m.position.distance_sq(goal) <= 576.0
+            && !rays::diameter_hit(map, m.position, goal, m.radius)
+        {
+            self.pending = None;
+            self.path.clear();
+            self.path.push_back(goal);
+        }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok((path, connected)) => {
