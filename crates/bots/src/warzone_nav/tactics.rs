@@ -225,9 +225,59 @@ fn item_decision(anchor: bool, energy: f32, enemy_distance: f32) -> (bool, bool)
     (repel, burst)
 }
 
+/// Maintain a small engagement gap, widening it with depleted energy.
+pub fn rusher_gap(energy: f32) -> f32 {
+    7.0 + 6.0 * (1.0 - energy.clamp(0.0, 1.0))
+}
+
+/// Mine contested junctions, not flagrooms, narrow corridors or friendly
+/// traffic. The simulation enforces mine inventory and arena limits.
+pub fn mine_opportunity(world: &World, id: u16, me: &MMe, room: Vector2f) -> bool {
+    let p = &world.players[id as usize];
+    if p.ship.bombs == 0
+        || p.ship.bomb_cooldown != 0
+        || p.ship.flags > 0
+        || p.ship.energy < p.ship.max_energy / 2
+        || me.position.distance(room) < 12.0
+        || world.map.is_safe_tile(world.map.get(me.position.x as i64, me.position.y as i64))
+    {
+        return false;
+    }
+    let nearest = nearest_enemy(world, id);
+    if !(14.0..=40.0).contains(&nearest) {
+        return false;
+    }
+    if world.players.iter().any(|q| {
+        q.id != id
+            && !q.left
+            && q.in_game
+            && !q.spectating
+            && !q.is_dead()
+            && q.frequency == p.frequency
+            && crate::zero::steering::to_tiles(q.ship.x, q.ship.y).distance(me.position) < 6.0
+    }) {
+        return false;
+    }
+    let map = crate::zero::map::ZMap::new(&world.map);
+    use crate::zero::math::v2;
+    [v2(1.0, 0.0), v2(-1.0, 0.0), v2(0.0, 1.0), v2(0.0, -1.0)]
+        .into_iter()
+        .filter(|&dir| {
+            !super::rays::diameter_hit(map, me.position, me.position + dir * 4.0, me.radius)
+        })
+        .count()
+        >= 3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wounded_rusher_maintains_more_space() {
+        assert!(rusher_gap(0.1) > rusher_gap(1.0));
+        assert_eq!(rusher_gap(1.0), 7.0);
+    }
 
     #[test]
     fn items_require_local_threat() {

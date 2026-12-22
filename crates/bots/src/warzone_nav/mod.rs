@@ -99,6 +99,8 @@ pub struct Navigator {
     combat_anchor: bool,
     influence: influence::Influence,
     influence_tick: Option<u32>,
+    mine_tick: Option<u32>,
+    mine_position: Option<Vector2f>,
 }
 
 impl Navigator {
@@ -124,6 +126,13 @@ impl Navigator {
         let m = MMe::read(world, id)?;
         let p = &world.players[id as usize];
         let map = ZMap::new(&world.map);
+        if self.assault_room != Some(room) || self.combat_anchor != anchor {
+            self.assault_room = Some(room);
+            self.combat_anchor = anchor;
+            self.breadcrumbs.clear();
+            self.combat_goal = None;
+            self.combat_tick = None;
+        }
         if self
             .breadcrumbs
             .back()
@@ -133,13 +142,6 @@ impl Navigator {
                 self.breadcrumbs.pop_front();
             }
             self.breadcrumbs.push_back(m.position);
-        }
-        if self.assault_room != Some(room) || self.combat_anchor != anchor {
-            self.assault_room = Some(room);
-            self.combat_anchor = anchor;
-            self.breadcrumbs.clear();
-            self.combat_goal = None;
-            self.combat_tick = None;
         }
         let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
         let mut enemy = None;
@@ -183,6 +185,20 @@ impl Navigator {
             .is_none_or(|t| world.tick.wrapping_sub(t) >= 50)
         {
             let mut goal = room;
+            if !anchor {
+                if let Some((_, at)) = enemy {
+                    // Fight in the corridor rather than blindly flying through
+                    // a visible defender. Resume flagroom advance after contact.
+                    if at.distance(room) < m.position.distance(room) + 10.0 {
+                        let gap = tactics::rusher_gap(energy);
+                        let direction = normalize(at - m.position);
+                        let contact = at - direction * gap;
+                        if !rays::diameter_hit(map, m.position, contact, m.radius) {
+                            goal = contact;
+                        }
+                    }
+                }
+            }
             if backing {
                 if let Some((_, at)) = enemy {
                     if let Some(&rear) = self.breadcrumbs.iter().rev().find(|&&point| {
@@ -216,7 +232,11 @@ impl Navigator {
                     })
                     .unwrap_or(m.position);
             }
-            self.combat_goal = Some(goal);
+            if self.combat_goal.is_none_or(|old| old.distance(goal) >= 3.0)
+                || goal == room
+            {
+                self.combat_goal = Some(goal);
+            }
             self.combat_tick = Some(world.tick);
         }
         let goal = self.combat_goal.unwrap_or(room);
@@ -237,6 +257,22 @@ impl Navigator {
             tactics::nearest_enemy(world, id),
             backing,
         );
+        if anchor
+            && !backing
+            && enemy.is_none()
+            && world.tick % 10 == u32::from(id) % 10
+            && self
+                .mine_tick
+                .is_none_or(|t| world.tick.wrapping_sub(t) >= 4500)
+            && self
+                .mine_position
+                .is_none_or(|at| at.distance(m.position) >= 5.0)
+            && tactics::mine_opportunity(world, id, &m, room)
+        {
+            keys.mine = true;
+            self.mine_tick = Some(world.tick);
+            self.mine_position = Some(m.position);
+        }
         Some(keys)
     }
 
