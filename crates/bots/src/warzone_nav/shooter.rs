@@ -4,9 +4,9 @@
 
 use super::rays::{floating_ray_box, solid_cast, solid_ray};
 use crate::zero::map::{ZMap, SAFE};
+use crate::zero::math::{normalize, v2, Vector2f};
 use sim::ship::{flags, Input};
 use sim::world::World;
-use crate::zero::math::{normalize, v2, Vector2f};
 
 /// `CalculateShot`: where a projectile of `speed` (tiles/s) meets the
 /// target, `None` when it can't.
@@ -159,7 +159,9 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
         return;
     };
     if !super::rays::diameter_hit(map, m.position, at, 0.0)
-        || world.map.is_safe_tile(world.map.get(at.x as i64, at.y as i64))
+        || world
+            .map
+            .is_safe_tile(world.map.get(at.x as i64, at.y as i64))
     {
         return;
     }
@@ -177,7 +179,13 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
     let clear = arena.bomb_explode_pixels as f32 / 16.0 + radius;
     if bomb
         && m.position.distance(at) > clear
-        && can_shoot(map, m.position, at, m.heading * bomb_speed + m.velocity, bomb_life)
+        && can_shoot(
+            map,
+            m.position,
+            at,
+            m.heading * bomb_speed + m.velocity,
+            bomb_life,
+        )
         && bouncing_shot_hit(
             map,
             me,
@@ -191,7 +199,13 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
     {
         keys.bomb = true;
     } else if gun
-        && can_shoot(map, m.position, at, m.heading * bullet_speed + m.velocity, bullet_life)
+        && can_shoot(
+            map,
+            m.position,
+            at,
+            m.heading * bullet_speed + m.velocity,
+            bullet_life,
+        )
         && bouncing_shot_hit(map, me, at, velocity, radius, bullet_speed, bullet_life, 2)
     {
         keys.bullet = true;
