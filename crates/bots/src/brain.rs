@@ -180,11 +180,20 @@ impl Brain {
                 role,
                 Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
             );
-            if hold && near <= 2 * UNITS_PER_TILE {
+            if c.bb.goal != Some(goal) {
+                c.bb.mover.path.clear();
+                c.bb.goal = Some(goal);
+                eprintln!("Warzone player {me}: new destination {role:?}");
+            }
+            if hold && near <= UNITS_PER_TILE / 2 {
                 c.bb.goal = Some(goal);
                 c.bb.wish.arrive = Some(goal);
             } else {
-                nodes::path_to(&mut c, goal);
+                if nodes::path_to(&mut c, goal) == crate::tree::Status::Failure
+                    && world.tick % 200 == u32::from(me) % 200
+                {
+                    eprintln!("Warzone player {me}: no path to {role:?}");
+                }
             }
         }
         // Never chase a local combat target away from the assigned objective.
@@ -194,7 +203,7 @@ impl Brain {
         }
         if nodes::pick_nearest_enemy(&mut c) == crate::tree::Status::Success {
             nodes::compute_aim(&mut c);
-            if c.bb.wish.arrive.is_none() {
+            if c.bb.wish.arrive.is_none() && c.bb.wish.path_steer.is_none() {
                 nodes::face_aim(&mut c);
             }
             nodes::fire_bullet_if_hits(&mut c);
