@@ -220,7 +220,7 @@ mod tests {
         };
         let low = plan(&s, &BTreeMap::new());
         s.enemies_near_home = 3;
-        let high = plan(&s);
+        let high = plan(&s, &BTreeMap::new());
         let defenders = |a: &[Assignment]| {
             a.iter()
                 .filter(|a| matches!(a.role, Role::Defend(_)))
@@ -298,7 +298,7 @@ mod tests {
             }],
             enemy_carriers: &[],
         };
-        assert_eq!(plan(&s)[0].role, Role::Collect(0, (1, 0)));
-        assert_eq!(plan(&s)[1].role, Role::Reserve);
+        assert_eq!(plan(&s, &BTreeMap::new())[0].role, Role::Collect(0, (1, 0)));
+        assert_eq!(plan(&s, &BTreeMap::new())[1].role, Role::Reserve);
     }
 }
