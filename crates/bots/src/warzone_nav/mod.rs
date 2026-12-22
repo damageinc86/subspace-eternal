@@ -1,5 +1,6 @@
 //! Independent Warzone copy of Marvin corridor navigation.
 pub mod graph;
+mod influence;
 pub mod rays;
 pub mod regions;
 pub mod steer;
@@ -95,6 +96,8 @@ pub struct Navigator {
     progress: Option<(Vector2f, u32)>,
     assault_room: Option<Vector2f>,
     combat_anchor: bool,
+    influence: influence::Influence,
+    influence_tick: Option<u32>,
 }
 
 impl Navigator {
@@ -151,6 +154,16 @@ impl Navigator {
                 enemy = Some((q, at));
             }
         }
+        if anchor
+            && self
+                .influence_tick
+                .is_none_or(|t| world.tick.wrapping_sub(t) >= 10)
+        {
+            self.influence.refresh(world, id, m.position);
+            self.influence_tick = Some(world.tick);
+        }
+        let incoming = anchor
+            && influence::avoid(map, &self.influence, m.position, m.velocity, m.thrust);
         let backing = anchor
             && enemy.is_some_and(|(q, _)| {
                 let weapons = &world.ships[q.kind.index()].weapons;
@@ -159,8 +172,9 @@ impl Navigator {
                     / 100.0;
                 let (friendly, hostile) = tactics::local_strength(world, id, m.position);
                 let balance = tactics::pressure_margin(friendly, hostile);
-                near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
-                    * balance
+                incoming
+                    || near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
+                        * balance
             });
         if self
             .combat_tick
@@ -186,6 +200,19 @@ impl Navigator {
                         goal = tactics::retreat_point(map, &m, at).unwrap_or(m.position);
                     }
                 }
+            }
+            if incoming && enemy.is_none() {
+                goal = self
+                    .breadcrumbs
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&rear| {
+                        rear.distance(m.position) >= 5.0
+                            && self.influence.value(rear) < 0.15
+                            && !rays::diameter_hit(map, m.position, rear, m.radius)
+                    })
+                    .unwrap_or(m.position);
             }
             self.combat_goal = Some(goal);
             self.combat_tick = Some(world.tick);
