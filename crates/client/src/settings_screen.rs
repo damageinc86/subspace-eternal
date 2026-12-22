@@ -664,14 +664,10 @@ impl SettingsScreen {
                 v.extend([Page::General, Page::Arena, Page::BotSettings].map(SideLine::Admin));
                 if !self.bots_folded {
                     v.extend(
-                        [
-                            Page::Bots,
-                            Page::Basing,
-                            Page::Solo,
-                            Page::Turret,
-                            Page::BaseDuel,
-                        ]
-                        .map(SideLine::Admin),
+                        Page::ALL
+                            .into_iter()
+                            .filter(|page| page.is_bots())
+                            .map(SideLine::Admin),
                     );
                 }
             }
@@ -1574,7 +1570,8 @@ mod tests {
                 "Zero bots basing",
                 "Zero bot solo",
                 "Zero bot turret",
-                "Base Duel bots"
+                "Base Duel bots",
+                "Warzone Flagging"
             ]
         );
         // Every line fits left of the divider (with an arrow on folders).
@@ -1600,7 +1597,7 @@ mod tests {
         assert_eq!(s.admin_page(), Page::General);
         s.fold(za, false);
         s.fold(SideLine::Admin(Page::BotSettings), false);
-        assert_eq!(names(&s).len(), 16);
+        assert_eq!(names(&s).len(), 17);
     }
 
     #[test]
@@ -1625,7 +1622,7 @@ mod tests {
             ..Default::default()
         };
         let mut seen = vec![s.side_line()];
-        for _ in 0..15 {
+        for _ in 1..s.side_lines().len() {
             s.step_side(false);
             seen.push(s.side_line());
         }
@@ -1635,7 +1632,7 @@ mod tests {
         s.step_side(true);
         assert_eq!(
             s.side_line(),
-            SideLine::Admin(Page::BaseDuel),
+            SideLine::Admin(Page::Warzone),
             "Shift+Tab back"
         );
         assert!(s.on_zone_admin() || !s.open);
