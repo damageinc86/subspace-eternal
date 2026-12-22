@@ -1,0 +1,181 @@
+# Leftovers to be considered
+
+Everything that was asked, offered or put off while building Subspace
+Eternal and is still waiting. Started 2026-12-22 at the owner's request.
+
+**Owner:** say "work on leftovers" in any chat to get this list read back
+to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
+
+**Agents, how to use this file:**
+
+- When the owner says "work on leftovers", read this file, check each item
+  against the code and `docs/DESIGN.md` (it may have been settled since),
+  and report what is still waiting, in plain language, questions first.
+  Then wait for him to choose.
+- Whenever he leaves a question unanswered, or a fix, idea or review
+  finding is put off, add it here in the same session with the date and
+  where it came from.
+- When an item is answered or done, move it to "Settled" with the date and
+  his answer, and record decisions in `docs/DESIGN.md`.
+- Numbers are never reused. Give a new item the next number in its group.
+- Listing an item is not permission to build it.
+
+## Q. Questions waiting on the owner's answer
+
+**Arenas and packs**
+
+- **Q1. Arena pack names.** Arena names inside zones are all lowercase
+  without spaces. Should the arena builder name packs that way too?
+  (2026-12-09)
+- **Q2. Building over an existing pack.** If you build a new arena under an
+  existing pack's name and say Yes to overwriting, the old pack's extended
+  graphics are replaced too. Is that what you want? (2026-12-16, #22)
+- **Q3. Chat in the arena builder.** Chat is switched off there, so
+  commands like `?flags now` can't be typed. Do you want it on?
+  (2026-12-16, offered)
+
+**Base Duel bots**
+
+- **Q4. Long rounds.** Anchors now survive so well that bots playing only
+  bots finish few rounds: about 1 to 5 an hour, against about 8 in the
+  league replay. Is that fine, or should rounds end sooner? (2026-12-16)
+- **Q5. Speed and spacing.** Bots cross a base at about 8-9 tiles a second
+  (league players about 15) and rushers fly about 3.5 tiles apart (league
+  5.4). Good enough, or keep tuning? You called them a good milestone and
+  said you may come back to them. (2026-12-16)
+
+**Hangar and look**
+
+- **Q6. The dark nebula.** At 1920x1080 the new hangar fills the screen, so
+  the nebula is mostly hidden behind the right door. Where should it go?
+  (2026-12-15)
+- **Q7. The space backdrop picture.** Where did the blue/purple picture
+  behind the hangar come from? We need to know its licence. It is kept in
+  the private art repository until then. (2026-12-01)
+- **Q8. The art key's expiry date.** Builds use a GitHub key (`ART_TOKEN`)
+  to add the bought art. When it runs out, that art disappears from new
+  builds. What is its expiry date? (2026-12-01)
+
+**Controls and older questions**
+
+- **Q9. The F8 "Graphics" key.** It turns the starfield and light effects
+  on and off, which was a guess at what Continuum does. Should it do
+  something else? (2026-12-02)
+- **Q10. The turret picture problem.** You mentioned one design problem with
+  the turret graphic but the notes never say what it was. Is it still
+  there, and what is it? (2026-12-03)
+- **Q11. The Shark in the 1990s.** The original CD settings files have no
+  Shark. Was it missing from early SubSpace, or set somewhere else?
+  (2026-11-28)
+- **Q12. The separate map editor.** An earlier agent's map editor (pull
+  requests #1 and #2) was closed on 2026-12-05 and 12-07 without being
+  merged, and "Map editor" in Engineering still says "Coming soon". Should
+  it be revived, started fresh, or left for now?
+- **Q13. Old hand-off pull request #19.** It is still open but replaced by
+  the newer one, #23. May it be closed? (2026-12-22)
+
+## C. Continuum behaviour to look up, then ask
+
+Look these up in the reference folder first, then ask in the exact wording
+in `CLAUDE.md`.
+
+- **C1.** `?go` to the arena you're already in: ours restarts it. What does
+  Continuum do? (2026-12-09)
+- **C2.** Continuum's arena name limits: length, and private arenas starting
+  with `#`. (2026-12-09)
+- **C3.** ASSS's `AntibrickwarpDistance` setting isn't in the game. It is
+  off by default in ASSS. (2026-12-08)
+- **C4.** What the original `HUM` sound was for. (2026-11-28)
+- **C5.** How the original treats very large `BombThrust` values (one zone
+  file has 64536, which could mean -1000). (2026-11-28)
+- **C6.** Our rounding was checked against `nullspace-rs`, not a real
+  Continuum client. Recordings from one would settle it. (2026-11-28)
+
+## F. Small fixes found and put off
+
+**Extended graphics editor and packs**
+
+- **F1.** Double-clicking a pack only selects it instead of opening it.
+- **F2.** [Back], after closing the picture window, drops unsaved picture
+  choices without asking.
+- **F3.** The session log doesn't say how many zone crate copies a graphics
+  save updated, or when an old pack's pictures come from its game mode.
+- **F4.** The pack list reads every pack twice (only a little slower).
+- **F5.** Choosing Quit or another zone with unsaved graphics, then Yes,
+  goes to the hangar instead of quitting or joining. *Recheck.*
+- **F6.** The arena builder doesn't count an opened pack's pictures when
+  deciding if something changed. *Recheck.*
+
+**Game modes and arenas**
+
+- **F7.** `?recycle` restarts the flags and scores but not the game mode's
+  own rounds.
+- **F8.** Periodic rewards also pay for flags touched between turf rounds.
+  *Recheck.*
+- **F9.** The countdown's "1" stays a moment after "Round started!".
+  *Recheck.*
+- **F10.** All doors start closed until the first door change. *Recheck.*
+- **F11.** Game mode editor: with 17 or more modes the list runs over its
+  heading; a broken mode's reason is cut at 51 letters; editing a broken
+  mode's description starts empty. *Recheck.*
+- **F12.** Renaming a mode while a zone crate can't be written leaves the
+  rename half done. *Recheck.*
+- **F13.** Behind the scenes, from the arena builder review: no size limit
+  when unpacking a pack, pictures remembered by name only, warp warnings
+  not logged, slow folder scans, line endings changed on rename. *Recheck.*
+
+**Bots**
+
+- **F14.** An anchor holding its own warp-in tile spins slowly instead of
+  facing its target.
+- **F15.** The game pauses for about 0.4 seconds the first time a bot of
+  each ship size appears.
+- **F16.** Marvin's top-speed sum leaves out gravity in our copy, and bots
+  in the middle read an enemy's true energy.
+- **F17.** Your "Solo" bot once exploded right after respawning (v0.0.35).
+  It couldn't be reproduced and you said to leave it. If it happens again,
+  send the session log.
+
+*Recheck* = reported before later changes and not confirmed since. Check
+that it still happens before fixing it.
+
+## L. Later ideas and planned work
+
+- **L1.** Online play: the server, online zones and "Download zones"
+  (Milestone 3; waits for the owner's go-ahead). It also brings kill
+  points, flaggers on the radar and real rosters, and must tell players
+  where the source code is.
+- **L2.** King of the Hill (crowns), as an add-on module or its own mode.
+- **L3.** ASSS-style add-on modules for finished arenas (kill streak
+  notices, extra announcements, flair).
+- **L4.** Bots inside arena packs, and saving bot line-ups in zones with
+  several arenas.
+- **L5.** A welcome message setting for your own zones, and menu colours.
+- **L6.** Choosing ship settings files from Zone Admin's Arena settings.
+- **L7.** New game modes in the Game mode builder, such as a TF2-style
+  payload mode, racing, and custom digit sheets for them.
+- **L8.** Movable countdown timers.
+- **L9.** Engine trails for other ships (only yours has one).
+- **L10.** Hangar stations that still say "Coming soon": map editor, tileset
+  editor, pilot records, stats, screenshots, saving recent gameplay video,
+  Live deployment, Export beacon; and Local VS. (LAN play).
+- **L11.** Letting players other than zone admins use some bot commands.
+- **L12.** Sniper 1996: parts that are still approximate (prize
+  distribution, some mine and shrapnel rules, special tiles). See
+  `docs/SNIPER_1996.md`.
+- **L13.** Mac and Linux downloads (paused 2026-12-01).
+- **L14.** Reading more facts out of the Continuum program, to tie its rules
+  to its messages.
+
+## Settled
+
+Move finished items here: number, date, answer. These looked open in old
+notes but were already settled when this list was made; don't ask again:
+
+- Should SVS bots use zero's SVS behaviour? No, leave them as they are.
+- The Raptor Hangar font: it is the project's own and may ship.
+- The spinning shield picture: leave it alone.
+- NVIDIA recording in fullscreen: works.
+- Bricks follow ASSS's BrickMode, and settings missing from a file are
+  shown in the editor: approved and built.
+- Old "<mode> - <map>" game modes: the owner knows he can delete them.
