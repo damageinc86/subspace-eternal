@@ -1,7 +1,7 @@
 //! Pure tactical planning for one frequency. Inputs must be a current,
 //! authoritative snapshot. Caller schedules replanning and executes roles.
 use crate::warzone::FlagObjective;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Tile = (i64, i64);
 
@@ -65,13 +65,15 @@ fn assign(
     used: &mut BTreeSet<u16>,
     target: Tile,
     role: Role,
+    previous: &BTreeMap<u16, Role>,
 ) -> bool {
     let next = bots
         .iter()
         .filter(|p| !used.contains(&p.id))
         .min_by_key(|p| {
             (
-                distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2,
+                distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2
+                    - if previous.get(&p.id) == Some(&role) { 40 } else { 0 },
                 p.id,
             )
         });
@@ -87,7 +89,7 @@ fn assign(
 /// Carriers cannot be reassigned until they deposit. Defenders are reserved
 /// before discretionary tasks, with a reserve that grows under pressure.
 /// Distances are cheap heuristics; the movement layer must validate routes.
-pub fn plan(s: &Snapshot<'_>) -> Vec<Assignment> {
+pub fn plan(s: &Snapshot<'_>, previous: &BTreeMap<u16, Role>) -> Vec<Assignment> {
     let mut used = BTreeSet::new();
     let mut out = Vec::new();
     for p in s.bots.iter().filter(|p| p.carrying) {
@@ -103,19 +105,19 @@ pub fn plan(s: &Snapshot<'_>) -> Vec<Assignment> {
                 .saturating_sub(s.humans_defending)
                 .min(s.bots.len());
             for _ in 0..need {
-                if !assign(s.bots, &mut out, &mut used, home, Role::Defend(home)) {
+                if !assign(s.bots, &mut out, &mut used, home, Role::Defend(home), previous) {
                     break;
                 }
             }
         }
     }
     for &(id, tile) in s.threatened_carriers {
-        assign(s.bots, &mut out, &mut used, tile, Role::Escort(id));
+        assign(s.bots, &mut out, &mut used, tile, Role::Escort(id), previous);
     }
     let mut intercepted = BTreeSet::new();
     for &(id, tile) in s.enemy_carriers {
         if intercepted.insert(id) {
-            assign(s.bots, &mut out, &mut used, tile, Role::Intercept(id));
+            assign(s.bots, &mut out, &mut used, tile, Role::Intercept(id), previous);
         }
     }
     let mut collected = BTreeSet::new();
@@ -123,7 +125,7 @@ pub fn plan(s: &Snapshot<'_>) -> Vec<Assignment> {
     for &objective in s.objectives {
         if let FlagObjective::Collect { flag, tile } = objective {
             if collected.insert(flag) {
-                assign(s.bots, &mut out, &mut used, tile, Role::Collect(flag, tile));
+                assign(s.bots, &mut out, &mut used, tile, Role::Collect(flag, tile), previous);
             }
         }
     }
@@ -141,7 +143,13 @@ pub fn plan(s: &Snapshot<'_>) -> Vec<Assignment> {
     for p in s.bots {
         if used.insert(p.id) {
             let role = enemy.map_or_else(
-                || s.home.map_or(Role::Reserve, Role::Defend),
+                || {
+                    if s.secured_flags > 0 || s.bots.iter().any(|p| p.carrying) {
+                        s.home.map_or(Role::Reserve, Role::Defend)
+                    } else {
+                        Role::Reserve
+                    }
+                },
                 |(flag, tile)| Role::Attack(flag, tile),
             );
             out.push(Assignment { pilot: p.id, role });
@@ -178,7 +186,7 @@ mod tests {
             }],
             enemy_carriers: &[],
         };
-        let low = plan(&s);
+        let low = plan(&s, &BTreeMap::new());
         s.enemies_near_home = 3;
         let high = plan(&s);
         let defenders = |a: &[Assignment]| {
@@ -195,6 +203,28 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn existing_interceptor_survives_small_distance_changes() {
+        let bots = [
+            Pilot { id: 1, tile: (20, 0), carrying: false, energy_pct: 100 },
+            Pilot { id: 2, tile: (10, 0), carrying: false, energy_pct: 100 },
+        ];
+        let mut s = Snapshot {
+            bots: &bots,
+            home: None,
+            secured_flags: 0,
+            enemies_near_home: 0,
+            humans_defending: 0,
+            threatened_carriers: &[],
+            objectives: &[],
+            enemy_carriers: &[(9, (0, 0))],
+        };
+        let previous = BTreeMap::from([(1, Role::Intercept(9))]);
+        assert_eq!(plan(&s, &previous)[0].role, Role::Intercept(9));
+        s.enemy_carriers = &[];
+        assert_eq!(plan(&s, &previous)[0].role, Role::Reserve);
     }
 
     #[test]

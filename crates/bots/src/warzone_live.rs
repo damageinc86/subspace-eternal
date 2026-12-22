@@ -496,7 +496,7 @@ impl Live {
                 objectives: &objectives,
                 enemy_carriers: &enemy_carriers,
             };
-            let mut assignments = plan(&snapshot);
+            let mut assignments = plan(&snapshot, &previous_roles);
             // A carrier with no uncontested room must still move. Recover
             // the nearest usable marked room instead of idling indefinitely.
             for a in &mut assignments {
@@ -683,13 +683,14 @@ impl Live {
                     .iter()
                     .find(|b| (i64::from(b.room.0), i64::from(b.room.1)) == home)
                 {
-                    let mut kept_room = false;
+                    let room_guard = assignments.iter().filter(|a| a.role == Role::Defend(home))
+                        .min_by_key(|a| (previous_roles.get(&a.pilot) != Some(&Role::Defend(home)), distance(tile(&world.players[a.pilot as usize]), home), a.pilot))
+                        .map(|a| a.pilot);
                     for a in &mut assignments {
                         if a.role != Role::Defend(home) {
                             continue;
                         }
-                        if !kept_room {
-                            kept_room = true;
+                        if room_guard == Some(a.pilot) {
                             continue;
                         }
                         let p = &world.players[a.pilot as usize];
