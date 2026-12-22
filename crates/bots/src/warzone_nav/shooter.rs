@@ -122,16 +122,21 @@ pub fn can_shoot(
 /// Fire a verified bank shot along the ship's current heading. Do not
 /// turn away from navigation, shoot through safe zones, or spend energy
 /// on unverified shots. Work is bounded to one nearby opponent.
-pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
-    if keys.bullet || keys.bomb || keys.repel || keys.burst {
-        return;
+pub fn fire_ricochet(
+    world: &World,
+    id: u16,
+    keys: &mut Input,
+    search_angles: bool,
+) -> Option<Vector2f> {
+    if keys.bullet || keys.bomb || keys.repel || keys.burst || keys.mine {
+        return None;
     }
     let p = &world.players[id as usize];
     if p.attached_to.is_some() || p.ship.energy < p.ship.max_energy / 3 {
-        return;
+        return None;
     }
     let Some(m) = super::steer::MMe::read(world, id) else {
-        return;
+        return None;
     };
     let map = ZMap::new(&world.map);
     let settings = &world.ships[p.kind.index()].weapons;
@@ -141,7 +146,7 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
         && p.ship.bullet_cooldown == 0
         && p.ship.capability & flags::BOUNCING_BULLETS != 0;
     if !(bomb || gun) {
-        return;
+        return None;
     }
     let Some((target, at)) = world
         .players
@@ -156,14 +161,14 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
                 .total_cmp(&b.distance_sq(m.position))
         })
     else {
-        return;
+        return None;
     };
     if !super::rays::diameter_hit(map, m.position, at, 0.0)
         || world
             .map
             .is_safe_tile(world.map.get(at.x as i64, at.y as i64))
     {
-        return;
+        return None;
     }
     let me = Shooter {
         position: m.position,
@@ -177,39 +182,64 @@ pub fn fire_ricochet(world: &World, id: u16, keys: &mut Input) {
     let bullet_speed = settings.bullet_speed as f32 / 160.0;
     let bullet_life = arena.bullet_alive_time as f32 / 100.0;
     let clear = arena.bomb_explode_pixels as f32 / 16.0 + radius;
-    if bomb
-        && m.position.distance(at) > clear
-        && can_shoot(
-            map,
-            m.position,
-            at,
-            m.heading * bomb_speed + m.velocity,
-            bomb_life,
-        )
-        && bouncing_shot_hit(
-            map,
-            me,
-            at,
-            velocity,
-            radius,
-            bomb_speed,
-            bomb_life,
-            (settings.bomb_bounce_count as u32).min(2),
-        )
-    {
-        keys.bomb = true;
-    } else if gun
-        && can_shoot(
-            map,
-            m.position,
-            at,
-            m.heading * bullet_speed + m.velocity,
-            bullet_life,
-        )
-        && bouncing_shot_hit(map, me, at, velocity, radius, bullet_speed, bullet_life, 2)
-    {
-        keys.bullet = true;
+    let test = |heading: Vector2f| {
+        let shot = Shooter { heading, ..me };
+        if bomb
+            && m.position.distance(at) > clear
+            && can_shoot(
+                map,
+                m.position,
+                at,
+                heading * bomb_speed + m.velocity,
+                bomb_life,
+            )
+            && bouncing_shot_hit(
+                map,
+                shot,
+                at,
+                velocity,
+                radius,
+                bomb_speed,
+                bomb_life,
+                (settings.bomb_bounce_count as u32).min(2),
+            )
+        {
+            Some(true)
+        } else if gun
+            && can_shoot(
+                map,
+                m.position,
+                at,
+                heading * bullet_speed + m.velocity,
+                bullet_life,
+            )
+            && bouncing_shot_hit(map, shot, at, velocity, radius, bullet_speed, bullet_life, 2)
+        {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    if let Some(bomb) = test(m.heading) {
+        keys.bomb = bomb;
+        keys.bullet = !bomb;
+        return Some(m.heading);
     }
+    if search_angles {
+        // Search only nearby discrete headings, favoring smaller turns.
+        // Fire only after the actual heading has been independently checked.
+        for offset in [1.0_f32, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0] {
+            let angle = offset * std::f32::consts::TAU / 40.0;
+            let heading = v2(
+                m.heading.x * angle.cos() - m.heading.y * angle.sin(),
+                m.heading.x * angle.sin() + m.heading.y * angle.cos(),
+            );
+            if test(heading).is_some() {
+                return Some(heading);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

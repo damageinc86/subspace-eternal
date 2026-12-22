@@ -28,6 +28,7 @@ pub struct Brain {
     pub skill: Skill,
     warzone_nav: crate::warzone_nav::Navigator,
     warzone_open: crate::warzone_nav::OpenNavigator,
+    warzone_bank_aim: Option<crate::zero::math::Vector2f>,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -55,6 +56,7 @@ impl Brain {
             duel: None,
             warzone_nav: Default::default(),
             warzone_open: Default::default(),
+            warzone_bank_aim: None,
             skill,
             tree,
             bb: Blackboard::default(),
@@ -84,6 +86,7 @@ impl Brain {
         if !self.bb.was_alive {
             self.warzone_nav = Default::default();
             self.warzone_open = Default::default();
+            self.warzone_bank_aim = None;
             self.bb = Blackboard::default();
             self.bb.was_alive = true;
         }
@@ -291,13 +294,33 @@ impl Brain {
                 &mut keys,
             );
         }
+        let bank_guard = matches!(role, Some(Role::Defend(_)))
+            && target.is_some_and(|goal| {
+                (position.0 - goal.0).abs().max((position.1 - goal.1).abs()) <= UNITS_PER_TILE
+            })
+            && me_now.as_ref().is_some_and(|m| m.velocity.length_sq() < 4.0);
+        if !bank_guard {
+            self.warzone_bank_aim = None;
+        }
         if world.tick % 10 == u32::from(me) % 10
             && matches!(
                 role,
                 Some(Role::Assault(..) | Role::Anchor(..) | Role::Defend(_))
             )
         {
-            crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys);
+            let aim =
+                crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys, bank_guard);
+            self.warzone_bank_aim = if bank_guard { aim } else { None };
+        }
+        if bank_guard && !keys.bullet && !keys.bomb && !keys.repel && !keys.burst {
+            if let (Some(aim), Some(m)) = (
+                self.warzone_bank_aim,
+                crate::warzone_nav::steer::MMe::read(world, me),
+            ) {
+                let cross = m.heading.x * aim.y - m.heading.y * aim.x;
+                keys.left = m.heading.dot(aim) < 0.997 && cross < 0.0;
+                keys.right = m.heading.dot(aim) < 0.997 && cross >= 0.0;
+            }
         }
         keys
     }
