@@ -117,7 +117,11 @@ impl Navigator {
         let m = MMe::read(world, id)?;
         let p = &world.players[id as usize];
         let map = ZMap::new(&world.map);
-        if self.breadcrumbs.back().is_none_or(|at| at.distance(m.position) >= 4.0) {
+        if self
+            .breadcrumbs
+            .back()
+            .is_none_or(|at| at.distance(m.position) >= 4.0)
+        {
             if self.breadcrumbs.len() >= 64 {
                 self.breadcrumbs.pop_front();
             }
@@ -137,12 +141,18 @@ impl Navigator {
                 enemy = Some((q, at));
             }
         }
-        let backing = anchor && enemy.is_some_and(|(q, _)| {
-            let weapons = &world.ships[q.kind.index()].weapons;
-            let reach = weapons.bullet_speed as f32 / 160.0 * world.arena.weapons.bullet_alive_time as f32 / 100.0;
-            near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
-        });
-        if self.combat_tick.is_none_or(|t| world.tick.wrapping_sub(t) >= 50) {
+        let backing = anchor
+            && enemy.is_some_and(|(q, _)| {
+                let weapons = &world.ships[q.kind.index()].weapons;
+                let reach = weapons.bullet_speed as f32 / 160.0
+                    * world.arena.weapons.bullet_alive_time as f32
+                    / 100.0;
+                near < tactics::anchor_distance(reach, m.velocity.length(), m.thrust, energy)
+            });
+        if self
+            .combat_tick
+            .is_none_or(|t| world.tick.wrapping_sub(t) >= 50)
+        {
             let mut goal = room;
             if backing {
                 if let Some((_, at)) = enemy {
@@ -166,13 +176,18 @@ impl Navigator {
         if anchor && backing {
             if let Some((_, at)) = enemy {
                 let way = normalize(goal - m.position);
-                if let Some(facing) = tactics::face_enemy_keys(m.heading, normalize(at - m.position), way) {
+                if let Some(facing) =
+                    tactics::face_enemy_keys(m.heading, normalize(at - m.position), way)
+                {
                     keys = facing;
                 }
             }
         }
         keys.afterburner = tactics::afterburner_wanted(
-            keys.forward || keys.backward, energy, tactics::nearest_enemy(world, id), backing,
+            keys.forward || keys.backward,
+            energy,
+            tactics::nearest_enemy(world, id),
+            backing,
         );
         Some(keys)
     }

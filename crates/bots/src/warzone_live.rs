@@ -514,21 +514,30 @@ impl Live {
                 // every planning tick. Prefer a turret-capable ship inside
                 // the base; the last survivor becomes the anchor.
                 let eligible = |id: u16| {
-                    assignments.iter().any(|a| {
-                        a.pilot == id && a.role == Role::Assault(room, mouth)
-                    }) && world.players[id as usize].attached_to.is_none()
+                    assignments
+                        .iter()
+                        .any(|a| a.pilot == id && a.role == Role::Assault(room, mouth))
+                        && world.players[id as usize].attached_to.is_none()
                 };
-                let anchor = self.anchors.get(&freq).copied().filter(|&id| eligible(id))
+                let anchor = self
+                    .anchors
+                    .get(&freq)
+                    .copied()
+                    .filter(|&id| eligible(id))
                     .or_else(|| {
-                        assignments.iter().filter(|a| eligible(a.pilot)).max_by_key(|a| {
-                            let p = &world.players[a.pilot as usize];
-                            (
-                                world.ships[p.kind.index()].weapons.turret_limit > 0,
-                                p.kind == sim::settings::ShipKind::Terrier,
-                                p.ship.energy * 100 / p.ship.max_energy.max(1),
-                                std::cmp::Reverse(a.pilot),
-                            )
-                        }).map(|a| a.pilot)
+                        assignments
+                            .iter()
+                            .filter(|a| eligible(a.pilot))
+                            .max_by_key(|a| {
+                                let p = &world.players[a.pilot as usize];
+                                (
+                                    world.ships[p.kind.index()].weapons.turret_limit > 0,
+                                    p.kind == sim::settings::ShipKind::Terrier,
+                                    p.ship.energy * 100 / p.ship.max_energy.max(1),
+                                    std::cmp::Reverse(a.pilot),
+                                )
+                            })
+                            .map(|a| a.pilot)
                     });
                 if let Some(id) = anchor {
                     self.anchors.insert(freq, id);
@@ -545,7 +554,9 @@ impl Live {
                     .iter()
                     .filter_map(|a| {
                         let p = &world.players[a.pilot as usize];
-                        if !matches!(a.role, Role::Assault(..) | Role::Anchor(..)) || p.attached_to.is_some() {
+                        if !matches!(a.role, Role::Assault(..) | Role::Anchor(..))
+                            || p.attached_to.is_some()
+                        {
                             return None;
                         }
                         let slots = (world.ships[p.kind.index()].weapons.turret_limit as usize)

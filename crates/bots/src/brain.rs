@@ -202,13 +202,20 @@ impl Brain {
                 }
                 c.bb.goal = Some(goal);
             }
-            if matches!(role, Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))) {
+            if matches!(
+                role,
+                Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))
+            ) {
                 let destination = crate::zero::steering::to_tiles(goal.0, goal.1);
                 interior_keys = if matches!(role, Some(Role::Deposit(_))) {
-                    self.warzone_nav.travel(world, me, destination, &mut c.cache.warzone_nav)
+                    self.warzone_nav
+                        .travel(world, me, destination, &mut c.cache.warzone_nav)
                 } else {
                     self.warzone_nav.assault(
-                        world, me, destination, &mut c.cache.warzone_nav,
+                        world,
+                        me,
+                        destination,
+                        &mut c.cache.warzone_nav,
                         matches!(role, Some(Role::Anchor(..))),
                     )
                 };

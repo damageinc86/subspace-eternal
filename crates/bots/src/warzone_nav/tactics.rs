@@ -28,12 +28,7 @@ pub fn nearest_enemy(world: &World, me: u16) -> f32 {
         .players
         .iter()
         .filter(|q| {
-            !q.left
-                && q.in_game
-                && !q.spectating
-                && !q.is_dead()
-                && q.frequency != p.frequency
-               
+            !q.left && q.in_game && !q.spectating && !q.is_dead() && q.frequency != p.frequency
         })
         .map(|q| {
             ((q.ship.x - p.ship.x) as f32).hypot((q.ship.y - p.ship.y) as f32)
@@ -123,7 +118,6 @@ pub fn keep_apart(world: &World, me: u16, m: &MMe, steer: &mut super::steer::MSt
     }
     steer.delta += push;
 }
-
 
 /// Base Duel anchor spacing formula, using the visible enemy's weapon
 /// reach, closing speed and our remaining energy. Warzone has no fixed
