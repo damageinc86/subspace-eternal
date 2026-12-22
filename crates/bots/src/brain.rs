@@ -193,8 +193,8 @@ impl Brain {
                 });
                 if moved {
                     c.cache.events.push(format!(
-                    "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
-                    p.ship.flags, p.ship.flag_timer
+                        "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
+                        p.ship.flags, p.ship.flag_timer
                     ));
                 }
                 c.bb.goal = Some(goal);

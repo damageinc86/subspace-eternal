@@ -169,7 +169,10 @@ impl Navigator {
             _ => steering.arrive(&m, current, v2(0.0, 0.0)),
         }
         if current.distance_sq(m.position) < 400.0 && m.velocity.length() > 0.1 {
-            if self.wall_tick.is_none_or(|t| world.tick.wrapping_sub(t) >= 3) {
+            if self
+                .wall_tick
+                .is_none_or(|t| world.tick.wrapping_sub(t) >= 3)
+            {
                 let mut walls = MSteer::default();
                 walls.avoid_walls(&m, map, 35.0);
                 self.wall_force = walls.delta;
@@ -232,25 +235,28 @@ impl Cache {
                         previous = Some(req.map.clone());
                     }
                     let map = ZMap::new(&req.map);
-                    let graph = graphs.entry(req.radius).or_insert_with(|| {
-                        Graph::build(map, req.radius as f32 / 16.0)
-                    });
+                    let graph = graphs
+                        .entry(req.radius)
+                        .or_insert_with(|| Graph::build(map, req.radius as f32 / 16.0));
                     graph.sync_doors(map);
-                    let path = find_path(graph, &mut search, map, req.from, req.goal, req.frequency);
+                    let path =
+                        find_path(graph, &mut search, map, req.from, req.goal, req.frequency);
                     let _ = req.reply.send(path);
                 }
             });
             tx
         });
         let (tx, rx) = mpsc::channel();
-        worker.try_send(OpenRequest {
-            map: world.map.clone(),
-            radius: (me.radius * 16.0).round() as i64,
-            frequency: u32::from(me.frequency),
-            from: me.position,
-            goal,
-            reply: tx,
-        }).ok()?;
+        worker
+            .try_send(OpenRequest {
+                map: world.map.clone(),
+                radius: (me.radius * 16.0).round() as i64,
+                frequency: u32::from(me.frequency),
+                from: me.position,
+                goal,
+                reply: tx,
+            })
+            .ok()?;
         Some(rx)
     }
 }
@@ -305,9 +311,14 @@ impl OpenNavigator {
             }
         }
         let blocked = mover.path.is_empty()
-            || map.cast_ship(me.position, freq, me.radius, mover.path.current()).hit;
-        if blocked && self.pending.is_none()
-            && self.last_request.is_none_or(|t| world.tick.wrapping_sub(t) >= 100)
+            || map
+                .cast_ship(me.position, freq, me.radius, mover.path.current())
+                .hit;
+        if blocked
+            && self.pending.is_none()
+            && self
+                .last_request
+                .is_none_or(|t| world.tick.wrapping_sub(t) >= 100)
         {
             self.last_request = Some(world.tick);
             self.pending = cache.request_open(world, &me, goal);
