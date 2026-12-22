@@ -205,6 +205,25 @@ impl Live {
     }
 
     pub fn effective_role(&mut self, world: &World, id: u16) -> Option<Role> {
+        // Entrance crossings must be observed every simulation tick, not
+        // just at the strategic planner's half-second cadence.
+        if let Some(Role::EnterBase(mouth)) = self.role(id) {
+            if let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) {
+                if let Some(&home) = self.homes.get(&p.frequency) {
+                    let at = tile(p);
+                    let inside_mouth = world.map.regions().iter().any(|r| {
+                        r.name.to_ascii_uppercase().starts_with("BM_")
+                            && r.contains(mouth.0, mouth.1)
+                            && r.contains(at.0, at.1)
+                    });
+                    if p.ship.flags > 0 && (inside_mouth || distance(at, mouth) <= 2) {
+                        self.entered.insert(id, home);
+                        self.roles.insert(id, Role::Deposit(home));
+                        eprintln!("Warzone player {id}: entrance reached, routing to {home:?}");
+                    }
+                }
+            }
+        }
         let automatic = self.role(id);
         let Some(order) = self.orders.get(&id).copied() else {
             return automatic;
