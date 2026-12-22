@@ -193,6 +193,13 @@ impl Brain {
                 }),
             _ => None,
         };
+        // Inside the enemy flag room: the flags themselves.
+        let target = match role {
+            Some(Role::Assault(room, _)) => crate::warzone_live::takeable_flag(world, me, room)
+                .map(at_tile)
+                .or(target),
+            _ => target,
+        };
         let mut interior_keys = None;
         if let Some(goal) = target {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
@@ -221,9 +228,10 @@ impl Brain {
                     role,
                     Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))
                 )
+                || (self.warzone_open.needs_corridors(world.tick) && near > UNITS_PER_TILE)
             {
                 let destination = crate::zero::steering::to_tiles(goal.0, goal.1);
-                interior_keys = if entrance_approach || matches!(role, Some(Role::Deposit(_))) {
+                interior_keys = if !matches!(role, Some(Role::Assault(..) | Role::Anchor(..))) {
                     self.warzone_nav
                         .travel(world, me, destination, &mut c.cache.warzone_nav)
                 } else {
@@ -235,6 +243,23 @@ impl Brain {
                         matches!(role, Some(Role::Anchor(..))),
                     )
                 };
+                // Still looking for the way: don't sit, try the open route.
+                if matches!(role, Some(Role::Intercept(_) | Role::Escort(_)))
+                    && !entrance_approach
+                    && self.warzone_nav.searching()
+                {
+                    if let Some(st) = self.warzone_open.travel(
+                        world,
+                        me,
+                        destination,
+                        &mut c.bb.mover,
+                        &mut c.cache.warzone_nav,
+                    ) {
+                        interior_keys = None;
+                        c.bb.wish.move_to = Some(goal);
+                        c.bb.wish.path_steer = Some((st, goal));
+                    }
+                }
                 if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
                     c.cache.events.push(format!(
                         "Warzone player {me}: interior route unavailable: {}, flags={}, timer={}",

@@ -377,14 +377,15 @@ impl MGraph {
         check
     }
 
-    /// `Pathfinder::FindPath`. `mined(x, y)`: an enemy mine lies there.
+    /// `Pathfinder::FindPath`. `extra(x, y)`: added cost of that tile (an
+    /// enemy mine, a door that keeps ships waiting).
     pub fn find_path(
         &self,
         s: &mut MSearch,
         map: ZMap,
         from: Vector2f,
         to: Vector2f,
-        mined: &dyn Fn(u16, u16) -> bool,
+        extra: &dyn Fn(u16, u16) -> f32,
     ) -> Vec<Vector2f> {
         let mut path = Vec::new();
         if !self.regions.is_connected((from.x, from.y), (to.x, to.y)) {
@@ -448,10 +449,7 @@ impl MGraph {
                 let e = (p.0 + ox, p.1 + oy);
                 let ei = idx(e.0 as u16, e.1 as u16);
                 s.node(ei);
-                let mut weight = self.weight[ei];
-                if mined(e.0 as u16, e.1 as u16) {
-                    weight += 10.0;
-                }
+                let weight = self.weight[ei] + extra(e.0 as u16, e.1 as u16);
                 let cost = s.g[ni] + weight * euclid(p, e);
                 if s.closed[ei] && cost < s.g[ei] {
                     s.closed[ei] = false;
@@ -568,14 +566,14 @@ pub fn create_path(
     from: Vector2f,
     to: Vector2f,
     radius: f32,
-    mined: &dyn Fn(u16, u16) -> bool,
+    extra: &dyn Fn(u16, u16) -> f32,
 ) {
     if let (Some(&back), Some(&next)) = (path.last(), path.first()) {
         if back.distance_sq(to) < 9.0 && !diameter_hit(map, position, next, radius) {
             return;
         }
     }
-    *path = g.find_path(s, map, from, to, mined);
+    *path = g.find_path(s, map, from, to, extra);
 }
 
 #[cfg(test)]
@@ -638,7 +636,7 @@ mod tests {
             ZMap::new(&m),
             v2(30.5, 30.5),
             v2(50.5, 30.5),
-            &|_, _| false,
+            &|_, _| 0.0,
         );
         assert!(p.len() > 20);
         // It goes round the bottom of the dividing wall.
@@ -653,7 +651,7 @@ mod tests {
         let g = graph(&m);
         let mut s = MSearch::default();
         let z = ZMap::new(&m);
-        let p = g.find_path(&mut s, z, v2(30.5, 30.5), v2(50.5, 30.5), &|_, _| false);
+        let p = g.find_path(&mut s, z, v2(30.5, 30.5), v2(50.5, 30.5), &|_, _| 0.0);
         for q in &p {
             assert!(
                 z.can_occupy_radius(*q, R, FREQ) || z.can_overlap_tile(*q, R, FREQ),
@@ -674,7 +672,7 @@ mod tests {
             ZMap::new(&m),
             v2(21.1, 30.5),
             v2(35.5, 30.5),
-            &|_, _| false,
+            &|_, _| 0.0,
         );
         assert!(!p.is_empty());
     }
@@ -692,7 +690,7 @@ mod tests {
             ZMap::new(&m),
             v2(30.5, 30.5),
             v2(50.5, 30.5),
-            &|_, _| false,
+            &|_, _| 0.0,
         );
         assert!(p.is_empty());
     }
@@ -703,10 +701,16 @@ mod tests {
         let g = graph(&m);
         let mut s = MSearch::default();
         let z = ZMap::new(&m);
-        let plain = g.find_path(&mut s, z, v2(25.5, 55.5), v2(35.5, 55.5), &|_, _| false);
+        let plain = g.find_path(&mut s, z, v2(25.5, 55.5), v2(35.5, 55.5), &|_, _| 0.0);
         assert!(plain.iter().all(|q| (q.y - 55.5).abs() < 2.0));
         // Mines across the straight line: the path bends round them.
-        let mined = |x: u16, y: u16| x == 30 && (53..=57).contains(&y);
+        let mined = |x: u16, y: u16| {
+            if x == 30 && (53..=57).contains(&y) {
+                10.0
+            } else {
+                0.0
+            }
+        };
         let bent = g.find_path(&mut s, z, v2(25.5, 55.5), v2(35.5, 55.5), &mined);
         assert!(bent
             .iter()
@@ -729,7 +733,7 @@ mod tests {
             v2(30.5, 30.5),
             v2(34.5, 30.5),
             R,
-            &|_, _| false,
+            &|_, _| 0.0,
         );
         assert_eq!(path, vec![v2(30.5, 30.5), v2(33.5, 30.5)]);
         create_path(
@@ -741,7 +745,7 @@ mod tests {
             v2(30.5, 30.5),
             v2(50.5, 30.5),
             R,
-            &|_, _| false,
+            &|_, _| 0.0,
         );
         assert!(path.len() > 20);
     }

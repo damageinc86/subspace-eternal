@@ -429,7 +429,7 @@ impl Live {
                     .unwrap_or(14);
                 let mut open = world.map.clone();
                 open.doors_closed = 0;
-                let candidate = self
+                let free: Vec<Tile> = self
                     .candidates
                     .iter()
                     .filter_map(|b| {
@@ -455,7 +455,19 @@ impl Live {
                             Some(at)
                         }
                     })
-                    .min_by_key(|&at| distance(at, center));
+                    .collect();
+                // Each team its own base while there are enough to go round.
+                let candidate = free
+                    .iter()
+                    .copied()
+                    .filter(|&at| {
+                        !self
+                            .homes
+                            .iter()
+                            .any(|(&other, &h)| other != freq && distance(h, at) < 48)
+                    })
+                    .min_by_key(|&at| distance(at, center))
+                    .or_else(|| free.into_iter().min_by_key(|&at| distance(at, center)));
                 if let Some(at) = candidate {
                     self.homes.insert(freq, at);
                 }
@@ -855,9 +867,89 @@ impl Live {
     }
 }
 
+/// The nearest flag in the enemy flag room `room` that pilot `id` could take,
+/// once he is close to it: attackers go for the flags themselves, not the
+/// middle of the room.
+pub fn takeable_flag(world: &World, id: u16, room: Tile) -> Option<Tile> {
+    const ROOM: i64 = 40;
+    let p = world.players.get(id as usize)?;
+    let at = tile(p);
+    if distance(at, room) > ROOM || p.ship.flags >= world.arena.flags.carry_limit() {
+        return None;
+    }
+    world
+        .flag_game
+        .flags
+        .iter()
+        .filter_map(|f| match *f {
+            FlagState::OnMap { x, y, owner } if owner != Some(p.frequency) => Some((x, y)),
+            _ => None,
+        })
+        .filter(|&f| distance(f, room) <= ROOM)
+        .min_by_key(|&f| (distance(f, at), f))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_teams() -> (World, Live) {
+        use sim::settings::ShipKind;
+        let mut world = World::new(TileMap::empty());
+        for freq in [0, 1] {
+            let id = world.add_player(ShipKind::Warbird, freq);
+            let p = &mut world.players[id as usize];
+            p.in_game = true;
+            p.ship.x = 500 * UNITS_PER_TILE;
+            p.ship.y = 500 * UNITS_PER_TILE;
+        }
+        world.flag_game.flags = vec![FlagState::OnMap {
+            x: 510,
+            y: 500,
+            owner: None,
+        }];
+        let base = |x| BaseCandidate {
+            room: (x, 100),
+            entrance: (x, 130),
+            depth: 20,
+            clearance: 4,
+        };
+        let live = Live {
+            map: Some(world.map.clone()),
+            candidates: vec![base(400), base(700)],
+            ..Live::default()
+        };
+        (world, live)
+    }
+
+    #[test]
+    fn teams_take_different_bases() {
+        // Owner's Redstar has two marked bases; both teams used the same one.
+        let (world, mut live) = two_teams();
+        live.refresh(&world, &[0, 1]);
+        assert_eq!(live.homes.len(), 2);
+        assert_ne!(live.homes[&0], live.homes[&1]);
+    }
+
+    #[test]
+    fn a_single_base_can_be_shared() {
+        let (world, mut live) = two_teams();
+        live.candidates.truncate(1);
+        live.refresh(&world, &[0, 1]);
+        assert_eq!(live.homes[&0], live.homes[&1]);
+    }
+
+    #[test]
+    fn attackers_go_for_the_flags_in_the_room() {
+        let (mut world, _) = two_teams();
+        let room = (505, 500);
+        let flag = |x, owner| FlagState::OnMap { x, y: 503, owner };
+        world.flag_game.flags = vec![flag(515, Some(1)), flag(509, Some(1)), flag(501, Some(0))];
+        assert_eq!(takeable_flag(&world, 0, room), Some((509, 503)));
+        // Not while he is still far from the room.
+        world.players[0].ship.x = 200 * UNITS_PER_TILE;
+        assert_eq!(takeable_flag(&world, 0, room), None);
+    }
 
     fn assault_world() -> (World, Live) {
         use sim::settings::ShipKind;

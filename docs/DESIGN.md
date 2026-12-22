@@ -2397,3 +2397,27 @@ before it scrolls (`ui::ARENA_ROWS`), and its last row sits clear of the
   replaces the built-in one.
 - The Game mode builder's Bots section names new bots from that set, in
   order.
+
+## Warzone Flagging bots: finding the way inside bases (owner, 2026-12-22)
+
+Owner: past the mouth region tiles the bots should use the best pathfinding
+we have, Base Duel's, to follow the corridors to the flag room region tiles
+(where carriers wait to drop their flags), and to attack enemy bases.
+`bots/src/warzone_nav/` (a copy of Base Duel's Marvin graph, search and
+steering, so Base Duel bots are unchanged), plus what Redstar needs:
+
+- **Doors** (`gates.rs`, ours; Marvin's bases have none): routes are planned
+  with every door that can open counted as open, at a cost for the wait it
+  is likely to cause; a door a fixed `DoorMode` keeps shut is a wall. On
+  arrival a bot waits two tiles short, facing the door, and goes only when
+  it is open with time to get through (a closing door warps a ship out).
+- **Shared routes:** a corridor one bot has worked out is reused by its
+  teammates, for any goal along it, in either direction.
+- **Tight places:** goals are where a ship fits (Redstar's flag room marks
+  lie in slots two tiles high); in gaps two tiles wide the push off the
+  walls is off while the ship lines up.
+- **Moving targets:** the old route is flown until the new one is found.
+- **Bases:** each team gets its own base while there are enough; attackers
+  in the enemy flag room go for the flags, not the middle of the room.
+- Marks: `BM_01`/`FR_01` are a base's mouth and flag room, `BM_02`/`FR_02`
+  the next, and so on; both are needed for a base to count.

@@ -1518,3 +1518,25 @@ existing file)", the rest unchanged. Done (tests first; screenshots at
 1200x650 and 1920x1080): for an arena with no pack yet and a settings file
 of his own, Save (or S) writes over that file and leaves. With a pack open
 or built-in settings, Save stays as before.
+
+## 2026-12-22 — Warzone bots: navigation inside bases (branch `warzone-flagging-bots-v1`)
+
+Owner asked for a major tuning of the Warzone Flagging bots (branch begun
+with another agent; that chat couldn't be opened) and sent his `redstar.lvl`
+with two bases marked (`BM_01`/`FR_01`, `BM_02`/`FR_02`). Measured with 16
+bots on it, `redstar-sscb.conf`, 8 flags, dropped flags stay the team's:
+
+- Before: carriers stopped at the mouth, none ever reached a flag room;
+  both teams used base 1; no attaches. Cause: routes were only looked for
+  through doors open at that moment, and forgotten at every door change.
+- Now: solo flights mouth to flag room and back all arrive (base 1 about
+  130 s, base 2 about 75 s: `real_map_flights`, ignored test); 8-minute
+  match: carriers in their flag rooms 683 bot-seconds (was 0), 66 attaches,
+  hunters still 5% of the time (was 46%). See DESIGN.
+- Next (proposed to the owner): Base Duel's anchor and rusher fighting
+  inside bases, zero's fighting in open space (bots still fire about once
+  every 30 s, ordinary bots every 2 s), gathering several flags per trip,
+  regrouping attacks, layered defence, plain team-chat replies.
+- Open: no team won in the last matches (flags are held until
+  `FlagDropDelay`, 4 minutes on Redstar, and attackers rarely take a flag
+  room); the map isn't in the repository (ask the owner first).
