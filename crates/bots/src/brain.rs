@@ -102,7 +102,11 @@ impl Brain {
             skill: self.skill,
             cache,
         };
-        if let Some(Role::Attach(target)) = role {
+        let attach_target = match role {
+            Some(Role::Attach(target) | Role::Reinforce(target, _, _)) => Some(target),
+            _ => None,
+        };
+        if let Some(target) = attach_target {
             if p.attached_to.is_none()
                 && world.turrets_of(me).is_empty()
                 && world.players.get(target as usize).is_some_and(|q| {
@@ -124,7 +128,9 @@ impl Brain {
                     ..Input::NONE
                 };
             }
-            return Input::NONE;
+            if matches!(role, Some(Role::Attach(_))) {
+                return Input::NONE;
+            }
         }
         if let Some(Role::Detach(target)) = role {
             if p.attached_to == Some(target) {
@@ -151,7 +157,8 @@ impl Brain {
                 | Role::Attack(_, t)
                 | Role::Anchor(t, _)
                 | Role::Assault(t, _)
-                | Role::AssaultMouth(t, _),
+                | Role::AssaultMouth(t, _)
+                | Role::Reinforce(_, t, _),
             ) => Some(at_tile(t)),
             Some(Role::Intercept(id) | Role::Escort(id)) => world
                 .players

@@ -93,6 +93,7 @@ pub struct Navigator {
     combat_goal: Option<Vector2f>,
     combat_tick: Option<u32>,
     progress: Option<(Vector2f, u32)>,
+    assault_room: Option<Vector2f>,
 }
 
 impl Navigator {
@@ -127,6 +128,12 @@ impl Navigator {
                 self.breadcrumbs.pop_front();
             }
             self.breadcrumbs.push_back(m.position);
+        }
+        if self.assault_room != Some(room) {
+            self.assault_room = Some(room);
+            self.breadcrumbs.clear();
+            self.combat_goal = None;
+            self.combat_tick = None;
         }
         let energy = p.ship.energy as f32 / p.ship.max_energy.max(1) as f32;
         let mut enemy = None;
@@ -237,11 +244,28 @@ impl Navigator {
             match rx.try_recv() {
                 Ok((path, connected)) => {
                     self.diagnostic = format!("route points={}, connected={connected}, from={:?}, goal={goal:?}, radius={radius}", path.len(), m.position);
-                    self.path = path.into();
+                    if !path.is_empty() || self.path.is_empty() {
+                        self.path = path.into();
+                    }
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
                 Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
+        // A worker's first waypoint describes its request-time position.
+        // Reconnect to a visible forward waypoint if the ship has moved
+        // while that request was in flight. Bound ray work per tick.
+        if self.path.front().is_some_and(|&p| {
+            rays::diameter_hit(map, m.position, p, m.radius)
+        }) {
+            let reconnect = self.path.iter().take(48).enumerate().rev().find_map(|(i, &p)| {
+                (p.distance_sq(m.position) <= 400.0
+                    && !rays::diameter_hit(map, m.position, p, m.radius))
+                    .then_some(i)
+            });
+            if let Some(i) = reconnect {
+                self.path.drain(..i);
             }
         }
         let blocked = self
@@ -254,8 +278,12 @@ impl Navigator {
                 .last_search
                 .is_none_or(|t| world.tick.wrapping_sub(t) >= 200)
         {
-            self.last_search = Some(world.tick);
             self.pending = cache.request(world, radius, m.position, goal);
+            self.last_search = Some(if self.pending.is_some() {
+                world.tick
+            } else {
+                world.tick.wrapping_sub(180)
+            });
             if self.pending.is_none() {
                 self.diagnostic = "route queue busy".into();
             }
@@ -280,9 +308,12 @@ impl Navigator {
         {
             self.path.pop_front();
         }
-        while self.path.len() > 1
-            && !rays::diameter_hit(map, m.position, self.path[1], m.radius * 1.055)
-        {
+        for _ in 0..24 {
+            if self.path.len() <= 1
+                || rays::diameter_hit(map, m.position, self.path[1], m.radius * 1.055)
+            {
+                break;
+            }
             self.path.pop_front();
         }
         let current = self.path[0];

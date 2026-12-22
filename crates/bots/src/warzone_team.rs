@@ -28,6 +28,7 @@ pub enum Role {
     Intercept(u16),
     Escort(u16),
     Attach(u16),
+    Reinforce(u16, Tile, Tile),
     Detach(u16),
     Reserve,
 }

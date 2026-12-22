@@ -246,6 +246,12 @@ impl Live {
                 }
             }
         }
+        if let Some(Role::Reinforce(parent, _, room)) = self.role(id) {
+            if world.players[id as usize].attached_to == Some(parent) {
+                self.assault_entered.insert(id, room);
+                self.roles.insert(id, Role::Detach(parent));
+            }
+        }
         let automatic = self.role(id);
         let Some(order) = self.orders.get(&id).copied() else {
             return automatic;
@@ -345,7 +351,7 @@ impl Live {
                     .is_some_and(|p| alive(p) && p.frequency == freq)
         });
         self.flags.clone_from(&world.flag_game.flags);
-        self.roles.clear();
+        let previous_roles = std::mem::take(&mut self.roles);
         let mut teams: BTreeMap<u16, Vec<Pilot>> = BTreeMap::new();
         for &id in ids {
             let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) else {
@@ -538,7 +544,10 @@ impl Live {
                 // No fifteen-second rally timeout: the first pilot advances
                 // immediately, and eligible reinforcements join its progress.
                 for a in &mut assignments {
+                    let committed = matches!(previous_roles.get(&a.pilot),
+                        Some(Role::Assault(r, _) | Role::Anchor(r, _) | Role::AssaultMouth(_, r)) if *r == room);
                     if matches!(a.role, Role::Attack(..) | Role::Reserve)
+                        || (committed && matches!(a.role, Role::Intercept(_)))
                         || (owned.is_empty()
                             && !bots.iter().any(|p| p.carrying)
                             && matches!(a.role, Role::Defend(_)))
@@ -639,7 +648,7 @@ impl Live {
                             && a.role == Role::AssaultMouth(mouth, room)
                             && distance(tile(p), *at) >= 12
                     }) {
-                        a.role = Role::Attach(lead.0);
+                        a.role = Role::Reinforce(lead.0, mouth, room);
                         lead.2 -= 1;
                     }
                 }
