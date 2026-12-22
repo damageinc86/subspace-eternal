@@ -231,7 +231,9 @@ impl Live {
                 }
             }
         }
-        if let Some(Role::AssaultMouth(mouth, room) | Role::Reinforce(_, mouth, room)) = self.role(id) {
+        if let Some(Role::AssaultMouth(mouth, room) | Role::Reinforce(_, mouth, room)) =
+            self.role(id)
+        {
             if let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) {
                 let at = tile(p);
                 if distance(at, mouth) <= 2
@@ -731,12 +733,7 @@ impl Live {
                         let radius = world.ships[p.kind.index()].radius_pixels();
                         let valid = |at: Tile| {
                             occupied.iter().all(|&other| distance(at, other) >= spacing)
-                                && sim::spawn::can_fit(
-                                    &world.map,
-                                    at.0 as u16,
-                                    at.1 as u16,
-                                    radius,
-                                )
+                                && sim::spawn::can_fit(&world.map, at.0 as u16, at.1 as u16, radius)
                                 && crate::reach::ship_line_clear(
                                     &world.map,
                                     (at.0 * 16 + 8, at.1 * 16 + 8),
