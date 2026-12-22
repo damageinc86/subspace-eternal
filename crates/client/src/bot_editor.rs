@@ -925,13 +925,13 @@ mod tests {
     #[test]
     fn new_set_has_one_bot() {
         let mut e = editor();
-        e.set = e.sets.len(); // "+ New set"
+        let count = e.sets.len();
+        e.set = count; // "+ New set"
         e.handle(EditorKey::Enter);
-        // The five built-in sets, then the new one.
-        assert_eq!(e.sets.len(), 6);
-        assert_eq!(e.sets[5].name, "New set 1");
-        assert_eq!(e.sets[5].bots.len(), 1);
-        let b = &e.sets[5].bots[0];
+        assert_eq!(e.sets.len(), count + 1);
+        assert_eq!(e.sets[count].name, "New set 1");
+        assert_eq!(e.sets[count].bots.len(), 1);
+        let b = &e.sets[count].bots[0];
         assert_eq!(
             (b.ship, b.skill, b.behaviour),
             (ShipKind::Warbird, Skill::Normal, Behaviour::PubFighter)
@@ -980,7 +980,7 @@ mod tests {
         e.handle(EditorKey::Left);
         assert_eq!(
             e.sets[0].bots[0].behaviour,
-            Behaviour::BaseDuelRusher,
+            Behaviour::WarzoneFlagging,
             "wraps to the last"
         );
         e.handle(EditorKey::Enter);
