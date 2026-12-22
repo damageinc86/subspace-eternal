@@ -270,6 +270,72 @@ mod tests {
     }
 
     #[test]
+    fn base_loss_releases_defenders_to_recapture_and_new_carrier_deposits() {
+        let mut bots: Vec<_> = (0..8)
+            .map(|id| Pilot {
+                id,
+                tile: (10 + i64::from(id), 10),
+                carrying: false,
+                energy_pct: 100,
+            })
+            .collect();
+        let home = (10, 10);
+        let mut previous = BTreeMap::new();
+        let defended = plan(
+            &Snapshot {
+                bots: &bots,
+                home: Some(home),
+                secured_flags: 2,
+                enemies_near_home: 3,
+                humans_defending: 0,
+                threatened_carriers: &[],
+                objectives: &[],
+                enemy_carriers: &[],
+            },
+            &previous,
+        );
+        assert_eq!(defended.len(), 8);
+        assert!(defended.iter().all(|a| a.role == Role::Defend(home)));
+        previous.extend(defended.iter().map(|a| (a.pilot, a.role)));
+        let lost = plan(
+            &Snapshot {
+                bots: &bots,
+                home: None,
+                secured_flags: 0,
+                enemies_near_home: 0,
+                humans_defending: 0,
+                threatened_carriers: &[],
+                objectives: &[FlagObjective::Recover {
+                    flag: 0,
+                    tile: home,
+                }],
+                enemy_carriers: &[],
+            },
+            &previous,
+        );
+        assert_eq!(lost.len(), 8);
+        assert!(lost.iter().all(|a| a.role == Role::Attack(0, home)));
+        previous.extend(lost.iter().map(|a| (a.pilot, a.role)));
+        bots[0].carrying = true;
+        let recovered = plan(
+            &Snapshot {
+                bots: &bots,
+                home: Some(home),
+                secured_flags: 0,
+                enemies_near_home: 2,
+                humans_defending: 0,
+                threatened_carriers: &[],
+                objectives: &[],
+                enemy_carriers: &[],
+            },
+            &previous,
+        );
+        assert_eq!(recovered.len(), 8);
+        assert_eq!(recovered[0].role, Role::Deposit(home));
+        assert!(recovered[1..].iter().all(|a| a.role == Role::Defend(home)));
+    }
+
+    #[test]
     fn neutral_flags_are_not_double_assigned() {
         let bots = [
             Pilot {

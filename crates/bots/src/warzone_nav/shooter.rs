@@ -213,7 +213,16 @@ pub fn fire_ricochet(
                 heading * bullet_speed + m.velocity,
                 bullet_life,
             )
-            && bouncing_shot_hit(map, shot, at, velocity, radius, bullet_speed, bullet_life, 2)
+            && bouncing_shot_hit(
+                map,
+                shot,
+                at,
+                velocity,
+                radius,
+                bullet_speed,
+                bullet_life,
+                2,
+            )
         {
             Some(false)
         } else {

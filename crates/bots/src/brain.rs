@@ -298,7 +298,9 @@ impl Brain {
             && target.is_some_and(|goal| {
                 (position.0 - goal.0).abs().max((position.1 - goal.1).abs()) <= UNITS_PER_TILE
             })
-            && me_now.as_ref().is_some_and(|m| m.velocity.length_sq() < 4.0);
+            && me_now
+                .as_ref()
+                .is_some_and(|m| m.velocity.length_sq() < 4.0);
         if !bank_guard {
             self.warzone_bank_aim = None;
         }
@@ -308,8 +310,7 @@ impl Brain {
                 Some(Role::Assault(..) | Role::Anchor(..) | Role::Defend(_))
             )
         {
-            let aim =
-                crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys, bank_guard);
+            let aim = crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys, bank_guard);
             self.warzone_bank_aim = if bank_guard { aim } else { None };
         }
         if bank_guard && !keys.bullet && !keys.bomb && !keys.repel && !keys.burst {
