@@ -185,6 +185,40 @@ impl Navigator {
             .is_none_or(|t| world.tick.wrapping_sub(t) >= 50)
         {
             let mut goal = room;
+            if anchor && !backing && !incoming {
+                // Support the forward group from the route it is using.
+                // Only use a teammate that is visibly ahead of us and
+                // progressing toward the same objective.
+                let front = world
+                    .players
+                    .iter()
+                    .filter(|q| {
+                        q.id != id
+                            && !q.left
+                            && q.in_game
+                            && !q.spectating
+                            && !q.is_dead()
+                            && q.frequency == p.frequency
+                            && q.attached_to.is_none()
+                    })
+                    .map(|q| crate::zero::steering::to_tiles(q.ship.x, q.ship.y))
+                    .filter(|&at| {
+                        at.distance(room) + 4.0 < m.position.distance(room)
+                            && at.distance(m.position) <= 45.0
+                            && !rays::diameter_hit(map, m.position, at, m.radius)
+                    })
+                    .min_by(|a, b| {
+                        a.distance_sq(m.position)
+                            .total_cmp(&b.distance_sq(m.position))
+                    });
+                if let Some(front) = front {
+                    let direction = normalize(front - m.position);
+                    let support = front - direction * 12.0;
+                    if !rays::diameter_hit(map, m.position, support, m.radius) {
+                        goal = support;
+                    }
+                }
+            }
             if !anchor {
                 if let Some((_, at)) = enemy {
                     // Fight in the corridor rather than blindly flying through

@@ -263,7 +263,12 @@ impl Brain {
         }
         if nodes::pick_nearest_enemy(&mut c) == crate::tree::Status::Success {
             nodes::compute_aim(&mut c);
-            if c.bb.wish.arrive.is_none() && c.bb.wish.path_steer.is_none() {
+            let guarding = matches!(role, Some(Role::Defend(_) | Role::Stage(_)))
+                && target.is_some_and(|goal| {
+                    (position.0 - goal.0).abs().max((position.1 - goal.1).abs())
+                        <= UNITS_PER_TILE
+                });
+            if guarding || (c.bb.wish.arrive.is_none() && c.bb.wish.path_steer.is_none()) {
                 nodes::face_aim(&mut c);
             }
             nodes::fire_bullet_if_hits(&mut c);
