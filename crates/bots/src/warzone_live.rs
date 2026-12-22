@@ -53,6 +53,12 @@ fn attack_priority(pressure: usize, committed: bool) -> (usize, bool) {
     (pressure.saturating_add(usize::from(committed)), committed)
 }
 
+// Screen the incoming threat while retaining a valid post unless moving
+// yields a clear improvement. Distance is a cheap planning heuristic.
+fn screen_cost(post: Tile, enemy: Tile, prior: Option<Tile>) -> i64 {
+    distance(post, enemy) - if prior == Some(post) { 6 } else { 0 }
+}
+
 impl Live {
     pub fn role(&self, id: u16) -> Option<Role> {
         self.roles.get(&id).copied()
@@ -716,6 +722,27 @@ impl Live {
                     // Distinct clearance-checked posts around the room and mouth.
                     // Retain a valid previous post before allocating a new one.
                     let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
+                    let threat = world
+                        .players
+                        .iter()
+                        .filter(|p| alive(p) && p.frequency != freq)
+                        .map(tile)
+                        .filter(|&at| distance(at, mouth).min(distance(at, home)) <= 40)
+                        .min_by_key(|&at| distance(at, mouth).min(distance(at, home)));
+                    // One mobile screen; keep the dedicated room guard and
+                    // the other defensive posts intact.
+                    let screen = threat.and_then(|at| {
+                        assignments
+                            .iter()
+                            .filter(|a| {
+                                a.role == Role::Defend(home)
+                                    && room_guard != Some(a.pilot)
+                                    && world.players[a.pilot as usize].ship.energy
+                                        >= world.players[a.pilot as usize].ship.max_energy / 2
+                            })
+                            .min_by_key(|a| distance(tile(&world.players[a.pilot as usize]), at))
+                            .map(|a| a.pilot)
+                    });
                     let mut occupied = vec![home];
                     let spacing = (world.arena.weapons.bomb_explode_pixels as i64 / 16).max(5);
                     let mut posts = Vec::new();
@@ -766,7 +793,17 @@ impl Live {
                             Some(Role::Defend(at)) if posts.contains(at) && valid(*at) => Some(*at),
                             _ => None,
                         };
-                        let post = prior.or_else(|| posts.iter().copied().find(|&at| valid(at)));
+                        let post = if screen == Some(a.pilot) {
+                            threat.and_then(|enemy| {
+                                posts
+                                    .iter()
+                                    .copied()
+                                    .filter(|&at| valid(at))
+                                    .min_by_key(|&at| screen_cost(at, enemy, prior))
+                            })
+                        } else {
+                            prior.or_else(|| posts.iter().copied().find(|&at| valid(at)))
+                        };
                         if let Some(at) = post {
                             occupied.push(at);
                             a.role = Role::Defend(at);
@@ -802,6 +839,14 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_moves_only_for_meaningful_gain() {
+        let prior = Some((10, 10));
+        let enemy = (20, 10);
+        assert!(screen_cost((10, 10), enemy, prior) < screen_cost((14, 10), enemy, prior));
+        assert!(screen_cost((18, 10), enemy, prior) < screen_cost((10, 10), enemy, prior));
+    }
 
     #[test]
     fn active_assault_survives_small_pressure_changes() {
