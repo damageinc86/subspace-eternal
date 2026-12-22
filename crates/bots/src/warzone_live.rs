@@ -231,6 +231,12 @@ impl Live {
                 }
             }
         }
+        if let Some(Role::Reinforce(parent, _, room)) = self.role(id) {
+            if world.players[id as usize].attached_to == Some(parent) {
+                self.assault_entered.insert(id, room);
+                self.roles.insert(id, Role::Detach(parent));
+            }
+        }
         if let Some(Role::AssaultMouth(mouth, room) | Role::Reinforce(_, mouth, room)) =
             self.role(id)
         {
@@ -246,12 +252,6 @@ impl Live {
                     self.assault_entered.insert(id, room);
                     self.roles.insert(id, Role::Assault(room, mouth));
                 }
-            }
-        }
-        if let Some(Role::Reinforce(parent, _, room)) = self.role(id) {
-            if world.players[id as usize].attached_to == Some(parent) {
-                self.assault_entered.insert(id, room);
-                self.roles.insert(id, Role::Detach(parent));
             }
         }
         let automatic = self.role(id);
@@ -547,7 +547,7 @@ impl Live {
                 // immediately, and eligible reinforcements join its progress.
                 for a in &mut assignments {
                     let committed = matches!(previous_roles.get(&a.pilot),
-                        Some(Role::Assault(r, _) | Role::Anchor(r, _) | Role::AssaultMouth(_, r)) if *r == room);
+                        Some(Role::Assault(r, _) | Role::Anchor(r, _) | Role::AssaultMouth(_, r) | Role::Reinforce(_, _, r)) if *r == room);
                     if matches!(a.role, Role::Attack(..) | Role::Reserve)
                         || (committed && matches!(a.role, Role::Intercept(_)))
                         || (owned.is_empty()

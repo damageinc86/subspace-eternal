@@ -232,9 +232,7 @@ impl Navigator {
                     })
                     .unwrap_or(m.position);
             }
-            if self.combat_goal.is_none_or(|old| old.distance(goal) >= 3.0)
-                || goal == room
-            {
+            if self.combat_goal.is_none_or(|old| old.distance(goal) >= 3.0) || goal == room {
                 self.combat_goal = Some(goal);
             }
             self.combat_tick = Some(world.tick);
@@ -525,6 +523,7 @@ pub struct OpenNavigator {
     goal: Option<Vector2f>,
     last_request: Option<u32>,
     pending: Option<Receiver<crate::zero::path::Path>>,
+    progress: Option<(Vector2f, u32)>,
 }
 
 impl OpenNavigator {
@@ -546,6 +545,7 @@ impl OpenNavigator {
             mover.path.clear();
             self.pending = None;
             self.goal = None;
+            self.progress = None;
             steering.arrive(&me, goal, 7.0, 0.15);
             if me.velocity.length_sq() > 64.0 {
                 steering.avoid_walls(&me, map);
@@ -555,12 +555,25 @@ impl OpenNavigator {
         if self.goal.is_none_or(|g| g.distance_sq(goal) > 9.0) {
             self.goal = Some(goal);
             self.pending = None;
+            self.progress = None;
             mover.path.clear();
+        }
+        match self.progress {
+            Some((at, tick)) if at.distance_sq(me.position) < 2.25 => {
+                if world.tick.wrapping_sub(tick) >= 350 && self.pending.is_none() {
+                    mover.path.clear();
+                    self.last_request = None;
+                    self.progress = Some((me.position, world.tick));
+                }
+            }
+            _ => self.progress = Some((me.position, world.tick)),
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(path) => {
-                    mover.path = path;
+                    if !path.is_empty() || mover.path.is_empty() {
+                        mover.path = path;
+                    }
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.pending = None,

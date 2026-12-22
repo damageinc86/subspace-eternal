@@ -239,7 +239,9 @@ pub fn mine_opportunity(world: &World, id: u16, me: &MMe, room: Vector2f) -> boo
         || p.ship.flags > 0
         || p.ship.energy < p.ship.max_energy / 2
         || me.position.distance(room) < 12.0
-        || world.map.is_safe_tile(world.map.get(me.position.x as i64, me.position.y as i64))
+        || world
+            .map
+            .is_safe_tile(world.map.get(me.position.x as i64, me.position.y as i64))
     {
         return false;
     }
