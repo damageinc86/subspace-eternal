@@ -274,9 +274,11 @@ impl Live {
             if p.attached_to.is_none() && !self.orders.contains_key(&id) {
                 if let Some(&room) = self.assault_entered.get(&id) {
                     if self.attack_rooms.get(&p.frequency) == Some(&room) {
-                        if let Some(base) = self.candidates.iter().find(|b| {
-                            (i64::from(b.room.0), i64::from(b.room.1)) == room
-                        }) {
+                        if let Some(base) = self
+                            .candidates
+                            .iter()
+                            .find(|b| (i64::from(b.room.0), i64::from(b.room.1)) == room)
+                        {
                             let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
                             self.roles.insert(id, Role::Assault(room, mouth));
                         }
