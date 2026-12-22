@@ -16,6 +16,7 @@ pub struct Pilot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Deposit(Tile),
+    EnterBase(Tile),
     AwaitBase,
     Defend(Tile),
     Collect(usize, Tile),
