@@ -1,6 +1,6 @@
 //! Static geometry analysis. Run once on a worker, not during bot ticks.
 use sim::map::{TileMap, MAP_TILES};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 const N: usize = MAP_TILES as usize;
 const INF: u16 = u16::MAX;
@@ -30,10 +30,69 @@ fn tile(i: usize) -> Tile {
     ((i % N) as u16, (i / N) as u16)
 }
 
+/// Explicit paired map regions take precedence over inferred rooms.
+fn marked_bases(map: &TileMap) -> Option<Vec<BaseCandidate>> {
+    let mut mouths = BTreeMap::new();
+    let mut rooms = BTreeMap::new();
+    for region in map.regions() {
+        let name = region.name.to_ascii_uppercase();
+        let Some((prefix, number)) = name.split_once('_') else {
+            continue;
+        };
+        let Ok(number) = number.parse::<u16>() else {
+            continue;
+        };
+        let target = match prefix {
+            "BM" => &mut mouths,
+            "FR" => &mut rooms,
+            _ => continue,
+        };
+        target.entry(number).or_insert_with(Vec::new).push(region);
+    }
+    if mouths.is_empty() && rooms.is_empty() {
+        return None;
+    }
+    let mut open = map.clone();
+    open.doors_closed = 0;
+    let point = |region: &sim::elvl::Region| {
+        if region.autowarp.is_some() || region.no_flag_drops {
+            return None;
+        }
+        let tiles: Vec<_> = region.spans.iter().flat_map(|s| {
+            (s.x0..=s.x1).map(move |x| (x, s.y))
+        }).collect();
+        let count = tiles.len().max(1) as i64;
+        let cx = tiles.iter().map(|t| i64::from(t.0)).sum::<i64>() / count;
+        let cy = tiles.iter().map(|t| i64::from(t.1)).sum::<i64>() / count;
+        tiles.into_iter().filter(|&(x, y)| {
+            !open.is_safe_tile(open.get(i64::from(x), i64::from(y)))
+                && sim::spawn::can_fit(&open, x, y, 14)
+        }).min_by_key(|&(x, y)| (i64::from(x) - cx).abs() + (i64::from(y) - cy).abs())
+    };
+    let mut bases = Vec::new();
+    for (number, room) in rooms {
+        let Some(mouth) = mouths.get(&number) else {
+            continue;
+        };
+        if room.len() != 1 || mouth.len() != 1 {
+            continue;
+        }
+        if let (Some(room), Some(entrance)) = (point(room[0]), point(mouth[0])) {
+            if room != entrance {
+                bases.push(BaseCandidate { room, entrance, depth: 0, clearance: 0 });
+            }
+        }
+    }
+    Some(bases)
+}
+
 /// Find candidate rooms behind maze passages. Open doors are assumed for
 /// static analysis. Results are hypotheses, not proof of a usable base.
 /// Ship-specific routes and safe-zone/drop-radius checks remain necessary.
 pub fn scan(map: &TileMap) -> Vec<BaseCandidate> {
+    if let Some(bases) = marked_bases(map) {
+        return bases;
+    }
     let mut clearance = vec![INF; N * N];
     let mut queue = VecDeque::new();
     for (i, c) in clearance.iter_mut().enumerate() {
