@@ -187,7 +187,10 @@ impl Brain {
             if c.bb.goal != Some(goal) {
                 c.bb.mover.path.clear();
                 c.bb.goal = Some(goal);
-                c.cache.events.push(format!("Warzone player {me}: new destination {role:?}, flags={}, timer={}", p.ship.flags, p.ship.flag_timer));
+                c.cache.events.push(format!(
+                    "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
+                    p.ship.flags, p.ship.flag_timer
+                ));
             }
             if matches!(role, Some(Role::Deposit(_))) {
                 interior_keys = self.warzone_nav.travel(
@@ -197,9 +200,10 @@ impl Brain {
                     &mut c.cache.warzone_nav,
                 );
                 if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
-                    c.cache
-                        .events
-                        .push(format!("Warzone player {me}: interior route unavailable: {}, flags={}, timer={}", self.warzone_nav.diagnostic, p.ship.flags, p.ship.flag_timer));
+                    c.cache.events.push(format!(
+                        "Warzone player {me}: interior route unavailable: {}, flags={}, timer={}",
+                        self.warzone_nav.diagnostic, p.ship.flags, p.ship.flag_timer
+                    ));
                 }
             } else if hold && near <= UNITS_PER_TILE / 2 {
                 c.bb.goal = Some(goal);

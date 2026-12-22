@@ -45,18 +45,19 @@ impl Cache {
                 let mut search = graph::MSearch::default();
                 let mut previous: Option<sim::map::TileMap> = None;
                 while let Ok(req) = rx.recv() {
-                    if previous.as_ref().is_none_or(|m| !m.shares_tiles(&req.map) || m.doors_closed != req.map.doors_closed) {
+                    if previous.as_ref().is_none_or(|m| {
+                        !m.shares_tiles(&req.map) || m.doors_closed != req.map.doors_closed
+                    }) {
                         graphs.clear();
                         previous = Some(req.map.clone());
                     }
                     let map = ZMap::new(&req.map);
-                    let g = graphs.entry(req.radius).or_insert_with(|| {
-                        graph::MGraph::build(map, req.radius as f32 / 16.0)
-                    });
-                    let connected = g.regions.is_connected(
-                        (req.from.x, req.from.y),
-                        (req.goal.x, req.goal.y),
-                    );
+                    let g = graphs
+                        .entry(req.radius)
+                        .or_insert_with(|| graph::MGraph::build(map, req.radius as f32 / 16.0));
+                    let connected = g
+                        .regions
+                        .is_connected((req.from.x, req.from.y), (req.goal.x, req.goal.y));
                     let path = g.find_path(&mut search, map, req.from, req.goal, &|_, _| false);
                     let _ = req.reply.send((path, connected));
                 }
@@ -64,13 +65,15 @@ impl Cache {
             tx
         });
         let (tx, rx) = mpsc::channel();
-        worker.try_send(Request {
-            map: world.map.clone(),
-            radius,
-            from,
-            goal,
-            reply: tx,
-        }).ok()?;
+        worker
+            .try_send(Request {
+                map: world.map.clone(),
+                radius,
+                from,
+                goal,
+                reply: tx,
+            })
+            .ok()?;
         Some(rx)
     }
 }
@@ -123,7 +126,9 @@ impl Navigator {
             .is_none_or(|&p| rays::diameter_hit(map, m.position, p, m.radius));
         if blocked
             && self.pending.is_none()
-            && self.last_search.is_none_or(|t| world.tick.wrapping_sub(t) >= 200)
+            && self
+                .last_search
+                .is_none_or(|t| world.tick.wrapping_sub(t) >= 200)
         {
             self.last_search = Some(world.tick);
             self.pending = cache.request(world, radius, m.position, goal);
