@@ -58,16 +58,21 @@ fn marked_bases(map: &TileMap) -> Option<Vec<BaseCandidate>> {
         if region.autowarp.is_some() || region.no_flag_drops {
             return None;
         }
-        let tiles: Vec<_> = region.spans.iter().flat_map(|s| {
-            (s.x0..=s.x1).map(move |x| (x, s.y))
-        }).collect();
+        let tiles: Vec<_> = region
+            .spans
+            .iter()
+            .flat_map(|s| (s.x0..=s.x1).map(move |x| (x, s.y)))
+            .collect();
         let count = tiles.len().max(1) as i64;
         let cx = tiles.iter().map(|t| i64::from(t.0)).sum::<i64>() / count;
         let cy = tiles.iter().map(|t| i64::from(t.1)).sum::<i64>() / count;
-        tiles.into_iter().filter(|&(x, y)| {
-            !open.is_safe_tile(open.get(i64::from(x), i64::from(y)))
-                && sim::spawn::can_fit(&open, x, y, 14)
-        }).min_by_key(|&(x, y)| (i64::from(x) - cx).abs() + (i64::from(y) - cy).abs())
+        tiles
+            .into_iter()
+            .filter(|&(x, y)| {
+                !open.is_safe_tile(open.get(i64::from(x), i64::from(y)))
+                    && sim::spawn::can_fit(&open, x, y, 14)
+            })
+            .min_by_key(|&(x, y)| (i64::from(x) - cx).abs() + (i64::from(y) - cy).abs())
     };
     let mut bases = Vec::new();
     for (number, room) in rooms {
@@ -79,7 +84,12 @@ fn marked_bases(map: &TileMap) -> Option<Vec<BaseCandidate>> {
         }
         if let (Some(room), Some(entrance)) = (point(room[0]), point(mouth[0])) {
             if room != entrance {
-                bases.push(BaseCandidate { room, entrance, depth: 0, clearance: 0 });
+                bases.push(BaseCandidate {
+                    room,
+                    entrance,
+                    depth: 0,
+                    clearance: 0,
+                });
             }
         }
     }
