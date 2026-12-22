@@ -3,6 +3,8 @@ pub mod graph;
 pub mod rays;
 pub mod regions;
 pub mod steer;
+#[cfg(test)]
+mod testkit;
 
 use crate::zero::map::ZMap;
 use crate::zero::math::{normalize, v2, Vector2f};
