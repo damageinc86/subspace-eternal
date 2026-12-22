@@ -1,11 +1,12 @@
 # Hand-off: the next chat
 
-Written 2026-12-15, right after Base Duel's screen follow-ups were merged
-into `main` as **#17 (cc4fbd0)**. This is the current hand-off. The other
-`HANDOFF-*.md` files describe older projects.
+Written 2026-12-22, after the owner squash-merged **#22** (extended
+graphics live in the arena pack, 8cc4072) and **#21** (arena builder
+Overwrite and flag wait, b4372c9) into `main`. This is the current
+hand-off. The other `HANDOFF-*.md` files describe older projects.
 
-The owner's next job: **fix a branch that another agent made.** He will
-say which one. See "Fixing another agent's branch" below.
+The owner hasn't named his next job yet: ask him. Open items are listed
+at the end.
 
 ## Read first, in this order
 
@@ -21,7 +22,8 @@ say which one. See "Fixing another agent's branch" below.
    - Log each session at the end of `docs/PROGRESS.md`, and keep
      `docs/DESIGN.md` up to date.
 2. `docs/DESIGN.md`: every decision the owner has made.
-3. The end of `docs/PROGRESS.md`. Note that the merges #12 to #16 (Sniper
+3. The end of `docs/PROGRESS.md` (the 2026-12-16 entries cover #21 and
+   #22). Note that the merges #12 to #16 (Sniper
    1996, Storage Depot zone crate builder, Arena Builder editing and menus,
    builder/zone crate housekeeping) came from other agents' sessions and
    added **no** PROGRESS.md entries. For those, read their commits and
@@ -29,14 +31,18 @@ say which one. See "Fixing another agent's branch" below.
 
 ## Where things stand
 
-- `main` is at **cc4fbd0** (#17). CI passed on Windows and Linux. The
-  workspace has 884 tests, all passing.
+- `main` is at **b4372c9** (#21). CI passed on Windows and Linux. The
+  workspace has about 1100 tests, all passing.
 - Version **0.0.1**. Test downloads are named
   `subspace-eternal-v0.0.1-windows-x86_64`, and the program inside is
   `subspace-reborn.exe`.
 - **Delivering a test build:** push the branch, wait for CI, then send the
   owner the Actions run link and the artifact name. He downloads it from
   **Artifacts** at the bottom of the run page.
+  - Once a PR is open, every push starts **two** runs. Only the **push**
+    run makes the zip; the pull_request run has no Artifacts. Find the
+    right one with
+    `gh api "repos/damageinc86/subspace-eternal/actions/runs?branch=<b>&event=push&per_page=1"`.
 - **CI** (`.github/workflows/ci.yml`) runs fmt, clippy `-D warnings` and
   all tests. It packages test zips only for `main` and the branches named
   in the two `if:` lines.
@@ -69,13 +75,10 @@ say which one. See "Fixing another agent's branch" below.
 
 ## Fixing another agent's branch
 
-- Remote branches that are **not** merged (from `git ls-remote --heads`):
-  - `extended-graphics-per-arena` and `resolution-video-menu`, both from
-    2026-12-13. Their last commit is "Add window resolution presets to
-    the Video menu", and neither has a PR. These are the newest and the
-    most likely candidates, but ask the owner which branch he means.
-  - Older ones: `bots-stage1`, `milestone-1`, video-freeze branches,
-    `feature/*`.
+- If the owner asks you to fix another agent's branch, ask which one;
+  list unmerged branches with `git ls-remote --heads origin`. The
+  `extended-graphics-per-arena` / `resolution-video-menu` work was redone
+  and merged as #18, so those two are stale.
 - Squash merges mean a branch's commits are never "in" main, even when
   its work is. So `git rev-list origin/main..branch` overcounts. To see
   what a branch really changes, diff it against main:
@@ -87,6 +90,19 @@ say which one. See "Fixing another agent's branch" below.
 - If something is broken, ask the owner what he sees and for the session
   log from `logs/` next to the game. Use systematic debugging: reproduce
   the problem with a failing test, then fix it.
+
+## Lessons from 2026-12-16
+
+- Run `cargo clippy --workspace --all-targets` (or `cargo build -p
+  client`), not only `cargo test`: a function marked `#[cfg(test)]`
+  (`pack::read` was) builds in tests but breaks the real game build.
+- When moving data into a new place (graphics into packs), check every
+  path that opens or rewrites it. The whole-branch review caught the
+  picker's "Open/edit existing .arena pack" (`edited_start`) dropping the
+  pack's graphics; tests that used `start_from_pack` directly missed it.
+- Zone crates are held in memory (`library`, `zones` in `main.rs`); a
+  window that writes packs must set a flag that `main.rs` reloads on
+  (`library_changed`, as the arena builder and graphics editor do).
 
 ## Checking screens yourself
 
@@ -104,6 +120,15 @@ Build with `cargo build -p client`, then run
   - `SSR_STARTBD=1` types `.startbd`.
   - `SSR_STATS_OPEN=1|match` opens the stats window.
   - `SSR_SHOW_REGIONS=1` shows the map's regions.
+- Arena builder: `SSR_ARENA_BUILDER="<mode>,<conf folder>/<set>,<maps
+  folder>/<map>"`, e.g. `vie-flags,svstest/svstest,svstest/svstest`.
+- Graphics editor: `SSR_GRAPHICS_EDITOR=1` shows the pack list;
+  `SSR_GRAPHICS_EDITOR=<pack name>` opens that pack with [Edit Extended
+  Graphics] pressed. Packs live in `target/debug/arenas/<name>/<name>.arena`
+  (a zip: `arena.txt`, the .conf, .lvl, .mode, optional `graphics.txt` and
+  `extended/<folder>/<file>.png`).
+- The screenshot can't move the mouse, so hover highlights can't be
+  checked this way; say so to the owner.
 - Remove any test files you copied into `target/debug` afterwards.
 
 ## The owner's PC (linked through the desktop app)
@@ -153,7 +178,46 @@ Build with `cargo build -p client`, then run
   - After a match it opens by itself for 5 seconds. A click inside keeps
     it open.
 
-## Base Duel bots (branch `base-duel-bots-behavior-test`, 2026-12-16)
+## Extended graphics live in the arena pack (#22, on main)
+
+- The owner's workflow: ship settings editor → arena builder (edit the
+  arena part of the settings, Overwrite or Save as) → build the pack →
+  Arena Extended graphics editor on that pack. See DESIGN "Extended
+  graphics live in the arena pack"; spec and plan in `docs/superpowers/`.
+- Packs carry `graphics.txt` (`ArenaPack.assignments`; `graphic none =
+  none` = saved empty). `Start.assignments` carries it;
+  `extended::graphics_of` prefers it over the mode's lines. Older packs
+  fall back to their mode copy's lines (`graphics_in_force`).
+- The editor (`mode_builder` with `Workspace::ArenaGraphicsEditor`) lists
+  packs (`PackRow`, `choose_pack`), flies one, and saves with
+  `manage::save_pack_graphics` (pack + zone crate copies). It never
+  writes game mode files; the old mode-based code was removed at the
+  owner's request. [No] returns to the pack list without saving.
+- The chosen picture is previewed at its own size
+  (`graphics::preview_box`).
+
+## Arena builder additions (#21, on main)
+
+- "Overwrite existing file?" beside "Save arena specific changes to new
+  settings file?", with a Yes/No question; afterwards nothing is left
+  unsaved (unless a pack is open). Leaving with unsaved edits offers
+  "Save (Overwrite existing file)".
+- Editing `EnterGameFlaggingDelay` sets your flag wait at once. (Flags
+  being hidden for 2 minutes in SVS settings is Continuum's rule, not a
+  bug.) Chat stays off in the arena builder; the owner didn't ask to
+  change that.
+
+## Menus and bots (#22, on main)
+
+- Owner rule: everything clickable in every menu lights up under the
+  mouse (`ui::hover_fill`, `ui::HOVER`). Any new menu gets it.
+- The Arenas list shows 15 arenas before scrolling (`ui::ARENA_ROWS`),
+  clear of its button.
+- Zone Admin > Bot settings has a "Base Duel bots" page; the Bot set
+  editor has a built-in "Base Duel bots" set (5 v 5) whose names the Game
+  mode builder uses.
+
+## Base Duel bots (#20, on main)
 
 - New bot set `bots/src/baseduel/` (see DESIGN "Base Duel bots"), set up
   from the Game mode builder's Bots section. Since 2026-12-16 it is a
@@ -165,6 +229,17 @@ Build with `cargo build -p client`, then run
   something looks wrong.
 
 ## Open items
+
+- **Deferred minors from #22's review** (listed to the owner, not asked
+  for yet): double-clicking a pack only selects it; the flying panel's
+  [Back] after closing the picture window drops unsaved assignments
+  without asking (as before); the log lacks zone crate copy counts and
+  old-pack fallback lines; the pack list reads each pack twice.
+- **A call to confirm with the owner:** building a fresh arena over an
+  existing pack's name (after "Overwrite existing arena pack?") replaces
+  that pack's graphics too.
+- The owner's old "<mode> - <map>" game modes (e.g. "Warzone - redstar")
+  can be deleted in the Game mode editor; he knows.
 
 - **Base Duel deferred minors** from the whole-branch review of #11 were
   listed to the owner and he didn't ask for them. They are noted in the
