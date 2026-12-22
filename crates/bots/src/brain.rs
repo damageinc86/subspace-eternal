@@ -238,6 +238,8 @@ impl Brain {
                 ) {
                     c.bb.wish.move_to = Some(goal);
                     c.bb.wish.path_steer = Some((st, goal));
+                } else {
+                    c.bb.wish.arrive = Some(position);
                 }
             }
         }

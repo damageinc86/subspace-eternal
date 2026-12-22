@@ -92,6 +92,7 @@ pub struct Navigator {
     breadcrumbs: VecDeque<Vector2f>,
     combat_goal: Option<Vector2f>,
     combat_tick: Option<u32>,
+    progress: Option<(Vector2f, u32)>,
 }
 
 impl Navigator {
@@ -210,6 +211,22 @@ impl Navigator {
             self.pending = None;
             self.wall_force = Vector2f::default();
             self.wall_tick = None;
+            self.progress = None;
+        }
+        if m.position.distance(goal) > 1.5 {
+            match self.progress {
+                Some((at, since)) if at.distance(m.position) < 1.5 => {
+                    if world.tick.wrapping_sub(since) >= 350 && self.pending.is_none() {
+                        self.path.clear();
+                        self.last_search = None;
+                        self.progress = Some((m.position, world.tick));
+                        self.diagnostic = "stalled: refreshing route from current position".into();
+                    }
+                }
+                _ => self.progress = Some((m.position, world.tick)),
+            }
+        } else {
+            self.progress = None;
         }
         if m.position.distance(goal) < 0.5 {
             let mut steering = MSteer::default();
@@ -244,7 +261,16 @@ impl Navigator {
             }
         }
         if self.path.is_empty() {
-            return None;
+            // Brake while waiting for a worker rather than drifting away
+            // from the entrance. Direct movement is allowed only if clear.
+            let mut steering = MSteer::default();
+            let target = if rays::diameter_hit(map, m.position, goal, m.radius) {
+                m.position
+            } else {
+                goal
+            };
+            steering.arrive(&m, target, v2(0.0, 0.0));
+            return Some(steering.steer(&m, 1.0 / 60.0, Override::None));
         }
         // Copied from Base Duel FollowPathNode: cull visible points and
         // retain speed through corners, stopping only at the destination.
@@ -261,7 +287,9 @@ impl Navigator {
         }
         let current = self.path[0];
         if rays::diameter_hit(map, m.position, current, m.radius) {
-            return None;
+            let mut steering = MSteer::default();
+            steering.arrive(&m, m.position, v2(0.0, 0.0));
+            return Some(steering.steer(&m, 1.0 / 60.0, Override::None));
         }
         let mut steering = MSteer::default();
         match self.path.get(1).copied() {
@@ -285,13 +313,14 @@ impl Navigator {
             self.wall_tick = None;
             self.wall_force = Vector2f::default();
         }
-        if assault == Some(false) {
+        if assault == Some(false) && m.position.distance(current) > 2.0 {
             // Use copied rusher separation only where its resulting movement
             // stays clear of walls; narrow corridors keep route priority.
             let mut separated = MSteer::default();
             tactics::keep_apart(world, id, &m, &mut separated);
             let desired = normalize(steering.delta + separated.delta * 0.35);
-            if !rays::diameter_hit(map, m.position, m.position + desired * 3.0, m.radius) {
+            if desired.dot(normalize(current - m.position)) > 0.35
+                && !rays::diameter_hit(map, m.position, m.position + desired * 3.0, m.radius) {
                 steering.delta += separated.delta * 0.35;
             }
         }

@@ -386,12 +386,20 @@ impl Live {
                     .iter()
                     .filter_map(|b| {
                         let at = (i64::from(b.room.0), i64::from(b.room.1));
-                        if self.homes.values().any(|&h| distance(h, at) < 48)
+                        if self.homes.iter().any(|(&other, &h)| {
+                            other != freq && distance(h, at) < 48
+                                && self.flags.iter().any(|f| matches!(*f,
+                                    FlagState::OnMap { x, y, owner: Some(owner) }
+                                    if owner == other && distance((x,y), h) <= 40))
+                        })
                             || !sim::spawn::can_fit(&open, b.room.0, b.room.1, radius)
                             || self.flags.iter().any(|f| {
                                 matches!(*f,
                             FlagState::OnMap { x, y, owner: Some(other) }
                             if other != freq && distance((x,y), at) < 48)
+                                || matches!(*f, FlagState::Carried { player }
+                                    if world.players.get(player as usize).is_some_and(|p|
+                                        alive(p) && p.frequency != freq && distance(tile(p), at) <= 40))
                             })
                         {
                             None
@@ -403,6 +411,26 @@ impl Live {
                 if let Some(at) = candidate {
                     self.homes.insert(freq, at);
                 }
+            }
+            // A remembered home is not a permanent claim. Once opponents
+            // possess flags there and our flags are gone, it is contested
+            // enemy territory, even on a map with only one marked base.
+            let captured = self.homes.get(&freq).copied().is_some_and(|home| {
+                !owned.iter().any(|&at| distance(at, home) <= 40)
+                    && self.flags.iter().any(|f| {
+                        matches!(*f, FlagState::OnMap { x, y, owner: Some(other) }
+                            if other != freq && distance((x, y), home) <= 40)
+                            || matches!(*f, FlagState::Carried { player }
+                                if world.players.get(player as usize).is_some_and(|p|
+                                    alive(p) && p.frequency != freq && distance(tile(p), home) <= 40))
+                    })
+            });
+            if captured {
+                if let Some(lost) = self.homes.remove(&freq) {
+                    eprintln!("Warzone frequency {freq}: lost base {lost:?}, switching to recovery");
+                }
+                self.entered.retain(|id, _| !bots.iter().any(|p| p.id == *id));
+                self.anchors.remove(&freq);
             }
             let home = self.homes.get(&freq).copied();
             let mut enemies_near_home = 0;
@@ -460,6 +488,21 @@ impl Live {
                 enemy_carriers: &enemy_carriers,
             };
             let mut assignments = plan(&snapshot);
+            // A carrier with no uncontested room must still move. Recover
+            // the nearest usable marked room instead of idling indefinitely.
+            for a in &mut assignments {
+                if a.role == Role::AwaitBase {
+                    let p = &world.players[a.pilot as usize];
+                    let radius = world.ships[p.kind.index()].radius_pixels();
+                    if let Some(base) = self.candidates.iter().filter(|b| {
+                        sim::spawn::can_fit(&world.map, b.room.0, b.room.1, radius)
+                    }).min_by_key(|b| distance(tile(p), (i64::from(b.room.0), i64::from(b.room.1)))) {
+                        let room = (i64::from(base.room.0), i64::from(base.room.1));
+                        a.role = Role::Deposit(room);
+                        self.homes.entry(freq).or_insert(room);
+                    }
+                }
+            }
             // A base containing enemy carriers is already an attack objective,
             // even before the flags are deposited. Use the designated mouth
             // and room, not a constantly moving carrier coordinate.
@@ -469,9 +512,6 @@ impl Live {
                 .filter_map(|base| {
                     let room = (i64::from(base.room.0), i64::from(base.room.1));
                     let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
-                    if home == Some(room) {
-                        return None;
-                    }
                     let pressure = objectives
                         .iter()
                         .filter(|o| {
@@ -491,6 +531,7 @@ impl Live {
                 // immediately, and eligible reinforcements join its progress.
                 for a in &mut assignments {
                     if matches!(a.role, Role::Attack(..) | Role::Reserve)
+                        || (owned.is_empty() && !bots.iter().any(|p| p.carrying) && matches!(a.role, Role::Defend(_)))
                         || matches!(a.role, Role::Intercept(id)
                             if enemy_carriers.iter().any(|&(e, at)| e == id && distance(at, room) <= 40))
                     {
@@ -594,6 +635,23 @@ impl Live {
                 }
             } else {
                 self.anchors.remove(&freq);
+                for a in &mut assignments {
+                    self.assault_entered.remove(&a.pilot);
+                    if a.role != Role::Reserve {
+                        continue;
+                    }
+                    let p = &world.players[a.pilot as usize];
+                    if let Some(enemy) = world.players.iter()
+                        .filter(|q| alive(q) && q.frequency != freq)
+                        .min_by_key(|q| distance(tile(p), tile(q)))
+                    {
+                        a.role = Role::Intercept(enemy.id);
+                    } else if let Some(base) = self.candidates.iter().min_by_key(|b|
+                        distance(tile(p), (i64::from(b.entrance.0), i64::from(b.entrance.1))))
+                    {
+                        a.role = Role::Stage((i64::from(base.entrance.0), i64::from(base.entrance.1)));
+                    }
+                }
             }
             // Keep one defender in the room; additional defenders can screen
             // its narrow approach, provided the selected ship fits there.
