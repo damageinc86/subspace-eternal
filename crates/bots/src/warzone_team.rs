@@ -73,7 +73,11 @@ fn assign(
         .min_by_key(|p| {
             (
                 distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2
-                    - if previous.get(&p.id) == Some(&role) { 40 } else { 0 },
+                    - if previous.get(&p.id) == Some(&role) {
+                        40
+                    } else {
+                        0
+                    },
                 p.id,
             )
         });
@@ -105,19 +109,40 @@ pub fn plan(s: &Snapshot<'_>, previous: &BTreeMap<u16, Role>) -> Vec<Assignment>
                 .saturating_sub(s.humans_defending)
                 .min(s.bots.len());
             for _ in 0..need {
-                if !assign(s.bots, &mut out, &mut used, home, Role::Defend(home), previous) {
+                if !assign(
+                    s.bots,
+                    &mut out,
+                    &mut used,
+                    home,
+                    Role::Defend(home),
+                    previous,
+                ) {
                     break;
                 }
             }
         }
     }
     for &(id, tile) in s.threatened_carriers {
-        assign(s.bots, &mut out, &mut used, tile, Role::Escort(id), previous);
+        assign(
+            s.bots,
+            &mut out,
+            &mut used,
+            tile,
+            Role::Escort(id),
+            previous,
+        );
     }
     let mut intercepted = BTreeSet::new();
     for &(id, tile) in s.enemy_carriers {
         if intercepted.insert(id) {
-            assign(s.bots, &mut out, &mut used, tile, Role::Intercept(id), previous);
+            assign(
+                s.bots,
+                &mut out,
+                &mut used,
+                tile,
+                Role::Intercept(id),
+                previous,
+            );
         }
     }
     let mut collected = BTreeSet::new();
@@ -125,7 +150,14 @@ pub fn plan(s: &Snapshot<'_>, previous: &BTreeMap<u16, Role>) -> Vec<Assignment>
     for &objective in s.objectives {
         if let FlagObjective::Collect { flag, tile } = objective {
             if collected.insert(flag) {
-                assign(s.bots, &mut out, &mut used, tile, Role::Collect(flag, tile), previous);
+                assign(
+                    s.bots,
+                    &mut out,
+                    &mut used,
+                    tile,
+                    Role::Collect(flag, tile),
+                    previous,
+                );
             }
         }
     }
@@ -208,8 +240,18 @@ mod tests {
     #[test]
     fn existing_interceptor_survives_small_distance_changes() {
         let bots = [
-            Pilot { id: 1, tile: (20, 0), carrying: false, energy_pct: 100 },
-            Pilot { id: 2, tile: (10, 0), carrying: false, energy_pct: 100 },
+            Pilot {
+                id: 1,
+                tile: (20, 0),
+                carrying: false,
+                energy_pct: 100,
+            },
+            Pilot {
+                id: 2,
+                tile: (10, 0),
+                carrying: false,
+                energy_pct: 100,
+            },
         ];
         let mut s = Snapshot {
             bots: &bots,

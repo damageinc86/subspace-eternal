@@ -683,8 +683,16 @@ impl Live {
                     .iter()
                     .find(|b| (i64::from(b.room.0), i64::from(b.room.1)) == home)
                 {
-                    let room_guard = assignments.iter().filter(|a| a.role == Role::Defend(home))
-                        .min_by_key(|a| (previous_roles.get(&a.pilot) != Some(&Role::Defend(home)), distance(tile(&world.players[a.pilot as usize]), home), a.pilot))
+                    let room_guard = assignments
+                        .iter()
+                        .filter(|a| a.role == Role::Defend(home))
+                        .min_by_key(|a| {
+                            (
+                                previous_roles.get(&a.pilot) != Some(&Role::Defend(home)),
+                                distance(tile(&world.players[a.pilot as usize]), home),
+                                a.pilot,
+                            )
+                        })
                         .map(|a| a.pilot);
                     for a in &mut assignments {
                         if a.role != Role::Defend(home) {
