@@ -135,9 +135,7 @@ pub fn fire_ricochet(
     if p.attached_to.is_some() || p.ship.energy < p.ship.max_energy / 3 {
         return None;
     }
-    let Some(m) = super::steer::MMe::read(world, id) else {
-        return None;
-    };
+    let m = super::steer::MMe::read(world, id)?;
     let map = ZMap::new(&world.map);
     let settings = &world.ships[p.kind.index()].weapons;
     let arena = &world.arena.weapons;
@@ -148,7 +146,7 @@ pub fn fire_ricochet(
     if !(bomb || gun) {
         return None;
     }
-    let Some((target, at)) = world
+    let (target, at) = world
         .players
         .iter()
         .filter(|q| {
@@ -159,10 +157,7 @@ pub fn fire_ricochet(
         .min_by(|(_, a), (_, b)| {
             a.distance_sq(m.position)
                 .total_cmp(&b.distance_sq(m.position))
-        })
-    else {
-        return None;
-    };
+        })?;
     if !super::rays::diameter_hit(map, m.position, at, 0.0)
         || world
             .map
