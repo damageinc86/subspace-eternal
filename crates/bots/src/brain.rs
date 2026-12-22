@@ -280,6 +280,14 @@ impl Brain {
                 &mut keys,
             );
         }
+        if world.tick % 10 == u32::from(me) % 10
+            && matches!(
+                role,
+                Some(Role::Assault(..) | Role::Anchor(..) | Role::Defend(_))
+            )
+        {
+            crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys);
+        }
         keys
     }
 

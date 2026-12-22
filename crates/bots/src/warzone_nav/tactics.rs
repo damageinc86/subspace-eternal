@@ -186,7 +186,10 @@ pub fn combat_items(world: &World, id: u16, anchor: bool, keys: &mut Input) {
         return;
     }
     let position = crate::zero::steering::to_tiles(p.ship.x, p.ship.y);
-    if world.map.is_safe_tile(world.map.get(position.x as i64, position.y as i64)) {
+    if world
+        .map
+        .is_safe_tile(world.map.get(position.x as i64, position.y as i64))
+    {
         return;
     }
     let map = crate::zero::map::ZMap::new(&world.map);

@@ -3,6 +3,7 @@ pub mod graph;
 mod influence;
 pub mod rays;
 pub mod regions;
+pub(crate) mod shooter;
 pub mod steer;
 pub mod tactics;
 #[cfg(test)]
