@@ -11,13 +11,68 @@ use crate::zero::math::{normalize, v2, Vector2f};
 use sim::ship::Input;
 use sim::world::World;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use steer::{MMe, MSteer, Override};
 
+type Reply = (Vec<Vector2f>, bool);
+
+struct Request {
+    map: sim::map::TileMap,
+    radius: i64,
+    from: Vector2f,
+    goal: Vector2f,
+    reply: mpsc::Sender<Reply>,
+}
+
+/// One bounded worker per arena; the simulation never waits on it.
 #[derive(Default)]
 pub struct Cache {
-    graphs: BTreeMap<i64, Arc<graph::MGraph>>,
-    search: Option<Box<graph::MSearch>>,
+    worker: Option<SyncSender<Request>>,
+}
+
+impl Cache {
+    fn request(
+        &mut self,
+        world: &World,
+        radius: i64,
+        from: Vector2f,
+        goal: Vector2f,
+    ) -> Option<Receiver<Reply>> {
+        let worker = self.worker.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::sync_channel::<Request>(8);
+            std::thread::spawn(move || {
+                let mut graphs = BTreeMap::new();
+                let mut search = graph::MSearch::default();
+                let mut previous: Option<sim::map::TileMap> = None;
+                while let Ok(req) = rx.recv() {
+                    if previous.as_ref().is_none_or(|m| !m.shares_tiles(&req.map) || m.doors_closed != req.map.doors_closed) {
+                        graphs.clear();
+                        previous = Some(req.map.clone());
+                    }
+                    let map = ZMap::new(&req.map);
+                    let g = graphs.entry(req.radius).or_insert_with(|| {
+                        graph::MGraph::build(map, req.radius as f32 / 16.0)
+                    });
+                    let connected = g.regions.is_connected(
+                        (req.from.x, req.from.y),
+                        (req.goal.x, req.goal.y),
+                    );
+                    let path = g.find_path(&mut search, map, req.from, req.goal, &|_, _| false);
+                    let _ = req.reply.send((path, connected));
+                }
+            });
+            tx
+        });
+        let (tx, rx) = mpsc::channel();
+        worker.try_send(Request {
+            map: world.map.clone(),
+            radius,
+            from,
+            goal,
+            reply: tx,
+        }).ok()?;
+        Some(rx)
+    }
 }
 
 #[derive(Default)]
@@ -25,6 +80,8 @@ pub struct Navigator {
     path: Vec<Vector2f>,
     goal: Option<Vector2f>,
     last_search: Option<u32>,
+    pending: Option<Receiver<Reply>>,
+    pub diagnostic: String,
 }
 
 impl Navigator {
@@ -42,29 +99,37 @@ impl Navigator {
             self.path.clear();
             self.goal = Some(goal);
             self.last_search = None;
+            self.pending = None;
         }
         if m.position.distance(goal) < 0.5 {
             let mut steering = MSteer::default();
             steering.arrive(&m, goal, v2(0.0, 0.0));
             return Some(steering.steer(&m, 1.0 / 60.0, Override::None));
         }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok((path, connected)) => {
+                    self.diagnostic = format!("route points={}, connected={connected}, from={:?}, goal={goal:?}, radius={radius}", path.len(), m.position);
+                    self.path = path;
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
         let blocked = self
             .path
             .first()
             .is_none_or(|&p| rays::diameter_hit(map, m.position, p, m.radius));
         if blocked
-            && self
-                .last_search
-                .is_none_or(|t| world.tick.wrapping_sub(t) >= 100)
+            && self.pending.is_none()
+            && self.last_search.is_none_or(|t| world.tick.wrapping_sub(t) >= 200)
         {
             self.last_search = Some(world.tick);
-            let graph = cache
-                .graphs
-                .entry(radius)
-                .or_insert_with(|| Arc::new(graph::MGraph::build(map, m.radius)))
-                .clone();
-            let search = cache.search.get_or_insert_with(Default::default);
-            self.path = graph.find_path(search, map, m.position, goal, &|_, _| false);
+            self.pending = cache.request(world, radius, m.position, goal);
+            if self.pending.is_none() {
+                self.diagnostic = "route queue busy".into();
+            }
         }
         if self.path.is_empty() {
             return None;

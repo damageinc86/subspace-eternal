@@ -469,6 +469,12 @@ impl MGraph {
                 }
             }
         }
+        if si == gi {
+            return vec![occupy_center(map, to, self.radius)];
+        }
+        if s.parent[gi] == u32::MAX {
+            return path;
+        }
         let mut points = Vec::new();
         let mut current = gi;
         while current != si {

@@ -140,10 +140,15 @@ fn three(
     let dir = normalize(d);
     let side = perpendicular(dir);
     let len = d.length();
+    // Ignore walls beyond the requested segment.
+    let hits = |start| {
+        let cast = ray_cast(map, barrier, start, dir, len);
+        cast.hit && cast.distance <= len
+    };
     (
-        ray_cast(map, barrier, from, dir, len).hit,
-        ray_cast(map, barrier, from + side * radius, dir, len).hit,
-        ray_cast(map, barrier, from - side * radius, dir, len).hit,
+        hits(from),
+        hits(from + side * radius),
+        hits(from - side * radius),
     )
 }
 
