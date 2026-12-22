@@ -223,7 +223,12 @@ impl Live {
             .get(order.sender as usize)
             .is_some_and(|p| alive(p) && p.frequency == order.frequency)
             && world.tick.wrapping_sub(order.issued) < order.duration;
-        if !valid || matches!(automatic, Some(Role::Deposit(_) | Role::EnterBase(_) | Role::AwaitBase)) {
+        if !valid
+            || matches!(
+                automatic,
+                Some(Role::Deposit(_) | Role::EnterBase(_) | Role::AwaitBase)
+            )
+        {
             self.orders.remove(&id);
             return automatic;
         }
@@ -481,9 +486,11 @@ impl Live {
             }
             for mut a in assignments {
                 if let Role::Deposit(home) = a.role {
-                    if let Some(base) = self.candidates.iter().find(|b| {
-                        (i64::from(b.room.0), i64::from(b.room.1)) == home
-                    }) {
+                    if let Some(base) = self
+                        .candidates
+                        .iter()
+                        .find(|b| (i64::from(b.room.0), i64::from(b.room.1)) == home)
+                    {
                         let mouth = (i64::from(base.entrance.0), i64::from(base.entrance.1));
                         let at = tile(&world.players[a.pilot as usize]);
                         if distance(at, mouth) <= 2 || distance(at, home) <= 2 {
