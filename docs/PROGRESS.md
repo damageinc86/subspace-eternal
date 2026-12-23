@@ -1518,3 +1518,12 @@ existing file)", the rest unchanged. Done (tests first; screenshots at
 1200x650 and 1920x1080): for an arena with no pack yet and a settings file
 of his own, Save (or S) writes over that file and leaves. With a pack open
 or built-in settings, Save stays as before.
+
+## 2026-12-22 — Leftovers list
+
+Owner: keep every question still waiting on him, from any point in the
+project, in one document, add to it over time, and report from it when he
+says "work on leftovers". Done: `docs/leftovers-to-be-considered.md`,
+gathered from PROGRESS, DESIGN, the specs, every version of HANDOFF and the
+pull requests; rule added to `CLAUDE.md`. Earlier chats themselves could
+not be searched, so a question asked only in a chat may be missing.
