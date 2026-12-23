@@ -44,6 +44,17 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   5.4). Good enough, or keep tuning? You called them a good milestone and
   said you may come back to them. (2026-12-16)
 
+**Warzone Flagging bots**
+
+- **Q14. The spawn area as an anti-warp area.** You said the safe/spawn area
+  and about 70 tiles around it is an anti-warp area. The Warzone bots respect
+  that, but nothing in your map file marks it, so human players can still
+  warp and lay portals there. Should the game itself block that? (A region
+  in the map could do it.) You said to revisit this later. (2026-12-23)
+- **Q15. "Swinging".** What exactly do you mean by swinging when attacking a
+  base? For now the bots recharge while attached to the anchor, then let go
+  so his speed throws them forward. (2026-12-22)
+
 **Hangar and look**
 
 - **Q6. The dark nebula.** At 1920x1080 the new hangar fills the screen, so
