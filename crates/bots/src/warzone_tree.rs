@@ -201,17 +201,26 @@ pub enum Capture {
     CarryHome,
 }
 
-/// Every flag is `freq`'s, on the map or in hand.
-pub fn every_flag(world: &World, freq: u16) -> bool {
-    let flags = &world.flag_game.flags;
-    !flags.is_empty()
-        && flags.iter().all(|f| match *f {
+/// How many flags are `freq`'s, on the map or in hand.
+pub fn flags_of(world: &World, freq: u16) -> usize {
+    world
+        .flag_game
+        .flags
+        .iter()
+        .filter(|f| match **f {
             FlagState::OnMap { owner, .. } => owner == Some(freq),
             FlagState::Carried { player } => world
                 .players
                 .get(player as usize)
                 .is_some_and(|p| p.frequency == freq),
         })
+        .count()
+}
+
+/// Every flag is `freq`'s, on the map or in hand.
+pub fn every_flag(world: &World, freq: u16) -> bool {
+    let total = world.flag_game.flags.len();
+    total > 0 && flags_of(world, freq) == total
 }
 
 /// Holding every flag, a team keeps two bases for this long at most (ticks).

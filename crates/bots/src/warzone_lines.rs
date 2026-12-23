@@ -31,11 +31,24 @@ pub fn stops(length: f32) -> [f32; 4] {
     ]
 }
 
+/// With nearly every flag, this many go out to the entrance already (owner,
+/// 2026-12-22): it is a long way from the flag room.
+pub const EARLY: usize = 2;
+
+/// Nearly all of `total` flags: three quarters. (One short was too late:
+/// the last few are mostly taken together, within a second or two.)
+pub fn nearly(ours: usize, total: usize) -> bool {
+    total >= 4 && ours < total && ours * 4 >= total * 3
+}
+
 /// How one base's defence stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Defence {
     /// Lines given up: the one held furthest out is `NAMES[fallen]`.
     pub fallen: usize,
+    /// The whole team holds it: every flag is ours. Before that, with
+    /// nearly all of them, only the first few are out.
+    pub full: bool,
     /// No enemy near the line before it since.
     quiet: Option<u32>,
 }
@@ -122,6 +135,12 @@ mod tests {
     }
 
     #[test]
+    fn nearly_every_flag_is_three_quarters() {
+        assert!(nearly(6, 8) && nearly(7, 8) && nearly(3, 4));
+        assert!(!nearly(5, 8) && !nearly(8, 8) && !nearly(2, 3));
+    }
+
+    #[test]
     fn some_hold_the_entrance_and_some_the_middle() {
         let p: Vec<_> = (0..7).map(|i| (i, f32::from(i) * 10.0, None)).collect();
         let got = posts(&p, 0);
@@ -178,7 +197,7 @@ mod tests {
         let s = stops(LENGTH);
         let mut d = Defence {
             fallen: 2,
-            quiet: None,
+            ..Defence::default()
         };
         d.update(&s, &[], &[35.0], 0);
         d.update(&s, &[], &[35.0], 5000);

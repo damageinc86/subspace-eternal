@@ -287,7 +287,8 @@ pub fn plan(
     let mut room = target - in_play;
     // "One every N s" paces the bots, except a zero turret team, which
     // comes in all at once so its riders find their Terrier (owner,
-    // 2026-12-03: "deploy them all at once").
+    // 2026-12-03: "deploy them all at once"), and Warzone teams, so neither
+    // gets to the flags first (owner, 2026-12-22).
     let mut paced_room = match lineup.dispersal.bring_in {
         BringIn::AllAtOnce => usize::MAX,
         BringIn::Every(secs)
@@ -315,7 +316,11 @@ pub fn plan(
         if b.state != State::Waiting || b.held {
             continue;
         }
-        let team = b.spec.behaviour == crate::behaviours::Behaviour::ZeroTurret;
+        let team = matches!(
+            b.spec.behaviour,
+            crate::behaviours::Behaviour::ZeroTurret
+                | crate::behaviours::Behaviour::WarzoneFlagging
+        );
         if !team && paced_room == 0 {
             continue;
         }
@@ -410,6 +415,26 @@ mod tests {
         assert!(a.is_empty());
         let (a, _) = plan(&l, &[], None, 310, 10);
         assert_eq!(a.len(), 1);
+    }
+
+    #[test]
+    fn both_warzone_teams_come_in_at_once() {
+        // Owner, 2026-12-22: his team was nearly complete, and off with the
+        // flags, while only a few of the other had come in.
+        let sets = crate::set::builtin_sets();
+        let set = sets
+            .iter()
+            .find(|s| s.name == crate::set::WARZONE_SET)
+            .unwrap();
+        let mut l = Lineup::default();
+        l.load(set);
+        l.deploy_all = true;
+        assert_eq!(l.dispersal.bring_in, BringIn::Every(3), "as in the game");
+        let (a, _) = plan(&l, &[0], None, 10, 5);
+        let freqs = apply(&mut l, &a, 10);
+        for f in [0, 1] {
+            assert_eq!(freqs.iter().filter(|&&x| x == f).count(), 8, "freq {f}");
+        }
     }
 
     #[test]

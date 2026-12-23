@@ -2456,6 +2456,13 @@ appropriate, carry them back to an established base.
   tiles clean past it, or more than two attackers to each defender there.
   Quiet for 5 s with the present line manned, the line further out is manned
   again. Otherwise scouts, attackers and guards work as before.
+- **Early entrance guards** (owner, 2026-12-22): with three quarters of the
+  flags or more (6 of 8), up to two pilots man the entrance already: guards
+  first, then those not yet in the enemy's base. (Tried at one flag short:
+  too late, the last flags are mostly taken within a second or two.)
+- **Deployment** (owner, 2026-12-22): Warzone bots all come in on the same
+  tick, both teams together, whatever "Bring in" says, so neither side gets
+  to the flags first.
 - **On a post** a pilot stops, keeps still and looks up the corridor.
 - **Guards:** two and one more per enemy near; chosen defenders keep the job.
   Outer guards stand 35 corridor tiles before the room. A second base keeps

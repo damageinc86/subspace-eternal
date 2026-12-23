@@ -1173,11 +1173,21 @@ impl Live {
             let mut line_stops: BTreeMap<u16, (Tile, f32)> = BTreeMap::new();
             if all_ours {
                 for room in home.into_iter().chain(held.iter().copied()) {
-                    self.hold_in_depth(world, freq, room, &mut assignments, &mut line_stops);
+                    self.hold_in_depth(world, freq, room, true, &mut assignments, &mut line_stops);
+                }
+            }
+            // Nearly all: the first go out to the entrance already.
+            let early = lines::nearly(tree::flags_of(world, freq), self.flags.len());
+            if let Some(room) = home.filter(|_| early) {
+                self.hold_in_depth(world, freq, room, false, &mut assignments, &mut line_stops);
+                for id in line_stops.keys() {
+                    self.assault_entered.remove(id);
                 }
             }
             self.defences.retain(|&(f, r), _| {
-                f != freq || (all_ours && (home == Some(r) || held.contains(&r)))
+                f != freq
+                    || (all_ours && (home == Some(r) || held.contains(&r)))
+                    || (early && home == Some(r))
             });
             for b in bots {
                 if !line_stops.contains_key(&b.id) {
@@ -1494,12 +1504,15 @@ impl Live {
 
     /// Every flag is `freq`'s: spread those told to defend `room` over the
     /// lines of its corridor (`warzone_lines`). One stays in the room when
-    /// no carrier is there. `stops`: where each is bound, for attaching.
+    /// no carrier is there. Not `full`: a flag or two is missing yet, and only a
+    /// couple go, to the entrance, whoever can best be spared. `stops`:
+    /// where each is bound, for attaching.
     fn hold_in_depth(
         &mut self,
         world: &World,
         freq: u16,
         room: Tile,
+        full: bool,
         assignments: &mut [crate::warzone_team::Assignment],
         stops: &mut BTreeMap<u16, (Tile, f32)>,
     ) {
@@ -1518,16 +1531,16 @@ impl Live {
                 .collect()
         };
         let (enemies, mates) = (inside(false), inside(true));
-        let mut defence = self
-            .defences
-            .get(&(freq, room))
-            .copied()
-            .unwrap_or_else(|| {
-                self.events.push(format!(
-                    "Warzone frequency {freq}: has every flag, holds {room:?} in depth"
-                ));
-                Defence::default()
+        let known = self.defences.get(&(freq, room)).copied();
+        if known.is_none_or(|d| d.full != full) {
+            self.events.push(if full {
+                format!("Warzone frequency {freq}: has every flag, holds {room:?} in depth")
+            } else {
+                format!("Warzone frequency {freq}: nearly every flag, first guards out at {room:?}")
             });
+        }
+        let mut defence = known.unwrap_or_default();
+        defence.full = full;
         let before = defence.fallen;
         defence.update(&at, &enemies, &mates, world.tick);
         if defence.fallen != before {
@@ -1558,6 +1571,33 @@ impl Live {
                 mine.remove(k);
             }
         }
+        if !full {
+            let free = |i: usize| world.players[assignments[i].pilot as usize].ship.flags == 0;
+            let count = (0..assignments.len()).filter(|&i| free(i)).count();
+            // Those already out; then guards from the room; then others not
+            // yet in the enemy's base.
+            let mut spare: Vec<(u8, i64, usize)> = (0..assignments.len())
+                .filter(|&i| free(i))
+                .filter_map(|i| {
+                    let a = assignments[i];
+                    let rank = match a.role {
+                        Role::Collect(..) => return None,
+                        _ if self.line_posts.contains_key(&a.pilot) => 0,
+                        Role::Defend(_) if mine.contains(&i) => 1,
+                        Role::AssaultMouth(..) | Role::Intercept(_) | Role::Reserve => 2,
+                        _ => return None,
+                    };
+                    let far = to_go(&world.players[a.pilot as usize]).unwrap_or(0.0);
+                    Some((rank, (far - at[0]).abs() as i64, i))
+                })
+                .collect();
+            spare.sort_unstable();
+            mine = spare
+                .iter()
+                .take(lines::EARLY.min(count / 2))
+                .map(|s| s.2)
+                .collect();
+        }
         let pilots: Vec<(u16, f32, Option<bool>)> = mine
             .iter()
             .map(|&i| {
@@ -1571,7 +1611,11 @@ impl Live {
         shut.doors_closed = !0;
         let spacing = (world.arena.weapons.bomb_explode_pixels as i64 / 16).max(5);
         let mut taken: Vec<Tile> = Vec::new();
-        let mut order = lines::posts(&pilots, defence.fallen);
+        let mut order = if full {
+            lines::posts(&pilots, defence.fallen)
+        } else {
+            pilots.iter().map(|p| (p.0, defence.fallen)).collect()
+        };
         // Whoever has a post keeps it before new ones are given out.
         order.sort_by_key(|&(id, line)| {
             (
@@ -1990,6 +2034,58 @@ mod tests {
             y: 500,
             owner: Some(1),
         });
+        w.tick += 50;
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live), [0; 4], "{:?}", live.roles);
+    }
+
+    /// As `waiting_to_drop`, with one of eight flags still the enemy's.
+    fn one_flag_short() -> (World, Live, Vec<u16>) {
+        let (mut w, live, ids) = waiting_to_drop();
+        w.flag_game.flags = vec![FlagState::Carried { player: 0 }; 7];
+        w.flag_game.flags.push(FlagState::OnMap {
+            x: 500,
+            y: 500,
+            owner: Some(1),
+        });
+        (w, live, ids)
+    }
+
+    #[test]
+    fn nearly_every_flag_two_already_go_to_the_entrance() {
+        // Owner: the entrance fell before its guards got there.
+        let (mut w, mut live, ids) = one_flag_short();
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live), [2, 0, 0, 0], "{:?}", live.roles);
+        let first: Vec<u16> = live.line_posts.keys().copied().collect();
+        let working = (1..7)
+            .filter(|&id| !matches!(live.role(id), Some(Role::Line(_) | Role::Defend(_))))
+            .count();
+        assert!(
+            working >= 2,
+            "the last flag is still fetched: {:?}",
+            live.roles
+        );
+        for _ in 0..5 {
+            w.tick += 50;
+            live.refresh(&w, &ids);
+            let now: Vec<u16> = live.line_posts.keys().copied().collect();
+            assert_eq!(now, first, "the same two");
+        }
+        // The last flag taken: the two stay, the others join in.
+        w.flag_game.flags[7] = FlagState::Carried { player: 0 };
+        w.tick += 50;
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live), [3, 3, 0, 0], "{:?}", live.roles);
+        assert!(first.iter().all(|id| live.line_posts[id].0 == 0));
+        // Three short: nobody yet.
+        for f in [0, 1, 2] {
+            w.flag_game.flags[f] = FlagState::OnMap {
+                x: 500,
+                y: 500 + f as i64,
+                owner: Some(1),
+            };
+        }
         w.tick += 50;
         live.refresh(&w, &ids);
         assert_eq!(on_lines(&live), [0; 4], "{:?}", live.roles);

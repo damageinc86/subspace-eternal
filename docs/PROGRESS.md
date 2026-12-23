@@ -1571,3 +1571,13 @@ Done (branch `warzone-flagging-bots-v1`), both from the owner's play test:
 - Four 30-minute bot matches on the owner's Redstar map: two won, two open;
   506-731 kills. The entrance was often reached by the enemy before the
   guards sent there: it is a minute and a half from the flag room.
+
+## 2026-12-22 — Warzone Flagging: both teams at once, early entrance guards
+
+Done (branch `warzone-flagging-bots-v1`), from the owner's play test:
+- Both teams come in on the same tick (they came one every 3 s, all of
+  frequency 0 first: 45 s for 16 bots).
+- Two pilots man the entrance from three quarters of the flags on.
+- Four 30-minute bot matches on the owner's Redstar map: three rounds won in
+  two of them, two matches without a win. Two guards slow a full attack at
+  the entrance, they don't stop it.
