@@ -1598,3 +1598,21 @@ Done (branch `warzone-flagging-bots-v1`); see "how a pilot thinks" in
 - Bots cost about 0.7 ms a tick (was 0.2; the limit is 2).
 
 Next: the owner's impressions; rockets, portals, cloak and antiwarp.
+
+## 2026-12-23 — Warzone bots: base watch, calls, cloak and portals
+
+Owner: every bot followed the flag carriers into the flag room and set up the
+defence only when the flags had dropped; and they should use cloak, stealth,
+antiwarp and portals.
+
+- Up to four pilots without flags hold the entrance and middle from the
+  moment flags come home. Non-carriers in the flag room 45-90 s after a
+  carrier is inside: 1.6-1.9 before, 0.2-0.9 in six 30-minute matches; at the
+  entrance and middle 0.2-1.5 before, 2.1-3.4 now.
+- The middle supports the entrance; team chat calls; bots no longer see
+  hidden ships; cloak, stealth, X-radar, antiwarp, portals (see DESIGN).
+- Six headless 30-minute matches: three wins in them, 0.38-0.48 ms per tick.
+  Portals were mostly used to escape; going home by portal to a raided base
+  is rare, as those away have mostly died and lost their portal.
+- Open: should the game itself forbid warps within 70 tiles of the start (a
+  region in the map)? What "swinging" means. Rockets are not used.

@@ -345,8 +345,26 @@ impl Runner {
                         .map(|_| id as u16)
                 })
                 .collect();
+            live.sight = Some(self.cache.picture.sight.clone());
             live.refresh(world, &ids);
             self.events.append(&mut live.events);
+            for (freq, id, text) in std::mem::take(&mut live.calls) {
+                // Callsigns stand in the text as `<id>`.
+                let mut said = String::new();
+                for (i, part) in text.split(['<', '>']).enumerate() {
+                    match part.parse::<usize>() {
+                        Ok(id) if i % 2 == 1 => said.push_str(
+                            self.lineup
+                                .bot_of(id as u16)
+                                .map_or("you", |i| self.lineup.bots[i].spec.name.as_str()),
+                        ),
+                        _ => said.push_str(part),
+                    }
+                }
+                if self.warzone_chat.len() < 128 {
+                    self.warzone_chat.push((freq, id, said));
+                }
+            }
             if world.tick.is_multiple_of(50) {
                 self.cache.picture.corridors = live.corridors();
             }
@@ -360,6 +378,11 @@ impl Runner {
                     .and_then(|live| live.effective_role(world, id as u16));
                 let input =
                     if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
+                        b.warzone_situation = self
+                            .warzone
+                            .as_ref()
+                            .map(|l| l.situation(id as u16))
+                            .unwrap_or_default();
                         b.warzone_watch = self.warzone.as_ref().and_then(|l| l.watch(id as u16));
                         b.think_warzone(world, id as u16, &mut self.cache, role)
                     } else {

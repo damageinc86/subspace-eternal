@@ -40,6 +40,10 @@ Only authenticated same-frequency chat may issue orders or tactical reports. Mat
 
 Treat reports as timestamped observations or base nominations, not authority to overwrite actual flag ownership, carrier status, health or spawn state. Resolve base nominations to reachable scanned flagrooms and reconcile with authoritative deposited flag locations. Expire stale reports. Bots may emit reports for human teammates, but bot output must not recursively trigger orders.
 
+## Calls the bots make themselves (2026-12-23)
+
+"Entrance of O8: me and Drift. Middle: Rogue and Blitz." / "2 enemies at the entrance of O8! Raptor, come up." / "The entrance is lost, fall back to the middle!" / "Clear, moving up to the entrance." / "5 enemies in our base at P5, help!" / "Cloaked Spider in our base at P5!" / "Going in now, 4 of us." / "Their base at O8 is ours, set up here." / "We lost our base at P5!" / "30 seconds and we win, hold them!" / "They're about to win, everybody in now!" Each goes with what the bots are doing; none is an order to a human.
+
 ## Addressing
 
 Support `rogue, hold e5`, `rogue hold e5`, `@rogue hold e5`, and `hold e5, rogue`. Resolve callsigns against the current friendly roster. Without an address, the team coordinator assigns an appropriate number of available bots; `report in` requests all addressed bots. `rogue nice shot` is conversation. The target in `focus rogue` is an enemy, not the addressed friendly recipient. Reject ambiguous callsigns. Radar squares include `e5`, `c12`, `aa3` only when supported by the current map.

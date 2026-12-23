@@ -256,6 +256,9 @@ impl Fighter {
             if q.left || !q.in_game || q.spectating || q.is_dead() || q.frequency == mine {
                 continue;
             }
+            if !picture.sight.sees(mine, q.id) {
+                continue;
+            }
             let at = to_tiles(q.ship.x, q.ship.y);
             if world
                 .map
@@ -452,7 +455,11 @@ impl Fighter {
         // Out after him, when we are strong enough and may leave.
         if let Some((id, end)) = self.sally {
             let q = &world.players[id as usize];
-            if until(end) && crate::warzone_tree::alive(q) && energy > 0.4 {
+            if until(end)
+                && crate::warzone_tree::alive(q)
+                && energy > 0.4
+                && picture.sight.sees(p.frequency, id)
+            {
                 out.chase = Some(to_tiles(q.ship.x, q.ship.y));
                 out.leash = None;
                 return out;
@@ -471,6 +478,7 @@ impl Fighter {
             let free = p.ship.flags == 0
                 && matches!(role, Role::Defend(_) | Role::Line(_) | Role::Stage(_));
             if free
+                && picture.sight.sees(p.frequency, id)
                 && crate::warzone_tree::alive(q)
                 && !until(self.rested)
                 && energy > 0.7
@@ -486,7 +494,10 @@ impl Fighter {
         let near_enemy = world.players.iter().any(|q| {
             crate::warzone_tree::alive(q)
                 && q.frequency != p.frequency
-                && to_tiles(q.ship.x, q.ship.y).distance(m.position) <= ALERT
+                && picture
+                    .sight
+                    .last(p.frequency, q.id)
+                    .is_some_and(|at| at.distance(m.position) <= ALERT)
         });
         if (near_enemy || sniper.is_some()) && m.position.distance(post) <= leash.max(6.0) {
             let centre = self.cover.filter(|c| until(c.1)).map_or(post, |c| c.0);

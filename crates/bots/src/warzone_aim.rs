@@ -141,6 +141,7 @@ impl<'a> Aimer<'a> {
             .filter(|q| {
                 alive(q)
                     && q.frequency != me.frequency
+                    && picture.sight.sees(me.frequency, q.id)
                     && !q.ship.safe
                     && position(q).distance(here) <= RANGE
             })

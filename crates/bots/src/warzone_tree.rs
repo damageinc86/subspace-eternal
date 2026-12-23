@@ -39,7 +39,7 @@ pub fn position(p: &Player) -> Vector2f {
     to_tiles(p.ship.x, p.ship.y)
 }
 
-fn centre(t: Tile) -> Vector2f {
+pub fn centre(t: Tile) -> Vector2f {
     v2(t.0 as f32 + 0.5, t.1 as f32 + 0.5)
 }
 
@@ -170,8 +170,9 @@ pub fn rush(ready: usize, team: usize, defenders: usize, waited: u32) -> bool {
 }
 
 /// A rider bound for `room`: stay on, or let go (his carrier's speed throws
-/// him forward: "swinging")?
-pub fn keep_riding(world: &World, survey: &Survey, room: Tile, id: u16) -> bool {
+/// him forward: "swinging")? `stop`: how far short of the room his own post
+/// is, if he has one in the corridor.
+pub fn keep_riding(world: &World, survey: &Survey, room: Tile, stop: Option<f32>, id: u16) -> bool {
     let me = &world.players[id as usize];
     let Some(carrier) = me.attached_to else {
         return false;
@@ -183,6 +184,15 @@ pub fn keep_riding(world: &World, survey: &Survey, room: Tile, id: u16) -> bool 
         .unwrap_or_else(|| at.distance(centre(room)));
     if left <= ARRIVED {
         return false;
+    }
+    if let Some(stop) = stop.filter(|&s| left <= s + 10.0) {
+        // Past his post, on somebody going further in: off, whatever the
+        // energy (they rode on into the flag room). On somebody who holds
+        // that post too he can recharge.
+        let speed = lead.ship.vx.abs().max(lead.ship.vy.abs());
+        if left < stop - 30.0 || speed > 600 {
+            return false;
+        }
     }
     match enemy_in_sight(world, me.frequency, at, LAUNCH_AT) {
         Some(d) if d <= LAUNCH_NOW => false,
@@ -422,18 +432,18 @@ mod tests {
         let max = w.players[0].ship.max_energy;
         w.players[0].attached_to = Some(1);
         w.players[0].ship.energy = max / 3;
-        assert!(keep_riding(&w, &s, ROOM, 0), "recharging");
+        assert!(keep_riding(&w, &s, ROOM, None, 0), "recharging");
         w.players[0].ship.energy = max;
-        assert!(!keep_riding(&w, &s, ROOM, 0), "ready: rush");
+        assert!(!keep_riding(&w, &s, ROOM, None, 0), "ready: rush");
         // An enemy ahead: go at half energy, or at once when he is close.
         w.players[0].ship.energy = max * 6 / 10;
-        assert!(keep_riding(&w, &s, ROOM, 0));
+        assert!(keep_riding(&w, &s, ROOM, None, 0));
         crate::warzone_nav::testkit::place(&mut w, 2, (138, 111));
-        assert!(!keep_riding(&w, &s, ROOM, 0), "launch at him");
+        assert!(!keep_riding(&w, &s, ROOM, None, 0), "launch at him");
         w.players[0].ship.energy = max / 3;
-        assert!(keep_riding(&w, &s, ROOM, 0));
+        assert!(keep_riding(&w, &s, ROOM, None, 0));
         crate::warzone_nav::testkit::place(&mut w, 2, (122, 111));
-        assert!(!keep_riding(&w, &s, ROOM, 0));
+        assert!(!keep_riding(&w, &s, ROOM, None, 0));
     }
 
     #[test]

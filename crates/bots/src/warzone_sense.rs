@@ -70,6 +70,62 @@ impl Track {
     }
 }
 
+/// Which enemies each team sees: any of its pilots, on screen or radar, by
+/// the game's rules for cloak, stealth and X-radar.
+#[derive(Clone, Debug, Default)]
+pub struct Sight {
+    /// (team, enemy): when last seen, and where (tiles).
+    seen: BTreeMap<(u16, u16), (u32, Vector2f)>,
+    tick: u32,
+}
+
+/// Seen this recently (ticks) counts as seen: teams look this often.
+const LOOK_EVERY: u32 = 5;
+/// Where an enemy was last seen is remembered this long (ticks).
+const REMEMBER: u32 = 600;
+
+impl Sight {
+    fn look(&mut self, world: &World) {
+        self.tick = world.tick;
+        for q in world.players.iter().filter(|q| alive(q)) {
+            let mut teams: Vec<u16> = Vec::new();
+            for p in world.players.iter().filter(|p| alive(p)) {
+                if p.frequency != q.frequency
+                    && !teams.contains(&p.frequency)
+                    && crate::perceive::can_see(world, p.id, q.id)
+                {
+                    teams.push(p.frequency);
+                    self.seen
+                        .insert((p.frequency, q.id), (world.tick, position(q)));
+                }
+            }
+        }
+        self.seen.retain(|&(_, id), s| {
+            world.tick.wrapping_sub(s.0) <= REMEMBER
+                && world.players.get(id as usize).is_some_and(alive)
+        });
+    }
+
+    /// Does team `freq` see `enemy` now?
+    pub fn sees(&self, freq: u16, enemy: u16) -> bool {
+        self.seen
+            .get(&(freq, enemy))
+            .is_some_and(|s| self.tick.wrapping_sub(s.0) <= LOOK_EVERY)
+    }
+
+    /// Where it saw him last, if not long ago.
+    pub fn last(&self, freq: u16, enemy: u16) -> Option<Vector2f> {
+        self.seen.get(&(freq, enemy)).map(|s| s.1)
+    }
+
+    /// Somebody went out of sight near `at` a moment ago.
+    pub fn lost_near(&self, freq: u16, at: Vector2f, range: f32) -> bool {
+        self.seen.iter().any(|(&(f, _), s)| {
+            f == freq && self.tick.wrapping_sub(s.0) > LOOK_EVERY && s.1.distance(at) <= range
+        })
+    }
+}
+
 /// The shared picture.
 #[derive(Clone, Debug, Default)]
 pub struct Picture {
@@ -81,6 +137,7 @@ pub struct Picture {
     made: bool,
     /// The bases' corridors, mouth to flag room (the planner puts them in).
     pub corridors: Vec<Arc<Vec<Vector2f>>>,
+    pub sight: Sight,
     /// Whom each pilot is fighting.
     pub fighting: BTreeMap<u16, u16>,
     /// Who last hurt, or shelled the ground near, each pilot: by whom, when.
@@ -105,6 +162,9 @@ impl Picture {
         if self.seen_tick != world.tick || !self.made {
             self.seen_tick = world.tick;
             self.notice(world);
+        }
+        if !self.made || world.tick.wrapping_sub(self.sight.tick) >= LOOK_EVERY {
+            self.sight.look(world);
         }
         if !self.made || world.tick.wrapping_sub(self.threats_tick) >= REFRESH {
             self.threats_tick = world.tick;
@@ -569,5 +629,29 @@ mod tests {
                 .chain((112..147).map(|y| v2(148.5, y as f32 + 0.5)))
                 .collect(),
         )]
+    }
+
+    #[test]
+    fn a_hidden_ship_is_hidden_until_somebody_has_x_radar() {
+        use sim::ship::flags;
+        let mut w = world(&[
+            (Warbird, 0, (112, 111)),
+            (Warbird, 0, (114, 112)),
+            (Spider, 1, (124, 111)),
+        ]);
+        let mut pic = Picture::default();
+        pic.refresh(&w);
+        assert!(pic.sight.sees(0, 2));
+        w.players[2].ship.status |= flags::CLOAK | flags::STEALTH;
+        w.tick += 50;
+        pic.refresh(&w);
+        assert!(!pic.sight.sees(0, 2));
+        assert!(pic.sight.last(0, 2).is_some(), "remembered");
+        assert!(pic.sight.lost_near(0, v2(120.0, 111.0), 20.0));
+        // One pilot's X-radar is the whole team's.
+        w.players[1].ship.status |= flags::XRADAR;
+        w.tick += 50;
+        pic.refresh(&w);
+        assert!(pic.sight.sees(0, 2));
     }
 }

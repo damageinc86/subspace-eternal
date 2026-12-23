@@ -65,6 +65,9 @@ pub struct Brain {
     /// Where a Warzone pilot on his post looks.
     pub warzone_watch: Option<crate::zero::math::Vector2f>,
     warzone_dodge: crate::warzone_dodge::Dodger,
+    /// What the team planner knows that matters to his gear.
+    pub warzone_situation: crate::warzone_items::Situation,
+    warzone_kit: crate::warzone_items::Kit,
     /// The post he has come to rest on.
     warzone_rest: Option<(i64, i64)>,
     tree: Node,
@@ -97,6 +100,8 @@ impl Brain {
             warzone_fight: Default::default(),
             warzone_watch: None,
             warzone_dodge: Default::default(),
+            warzone_situation: Default::default(),
+            warzone_kit: Default::default(),
             warzone_rest: None,
             skill,
             tree,
@@ -166,6 +171,15 @@ impl Brain {
         );
         let mut keys = way.keys;
         crate::warzone_items::use_items(world, me, role, fight, &way, &mut keys);
+        self.warzone_kit.use_gear(
+            world,
+            me,
+            role,
+            fight,
+            picture,
+            &self.warzone_situation,
+            &mut keys,
+        );
         keys
     }
 
@@ -282,6 +296,16 @@ impl Brain {
                 })
                 .map(|other| {
                     let current = (other.ship.x, other.ship.y);
+                    if other.frequency != p.frequency && !picture.sight.sees(p.frequency, other.id)
+                    {
+                        // Out of sight: to where he was seen last.
+                        if let Some(at) = picture.sight.last(p.frequency, other.id) {
+                            return (
+                                (at.x * UNITS_PER_TILE as f32) as i64,
+                                (at.y * UNITS_PER_TILE as f32) as i64,
+                            );
+                        }
+                    }
                     if matches!(role, Some(Role::Intercept(_))) {
                         let limit = 1024 * UNITS_PER_TILE - 1;
                         let predicted = (

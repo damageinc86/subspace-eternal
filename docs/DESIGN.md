@@ -2456,10 +2456,22 @@ appropriate, carry them back to an established base.
   tiles clean past it, or more than two attackers to each defender there.
   Quiet for 5 s with the present line manned, the line further out is manned
   again. Otherwise scouts, attackers and guards work as before.
-- **Early entrance guards** (owner, 2026-12-22): with three quarters of the
-  flags or more (6 of 8), up to two pilots man the entrance already: guards
-  first, then those not yet in the enemy's base. (Tried at one flag short:
-  too late, the last flags are mostly taken within a second or two.)
+- **Base watch** (owner, 2026-12-23: "a few non-flag carriers should be
+  breaking off right away into the entrance and middle of base"; replaces the
+  early entrance guards): as soon as any flag is on its way home (carrier in
+  the base or within 140 tiles of its mouth) or waited on there, 60 % of the
+  pilots without flags, at most four, hold the entrance and the middle. The
+  best placed go; riders let go of the carrier at their own post; the others
+  go on fetching and attacking as before. With every flag the whole team
+  joins in (the four lines above).
+- **The lines help each other:** with enemies at the entrance or within 45
+  tiles of it, the middle comes up to 25 tiles behind it. The entrance is
+  given up when outnumbered by those at it, counting the middle's pilots.
+- **Calls on team chat** (`Live::call`): who holds what, enemies at the
+  entrance and who should come up, a line lost or clear again, enemies deep
+  in the base, a cloaked ship there, going in and with how many, a base taken
+  or lost, the last 30 seconds before a win of either side. One call per
+  2.5 s, and each kind only every so often.
 - **Deployment** (owner, 2026-12-22): Warzone bots all come in on the same
   tick, both teams together, whatever "Bring in" says, so neither side gets
   to the flags first.
@@ -2508,4 +2520,18 @@ firing; and edge cases should be thought of. The team behaviour stays.
   flag nobody can reach is left alone for 90 s; after 3 minutes without a
   change one guard more goes out; attackers who see an enemy through a gap no
   ship fits fly on; no dodging into doors.
-- Not used: rockets, portals, cloak, stealth and antiwarp.
+- **What a team sees** (`Sight`, 2026-12-23): bots shoot at and chase only
+  enemies that a living teammate sees by the game's rules (screen, radar,
+  X-radar), and look for the others where they were last seen.
+- **Cloak, stealth, X-radar, antiwarp, portals** (`Kit`, owner, 2026-12-23):
+  cloak and stealth on the way in and in wait on a post, on above 80 % energy
+  and off below 45 %, and not for 20 s after being hit while hidden; carriers
+  use stealth only. X-radar stays on where it is free. One able pilot per base
+  with enemies in it (and one in the enemy's flag room) keeps antiwarp up.
+  Portals are laid in our flag room before leaving and 60-140 corridor tiles
+  short of theirs; taken to bring flags home, to help a raided base, or to get
+  away when nearly dead.
+- **Start area:** none of these but X-radar within 70 tiles of (512, 512). The
+  owner calls it an antiwarp area; his map file has no region saying so, so
+  the game itself does not enforce it (question open).
+- Not used: rockets.

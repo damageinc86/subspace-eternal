@@ -2,8 +2,11 @@
 
 use crate::warzone_dodge::Way;
 use crate::warzone_fight::Fight;
+use crate::warzone_live::in_spawn_zone;
+use crate::warzone_sense::Picture;
 use crate::warzone_team::Role;
 use crate::warzone_tree::{alive, position};
+use crate::zero::math::{v2, Vector2f};
 use sim::ship::{flags, Input};
 use sim::world::World;
 use sim::UNITS_PER_TILE;
@@ -72,6 +75,164 @@ pub fn use_items(
     }
 }
 
+/// What the team planner knows that matters to a pilot's gear.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Situation {
+    /// Our flag room.
+    pub home: Option<Vector2f>,
+    /// How far he is from it (tiles of corridor), when in that base.
+    pub left: Option<f32>,
+    /// He is the one to keep antiwarp up.
+    pub antiwarp: bool,
+    /// Enemies are at our flag room, and too few of us.
+    pub raided: bool,
+    /// A portal is worth laying here.
+    pub lay_portal: bool,
+}
+
+/// Cloak, stealth, X-radar, antiwarp and portals (owner, 2026-12-23).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Kit {
+    /// The last switch thrown.
+    switched: Option<u32>,
+    /// Shot at though hidden: they see him. Not again before.
+    seen_through: Option<u32>,
+}
+
+/// Switches are thrown this far apart (ticks).
+const SWITCH: u32 = 30;
+
+impl Kit {
+    #[allow(clippy::too_many_arguments)]
+    pub fn use_gear(
+        &mut self,
+        world: &World,
+        me: u16,
+        role: Option<Role>,
+        fight: &Fight,
+        picture: &Picture,
+        situation: &Situation,
+        keys: &mut Input,
+    ) {
+        let tick = world.tick;
+        let p = &world.players[me as usize];
+        let sh = &p.ship;
+        if sh.safe || p.attached_to.is_some() {
+            return;
+        }
+        let here = position(p);
+        let energy = sh.energy as f32 / sh.max_energy.max(1) as f32;
+        let gap = fight
+            .enemy
+            .map(|id| position(&world.players[id as usize]).distance(here));
+        let quiet = in_spawn_zone(here);
+        self.portals(world, me, picture, situation, energy, gap, keys);
+        if self.switched.is_some_and(|t| tick.wrapping_sub(t) < SWITCH) {
+            return;
+        }
+        let has = |f: u8| sh.capability & f != 0;
+        let on = |f: u8| sh.status & f != 0;
+        let hidden = on(flags::CLOAK) || on(flags::STEALTH);
+        if hidden && picture.shelled_by(me, 50).is_some() {
+            self.seen_through = Some(tick);
+        }
+        let seen_through = self
+            .seen_through
+            .is_some_and(|t| tick.wrapping_sub(t) < 2000);
+        // Unseen on the way in, and in wait on a post. Carriers only off
+        // the radar: they don't stop to ambush anybody.
+        let sneaking = matches!(
+            role,
+            Some(
+                Role::AssaultMouth(..)
+                    | Role::Assault(..)
+                    | Role::Anchor(..)
+                    | Role::Stage(_)
+                    | Role::Line(_)
+                    | Role::Intercept(_)
+                    | Role::EnterBase(_)
+            )
+        ) && !seen_through
+            && !quiet
+            && gap.is_none_or(|d| d > 30.0);
+        // Costly things go off sooner than they come on.
+        let enough = |f: u8, start: f32, stop: f32| energy >= if on(f) { stop } else { start };
+        let w = &world.ships[p.kind.index()].weapons;
+        let want = [
+            (
+                flags::XRADAR,
+                w.xradar_energy == 0
+                    || (enough(flags::XRADAR, 0.6, 0.3)
+                        && picture.sight.lost_near(p.frequency, here, 50.0)),
+            ),
+            (
+                flags::ANTIWARP,
+                situation.antiwarp && !quiet && enough(flags::ANTIWARP, 0.55, 0.3),
+            ),
+            (
+                flags::STEALTH,
+                sneaking && enough(flags::STEALTH, 0.8, 0.45),
+            ),
+            (
+                flags::CLOAK,
+                sneaking && sh.flags == 0 && enough(flags::CLOAK, 0.8, 0.45),
+            ),
+        ];
+        for (f, want) in want {
+            if !has(f) || want == on(f) {
+                continue;
+            }
+            match f {
+                flags::XRADAR => keys.xradar = true,
+                flags::ANTIWARP => keys.antiwarp = true,
+                flags::STEALTH => keys.stealth = true,
+                _ => keys.cloak = true,
+            }
+            self.switched = Some(tick);
+            return;
+        }
+    }
+
+    /// Lay a portal where a way back is worth having, and take it: home when
+    /// the base is raided or with flags in hand, away when nearly dead.
+    #[allow(clippy::too_many_arguments)]
+    fn portals(
+        &self,
+        world: &World,
+        me: u16,
+        picture: &Picture,
+        situation: &Situation,
+        energy: f32,
+        gap: Option<f32>,
+        keys: &mut Input,
+    ) {
+        let sh = &world.players[me as usize].ship;
+        let here = position(&world.players[me as usize]);
+        if in_spawn_zone(here) || sh.item_cooldown > 0 || world.antiwarped(me as usize) {
+            return;
+        }
+        let Some((x, y)) = sh.portal else {
+            if sh.portals > 0 && situation.lay_portal && gap.is_none() {
+                keys.portal = true;
+            }
+            return;
+        };
+        let tile = UNITS_PER_TILE as f32;
+        let there = v2(x as f32 / tile, y as f32 / tile);
+        let far = there.distance(here);
+        let at_home = situation.home.is_some_and(|h| there.distance(h) <= 35.0);
+        // As far by the corridor, if he is in the base.
+        let away = situation.left.map_or(far, |d| d.max(far));
+        let dying = energy < 0.22
+            && far > 30.0
+            && gap.is_some_and(|d| d < 22.0)
+            && picture.shelled_by(me, 200).is_some();
+        if (at_home && away > 90.0 && (situation.raided || sh.flags > 0)) || dying {
+            keys.warp = true;
+        }
+    }
+}
+
 /// Walls near on two opposite sides, the other two ways open.
 fn corridor(world: &World, me: u16) -> bool {
     let s = &world.players[me as usize].ship;
@@ -121,5 +282,68 @@ mod tests {
         let attack = Some(Role::Assault((148, 146), (106, 111)));
         use_items(&w, 0, attack, &fight, &Way::default(), &mut keys);
         assert!(!keys.brick);
+    }
+
+    fn gear(w: &World, role: Role, s: &Situation) -> Input {
+        let mut pic = Picture::default();
+        pic.refresh(w);
+        let mut keys = Input::NONE;
+        Kit::default().use_gear(w, 0, Some(role), &Fight::default(), &pic, s, &mut keys);
+        keys
+    }
+
+    #[test]
+    fn an_attacker_sneaks_in_but_not_by_the_start_area() {
+        let mut w = world(&[(Spider, 0, (112, 111)), (Warbird, 1, (512, 512))]);
+        w.players[0].ship.capability = flags::CLOAK;
+        let role = Role::Assault((148, 146), (106, 111));
+        assert!(gear(&w, role, &Situation::default()).cloak);
+        w.players[0].ship.energy = w.players[0].ship.max_energy / 2;
+        assert!(!gear(&w, role, &Situation::default()).cloak, "too dear now");
+        let mut w = world(&[(Spider, 0, (518, 512)), (Warbird, 1, (112, 111))]);
+        w.players[0].ship.capability = flags::CLOAK | flags::ANTIWARP;
+        let s = Situation {
+            antiwarp: true,
+            ..Situation::default()
+        };
+        let keys = gear(&w, role, &s);
+        assert!(!keys.cloak && !keys.antiwarp);
+    }
+
+    #[test]
+    fn portals_bring_flags_home_and_help_to_a_raided_base() {
+        let mut w = world(&[(Spider, 0, (112, 111)), (Warbird, 1, (512, 512))]);
+        let role = Role::Intercept(1);
+        w.players[0].ship.portals = 1;
+        let mut s = Situation {
+            lay_portal: true,
+            home: Some(v2(300.0, 300.0)),
+            ..Situation::default()
+        };
+        assert!(gear(&w, role, &s).portal);
+        w.players[0].ship.portal = Some((300 * UNITS_PER_TILE, 300 * UNITS_PER_TILE));
+        assert!(!gear(&w, role, &s).warp, "no need");
+        s.raided = true;
+        assert!(gear(&w, role, &s).warp);
+        s.raided = false;
+        w.players[0].ship.flags = 1;
+        assert!(gear(&w, role, &s).warp);
+        // Not against an enemy's antiwarp.
+        crate::warzone_nav::testkit::place(&mut w, 1, (120, 111));
+        w.players[1].ship.status |= flags::ANTIWARP;
+        assert!(!gear(&w, role, &s).warp);
+    }
+
+    #[test]
+    fn one_pilot_keeps_antiwarp_up() {
+        let mut w = world(&[(Spider, 0, (112, 111)), (Warbird, 1, (512, 512))]);
+        w.players[0].ship.capability = flags::ANTIWARP;
+        let role = Role::Line((112, 111));
+        assert!(!gear(&w, role, &Situation::default()).antiwarp);
+        let s = Situation {
+            antiwarp: true,
+            ..Situation::default()
+        };
+        assert!(gear(&w, role, &s).antiwarp);
     }
 }
