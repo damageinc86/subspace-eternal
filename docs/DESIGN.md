@@ -2430,8 +2430,8 @@ behaviour trees for anchoring, attaching, swinging and rushing; after a
 successful attack pick up the flags and take the base over or, if
 appropriate, carry them back to an established base.
 
-- **Fighting** (`warzone_fight.rs`): Base Duel's own shooting nodes (sight,
-  lead, bounce shots). Every role has a stance: how near an enemy must be to
+- **Fighting** (`warzone_fight.rs`; how they aim and dodge: next section).
+  Every role has a stance: how near an enemy must be to
   be fought, the distance kept, how far the pilot may leave his post.
   Carriers waiting to drop fight too, close to the flags.
 - **Where everybody is** (`warzone_nav/survey.rs`): each base's corridor is
@@ -2474,3 +2474,38 @@ appropriate, carry them back to an established base.
   one that can't carry anybody, is said so.
 - **Team chat:** orders are answered in plain words on team chat. Attaching
   is only announced when a human asked for it (it happens all the time).
+
+## Warzone Flagging bots: how a pilot thinks (owner, 2026-12-23)
+
+Owner: "a lot more decision making for shooting and bombing"; waiting pilots
+should work out bombing angles on approaching attackers and sway instead of
+sitting still; a guard let himself be bombed from afar without moving or
+firing; and edge cases should be thought of. The team behaviour stays.
+
+- **Forecast** (`warzone_sense.rs`, shared by all bots): every shot in the air
+  flown ahead about a second with the game's own rules (`sim::weapon::fly`:
+  bounces, blasts, fuses, mines), and every ship: along its corridor if it is
+  in one, else coasting. Also who fights whom, and who was shelled by whom.
+- **Dodging** (`warzone_dodge.rs`): what a pilot is about to do is flown ahead;
+  if it would get him hit, some 25 other moves are flown and the least
+  harmful is made. In every role. He notices a shot after 0.06 s (Normal),
+  0.03 s (Hard), 0.25 s (Easy). Mines hold him for 6 s at most, then he goes
+  with full energy.
+- **Fire control** (`warzone_aim.rs`): 40 firing angles, bank shots included,
+  against where each enemy will be when the shot arrives, seen or not. Worth:
+  damage, kill, flag carrier, chance that he dodges; against the energy it
+  costs, which counts for little when full and a lot when low. Never into his
+  own blast.
+- **Moving:** pilots on a post sway while enemies are about; fights are at a
+  gap set by both energies and the numbers on each side; far off they stay
+  side on between bombs. Shelled without an answer for 1.5 s: after him when
+  strong enough, else out of his sight.
+- **Together:** the same target for up to three, the weakest first.
+- **Items** (`warzone_items.rs`): repel for what can't be dodged, brick across
+  a guarded corridor, decoy when hard pressed, multifire close in, thor for a
+  kill.
+- **Edge cases:** no waiting for each other when the enemy is about to win; a
+  flag nobody can reach is left alone for 90 s; after 3 minutes without a
+  change one guard more goes out; attackers who see an enemy through a gap no
+  ship fits fly on; no dodging into doors.
+- Not used: rockets, portals, cloak, stealth and antiwarp.

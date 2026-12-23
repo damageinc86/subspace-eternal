@@ -49,6 +49,12 @@ pub struct Live {
     /// Pilots a human told to attach: his from then on, until he says
     /// "detach". By pilot: the human, since when, and whether he got on.
     with_human: BTreeMap<u16, (u16, u32, bool)>,
+    /// How each fetcher gets on: the flag, his nearest yet, since when.
+    fetching: BTreeMap<u16, (Tile, i64, u32)>,
+    /// Flags given up as out of reach, until.
+    out_of_reach: BTreeMap<Tile, u32>,
+    /// How many flags each team had last, and since when.
+    standing: BTreeMap<u16, (usize, u32)>,
     /// Lines for the session log; the runner takes them.
     pub events: Vec<String>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
@@ -65,6 +71,13 @@ struct Manual {
 
 /// How far before the flag room (tiles of corridor) the outer guards stand.
 const OUTER_POST: f32 = 35.0;
+
+/// The flags unchanged for this long (ticks) is a deadlock.
+const DEADLOCK: u32 = 18_000;
+/// A fetcher no nearer his flag after this long can't get there; it is left
+/// alone for so long (ticks).
+const NO_NEARER: u32 = 2500;
+const LEFT_ALONE: u32 = 9000;
 
 /// A pilot told to attach keeps trying for this long (ticks).
 const ATTACH_WITHIN: u32 = 3000;
@@ -133,6 +146,11 @@ impl Live {
                 .orders
                 .get(&id)
                 .is_some_and(|o| matches!(o.role, Role::Attach(_) | Role::Detach(_)))
+    }
+
+    /// The bases' corridors, for the forecast.
+    pub fn corridors(&self) -> Vec<std::sync::Arc<Vec<Vector2f>>> {
+        self.survey.lines()
     }
 
     /// Where a pilot on his post should look.
@@ -556,9 +574,30 @@ impl Live {
         self.bound.remove(&id);
         self.captures.remove(&id);
         self.line_posts.remove(&id);
+        self.fetching.remove(&id);
         self.watching.remove(&id);
         self.with_human.retain(|&q, w| q != id && w.0 != id);
         self.anchors.retain(|_, pilot| *pilot != id);
+    }
+
+    /// Is a pilot sent for a flag getting any nearer to it?
+    fn watch_fetcher(&mut self, world: &World, id: u16, role: Role) {
+        let Role::Collect(_, at) = role else {
+            self.fetching.remove(&id);
+            return;
+        };
+        let d = distance(tile(&world.players[id as usize]), at);
+        let entry = self.fetching.entry(id).or_insert((at, d, world.tick));
+        if entry.0 != at || d + 3 < entry.1 {
+            *entry = (at, d, world.tick);
+        } else if world.tick.wrapping_sub(entry.2) > NO_NEARER {
+            self.fetching.remove(&id);
+            self.out_of_reach
+                .insert(at, world.tick.wrapping_add(LEFT_ALONE));
+            self.events.push(format!(
+                "Warzone player {id}: can't get to the flag at {at:?}, left for now"
+            ));
+        }
     }
 
     /// The marked or found base whose flag room is `room`.
@@ -613,6 +652,9 @@ impl Live {
             self.rushes.clear();
             self.guarding.clear();
             self.defenders.clear();
+            self.fetching.clear();
+            self.out_of_reach.clear();
+            self.standing.clear();
             self.defences.clear();
             self.line_posts.clear();
             self.watching.clear();
@@ -638,6 +680,8 @@ impl Live {
                     .is_some_and(|p| alive(p) && p.frequency == freq)
         });
         self.flags.clone_from(&world.flag_game.flags);
+        self.out_of_reach
+            .retain(|_, until| (until.wrapping_sub(world.tick) as i32) > 0);
         let previous_roles = std::mem::take(&mut self.roles);
         let mut teams: BTreeMap<u16, Vec<Pilot>> = BTreeMap::new();
         for &id in ids {
@@ -854,6 +898,14 @@ impl Live {
             if ours * 4 >= self.flags.len() * 3 && !all_ours {
                 humans_defending += 1;
             }
+            // Nothing has changed for minutes: a guard more goes out, to
+            // break the deadlock.
+            let had = self.standing.entry(freq).or_insert((ours, world.tick));
+            if had.0 != ours {
+                *had = (ours, world.tick);
+            } else if !all_ours && world.tick.wrapping_sub(had.1) > DEADLOCK {
+                humans_defending += 1;
+            }
             // Reports can raise caution, but cannot erase actual enemies
             // or invent flags. Count at most one extra threat per team.
             if let Some(home) = home {
@@ -872,8 +924,15 @@ impl Live {
             });
             // An enemy flag lying outside every flag room (its carrier died on
             // the way) is there for the taking: one pilot fetches it.
+            // One nobody could get to is left alone for a while.
             let to_plan: Vec<_> = objectives
                 .iter()
+                .filter(|o| match o {
+                    crate::warzone::FlagObjective::Collect { tile, .. } => {
+                        !self.out_of_reach.contains_key(tile)
+                    }
+                    _ => true,
+                })
                 .map(|&o| match o {
                     crate::warzone::FlagObjective::Recover { flag, tile }
                         if rooms.iter().all(|&r| distance(tile, r) > 40) =>
@@ -1337,7 +1396,9 @@ impl Live {
                     self.rallies.insert(freq, (room, since));
                 }
                 let waited = world.tick.wrapping_sub(since);
-                if tree::rally(there.len(), outside.len(), anyone_inside, waited) {
+                if !tree::last_chance(world, freq)
+                    && tree::rally(there.len(), outside.len(), anyone_inside, waited)
+                {
                     for i in there {
                         self.bound.insert(assignments[i].pilot, room);
                         assignments[i].role = Role::Stage(mouth);
@@ -1392,7 +1453,9 @@ impl Live {
                             _ => world.tick,
                         };
                         let waited = world.tick.wrapping_sub(since);
-                        if tree::rush(front.len(), team, defenders, waited) {
+                        if tree::rush(front.len(), team, defenders, waited)
+                            || (!front.is_empty() && tree::last_chance(world, freq))
+                        {
                             self.events.push(format!(
                                 "Warzone frequency {freq}: {} of {team} rush {room:?} against {defenders}",
                                 front.len()
@@ -1478,6 +1541,7 @@ impl Live {
                 } else {
                     self.entered.remove(&a.pilot);
                 }
+                self.watch_fetcher(world, a.pilot, a.role);
                 // On his post he looks up the corridor.
                 self.watching.remove(&a.pilot);
                 if matches!(a.role, Role::Defend(_) | Role::Line(_) | Role::Stage(_)) {
@@ -2141,6 +2205,24 @@ mod tests {
             live.effective_role(&w, 1),
             Some(Role::Attach(_) | Role::Ride(_))
         ));
+    }
+
+    #[test]
+    fn a_flag_nobody_can_reach_is_left_for_a_while() {
+        let (mut world, mut live) = two_teams();
+        live.refresh(&world, &[0, 1]);
+        assert!(matches!(live.role(0), Some(Role::Collect(0, _))));
+        // He gets no nearer, for half a minute.
+        for _ in 0..60 {
+            world.tick += 50;
+            live.refresh(&world, &[0, 1]);
+        }
+        assert!(!matches!(live.role(0), Some(Role::Collect(..))));
+        assert!(live.events.iter().any(|e| e.contains("can't get to")));
+        // Then it is tried again.
+        world.tick += LEFT_ALONE;
+        live.refresh(&world, &[0, 1]);
+        assert!(matches!(live.role(0), Some(Role::Collect(0, _))));
     }
 
     #[test]

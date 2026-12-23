@@ -347,6 +347,9 @@ impl Runner {
                 .collect();
             live.refresh(world, &ids);
             self.events.append(&mut live.events);
+            if world.tick.is_multiple_of(50) {
+                self.cache.picture.corridors = live.corridors();
+            }
         }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {

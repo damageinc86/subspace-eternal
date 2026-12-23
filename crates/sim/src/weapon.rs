@@ -280,7 +280,7 @@ impl MineError {
 }
 
 /// Size of a weapon for hitting ships (3.5 pixels).
-const WEAPON_RADIUS: i64 = 3500;
+pub const WEAPON_RADIUS: i64 = 3500;
 
 /// All weapons in the arena.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -855,6 +855,33 @@ fn integrate(map: &TileMap, w: &mut Weapon, gravity: i16) -> Outcome {
     Outcome::Continue
 }
 
+/// What happened to a shot flown ahead by [`fly`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flight {
+    Flying,
+    /// It went off against a wall.
+    Wall,
+    /// It ran out, or something swallowed it.
+    Gone,
+}
+
+/// Fly `w` one tick on, looking for no targets: for bots to see where a
+/// shot goes. The very rules [`Weapons::tick`] flies it by (`gravity`: its
+/// owner's, where bombs feel it).
+pub fn fly(map: &TileMap, w: &mut Weapon, gravity: i16) -> Flight {
+    if w.remaining_ticks <= 1 {
+        return Flight::Gone;
+    }
+    w.remaining_ticks -= 1;
+    let out = integrate(map, w, gravity);
+    w.age += 1;
+    match out {
+        Outcome::Continue => Flight::Flying,
+        Outcome::WallExplosion => Flight::Wall,
+        _ => Flight::Gone,
+    }
+}
+
 /// A bomb going off releases its shrapnel: evenly round, or in random
 /// directions (`Shrapnel:Random`) from the bomb's seed.
 fn explode(w: &Weapon, arena: &ArenaSettings, out: &mut Vec<Weapon>) {
@@ -939,6 +966,34 @@ mod tests {
             weapons.tick(map, arena, targets, &mut out, &mut Vec::new());
         }
         out
+    }
+
+    #[test]
+    fn a_shot_flown_ahead_goes_where_the_real_one_does() {
+        let mut map = TileMap::empty();
+        for i in 0..300 {
+            map.set(500 + i, 530, 1);
+            map.set(500 + i, 505, 1);
+        }
+        let mut s = ShipSettings::svs(ShipKind::Javelin);
+        s.weapons.bomb_bounce_count = 3;
+        let arena = ArenaSettings::svs();
+        let bomb = WeaponKind::Bomb(BombWeapon::new(1, false, false, 3));
+        let mut w = Weapons::default();
+        w.spawn(0, 0, &s, &arena, CENTER, CENTER, 300, 150, 17, bomb);
+        let mut ahead = w.list[0];
+        for t in 0..3000 {
+            let how = fly(&map, &mut ahead, 0);
+            run(&mut w, &map, &arena, &[me(CENTER, CENTER)], 1);
+            match w.list.first() {
+                Some(real) => assert_eq!((real.x, real.y), (ahead.x, ahead.y), "tick {t}"),
+                None => {
+                    assert_ne!(how, Flight::Flying, "tick {t}");
+                    return;
+                }
+            }
+        }
+        panic!("it never went off");
     }
 
     #[test]

@@ -223,6 +223,28 @@ pub fn every_flag(world: &World, freq: u16) -> bool {
     total > 0 && flags_of(world, freq) == total
 }
 
+/// With this little left (ticks) before their flags drop there is no time to
+/// wait for each other.
+pub const NO_TIME: u32 = 5000;
+
+/// The enemies of `freq` have every flag and drop the last of them, and so
+/// win, before long: go in now, with whoever is there.
+pub fn last_chance(world: &World, freq: u16) -> bool {
+    let timers = world
+        .players
+        .iter()
+        .filter(|p| alive(p) && p.frequency != freq && p.ship.flags > 0)
+        .map(|p| (p.frequency, p.ship.flag_timer));
+    let mut latest: Option<(u16, u32)> = None;
+    for (f, t) in timers {
+        if latest.is_some_and(|l| l.0 != f) {
+            return false;
+        }
+        latest = Some((f, latest.map_or(t, |l| l.1.max(t))));
+    }
+    latest.is_some_and(|(f, t)| t > 0 && t <= NO_TIME && every_flag(world, f))
+}
+
 /// Holding every flag, a team keeps two bases for this long at most (ticks).
 pub const HOLD_TWO_BASES: u32 = 9000;
 
@@ -433,6 +455,20 @@ mod tests {
         assert!(rush(2, 5, 0, 0), "nobody home");
         assert!(rush(1, 5, 6, REGROUP_TICKS), "not for ever");
         assert!(!rush(0, 5, 0, REGROUP_TICKS));
+    }
+
+    #[test]
+    fn no_waiting_when_they_are_about_to_win() {
+        let mut w = world(&[(Warbird, 0, (112, 111)), (Warbird, 1, (148, 140))]);
+        w.flag_game.flags = vec![FlagState::Carried { player: 1 }];
+        w.players[1].ship.flags = 1;
+        w.players[1].ship.flag_timer = 20_000;
+        assert!(!last_chance(&w, 0));
+        w.players[1].ship.flag_timer = 3_000;
+        assert!(last_chance(&w, 0));
+        assert!(!last_chance(&w, 1), "not for those who win");
+        w.flag_game.flags.push(flag(500, 500, Some(0)));
+        assert!(!last_chance(&w, 0), "one is ours: they can't win yet");
     }
 
     fn flag(x: i64, y: i64, owner: Option<u16>) -> FlagState {

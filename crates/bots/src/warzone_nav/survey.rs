@@ -19,7 +19,7 @@ const RADIUS: f32 = 0.875;
 struct Corridor {
     room: Tile,
     mouth: Vector2f,
-    points: Vec<Vector2f>,
+    points: std::sync::Arc<Vec<Vector2f>>,
     /// Tiles from each point to the room.
     left: Vec<f32>,
     pending: Option<Receiver<Vec<Vector2f>>>,
@@ -51,7 +51,7 @@ impl Survey {
                     for i in (0..points.len().saturating_sub(1)).rev() {
                         left[i] = left[i + 1] + points[i].distance(points[i + 1]);
                     }
-                    c.points = points;
+                    c.points = std::sync::Arc::new(points);
                     c.left = left;
                     c.pending = None;
                 }
@@ -75,7 +75,7 @@ impl Survey {
         self.corridors.push(Corridor {
             room,
             mouth: from,
-            points: Vec::new(),
+            points: Default::default(),
             left: Vec::new(),
             pending: Some(rx),
         });
@@ -85,6 +85,15 @@ impl Survey {
         self.corridors
             .iter()
             .find(|c| c.room == room && !c.points.is_empty())
+    }
+
+    /// The middle of every corridor known, mouth to flag room.
+    pub fn lines(&self) -> Vec<std::sync::Arc<Vec<Vector2f>>> {
+        self.corridors
+            .iter()
+            .filter(|c| !c.points.is_empty())
+            .map(|c| c.points.clone())
+            .collect()
     }
 
     pub fn known(&self, room: Tile) -> bool {

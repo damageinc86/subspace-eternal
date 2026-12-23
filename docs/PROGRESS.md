@@ -1581,3 +1581,20 @@ Done (branch `warzone-flagging-bots-v1`), from the owner's play test:
 - Four 30-minute bot matches on the owner's Redstar map: three rounds won in
   two of them, two matches without a win. Two guards slow a full attack at
   the entrance, they don't stop it.
+
+## 2026-12-23 — Warzone Flagging: forecast, dodging, fire control
+
+Done (branch `warzone-flagging-bots-v1`); see "how a pilot thinks" in
+`docs/DESIGN.md`:
+- New against the previous bots, 8 against 8, sides swapped, 20 minutes each:
+  479 kills to 170.
+- A guard on Redstar against a still shooter with perfect aim, 112 duels:
+  109 won, 3 lost (before: 61 won, 19 lost, 32 in which he did nothing).
+- Bot-only matches of 30 minutes on Redstar: about half to one and a half
+  rounds won per match. Once in the last six, attackers waited some 15 s at
+  the enemy's mouth; cause not found.
+- Found on the way: pilots holding a distant fight flickered on the
+  afterburner and burnt half their energy standing still.
+- Bots cost about 0.7 ms a tick (was 0.2; the limit is 2).
+
+Next: the owner's impressions; rockets, portals, cloak and antiwarp.

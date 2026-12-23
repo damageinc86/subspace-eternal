@@ -8,6 +8,7 @@ use crate::skill::Skill;
 use crate::steer::{steer, Wish};
 use crate::tree::{Blackboard, Ctx, Node};
 use crate::warzone_nav::steer::{MMe, MSteer, Override};
+use crate::warzone_team::Role;
 use crate::zero::map::{fu16, ZMap};
 use crate::zero::path::{find_path, Graph as ZGraph, Path as ZPath, Search as ZSearch};
 use crate::zero::steering::Me;
@@ -63,6 +64,7 @@ pub struct Brain {
     warzone_fight: crate::warzone_fight::Fighter,
     /// Where a Warzone pilot on his post looks.
     pub warzone_watch: Option<crate::zero::math::Vector2f>,
+    warzone_dodge: crate::warzone_dodge::Dodger,
     /// The post he has come to rest on.
     warzone_rest: Option<(i64, i64)>,
     tree: Node,
@@ -94,6 +96,7 @@ impl Brain {
             warzone_open: Default::default(),
             warzone_fight: Default::default(),
             warzone_watch: None,
+            warzone_dodge: Default::default(),
             warzone_rest: None,
             skill,
             tree,
@@ -115,21 +118,78 @@ impl Brain {
         world: &World,
         me: u16,
         cache: &mut MapCache,
-        role: Option<crate::warzone_team::Role>,
+        role: Option<Role>,
     ) -> Input {
-        use crate::warzone_team::Role;
+        // Taken out while in use: the pilot also needs the rest of the cache.
+        let mut picture = std::mem::take(&mut cache.picture);
+        picture.refresh(world);
+        let (keys, fight) = self.warzone_keys(world, me, cache, role, &picture);
+        let out = self.warzone_instincts(world, me, role, keys, &fight, &picture);
+        match fight.enemy {
+            Some(e) => picture.fighting.insert(me, e),
+            None => picture.fighting.remove(&me),
+        };
+        cache.picture = picture;
+        out
+    }
+
+    /// Whatever the pilot was going to do: not into a shot, and the right
+    /// item at the right moment.
+    fn warzone_instincts(
+        &mut self,
+        world: &World,
+        me: u16,
+        role: Option<Role>,
+        want: Input,
+        fight: &crate::warzone_fight::Fight,
+        picture: &crate::warzone_sense::Picture,
+    ) -> Input {
+        let p = &world.players[me as usize];
+        if p.left || !p.in_game || p.is_dead() || want.attach.is_some() {
+            return want;
+        }
+        let react = match self.skill {
+            Skill::Easy => 25,
+            Skill::Normal => 6,
+            _ => 3,
+        };
+        let way = self.warzone_dodge.choose(
+            world,
+            picture,
+            me,
+            want,
+            crate::warzone_dodge::Wishes {
+                leash: fight.leash.map(|(at, l)| ((at.x, at.y), l)),
+                face: fight.face.map(|at| (at.x, at.y)),
+                react,
+            },
+        );
+        let mut keys = way.keys;
+        crate::warzone_items::use_items(world, me, role, fight, &way, &mut keys);
+        keys
+    }
+
+    fn warzone_keys(
+        &mut self,
+        world: &World,
+        me: u16,
+        cache: &mut MapCache,
+        role: Option<Role>,
+        picture: &crate::warzone_sense::Picture,
+    ) -> (Input, crate::warzone_fight::Fight) {
         use sim::UNITS_PER_TILE;
         let Some(p) = world.players.get(me as usize) else {
-            return Input::NONE;
+            return (Input::NONE, Default::default());
         };
         if p.left || !p.in_game || p.spectating || p.is_dead() {
             self.bb.was_alive = false;
-            return Input::NONE;
+            return (Input::NONE, Default::default());
         }
         if !self.bb.was_alive {
             self.warzone_nav = Default::default();
             self.warzone_open = Default::default();
             self.warzone_fight = Default::default();
+            self.warzone_dodge = Default::default();
             self.bb = Blackboard::default();
             self.bb.was_alive = true;
         }
@@ -171,18 +231,24 @@ impl Brain {
                 && p.ship.bounty >= world.ships[p.kind.index()].weapons.attach_bounty
                 && world.tick % 50 == u32::from(me) % 50
             {
-                return Input {
-                    attach: Some(target),
-                    ..Input::NONE
-                };
+                return (
+                    Input {
+                        attach: Some(target),
+                        ..Input::NONE
+                    },
+                    Default::default(),
+                );
             }
         }
         if let Some(Role::Detach(target)) = role {
             if p.attached_to == Some(target) {
-                return Input {
-                    attach: Some(target),
-                    ..Input::NONE
-                };
+                return (
+                    Input {
+                        attach: Some(target),
+                        ..Input::NONE
+                    },
+                    Default::default(),
+                );
             }
         }
         let position = (p.ship.x, p.ship.y);
@@ -247,8 +313,7 @@ impl Brain {
         };
         // An enemy near enough to matter comes before the journey.
         let fight = role.map_or_else(Default::default, |role| {
-            self.warzone_fight
-                .think(world, me, c.cache, c.rng, c.skill, role)
+            self.warzone_fight.think(world, me, c.skill, role, picture)
         });
         let chasing = fight.chase.is_some();
         let target = fight.chase.map_or(target, |at| {
@@ -262,7 +327,8 @@ impl Brain {
             let mut keys = fight.movement.unwrap_or(Input::NONE);
             keys.bullet = fight.bullet;
             keys.bomb = fight.bomb;
-            return keys;
+            keys.thor = fight.thor;
+            return (keys, fight);
         }
         let mut interior_keys = fight.movement;
         if let (Some(goal), None) = (target, fight.movement) {
@@ -378,6 +444,7 @@ impl Brain {
         }
         keys.bullet |= fight.bullet;
         keys.bomb |= fight.bomb;
+        keys.thor |= fight.thor;
         if world.tick % 5 == u32::from(me) % 5 {
             crate::warzone_nav::tactics::combat_items(
                 world,
@@ -386,7 +453,7 @@ impl Brain {
                 &mut keys,
             );
         }
-        keys
+        (keys, fight)
     }
 
     /// Decide this tick's keys for player `me`. Nothing while the ship is
@@ -950,6 +1017,8 @@ pub struct MapCache {
     /// scratch they share, and base routes by (base, radius); `None`
     /// inside: no route (not tried again).
     warzone_nav: crate::warzone_nav::Cache,
+    /// What the Warzone teams see and forecast, shared by their bots.
+    pub picture: crate::warzone_sense::Picture,
     md_graphs: Vec<(i64, std::sync::Arc<crate::baseduel::graph::MGraph>)>,
     md_search: Option<Box<crate::baseduel::graph::MSearch>>,
     md_routes: std::collections::HashMap<
