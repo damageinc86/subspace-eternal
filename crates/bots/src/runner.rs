@@ -211,6 +211,7 @@ impl Runner {
     /// to a teammate in the base at once (Marvin needs no bounty to
     /// attach in Devastation). Logged once per life.
     fn auto_prize(&mut self, world: &mut World) {
+        self.warzone_attach_help(world);
         for id in 0..self.brains.len() {
             let duel = self.brains[id].as_ref().is_some_and(|b| b.duel.is_some());
             if self.prized.len() <= id {
@@ -246,6 +247,31 @@ impl Runner {
         }
     }
 
+    /// Warzone bots get Base Duel's help to attach (owner, 2026-12-16 and
+    /// 2026-12-22): the bounty and the energy for it, but never under an
+    /// enemy's guns, so nobody is healed in a fight.
+    fn warzone_attach_help(&mut self, world: &mut World) {
+        use crate::warzone_team::Role;
+        use crate::warzone_tree::{alive, enemy_in_sight, position};
+        let Some(live) = &self.warzone else { return };
+        for id in 0..world.players.len() as u16 {
+            if !matches!(live.role(id), Some(Role::Reinforce(..) | Role::Rejoin(..))) {
+                continue;
+            }
+            let p = &world.players[id as usize];
+            if !alive(p)
+                || p.attached_to.is_some()
+                || enemy_in_sight(world, p.frequency, position(p), 40.0).is_some()
+            {
+                continue;
+            }
+            let need = world.ships[p.kind.index()].weapons.attach_bounty;
+            let ship = &mut world.players[id as usize].ship;
+            ship.energy = ship.max_energy;
+            ship.bounty = ship.bounty.max(need);
+        }
+    }
+
     /// The Base Duel match as bots see it this tick (`None`: no Base Duel).
     pub fn set_duel(&mut self, view: Option<crate::duelview::DuelView>) {
         self.cache.duel = view;
@@ -264,27 +290,31 @@ impl Runner {
     /// Broadcast confirmed simulation events to the bot's own frequency.
     pub fn warzone_events(&mut self, world: &World) {
         use sim::world::Event;
-        if self.warzone.is_none() {
-            return;
-        }
+        let Some(live) = &self.warzone else { return };
+        let told = |id: u16| live.told_to_attach(id);
         for event in &world.events {
             let (id, text) = match *event {
-                Event::FlagTaken { player, .. } => (player, "I have the flag.".to_owned()),
-                Event::FlagsDropped { player, count } => {
-                    (player, format!("Dropped {count} flags."))
-                }
-                Event::Killed { player, .. } => (player, "I'm dead.".to_owned()),
-                Event::Attached { player, carrier } => (
+                Event::FlagTaken { player, .. } => (player, "I have a flag.".to_owned()),
+                Event::FlagsDropped { player, count } => (
                     player,
-                    format!(
-                        "Attached to {}.",
-                        self.name_of(carrier).unwrap_or("teammate")
-                    ),
+                    if count == 1 {
+                        "Dropped a flag.".to_owned()
+                    } else {
+                        format!("Dropped {count} flags.")
+                    },
                 ),
-                Event::Detached { player } => {
-                    (player, "Detached. Reassessing assignment.".to_owned())
+                // They attach all the time: said only when a human asked.
+                Event::Attached { player, carrier } if told(player) => (
+                    player,
+                    match self.name_of(carrier) {
+                        Some(name) => format!("Attached to {name}."),
+                        None => "Attached to you.".to_owned(),
+                    },
+                ),
+                Event::Detached { player } if told(player) => (player, "Detached.".to_owned()),
+                Event::AttachRefused { player, reason } if told(player) => {
+                    (player, reason.message().to_owned())
                 }
-                Event::AttachRefused { player, reason } => (player, reason.message().to_owned()),
                 _ => continue,
             };
             if !self.is_warzone_bot(id) {
@@ -313,6 +343,7 @@ impl Runner {
                 })
                 .collect();
             live.refresh(world, &ids);
+            self.events.append(&mut live.events);
         }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
@@ -410,19 +441,11 @@ impl Runner {
                     .map(|(id, name)| (*id, name.as_str()))
                     .collect();
                 if let Some(live) = &mut self.warzone {
-                    return live
-                        .command(world, sender, &friendly, &enemies, text)
-                        .into_iter()
-                        .map(|(id, text)| {
-                            (
-                                id,
-                                crate::brain::Reply::Private {
-                                    to: sender_name.to_owned(),
-                                    text,
-                                },
-                            )
-                        })
-                        .collect();
+                    // Answered on team chat, like everything they say.
+                    let freq = world.players[sender as usize].frequency;
+                    for (id, text) in live.command(world, sender, &friendly, &enemies, text) {
+                        self.warzone_chat.push((freq, id, text));
+                    }
                 }
             }
             return out;

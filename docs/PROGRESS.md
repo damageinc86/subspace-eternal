@@ -1540,3 +1540,22 @@ bots on it, `redstar-sscb.conf`, 8 flags, dropped flags stay the team's:
 - Open: no team won in the last matches (flags are held until
   `FlagDropDelay`, 4 minutes on Redstar, and attackers rarely take a flag
   room); the map isn't in the repository (ask the owner first).
+
+## 2026-12-22 — Warzone Flagging: fighting and teamwork
+
+Done (branch `warzone-flagging-bots-v1`):
+- See "Warzone Flagging bots: fighting and teamwork" in `docs/DESIGN.md`.
+- Bot-only matches, 8 against 8, on the owner's marked Redstar map with
+  Redstar's settings (8 flags, 4-minute flag timer), four of 30 minutes each:
+  two won, two undecided at the end; 459-664 kills a match; no quiet spells.
+  Bots cost 0.2-0.35 ms a tick.
+- Found in those matches and fixed: a homeless carrier's team claiming and
+  losing a base twice a second; defenders and attackers trading places in a
+  corridor for nine minutes; a team splitting between two bases with every
+  flag in hand; a whole team sitting in a second base.
+
+Next:
+- The owner's impressions from playing; tune from there.
+
+Open questions:
+- What "swinging" means to the owner (no reference file defines it).

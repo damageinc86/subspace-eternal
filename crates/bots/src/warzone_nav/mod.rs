@@ -4,11 +4,11 @@ pub mod graph;
 mod influence;
 pub mod rays;
 pub mod regions;
-pub(crate) mod shooter;
 pub mod steer;
+mod survey;
 pub mod tactics;
 #[cfg(test)]
-mod testkit;
+pub mod testkit;
 
 use crate::zero::map::ZMap;
 use crate::zero::math::{normalize, v2, Vector2f};
@@ -17,6 +17,7 @@ use sim::world::World;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use steer::{MMe, MSteer, Override};
+pub use survey::Survey;
 
 type Reply = (Vec<Vector2f>, bool);
 
@@ -247,6 +248,11 @@ pub struct Navigator {
 }
 
 impl Navigator {
+    #[cfg(test)]
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// No way known yet.
     pub fn searching(&self) -> bool {
         self.path.is_empty()
@@ -778,6 +784,11 @@ pub struct OpenNavigator {
 }
 
 impl OpenNavigator {
+    #[cfg(test)]
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Open-space routing found no way (the goal or the ship is inside a
     /// base, behind doors): the corridor navigator takes over for a while.
     pub fn needs_corridors(&self, tick: u32) -> bool {

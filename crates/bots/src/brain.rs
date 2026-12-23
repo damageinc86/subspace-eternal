@@ -28,7 +28,7 @@ pub struct Brain {
     pub skill: Skill,
     warzone_nav: crate::warzone_nav::Navigator,
     warzone_open: crate::warzone_nav::OpenNavigator,
-    warzone_bank_aim: Option<crate::zero::math::Vector2f>,
+    warzone_fight: crate::warzone_fight::Fighter,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -56,12 +56,18 @@ impl Brain {
             duel: None,
             warzone_nav: Default::default(),
             warzone_open: Default::default(),
-            warzone_bank_aim: None,
+            warzone_fight: Default::default(),
             skill,
             tree,
             bb: Blackboard::default(),
             rng: VieRng::new(seed),
         }
+    }
+
+    /// A route search is still running (tests hold the world for it).
+    #[cfg(test)]
+    pub fn warzone_waiting(&self) -> bool {
+        self.warzone_nav.waiting() || self.warzone_open.waiting()
     }
 
     /// Warzone objectives use the ordinary movement and weapon nodes, not
@@ -73,7 +79,6 @@ impl Brain {
         cache: &mut MapCache,
         role: Option<crate::warzone_team::Role>,
     ) -> Input {
-        use crate::nodes;
         use crate::warzone_team::Role;
         use sim::UNITS_PER_TILE;
         let Some(p) = world.players.get(me as usize) else {
@@ -86,7 +91,7 @@ impl Brain {
         if !self.bb.was_alive {
             self.warzone_nav = Default::default();
             self.warzone_open = Default::default();
-            self.warzone_bank_aim = None;
+            self.warzone_fight = Default::default();
             self.bb = Blackboard::default();
             self.bb.was_alive = true;
         }
@@ -97,7 +102,7 @@ impl Brain {
             *timer = timer.saturating_sub(1);
         }
         self.bb.wish = Wish::default();
-        let mut c = Ctx {
+        let c = Ctx {
             world,
             me,
             bb: &mut self.bb,
@@ -106,7 +111,9 @@ impl Brain {
             cache,
         };
         let attach_target = match role {
-            Some(Role::Attach(target) | Role::Reinforce(target, _, _)) => Some(target),
+            Some(
+                Role::Attach(target) | Role::Reinforce(target, _, _) | Role::Rejoin(target, _, _),
+            ) => Some(target),
             _ => None,
         };
         if let Some(target) = attach_target {
@@ -161,7 +168,8 @@ impl Brain {
                 | Role::Anchor(t, _)
                 | Role::Assault(t, _)
                 | Role::AssaultMouth(t, _)
-                | Role::Reinforce(_, t, _),
+                | Role::Reinforce(_, t, _)
+                | Role::Rejoin(_, _, t),
             ) => Some(at_tile(t)),
             Some(Role::Intercept(id) | Role::Escort(id)) => world
                 .players
@@ -200,13 +208,33 @@ impl Brain {
                 .or(target),
             _ => target,
         };
-        let mut interior_keys = None;
-        if let Some(goal) = target {
+        // An enemy near enough to matter comes before the journey.
+        let fight = role.map_or_else(Default::default, |role| {
+            self.warzone_fight
+                .think(world, me, c.cache, c.rng, c.skill, role)
+        });
+        let chasing = fight.chase.is_some();
+        let target = fight.chase.map_or(target, |at| {
+            Some((
+                (at.x * UNITS_PER_TILE as f32) as i64,
+                (at.y * UNITS_PER_TILE as f32) as i64,
+            ))
+        });
+        // Riding: only turn and shoot.
+        if matches!(role, Some(Role::Ride(_))) {
+            let mut keys = fight.movement.unwrap_or(Input::NONE);
+            keys.bullet = fight.bullet;
+            keys.bomb = fight.bomb;
+            return keys;
+        }
+        let mut interior_keys = fight.movement;
+        if let (Some(goal), None) = (target, fight.movement) {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
-            let hold = matches!(
-                role,
-                Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
-            );
+            let hold = !chasing
+                && matches!(
+                    role,
+                    Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
+                );
             if c.bb.goal != Some(goal) {
                 let moved = c.bb.goal.is_none_or(|old| {
                     (old.0 - goal.0).abs().max((old.1 - goal.1).abs()) >= 3 * UNITS_PER_TILE
@@ -224,6 +252,7 @@ impl Brain {
                 Some(Role::EnterBase(_) | Role::AssaultMouth(..) | Role::Reinforce(..))
             ) && near <= 24 * UNITS_PER_TILE;
             if entrance_approach
+                || chasing
                 || matches!(
                     role,
                     Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))
@@ -284,23 +313,6 @@ impl Brain {
                 }
             }
         }
-        // Never chase a local combat target away from the assigned objective.
-        if let Some(Role::Intercept(id)) = role {
-            c.bb.target = Some(id);
-            c.bb.target_seen_tick = world.tick;
-        }
-        if nodes::pick_nearest_enemy(&mut c) == crate::tree::Status::Success {
-            nodes::compute_aim(&mut c);
-            let guarding = matches!(role, Some(Role::Defend(_) | Role::Stage(_)))
-                && target.is_some_and(|goal| {
-                    (position.0 - goal.0).abs().max((position.1 - goal.1).abs()) <= UNITS_PER_TILE
-                });
-            if guarding || (c.bb.wish.arrive.is_none() && c.bb.wish.path_steer.is_none()) {
-                nodes::face_aim(&mut c);
-            }
-            nodes::fire_bullet_if_hits(&mut c);
-            nodes::fire_bomb_if_hits(&mut c);
-        }
         let me_now = Me::read(world, me);
         let mut keys = steer(&p.ship, me_now.as_ref(), &self.bb.wish);
         if let Some(interior) = interior_keys {
@@ -311,6 +323,8 @@ impl Brain {
             keys.afterburner = interior.afterburner;
             keys.mine = interior.mine;
         }
+        keys.bullet |= fight.bullet;
+        keys.bomb |= fight.bomb;
         if world.tick % 5 == u32::from(me) % 5 {
             crate::warzone_nav::tactics::combat_items(
                 world,
@@ -318,35 +332,6 @@ impl Brain {
                 matches!(role, Some(Role::Anchor(..))),
                 &mut keys,
             );
-        }
-        let bank_guard = matches!(role, Some(Role::Defend(_)))
-            && target.is_some_and(|goal| {
-                (position.0 - goal.0).abs().max((position.1 - goal.1).abs()) <= UNITS_PER_TILE
-            })
-            && me_now
-                .as_ref()
-                .is_some_and(|m| m.velocity.length_sq() < 4.0);
-        if !bank_guard {
-            self.warzone_bank_aim = None;
-        }
-        if world.tick % 10 == u32::from(me) % 10
-            && matches!(
-                role,
-                Some(Role::Assault(..) | Role::Anchor(..) | Role::Defend(_))
-            )
-        {
-            let aim = crate::warzone_nav::shooter::fire_ricochet(world, me, &mut keys, bank_guard);
-            self.warzone_bank_aim = if bank_guard { aim } else { None };
-        }
-        if bank_guard && !keys.bullet && !keys.bomb && !keys.repel && !keys.burst {
-            if let (Some(aim), Some(m)) = (
-                self.warzone_bank_aim,
-                crate::warzone_nav::steer::MMe::read(world, me),
-            ) {
-                let cross = m.heading.x * aim.y - m.heading.y * aim.x;
-                keys.left = m.heading.dot(aim) < 0.997 && cross < 0.0;
-                keys.right = m.heading.dot(aim) < 0.997 && cross >= 0.0;
-            }
         }
         keys
     }

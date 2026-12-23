@@ -2421,3 +2421,36 @@ steering, so Base Duel bots are unchanged), plus what Redstar needs:
   in the enemy flag room go for the flags, not the middle of the room.
 - Marks: `BM_01`/`FR_01` are a base's mouth and flag room, `BM_02`/`FR_02`
   the next, and so on; both are needed for a base to count.
+
+## Warzone Flagging bots: fighting and teamwork (owner, 2026-12-22)
+
+Owner: attack and defence were "sorely lacking" (a carrier sat on the flags
+and never fired); attacking a warzone base is like Base Duel, with complex
+behaviour trees for anchoring, attaching, swinging and rushing; after a
+successful attack pick up the flags and take the base over or, if
+appropriate, carry them back to an established base.
+
+- **Fighting** (`warzone_fight.rs`): Base Duel's own shooting nodes (sight,
+  lead, bounce shots). Every role has a stance: how near an enemy must be to
+  be fought, the distance kept, how far the pilot may leave his post.
+  Carriers waiting to drop fight too, close to the flags.
+- **Where everybody is** (`warzone_nav/survey.rs`): each base's corridor is
+  surveyed once; distances are along the corridor, not through walls.
+- **Attaching** (`warzone_tree.rs`): attackers, defenders and carriers far
+  from the base attach to the teammate furthest along the corridor.
+- **Swinging** (our reading, not confirmed by the owner): riders recharge on
+  the anchor, then let go so his speed throws them at the enemy.
+- **Rushing:** attackers gather at the mouth, regroup 60 tiles short of the
+  flag room until they match the defenders (15 s at most), then go together.
+- **After a capture** the team decides as one. Not every flag ours: take the
+  base over with the upper hand or without a base of our own, else carry the
+  flags home. Every flag ours: stay if they drop within 90 s, else all go
+  home, so there is one base to hold and not two.
+- **Holding every flag** nobody attacks; everyone guards, shared evenly over
+  the bases we hold.
+- **Guards:** two and one more per enemy near; chosen defenders keep the job.
+  Outer guards stand 35 corridor tiles before the room. A second base keeps
+  two and one more per enemy. An enemy flag lying in a room we hold, or lost
+  on the way, is fetched by the nearest pilot.
+- **Team chat:** orders are answered in plain words on team chat. Attaching
+  is only announced when a human asked for it (it happens all the time).

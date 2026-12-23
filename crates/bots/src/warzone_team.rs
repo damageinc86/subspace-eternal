@@ -29,6 +29,11 @@ pub enum Role {
     Escort(u16),
     Attach(u16),
     Reinforce(u16, Tile, Tile),
+    /// Attach to this pilot to get back to the room (by way of the mouth
+    /// when refused): defenders and carriers.
+    Rejoin(u16, Tile, Tile),
+    /// Attached: recharge, shoot, and let go when it is time.
+    Ride(u16),
     Detach(u16),
     Reserve,
 }
@@ -73,10 +78,12 @@ fn assign(
         .min_by_key(|p| {
             (
                 distance(p.tile, target) + i64::from(100u8.saturating_sub(p.energy_pct)) / 2
-                    - if previous.get(&p.id) == Some(&role) {
-                        40
-                    } else {
-                        0
+                    - match role {
+                        _ if previous.get(&p.id) != Some(&role) => 0,
+                        // Two bases can share a stretch of map: a defender on
+                        // his way home passes attackers going out.
+                        Role::Defend(_) => 150,
+                        _ => 40,
                     },
                 p.id,
             )
@@ -105,9 +112,12 @@ pub fn plan(s: &Snapshot<'_>, previous: &BTreeMap<u16, Role>) -> Vec<Assignment>
     }
     if let Some(home) = s.home {
         if s.secured_flags > 0 || !used.is_empty() {
-            let need = (1 + s.enemies_near_home)
+            // A full team keeps two back even when all is quiet.
+            let quiet = if s.bots.len() >= 8 { 2 } else { 1 };
+            let need = (quiet + s.enemies_near_home)
                 .saturating_sub(s.humans_defending)
-                .min(s.bots.len());
+                // Somebody always keeps the enemy busy.
+                .min(s.bots.len() - s.bots.len() / 4);
             for _ in 0..need {
                 if !assign(
                     s.bots,
@@ -174,16 +184,9 @@ pub fn plan(s: &Snapshot<'_>, previous: &BTreeMap<u16, Role>) -> Vec<Assignment>
         .min_by_key(|&(flag, tile)| (s.home.map_or(0, |h| distance(h, tile)), flag));
     for p in s.bots {
         if used.insert(p.id) {
-            let role = enemy.map_or_else(
-                || {
-                    if s.secured_flags > 0 || s.bots.iter().any(|p| p.carrying) {
-                        s.home.map_or(Role::Reserve, Role::Defend)
-                    } else {
-                        Role::Reserve
-                    }
-                },
-                |(flag, tile)| Role::Attack(flag, tile),
-            );
+            // Spare pilots are not sent home: the live planner finds them an
+            // enemy base (flags may be in hand there, not on the map).
+            let role = enemy.map_or(Role::Reserve, |(flag, tile)| Role::Attack(flag, tile));
             out.push(Assignment { pilot: p.id, role });
         }
     }
@@ -295,7 +298,14 @@ mod tests {
             &previous,
         );
         assert_eq!(defended.len(), 8);
-        assert!(defended.iter().all(|a| a.role == Role::Defend(home)));
+        // Enough for the threat; the rest are free to attack (owner,
+        // 2026-12-22: attacking was "sorely lacking").
+        let guards = |a: &[Assignment]| a.iter().filter(|a| a.role == Role::Defend(home)).count();
+        assert_eq!(guards(&defended), 5);
+        assert_eq!(
+            defended.iter().filter(|a| a.role == Role::Reserve).count(),
+            3
+        );
         previous.extend(defended.iter().map(|a| (a.pilot, a.role)));
         let lost = plan(
             &Snapshot {
@@ -332,7 +342,7 @@ mod tests {
         );
         assert_eq!(recovered.len(), 8);
         assert_eq!(recovered[0].role, Role::Deposit(home));
-        assert!(recovered[1..].iter().all(|a| a.role == Role::Defend(home)));
+        assert_eq!(guards(&recovered), 4);
     }
 
     #[test]
