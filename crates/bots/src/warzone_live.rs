@@ -2548,8 +2548,8 @@ mod tests {
         let watch: Vec<u16> = live.line_posts.keys().copied().collect();
         // Everybody rides the carrier, far past the entrance.
         crate::warzone_nav::testkit::place(&mut w, 0, (147, 130));
-        for id in 1..7 {
-            w.players[id].attached_to = Some(0);
+        for p in &mut w.players[1..7] {
+            p.attached_to = Some(0);
         }
         w.tick += 50;
         live.refresh(&w, &ids);
