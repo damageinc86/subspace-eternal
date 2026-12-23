@@ -62,11 +62,13 @@ pub fn enemy_in_sight(world: &World, freq: u16, at: Vector2f, within: f32) -> Op
 
 /// Whom pilot `id`, bound for `room`, should attach to: the free teammate
 /// nearest the room along the corridor, when that saves a long flight.
-/// `taken(id)`: seats already promised this time.
+/// `taken(id)`: seats already promised this time. `stop`: how far short of
+/// the room (tiles of corridor) he is bound, 0 for the room itself.
 pub fn lead_for(
     world: &World,
     survey: &Survey,
     room: Tile,
+    stop: f32,
     id: u16,
     taken: &dyn Fn(u16) -> usize,
 ) -> Option<u16> {
@@ -74,7 +76,7 @@ pub fn lead_for(
     if me.attached_to.is_some() || !world.turrets_of(id).is_empty() {
         return None;
     }
-    let mine = survey.to_go(room, position(me))?;
+    let mine = (survey.to_go(room, position(me))? - stop).abs();
     world
         .players
         .iter()
@@ -92,7 +94,11 @@ pub fn lead_for(
                     .mouth(room)
                     .is_some_and(|m| m.distance(position(q)) <= RALLY_RANGE)
         })
-        .filter_map(|q| survey.to_go(room, position(q)).map(|d| (d, q)))
+        .filter_map(|q| {
+            survey
+                .to_go(room, position(q))
+                .map(|d| ((d - stop).abs(), q))
+        })
         .filter(|&(d, _)| d + WORTH_ATTACHING < mine)
         // One about to die is no way in, unless there is nobody else.
         .min_by(|(a, p), (b, q)| {
@@ -366,12 +372,12 @@ mod tests {
             s.weapons.turret_limit = 2;
         }
         let s = survey(&w);
-        assert_eq!(lead_for(&w, &s, ROOM, 0, &|_| 0), Some(2));
+        assert_eq!(lead_for(&w, &s, ROOM, 0.0, 0, &|_| 0), Some(2));
         // His seats are promised: the next one.
         let full = |id| if id == 2 { 2 } else { 0 };
-        assert_eq!(lead_for(&w, &s, ROOM, 0, &full), Some(1));
+        assert_eq!(lead_for(&w, &s, ROOM, 0.0, 0, &full), Some(1));
         // Nearly as far in himself: no.
-        assert_eq!(lead_for(&w, &s, ROOM, 1, &|_| 0), None);
+        assert_eq!(lead_for(&w, &s, ROOM, 0.0, 1, &|_| 0), None);
     }
 
     #[test]

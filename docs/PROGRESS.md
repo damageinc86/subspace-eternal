@@ -1559,3 +1559,15 @@ Next:
 
 Open questions:
 - What "swinging" means to the owner (no reference file defines it).
+
+## 2026-12-22 — Warzone Flagging: defence in depth, attach orders
+
+Done (branch `warzone-flagging-bots-v1`), both from the owner's play test:
+- A team with every flag holds the corridor in lines and falls back line by
+  line (`warzone_lines.rs`); guards no longer circle their posts (7 full
+  turns in 15 s before).
+- A teammate told by name to attach does so whatever his job, and stays on
+  until "detach" (he used to launch off again after a few seconds).
+- Four 30-minute bot matches on the owner's Redstar map: two won, two open;
+  506-731 kills. The entrance was often reached by the enemy before the
+  guards sent there: it is a minute and a half from the flag room.

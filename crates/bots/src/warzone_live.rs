@@ -1,8 +1,10 @@
 //! Runtime adapter for the Warzone planner.
+use crate::warzone_lines::{self as lines, Defence};
 use crate::warzone_map::{scan, BaseCandidate};
 use crate::warzone_nav::Survey;
 use crate::warzone_team::{plan, Pilot, Role, Snapshot, Tile};
 use crate::warzone_tree::{self as tree, Capture};
+use crate::zero::math::{v2, Vector2f};
 use sim::flaggame::FlagState;
 use sim::map::TileMap;
 use sim::player::Player;
@@ -38,6 +40,15 @@ pub struct Live {
     defenders: BTreeMap<u16, Tile>,
     /// Which base each pilot guards while his team has every flag.
     guarding: BTreeMap<u16, Tile>,
+    /// How each base's defence in depth stands, by team and flag room.
+    defences: BTreeMap<(u16, Tile), Defence>,
+    /// The line each of its pilots holds, and his post.
+    line_posts: BTreeMap<u16, (usize, Tile)>,
+    /// Where pilots on their posts look: up the corridor.
+    watching: BTreeMap<u16, Vector2f>,
+    /// Pilots a human told to attach: his from then on, until he says
+    /// "detach". By pilot: the human, since when, and whether he got on.
+    with_human: BTreeMap<u16, (u16, u32, bool)>,
     /// Lines for the session log; the runner takes them.
     pub events: Vec<String>,
     reports: BTreeMap<(u16, u16), (u32, crate::warzone::Report)>,
@@ -54,6 +65,9 @@ struct Manual {
 
 /// How far before the flag room (tiles of corridor) the outer guards stand.
 const OUTER_POST: f32 = 35.0;
+
+/// A pilot told to attach keeps trying for this long (ticks).
+const ATTACH_WITHIN: u32 = 3000;
 
 fn alive(p: &Player) -> bool {
     !p.left && p.in_game && !p.spectating && !p.is_dead()
@@ -93,6 +107,8 @@ fn in_words(role: Option<Role>, name: &dyn Fn(u16) -> String) -> String {
         Some(Role::EnterBase(at)) => format!("Carrying flags to the base at {}.", square(at)),
         Some(Role::AwaitBase) => "Carrying flags, no safe base yet.".into(),
         Some(Role::Defend(at)) => format!("Holding {}.", square(at)),
+        Some(Role::Line(at)) => format!("Holding the corridor at {}.", square(at)),
+        Some(Role::FallBack(at)) => format!("Falling back to {}.", square(at)),
         Some(Role::Collect(_, at)) => format!("Getting the flag in {}.", square(at)),
         Some(Role::Attack(_, at) | Role::Assault(at, _) | Role::Anchor(at, _)) => {
             format!("Attacking their base at {}.", square(at))
@@ -112,9 +128,41 @@ fn in_words(role: Option<Role>, name: &dyn Fn(u16) -> String) -> String {
 impl Live {
     /// A human told this pilot to attach or let go, not long ago.
     pub fn told_to_attach(&self, id: u16) -> bool {
-        self.orders
-            .get(&id)
-            .is_some_and(|o| matches!(o.role, Role::Attach(_) | Role::Detach(_)))
+        self.with_human.contains_key(&id)
+            || self
+                .orders
+                .get(&id)
+                .is_some_and(|o| matches!(o.role, Role::Attach(_) | Role::Detach(_)))
+    }
+
+    /// Where a pilot on his post should look.
+    pub fn watch(&self, id: u16) -> Option<Vector2f> {
+        self.watching.get(&id).copied()
+    }
+
+    /// Told to attach to a human, and not on yet: who he goes to.
+    fn wanted_by(&self, id: u16) -> Option<u16> {
+        self.with_human.get(&id).map(|w| w.0)
+    }
+
+    /// Keep or let go of the pilots humans took with them.
+    fn keep_with_human(&mut self, world: &World, id: u16) {
+        let Some(&(human, since, on)) = self.with_human.get(&id) else {
+            return;
+        };
+        let p = &world.players[id as usize];
+        let over = world.players.get(human as usize).is_none_or(|h| {
+            h.left || h.spectating || h.frequency != p.frequency || (on && h.is_dead())
+        }) || p.left
+            || p.ship.flags > 0
+            // Shaken off, or killed at his gun.
+            || (on && p.attached_to != Some(human))
+            || (!on && world.tick.wrapping_sub(since) > ATTACH_WITHIN);
+        if over {
+            self.with_human.remove(&id);
+        } else if !on && p.attached_to == Some(human) {
+            self.with_human.insert(id, (human, since, true));
+        }
     }
 
     /// The flag room team `freq` calls home.
@@ -193,6 +241,11 @@ impl Live {
                 return vec![(reply_id, text.into())];
             }
         };
+        // Singled out by name to attach: no job comes before that, only
+        // flags in hand (owner, 2026-12-22).
+        if let (Order::Attach, Some(id)) = (&order, recipient) {
+            return vec![(id, self.attach_to_human(world, sender, id))];
+        }
         let mut eligible: Vec<_> = friendly
             .iter()
             .filter_map(|&(id, _)| {
@@ -214,7 +267,14 @@ impl Live {
             if p.ship.flags > 0
                 || matches!(
                     current,
-                    Some(Role::Deposit(_) | Role::EnterBase(_) | Role::AwaitBase | Role::Defend(_))
+                    Some(
+                        Role::Deposit(_)
+                            | Role::EnterBase(_)
+                            | Role::AwaitBase
+                            | Role::Defend(_)
+                            | Role::Line(_)
+                            | Role::FallBack(_)
+                    )
                 ) && order != Order::DefendBase
             {
                 if recipient.is_some() {
@@ -226,6 +286,17 @@ impl Live {
                     replies.push((p.id, text.into()));
                 }
                 continue;
+            }
+            if order == Order::Attach {
+                if seats_left(world, sender) > self.promised(world, sender)
+                    && p.attached_to != Some(sender)
+                {
+                    replies.push((p.id, self.attach_to_human(world, sender, p.id)));
+                }
+                continue;
+            }
+            if order == Order::Detach {
+                self.with_human.remove(&p.id);
             }
             let enemy_flag = || {
                 self.flags
@@ -264,14 +335,13 @@ impl Live {
                     nearest_carrier(true).map(Role::Escort)
                 }
                 Order::Help | Order::Cover | Order::Regroup => Some(Role::Escort(sender)),
-                Order::Attach if p.attached_to.is_none() => Some(Role::Attach(sender)),
                 Order::Detach if p.attached_to == Some(sender) => Some(Role::Detach(sender)),
                 _ => None,
             };
             if let Some(role) = role {
                 let duration = if order == Order::Help {
                     500
-                } else if matches!(order, Order::Attach | Order::Detach) {
+                } else if order == Order::Detach {
                     1000
                 } else {
                     6000
@@ -287,10 +357,7 @@ impl Live {
                     },
                 );
                 replies.push((p.id, in_words(Some(role), &name)));
-                if !matches!(
-                    order,
-                    Order::Attach | Order::Detach | Order::DefendBase | Order::PushBase
-                ) {
+                if !matches!(order, Order::Detach | Order::DefendBase | Order::PushBase) {
                     break;
                 }
             } else if recipient.is_some() {
@@ -303,12 +370,67 @@ impl Live {
         replies
     }
 
+    /// Seats on `human` promised to pilots not on yet.
+    fn promised(&self, world: &World, human: u16) -> usize {
+        self.with_human
+            .iter()
+            .filter(|(&q, w)| w.0 == human && world.players[q as usize].attached_to != Some(human))
+            .count()
+    }
+
+    /// Give pilot `id` to `human` as a turret; what he answers.
+    fn attach_to_human(&mut self, world: &World, human: u16, id: u16) -> String {
+        let p = &world.players[id as usize];
+        if p.ship.flags > 0 {
+            return "Can't, I'm carrying flags.".into();
+        }
+        if p.attached_to == Some(human) {
+            self.with_human.insert(id, (human, world.tick, true));
+            return "Staying with you.".into();
+        }
+        if world.players[human as usize].attached_to.is_some() {
+            return "You're attached to somebody yourself.".into();
+        }
+        if !self.with_human.contains_key(&id) {
+            let kind = world.players[human as usize].kind;
+            if world.ships[kind.index()].weapons.turret_limit == 0 {
+                return "Your ship can't carry anybody.".into();
+            }
+            if seats_left(world, human) <= self.promised(world, human) {
+                return "Your ship is full.".into();
+            }
+        }
+        self.orders.remove(&id);
+        self.with_human.insert(id, (human, world.tick, false));
+        if p.is_dead() {
+            return "Attaching to you as soon as I'm back.".into();
+        }
+        "Attaching to you.".into()
+    }
+
     pub fn effective_role(&mut self, world: &World, id: u16) -> Option<Role> {
+        if (id as usize) < world.players.len() {
+            self.keep_with_human(world, id);
+        }
         if !world.players.get(id as usize).is_some_and(alive) {
             self.assault_entered.remove(&id);
             self.entered.remove(&id);
             self.anchors.retain(|_, pilot| *pilot != id);
             return None;
+        }
+        let on = world.players[id as usize].attached_to;
+        if let Some(human) = self.wanted_by(id) {
+            let role = match on {
+                Some(q) if q == human => Role::Ride(human),
+                Some(q) => Role::Detach(q),
+                None => Role::Attach(human),
+            };
+            self.roles.insert(id, role);
+            return Some(role);
+        }
+        // Nobody can attach with riders of his own: off, then.
+        if let Some(parent) = on.filter(|&q| self.wanted_by(q).is_some()) {
+            return Some(Role::Detach(parent));
         }
         // Entrance crossings must be observed every simulation tick, not
         // just at the strategic planner's half-second cadence.
@@ -416,7 +538,7 @@ impl Live {
             self.orders.remove(&id);
             return automatic;
         }
-        if matches!(automatic, Some(Role::Defend(home)) if world.players.iter().any(|p| alive(p) && p.frequency != order.frequency && distance(tile(p), home) <= 60))
+        if matches!(automatic, Some(Role::Defend(home) | Role::Line(home) | Role::FallBack(home)) if world.players.iter().any(|p| alive(p) && p.frequency != order.frequency && distance(tile(p), home) <= 60))
         {
             self.orders.remove(&id);
             return automatic;
@@ -433,6 +555,9 @@ impl Live {
         self.assault_entered.remove(&id);
         self.bound.remove(&id);
         self.captures.remove(&id);
+        self.line_posts.remove(&id);
+        self.watching.remove(&id);
+        self.with_human.retain(|&q, w| q != id && w.0 != id);
         self.anchors.retain(|_, pilot| *pilot != id);
     }
 
@@ -488,6 +613,9 @@ impl Live {
             self.rushes.clear();
             self.guarding.clear();
             self.defenders.clear();
+            self.defences.clear();
+            self.line_posts.clear();
+            self.watching.clear();
             self.reports.clear();
             self.roles.clear();
             self.flags.clear();
@@ -516,6 +644,10 @@ impl Live {
             let Some(p) = world.players.get(id as usize).filter(|p| alive(p)) else {
                 continue;
             };
+            // Out with a human: no part of the team's plan.
+            if self.with_human.contains_key(&id) {
+                continue;
+            }
             teams.entry(p.frequency).or_default().push(Pilot {
                 id,
                 tile: tile(p),
@@ -718,7 +850,7 @@ impl Live {
                     .map(|b| usize::from(world.players[b.id as usize].ship.flags))
                     .sum::<usize>();
             // With every flag there is nothing left to fetch, only to guard.
-            let all_ours = !self.flags.is_empty() && ours >= self.flags.len();
+            let all_ours = tree::every_flag(world, freq);
             if ours * 4 >= self.flags.len() * 3 && !all_ours {
                 humans_defending += 1;
             }
@@ -1037,6 +1169,21 @@ impl Live {
                     }
                 }
             }
+            // Every flag ours: hold the corridors in depth.
+            let mut line_stops: BTreeMap<u16, (Tile, f32)> = BTreeMap::new();
+            if all_ours {
+                for room in home.into_iter().chain(held.iter().copied()) {
+                    self.hold_in_depth(world, freq, room, &mut assignments, &mut line_stops);
+                }
+            }
+            self.defences.retain(|&(f, r), _| {
+                f != freq || (all_ours && (home == Some(r) || held.contains(&r)))
+            });
+            for b in bots {
+                if !line_stops.contains_key(&b.id) {
+                    self.line_posts.remove(&b.id);
+                }
+            }
             // Keep one defender in the room; additional defenders can screen
             // its narrow approach, provided the selected ship fits there.
             if let Some(home) = home {
@@ -1259,7 +1406,12 @@ impl Live {
             let mut seats: BTreeMap<u16, usize> = BTreeMap::new();
             let anchor = self.anchors.get(&freq).copied();
             for a in &mut assignments {
+                let line = line_stops.get(&a.pilot).copied();
                 let (room, attacking) = match a.role {
+                    Role::Line(_) | Role::FallBack(_) => match line {
+                        Some((room, _)) => (room, false),
+                        None => continue,
+                    },
                     Role::Assault(room, _) | Role::AssaultMouth(_, room) => (room, true),
                     Role::Deposit(room) => (room, false),
                     Role::Defend(at) => match held.iter().find(|&&r| r == at).copied().or(home) {
@@ -1276,12 +1428,24 @@ impl Live {
                     continue;
                 };
                 let taken = |q: u16| seats.get(&q).copied().unwrap_or(0);
-                if let Some(lead) = tree::lead_for(world, &self.survey, room, a.pilot, &taken) {
+                if let Some(lead) = tree::lead_for(
+                    world,
+                    &self.survey,
+                    room,
+                    line.map_or(0.0, |l| l.1),
+                    a.pilot,
+                    &taken,
+                ) {
                     *seats.entry(lead).or_default() += 1;
                     a.role = if attacking {
                         Role::Reinforce(lead, mouth, room)
                     } else {
-                        Role::Rejoin(lead, mouth, room)
+                        // Not in reach yet: on to his post, or the room.
+                        let to = match a.role {
+                            Role::Line(at) | Role::FallBack(at) => at,
+                            _ => room,
+                        };
+                        Role::Rejoin(lead, mouth, to)
                     };
                 }
             }
@@ -1304,10 +1468,169 @@ impl Live {
                 } else {
                     self.entered.remove(&a.pilot);
                 }
+                // On his post he looks up the corridor.
+                self.watching.remove(&a.pilot);
+                if matches!(a.role, Role::Defend(_) | Role::Line(_) | Role::Stage(_)) {
+                    let at = tree::position(&world.players[a.pilot as usize]);
+                    let room = self.bound.get(&a.pilot).copied().or(home);
+                    if let Some(to) = room.and_then(|room| {
+                        let left = self.survey.to_go(room, at)?;
+                        // Attackers look the other way: at the room.
+                        let to = if matches!(a.role, Role::Stage(_)) {
+                            left - 15.0
+                        } else {
+                            left + 15.0
+                        };
+                        self.survey.before(room, to)
+                    }) {
+                        self.watching
+                            .insert(a.pilot, v2(to.0 as f32 + 0.5, to.1 as f32 + 0.5));
+                    }
+                }
                 self.roles.insert(a.pilot, a.role);
             }
         }
     }
+
+    /// Every flag is `freq`'s: spread those told to defend `room` over the
+    /// lines of its corridor (`warzone_lines`). One stays in the room when
+    /// no carrier is there. `stops`: where each is bound, for attaching.
+    fn hold_in_depth(
+        &mut self,
+        world: &World,
+        freq: u16,
+        room: Tile,
+        assignments: &mut [crate::warzone_team::Assignment],
+        stops: &mut BTreeMap<u16, (Tile, f32)>,
+    ) {
+        let Some(length) = self.survey.length(room).filter(|&l| l >= lines::SHORTEST) else {
+            return;
+        };
+        let at = lines::stops(length);
+        let to_go = |p: &Player| self.survey.to_go(room, tree::position(p));
+        let inside = |ours: bool| -> Vec<f32> {
+            world
+                .players
+                .iter()
+                .filter(|p| alive(p) && (p.frequency == freq) == ours)
+                .filter(|p| self.survey.inside(room, tree::position(p)))
+                .filter_map(to_go)
+                .collect()
+        };
+        let (enemies, mates) = (inside(false), inside(true));
+        let mut defence = self
+            .defences
+            .get(&(freq, room))
+            .copied()
+            .unwrap_or_else(|| {
+                self.events.push(format!(
+                    "Warzone frequency {freq}: has every flag, holds {room:?} in depth"
+                ));
+                Defence::default()
+            });
+        let before = defence.fallen;
+        defence.update(&at, &enemies, &mates, world.tick);
+        if defence.fallen != before {
+            self.events.push(format!(
+                "Warzone frequency {freq}: {} {}, now holding {}",
+                lines::NAMES[before.min(defence.fallen)],
+                if defence.fallen > before {
+                    "is broken"
+                } else {
+                    "is clear again"
+                },
+                lines::NAMES[defence.fallen],
+            ));
+        }
+        self.defences.insert((freq, room), defence);
+        let mut mine: Vec<usize> = (0..assignments.len())
+            .filter(|&i| assignments[i].role == Role::Defend(room))
+            .collect();
+        let carrier_there = world.players.iter().any(|p| {
+            alive(p) && p.frequency == freq && p.ship.flags > 0 && distance(tile(p), room) <= 20
+        });
+        if !carrier_there {
+            // The nearest one looks after the room itself.
+            if let Some(k) = (0..mine.len()).min_by_key(|&k| {
+                let id = assignments[mine[k]].pilot;
+                (distance(tile(&world.players[id as usize]), room), id)
+            }) {
+                mine.remove(k);
+            }
+        }
+        let pilots: Vec<(u16, f32, Option<bool>)> = mine
+            .iter()
+            .map(|&i| {
+                let id = assignments[i].pilot;
+                let far = to_go(&world.players[id as usize]).unwrap_or(0.0);
+                (id, far, self.line_posts.get(&id).map(|l| l.0 == 0))
+            })
+            .collect();
+        // Posts must be free whatever the doors do.
+        let mut shut = world.map.clone();
+        shut.doors_closed = !0;
+        let spacing = (world.arena.weapons.bomb_explode_pixels as i64 / 16).max(5);
+        let mut taken: Vec<Tile> = Vec::new();
+        let mut order = lines::posts(&pilots, defence.fallen);
+        // Whoever has a post keeps it before new ones are given out.
+        order.sort_by_key(|&(id, line)| {
+            (
+                self.line_posts.get(&id).map(|l| l.0) != Some(line),
+                line,
+                id,
+            )
+        });
+        for (id, line) in order {
+            let p = &world.players[id as usize];
+            let radius = world.ships[p.kind.index()].radius_pixels();
+            let fits = |t: Tile| {
+                (0..1024).contains(&t.0)
+                    && (0..1024).contains(&t.1)
+                    && sim::spawn::can_fit(&shut, t.0 as u16, t.1 as u16, radius)
+                    && !world.map.is_safe_tile(world.map.get(t.0, t.1))
+            };
+            let free = |t: &Tile| fits(*t) && taken.iter().all(|&o| distance(*t, o) >= spacing);
+            let prior = self
+                .line_posts
+                .get(&id)
+                .filter(|l| l.0 == line)
+                .map(|l| l.1)
+                .filter(free);
+            // Up and down the corridor from the line, nearest first.
+            let along = || {
+                (0..40i32).filter_map(|k| {
+                    let step = ((k + 1) / 2 * if k % 2 == 0 { 1 } else { -1 }) as f32 * 2.0;
+                    self.survey.before(room, (at[line] + step).max(0.0))
+                })
+            };
+            let Some(post) = prior
+                .or_else(|| along().find(free))
+                .or_else(|| along().find(|&t| fits(t)))
+            else {
+                continue;
+            };
+            taken.push(post);
+            stops.insert(id, (room, at[line]));
+            self.line_posts.insert(id, (line, post));
+            let far = to_go(p).unwrap_or(0.0);
+            let inside = self.survey.inside(room, tree::position(p));
+            if let Some(a) = assignments.iter_mut().find(|a| a.pilot == id) {
+                a.role = if defence.fallen > 0 && inside && far > at[line] + 25.0 {
+                    Role::FallBack(post)
+                } else {
+                    Role::Line(post)
+                };
+            }
+        }
+    }
+}
+
+/// Free turret seats on `id`'s ship.
+fn seats_left(world: &World, id: u16) -> usize {
+    let limit = world.ships[world.players[id as usize].kind.index()]
+        .weapons
+        .turret_limit;
+    (limit as usize).saturating_sub(world.turrets_of(id).len())
 }
 
 /// The nearest flag in the enemy flag room `room` that pilot `id` could take,
@@ -1595,6 +1918,133 @@ mod tests {
             .filter(|&&id| live.role(id) == Some(Role::Collect(2, (705, 104))))
             .count();
         assert_eq!(fetching, 1);
+    }
+
+    const ROOM: Tile = (148, 146);
+    const MOUTH: Tile = (106, 111);
+
+    /// Freq 0 has every flag: pilot 0 carries them in the flag room, 1-6
+    /// wait beside him, and enemy 7 is far away.
+    fn waiting_to_drop() -> (World, Live, Vec<u16>) {
+        use crate::warzone_nav::testkit::world;
+        use sim::settings::ShipKind::*;
+        let mut players = vec![(Warbird, 0, (148, 141)); 7];
+        players.push((Warbird, 1, (512, 512)));
+        let mut w = world(&players);
+        for p in &mut w.players {
+            p.in_game = true;
+        }
+        w.players[0].ship.flags = 2;
+        w.players[0].ship.flag_timer = 24_000;
+        w.flag_game.flags = vec![FlagState::Carried { player: 0 }; 2];
+        let mut live = Live {
+            map: Some(w.map.clone()),
+            candidates: vec![BaseCandidate {
+                room: (ROOM.0 as u16, ROOM.1 as u16),
+                entrance: (MOUTH.0 as u16, MOUTH.1 as u16),
+                depth: 80,
+                clearance: 4,
+            }],
+            ..Live::default()
+        };
+        live.homes.insert(0, ROOM);
+        for _ in 0..20_000 {
+            live.survey.learn(&w, ROOM, MOUTH);
+            if live.survey.known(ROOM) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        (w, live, (0..8).collect())
+    }
+
+    /// How many hold each line.
+    fn on_lines(live: &Live) -> [usize; 4] {
+        let mut n = [0; 4];
+        for id in 1..7 {
+            if matches!(live.role(id), Some(Role::Line(_) | Role::FallBack(_))) {
+                n[live.line_posts[&id].0] += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn with_every_flag_in_hand_the_base_is_held_in_depth() {
+        // Owner: they gathered at the last corner before the flag room.
+        let (mut w, mut live, ids) = waiting_to_drop();
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live), [3, 3, 0, 0], "{:?}", live.roles);
+        assert!(matches!(live.role(0), Some(Role::Deposit(_))));
+        let posts: std::collections::BTreeSet<Tile> =
+            live.line_posts.values().map(|l| l.1).collect();
+        assert_eq!(posts.len(), 6, "nobody shares a post");
+        // An enemy gets past the entrance, then past the middle.
+        crate::warzone_nav::testkit::place(&mut w, 7, (138, 111));
+        w.tick += 50;
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live)[0], 0, "{:?}", live.roles);
+        // Not every flag any more: the plan as it was.
+        w.flag_game.flags.push(FlagState::OnMap {
+            x: 500,
+            y: 500,
+            owner: Some(1),
+        });
+        w.tick += 50;
+        live.refresh(&w, &ids);
+        assert_eq!(on_lines(&live), [0; 4], "{:?}", live.roles);
+    }
+
+    #[test]
+    fn a_human_carrying_the_flags_counts() {
+        let (w, mut live, _) = waiting_to_drop();
+        // Pilot 0 is the human: not one of the bots.
+        live.refresh(&w, &(1..8).collect::<Vec<_>>());
+        assert_eq!(on_lines(&live), [3, 3, 0, 0], "{:?}", live.roles);
+    }
+
+    #[test]
+    fn a_pilot_singled_out_to_attach_does_not_refuse() {
+        // Owner: a teammate without a flag must not answer that he is
+        // needed at the base.
+        let (mut w, mut live, _) = waiting_to_drop();
+        for s in &mut w.ships {
+            s.weapons.turret_limit = 1;
+        }
+        let bots: Vec<u16> = (0..6).chain([7]).collect();
+        live.refresh(&w, &bots);
+        assert!(matches!(live.role(1), Some(Role::Line(_))));
+        let mates: Vec<(u16, &str)> = vec![(0, "Viper"), (1, "Rogue"), (2, "Atlas")];
+        let r = live.command(&w, 6, &mates, &[], "rogue, attach");
+        assert_eq!(r, [(1, "Attaching to you.".to_owned())]);
+        assert_eq!(live.effective_role(&w, 1), Some(Role::Attach(6)));
+        // The plan goes on without him, and he stays the human's.
+        w.tick += 50;
+        live.refresh(&w, &bots);
+        assert_eq!(live.effective_role(&w, 1), Some(Role::Attach(6)));
+        w.players[1].attached_to = Some(6);
+        w.players[1].ship.energy = w.players[1].ship.max_energy;
+        for _ in 0..100 {
+            w.tick += 50;
+            live.refresh(&w, &bots);
+            assert_eq!(live.effective_role(&w, 1), Some(Role::Ride(6)));
+        }
+        // One seat: the next is told so. A flag carrier still says no.
+        let r = live.command(&w, 6, &mates, &[], "atlas, attach");
+        assert_eq!(r, [(2, "Your ship is full.".to_owned())]);
+        let r = live.command(&w, 6, &mates, &[], "viper, attach");
+        assert_eq!(r, [(0, "Can't, I'm carrying flags.".to_owned())]);
+        // Until told to let go.
+        let r = live.command(&w, 6, &mates, &[], "rogue, detach");
+        assert_eq!(r, [(1, "Detaching.".to_owned())]);
+        assert_eq!(live.effective_role(&w, 1), Some(Role::Detach(6)));
+        w.players[1].attached_to = None;
+        w.tick += 50;
+        live.refresh(&w, &bots);
+        assert!(!matches!(
+            live.effective_role(&w, 1),
+            Some(Role::Attach(_) | Role::Ride(_))
+        ));
     }
 
     #[test]

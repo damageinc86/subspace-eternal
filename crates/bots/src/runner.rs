@@ -255,7 +255,10 @@ impl Runner {
         use crate::warzone_tree::{alive, enemy_in_sight, position};
         let Some(live) = &self.warzone else { return };
         for id in 0..world.players.len() as u16 {
-            if !matches!(live.role(id), Some(Role::Reinforce(..) | Role::Rejoin(..))) {
+            if !matches!(
+                live.role(id),
+                Some(Role::Reinforce(..) | Role::Rejoin(..) | Role::Attach(_))
+            ) {
                 continue;
             }
             let p = &world.players[id as usize];
@@ -354,6 +357,7 @@ impl Runner {
                     .and_then(|live| live.effective_role(world, id as u16));
                 let input =
                     if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
+                        b.warzone_watch = self.warzone.as_ref().and_then(|l| l.watch(id as u16));
                         b.think_warzone(world, id as u16, &mut self.cache, role)
                     } else {
                         b.think(world, id as u16, &mut self.cache)

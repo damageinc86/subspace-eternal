@@ -7,6 +7,7 @@ use crate::sector::FlagRoom;
 use crate::skill::Skill;
 use crate::steer::{steer, Wish};
 use crate::tree::{Blackboard, Ctx, Node};
+use crate::warzone_nav::steer::{MMe, MSteer, Override};
 use crate::zero::map::{fu16, ZMap};
 use crate::zero::path::{find_path, Graph as ZGraph, Path as ZPath, Search as ZSearch};
 use crate::zero::steering::Me;
@@ -16,6 +17,37 @@ use sim::rng::VieRng;
 use sim::ship::Input;
 use sim::world::World;
 use std::sync::Arc;
+
+/// Slow enough to call it standing still (tiles a second).
+const STILL: f32 = 0.35;
+
+/// Keys to stop (nose or tail against the drift, whichever is nearer), and
+/// then to face `watch`.
+fn hold_still(m: &MMe, watch: Option<crate::zero::math::Vector2f>) -> Input {
+    let speed = m.velocity.length();
+    if speed <= STILL {
+        return watch.map_or(Input::NONE, |at| {
+            let mut turn = MSteer::default();
+            turn.face(m, at);
+            Input {
+                forward: false,
+                backward: false,
+                ..turn.steer(m, 1.0 / 60.0, Override::None)
+            }
+        });
+    }
+    let drift = m.velocity * (1.0 / speed);
+    let along = m.heading.dot(drift);
+    let nose = if along < 0.0 { drift * -1.0 } else { drift };
+    let mut turn = MSteer::default();
+    turn.face(m, m.position + nose * 10.0);
+    let aligned = along.abs() > 0.97;
+    Input {
+        forward: aligned && along < 0.0,
+        backward: aligned && along >= 0.0,
+        ..turn.steer(m, 1.0 / 60.0, Override::None)
+    }
+}
 
 /// One bot's brain.
 pub struct Brain {
@@ -29,6 +61,10 @@ pub struct Brain {
     warzone_nav: crate::warzone_nav::Navigator,
     warzone_open: crate::warzone_nav::OpenNavigator,
     warzone_fight: crate::warzone_fight::Fighter,
+    /// Where a Warzone pilot on his post looks.
+    pub warzone_watch: Option<crate::zero::math::Vector2f>,
+    /// The post he has come to rest on.
+    warzone_rest: Option<(i64, i64)>,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -57,6 +93,8 @@ impl Brain {
             warzone_nav: Default::default(),
             warzone_open: Default::default(),
             warzone_fight: Default::default(),
+            warzone_watch: None,
+            warzone_rest: None,
             skill,
             tree,
             bb: Blackboard::default(),
@@ -138,9 +176,6 @@ impl Brain {
                     ..Input::NONE
                 };
             }
-            if matches!(role, Some(Role::Attach(_))) {
-                return Input::NONE;
-            }
         }
         if let Some(Role::Detach(target)) = role {
             if p.attached_to == Some(target) {
@@ -162,6 +197,8 @@ impl Brain {
                 Role::Deposit(t)
                 | Role::EnterBase(t)
                 | Role::Defend(t)
+                | Role::Line(t)
+                | Role::FallBack(t)
                 | Role::Stage(t)
                 | Role::Collect(_, t)
                 | Role::Attack(_, t)
@@ -233,7 +270,7 @@ impl Brain {
             let hold = !chasing
                 && matches!(
                     role,
-                    Some(Role::Deposit(_) | Role::Defend(_) | Role::Stage(_))
+                    Some(Role::Deposit(_) | Role::Defend(_) | Role::Line(_) | Role::Stage(_))
                 );
             if c.bb.goal != Some(goal) {
                 let moved = c.bb.goal.is_none_or(|old| {
@@ -251,7 +288,23 @@ impl Brain {
                 role,
                 Some(Role::EnterBase(_) | Role::AssaultMouth(..) | Role::Reinforce(..))
             ) && near <= 24 * UNITS_PER_TILE;
-            if entrance_approach
+            // On his post: stop, stay, and look where they will come from
+            // (steering for the exact spot had them circle it, spinning).
+            let guarding =
+                !chasing && matches!(role, Some(Role::Defend(_) | Role::Line(_) | Role::Stage(_)));
+            let reach = if self.warzone_rest == Some(goal) {
+                8
+            } else {
+                3
+            };
+            let rest = guarding && near * 2 <= reach * UNITS_PER_TILE;
+            self.warzone_rest = rest.then_some(goal);
+            if rest {
+                interior_keys = Some(
+                    MMe::read(world, me)
+                        .map_or(Input::NONE, |m| hold_still(&m, self.warzone_watch)),
+                );
+            } else if entrance_approach
                 || chasing
                 || matches!(
                     role,

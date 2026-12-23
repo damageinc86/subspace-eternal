@@ -19,7 +19,7 @@ Only authenticated same-frequency chat may issue orders or tactical reports. Mat
 | clear our carrier | Engage enemies pursuing friendly carrier |
 | help me | Immediate local combat assistance |
 | cover me | Sustained escort of sender |
-| attach | Eligible available bots attach to sender using existing game rules |
+| attach | Eligible available bots attach to sender using existing game rules; a bot addressed by name always does, unless it carries flags, and stays until told to detach |
 | detach | Sender's attached bots detach and reassess local attack/defense needs |
 | report in | Every addressed bot reports its current assignment |
 

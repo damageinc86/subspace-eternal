@@ -27,6 +27,7 @@ pub mod steer;
 pub mod tree;
 pub mod warzone;
 pub mod warzone_fight;
+pub mod warzone_lines;
 pub mod warzone_live;
 pub mod warzone_map;
 pub mod warzone_nav;

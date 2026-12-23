@@ -40,6 +40,9 @@ const GUARD_LEASH: f32 = 20.0;
 const DEFENDER_LEASH: f32 = 30.0;
 /// Defenders look for enemies this near their post even unseen.
 const HUNT: f32 = 45.0;
+/// Pilots holding a line in the corridor.
+const LINE_LEASH: f32 = 25.0;
+const LINE_HUNT: f32 = 15.0;
 /// Close enough to its post to be on duty; further off it is travelling.
 const ON_DUTY: f32 = 40.0;
 
@@ -105,6 +108,35 @@ pub fn stance(world: &World, me: u16, role: Role, at: Vector2f) -> Stance {
                 quarry: None,
             }
         }
+        Role::Line(post) => {
+            let spot = centre(post);
+            if at.distance(spot) > ON_DUTY {
+                return Stance {
+                    engage: 30.0,
+                    hover: HOVER_BASE,
+                    ..travelling
+                };
+            }
+            // The corridor may pass close by the next one: nobody is hunted
+            // through a wall.
+            Stance {
+                engage: 50.0,
+                hover: HOVER_BASE,
+                leash: Some((spot, LINE_LEASH)),
+                hunt: LINE_HUNT,
+                quarry: None,
+            }
+        }
+        // Back first; only what is right on top of him is fought.
+        Role::FallBack(_) => Stance {
+            engage: 8.0,
+            hover: HOVER_BASE,
+            ..travelling
+        },
+        Role::Attach(_) => Stance {
+            engage: 30.0,
+            ..travelling
+        },
         Role::Stage(post) => Stance {
             engage: 30.0,
             leash: Some((centre(post), DEFENDER_LEASH)),
@@ -508,5 +540,35 @@ mod tests {
             1500,
         );
         assert!(seen.killed, "{seen:?}");
+    }
+
+    #[test]
+    fn a_pilot_on_his_post_keeps_still_and_watches() {
+        // Owner: guards "spin around" while they wait.
+        let mut w = world(&[(Warbird, 0, (130, 111)), (Warbird, 1, (512, 512))]);
+        let mut brain = Brain::new(Behaviour::WarzoneFlagging, Skill::Normal, 5);
+        brain.warzone_watch = Some(crate::zero::math::v2(112.5, 111.5));
+        let mut cache = MapCache::new();
+        let (mut turned, mut last) = (0, 0);
+        for t in 0..2500 {
+            cache.searches = 0;
+            let mut keys = vec![Input::NONE; 2];
+            keys[0] = brain.think_warzone(&w, 0, &mut cache, Some(Role::Line((134, 111))));
+            w.step(&keys);
+            let r = w.players[0].ship.rotation;
+            if t > 1000 {
+                turned += (r - last)
+                    .abs()
+                    .min(sim::ROTATION_FULL_TURN - (r - last).abs());
+            }
+            last = r;
+        }
+        let s = &w.players[0].ship;
+        let off = (s.x / UNITS_PER_TILE - 134)
+            .abs()
+            .max((s.y / UNITS_PER_TILE - 111).abs());
+        assert!(off <= 4, "{off} tiles off");
+        let turns = turned as f64 / sim::ROTATION_FULL_TURN as f64;
+        assert!(turns < 2.0, "{turns:.1} full turns in 15 s");
     }
 }

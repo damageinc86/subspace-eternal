@@ -2448,9 +2448,22 @@ appropriate, carry them back to an established base.
   home, so there is one base to hold and not two.
 - **Holding every flag** nobody attacks; everyone guards, shared evenly over
   the bases we hold.
+- **Defence in depth** (owner, 2026-12-22; `warzone_lines.rs`): only while a
+  team, humans included, has every flag needed to win. Pilots without flags
+  hold lines in the base's corridor: the smaller half near the entrance, the
+  others half way. A broken line falls back to the next: half way, three
+  quarters in, then the last corner before the flag room. Broken: an enemy 40
+  tiles clean past it, or more than two attackers to each defender there.
+  Quiet for 5 s with the present line manned, the line further out is manned
+  again. Otherwise scouts, attackers and guards work as before.
+- **On a post** a pilot stops, keeps still and looks up the corridor.
 - **Guards:** two and one more per enemy near; chosen defenders keep the job.
   Outer guards stand 35 corridor tiles before the room. A second base keeps
   two and one more per enemy. An enemy flag lying in a room we hold, or lost
   on the way, is fetched by the nearest pilot.
+- **"Name, attach"** (owner, 2026-12-22) overrides any job; only a pilot with
+  flags in hand refuses. He is out of the team's plan and stays on until
+  "detach", until either of them dies, or until he has a flag. A full ship, or
+  one that can't carry anybody, is said so.
 - **Team chat:** orders are answered in plain words on team chat. Attaching
   is only announced when a human asked for it (it happens all the time).

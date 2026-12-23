@@ -105,6 +105,11 @@ impl Survey {
         Some((p.x as i64, p.y as i64))
     }
 
+    /// Tiles of corridor from the mouth to `room`.
+    pub fn length(&self, room: Tile) -> Option<f32> {
+        self.corridor(room).map(|c| c.left[0])
+    }
+
     pub fn mouth(&self, room: Tile) -> Option<Vector2f> {
         self.corridor(room).map(|c| c.mouth)
     }

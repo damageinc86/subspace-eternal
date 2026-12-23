@@ -19,6 +19,10 @@ pub enum Role {
     EnterBase(Tile),
     AwaitBase,
     Defend(Tile),
+    /// Every flag is ours: hold this post in the base's corridor...
+    Line(Tile),
+    /// ...or get back to it, the line further out being broken.
+    FallBack(Tile),
     Collect(usize, Tile),
     Attack(usize, Tile),
     Assault(Tile, Tile),
