@@ -108,19 +108,8 @@ pub fn lead_for(
         .map(|(_, q)| q.id)
 }
 
-/// How long (ticks) attackers wait at the enemy's mouth for each other.
-pub const RALLY_TICKS: u32 = 1200;
-/// This many together go in at once.
-pub const RALLY_SIZE: usize = 3;
 /// Round the mouth, this near (tiles), counts as there.
 pub const RALLY_RANGE: f32 = 20.0;
-
-/// Should the attackers (`team`, all bound for a base with this `mouth`)
-/// hold at the mouth for each other? Not once anyone is inside, not for
-/// ever (`waited` ticks), and not for one pilot alone.
-pub fn rally(there: usize, team: usize, anyone_inside: bool, waited: u32) -> bool {
-    !anyone_inside && there > 0 && there < team.min(RALLY_SIZE) && waited < RALLY_TICKS
-}
 
 /// With every flag ours, share the `free` pilots (id, where he is, the base
 /// he guarded before) out over our bases, evenly with the guards each has.
@@ -444,16 +433,6 @@ mod tests {
         assert!(keep_riding(&w, &s, ROOM, None, 0));
         crate::warzone_nav::testkit::place(&mut w, 2, (122, 111));
         assert!(!keep_riding(&w, &s, ROOM, None, 0));
-    }
-
-    #[test]
-    fn attackers_go_in_together() {
-        assert!(rally(1, 4, false, 0), "first one waits");
-        assert!(!rally(3, 4, false, 0), "enough");
-        assert!(!rally(2, 2, false, 0), "everyone is here");
-        assert!(!rally(1, 1, false, 0), "nobody to wait for");
-        assert!(!rally(1, 4, true, 0), "help those inside");
-        assert!(!rally(1, 4, false, RALLY_TICKS), "not for ever");
     }
 
     #[test]

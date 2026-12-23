@@ -86,6 +86,10 @@ pub struct Situation {
     pub antiwarp: bool,
     /// Enemies are at our flag room, and too few of us.
     pub raided: bool,
+    /// After their flags, alone and cloaked: no shooting, no fights.
+    pub sneak: bool,
+    /// Lay a mine there.
+    pub mine_at: Option<(i64, i64)>,
     /// He should be elsewhere: warp out to the start.
     pub leave: bool,
     /// A portal is worth laying here.
@@ -129,6 +133,25 @@ impl Kit {
             .map(|id| position(&world.players[id as usize]).distance(here));
         let quiet = in_spawn_zone(here);
         self.portals(world, me, picture, situation, energy, gap, keys);
+        run_for_it(world, me, role, picture, energy, keys);
+        if situation
+            .mine_at
+            .is_some_and(|(x, y)| here.distance(v2(x as f32 + 0.5, y as f32 + 0.5)) <= 3.0)
+            && sh.bomb_cooldown == 0
+        {
+            keys.mine = true;
+        }
+        // Hidden and not found out: straight on, without a shot.
+        if situation.sneak
+            && hidden_well(sh)
+            && self.seen_through.is_none_or(|t| tick.wrapping_sub(t) > 300)
+        {
+            keys.bullet = false;
+            keys.bomb = false;
+            keys.thor = false;
+            keys.burst = false;
+            keys.mine = false;
+        }
         if self.switched.is_some_and(|t| tick.wrapping_sub(t) < SWITCH) {
             return;
         }
@@ -156,7 +179,9 @@ impl Kit {
             )
         ) && !seen_through
             && !quiet
-            && gap.is_none_or(|d| d > 30.0);
+            // Warping out takes every bit of his energy.
+            && !situation.leave
+            && (situation.sneak || gap.is_none_or(|d| d > 30.0));
         // Costly things go off sooner than they come on.
         let enough = |f: u8, start: f32, stop: f32| energy >= if on(f) { stop } else { start };
         let w = &world.ships[p.kind.index()].weapons;
@@ -169,7 +194,10 @@ impl Kit {
             ),
             (
                 flags::ANTIWARP,
-                situation.antiwarp && !quiet && enough(flags::ANTIWARP, 0.55, 0.3),
+                situation.antiwarp
+                    && !quiet
+                    && !situation.leave
+                    && enough(flags::ANTIWARP, 0.55, 0.3),
             ),
             (
                 flags::STEALTH,
@@ -223,6 +251,12 @@ impl Kit {
             }
             return;
         };
+        // (With a portal set, warping goes there: the first press uses it up,
+        // the next one leads out.)
+        if situation.leave && !situation.raided && gap.is_none() && sh.is_max_energy() {
+            keys.warp = true;
+            return;
+        }
         let tile = UNITS_PER_TILE as f32;
         let there = v2(x as f32 / tile, y as f32 / tile);
         let far = there.distance(here);
@@ -236,6 +270,67 @@ impl Kit {
         if (at_home && away > 90.0 && (situation.raided || sh.flags > 0)) || dying {
             keys.warp = true;
         }
+    }
+}
+
+fn hidden_well(sh: &sim::ship::Ship) -> bool {
+    sh.status & flags::CLOAK != 0
+}
+
+/// Rockets, for getting away with flags in the open or catching who does;
+/// and a decoy to run after, when he can go off the radar himself.
+fn run_for_it(
+    world: &World,
+    me: u16,
+    role: Option<Role>,
+    picture: &Picture,
+    energy: f32,
+    keys: &mut Input,
+) {
+    let p = &world.players[me as usize];
+    let sh = &p.ship;
+    if sh.item_cooldown > 0 || (sh.rockets == 0 && sh.decoys == 0) || sh.rocket_ticks > 0 {
+        return;
+    }
+    let here = position(p);
+    let quarry = match role {
+        Some(Role::Intercept(id)) => world
+            .players
+            .get(id as usize)
+            .filter(|q| alive(q) && q.ship.flags > 0 && picture.sight.sees(p.frequency, id))
+            .map(|q| position(q).distance(here)),
+        _ => None,
+    };
+    let chased = sh.flags > 0
+        && matches!(role, Some(Role::EnterBase(_) | Role::Rejoin(..)))
+        && world.players.iter().any(|q| {
+            alive(q)
+                && q.frequency != p.frequency
+                && picture.sight.sees(p.frequency, q.id)
+                && position(q).distance(here) < 40.0
+        });
+    if !chased && !quarry.is_some_and(|d| (25.0..70.0).contains(&d)) {
+        return;
+    }
+    // Going fast the way he looks, with nothing in the way.
+    let speed = v2(sh.vx as f32, sh.vy as f32);
+    let fast = speed.length();
+    if sh.rockets > 0 && fast > 800.0 && energy > 0.3 {
+        let Some(m) = crate::zero::steering::Me::read(world, me) else {
+            return;
+        };
+        let look = m.heading;
+        let ahead = here + look * 38.0;
+        let px = |v: Vector2f| ((v.x * 16.0) as i64, (v.y * 16.0) as i64);
+        if speed.dot(look) > fast * 0.92
+            && crate::reach::ship_line_clear(&world.map, px(here), px(ahead), 18)
+        {
+            keys.rocket = true;
+            return;
+        }
+    }
+    if chased && sh.decoys > 0 && sh.capability & flags::STEALTH != 0 {
+        keys.decoy = true;
     }
 }
 
@@ -314,6 +409,26 @@ mod tests {
         };
         let keys = gear(&w, role, &s);
         assert!(!keys.cloak && !keys.antiwarp);
+    }
+
+    #[test]
+    fn who_wants_to_warp_out_drops_his_cloak_first() {
+        // They sat in their base cloaked, at 99 % energy, for a minute.
+        let mut w = world(&[(Spider, 0, (112, 111)), (Warbird, 1, (512, 512))]);
+        w.players[0].ship.capability = flags::CLOAK;
+        w.players[0].ship.status = flags::CLOAK;
+        let role = Role::Stage((60, 111));
+        let s = Situation {
+            leave: true,
+            ..Situation::default()
+        };
+        w.players[0].ship.energy = w.players[0].ship.max_energy - 1;
+        let keys = gear(&w, role, &s);
+        assert!(keys.cloak && !keys.warp);
+        w.players[0].ship.status = 0;
+        w.players[0].ship.energy = w.players[0].ship.max_energy;
+        let keys = gear(&w, role, &s);
+        assert!(keys.warp && !keys.cloak);
     }
 
     #[test]

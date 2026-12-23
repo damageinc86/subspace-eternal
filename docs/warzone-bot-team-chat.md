@@ -22,6 +22,7 @@ Only authenticated same-frequency chat may issue orders or tactical reports. Mat
 | attach | Eligible available bots attach to sender using existing game rules; a bot addressed by name always does, unless it carries flags, and stays until told to detach |
 | detach | Sender's attached bots detach and reassess local attack/defense needs |
 | report in | Every addressed bot reports its current assignment |
+| how is base / base status / who is at base / status | One bot answers with attackers, defenders, flags and where they hold |
 
 ## Tactical reports
 

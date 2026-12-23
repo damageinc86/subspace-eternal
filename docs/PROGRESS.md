@@ -1631,3 +1631,22 @@ most of the enemy was attacking.
   average 37-41 % of the way out, now 50 %; somebody of ours in the enemy's
   base while half of them are in ours 0-4 % of the time, now 55-56 %.
   Matches are won now (one each) where the old ones had no winner.
+
+## 2026-12-23 — Warzone bots: the captain
+
+Owner: "a decent round, but still not very dynamic", with the session log of
+that round (`egfl`, four bases, ten flags) and two old strategy guides.
+
+- The log: two minutes without a kill while nearly everybody sat at home, five
+  to seven bots after the same enemy, a fifth of the job changes undone within
+  a second, both teams claiming and losing the same base every few seconds.
+- Now: plays, digging in, warping out, light guard, flanking, mines, greens,
+  rockets, "how is base?" (see DESIGN).
+- The headless matches had no greens until now; they do now.
+- Same two 30-minute matches, old against new: time in stretches of over 20 s
+  without a kill 1034 and 936 s, now 715 and 683 s (617-852 s in six matches);
+  the longest 249 and 194 s, now 103 and 95 s; four or more after one enemy 47
+  and 73 s, now none.
+- Not tested on `egfl` itself: that map is not in the reference folder.
+- Still quiet at times: carriers wait 170-240 s for their flags to drop, and
+  a corridor of 1000 tiles takes over a minute to fly.

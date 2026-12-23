@@ -2485,6 +2485,38 @@ appropriate, carry them back to an established base.
   joins in.
 - **The lines help each other:** with enemies at the entrance or within 45
   tiles of it, the middle comes up to 25 tiles behind it.
+- **The captain** (`warzone_captain.rs`; owner, 2026-12-23: "still not very
+  dynamic", with two old Warzone strategy guides as advice). Every attack is
+  one of four plays: *rush* (an open door, no time, or some are inside
+  already), *wave* (meet 55-85 tiles from the entrance, go in with four or
+  after 30 s), *caller* (one sneaks in; at 40 % of the corridor, or once seen
+  inside, the others attach to him) and *thief* (the others make a noise at
+  the entrance, one cloaked ship goes for the flags without shooting). Plays
+  that worked lately are likelier, the last one much less so. All go at once
+  when nobody is home or the enemy is about to win. An attack has failed when
+  nobody has been inside for 12 s, or nobody got in within 45 s.
+- **Digging in:** attackers inside facing 1.7 times their strength, with
+  others on the way, hold a corner 45 tiles back for 9 s and go on together.
+- **Warping out:** attackers and fetchers deep in their own base warp to the
+  start (full energy needed: cloak, stealth and antiwarp off first). Flying
+  out of a long corridor took over a minute each time.
+- **Light guard:** after 15 s without an enemy near, two watch the way in (one
+  when three carriers wait there); at once up to four again when one comes.
+- **Flanking:** while the centre holds (0.8 of the enemy's strength or more,
+  not at the last 90 tiles), up to two respawned defenders come in by the
+  entrance, behind the attackers, instead of attaching.
+- **Mines:** guards with nothing to do lay mines 14-54 tiles up the corridor,
+  ten tiles apart, never behind their post, one always kept back.
+- **Greens** (`warzone_greens.rs`): picked up within 14 tiles on the way, and
+  within 26 while waiting to attack. **Rockets** to get away with flags in the
+  open or catch who does; a decoy for running carriers that can stealth.
+- **No herding, no dithering:** one hunter to an enemy who is between the
+  front and a returning guard, half the guards at most; the keeper of the
+  room and whoever fetches a flag there keep the job; a base is given up only
+  after looking lost for 3 s, and taken over only with as many there as the
+  enemy.
+- **"How is base?"** (also "base status", "who is at base", "status") on team
+  chat gets one short answer with attackers, defenders, flags and the stand.
 - **Calls on team chat** (`Live::call`): who holds what, enemies at the
   entrance and who should come up, a line lost or clear again, enemies deep
   in the base, a cloaked ship there, going in and with how many, a base taken
@@ -2552,4 +2584,3 @@ firing; and edge cases should be thought of. The team behaviour stays.
 - **Start area:** none of these but X-radar within 70 tiles of (512, 512). The
   owner calls it an antiwarp area; his map file has no region saying so, so
   the game itself does not enforce it (question open).
-- Not used: rockets.

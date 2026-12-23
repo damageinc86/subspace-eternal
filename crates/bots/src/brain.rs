@@ -68,6 +68,9 @@ pub struct Brain {
     /// What the team planner knows that matters to his gear.
     pub warzone_situation: crate::warzone_items::Situation,
     warzone_kit: crate::warzone_items::Kit,
+    warzone_greens: crate::warzone_greens::Greener,
+    /// The job he last logged.
+    warzone_said: Option<Role>,
     /// The post he has come to rest on.
     warzone_rest: Option<(i64, i64)>,
     tree: Node,
@@ -102,6 +105,8 @@ impl Brain {
             warzone_dodge: Default::default(),
             warzone_situation: Default::default(),
             warzone_kit: Default::default(),
+            warzone_greens: Default::default(),
+            warzone_said: None,
             warzone_rest: None,
             skill,
             tree,
@@ -339,6 +344,12 @@ impl Brain {
         let fight = role.map_or_else(Default::default, |role| {
             self.warzone_fight.think(world, me, c.skill, role, picture)
         });
+        let mut fight = fight;
+        if self.warzone_situation.sneak && p.ship.status & sim::ship::flags::CLOAK != 0 {
+            // Past them, not at them.
+            fight.movement = None;
+            fight.chase = None;
+        }
         let chasing = fight.chase.is_some();
         let target = fight.chase.map_or(target, |at| {
             Some((
@@ -346,6 +357,17 @@ impl Brain {
                 (at.y * UNITS_PER_TILE as f32) as i64,
             ))
         });
+        // Nothing to fight: a mine to lay up the corridor, or greens to pick
+        // up on the way.
+        let errand = (fight.enemy.is_none() && !chasing && fight.movement.is_none())
+            .then(|| {
+                self.warzone_situation
+                    .mine_at
+                    .map(at_tile)
+                    .or_else(|| self.warzone_greens.on_the_way(world, me, role, target))
+            })
+            .flatten();
+        let target = errand.or(target);
         // Riding: only turn and shoot.
         if matches!(role, Some(Role::Ride(_))) {
             let mut keys = fight.movement.unwrap_or(Input::NONE);
@@ -358,6 +380,7 @@ impl Brain {
         if let (Some(goal), None) = (target, fight.movement) {
             let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
             let hold = !chasing
+                && errand.is_none()
                 && matches!(
                     role,
                     Some(Role::Deposit(_) | Role::Defend(_) | Role::Line(_) | Role::Stage(_))
@@ -366,7 +389,8 @@ impl Brain {
                 let moved = c.bb.goal.is_none_or(|old| {
                     (old.0 - goal.0).abs().max((old.1 - goal.1).abs()) >= 3 * UNITS_PER_TILE
                 });
-                if moved {
+                if moved && errand.is_none() && self.warzone_said != role {
+                    self.warzone_said = role;
                     c.cache.events.push(format!(
                         "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
                         p.ship.flags, p.ship.flag_timer
@@ -387,7 +411,7 @@ impl Brain {
             } else {
                 3
             };
-            let rest = guarding && near * 2 <= reach * UNITS_PER_TILE;
+            let rest = guarding && errand.is_none() && near * 2 <= reach * UNITS_PER_TILE;
             self.warzone_rest = rest.then_some(goal);
             if rest {
                 interior_keys = Some(

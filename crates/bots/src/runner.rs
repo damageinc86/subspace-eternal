@@ -33,6 +33,8 @@ pub struct Runner {
     prized: Vec<bool>,
     warzone: Option<crate::warzone_live::Live>,
     pub warzone_chat: Vec<(u16, u16, String)>,
+    /// When each bot last said that it has a flag.
+    flag_said: std::collections::BTreeMap<u16, u32>,
 }
 
 impl Runner {
@@ -50,6 +52,7 @@ impl Runner {
             prized: Vec::new(),
             warzone: None,
             warzone_chat: Vec::new(),
+            flag_said: Default::default(),
         }
     }
 
@@ -297,7 +300,18 @@ impl Runner {
         let told = |id: u16| live.told_to_attach(id);
         for event in &world.events {
             let (id, text) = match *event {
-                Event::FlagTaken { player, .. } => (player, "I have a flag.".to_owned()),
+                Event::FlagTaken { player, .. } => {
+                    // Six at once were six lines.
+                    let ago = self
+                        .flag_said
+                        .get(&player)
+                        .map(|&t| world.tick.wrapping_sub(t));
+                    if ago.is_some_and(|t| t < 300) {
+                        continue;
+                    }
+                    self.flag_said.insert(player, world.tick);
+                    (player, "I have a flag.".to_owned())
+                }
                 Event::FlagsDropped { player, count } => (
                     player,
                     if count == 1 {
@@ -473,6 +487,10 @@ impl Runner {
                 if let Some(live) = &mut self.warzone {
                     // Answered on team chat, like everything they say.
                     let freq = world.players[sender as usize].frequency;
+                    if let Some((id, text)) = live.status(world, freq, text) {
+                        self.warzone_chat.push((freq, id, text));
+                        return out;
+                    }
                     for (id, text) in live.command(world, sender, &friendly, &enemies, text) {
                         self.warzone_chat.push((freq, id, text));
                     }
