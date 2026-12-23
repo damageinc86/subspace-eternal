@@ -86,6 +86,8 @@ pub struct Situation {
     pub antiwarp: bool,
     /// Enemies are at our flag room, and too few of us.
     pub raided: bool,
+    /// He should be elsewhere: warp out to the start.
+    pub leave: bool,
     /// A portal is worth laying here.
     pub lay_portal: bool,
 }
@@ -212,6 +214,10 @@ impl Kit {
             return;
         }
         let Some((x, y)) = sh.portal else {
+            if situation.leave && gap.is_none() && sh.is_max_energy() {
+                keys.warp = true;
+                return;
+            }
             if sh.portals > 0 && situation.lay_portal && gap.is_none() {
                 keys.portal = true;
             }

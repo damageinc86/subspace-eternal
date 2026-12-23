@@ -2451,11 +2451,30 @@ appropriate, carry them back to an established base.
 - **Defence in depth** (owner, 2026-12-22; `warzone_lines.rs`): only while a
   team, humans included, has every flag needed to win. Pilots without flags
   hold lines in the base's corridor: the smaller half near the entrance, the
-  others half way. A broken line falls back to the next: half way, three
-  quarters in, then the last corner before the flag room. Broken: an enemy 40
-  tiles clean past it, or more than two attackers to each defender there.
-  Quiet for 5 s with the present line manned, the line further out is manned
-  again. Otherwise scouts, attackers and guards work as before.
+  others half way.
+- **Making a stand** (owner, 2026-12-23: "they constantly retreated all the
+  way back to the flagroom ... they could have held and attempted a stand";
+  replaces lines that broke as soon as one enemy got past): a stand every 70
+  tiles or so of corridor, just inside a corner where there is one. Given up
+  one at a time, when the enemy there is 1.6 times as strong (pilots weighed
+  by energy) for 1.5 s, and at the earliest 5 s after the last step. Further
+  at once only when nobody is left at the stand (then to where the next
+  living are) or most of the enemy is past it (then 90 tiles ahead of them).
+  Ground is taken back a stand at a time when winning, three at a time when
+  the base is clear.
+- **Who slips past** is hunted by one defender (two when there is nobody else
+  to fight); a defender who finds himself behind the enemy attacks from there.
+- **Rotation:** with three or more at the front, one below 25 % energy waits
+  20 tiles behind them until he is at 70 %.
+- **No attaching to run:** a defender in the base never attaches to somebody
+  further in than his post, and lets go of a teammate who falls back.
+- **Raids** (owner, 2026-12-23: "attempt to sneak a few scouts/attackers to our
+  base since they should have known that most of our team is currently
+  attacking"): with half of the living enemies or more (at least two) in or at
+  our base, two or three pilots without flags go for theirs, while there are
+  flags there to take. At least two stay, and one for every two attackers.
+  First those already outside, then ships that can hide, then whoever has no
+  enemy near and can warp out. They don't wait at the mouth for company.
 - **Base watch** (owner, 2026-12-23: "a few non-flag carriers should be
   breaking off right away into the entrance and middle of base"; replaces the
   early entrance guards): as soon as any flag is on its way home (carrier in
@@ -2463,10 +2482,9 @@ appropriate, carry them back to an established base.
   pilots without flags, at most four, hold the entrance and the middle. The
   best placed go; riders let go of the carrier at their own post; the others
   go on fetching and attacking as before. With every flag the whole team
-  joins in (the four lines above).
+  joins in.
 - **The lines help each other:** with enemies at the entrance or within 45
-  tiles of it, the middle comes up to 25 tiles behind it. The entrance is
-  given up when outnumbered by those at it, counting the middle's pilots.
+  tiles of it, the middle comes up to 25 tiles behind it.
 - **Calls on team chat** (`Live::call`): who holds what, enemies at the
   entrance and who should come up, a line lost or clear again, enemies deep
   in the base, a cloaked ship there, going in and with how many, a base taken

@@ -114,6 +114,34 @@ impl Survey {
         Some((p.x as i64, p.y as i64))
     }
 
+    /// A good place to make a stand near `at` tiles before `room`: just
+    /// inside a corner, so that whoever comes is seen, and sees them, only
+    /// at close range. `at` itself when there is no corner.
+    pub fn corner(&self, room: Tile, at: f32) -> f32 {
+        const LOOK: f32 = 30.0;
+        let (Some(c), Some(map)) = (self.corridor(room), self.map.as_ref()) else {
+            return at;
+        };
+        let map = ZMap::new(map);
+        let mut best = (0.0, at);
+        for (i, &d) in c.left.iter().enumerate() {
+            if (d - at).abs() > LOOK {
+                continue;
+            }
+            // How far up the corridor he sees from there.
+            let sight = (0..i)
+                .rev()
+                .take_while(|&k| !rays::diameter_hit(map, c.points[i], c.points[k], 0.0))
+                .last()
+                .map_or(0.0, |k| c.left[k] - d);
+            let score = 40.0 - (sight - 16.0).abs() - (d - at).abs() * 0.3;
+            if sight >= 8.0 && score > best.0 {
+                best = (score, d);
+            }
+        }
+        best.1
+    }
+
     /// Tiles of corridor from the mouth to `room`.
     pub fn length(&self, room: Tile) -> Option<f32> {
         self.corridor(room).map(|c| c.left[0])

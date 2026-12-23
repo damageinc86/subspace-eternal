@@ -1616,3 +1616,18 @@ antiwarp and portals.
   is rare, as those away have mostly died and lost their portal.
 - Open: should the game itself forbid warps within 70 tiles of the start (a
   region in the map)? What "swinging" means. Rockets are not used.
+
+## 2026-12-23 — Warzone bots: making a stand, and raids
+
+Owner: defenders ran all the way to the flag room instead of holding, also by
+attaching to teammates further in; and nobody went for the enemy's base while
+most of the enemy was attacking.
+
+- Causes: one enemy 40 tiles past a line broke it for everybody, the next line
+  was up to 500 tiles away, and nobody counted as holding it while running.
+  Attackers existed, but were stuck behind the enemy in their own corridor.
+- Now: stands, hunters, rotation, no attaching inward, raids (see DESIGN).
+- Two 30-minute matches each, old against new, same seeds: deepest attacker on
+  average 37-41 % of the way out, now 50 %; somebody of ours in the enemy's
+  base while half of them are in ours 0-4 % of the time, now 55-56 %.
+  Matches are won now (one each) where the old ones had no winner.

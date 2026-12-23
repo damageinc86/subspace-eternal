@@ -42,7 +42,7 @@ Treat reports as timestamped observations or base nominations, not authority to 
 
 ## Calls the bots make themselves (2026-12-23)
 
-"Entrance of O8: me and Drift. Middle: Rogue and Blitz." / "2 enemies at the entrance of O8! Raptor, come up." / "The entrance is lost, fall back to the middle!" / "Clear, moving up to the entrance." / "5 enemies in our base at P5, help!" / "Cloaked Spider in our base at P5!" / "Going in now, 4 of us." / "Their base at O8 is ours, set up here." / "We lost our base at P5!" / "30 seconds and we win, hold them!" / "They're about to win, everybody in now!" Each goes with what the bots are doing; none is an order to a human.
+"Entrance of O8: me and Drift. Middle: Rogue and Blitz." / "2 enemies at the entrance of O8! Raptor, come up." / "Too many! One corner back, stand at the middle (P7)." / "One got past us! Cobra, get him, the rest hold here." / "Pushing them back, up to the entrance (N7)." / "6 of them are in our base! Falcon and Drift, sneak into theirs at P5." / "5 enemies in our base at P5, help!" / "Cloaked Spider in our base at P5!" / "Going in now, 4 of us." / "Their base at O8 is ours, set up here." / "We lost our base at P5!" / "30 seconds and we win, hold them!" / "They're about to win, everybody in now!" Each goes with what the bots are doing; none is an order to a human.
 
 ## Addressing
 
