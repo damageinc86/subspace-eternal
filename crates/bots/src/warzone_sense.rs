@@ -512,12 +512,12 @@ mod tests {
         pic.refresh(&w);
         let t = pic.threats[0].clone();
         assert!(t.blast_pixels > 0);
-        for k in 1..6 {
+        for ahead in t.path.iter().skip(1).take(5) {
             for _ in 0..STEP {
                 w.step(&[Input::NONE; 2]);
             }
             let real = &w.weapons.list[0];
-            assert_eq!(t.path[k], (real.x, real.y));
+            assert_eq!(*ahead, (real.x, real.y));
         }
     }
 
