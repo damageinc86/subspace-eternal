@@ -90,6 +90,8 @@ pub struct Situation {
     pub sneak: bool,
     /// Lay a mine there.
     pub mine_at: Option<(i64, i64)>,
+    /// Just back from the dead: greens first.
+    pub green_up: bool,
     /// He should be elsewhere: warp out to the start.
     pub leave: bool,
     /// A portal is worth laying here.

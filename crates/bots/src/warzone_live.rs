@@ -64,6 +64,10 @@ pub struct Live {
     /// Since when a base has looked lost, and no enemy been near it.
     slipping: BTreeMap<u16, u32>,
     quiet: BTreeMap<u16, u32>,
+    /// Attackers just back from the dead, picking up greens before they go
+    /// in again: since when.
+    greening: BTreeMap<u16, u32>,
+    dead: BTreeSet<u16>,
     /// Out to lay a mine: where.
     mining: BTreeMap<u16, Tile>,
     /// Every place to make a stand in a base's corridor.
@@ -162,6 +166,9 @@ fn meeting_place(world: &World, mouth: Tile, inside: impl Fn(Tile) -> bool) -> T
     }
     mouth
 }
+
+/// Greening after a death takes this long at most (ticks).
+const GREEN_TICKS: u32 = 2000;
 
 /// A raid is given this long (ticks).
 const RAID_TICKS: u32 = 6000;
@@ -831,6 +838,14 @@ impl Live {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
+        for p in &world.players {
+            if p.is_dead() {
+                self.dead.insert(p.id);
+                self.greening.remove(&p.id);
+            } else if self.dead.remove(&p.id) {
+                self.greening.insert(p.id, world.tick);
+            }
+        }
         if world.flag_game.flags.is_empty() {
             self.homes.clear();
             self.orders.clear();
@@ -857,6 +872,8 @@ impl Live {
             self.slipping.clear();
             self.quiet.clear();
             self.mining.clear();
+            self.greening.clear();
+            self.dead.clear();
             self.stands.clear();
             self.resting.clear();
             self.hunting.clear();
@@ -1745,6 +1762,12 @@ impl Live {
                     _ => continue,
                 };
                 self.bound.insert(a.pilot, room);
+                if attacking && self.green_up(world, freq, a.pilot) {
+                    if let Some(s) = self.situations.get_mut(&a.pilot) {
+                        s.green_up = true;
+                    }
+                    continue;
+                }
                 if anchor == Some(a.pilot) {
                     continue;
                 }
@@ -2173,6 +2196,23 @@ impl Live {
                     .map(|p| lines::power(p.ship.energy as f32 / p.ship.max_energy.max(1) as f32))
                     .sum()
             };
+            // Alone in there against three or more, and nobody coming: out
+            // again, to come back with the others.
+            if coming == 0
+                && inside.len() <= 2
+                && !tree::last_chance(world, freq)
+                && strength(false) > strength(true) * 2.5
+                && head > 60.0
+            {
+                if let Some(mouth) = self.mouth_of(room) {
+                    self.dug_in.insert(freq, (world.tick + DIG_IN, mouth));
+                    for &i in inside {
+                        self.bound.insert(assignments[i].pilot, room);
+                        assignments[i].role = Role::Stage(mouth);
+                    }
+                }
+                return;
+            }
             if !rested
                 || tree::last_chance(world, freq)
                 || !captain::dig_in(strength(true), strength(false), coming)
@@ -2199,6 +2239,26 @@ impl Live {
                 assignments[i].role = Role::Stage(at);
             }
         }
+    }
+
+    /// Back at the start with a bare ship: a few greens before he goes in
+    /// again (both guides: a half-greened ship only dies again). Not when
+    /// it can't wait.
+    fn green_up(&mut self, world: &World, freq: u16, id: u16) -> bool {
+        let p = &world.players[id as usize];
+        let Some(&since) = self.greening.get(&id) else {
+            return false;
+        };
+        let start = world.ships[p.kind.index()].weapons.initial_bounty;
+        let on = world.tick.wrapping_sub(since) < GREEN_TICKS
+            && start < crate::warzone_greens::BARE
+            && p.ship.bounty < crate::warzone_greens::GREENED
+            && tree::position(p).distance(v2(512.0, 512.0)) < 110.0
+            && !tree::last_chance(world, freq);
+        if !on {
+            self.greening.remove(&id);
+        }
+        on
     }
 
     /// Whom `id`, still outside his own base, should fall on from behind:
@@ -2685,6 +2745,7 @@ impl Live {
                     lay_portal: (leaving && !leave && at_home.is_some_and(|d| d <= 30.0))
                         || attacking.is_some_and(|d| (60.0..140.0).contains(&d)),
                     left: at_home,
+                    green_up: false,
                     sneak: self.thieves.contains(&a.pilot),
                     mine_at,
                     leave,
@@ -3704,6 +3765,60 @@ mod tests {
                 .count();
             assert!(after <= 3, "{:?}", live.roles);
         }
+    }
+
+    #[test]
+    fn alone_against_three_he_gets_out_again() {
+        let (mut w, mut live, _) = attacking((60, 111));
+        for p in &mut w.players[1..5] {
+            p.in_game = false;
+        }
+        // The flags lie in the room, all three guards are up front.
+        w.players[5].ship.flags = 0;
+        w.flag_game.flags = vec![
+            FlagState::OnMap {
+                x: ROOM.0,
+                y: ROOM.1,
+                owner: Some(0),
+            };
+            2
+        ];
+        live.refresh(&w, &[0]);
+        crate::warzone_nav::testkit::place(&mut w, 0, (120, 111));
+        for (k, id) in (5..8).enumerate() {
+            crate::warzone_nav::testkit::place(&mut w, id, (126 + 2 * k as i64, 111));
+        }
+        for _ in 0..3 {
+            w.tick += 50;
+            live.refresh(&w, &[0]);
+        }
+        assert_eq!(
+            live.role(0),
+            Some(Role::Stage((106, 111))),
+            "{:?}",
+            live.roles
+        );
+    }
+
+    #[test]
+    fn a_bare_ship_greens_up_before_it_goes_back_in() {
+        let (mut w, mut live, _) = attacking((60, 111));
+        crate::warzone_nav::testkit::place(&mut w, 0, (512, 512));
+        w.players[0].ship.bounty = 5;
+        live.greening.insert(0, w.tick);
+        for s in &mut w.ships {
+            s.weapons.initial_bounty = 5;
+        }
+        assert!(live.green_up(&w, 1, 0));
+        w.players[0].ship.bounty = 30;
+        assert!(!live.green_up(&w, 1, 0), "enough");
+        // Ships that start with plenty go straight back.
+        live.greening.insert(0, w.tick);
+        w.players[0].ship.bounty = 5;
+        for s in &mut w.ships {
+            s.weapons.initial_bounty = 40;
+        }
+        assert!(!live.green_up(&w, 1, 0));
     }
 
     #[test]

@@ -1650,3 +1650,16 @@ that round (`egfl`, four bases, ten flags) and two old strategy guides.
 - Not tested on `egfl` itself: that map is not in the reference folder.
 - Still quiet at times: carriers wait 170-240 s for their flags to drop, and
   a corridor of 1000 tiles takes over a minute to fly.
+
+## 2026-12-23 — Warzone bots: `egfl`, and the guides put to the test
+
+- The owner sent `egfl.lvl` (not in the repository). All four bases are found;
+  30-minute headless matches there have wins, no herding, 330-760 s in lulls.
+- The guides' remaining ideas were tried team against team there, four
+  matches each (one team with it, sides swapped). Striking thin bases: kills
+  1684-1635, 57 % of the flags. Getting out when alone: 1664-1589, 52 %. Both
+  kept, though two unchanged matches differ as much by chance. Greening after
+  each death: 1463-1387 but 43 % of the flags, worse in all four: not here.
+  With 5 instead of 40 starting greens it was even (two matches).
+- About 140 attaches in ten minutes are refused because of enemy antiwarp:
+  as in Continuum.

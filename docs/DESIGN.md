@@ -2493,10 +2493,28 @@ appropriate, carry them back to an established base.
   inside, the others attach to him) and *thief* (the others make a noise at
   the entrance, one cloaked ship goes for the flags without shooting). Plays
   that worked lately are likelier, the last one much less so. All go at once
-  when nobody is home or the enemy is about to win. An attack has failed when
+  when their base has at most half as many guards as there are attackers
+  ready, or the enemy is about to win. An attack has failed when
   nobody has been inside for 12 s, or nobody got in within 45 s.
 - **Digging in:** attackers inside facing 1.7 times their strength, with
   others on the way, hold a corner 45 tiles back for 9 s and go on together.
+- **Getting out:** one or two attackers alone inside against 2.5 times their
+  strength or more, with nobody coming, go back to the entrance and wait for
+  the others.
+- **Greening up:** only where ships start with fewer than 20 greens: up to 25,
+  for 20 s at most, before attacking again.
+- **What the two guides gave us, and what not** (owner, 2026-12-23: only what
+  makes the bots stronger; the authors were veterans, so an even result
+  counts for them). In: attack callers, waves, the lone cloaked thief,
+  raiding while they attack, warping out, light and heavy guard, flanking
+  only while the centre holds, mines ahead of fall-back spots, antiwarp in
+  every fought-over base, hitting whoever just attached, base status, calls,
+  striking thin bases, getting out when alone. Out: greening after every
+  death on arenas that start with 40 greens (tried: 43 % of the flags);
+  saving repels, bricks and thors (about 1 green in 230 is a repel here, a
+  thor one in 2300; they are used when found); changing ships; wall bombing
+  through holes (needs marked spots per map); playing three teams against
+  each other (there are two); point scoring at ten-minute marks.
 - **Warping out:** attackers and fetchers deep in their own base warp to the
   start (full energy needed: cloak, stealth and antiwarp off first). Flying
   out of a long corridor took over a minute each time.

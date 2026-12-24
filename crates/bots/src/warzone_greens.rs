@@ -12,7 +12,12 @@ const NEAR: f32 = 14.0;
 /// ...and with a fresh ship and nobody waiting.
 const FAR: f32 = 26.0;
 /// A ship with this many more prizes than it starts with is fit to go.
-const FIT: u16 = 12;
+const FIT: u16 = 10;
+/// Ships that start with fewer greens than this are bare: worth greening up
+/// before going back in, to so many. (With the 40 that redstar gives it
+/// cost more flags than it won, in four matches of team against team.)
+pub const BARE: u16 = 20;
+pub const GREENED: u16 = 25;
 /// The same green is tried for this long (ticks), then left for a while.
 const TRY: u32 = 250;
 
@@ -32,12 +37,14 @@ impl Greener {
         world: &World,
         me: u16,
         role: Option<Role>,
+        green_up: bool,
         goal: Option<(i64, i64)>,
     ) -> Option<(i64, i64)> {
         let p = &world.players[me as usize];
         // Carriers have better things to do, and so has whoever is needed.
         let time = match role {
             Some(Role::Stage(_)) => true,
+            _ if green_up => true,
             Some(Role::AssaultMouth(..)) => false,
             Some(Role::Collect(..) | Role::Line(_) | Role::Defend(_) | Role::Reinforce(..)) => {
                 false
@@ -57,7 +64,7 @@ impl Greener {
         let tile = UNITS_PER_TILE as f32;
         let to = goal.map(|(x, y)| normalize(v2(x as f32 / tile, y as f32 / tile) - here));
         let starts = world.ships[p.kind.index()].weapons.initial_bounty;
-        let fresh = time && p.ship.bounty < starts + FIT;
+        let fresh = green_up || time && p.ship.bounty < starts + FIT;
         let reach = if fresh { FAR } else { NEAR };
         let px = |v: Vector2f| ((v.x * 16.0) as i64, (v.y * 16.0) as i64);
         let radius = world.ships[p.kind.index()].radius_pixels();
@@ -124,14 +131,18 @@ mod tests {
         let role = Some(Role::AssaultMouth((144, 111), (148, 146)));
         green(&mut w, 113, 111);
         let mut g = Greener::default();
-        assert_eq!(g.on_the_way(&w, 0, role, at(144, 111)), None, "behind him");
+        assert_eq!(
+            g.on_the_way(&w, 0, role, false, at(144, 111)),
+            None,
+            "behind him"
+        );
         green(&mut w, 130, 111);
-        assert!(g.on_the_way(&w, 0, role, at(144, 111)).is_some());
+        assert!(g.on_the_way(&w, 0, role, false, at(144, 111)).is_some());
         // Not with flags, and not for ever.
         w.tick += TRY + 1;
-        assert_eq!(g.on_the_way(&w, 0, role, at(144, 111)), None);
+        assert_eq!(g.on_the_way(&w, 0, role, false, at(144, 111)), None);
         w.players[0].ship.flags = 1;
         let mut g = Greener::default();
-        assert_eq!(g.on_the_way(&w, 0, role, at(144, 111)), None);
+        assert_eq!(g.on_the_way(&w, 0, role, false, at(144, 111)), None);
     }
 }

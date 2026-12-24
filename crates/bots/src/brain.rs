@@ -361,10 +361,15 @@ impl Brain {
         // up on the way.
         let errand = (fight.enemy.is_none() && !chasing && fight.movement.is_none())
             .then(|| {
-                self.warzone_situation
-                    .mine_at
-                    .map(at_tile)
-                    .or_else(|| self.warzone_greens.on_the_way(world, me, role, target))
+                self.warzone_situation.mine_at.map(at_tile).or_else(|| {
+                    self.warzone_greens.on_the_way(
+                        world,
+                        me,
+                        role,
+                        self.warzone_situation.green_up,
+                        target,
+                    )
+                })
             })
             .flatten();
         let target = errand.or(target);

@@ -156,8 +156,10 @@ impl Captain {
                 // The thief needs the time; found out, they all go.
                 Play::Thief => b.lead.is_none_or(|(left, seen)| left < 1.0 && seen),
             };
-            // An open door, no time, or no use waiting.
-            let open = b.guards == 0 && b.team >= 2 && b.gathered + b.inside >= 2;
+            // Hardly anybody home (both guides: strike the moment their
+            // defenders are dead or gone), no time, or no use waiting.
+            let open =
+                b.guards * 2 <= b.gathered + b.inside && b.team >= 2 && b.gathered + b.inside >= 2;
             let limit = if play == Play::Thief {
                 ATTACK / 2
             } else {
@@ -247,6 +249,21 @@ mod tests {
         c.begin(Play::Wave, ROOM, None, &b);
         b.guards = 0;
         assert_eq!(c.follow(&b), Some(News::Go));
+    }
+
+    #[test]
+    fn a_thinly_guarded_base_is_struck_at_once() {
+        for (guards, go) in [(2, false), (1, true)] {
+            let mut c = Captain::default();
+            let b = Board {
+                team: 5,
+                gathered: 2,
+                guards,
+                ..Board::default()
+            };
+            c.begin(Play::Wave, ROOM, None, &b);
+            assert_eq!(c.follow(&b).is_some(), go, "{guards} guards");
+        }
     }
 
     #[test]
