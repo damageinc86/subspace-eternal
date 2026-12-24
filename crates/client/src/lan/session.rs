@@ -1,24 +1,22 @@
 //! Being in somebody's LAN beacon: our ship is told to the server, everybody
 //! else's ships are moved in our own [`Game`] by what the server passes on.
 
+use super::wire::{self, kind, Teller};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
-use net::msg::{cut, ChatKind, Flying, Position, ToClient, ToServer, MAX_TEXT};
-use sim::remote::RemoteState;
-use sim::settings::ShipKind;
-use sim::UNITS_PER_PIXEL;
+use net::msg::{cut, ChatKind, Flying, ToClient, ToServer, MAX_TEXT};
+use sim::greens::Green;
+use sim::remote::Sent as Done;
+use sim::world::Event;
+use sim::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
 /// Continuum's words.
 pub const LOST: &str = "Connection to server lost";
 /// Ask the time this often (Continuum: every 5 s), the first few quicker.
 const SYNC: u32 = 500;
 const FIRST_SYNCS: (u32, u32) = (6, 20);
-/// Positions at most this often, whatever the settings say (nullspace).
-const FASTEST: u32 = 5;
-/// The most a ship is moved ahead for its position's age.
-const OLDEST: u32 = 100;
 
 /// What the server said when it let us in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +56,7 @@ struct Other {
     /// His id on the server, and in our own world.
     server: u16,
     here: u16,
-    /// When his newest position was true (the server's clock).
+    /// When his newest position or his death was (the server's clock).
     at: Option<u32>,
 }
 
@@ -69,29 +67,14 @@ pub struct Session {
     others: Vec<Other>,
     /// What the server knows we fly.
     flying: Flying,
-    last_position: Option<u32>,
-    last_flash: u32,
+    teller: Teller,
+    /// Whom we ride on (his server id), as the server knows it.
+    rides: Option<u16>,
     next_sync: u32,
     asked: u32,
     answered: u32,
     logged: u32,
     received: u32,
-}
-
-fn flying(game: &Game) -> Flying {
-    let p = game.player();
-    Flying {
-        ship: p.kind.index() as u8,
-        freq: p.frequency,
-        spectating: p.spectating,
-    }
-}
-
-fn kind(ship: u8) -> ShipKind {
-    ShipKind::ALL
-        .get(ship as usize)
-        .copied()
-        .unwrap_or(ShipKind::Warbird)
 }
 
 impl Session {
@@ -103,8 +86,8 @@ impl Session {
             welcome,
             clock: Clock::default(),
             others: Vec::new(),
-            last_position: None,
-            last_flash: 0,
+            teller: Teller::default(),
+            rides: None,
             next_sync: now,
             asked: 0,
             answered: 0,
@@ -121,11 +104,40 @@ impl Session {
         self.link.close("left");
     }
 
+    /// Somebody else's number in our world.
     fn here(&self, server: u16) -> Option<u16> {
         self.others
             .iter()
             .find(|o| o.server == server)
             .map(|o| o.here)
+    }
+
+    /// Anybody's number in our world, us included.
+    fn anyone(&self, server: u16, game: &Game) -> Option<u16> {
+        if server == self.welcome.id {
+            Some(game.me)
+        } else {
+            self.here(server)
+        }
+    }
+
+    /// The server's number of a player in our world.
+    fn server_id(&self, here: u16, game: &Game) -> Option<u16> {
+        if here == game.me {
+            return Some(self.welcome.id);
+        }
+        self.others
+            .iter()
+            .find(|o| o.here == here)
+            .map(|o| o.server)
+    }
+
+    /// How old something of the server's time `time` is. A clock not read
+    /// yet, or a little fast: take it as new.
+    fn age(&self, now: u32, time: u32) -> u32 {
+        self.clock
+            .server_tick(now)
+            .map_or(0, |t| wire::age(t, time))
     }
 
     /// Take in everything that arrived (before the game's ticks). The
@@ -161,7 +173,7 @@ impl Session {
                 }
                 let here = game.world.add_remote(kind(f.ship), f.freq);
                 game.world
-                    .set_remote(here, kind(f.ship), f.freq, f.spectating);
+                    .outside(|w| w.set_remote(here, kind(f.ship), f.freq, f.spectating));
                 game.names.retain(|(i, _)| *i != here);
                 game.names.push((here, name.clone()));
                 self.others.push(Other {
@@ -184,7 +196,7 @@ impl Session {
                     "",
                     &format!("{} left arena", game.player_name(here)),
                 );
-                game.world.remove_player(here);
+                game.world.outside(|w| w.remove_player(here));
                 game.names.retain(|(i, _)| *i != here);
                 self.others.retain(|o| o.server != id);
             }
@@ -198,34 +210,111 @@ impl Session {
                 }
                 o.at = Some(at.time);
                 let here = o.here;
-                // A clock not read yet, or a little fast: take it as new.
-                let age = self
-                    .clock
-                    .server_tick(now)
-                    .map_or(0, |t| t.wrapping_sub(at.time) as i32)
-                    .clamp(0, OLDEST as i32) as u32;
-                game.world.move_remote(
-                    here,
-                    &RemoteState {
-                        x: at.x.into(),
-                        y: at.y.into(),
-                        vx: at.vx.into(),
-                        vy: at.vy.into(),
-                        direction: at.direction,
-                        status: at.status,
-                        flash: at.flash,
-                        energy: at.energy.into(),
-                        bounty: at.bounty,
-                    },
-                    age,
-                );
+                let age = self.age(now, at.time);
+                game.world
+                    .outside(|w| w.move_remote(here, &wire::state(&at), age));
             }
             ToClient::Flying { id, flying: f } => {
                 if let Some(here) = self.here(id) {
                     game.world
-                        .set_remote(here, kind(f.ship), f.freq, f.spectating);
+                        .outside(|w| w.set_remote(here, kind(f.ship), f.freq, f.spectating));
                 }
             }
+            ToClient::Shot { id, shot } => {
+                let Some(here) = self.here(id) else { return };
+                if let Some(s) = wire::sim_shot(here, &shot) {
+                    let age = self.age(now, shot.time);
+                    game.world.outside(|w| w.fire_remote(&s, age));
+                }
+            }
+            ToClient::Killed { id, death } => {
+                let killer = self.anyone(death.killer, game);
+                let Some(o) = self.others.iter_mut().find(|o| o.server == id) else {
+                    return;
+                };
+                // Positions from before it that come later count no more.
+                if o.at.is_none_or(|t| death.time.wrapping_sub(t) as i32 > 0) {
+                    o.at = Some(death.time);
+                }
+                let here = o.here;
+                let killer = killer.unwrap_or(here);
+                game.world
+                    .outside(|w| w.died_remote(here, killer, &wire::dead_state(&death)));
+            }
+            ToClient::Greens(list) => {
+                let new = list.iter().map(|g| {
+                    let (px, py) = (i64::from(g.x), i64::from(g.y));
+                    Green {
+                        x: px.div_euclid(UNITS_PER_TILE),
+                        y: py.div_euclid(UNITS_PER_TILE),
+                        px,
+                        py,
+                        prize_id: g.prize.into(),
+                        remaining_ticks: g.ticks,
+                        age_ticks: 0,
+                    }
+                });
+                game.world.greens.list.extend(new);
+            }
+            ToClient::GreenGone { x, y } => {
+                let at = (i64::from(x), i64::from(y));
+                let list = &mut game.world.greens.list;
+                if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
+                    list.remove(i);
+                }
+            }
+            ToClient::Doors(closed) => game.world.outside(|w| w.set_doors(closed)),
+            ToClient::Bricks {
+                id,
+                freq,
+                ticks,
+                tiles,
+            } => {
+                let tiles: Vec<(i64, i64)> =
+                    tiles.iter().map(|t| (t.0.into(), t.1.into())).collect();
+                let count = tiles.len();
+                game.world.add_bricks(freq, ticks, &tiles);
+                if let Some(player) = self.anyone(id, game) {
+                    let e = Event::BricksDropped { player, count };
+                    game.world.outside(|w| w.events.push(e));
+                }
+            }
+            ToClient::Ride { id, carrier } => {
+                let Some(here) = self.anyone(id, game) else {
+                    return;
+                };
+                if id == self.welcome.id {
+                    self.rides = carrier;
+                }
+                let carrier = carrier.and_then(|c| self.anyone(c, game));
+                game.world.outside(|w| w.ride(here, carrier));
+            }
+            ToClient::Flags(list) => {
+                let flags = list
+                    .iter()
+                    .map(|f| wire::flag_state(f, |id| self.anyone(id, game)))
+                    .collect();
+                game.world.set_flags(flags);
+            }
+            ToClient::FlagNews(n) => {
+                if let Some(e) = wire::news_event(&n, |id| self.anyone(id, game)) {
+                    game.world.outside(|w| w.events.push(e));
+                }
+            }
+            ToClient::Points { id, points } => {
+                if let Some(here) = self.anyone(id, game) {
+                    game.world.players[here as usize].points = points;
+                }
+            }
+            ToClient::Warp { to, reset } => {
+                let me = game.me;
+                game.world.outside(|w| match to {
+                    Some((x, y)) => w.warp_to_tile(me, x.into(), y.into(), reset),
+                    None => w.send_to_start(me, reset),
+                });
+            }
+            ToClient::Round(r) => game.mode.show(&wire::view(&r)),
+            ToClient::Says(s) => game.mode_out.push(wire::mode_out(s)),
             ToClient::Chat { kind, from, text } => {
                 let sender = self
                     .here(from)
@@ -247,20 +336,27 @@ impl Session {
     }
 
     /// Tell the server about us (after the game's ticks).
-    pub fn after_ticks(&mut self, game: &Game, now: u32) {
+    pub fn after_ticks(&mut self, game: &mut Game, now: u32) {
         if now.wrapping_sub(self.next_sync) as i32 >= 0 {
             self.send(false, &ToServer::SyncAsk(now));
             self.asked += 1;
             let (few, soon) = FIRST_SYNCS;
             self.next_sync = now.wrapping_add(if self.asked < few { soon } else { SYNC });
         }
-        let f = flying(game);
+        let f = wire::flying(game.player());
         if f != self.flying {
             self.flying = f;
-            self.last_position = None;
+            self.teller.again();
             self.send(true, &ToServer::Flying(f));
         }
-        self.tell_position(game, now);
+        self.tell_done(game, now);
+        self.tell_ride(game);
+        if let Some(time) = self.clock.server_tick(now) {
+            let wait = wire::position_wait(&game.cfg);
+            if let Some(at) = self.teller.tell(game.player(), time, wait) {
+                self.send(at.flash, &ToServer::Position(at));
+            }
+        }
         if now.wrapping_sub(self.logged) >= 1000 {
             self.logged = now;
             crate::freeze_log::event(format_args!(
@@ -272,48 +368,58 @@ impl Session {
         }
     }
 
-    fn tell_position(&mut self, game: &Game, now: u32) {
-        let p = game.player();
-        // A new flash: we appeared or warped this frame.
-        let flash = p.flash_ticks > self.last_flash;
-        self.last_flash = p.flash_ticks;
-        if !p.in_game || p.is_dead() || p.spectating {
-            return;
-        }
-        let Some(mut time) = self.clock.server_tick(now) else {
-            return;
-        };
-        if let Some(last) = self.last_position {
-            let wait = game
-                .cfg
-                .number("Misc", "SendPositionDelay")
-                .map_or(FASTEST, |n| n.clamp(i64::from(FASTEST), 100) as u32);
-            let since = time.wrapping_sub(last) as i32;
-            if !flash && since < wait as i32 {
-                return;
+    /// What our ship did in these ticks.
+    fn tell_done(&mut self, game: &mut Game, now: u32) {
+        let tick = game.world.tick;
+        let clock = self.clock.server_tick(now);
+        for d in std::mem::take(&mut game.world.sent) {
+            match d {
+                Done::Shot(s) => {
+                    let shot = clock.and_then(|t| wire::shot(&s, tick, t));
+                    if let Some(shot) = shot {
+                        self.send(wire::is_mine(&shot), &ToServer::Shot(shot));
+                    }
+                }
+                Done::Died {
+                    killer, tick: at, ..
+                } => {
+                    let time = clock.unwrap_or(0).wrapping_sub(tick.wrapping_sub(at));
+                    let killer = self.server_id(killer, game).unwrap_or(self.welcome.id);
+                    let death = wire::death(game.player(), killer, time);
+                    self.teller.again();
+                    self.send(true, &ToServer::Died(death));
+                }
+                Done::Picked { px, py } => {
+                    let (x, y) = (px as i32, py as i32);
+                    self.send(true, &ToServer::Picked { x, y });
+                }
+                Done::Brick { .. } => {
+                    let s = game.ship();
+                    let m = ToServer::Brick {
+                        x: (s.x / UNITS_PER_PIXEL) as i16,
+                        y: (s.y / UNITS_PER_PIXEL) as i16,
+                        direction: s.direction() as u8,
+                    };
+                    self.send(true, &m);
+                }
+                Done::DropRider { player } => {
+                    if let Some(id) = self.server_id(player, game) {
+                        self.send(true, &ToServer::DropRider(id));
+                    }
+                }
+                // Only a beacon says these.
+                Done::Bricks { .. } | Done::Warp { .. } | Done::ToStart { .. } => {}
             }
-            // Always newer than the last one (nullspace).
-            if since <= 0 {
-                time = last.wrapping_add(1);
-            }
         }
-        // The first position of a ship is an arrival for the others.
-        let flash = flash || self.last_position.is_none();
-        self.last_position = Some(time);
-        let s = &p.ship;
-        let at = Position {
-            time,
-            x: (s.x / UNITS_PER_PIXEL) as i16,
-            y: (s.y / UNITS_PER_PIXEL) as i16,
-            vx: s.vx.clamp(-32_768, 32_767) as i16,
-            vy: s.vy.clamp(-32_768, 32_767) as i16,
-            direction: s.direction() as u8,
-            status: s.status,
-            flash,
-            energy: s.energy_points().min(65_535) as u16,
-            bounty: s.bounty,
-        };
-        self.send(flash, &ToServer::Position(at));
+    }
+
+    fn tell_ride(&mut self, game: &Game) {
+        let carrier = game.player().attached_to;
+        let carrier = carrier.and_then(|c| self.server_id(c, game));
+        if carrier != self.rides {
+            self.rides = carrier;
+            self.send(true, &ToServer::Ride(carrier));
+        }
     }
 
     /// A chat line we typed goes to the others. `selected`: the player
@@ -362,8 +468,9 @@ impl Session {
 mod tests {
     use super::*;
     use net::memory::Net;
-    use net::msg::{Who, PROTOCOL};
+    use net::msg::{Position, Who, PROTOCOL};
     use server::room::Room;
+    use sim::settings::ShipKind;
     use sim::ship::Input;
 
     struct Pilot {
@@ -383,9 +490,14 @@ mod tests {
 
     impl Lan {
         fn new(delay: u32, loss: u32, jitter: u32) -> Lan {
+            Lan::zone("svs", delay, loss, jitter)
+        }
+
+        fn zone(zone: &str, delay: u32, loss: u32, jitter: u32) -> Lan {
+            let host = crate::lan::host::Host::new(zone).unwrap();
             let net = Net::new(7, delay, loss, jitter);
-            let config = crate::lan::config("svs", 0).unwrap();
-            let room = Room::new(config, Box::new(net.acceptor()));
+            let config = crate::lan::config(zone, 0).unwrap();
+            let room = Room::new(config, Box::new(net.acceptor()), Box::new(host));
             Lan {
                 net,
                 room,
@@ -430,7 +542,7 @@ mod tests {
                 let now = p.clock.wrapping_add(self.now);
                 assert_eq!(p.session.poll(&mut p.game, &mut p.chat, now), None);
                 p.game.run_tick(keys.get(i).copied().unwrap_or(Input::NONE));
-                p.session.after_ticks(&p.game, now);
+                p.session.after_ticks(&mut p.game, now);
             }
         }
 
@@ -603,18 +715,17 @@ mod tests {
     }
 
     #[test]
-    fn a_lan_game_starts_bare() {
+    fn a_lan_game_makes_nothing_shared_itself() {
         let g = Game::lan("svs", ShipKind::Lancaster, 3, "Zed").unwrap();
         assert_eq!(g.world.players.len(), 1);
         assert_eq!((g.kind(), g.player().frequency), (ShipKind::Lancaster, 3));
-        assert!(g.world.flags_off && g.bots.lineup.bots.is_empty());
+        assert!(g.bots.lineup.bots.is_empty());
         assert!(g.lan);
         let mut g = g;
         for _ in 0..2000 {
             g.run_tick(Input::NONE);
-            assert_eq!(g.world.map.doors_closed, 0, "the same doors for all");
         }
-        assert!(g.world.greens.list.is_empty());
+        assert!(g.world.greens.list.is_empty() && g.world.flag_game.flags.is_empty());
         assert!(Game::lan("nowhere", ShipKind::Warbird, 0, "Zed").is_err());
         assert!(Game::lan("trench", ShipKind::Warbird, 0, "Zed").is_ok());
     }

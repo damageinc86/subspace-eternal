@@ -1983,10 +1983,6 @@ async fn main() {
             ed.targets.before_frame(&mut game);
         }
         // The LAN beacon we're in: what the others did, then what we did.
-        if game.lan {
-            // Riding on others needs the server's say (a later stage).
-            pressed.attach = None;
-        }
         let now = lan.now();
         let over = match &mut lan.session {
             Some(s) => s.poll(&mut game, &mut chat, now),
@@ -2002,7 +1998,7 @@ async fn main() {
             chat.me = None;
             screen = Screen::Hangar(Box::new(hangar::Hangar::new(&art, game.kind(), true)));
         } else if let Some(s) = &mut lan.session {
-            s.after_ticks(&game, now);
+            s.after_ticks(&mut game, now);
         }
         // A region's auto-warp to another arena of this zone: go there, as
         // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
@@ -3428,7 +3424,7 @@ fn kill_messages(game: &Game, chat: &mut chat::Chat) {
         if id == game.me {
             "You".to_owned()
         } else {
-            game.bots.name_of(id).unwrap_or("Someone").to_owned()
+            game.player_name(id)
         }
     };
     for e in &game.events {

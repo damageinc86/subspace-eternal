@@ -6,8 +6,10 @@
 //! passes on what was chosen.
 
 pub mod dialog;
+pub mod host;
 pub mod profile;
 pub mod session;
+mod wire;
 
 use crate::freeze_log::event;
 use crate::hangar::panels::{Lists, Row};
@@ -21,7 +23,7 @@ use net::quic::Target;
 use profile::Profile;
 use server::Beacon;
 use session::{Session, Welcome};
-use sim::settings::{ArenaSettings, ShipKind};
+use sim::settings::ShipKind;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -44,7 +46,6 @@ fn random() -> u64 {
 pub fn config(zone: &str, host_secret: u128) -> Result<server::Config, String> {
     let lib = Library::builtin();
     let c = crate::zonecrate::parse(lib.crates.get(zone).ok_or("There is no such zone.")?)?;
-    let arena = ArenaSettings::from_cfg(&sim::cfg::Cfg::parse(&lib.ships[&c.ships]));
     Ok(server::Config {
         zone: zone.to_owned(),
         zone_name: BUILT_IN
@@ -53,8 +54,6 @@ pub fn config(zone: &str, host_secret: u128) -> Result<server::Config, String> {
             .map_or(c.name.clone(), |(_, n)| (*n).to_owned()),
         version: VERSION.to_owned(),
         host_secret,
-        teams: arena.desired_teams,
-        max_per_team: arena.flags.max_per_team.max(0) as usize,
     })
 }
 
@@ -507,7 +506,11 @@ impl Lan {
             None => Identity::load_or_make(&self.dir)?,
         };
         let zone_name = config.zone_name.clone();
-        let beacon = Beacon::start(config, &identity)?;
+        let zone = key.to_owned();
+        let beacon = Beacon::start(config, &identity, move || {
+            // Built-in zones are always sound (a test makes them all).
+            Box::new(host::Host::new(&zone).expect("a built-in zone"))
+        })?;
         event(format_args!(
             "lan: beacon \"{zone_name}\" ({key}) deployed on port {}, address {}, server {}",
             beacon.port(),
@@ -703,7 +706,7 @@ mod tests {
         for (key, name) in BUILT_IN {
             let c = config(key, 5).unwrap();
             assert_eq!((c.zone.as_str(), c.zone_name.as_str()), (key, name));
-            assert!(c.teams >= 1);
+            assert!(host::Host::new(key).is_ok());
         }
         assert!(config("nowhere", 5).is_err());
     }
@@ -906,7 +909,7 @@ mod tests {
                 let s = host.session.as_mut().unwrap();
                 assert_eq!(s.poll(&mut game, &mut chat, now), None);
                 game.run_tick(sim::ship::Input::NONE);
-                s.after_ticks(&game, now);
+                s.after_ticks(&mut game, now);
                 if let Some(r) = b.poll_joining() {
                     break r;
                 }

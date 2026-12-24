@@ -1,0 +1,545 @@
+//! The game a beacon runs: a whole arena without a screen. People fly their
+//! own ships on their own computers; here are the bots and all that belongs
+//! to nobody: flags, greens, doors, bricks, the game mode, who rides on whom.
+//!
+//! A player's id here is his number in the world. After each tick,
+//! [`Host::tick`] compares the arena with what everybody was told last and
+//! tells the difference.
+
+use super::wire::{self, Teller};
+use crate::game::Game;
+use bots::brain::Reply;
+use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
+use modes::turf::View;
+use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
+use server::arena::{Arena, Out, To};
+use sim::flaggame::FlagState;
+use sim::remote::Sent;
+
+struct Person {
+    id: u16,
+    name: String,
+    host: bool,
+    /// Whom he rides on, as far as he knows.
+    rides: Option<u16>,
+}
+
+struct Bot {
+    id: u16,
+    name: String,
+    flying: Flying,
+    teller: Teller,
+    at: Option<Position>,
+}
+
+/// A green everybody knows of: place, prize, and the tick it goes.
+type Known = (i64, i64, i32, u32);
+
+pub struct Host {
+    game: Game,
+    people: Vec<Person>,
+    bots: Vec<Bot>,
+    out: Vec<Out>,
+    /// Ticks between the bots' positions.
+    wait: u32,
+    // What everybody was told last.
+    rides: Vec<Option<u16>>,
+    points: Vec<i64>,
+    greens: Vec<Known>,
+    flags: Vec<FlagState>,
+    doors: Option<u8>,
+    round: Option<View>,
+}
+
+impl Host {
+    /// Built-in zone `zone`, as it was made.
+    pub fn new(zone: &str) -> Result<Host, String> {
+        let game = Game::host(zone)?;
+        Ok(Host {
+            wait: wire::position_wait(&game.cfg),
+            game,
+            people: Vec::new(),
+            bots: Vec::new(),
+            out: Vec::new(),
+            rides: Vec::new(),
+            points: Vec::new(),
+            greens: Vec::new(),
+            flags: Vec::new(),
+            doors: None,
+            round: None,
+        })
+    }
+
+    fn say(&mut self, to: To, reliable: bool, message: ToClient) {
+        self.out.push(Out {
+            to,
+            reliable,
+            message,
+        });
+    }
+
+    fn all(&mut self, message: ToClient) {
+        self.say(To::All, true, message);
+    }
+
+    /// Whether `id` is somebody in the arena.
+    fn here(&self, id: u16) -> bool {
+        (self.game.world.players.get(id as usize)).is_some_and(|p| !p.left)
+    }
+
+    /// Bots that came, went, or changed ship or team.
+    fn tell_bots(&mut self) {
+        let game = &self.game;
+        let now: Vec<(u16, String, Flying)> = (game.world.players.iter())
+            .filter(|p| !p.left && p.remote.is_none())
+            .map(|p| (p.id, game.player_name(p.id), wire::flying(p)))
+            .collect();
+        let same = |b: &Bot| now.iter().any(|n| n.0 == b.id && n.1 == b.name);
+        let mut gone = Vec::new();
+        self.bots.retain(|b| {
+            let stays = same(b);
+            if !stays {
+                gone.push(b.id);
+            }
+            stays
+        });
+        for id in gone {
+            self.all(ToClient::Left { id });
+        }
+        for (id, name, flying) in now {
+            match self.bots.iter_mut().find(|b| b.id == id) {
+                Some(b) if b.flying == flying => {}
+                Some(b) => {
+                    b.flying = flying;
+                    b.at = None;
+                    b.teller.again();
+                    self.all(ToClient::Flying { id, flying });
+                }
+                None => {
+                    self.bots.push(Bot {
+                        id,
+                        name: name.clone(),
+                        flying,
+                        teller: Teller::default(),
+                        at: None,
+                    });
+                    self.all(ToClient::Entered {
+                        id,
+                        name,
+                        flying,
+                        already: true,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Shots and deaths of bots, bricks, and where the mode wants people.
+    fn tell_sent(&mut self, now: u32) {
+        let tick = self.game.world.tick;
+        for s in std::mem::take(&mut self.game.world.sent) {
+            match s {
+                Sent::Shot(s) => {
+                    if let Some(shot) = wire::shot(&s, tick, now) {
+                        let id = s.player;
+                        self.say(To::All, wire::is_mine(&shot), ToClient::Shot { id, shot });
+                    }
+                }
+                Sent::Died {
+                    player,
+                    killer,
+                    tick: at,
+                } => {
+                    let time = now.wrapping_sub(tick.wrapping_sub(at));
+                    let p = &self.game.world.players[player as usize];
+                    let death = wire::death(p, killer, time);
+                    if let Some(b) = self.bots.iter_mut().find(|b| b.id == player) {
+                        b.teller.again();
+                        b.at = None;
+                    }
+                    self.all(ToClient::Killed { id: player, death });
+                }
+                Sent::Bricks {
+                    player,
+                    frequency,
+                    ticks,
+                    tiles,
+                } => self.all(ToClient::Bricks {
+                    id: player,
+                    freq: frequency,
+                    ticks,
+                    tiles: tiles.iter().map(|t| (t.0 as u16, t.1 as u16)).collect(),
+                }),
+                Sent::Warp {
+                    player,
+                    x,
+                    y,
+                    reset,
+                } => {
+                    let spot = (x.clamp(0, 1023) as u16, y.clamp(0, 1023) as u16);
+                    let to = Some(spot);
+                    self.say(To::One(player), true, ToClient::Warp { to, reset });
+                }
+                Sent::ToStart { player, reset } => {
+                    let m = ToClient::Warp { to: None, reset };
+                    self.say(To::One(player), true, m);
+                }
+                // Only players' computers say these.
+                Sent::Picked { .. } | Sent::Brick { .. } | Sent::DropRider { .. } => {}
+            }
+        }
+    }
+
+    fn tell_rides(&mut self) {
+        let n = self.game.world.players.len();
+        self.rides.resize(n, None);
+        for i in 0..n {
+            let id = i as u16;
+            let carrier = self.game.world.players[i].attached_to;
+            if self.rides[i] != carrier {
+                self.rides[i] = carrier;
+                self.say(To::Others(id), true, ToClient::Ride { id, carrier });
+            }
+        }
+        for k in 0..self.people.len() {
+            let (id, knows) = (self.people[k].id, self.people[k].rides);
+            let carrier = self.game.world.players[id as usize].attached_to;
+            if knows == carrier {
+                continue;
+            }
+            self.people[k].rides = carrier;
+            // When his carrier or he himself died or left, he knows.
+            let up = |id: u16| {
+                let p = &self.game.world.players[id as usize];
+                p.in_game && !p.is_dead() && !p.left
+            };
+            if carrier.is_none() && !(up(id) && knows.is_some_and(up)) {
+                continue;
+            }
+            self.say(To::One(id), true, ToClient::Ride { id, carrier });
+        }
+    }
+
+    fn tell_positions(&mut self, now: u32) {
+        for b in &mut self.bots {
+            let p = &self.game.world.players[b.id as usize];
+            if let Some(at) = b.teller.tell(p, now, self.wait) {
+                b.at = Some(at);
+                self.out.push(Out {
+                    to: To::All,
+                    reliable: at.flash,
+                    message: ToClient::Position { id: b.id, at },
+                });
+            }
+        }
+    }
+
+    fn tell_greens(&mut self) {
+        let w = &self.game.world;
+        let tick = w.tick;
+        let now: Vec<Known> = (w.greens.list.iter())
+            .map(|g| {
+                let goes = tick.wrapping_add(g.remaining_ticks);
+                (g.px, g.py, g.prize_id, goes)
+            })
+            .collect();
+        if now == self.greens {
+            return;
+        }
+        // Greens only join at the end or drop out: both lists are in order.
+        let mut new = now.iter().peekable();
+        let mut gone = Vec::new();
+        for g in &self.greens {
+            if new.peek() == Some(&g) {
+                new.next();
+            } else if (g.3.wrapping_sub(tick) as i32) > 0 {
+                gone.push((g.0, g.1));
+            }
+        }
+        let new: Vec<Known> = new.copied().collect();
+        for (x, y) in gone {
+            self.all(ToClient::GreenGone {
+                x: x as i32,
+                y: y as i32,
+            });
+        }
+        for m in greens(&new, tick) {
+            self.all(m);
+        }
+        self.greens = now;
+    }
+
+    fn tell_flags_and_mode(&mut self) {
+        let w = &self.game.world;
+        if self.doors != Some(w.map.doors_closed) {
+            self.doors = Some(w.map.doors_closed);
+            let m = ToClient::Doors(w.map.doors_closed);
+            self.all(m);
+        }
+        if self.game.world.flag_game.flags != self.flags {
+            self.flags = self.game.world.flag_game.flags.clone();
+            let m = ToClient::Flags(self.flags.iter().map(wire::flag).collect());
+            self.all(m);
+        }
+        for e in std::mem::take(&mut self.game.events) {
+            if let Some(n) = wire::news(&e) {
+                self.all(ToClient::FlagNews(n));
+            }
+        }
+        self.points.resize(self.game.world.players.len(), 0);
+        for i in 0..self.points.len() {
+            let points = self.game.world.players[i].points;
+            if self.points[i] != points {
+                self.points[i] = points;
+                let id = i as u16;
+                self.all(ToClient::Points { id, points });
+            }
+        }
+        let view = self.game.mode.view();
+        if view != self.round {
+            self.round = view;
+            if let Some(v) = view {
+                self.all(ToClient::Round(wire::round(&v)));
+            }
+        }
+        for o in std::mem::take(&mut self.game.mode_out) {
+            if let Some(s) = wire::said(&o) {
+                self.all(ToClient::Says(s));
+            }
+        }
+    }
+
+    fn tell_bot_chat(&mut self) {
+        for (freq, from, text) in std::mem::take(&mut self.game.bots.warzone_chat) {
+            for i in 0..self.people.len() {
+                let id = self.people[i].id;
+                if self.game.world.players[id as usize].frequency == freq {
+                    let m = ToClient::Chat {
+                        kind: ChatKind::Team,
+                        from,
+                        text: text.clone(),
+                    };
+                    self.say(To::One(id), true, m);
+                }
+            }
+        }
+    }
+
+    /// Bots hear what people say, and answer commands (`!behavior`). The
+    /// host is their operator, as he is alone.
+    fn bots_hear(&mut self, id: u16, kind: ChatKind, to: u16, text: &str) {
+        let Some(p) = self.people.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let (kind, to) = match kind {
+            ChatKind::Public => (ChatType::Public, None),
+            ChatKind::Team => (ChatType::Team, None),
+            ChatKind::Private if self.bots.iter().any(|b| b.id == to) => {
+                (ChatType::Private, Some(to))
+            }
+            _ => return,
+        };
+        let level = if p.host {
+            OPERATOR_LEVEL
+        } else {
+            DEFAULT_SECURITY_LEVEL
+        };
+        let game = &mut self.game;
+        let answers = (game.bots).hear(&game.world, Some(id), &p.name, level, kind, to, text);
+        for (from, answer) in answers {
+            let (to, kind, text) = match answer {
+                Reply::Public(text) => (To::All, ChatKind::Public, text),
+                Reply::Private { to, text } => {
+                    let who = (self.people.iter()).find(|p| p.name.eq_ignore_ascii_case(&to));
+                    let Some(p) = who else { continue };
+                    (To::One(p.id), ChatKind::Private, text)
+                }
+            };
+            let text = net::msg::cut(&text, net::msg::MAX_TEXT).to_owned();
+            self.say(to, true, ToClient::Chat { kind, from, text });
+        }
+    }
+}
+
+/// Greens as messages, not too many in one.
+fn greens(list: &[Known], tick: u32) -> Vec<ToClient> {
+    let green = |&(x, y, prize, goes): &Known| net::msg::Green {
+        x: x as i32,
+        y: y as i32,
+        prize: prize.clamp(-128, 127) as i8,
+        ticks: goes.wrapping_sub(tick),
+    };
+    list.chunks(MOST)
+        .map(|c| ToClient::Greens(c.iter().map(green).collect()))
+        .collect()
+}
+
+impl Arena for Host {
+    fn enter(&mut self, name: &str, ship: u8, host: bool) -> (u16, Flying) {
+        let w = &mut self.game.world;
+        let freq = w.entry_frequency(u16::MAX);
+        let id = w.add_remote(wire::kind(ship), freq);
+        let flying = wire::flying(&w.players[id as usize]);
+        self.game.names.retain(|n| n.0 != id);
+        self.game.names.push((id, name.to_owned()));
+        // He takes the place of somebody who left: nothing told of him yet.
+        self.rides.resize(self.game.world.players.len(), None);
+        self.points.resize(self.game.world.players.len(), 0);
+        self.rides[id as usize] = None;
+        self.points[id as usize] = 0;
+        if host {
+            self.game.bots.owner = name.to_owned();
+        }
+        self.people.push(Person {
+            id,
+            name: name.to_owned(),
+            host,
+            rides: None,
+        });
+        (id, flying)
+    }
+
+    fn leave(&mut self, id: u16) {
+        self.people.retain(|p| p.id != id);
+        self.game.names.retain(|n| n.0 != id);
+        self.game.world.outside(|w| w.remove_player(id));
+        if let Some(r) = self.rides.get_mut(id as usize) {
+            *r = None;
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.bots.iter().map(|b| b.name.clone()).collect()
+    }
+
+    fn show(&mut self, id: u16) -> Vec<ToClient> {
+        let mut all = Vec::new();
+        for b in &self.bots {
+            all.push(ToClient::Entered {
+                id: b.id,
+                name: b.name.clone(),
+                flying: b.flying,
+                already: true,
+            });
+            if let Some(at) = b.at {
+                all.push(ToClient::Position { id: b.id, at });
+            }
+        }
+        all.extend(self.doors.map(ToClient::Doors));
+        let w = &self.game.world;
+        all.extend(greens(&self.greens, w.tick));
+        // Bricks laid together go together.
+        for bricks in (w.map.bricks)
+            .chunk_by(|a, b| (a.frequency, a.remaining_ticks) == (b.frequency, b.remaining_ticks))
+        {
+            all.push(ToClient::Bricks {
+                // Laid before his time: nobody's.
+                id: u16::MAX,
+                freq: bricks[0].frequency,
+                ticks: bricks[0].remaining_ticks,
+                tiles: bricks.iter().map(|b| (b.x as u16, b.y as u16)).collect(),
+            });
+        }
+        for (i, &carrier) in self.rides.iter().enumerate() {
+            if carrier.is_some() {
+                let id = i as u16;
+                all.push(ToClient::Ride { id, carrier });
+            }
+        }
+        all.push(ToClient::Flags(self.flags.iter().map(wire::flag).collect()));
+        for (i, &points) in self.points.iter().enumerate() {
+            let i = i as u16;
+            if points != 0 && i != id && self.here(i) {
+                all.push(ToClient::Points { id: i, points });
+            }
+        }
+        all.extend(self.round.map(|v| ToClient::Round(wire::round(&v))));
+        all
+    }
+
+    fn hear(&mut self, id: u16, m: &ToServer, now: u32) -> bool {
+        let w = &mut self.game.world;
+        let up = {
+            let p = &w.players[id as usize];
+            p.in_game && !p.is_dead() && !p.spectating
+        };
+        match m {
+            ToServer::Position(at) => {
+                let age = wire::age(now, at.time);
+                w.outside(|w| w.move_remote(id, &wire::state(at), age));
+            }
+            ToServer::Flying(f) => {
+                if !w.allows_ship(wire::kind(f.ship)) {
+                    return false;
+                }
+                w.outside(|w| w.set_remote(id, wire::kind(f.ship), f.freq, f.spectating));
+            }
+            ToServer::Shot(shot) => {
+                let Some(s) = wire::sim_shot(id, shot) else {
+                    return false;
+                };
+                w.outside(|w| w.fire_remote(&s, wire::age(now, shot.time)));
+                let mine = wire::is_mine(shot);
+                self.say(To::Others(id), mine, ToClient::Shot { id, shot: *shot });
+            }
+            ToServer::Died(d) => {
+                if w.players[id as usize].is_dead() {
+                    return false;
+                }
+                let mut death = *d;
+                if (w.players.get(d.killer as usize)).is_none_or(|k| k.left) {
+                    death.killer = id;
+                }
+                w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death)));
+                self.say(To::Others(id), true, ToClient::Killed { id, death });
+            }
+            ToServer::Picked { x, y } => {
+                let at = (i64::from(*x), i64::from(*y));
+                let list = &mut w.greens.list;
+                if let Some(i) = list.iter().position(|g| (g.px, g.py) == at) {
+                    list.remove(i);
+                }
+            }
+            ToServer::Brick { x, y, direction } => {
+                let map = 0..1024 * 16;
+                if up && map.contains(x) && map.contains(y) {
+                    w.outside(|w| w.brick_for(id, (*x).into(), (*y).into(), *direction));
+                }
+            }
+            ToServer::Ride(carrier) => {
+                if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
+                    p.rides = *carrier;
+                }
+                if carrier.is_none_or(|c| up && w.may_ride(id, c)) {
+                    w.outside(|w| w.ride(id, *carrier));
+                }
+            }
+            ToServer::DropRider(rider) => {
+                let his = (w.players.get(*rider as usize))
+                    .is_some_and(|p| !p.left && p.attached_to == Some(id));
+                if his {
+                    w.outside(|w| w.drop_rider(*rider));
+                }
+            }
+            ToServer::Chat { kind, to, text } => self.bots_hear(id, *kind, *to, text),
+            ToServer::Hello { .. } | ToServer::SyncAsk(_) => {}
+        }
+        true
+    }
+
+    fn tick(&mut self, now: u32) {
+        let people: Vec<u16> = self.people.iter().map(|p| p.id).collect();
+        self.game.host_tick(&people);
+        self.tell_bots();
+        self.tell_sent(now);
+        self.tell_rides();
+        self.tell_positions(now);
+        self.tell_greens();
+        self.tell_flags_and_mode();
+        self.tell_bot_chat();
+    }
+
+    fn take_out(&mut self) -> Vec<Out> {
+        std::mem::take(&mut self.out)
+    }
+}
