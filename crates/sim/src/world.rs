@@ -3,7 +3,7 @@
 //!
 //! Firing and damage rules from plushmonkey's nullspace (C++, MIT licence,
 //! `ShipController.cpp`; see `THIRD_PARTY_NOTICES.md`), written for
-//! Subspace Reborn on 2026-11-28 and cross-checked against nullspace-rs
+//! Subspace Eternal on 2026-11-28 and cross-checked against nullspace-rs
 //! `ship_controller.rs` (`fire_weapons`, `apply_damage`; no licence: read
 //! for the rules only). Ours: integer-only, every player handled the same
 //! way (the reference clients only control their own ship), no network or

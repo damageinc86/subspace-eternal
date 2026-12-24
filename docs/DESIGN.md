@@ -1,6 +1,8 @@
-# Subspace Reborn — Design Document
+# Subspace Eternal — Design Document
 
-Working title: **Subspace Reborn**. A ground-up re-programming of the classic
+Name: **Subspace Eternal** (owner, 2026-12-24: the name for everything in this
+repository, the program `subspace-eternal.exe` included; "Subspace Reborn" was
+the working title). A ground-up re-programming of the classic
 SubSpace / Continuum, with original physics kept identical, modern networking,
 and zero-knowledge setup for players who want to host their own zone.
 
@@ -439,7 +441,7 @@ applied that needs checking before bombs are built.
   speeds, wrapped numbers) were legacy workarounds.
 - **No more "off switches" by strange values.** In the old ecosystem zones
   turned features off with tricks (a zero, negative or wrapped value). In
-  Subspace Reborn the game-mode editor (Milestone 6) has explicit
+  Subspace Eternal the game-mode editor (Milestone 6) has explicit
   parameters, e.g. "bombs allowed" yes/no, and the game itself enforces
   them on ships and behaviour. Legacy files are still read faithfully, but
   new features are never designed around those tricks.

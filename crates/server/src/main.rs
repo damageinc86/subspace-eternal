@@ -4,7 +4,7 @@
 
 fn main() {
     println!(
-        "Subspace Reborn server {} - not playable yet (Milestone 3).",
+        "Subspace Eternal server {} - not playable yet (Milestone 3).",
         env!("CARGO_PKG_VERSION")
     );
 }

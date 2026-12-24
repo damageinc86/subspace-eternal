@@ -368,7 +368,7 @@ impl Lan {
                 "No other computer has looked for beacons yet. If a friend has Local VS.",
                 "open and sees nothing: open the Start menu, type \"Allow an app through",
                 "Windows Firewall\", press Change settings, and tick both boxes beside",
-                "subspace-reborn.",
+                "subspace-eternal.",
             ]
         } else {
             &[]

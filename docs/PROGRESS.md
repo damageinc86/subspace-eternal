@@ -1754,3 +1754,7 @@ join in ten while somebody flies inside. The joiner now passes over them
 later stages: **a datagram may arrive before any reliable message sent earlier.**
 
 Next: the rest of the owner's test list, then the plan for stage 2.
+
+Renamed (owner, 2026-12-24): the programs are `subspace-eternal`,
+`subspace-eternal-server` and `subspace-eternal-directory`, and the window says
+"Subspace Eternal". Older entries keep the old names.

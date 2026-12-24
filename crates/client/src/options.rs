@@ -927,7 +927,7 @@ impl Options {
 
     pub fn to_text(&self) -> String {
         let mut t = String::from(
-            "; Subspace Reborn settings, saved by the game (Options, Settings, Ctrl+S).\n",
+            "; Subspace Eternal settings, saved by the game (Options, Settings, Ctrl+S).\n",
         );
         let mut section = |name: &str, lines: Vec<(String, String)>| {
             t += &format!("\n[{name}]\n");

@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "subspace-reborn"
+name = "subspace-eternal"
 path = "src/main.rs"
 
 [dependencies]

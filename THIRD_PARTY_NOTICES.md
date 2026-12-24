@@ -1,6 +1,6 @@
 # Third-party notices
 
-Subspace Reborn as a whole is under the GNU AGPL, version 3 or later (`LICENSE`). These parts come
+Subspace Eternal as a whole is under the GNU AGPL, version 3 or later (`LICENSE`). These parts come
 from other projects, whose licences require the notices below.
 
 ## nullspace (C++) by plushmonkey — MIT licence

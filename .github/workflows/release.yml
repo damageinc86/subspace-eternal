@@ -49,7 +49,7 @@ jobs:
         run: |
           dir="subspace-eternal-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir "$dir"
-          for b in subspace-reborn subspace-server subspace-directory; do
+          for b in subspace-eternal subspace-eternal-server subspace-eternal-directory; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
           done
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"
@@ -62,10 +62,10 @@ jobs:
         with:
           files: subspace-eternal-*.zip
           body: |
-            Test build for Windows. Download the zip, unzip it, and run `subspace-reborn`.
+            Test build for Windows. Download the zip, unzip it, and run `subspace-eternal`.
             Arrow keys fly, Shift is the afterburner, Esc then 1-9 changes ship, and typing chats.
             Put a `graphics` folder next to the program to use a ship pack, or a `sound` folder for your own sounds.
 
             - **Windows:** if "Windows protected your PC" appears, click **More info**, then **Run anyway**.
 
-            `subspace-server` and `subspace-directory` are placeholders for later milestones.
+            `subspace-eternal-server` and `subspace-eternal-directory` are placeholders for later milestones.

@@ -49,7 +49,7 @@ All doors stay open.
 ## If the second computer can't get in
 
 On the host: Start menu, type **Allow an app through Windows Firewall**, open
-it, press **Change settings**, find **subspace-reborn**, tick both **Private**
+it, press **Change settings**, find **subspace-eternal**, tick both **Private**
 and **Public** beside it, press OK, and try again.
 
 ## Send back

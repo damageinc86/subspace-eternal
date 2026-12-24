@@ -210,7 +210,7 @@ ever mentioned as a possibility, not asked for.
   Windows and Linux.
 - Version **0.0.1**. The test download is
   `subspace-eternal-v0.0.1-windows-x86_64`; the program inside is
-  `subspace-reborn.exe`.
+  `subspace-eternal.exe`.
 - **Paused, all merged:**
   - Warzone Flagging bots: `docs/WARZONE-BOTS.md` ("When we come back to
     these bots" says where to start), measured with
@@ -261,7 +261,7 @@ ever mentioned as a possibility, not asked for.
 ## Checking screens yourself
 
 Build with `cargo build -p client`, then run
-`xvfb-run -a ./subspace-reborn` in `target/debug` with
+`xvfb-run -a ./subspace-eternal` in `target/debug` with
 `SSR_SCREENSHOT=/path.png,<frames>` and developer options:
 
 - `SSR_SHIP=1`, `SSR_ZONE=n`, `SSR_MENU=arenas`, `SSR_HANGAR_BAR=1`

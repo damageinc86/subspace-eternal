@@ -2,7 +2,7 @@
 //! bursts and thors.
 //!
 //! Rules from plushmonkey's nullspace (C++, MIT licence, `WeaponManager.cpp`;
-//! see `THIRD_PARTY_NOTICES.md`), written for Subspace Reborn on 2026-11-28
+//! see `THIRD_PARTY_NOTICES.md`), written for Subspace Eternal on 2026-11-28
 //! in the original integer units and cross-checked against nullspace-rs
 //! (`weapon.rs`, `simulation/weapon_simulation.rs`; no licence: read for the
 //! rules only). Ours: integer-only (the references rotate multifire

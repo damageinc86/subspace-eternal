@@ -4,7 +4,7 @@
 
 fn main() {
     println!(
-        "Subspace Reborn directory {} - not implemented yet (Milestone 7).",
+        "Subspace Eternal directory {} - not implemented yet (Milestone 7).",
         env!("CARGO_PKG_VERSION")
     );
 }

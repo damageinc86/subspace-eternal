@@ -1,4 +1,4 @@
-//! Subspace Reborn game client.
+//! Subspace Eternal game client.
 //!
 //! Fly one ship on the SVS map, locally. Arrow keys fly, Shift is the
 //! afterburner; Esc then 1-9 (or click -= Ships =-) changes ship; type to
@@ -86,7 +86,7 @@ fn window_conf() -> Conf {
         })
         .unwrap_or((saved.resolution.0 as i32, saved.resolution.1 as i32));
     let mut conf = Conf {
-        window_title: "Subspace Reborn".to_owned(),
+        window_title: "Subspace Eternal".to_owned(),
         window_width: w,
         window_height: h,
         window_resizable: true,

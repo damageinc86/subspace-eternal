@@ -1,4 +1,4 @@
-# Subspace Reborn — instructions for Claude
+# Subspace Eternal — instructions for Claude
 
 Read `docs/DESIGN.md` first: it records every decision made with the project
 owner (damageinc86). Keep it up to date when decisions change.
