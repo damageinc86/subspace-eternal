@@ -1790,7 +1790,15 @@ could stop a beacon; after a stall old shots arrived in a heap; bricks could
 be missing on one computer. Greens and bricks now carry the server's time when
 they end, and what depends on the clock waits until it is read. The beacon
 weakens shots to what the ship can have. Put off: L16 in the leftovers.
-Asked: Q17 (kill points).
+Asked about kill points.
 
 Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 3 (own crates and
 the exact copy of the host's files).
+
+## 2026-12-24 — Kill points
+
+The owner said yes: killing somebody scores as in Continuum, alone and in LAN
+games. After ASSS's `points_kill.c`; details in `docs/DESIGN.md`, "Kill points".
+`tests/unchanged.rs` leaves points out of its fingerprint now; with that, its old
+number still holds, so nothing else changed. Asked: Q17 (bounty for kills) and
+Q18 (wins and losses).

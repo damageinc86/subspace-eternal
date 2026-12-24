@@ -86,10 +86,14 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q17. Kill points and flaggers on the radar.** Killing somebody gives no
-  points yet, and `Flag:FlaggerOnRadar` isn't followed. Both were put off
-  until there was a server; LAN beacons are one now. Shall they be built?
-  (Asked 2026-12-24, `docs/DESIGN.md` "Not done yet".)
+- **Q17. Bounty for kills.** The killer's bounty doesn't grow. In Continuum it
+  grows by `Kill:BountyIncreaseForKill` (6 in SVS and Trench Wars; zero
+  `PlayerManager.cpp`). Replicate? (Asked 2026-12-24.)
+- **Q18. Wins and losses.** The full score table (F2) always shows 0 wins and 0
+  losses. In Continuum every kill is a win for the killer and a loss for the
+  one killed (ASSS `basicstats.c`). Replicate? (Asked 2026-12-24.)
+- **Q19. Flaggers on the radar.** `Flag:FlaggerOnRadar` (flaggers in red) isn't
+  followed yet. Replicate? (Not asked yet.)
 
 ## C. Continuum behaviour to look up, then ask
 
@@ -174,8 +178,8 @@ that it still happens before fixing it.
 
 - **L1.** Online play: the server, online zones and "Download zones"
   (Milestone 3; waits for the owner's go-ahead. LAN play comes first and is
-  the next job, owner, 2026-12-23). It also brings kill
-  points, flaggers on the radar and real rosters, and must tell players
+  the next job, owner, 2026-12-23). It also brings real
+  rosters, and must tell players
   where the source code is.
 - **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
@@ -208,6 +212,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Kill points** (2026-12-24): yes, as in Continuum, alone and in LAN games.
+  Built; `docs/DESIGN.md`, "Kill points".
 - **Q16. Lag limits online** (2026-12-23): yes, move a player with too much
   lag to spectator as the original does. In LAN play's stage 5.
 

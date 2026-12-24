@@ -1309,6 +1309,11 @@ impl World {
             });
         }
         if !member {
+            // The server counts before the flags change hands (ASSS asks
+            // `points_kill` first, then `flagcore` moves them).
+            if first_death && !arena.sniper_1996 {
+                self.give_kill_points(i, killer);
+            }
             self.flags_on_death(i, killer);
         }
         self.unlink(i as u16);
@@ -1348,6 +1353,30 @@ impl World {
             player: i as u16,
             killer,
         });
+    }
+
+    /// The points `killer` gets for killing player `i` (ASSS
+    /// `points_kill.c`).
+    fn give_kill_points(&mut self, i: usize, killer: u16) {
+        let r = self.arena.kill_points;
+        let k = killer as usize;
+        let Some(by) = self.players.get(k).filter(|p| !p.left && k != i) else {
+            return;
+        };
+        let team = by.frequency;
+        if team == self.players[i].frequency && !r.team_kills {
+            return;
+        }
+        let bounty = i64::from(self.players[i].ship.bounty);
+        let mut points = if r.fixed == -1 { bounty } else { r.fixed };
+        if i64::from(by.ship.bounty) >= r.flag_min_bounty {
+            let g = &self.flag_game;
+            points += g.carried_by(i as u16) as i64 * r.per_killed_flag
+                + g.carried_by(killer) as i64 * r.per_carried_flag
+                + self.flags_of_team(team) as i64 * r.per_team_flag;
+        }
+        let p = &mut self.players[k];
+        p.points = p.points.saturating_add(points);
     }
 
     /// Player `i` picks up prize `id`: its effect, bounty accounting, and
@@ -1952,7 +1981,57 @@ mod tests {
         let enemy = normal.add_player(ShipKind::Javelin, 1) as usize;
         normal.players[enemy].ship.bounty = 37;
         normal.kill(enemy, 0);
-        assert_eq!(normal.players[0].points, 0);
+        assert_eq!(normal.players[0].points, 37);
+        assert_eq!(normal.players[0].ship.bounty, 0);
+    }
+
+    #[test]
+    fn a_kill_gives_the_victims_bounty_in_points() {
+        use crate::flaggame::FlagState;
+        let scored = |cfg: &str, flags: Vec<FlagState>, victim: usize| {
+            let mut w = World::new(TileMap::empty());
+            w.apply_cfg(&crate::cfg::Cfg::parse(cfg));
+            w.add_player(ShipKind::Warbird, 0);
+            w.add_player(ShipKind::Javelin, 1);
+            w.add_player(ShipKind::Spider, 0);
+            w.step(&[]);
+            w.players[0].ship.bounty = 10;
+            for p in &mut w.players[1..] {
+                p.ship.bounty = 37;
+            }
+            w.set_flags(flags);
+            w.kill(victim, 0);
+            // Dying twice at once counts once.
+            w.kill(victim, 0);
+            w.players[0].points
+        };
+        const SVS: &str = include_str!("../../../assets/ships/svs.conf");
+        const TRENCH: &str = include_str!("../../../assets/ships/trench.conf");
+        let flags = || {
+            let on_map = |owner| FlagState::OnMap { x: 5, y: 5, owner };
+            vec![
+                FlagState::Carried { player: 1 },
+                FlagState::Carried { player: 1 },
+                FlagState::Carried { player: 0 },
+                on_map(Some(0)),
+                on_map(None),
+            ]
+        };
+        for zone in [SVS, TRENCH] {
+            assert_eq!(scored(zone, vec![], 1), 37, "an enemy");
+            assert_eq!(scored(zone, flags(), 1), 37, "flags add nothing there");
+            assert_eq!(scored(zone, vec![], 2), 0, "a teammate");
+            assert_eq!(scored(zone, vec![], 0), 0, "himself");
+        }
+        assert_eq!(scored("[Kill]\nFixedKillReward=100", vec![], 1), 100);
+        assert_eq!(scored("[Misc]\nTeamKillPoints=1", vec![], 2), 37);
+        // Two taken with him, one carried, and two of the team's (the one
+        // carried and the one on the map), before the flags change hands.
+        let all = "[Kill]\nPointsPerKilledFlag=100\nPointsPerCarriedFlag=1000\n\
+                   PointsPerTeamFlag=10000\n";
+        assert_eq!(scored(all, flags(), 1), 37 + 200 + 1000 + 20_000);
+        let rich = format!("{all}FlagMinimumBounty=11");
+        assert_eq!(scored(&rich, flags(), 1), 37, "too little bounty himself");
     }
 
     #[test]

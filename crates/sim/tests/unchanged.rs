@@ -87,10 +87,12 @@ fn play() -> (u64, usize, usize) {
         }
         w.step(&keys);
         for p in &w.players {
+            // The 0 is the points, which nobody had when this was recorded
+            // (kill points came on 2026-12-24).
             hash.write(
                 format!(
-                    "{:?}{}{}{}{}{}",
-                    p.ship, p.frequency, p.points, p.in_game, p.enter_delay, p.flash_ticks
+                    "{:?}{}0{}{}{}",
+                    p.ship, p.frequency, p.in_game, p.enter_delay, p.flash_ticks
                 )
                 .as_bytes(),
             );

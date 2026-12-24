@@ -29,6 +29,8 @@ You are on different teams.
 
 - Shoot each other: bullets, bombs, mines, repels, bursts. Does a hit you see
   on your own ship feel fair? Does a kill show on both screens?
+- Watch the roster: a kill gives the killer the other's bounty in points, the
+  same on both screens.
 - After a death: does the ship blow up, go away, and come back on the other
   screen?
 - Take a green the other one sees. It should go away on both screens.

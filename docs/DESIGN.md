@@ -738,10 +738,25 @@ Until the server milestone, the local `World` plays the server's part
   game starts after the win; `FlagResetDelay` resets an unwon game.
 - **Look:** `flag.bm2`, blue row for others' or nobody's flags, yellow row
   for your team's; your team's flags on the radar; "FLAGS n" on the HUD.
-- **Not done yet:** kill points (so `FlaggerKillMultiplier` has no effect
-  yet), turf mode (`FlagMode` 2), and showing other flaggers on the radar
-  (`FlaggerOnRadar`); these need other players, so they come with the
-  server.
+- **Not done yet:** showing other flaggers on the radar (`FlaggerOnRadar`).
+
+## Kill points (owner, 2026-12-24)
+
+Killing somebody scores points in every zone, alone and in LAN games, as ASSS's
+`points_kill.c` counts them (`sim::settings::KillPoints`):
+
+- The points are the bounty of the ship killed, or `Kill:FixedKillReward` when
+  that isn't -1. Teammates give nothing unless `Misc:TeamKillPoints` is on;
+  your own death never does.
+- With at least `Kill:FlagMinimumBounty` bounty, also `PointsPerKilledFlag` for
+  each flag the dead player carried, `PointsPerCarriedFlag` for each the killer
+  carries, and `PointsPerTeamFlag` for each his team has. They are counted
+  before the flags change hands: ASSS's code asks for the points first, though
+  its help text says otherwise. All three are 0 when missing.
+- ASSS's sum leaves out `KillPointsPerFlag`, `KillPointsMinimumBounty`,
+  `BountyRewardPercent`, `NoRewardKillDelay` and `Flag:FlaggerKillMultiplier`, so
+  those still do nothing.
+- In a LAN game the host counts. Sniper 1996 keeps its own rule.
 
 ## Radar: blinking square around your dot (owner, 2026-12-01; v0.0.24)
 

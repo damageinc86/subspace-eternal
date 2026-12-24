@@ -308,6 +308,18 @@ impl World {
         }
     }
 
+    /// Flags team `team` owns on the map or carries (ASSS
+    /// `CountFreqFlags`).
+    pub(crate) fn flags_of_team(&self, team: u16) -> usize {
+        let his = |f: &&FlagState| match **f {
+            FlagState::OnMap { owner, .. } => owner == Some(team),
+            FlagState::Carried { player } => {
+                (self.players.get(player as usize)).is_some_and(|p| p.frequency == team)
+            }
+        };
+        self.flag_game.flags.iter().filter(his).count()
+    }
+
     /// `[Periodic]` rewards (ASSS `periodic.c` / `points_periodic.c`).
     fn periodic_reward(&mut self) {
         let a = self.arena;
@@ -328,17 +340,7 @@ impl World {
         teams.sort_unstable();
         teams.dedup();
         for team in teams {
-            let owned = self
-                .flag_game
-                .flags
-                .iter()
-                .filter(|f| match **f {
-                    FlagState::OnMap { owner, .. } => owner == Some(team),
-                    FlagState::Carried { player } => {
-                        self.players[player as usize].frequency == team
-                    }
-                })
-                .count() as i64;
+            let owned = self.flags_of_team(team) as i64;
             let per = a.reward_points as i64;
             let points = if per > 0 {
                 owned * per

@@ -790,6 +790,14 @@ mod tests {
             assert_eq!(l.kills(i), [kill], "pilot {i} hears of it once");
         }
         assert!(l.seen(a, b).is_dead() && l.seen(c, b).is_dead());
+        // His bounty (9) in points for Ann, on every screen.
+        for (i, points) in [
+            (a, l.pilots[a].game.player().points),
+            (b, l.seen(b, a).points),
+        ] {
+            assert_eq!(points, 9, "as pilot {i} sees it");
+        }
+        assert_eq!(l.seen(c, a).points, 9);
         // Blown up and gone, until he comes back.
         let mut gone = false;
         for _ in 0..1000 {
