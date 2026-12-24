@@ -1668,3 +1668,12 @@ that round (`egfl`, four bases, ten flags) and two old strategy guides.
 
 The owner: "that seemed to play a lot better than before". History, choices,
 state and what is left are in `docs/WARZONE-BOTS.md`. He squash-merges.
+
+## 2026-12-23 — Warzone match tester
+
+The owner merged the Warzone bots (#25) and wanted the program that plays and
+measures bot matches kept, cleaned up: `crates/bots/examples/warzone_match.rs`,
+guide in `docs/WARZONE-MATCH-TESTER.md`. New in the bots' code: `trial::on`
+(an idea for one team only; always off in the game) and `Runner::warzone`.
+Found with it, not solved: a rare match that goes to sleep, see "Known weak
+spots" in `docs/WARZONE-BOTS.md`.
