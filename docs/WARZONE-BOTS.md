@@ -117,11 +117,7 @@ Known weak spots:
   up would be smarter.
 - **Portals** mostly serve to escape. Coming home by portal to a raided base
   works in tests but was not seen in the matches measured.
-- **A match that went to sleep.** One match in 28 on `egfl` (30 minutes, start
-  81): 17 flags picked up where 30-70 are usual, a quarter of all time spent
-  going for flags, attackers seldom past the entrance. The same start came out
-  normal six times after that; the cause was not found. If it shows again,
-  play with `--plans --lulls`.
+- **A match that went to sleep**, one in 28: see the next section.
 - **A wait at the enemy's mouth** of some 15 s was seen once in six matches of
   step 5; the cause was not found.
 
@@ -137,6 +133,49 @@ Ideas:
 - Changing ships when the team lacks one.
 - Three or more teams.
 - The same thinking for other flag modes.
+
+## When we come back to these bots
+
+The owner, 2026-12-23: "We will re-visit warzone flagging bots at a later
+date." Everything built so far is in `main` (#25, and the match tester, #26).
+
+**Start here:**
+
+1. Ask him how they have played since, and for the session log of any round
+   that felt wrong. Ask Q14 and Q15 of the leftovers list again.
+2. Ask him for `egfl.lvl` and his `redstar.lvl`.
+3. Play four matches with the match tester, for numbers to compare with.
+4. Then the weak spots above. The sleepy match comes first: it is the only
+   one that can spoil a whole round.
+
+**The sleepy match.** Found on 2026-12-23 with the match tester: `egfl`, 10
+flags, `FlagDropDelay` 17000, 30 minutes, start 81.
+
+| | That match | 22 normal ones (20 minutes) |
+|---|---|---|
+| Flags picked up | 17 | 30-68 |
+| Time spent going for flags (job "Collect") | 24 % | 4-8 % |
+| Deepest attacker: corridor still ahead of him | 80 % | 36-62 % |
+| Pilots without flags standing at the entrance | 2.6 | about 1 |
+| Job changes | 4573 | 1400-2100 |
+| Kills | 326 / 328 | usual |
+
+So they fought as much as ever, but round the entrances; attackers did not
+get in, and whoever went for a flag did not get it.
+
+*Ruled out:* the start itself (six more matches from start 81 were normal,
+as were all the others); two matches played side by side in one program (four
+more were normal; the only things shared are counters).
+
+*Not known:* why. It was played without `--plans` and `--lulls`, so nothing
+else was kept. One guess, not checked: routes are searched beside the match
+at their own speed, and something about the flags or the bases that turns up
+rarely keeps routes from being found, or a flag lying where no ship gets to.
+
+*To catch it:* play many matches of 20 minutes with `--plans --lulls`, each
+into its own file, and look for one with few flags picked up and "Collect"
+over 10 %. In the game: a session log in which bots say again and again that
+they can't get to a flag, or keep the same destination for minutes.
 
 ## For whoever works on this next
 
