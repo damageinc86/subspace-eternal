@@ -2407,6 +2407,7 @@ async fn main() {
             options.radar_fade as f32 / 100.0,
             &thin_font,
             &clock,
+            combat::dot_size(game.view_ship().flags),
             &marks,
         );
         freeze_log.stage("chat_ui", game.tick);

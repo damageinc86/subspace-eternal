@@ -86,8 +86,10 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q19. Flaggers on the radar.** `Flag:FlaggerOnRadar` (flaggers in red) isn't
-  followed yet. Replicate? (Not asked yet.)
+- **Q20. Target bounty on the radar.** Enemies whose bounty is at least your
+  `?target` (20 to begin with) are a lighter blue on Continuum's radar
+  (`colors.bm2` row 33; nullspace `Radar.cpp`). Our `?target` keeps the number but
+  nothing shows. Replicate? (Asked 2026-12-24.)
 
 ## C. Continuum behaviour to look up, then ask
 
@@ -206,6 +208,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q19. Flaggers on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
+  "Flaggers on the radar".
 - **Q17. Bounty for kills** and **Q18. wins and losses** (2026-12-24): yes, both
   as in Continuum. Built; `docs/DESIGN.md`, "Kill points".
 - **Kill points** (2026-12-24): yes, as in Continuum, alone and in LAN games.

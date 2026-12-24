@@ -1807,3 +1807,6 @@ He said yes to both: the killer's bounty grows, and wins and losses count. The
 full score table's R and Ave were placeholders and follow the original now.
 Protocol 3. `tests/unchanged.rs` runs with the bounty growth off and still gives
 its old number.
+
+Then flaggers on the radar (yes too): red enemies and bigger dots, as nullspace
+and zero draw them. Asked: Q20 (target bounty).

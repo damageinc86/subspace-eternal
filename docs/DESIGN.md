@@ -738,7 +738,12 @@ Until the server milestone, the local `World` plays the server's part
   game starts after the win; `FlagResetDelay` resets an unwon game.
 - **Look:** `flag.bm2`, blue row for others' or nobody's flags, yellow row
   for your team's; your team's flags on the radar; "FLAGS n" on the HUD.
-- **Not done yet:** showing other flaggers on the radar (`FlaggerOnRadar`).
+- **Flaggers on the radar** (owner, 2026-12-24; nullspace and zero `Radar.cpp`):
+  with `Flag:FlaggerOnRadar` on, an enemy with flags is red (`colors.bm2` row 31).
+  Teammates keep their yellow. Whatever the setting, a ship with flags has a 3 x 3
+  dot instead of 2 x 2, your own too. An enemy's decoy looks like his ship.
+  Turret riders have no dot of their own; an unstealthed rider gives a stealthed
+  carrier away.
 
 ## Kill points (owner, 2026-12-24)
 
