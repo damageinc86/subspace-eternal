@@ -1089,7 +1089,7 @@ impl Game {
             let (id, kind) = (p.id, p.kind);
             self.world.change_ship(id, kind);
             let p = &mut self.world.players[i];
-            p.points = 0;
+            p.set_score(Default::default());
         }
     }
 

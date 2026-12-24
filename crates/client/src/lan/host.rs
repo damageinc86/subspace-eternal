@@ -14,6 +14,7 @@ use modes::turf::View;
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, Out, To};
 use sim::flaggame::FlagState;
+use sim::player::Score;
 use sim::remote::Sent;
 use sim::UNITS_PER_PIXEL;
 
@@ -49,7 +50,7 @@ pub struct Host {
     now: u32,
     // What everybody was told last.
     rides: Vec<Option<u16>>,
-    points: Vec<i64>,
+    scores: Vec<Score>,
     greens: Vec<Known>,
     flags: Vec<FlagState>,
     doors: Option<u8>,
@@ -68,7 +69,7 @@ impl Host {
             bots: Vec::new(),
             out: Vec::new(),
             rides: Vec::new(),
-            points: Vec::new(),
+            scores: Vec::new(),
             greens: Vec::new(),
             flags: Vec::new(),
             doors: None,
@@ -292,13 +293,15 @@ impl Host {
                 self.all(ToClient::FlagNews(n));
             }
         }
-        self.points.resize(self.game.world.players.len(), 0);
-        for i in 0..self.points.len() {
-            let points = self.game.world.players[i].points;
-            if self.points[i] != points {
-                self.points[i] = points;
+        self.scores
+            .resize(self.game.world.players.len(), Score::default());
+        for i in 0..self.scores.len() {
+            let score = self.game.world.players[i].score();
+            if self.scores[i] != score {
+                self.scores[i] = score;
                 let id = i as u16;
-                self.all(ToClient::Points { id, points });
+                let score = wire::score(&score);
+                self.all(ToClient::Score { id, score });
             }
         }
         let view = self.game.mode.view();
@@ -390,9 +393,10 @@ impl Arena for Host {
         self.game.names.push((id, name.to_owned()));
         // He takes the place of somebody who left: nothing told of him yet.
         self.rides.resize(self.game.world.players.len(), None);
-        self.points.resize(self.game.world.players.len(), 0);
+        self.scores
+            .resize(self.game.world.players.len(), Score::default());
         self.rides[id as usize] = None;
-        self.points[id as usize] = 0;
+        self.scores[id as usize] = Score::default();
         if host {
             self.game.bots.owner = name.to_owned();
         }
@@ -454,10 +458,11 @@ impl Arena for Host {
             }
         }
         all.push(ToClient::Flags(self.flags.iter().map(wire::flag).collect()));
-        for (i, &points) in self.points.iter().enumerate() {
+        for (i, score) in self.scores.iter().enumerate() {
             let i = i as u16;
-            if points != 0 && i != id && self.here(i) {
-                all.push(ToClient::Points { id: i, points });
+            if *score != Score::default() && i != id && self.here(i) {
+                let score = wire::score(score);
+                all.push(ToClient::Score { id: i, score });
             }
         }
         all.extend(self.round.map(|v| ToClient::Round(wire::round(&v))));
@@ -548,7 +553,7 @@ impl Arena for Host {
                     w.outside(|w| w.drop_rider(*rider));
                 }
             }
-            ToServer::ScoreReset => w.players[id as usize].points = 0,
+            ToServer::ScoreReset => w.players[id as usize].set_score(Score::default()),
             ToServer::Chat { kind, to, text } => self.bots_hear(id, *kind, *to, text),
             ToServer::Hello { .. } | ToServer::SyncAsk(_) => {}
         }

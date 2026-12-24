@@ -24,6 +24,8 @@ fn play() -> (u64, usize, usize) {
     w.apply_cfg(&sim::cfg::Cfg::parse(include_str!(
         "../../../assets/ships/svs.conf"
     )));
+    // Not in the game yet when this was recorded.
+    w.arena.bounty_increase_for_kill = 0;
     w.greens.set_seed(12345);
     w.doors.reseed(777, 0);
     for i in 0..8usize {

@@ -756,7 +756,16 @@ Killing somebody scores points in every zone, alone and in LAN games, as ASSS's
 - ASSS's sum leaves out `KillPointsPerFlag`, `KillPointsMinimumBounty`,
   `BountyRewardPercent`, `NoRewardKillDelay` and `Flag:FlaggerKillMultiplier`, so
   those still do nothing.
-- In a LAN game the host counts. Sniper 1996 keeps its own rule.
+- **Bounty:** the killer's bounty grows by `Kill:BountyIncreaseForKill` (6 in SVS
+  and Trench Wars) when the ship killed had any bounty. As both of
+  plushmonkey's clients have it, a teammate counts too.
+- **Wins and losses:** every kill is a win for the killer and a loss for the one
+  killed, teammates too (ASSS `basicstats.c`). `?scorereset` clears them.
+- **R and Ave** in the full score table (nullspace `StatBox.cpp`), from kill points
+  only: R = (points + (wins - losses) x 10) x 10 / (wins + 100), at least 0; Ave =
+  points / wins.
+- In a LAN game the host counts points, wins and losses; each computer raises its
+  own ship's bounty. Sniper 1996 keeps its own points and bounty rule (+5).
 
 ## Radar: blinking square around your dot (owner, 2026-12-01; v0.0.24)
 

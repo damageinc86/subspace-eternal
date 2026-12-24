@@ -442,6 +442,9 @@ pub struct ArenaSettings {
     pub reward_include_safe: bool,
     /// Points for a kill.
     pub kill_points: KillPoints,
+    /// `Kill:BountyIncreaseForKill`: what a kill adds to the killer's
+    /// bounty.
+    pub bounty_increase_for_kill: i16,
     /// `Team:SpectatorFrequency` (ASSS `arenaman.c`, 0-9999, default
     /// 8025): spectators' frequency.
     pub spectator_frequency: u16,
@@ -832,6 +835,7 @@ impl ArenaSettings {
             reward_points: cfg.number("Periodic", "RewardPoints").unwrap_or(100) as i32,
             reward_include_safe: cfg.number("Periodic", "IncludeSafeZones").unwrap_or(0) != 0,
             kill_points: KillPoints::from_cfg(cfg),
+            bounty_increase_for_kill: cfg.i16("Kill", "BountyIncreaseForKill"),
             spectator_frequency: cfg
                 .number("Team", "SpectatorFrequency")
                 .filter(|f| (0..=9999).contains(f))

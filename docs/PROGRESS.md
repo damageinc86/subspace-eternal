@@ -1802,3 +1802,8 @@ games. After ASSS's `points_kill.c`; details in `docs/DESIGN.md`, "Kill points".
 `tests/unchanged.rs` leaves points out of its fingerprint now; with that, its old
 number still holds, so nothing else changed. Asked: Q17 (bounty for kills) and
 Q18 (wins and losses).
+
+He said yes to both: the killer's bounty grows, and wins and losses count. The
+full score table's R and Ave were placeholders and follow the original now.
+Protocol 3. `tests/unchanged.rs` runs with the bounty growth off and still gives
+its old number.

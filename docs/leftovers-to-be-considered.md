@@ -86,12 +86,6 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q17. Bounty for kills.** The killer's bounty doesn't grow. In Continuum it
-  grows by `Kill:BountyIncreaseForKill` (6 in SVS and Trench Wars; zero
-  `PlayerManager.cpp`). Replicate? (Asked 2026-12-24.)
-- **Q18. Wins and losses.** The full score table (F2) always shows 0 wins and 0
-  losses. In Continuum every kill is a win for the killer and a loss for the
-  one killed (ASSS `basicstats.c`). Replicate? (Asked 2026-12-24.)
 - **Q19. Flaggers on the radar.** `Flag:FlaggerOnRadar` (flaggers in red) isn't
   followed yet. Replicate? (Not asked yet.)
 
@@ -212,6 +206,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q17. Bounty for kills** and **Q18. wins and losses** (2026-12-24): yes, both
+  as in Continuum. Built; `docs/DESIGN.md`, "Kill points".
 - **Kill points** (2026-12-24): yes, as in Continuum, alone and in LAN games.
   Built; `docs/DESIGN.md`, "Kill points".
 - **Q16. Lag limits online** (2026-12-23): yes, move a player with too much

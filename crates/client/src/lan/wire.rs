@@ -4,7 +4,7 @@
 use modes::turf::View;
 use net::msg::{self, FlagNews, Position, Round, Said};
 use sim::flaggame::FlagState;
-use sim::player::Player;
+use sim::player::{Player, Score};
 use sim::remote::{Items, RemoteState, Shot};
 use sim::settings::ShipKind;
 use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind};
@@ -362,6 +362,25 @@ pub fn news_event(n: &FlagNews, here: impl Fn(u16) -> Option<u16>) -> Option<Eve
         FlagNews::Reset => Event::FlagGameReset,
         FlagNews::Reward { team, points } => Event::PeriodicReward { team, points },
     })
+}
+
+pub fn score(s: &Score) -> msg::Score {
+    msg::Score {
+        points: s.points,
+        kill_points: s.kill_points,
+        wins: s.wins,
+        losses: s.losses,
+    }
+}
+
+pub fn sim_score(s: &msg::Score) -> Score {
+    Score {
+        points: s.points,
+        kill_points: s.kill_points,
+        // Room to count on.
+        wins: s.wins.min(u32::MAX / 2),
+        losses: s.losses.min(u32::MAX / 2),
+    }
 }
 
 pub fn round(v: &View) -> Round {

@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -117,6 +117,15 @@ pub struct Green {
 pub enum Flag {
     OnMap { x: u16, y: u16, owner: Option<u16> },
     Carried(u16),
+}
+
+/// A player's score (`sim::player::Score`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Score {
+    pub points: i64,
+    pub kill_points: i64,
+    pub wins: u32,
+    pub losses: u32,
 }
 
 /// What happened in the flag game.
@@ -274,9 +283,9 @@ pub enum ToClient {
     /// Every flag, as it is now.
     Flags(Vec<Flag>),
     FlagNews(FlagNews),
-    Points {
+    Score {
         id: u16,
-        points: i64,
+        score: Score,
     },
     /// You are moved to this tile, or to a start position; `reset`: your
     /// ship starts over.
@@ -754,7 +763,12 @@ impl ToClient {
             ToClient::Ride { id, carrier } => W::new(14).u16(*id).maybe(*carrier),
             ToClient::Flags(f) => W::new(15).list(f, W::flag),
             ToClient::FlagNews(n) => W::new(16).news(n),
-            ToClient::Points { id, points } => W::new(17).u16(*id).i64(*points),
+            ToClient::Score { id, score: s } => W::new(17)
+                .u16(*id)
+                .i64(s.points)
+                .i64(s.kill_points)
+                .u32(s.wins)
+                .u32(s.losses),
             ToClient::Warp { to, reset } => {
                 let w = W::new(18).u8(u8::from(*reset));
                 match to {
@@ -839,9 +853,14 @@ impl ToClient {
             },
             15 => ToClient::Flags(r.list(R::a_flag)?),
             16 => ToClient::FlagNews(r.news()?),
-            17 => ToClient::Points {
+            17 => ToClient::Score {
                 id: r.u16()?,
-                points: r.i64()?,
+                score: Score {
+                    points: r.i64()?,
+                    kill_points: r.i64()?,
+                    wins: r.u32()?,
+                    losses: r.u32()?,
+                },
             },
             18 => ToClient::Warp {
                 reset: r.flag()?,
@@ -1067,7 +1086,15 @@ mod tests {
             }),
             ToClient::FlagNews(FlagNews::Reset),
             ToClient::FlagNews(FlagNews::Reward { team: 1, points: 2 }),
-            ToClient::Points { id: 1, points: 1 },
+            ToClient::Score {
+                id: 1,
+                score: Score {
+                    points: 100,
+                    kill_points: 60,
+                    wins: 7,
+                    losses: 8,
+                },
+            },
             ToClient::Warp {
                 to: Some((1, 2)),
                 reset: true,

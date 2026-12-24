@@ -471,7 +471,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         "?team" => say(chat, "Tick a player in the roster (F2) to see their team."),
         "?scorereset" => {
             let p = game.player_mut();
-            p.points = 0;
+            p.set_score(Default::default());
             say(chat, "Your score is reset.");
         }
         "?arena" => return Effect::ListZones,

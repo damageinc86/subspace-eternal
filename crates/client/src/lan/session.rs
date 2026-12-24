@@ -8,6 +8,7 @@ use net::clock::Clock;
 use net::link::{Link, LinkEvent};
 use net::msg::{cut, ChatKind, Flying, ToClient, ToServer, MAX_TEXT};
 use sim::greens::Green;
+use sim::player::Score;
 use sim::remote::Sent as Done;
 use sim::world::Event;
 use sim::{UNITS_PER_PIXEL, UNITS_PER_TILE};
@@ -72,8 +73,8 @@ pub struct Session {
     teller: Teller,
     /// Whom we ride on (his server id), as the server knows it.
     rides: Option<u16>,
-    /// Our points, as the server knows them.
-    points: i64,
+    /// Our score, as the server knows it.
+    score: Score,
     /// Came before we could read the server's clock.
     waiting: Vec<ToClient>,
     next_sync: u32,
@@ -94,7 +95,7 @@ impl Session {
             others: Vec::new(),
             teller: Teller::default(),
             rides: None,
-            points: 0,
+            score: Score::default(),
             waiting: Vec::new(),
             next_sync: now,
             asked: 0,
@@ -336,12 +337,13 @@ impl Session {
                     game.world.outside(|w| w.events.push(e));
                 }
             }
-            ToClient::Points { id, points } => {
+            ToClient::Score { id, score } => {
+                let score = wire::sim_score(&score);
                 if id == self.welcome.id {
-                    self.points = points;
+                    self.score = score;
                 }
                 if let Some(here) = self.anyone(id, game) {
-                    game.world.players[here as usize].points = points;
+                    game.world.players[here as usize].set_score(score);
                 }
             }
             ToClient::Warp { to, reset } => {
@@ -389,8 +391,9 @@ impl Session {
         }
         self.tell_done(game, now);
         self.tell_ride(game);
-        if game.player().points == 0 && self.points != 0 {
-            self.points = 0;
+        // `?scorereset`: only that brings it back to nothing here.
+        if game.player().score() == Score::default() && self.score != Score::default() {
+            self.score = Score::default();
             self.send(true, &ToServer::ScoreReset);
         }
         if let Some(time) = self.clock.server_tick(now) {
@@ -727,8 +730,8 @@ mod tests {
                 for q in w.players.iter().filter(|p| !p.left) {
                     let there = &h.players[server(q.id) as usize];
                     assert_eq!(
-                        (q.kind, q.frequency, q.spectating, q.points),
-                        (there.kind, there.frequency, there.spectating, there.points)
+                        (q.kind, q.frequency, q.spectating, q.score()),
+                        (there.kind, there.frequency, there.spectating, there.score())
                     );
                     assert_eq!(q.attached_to.map(server), there.attached_to);
                     assert_eq!(q.ship.flags, there.ship.flags);
@@ -771,6 +774,7 @@ mod tests {
         l.pilots[a].game.player_mut().ship.rotation = 0;
         l.pilots[b].game.player_mut().ship.bounty = 9;
         let full = l.pilots[b].game.player().ship.energy;
+        let was = l.pilots[a].game.player().ship.bounty;
         let mut hurt = false;
         let mut shots = 0;
         while !l.pilots[b].game.player().is_dead() {
@@ -798,6 +802,13 @@ mod tests {
             assert_eq!(points, 9, "as pilot {i} sees it");
         }
         assert_eq!(l.seen(c, a).points, 9);
+        let ann = l.seen(c, a);
+        assert_eq!((ann.wins, ann.losses), (1, 0));
+        let bob = l.seen(a, b);
+        assert_eq!((bob.wins, bob.losses), (0, 1));
+        // And 6 more bounty for her, told with her position.
+        let bounty = l.pilots[a].game.player().ship.bounty;
+        assert_eq!((bounty, l.seen(b, a).ship.bounty), (was + 6, was + 6));
         // Blown up and gone, until he comes back.
         let mut gone = false;
         for _ in 0..1000 {
@@ -1045,7 +1056,7 @@ mod tests {
         l.host.0.borrow_mut().game.world.players[id as usize].points = 50;
         l.run(5, &[]);
         assert_eq!(l.seen(b, a).points, 50);
-        l.pilots[a].game.player_mut().points = 0;
+        l.pilots[a].game.player_mut().set_score(Score::default());
         l.run(5, &[]);
         assert_eq!(l.seen(b, a).points, 0);
         l.agree();

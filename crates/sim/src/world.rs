@@ -1311,8 +1311,15 @@ impl World {
         if !member {
             // The server counts before the flags change hands (ASSS asks
             // `points_kill` first, then `flagcore` moves them).
-            if first_death && !arena.sniper_1996 {
-                self.give_kill_points(i, killer);
+            if first_death {
+                if !arena.sniper_1996 {
+                    self.give_kill_points(i, killer);
+                }
+                // As ASSS (`basicstats.c`): every kill, teammates too.
+                self.players[i].losses += 1;
+                if let Some(k) = self.players.get_mut(killer as usize).filter(|k| !k.left) {
+                    k.wins += 1;
+                }
             }
             self.flags_on_death(i, killer);
         }
@@ -1346,7 +1353,17 @@ impl World {
                 // opponents award their pre-death bounty, as in SubSpace.
                 if k.frequency != victim_frequency {
                     k.points = k.points.saturating_add(i64::from(victim_bounty));
+                    k.kill_points = k.kill_points.saturating_add(i64::from(victim_bounty));
                 }
+            }
+        }
+        // The killer's own computer raises his bounty (nullspace and zero,
+        // `OnPlayerDeath`: any other ship that had bounty, teammates too).
+        if !arena.sniper_1996 && first_death && killer as usize != i && victim_bounty > 0 {
+            let k = self.players.get_mut(killer as usize);
+            if let Some(k) = k.filter(|k| !k.left && k.remote.is_none()) {
+                let more = arena.bounty_increase_for_kill;
+                k.ship.bounty = k.ship.bounty.saturating_add_signed(more);
             }
         }
         self.events.push(Event::Killed {
@@ -1377,6 +1394,7 @@ impl World {
         }
         let p = &mut self.players[k];
         p.points = p.points.saturating_add(points);
+        p.kill_points = p.kill_points.saturating_add(points);
     }
 
     /// Player `i` picks up prize `id`: its effect, bounty accounting, and
@@ -1982,7 +2000,41 @@ mod tests {
         normal.players[enemy].ship.bounty = 37;
         normal.kill(enemy, 0);
         assert_eq!(normal.players[0].points, 37);
-        assert_eq!(normal.players[0].ship.bounty, 0);
+        assert_eq!(normal.players[0].ship.bounty, 6, "SVS");
+    }
+
+    #[test]
+    fn a_kill_raises_the_killers_bounty_and_counts_for_both() {
+        let mut w = world();
+        w.arena.bounty_increase_for_kill = 6;
+        w.add_player(ShipKind::Javelin, 1);
+        w.add_player(ShipKind::Spider, 0);
+        w.step(&[]);
+        let score = |w: &World, i: usize| {
+            let p = &w.players[i];
+            (p.ship.bounty, p.wins, p.losses)
+        };
+        w.players[0].ship.bounty = 10;
+        for p in &mut w.players[1..] {
+            p.ship.bounty = 3;
+        }
+        w.kill(1, 0);
+        w.kill(1, 0);
+        assert_eq!(score(&w, 0), (16, 1, 0));
+        assert_eq!(score(&w, 1), (3, 0, 1));
+        // A teammate counts just the same, but for the points.
+        let points = w.players[0].points;
+        w.kill(2, 0);
+        assert_eq!(score(&w, 0), (22, 2, 0));
+        assert_eq!(w.players[0].points, points);
+        assert_eq!(w.players[0].kill_points, points);
+        // Worth nothing, or himself: no more bounty.
+        let id = w.add_player(ShipKind::Javelin, 1) as usize;
+        w.step(&[]);
+        w.players[id].ship.bounty = 0;
+        w.kill(id, 0);
+        w.kill(0, 0);
+        assert_eq!(score(&w, 0), (22, 4, 1));
     }
 
     #[test]
