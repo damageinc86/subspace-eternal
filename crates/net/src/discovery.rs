@@ -203,9 +203,7 @@ fn adapters() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() && !a.ip.is_link_local() => {
-                Some((a.ip, a.broadcast))
-            }
+            if_addrs::IfAddr::V4(a) if !a.ip.is_loopback() => Some((a.ip, a.broadcast)),
             _ => None,
         })
         .collect()
@@ -299,6 +297,10 @@ impl Finder {
                         f.notice.run == new.notice.run && f.notice.port == new.notice.port
                     };
                     match self.found.iter_mut().find(same) {
+                        // Our own beacon stays at the address that is surely
+                        // ours, whoever else repeats its number.
+                        Some(f)
+                            if f.address.ip().is_loopback() && !new.address.ip().is_loopback() => {}
                         // Heard over several adapters: the first answer of
                         // a round is the quickest way there.
                         Some(f) if self.asked.is_some_and(|a| f.seen >= a) => {}

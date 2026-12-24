@@ -17,13 +17,13 @@ use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
 use net::msg::{ToServer, Who, PROTOCOL};
-use net::quic::QuicLink;
+use net::quic::{QuicLink, Target};
 use profile::Profile;
 use server::Beacon;
 use session::{Session, Welcome};
 use sim::settings::{ArenaSettings, ShipKind};
 use std::hash::{BuildHasher, Hasher};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -67,7 +67,8 @@ struct Deployed {
 /// What a line of the Local VS. window does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
-    Join(SocketAddr, net::cert::Fingerprint, u64),
+    /// `bool`: our own beacon.
+    Join(Target, net::cert::Fingerprint, bool),
     Address,
     Name,
     Nothing,
@@ -91,7 +92,15 @@ pub struct Lan {
     notices: Arc<Mutex<Vec<Notice>>>,
     responder: Option<Responder>,
     /// Why other computers can't find our beacons by themselves.
-    hidden: Option<String>,
+    hidden: bool,
+    /// The address to tell friends, looked up now and then.
+    address: Option<(Instant, Option<Ipv4Addr>)>,
+    /// Beacons still saying goodbye.
+    closing: Vec<std::thread::JoinHandle<()>>,
+    /// Yes was the answer to quitting.
+    quit_agreed: bool,
+    /// The dialog has just opened: letters typed before aren't meant for it.
+    fresh: bool,
     finder: Option<Finder>,
     joining: Option<Joining>,
     pub session: Option<Session>,
@@ -113,7 +122,7 @@ pub enum Next {
 }
 
 /// "192.168.1.20", "192.168.1.20:7650" or a computer's name.
-fn read_address(text: &str) -> Result<SocketAddr, String> {
+fn read_address(text: &str) -> Result<Target, String> {
     let t = text.trim();
     let bad =
         || format!("\"{t}\" isn't an address. It looks like 192.168.1.20 or 192.168.1.20:7650.");
@@ -121,20 +130,20 @@ fn read_address(text: &str) -> Result<SocketAddr, String> {
         return Err(bad());
     }
     if let Ok(a) = t.parse::<SocketAddrV4>() {
-        return Ok(a.into());
+        return Ok(Target::At(a.into()));
     }
     if let Ok(a) = t.parse::<Ipv4Addr>() {
-        return Ok((a, server::FIRST_PORT).into());
+        return Ok(Target::At((a, server::FIRST_PORT).into()));
     }
     let (name, port) = match t.rsplit_once(':') {
         Some((n, p)) => (n, p.parse().map_err(|_| bad())?),
         None => (t, server::FIRST_PORT),
     };
-    (name, port)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut l| l.find(SocketAddr::is_ipv4))
-        .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))
+    // An address with something missing or mistyped isn't a name.
+    if !name.contains(|c: char| c.is_ascii_alphabetic()) {
+        return Err(bad());
+    }
+    Ok(Target::Name(name.to_owned(), port))
 }
 
 impl Lan {
@@ -149,7 +158,11 @@ impl Lan {
             beacons: Vec::new(),
             notices: Arc::default(),
             responder: None,
-            hidden: None,
+            hidden: false,
+            address: None,
+            closing: Vec::new(),
+            quit_agreed: false,
+            fresh: true,
             finder: None,
             joining: None,
             session: None,
@@ -190,8 +203,22 @@ impl Lan {
         (self.started.elapsed().as_millis() / 10) as u32
     }
 
+    /// The dialog's keys and clicks this frame, if one is open.
+    pub fn update_dialog(&mut self, kb: &crate::controls::Keyboard) -> Option<Answer> {
+        let d = self.dialog.as_mut()?;
+        if std::mem::take(&mut self.fresh) {
+            while macroquad::prelude::get_char_pressed().is_some() {}
+            return None;
+        }
+        d.update(kb)
+    }
+
     /// Every frame. `looking`: Local VS. is open.
     pub fn frame(&mut self, looking: bool) {
+        if self.dialog.is_none() {
+            self.fresh = true;
+        }
+        self.closing.retain(|t| !t.is_finished());
         for d in &self.beacons {
             for l in d.beacon.take_log() {
                 event(format_args!("beacon {}: {l}", d.beacon.port()));
@@ -276,7 +303,9 @@ impl Lan {
         let found = self.finder.as_ref().map_or(&[][..], |f| f.found());
         for f in found {
             let n = &f.notice;
-            let mine = if n.run == self.run { " (you)" } else { "" };
+            // Our own: our number, answered by this very computer.
+            let own = n.run == self.run && f.address.ip().is_loopback();
+            let mine = if own { " (you)" } else { "" };
             let mut text = format!(
                 "{:<23} host: {:<23} {:>3} player{}",
                 server::name::clean(&n.zone_name),
@@ -287,7 +316,8 @@ impl Lan {
             if n.protocol == PROTOCOL {
                 text += &format!("  {} ms", f.ping);
                 local.push(Row::on(text));
-                self.picks.push(Pick::Join(f.address, n.fingerprint, n.run));
+                self.picks
+                    .push(Pick::Join(f.address.into(), n.fingerprint, own));
             } else {
                 local.push(Row::off(format!(
                     "{text}  Different version: {}",
@@ -321,7 +351,28 @@ impl Lan {
             )
             .collect();
 
-        let address = net::discovery::own_address();
+        let address = match self.address {
+            Some((at, a)) if at.elapsed().as_secs() < 3 => a,
+            _ => {
+                let a = net::discovery::own_address();
+                self.address = Some((Instant::now(), a));
+                a
+            }
+        };
+        let note: &[&str] = if self.beacons.is_empty() {
+            &[]
+        } else if self.hidden {
+            &["Others can't find these by themselves: they must enter the address."]
+        } else if self.responder.as_ref().is_some_and(|r| r.asked() == 0) {
+            &[
+                "No other computer has looked for beacons yet. If a friend has Local VS.",
+                "open and sees nothing: open the Start menu, type \"Allow an app through",
+                "Windows Firewall\", press Change settings, and tick both boxes beside",
+                "subspace-reborn.",
+            ]
+        } else {
+            &[]
+        };
         let beacons = self
             .beacons
             .iter()
@@ -341,7 +392,7 @@ impl Lan {
             local,
             deploy,
             beacons,
-            beacons_note: self.hidden.clone(),
+            beacons_note: note.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
 
@@ -363,8 +414,8 @@ impl Lan {
                 self.dialog = Some(Dialog::address());
                 None
             }
-            Pick::Join(to, print, run) => {
-                self.ask_name_then(Then::Join(to, Some(print), run == self.run, ship))
+            Pick::Join(to, print, own) => {
+                self.ask_name_then(Then::Join(to, Some(print), own, ship))
             }
         }
     }
@@ -372,7 +423,7 @@ impl Lan {
     /// Nobody plays without a name: ask for it first if there is none.
     fn ask_name_then(&mut self, then: Then) -> Option<Next> {
         if self.profile.name.is_empty() {
-            self.dialog = Some(Dialog::name("", then));
+            self.dialog = Some(Dialog::name(&self.profile.suggested, then));
             return None;
         }
         self.go(then)
@@ -435,7 +486,10 @@ impl Lan {
                 self.save_profile();
                 self.go(then)
             }
-            (Dialog::Quit { .. }, Answer::Yes) => Some(Next::Quit),
+            (Dialog::Quit { .. }, Answer::Yes) => {
+                self.quit_agreed = true;
+                Some(Next::Quit)
+            }
             (Dialog::Note { .. }, Answer::Yes) => None,
         }
     }
@@ -464,19 +518,12 @@ impl Lan {
         self.beacons.push(Deployed { beacon, zone_name });
         self.publish();
         if self.responder.is_none() {
-            self.hidden = match Responder::start(self.notices.clone()) {
-                Ok(r) => {
-                    self.responder = Some(r);
-                    None
-                }
-                Err(e) => {
-                    event(format_args!("ERROR lan: can't answer those who look: {e}"));
-                    Some(
-                        "Others can't find these by themselves: they must enter the address."
-                            .into(),
-                    )
-                }
-            };
+            // Once started it stays: with no beacons it answers nothing.
+            match Responder::start(self.notices.clone()) {
+                Ok(r) => self.responder = Some(r),
+                Err(e) => event(format_args!("ERROR lan: can't answer those who look: {e}")),
+            }
+            self.hidden = self.responder.is_none();
         }
         Ok(())
     }
@@ -494,16 +541,15 @@ impl Lan {
             d.beacon.players(),
             self.responder.as_ref().map_or(0, Responder::asked)
         ));
-        drop(d);
-        if self.beacons.is_empty() {
-            self.responder = None;
-            self.hidden = None;
-        }
+        self.publish();
+        // Goodbyes may take a second: not on the game's time.
+        d.beacon.stop();
+        self.closing.push(std::thread::spawn(move || drop(d)));
     }
 
     /// Quitting would end beacons: ask first. True if it may quit now.
     pub fn may_quit(&mut self) -> bool {
-        if self.beacons.is_empty() {
+        if std::mem::take(&mut self.quit_agreed) || self.beacons.is_empty() {
             return true;
         }
         let inside = self.beacons.iter().map(|d| d.beacon.players()).sum();
@@ -518,14 +564,14 @@ impl Lan {
 
     fn join(
         &mut self,
-        to: SocketAddr,
+        to: Target,
         print: Option<net::cert::Fingerprint>,
         own: bool,
         ship: ShipKind,
     ) -> Result<(), String> {
         self.leave();
         event(format_args!(
-            "lan: joining {to} as \"{}\"",
+            "lan: joining {to:?} as \"{}\"",
             self.profile.name
         ));
         let mut link = net::quic::connect(to, print)?;
@@ -599,6 +645,20 @@ impl Lan {
     }
 }
 
+/// Quitting: every beacon starts its goodbyes at once, then all are waited
+/// for.
+impl Drop for Lan {
+    fn drop(&mut self) {
+        for d in &self.beacons {
+            d.beacon.stop();
+        }
+        self.beacons.clear();
+        for t in self.closing.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,14 +671,18 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let a = |t| read_address(t).map(|a| a.to_string());
+        let a = |t| {
+            read_address(t).map(|a| match a {
+                Target::At(a) => a.to_string(),
+                Target::Name(n, p) => format!("{n}:{p}"),
+            })
+        };
         assert_eq!(a(" 192.168.1.20 ").unwrap(), "192.168.1.20:7650");
         assert_eq!(a("10.0.0.2:7651").unwrap(), "10.0.0.2:7651");
-        assert!(a("localhost:7651").unwrap().ends_with(":7651"));
+        assert_eq!(a("DAVES-PC").unwrap(), "DAVES-PC:7650");
+        assert_eq!(a("daves-pc:7651").unwrap(), "daves-pc:7651");
+        assert!(a("192.168.1").is_err() && a("192.168.1.300").is_err());
         assert!(a("").is_err() && a("1.2.3.4:x").is_err() && a("1.2.3.4:99999").is_err());
-        assert!(a("no such computer")
-            .unwrap_err()
-            .contains("no such computer"));
     }
 
     #[test]
@@ -655,6 +719,10 @@ mod tests {
         assert_eq!(l.beacons[0].zone_name, "SVS");
         assert!(!l.may_quit() && matches!(l.dialog, Some(Dialog::Quit { inside: 0 })));
         assert_eq!(l.answered(Answer::No, ship), None);
+        assert!(!l.may_quit(), "No was no");
+        assert_eq!(l.answered(Answer::Yes, ship), Some(Next::Quit));
+        assert!(l.may_quit() && !l.may_quit(), "yes counts once");
+        l.dialog = None;
 
         // Our own beacon shows, found over the network code.
         let end = Instant::now() + std::time::Duration::from_secs(10);
@@ -667,7 +735,7 @@ mod tests {
             let i = l
                 .picks
                 .iter()
-                .position(|p| matches!(p, Pick::Join(_, _, run) if *run == l.run));
+                .position(|p| matches!(p, Pick::Join(_, _, true)));
             if let Some(i) = i {
                 assert!(lists.local[i].text.contains("Dave (you)"));
                 break i;

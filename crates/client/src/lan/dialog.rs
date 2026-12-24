@@ -5,7 +5,6 @@ use crate::ui::{self, BitmapFont, TextColour};
 use macroquad::prelude::*;
 use net::cert::Fingerprint;
 use sim::settings::ShipKind;
-use std::net::SocketAddr;
 
 /// The owner's words (2026-12-23).
 pub const SHUTDOWN_BUTTON: &str = "[Shutdown LAN beacon]";
@@ -17,7 +16,7 @@ pub enum Then {
     Nothing,
     Deploy(String),
     /// Address, fingerprint, whether it is our own beacon, the ship flown.
-    Join(SocketAddr, Option<Fingerprint>, bool, ShipKind),
+    Join(net::quic::Target, Option<Fingerprint>, bool, ShipKind),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,8 +83,9 @@ impl Dialog {
             Dialog::Note { text, .. } => text.clone(),
             Dialog::Firewall { .. } => "Windows asks once whether this game may use your \
                                         network. Press \"Allow access\" (or \"Allow\"), or \
-                                        nobody can join you. If the game disappears behind \
-                                        that window, that is normal."
+                                        nobody can join you. If it shows boxes for Private and \
+                                        Public networks, tick both. If the game disappears \
+                                        behind that window, that is normal."
                 .to_owned(),
             Dialog::Quit { inside } => format!(
                 "This also shuts down your LAN beacons ({inside} player{} inside). Quit?",

@@ -1,5 +1,10 @@
 # Hand-off: LAN play
 
+> **Update 2026-12-24.** The brainstorm is done and stage 1 is built. Read
+> `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved; its
+> "order of building" is the road map) and the end of `docs/PROGRESS.md`
+> before the rest of this file, whose LAN questions are answered there.
+
 Written 2026-12-23, after the owner squash-merged the Warzone Flagging bots
 (**#25**, d432603) and their match tester (**#26**, f358936). This is the
 current hand-off. The other `HANDOFF-*.md` files describe older projects.

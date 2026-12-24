@@ -1711,3 +1711,35 @@ changed yet.
 Next: his approval of
 `docs/superpowers/specs/2026-12-23-lan-play-design.md`, then the plan for
 stage 1. Open: leftovers Q16.
+
+## 2026-12-24 — LAN play stage 1: two ships
+
+The owner approved the design, with changes: a beacon runs a crate as it was
+made, every arena keeps running, too much lag means spectator. Built after
+`docs/superpowers/plans/2026-12-23-lan-stage1-two-ships.md`:
+
+- `crates/net`: messages, QUIC connections (`quinn`), discovery (UDP 7649),
+  clock reading, and a network in memory for tests.
+- `crates/server`: `Room` (the zone, ticked by hand) and `Beacon` (one on its
+  own thread, first free UDP port from 7650).
+- `sim::remote`: ships flown on another computer. `tests/unchanged.rs` pins a
+  two-minute fight recorded before the change: playing alone is the same.
+- `client/src/lan`: beacons, Local VS., the session, dialogs. `Game::lan` is a
+  bare arena: no greens, doors open, no flags, mode or bots.
+- Hangar: Deployment has "Deploy LAN beacon" and "Currently deployed LAN
+  beacons [#]"; `Panel::List` is a scrolling list for these and Local VS.
+
+Measured in the tests: the other ship is at most 2 pixels off without delay
+and 20 with 150 ms each way, 5 % loss and jitter; exact when coasting. Two
+copies of the game on one computer saw each other.
+
+Developer options: `SSR_LAN_NAME`, `SSR_LAN_DEPLOY=svs`,
+`SSR_LAN_JOIN=127.0.0.1:7650`, `SSR_LAN_SPOT=x,y`, and `SSR_LAN=station|deploy|
+beacons|shutdown|local|name|address|firewall|quit|note` (a window).
+
+A fresh reviewer checked the branch; everything he found is fixed, except that
+a dead ship isn't hidden on the others' screens yet: nobody can die in this
+stage, stage 2 must do it. Not tested: anything on real Windows networks.
+
+Next: the owner's test on two computers (`docs/LAN-TEST-GUIDE.md`), then the
+plan for stage 2 (fighting).

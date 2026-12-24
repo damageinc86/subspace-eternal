@@ -58,6 +58,8 @@ struct Other {
     /// His id on the server, and in our own world.
     server: u16,
     here: u16,
+    /// When his newest position was true (the server's clock).
+    at: Option<u32>,
 }
 
 pub struct Session {
@@ -162,7 +164,11 @@ impl Session {
                     .set_remote(here, kind(f.ship), f.freq, f.spectating);
                 game.names.retain(|(i, _)| *i != here);
                 game.names.push((here, name.clone()));
-                self.others.push(Other { server: id, here });
+                self.others.push(Other {
+                    server: id,
+                    here,
+                    at: None,
+                });
                 crate::freeze_log::event(format_args!(
                     "lan: player {id} \"{name}\" {} flying {f:?}",
                     if already { "was here," } else { "entered," }
@@ -183,7 +189,15 @@ impl Session {
                 self.others.retain(|o| o.server != id);
             }
             ToClient::Position { id, at } => {
-                let Some(here) = self.here(id) else { return };
+                let Some(o) = self.others.iter_mut().find(|o| o.server == id) else {
+                    return;
+                };
+                // Overtaken by a newer one on the way.
+                if o.at.is_some_and(|t| at.time.wrapping_sub(t) as i32 <= 0) {
+                    return;
+                }
+                o.at = Some(at.time);
+                let here = o.here;
                 // A clock not read yet, or a little fast: take it as new.
                 let age = self
                     .clock
@@ -303,13 +317,14 @@ impl Session {
     }
 
     /// A chat line we typed goes to the others. `selected`: the player
-    /// ticked in the roster, for `/` messages.
-    pub fn say(&mut self, line: &Sent, selected: Option<u16>, game: &Game) {
+    /// ticked in the roster, for `/` messages. What to tell the player when
+    /// it reached nobody.
+    pub fn say(&mut self, line: &Sent, selected: Option<u16>, game: &Game) -> Option<&'static str> {
         let kind = match line.kind {
             Kind::Public => ChatKind::Public,
             Kind::Team => ChatKind::Team,
             Kind::Private => ChatKind::Private,
-            _ => return,
+            _ => return None,
         };
         let mut to = 0;
         if kind == ChatKind::Private {
@@ -323,11 +338,12 @@ impl Session {
             };
             match here.and_then(|h| self.others.iter().find(|o| o.here == h)) {
                 Some(o) => to = o.server,
-                None => return,
+                None => return Some("That player isn't here: nobody got your message."),
             }
         }
         let text = cut(&line.text, MAX_TEXT).to_owned();
         self.send(true, &ToServer::Chat { kind, to, text });
+        None
     }
 
     /// `?lag`, in Continuum's form.
@@ -473,8 +489,8 @@ mod tests {
         l.run(100, &[]);
         let (x, y) = (l.error(a, b), l.error(b, a));
         println!("delay {delay}: worst {worst} px flying, {x} and {y} px coasting");
-        assert!(x <= 8 && y <= 8, "{x} and {y} pixels off");
-        assert!(worst <= 64, "{worst} pixels off while flying");
+        assert!(x <= 2 && y <= 2, "{x} and {y} pixels off");
+        assert!(worst <= 40, "{worst} pixels off while flying");
     }
 
     #[test]
@@ -529,7 +545,8 @@ mod tests {
         p.session.say(&line(Kind::Team, None), None, &p.game);
         p.session
             .say(&line(Kind::Private, Some("ann")), None, &p.game);
-        p.session.say(&line(Kind::Private, None), None, &p.game);
+        let nobody = p.session.say(&line(Kind::Private, None), None, &p.game);
+        assert!(nobody.unwrap().contains("nobody got"));
         l.run(10, &[]);
         let heard: Vec<&str> = l.pilots[a]
             .chat
@@ -548,6 +565,31 @@ mod tests {
         l.join("Cy", 3);
         l.run(150, &[]);
         assert!(l.error(a, 1) <= 1);
+    }
+
+    #[test]
+    fn a_position_overtaken_on_the_way_is_dropped() {
+        let mut l = Lan::new(0, 0, 0);
+        l.join("Ann", 5);
+        l.join("Bob", 5);
+        l.run(50, &[]);
+        let time = l.now + 10;
+        let p = &mut l.pilots[0];
+        let mut hear = |time, x| {
+            let at = Position {
+                time,
+                x,
+                y: 5000,
+                flash: true,
+                ..Default::default()
+            };
+            let m = ToClient::Position { id: 1, at };
+            p.session.hear(m, &mut p.game, &mut p.chat, 5);
+            p.game.world.players[1].ship.x / UNITS_PER_PIXEL
+        };
+        assert_eq!(hear(time, 3000), 3000);
+        assert_eq!(hear(time - 4, 100), 3000);
+        assert_eq!(hear(time + 1, 3100), 3100);
     }
 
     #[test]

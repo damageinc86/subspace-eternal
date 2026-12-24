@@ -817,14 +817,16 @@ async fn main() {
         }
         // LAN play's small windows, likewise.
         let lan_dialog_was_open = lan.dialog.is_some();
-        if let Some(a) = lan.dialog.as_mut().and_then(|d| d.update(&keyboard)) {
+        if let Some(a) = lan.update_dialog(&keyboard) {
             let ship = match &screen {
                 Screen::Hangar(h) => h.picked(),
                 _ => game.kind(),
             };
             lan_next = lan.answered(a, ship);
         }
-        if lan_next == Some(lan::Next::Quit) {
+        // Yes to quitting. (In a zone or an editor it goes the way of the
+        // menu's Quit below, which asks about unsaved work.)
+        if lan_next == Some(lan::Next::Quit) && !matches!(screen, Screen::Playing) {
             freeze_log::event("quit, with LAN beacons running");
             break;
         }
@@ -922,7 +924,8 @@ async fn main() {
             // macros.
             actions = controls::Actions::default();
         } else if !menu.selectable() && matches!(screen, Screen::Playing) {
-            run_macros(&options, &keyboard, &mut chat);
+            let me = game.my_name.as_deref().unwrap_or("You");
+            run_macros(&options, &keyboard, &mut chat, me);
         }
         use options::Action as A;
         use options::KeyState as _;
@@ -1572,6 +1575,9 @@ async fn main() {
                     }
                     view::ui_layer();
                     j.draw(&art, &ships_tex, &nightwasp_tex, &effect_tex, &menu.font);
+                    if let Some(d) = &lan.dialog {
+                        d.draw(&menu.font);
+                    }
                 }
                 Screen::Playing => {}
             }
@@ -1654,6 +1660,13 @@ async fn main() {
         // Leaving the editor's arena (Quit, the hangar, another zone) asks
         // first about unsaved changes; the panel's answer comes back below.
         let mut chosen = chosen;
+        if lan_next.take() == Some(lan::Next::Quit) {
+            chosen = Some(ui::Action::Quit);
+        }
+        // Beacons running here: ask before anything is closed.
+        if matches!(chosen, Some(ui::Action::Quit)) && !lan.may_quit() {
+            chosen = None;
+        }
         if game.world.arena.sniper_1996 && game.player().sniper_safe_expired {
             chosen = Some(ui::Action::ReturnToHangar);
         }
@@ -1849,10 +1862,8 @@ async fn main() {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
             Some(ui::Action::Quit) => {
-                if lan.may_quit() {
-                    freeze_log::event("quit from the menu");
-                    break;
-                }
+                freeze_log::event("quit from the menu");
+                break;
             }
             Some(ui::Action::Spectate) => game.toggle_spectate(),
             Some(ui::Action::ChangeShip(kind)) => match ship_editor.as_mut().and_then(Editor::ship)
@@ -1918,7 +1929,9 @@ async fn main() {
         );
         for line in std::mem::take(&mut chat.sent) {
             if let Some(s) = &mut lan.session {
-                s.say(&line, statbox.selected_id(&roster(&game)), &game);
+                if let Some(e) = s.say(&line, statbox.selected_id(&roster(&game)), &game) {
+                    chat.add(chat::Kind::Notice, "", e);
+                }
                 continue;
             }
             // The game mode's commands first (Base Duel's `.startbd`), as a
@@ -2489,7 +2502,7 @@ async fn main() {
 /// Chat macros (Settings > Macros): a key sends its line as if typed. A
 /// macro on a key that types a character only fires while the chat line
 /// is empty, and then the character is not typed.
-fn run_macros(o: &options::Options, keys: &controls::Keyboard, chat: &mut chat::Chat) {
+fn run_macros(o: &options::Options, keys: &controls::Keyboard, chat: &mut chat::Chat, me: &str) {
     for m in &o.macros {
         if !m.bind.pressed(keys) {
             continue;
@@ -2501,7 +2514,7 @@ fn run_macros(o: &options::Options, keys: &controls::Keyboard, chat: &mut chat::
             while get_char_pressed().is_some() {}
         }
         let typed = std::mem::replace(&mut chat.input, m.text.clone());
-        chat.send("You");
+        chat.send(me);
         chat.input = typed;
     }
 }

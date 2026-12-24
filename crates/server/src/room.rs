@@ -234,8 +234,9 @@ impl Room {
             p.link.send(true, came.encode());
         }
         self.log.push(format!(
-            "player {id} \"{name}\" entered (asked for \"{}\", version {version}, freq {}{})",
+            "player {id} \"{name}\" entered (asked for \"{}\", version {}, freq {}{})",
             wanted.escape_debug(),
+            version.escape_debug(),
             flying.freq,
             if host { ", the host" } else { "" }
         ));
@@ -260,9 +261,9 @@ impl Room {
                         "player {} is gone: {}",
                         self.players[i].id,
                         if why.is_empty() {
-                            "connection ended"
+                            "connection ended".into()
                         } else {
-                            &why
+                            why.escape_debug().to_string()
                         }
                     ));
                     return;

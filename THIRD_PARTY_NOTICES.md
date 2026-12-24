@@ -108,3 +108,12 @@ https://ciprient.itch.io/pixel-space-complete-pack
 The planet and nebula animations around the hangar. Licensed to the owner
 for use inside the released game; not part of this repository and not
 covered by its licence.
+
+## Network libraries (LAN play)
+
+Compiled into the game from crates.io, unchanged: `quinn`, `tokio`, `rcgen`,
+`sha2`, `socket2` (MIT or Apache-2.0), `rustls` (Apache-2.0, ISC or MIT),
+`rustls-webpki` and `untrusted` (ISC), `ring` (Apache-2.0 and ISC), `subtle`
+(BSD-3-Clause), `if-addrs` (MIT or BSD-3-Clause), and what they need under the
+same licences. `Cargo.lock` lists the versions; each one's notice is in its
+source on crates.io.

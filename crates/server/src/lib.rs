@@ -90,6 +90,11 @@ impl Beacon {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
+    /// Start shutting down without waiting for it (dropping waits).
+    pub fn stop(&self) {
+        self.stop.store(true, Relaxed);
+    }
+
     /// What happened since the last call, for the session log.
     pub fn take_log(&self) -> Vec<String> {
         self.log
@@ -119,7 +124,7 @@ mod tests {
     fn a_beacon_lets_somebody_in_and_says_goodbye() {
         let id = Identity::make().unwrap();
         let b = Beacon::start(room::tests::config(), &id).unwrap();
-        let to = (std::net::Ipv4Addr::LOCALHOST, b.port()).into();
+        let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, b.port()));
         let mut c = net::quic::connect(to, Some(id.fingerprint())).unwrap();
         let hello = ToServer::Hello {
             protocol: PROTOCOL,

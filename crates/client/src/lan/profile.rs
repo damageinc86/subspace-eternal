@@ -6,8 +6,19 @@ use std::path::Path;
 pub struct Profile {
     /// The player's name; empty until he has typed one.
     pub name: String,
-    /// The Windows firewall was explained once.
+    /// Last time's name, when the folder was copied to another computer (or
+    /// moved): offered, not taken.
+    pub suggested: String,
+    /// The Windows firewall was explained once. Windows remembers its answer
+    /// per computer and program folder, so a copied game explains it anew.
     pub firewall_told: bool,
+}
+
+/// This computer and program folder.
+fn place() -> String {
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let program = std::env::current_exe().unwrap_or_default();
+    format!("{computer} {}", program.display())
 }
 
 const FILE: &str = "player.txt";
@@ -21,8 +32,16 @@ impl Profile {
                 .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
                 .map(|(_, v)| v.trim().to_owned())
         };
+        let name = server::name::clean(&value("name").unwrap_or_default());
+        if value("place").as_deref() != Some(place().trim()) {
+            return Profile {
+                suggested: name,
+                ..Default::default()
+            };
+        }
         Profile {
-            name: server::name::clean(&value("name").unwrap_or_default()),
+            suggested: name.clone(),
+            name,
             firewall_told: value("firewall told").as_deref() == Some("yes"),
         }
     }
@@ -32,8 +51,9 @@ impl Profile {
         std::fs::write(
             dir.join(FILE),
             format!(
-                "; LAN play (Subspace Eternal)\nname = {}\nfirewall told = {}\n",
+                "; LAN play (Subspace Eternal)\nname = {}\nplace = {}\nfirewall told = {}\n",
                 self.name,
+                place().trim(),
                 if self.firewall_told { "yes" } else { "no" }
             ),
         )
@@ -51,12 +71,20 @@ mod tests {
         assert_eq!(Profile::load(&d), Profile::default());
         let p = Profile {
             name: "Big Dave".into(),
+            suggested: "Big Dave".into(),
             firewall_told: true,
         };
         p.save(&d).unwrap();
         assert_eq!(Profile::load(&d), p);
-        std::fs::write(d.join(FILE), "name = a:b=c\u{7}").unwrap();
-        assert_eq!(Profile::load(&d).name, "ab=c");
+        // The folder copied to another computer.
+        std::fs::write(
+            d.join(FILE),
+            "name = a:b=c\u{7}\nplace = ELSEWHERE C:\\game.exe\nfirewall told = yes",
+        )
+        .unwrap();
+        let p = Profile::load(&d);
+        assert_eq!((p.name.as_str(), p.suggested.as_str()), ("", "ab=c"));
+        assert!(!p.firewall_told);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

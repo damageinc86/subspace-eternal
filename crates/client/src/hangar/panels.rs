@@ -105,8 +105,8 @@ pub struct Lists {
     pub local: Vec<Row>,
     pub deploy: Vec<Row>,
     pub beacons: Vec<Row>,
-    /// A line under the deployed beacons.
-    pub beacons_note: Option<String>,
+    /// Lines under the deployed beacons.
+    pub beacons_note: Vec<String>,
 }
 
 impl Lists {
@@ -415,7 +415,10 @@ impl Panel {
                     if l.is_empty() {
                         l.push(NO_BEACONS.into());
                     }
-                    l.extend(lists.beacons_note.clone());
+                    if !lists.beacons_note.is_empty() {
+                        l.push(String::new());
+                        l.extend(lists.beacons_note.clone());
+                    }
                 }
                 l
             }
@@ -539,8 +542,8 @@ impl Panel {
                         font.draw_faded(NO_BEACONS, x, row(2), TextColour::Green, 0.6);
                         at = 1;
                     }
-                    if let Some(note) = &lists.beacons_note {
-                        font.draw(note, x, row(at + 2), TextColour::Yellow);
+                    for (i, note) in lists.beacons_note.iter().enumerate() {
+                        font.draw(note, x, row(at + 3 + i), TextColour::Yellow);
                     }
                 }
             }
@@ -587,7 +590,7 @@ mod tests {
             ],
             deploy: (0..40).map(|i| Row::on(format!("zone {i}"))).collect(),
             beacons: vec![beacon.clone(), beacon],
-            beacons_note: None,
+            beacons_note: Vec::new(),
         }
     }
 

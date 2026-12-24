@@ -325,9 +325,19 @@ impl Server {
         let (wait_tx, waiting) = mpsc::channel(16);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let rt = runtime().map_err(|e| e.to_string())?;
+        let endpoint = {
+            let _inside = rt.enter();
+            quinn::Endpoint::new(
+                quinn::EndpointConfig::default(),
+                Some(config),
+                socket,
+                Arc::new(quinn::TokioRuntime),
+            )
+            .map_err(|e| format!("the network can't be used ({e})"))?
+        };
         let thread = std::thread::Builder::new()
             .name(format!("lan-server-{port}"))
-            .spawn(move || rt.block_on(serve(config, socket, wait_tx, stopped)))
+            .spawn(move || rt.block_on(serve(endpoint, wait_tx, stopped)))
             .map_err(|e| e.to_string())?;
         Ok(Server {
             port,
@@ -362,18 +372,10 @@ impl Drop for Server {
 }
 
 async fn serve(
-    config: quinn::ServerConfig,
-    socket: std::net::UdpSocket,
+    endpoint: quinn::Endpoint,
     waiting: mpsc::Sender<QuicLink>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
 ) {
-    let made = quinn::Endpoint::new(
-        quinn::EndpointConfig::default(),
-        Some(config),
-        socket,
-        Arc::new(quinn::TokioRuntime),
-    );
-    let Ok(endpoint) = made else { return };
     let mut carrying = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -415,9 +417,23 @@ async fn serve(
     let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
 }
 
+/// Where to connect: an address, or a computer's name to look up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    At(SocketAddr),
+    Name(String, u16),
+}
+
+impl From<SocketAddr> for Target {
+    fn from(a: SocketAddr) -> Self {
+        Target::At(a)
+    }
+}
+
 /// Connect to a server. Returns at once: what goes wrong comes out of the
 /// link as [`LinkEvent::Closed`], in words for the player.
-pub fn connect(to: SocketAddr, expected: Option<Fingerprint>) -> Result<QuicLink, String> {
+pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<QuicLink, String> {
+    let to = to.into();
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
@@ -443,7 +459,7 @@ pub fn connect(to: SocketAddr, expected: Option<Fingerprint>) -> Result<QuicLink
 }
 
 async fn open(
-    to: SocketAddr,
+    to: Target,
     config: quinn::ClientConfig,
 ) -> Result<
     (
@@ -456,6 +472,19 @@ async fn open(
 > {
     const NO_ANSWER: &str = "No answer from the host. Is its game still running, and did its \
                              Windows firewall allow it?";
+    let to = match to {
+        Target::At(a) => a,
+        // (Slow when there is no such computer: never on the game's thread.)
+        Target::Name(name, port) => tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::net::lookup_host((name.as_str(), port)),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|mut l| l.find(SocketAddr::is_ipv4))
+        .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))?,
+    };
     let mut endpoint = quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into())
         .map_err(|e| format!("The network can't be used: {e}"))?;
     endpoint.set_default_client_config(config);
@@ -588,5 +617,19 @@ mod tests {
             wait("goodbye", || c.poll()),
             LinkEvent::Closed("bye".into())
         );
+    }
+
+    #[test]
+    fn names_are_looked_up() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 48150).unwrap();
+        let mut c = connect(Target::Name("localhost".into(), s.port()), None).unwrap();
+        c.send(true, vec![5]);
+        wait("the player", || s.accept());
+        let mut c = connect(Target::Name("no such computer".into(), 1), None).unwrap();
+        let LinkEvent::Closed(e) = wait("refusal", || c.poll()) else {
+            panic!()
+        };
+        assert!(e.contains("no such computer"), "{e}");
     }
 }
