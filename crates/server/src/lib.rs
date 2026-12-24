@@ -5,9 +5,11 @@
 //! [`Beacon`] runs one on its own thread, so nothing the host does with his
 //! window holds up the others.
 
+pub mod arena;
 pub mod name;
 pub mod room;
 
+pub use arena::Arena;
 use net::cert::Identity;
 pub use room::Config;
 use room::Room;
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// First port tried for a beacon.
 pub const FIRST_PORT: u16 = 7650;
+/// Most ticks run in a row to catch up.
+const CATCH_UP: i32 = 25;
 /// What everybody inside is told when the host shuts it down (owner).
 pub const SHUT_DOWN: &str = "The host shut down this LAN beacon.";
 
@@ -30,7 +34,12 @@ pub struct Beacon {
 }
 
 impl Beacon {
-    pub fn start(config: Config, id: &Identity) -> Result<Beacon, String> {
+    /// `arena` makes the game that runs in it (on the beacon's own thread).
+    pub fn start(
+        config: Config,
+        id: &Identity,
+        arena: impl FnOnce() -> Box<dyn Arena> + Send + 'static,
+    ) -> Result<Beacon, String> {
         let door = net::quic::Server::start(id, FIRST_PORT)?;
         let port = door.port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -40,7 +49,7 @@ impl Beacon {
         let thread = std::thread::Builder::new()
             .name(format!("lan-beacon-{port}"))
             .spawn(move || {
-                let mut room = Room::new(config, Box::new(door));
+                let mut room = Room::new(config, Box::new(door), arena());
                 let started = Instant::now();
                 let mut tick = 0u32;
                 while !halt.load(Relaxed) {
@@ -53,13 +62,14 @@ impl Beacon {
                         }
                     }
                     tick = tick.wrapping_add(1);
-                    // After a hold-up (a sleeping computer), go on from the
-                    // real time instead of racing to catch up.
+                    // A little late: catch up, so no tick of the game is
+                    // lost. After a hold-up (a sleeping computer), go on
+                    // from the real time.
                     let real = (started.elapsed().as_millis() / 10) as u32;
                     let behind = real.wrapping_sub(tick) as i32;
-                    if behind > 0 {
+                    if behind > CATCH_UP {
                         tick = real;
-                    } else {
+                    } else if behind <= 0 {
                         let next = Duration::from_millis(10) * (tick - real);
                         std::thread::sleep(next.min(Duration::from_millis(20)));
                     }
@@ -123,7 +133,10 @@ mod tests {
     #[test]
     fn a_beacon_lets_somebody_in_and_says_goodbye() {
         let id = Identity::make().unwrap();
-        let b = Beacon::start(room::tests::config(), &id).unwrap();
+        let b = Beacon::start(room::tests::config(), &id, || {
+            Box::<room::tests::Bare>::default()
+        })
+        .unwrap();
         let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, b.port()));
         let mut c = net::quic::connect(to, Some(id.fingerprint())).unwrap();
         let hello = ToServer::Hello {

@@ -4,6 +4,7 @@
 //! says where his ship is; the server checks that it makes sense and passes
 //! it on to the others.
 
+use crate::arena::{Arena, To};
 use crate::name;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PROTOCOL};
@@ -16,7 +17,6 @@ const HELLO: u32 = 1000;
 const FLOOD: u32 = 500;
 /// Chat lines in ten seconds before the rest is dropped.
 const CHATTER: u32 = 20;
-/// Ids handed out: small, reused, like SubSpace's player ids.
 const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
@@ -30,9 +30,6 @@ pub struct Config {
     pub version: String,
     /// Known only to the host's own game.
     pub host_secret: u128,
-    /// `Team:DesiredTeams` and `Team:MaxPerTeam` of the zone.
-    pub teams: u16,
-    pub max_per_team: usize,
 }
 
 struct Player {
@@ -42,6 +39,8 @@ struct Player {
     link: Box<dyn Link>,
     /// Newest position passed on.
     at: Option<Position>,
+    /// The time of his newest position or death.
+    newest: Option<u32>,
     heard: u32,
     /// Messages and chat lines in the current count, and since when.
     messages: (u32, u32),
@@ -53,35 +52,18 @@ struct Player {
 pub struct Room {
     config: Config,
     door: Box<dyn Acceptor>,
+    arena: Box<dyn Arena>,
     /// Connected, but hasn't said hello yet, and since when.
     knocking: Vec<(Box<dyn Link>, u32)>,
     players: Vec<Player>,
     log: Vec<String>,
 }
 
-/// The team a newcomer goes on (ASSS `find_entry_freq`, as
-/// `World::entry_frequency`): the first empty one of the zone's teams, else
-/// the smallest that isn't full, else the first after them with room.
-fn entry_team(config: &Config, players: &[Player]) -> u16 {
-    let count = |f: u16| {
-        players
-            .iter()
-            .filter(|p| !p.flying.spectating && p.flying.freq == f)
-            .count()
-    };
-    let fits = |n: usize| config.max_per_team == 0 || n < config.max_per_team;
-    (0..config.teams)
-        .filter(|&f| fits(count(f)))
-        .min_by_key(|&f| count(f))
-        .or_else(|| (config.teams..10_000).find(|&f| fits(count(f))))
-        .unwrap_or(0)
-}
-
-/// A position a ship can have now. The time may be a little off either way:
-/// clocks are only read to a few ticks.
-fn believable(p: &Position, now: u32) -> bool {
-    let late = now.wrapping_sub(p.time) as i32;
-    (0..MAP).contains(&p.x) && (0..MAP).contains(&p.y) && (-100..=SILENCE as i32).contains(&late)
+/// A place and time a ship can be at now. The time may be a little off
+/// either way: clocks are only read to a few ticks.
+fn believable(x: i16, y: i16, time: u32, now: u32) -> bool {
+    let late = now.wrapping_sub(time) as i32;
+    (0..MAP).contains(&x) && (0..MAP).contains(&y) && (-100..=SILENCE as i32).contains(&late)
 }
 
 /// Counts `n`, starting again every `every` ticks; the count so far.
@@ -94,10 +76,11 @@ fn count((n, since): &mut (u32, u32), now: u32, every: u32) -> u32 {
 }
 
 impl Room {
-    pub fn new(config: Config, door: Box<dyn Acceptor>) -> Room {
+    pub fn new(config: Config, door: Box<dyn Acceptor>, arena: Box<dyn Arena>) -> Room {
         Room {
             config,
             door,
+            arena,
             knocking: Vec::new(),
             players: Vec::new(),
             log: Vec::new(),
@@ -109,6 +92,7 @@ impl Room {
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
+        self.log.extend(self.arena.take_log());
         std::mem::take(&mut self.log)
     }
 
@@ -122,6 +106,25 @@ impl Room {
             self.listen(i, now);
         }
         self.clear_out(now);
+        self.arena.tick(now);
+        self.send_out();
+    }
+
+    /// Send what the arena has to say.
+    fn send_out(&mut self) {
+        for o in self.arena.take_out() {
+            let data = o.message.encode();
+            for p in &mut self.players {
+                let his = match o.to {
+                    To::All => true,
+                    To::Others(id) => p.id != id,
+                    To::One(id) => p.id == id,
+                };
+                if his {
+                    p.link.send(o.reliable, data.clone());
+                }
+            }
+        }
     }
 
     /// Tell everybody why it ends.
@@ -179,24 +182,26 @@ impl Room {
             Who::Guest(n) => n,
             Who::Pass(_) => return refuse("This server doesn't take logins.".into()),
         };
-        let id = (0..MOST_PLAYERS as u16).find(|i| !self.players.iter().any(|p| p.id == *i));
-        let Some(id) = id else {
+        if self.players.len() >= MOST_PLAYERS {
             return refuse("This beacon is full.".into());
-        };
-        let taken: Vec<&str> = self.players.iter().map(|p| p.name.as_str()).collect();
+        }
+        let bots = self.arena.names();
+        let taken: Vec<&str> = (self.players.iter().map(|p| &p.name))
+            .chain(&bots)
+            .map(String::as_str)
+            .collect();
         let name = name::unique(&wanted, &taken);
-        let flying = Flying {
-            ship: if ship < 9 { ship } else { 0 },
-            freq: entry_team(&self.config, &self.players),
-            spectating: false,
-        };
         let host = host_secret != 0 && host_secret == self.config.host_secret;
+        let (id, flying) = self
+            .arena
+            .enter(&name, if ship < 9 { ship } else { 0 }, host);
         let mut new = Player {
             id,
             name: name.clone(),
             flying,
             link,
             at: None,
+            newest: None,
             heard: now,
             messages: (0, now),
             chatter: (0, now),
@@ -232,6 +237,9 @@ impl Room {
                 already: false,
             };
             p.link.send(true, came.encode());
+        }
+        for m in self.arena.show(id) {
+            new.link.send(true, m.encode());
         }
         self.log.push(format!(
             "player {id} \"{name}\" entered (asked for \"{}\", version {}, freq {}{})",
@@ -305,7 +313,7 @@ impl Room {
                 if p.flying.spectating {
                     return;
                 }
-                if !believable(&at, now) {
+                if !believable(at.x, at.y, at.time, now) {
                     p.refused += 1;
                     if p.refused == 1 || p.refused.is_multiple_of(1000) {
                         self.log.push(format!(
@@ -315,17 +323,21 @@ impl Room {
                     }
                     return;
                 }
-                // Overtaken by a newer one.
-                let newer = |old: Position| (at.time.wrapping_sub(old.time) as i32) > 0;
-                if !p.at.is_none_or(newer) {
+                // Overtaken by a newer one, or by his death.
+                if p.newest
+                    .is_some_and(|t| at.time.wrapping_sub(t) as i32 <= 0)
+                {
                     return;
                 }
                 p.at = Some(at);
+                p.newest = Some(at.time);
+                self.arena.hear(id, &m, now);
                 // An arrival must not get lost (ASSS sends them reliably).
                 self.tell_others(i, at.flash, &ToClient::Position { id, at });
             }
             ToServer::Flying(f) => {
-                if f.ship >= 9 || f.freq >= 10_000 || f == p.flying {
+                if f.ship >= 9 || f.freq >= 10_000 || f == p.flying || !self.arena.hear(id, &m, now)
+                {
                     return;
                 }
                 if f.ship != p.flying.ship || f.spectating != p.flying.spectating {
@@ -334,6 +346,29 @@ impl Room {
                 p.flying = f;
                 self.log.push(format!("player {id} flies {f:?}"));
                 self.tell_others(i, true, &ToClient::Flying { id, flying: f });
+            }
+            ToServer::Shot(s) => {
+                if !p.flying.spectating && believable(s.x, s.y, s.time, now) {
+                    self.arena.hear(id, &m, now);
+                }
+            }
+            ToServer::Died(d) => {
+                let again = p
+                    .newest
+                    .is_some_and(|t| d.time.wrapping_sub(t) as i32 <= -100);
+                if p.flying.spectating || again || !believable(d.x, d.y, d.time, now) {
+                    return;
+                }
+                // Dead: he shows nowhere until his next position.
+                p.at = None;
+                p.newest = Some(d.time);
+                self.arena.hear(id, &m, now);
+            }
+            ToServer::Picked { .. }
+            | ToServer::Brick { .. }
+            | ToServer::Ride(_)
+            | ToServer::DropRider(_) => {
+                self.arena.hear(id, &m, now);
             }
             ToServer::Chat { kind, to, text } => {
                 let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -345,7 +380,7 @@ impl Room {
                 let m = ToClient::Chat {
                     kind,
                     from: id,
-                    text,
+                    text: text.clone(),
                 }
                 .encode();
                 for o in &mut self.players {
@@ -361,6 +396,9 @@ impl Room {
                         o.link.send(true, m.clone());
                     }
                 }
+                if kind != ChatKind::Arena {
+                    self.arena.hear(id, &ToServer::Chat { kind, to, text }, now);
+                }
             }
         }
     }
@@ -374,6 +412,7 @@ impl Room {
         {
             let mut p = self.players.remove(i);
             p.link.close("");
+            self.arena.leave(p.id);
             self.log
                 .push(format!("player {} \"{}\" left", p.id, p.name));
             self.tell_others(usize::MAX, true, &ToClient::Left { id: p.id });
@@ -392,8 +431,54 @@ pub(crate) mod tests {
             zone_name: "SVS".into(),
             version: "1.2.3".into(),
             host_secret: 99,
-            teams: 2,
-            max_per_team: 0,
+        }
+    }
+
+    /// Two teams, ids from 0, nobody but people.
+    #[derive(Default)]
+    pub struct Bare(Vec<(u16, u16)>, Vec<ToServer>);
+
+    impl Arena for Bare {
+        fn enter(&mut self, _: &str, ship: u8, _: bool) -> (u16, Flying) {
+            let id = (0..).find(|i| !self.0.iter().any(|p| p.0 == *i)).unwrap();
+            let on = |f| self.0.iter().filter(|p| p.1 == f).count();
+            let freq = u16::from(on(1) < on(0));
+            self.0.push((id, freq));
+            let spectating = false;
+            (
+                id,
+                Flying {
+                    ship,
+                    freq,
+                    spectating,
+                },
+            )
+        }
+        fn leave(&mut self, id: u16) {
+            self.0.retain(|p| p.0 != id);
+        }
+        fn hear(&mut self, id: u16, m: &ToServer, _: u32) -> bool {
+            self.1.push(m.clone());
+            if let ToServer::Flying(f) = m {
+                self.0.iter_mut().find(|p| p.0 == id).unwrap().1 = f.freq;
+            }
+            true
+        }
+        fn tick(&mut self, _: u32) {}
+        fn take_out(&mut self) -> Vec<crate::arena::Out> {
+            // Whatever was shot goes round.
+            let shots = self.1.drain(..).filter_map(|m| match m {
+                ToServer::Shot(shot) => Some(ToClient::Shot { id: 0, shot }),
+                ToServer::Died(death) => Some(ToClient::Killed { id: 0, death }),
+                _ => None,
+            });
+            shots
+                .map(|message| crate::arena::Out {
+                    to: To::Others(0),
+                    reliable: true,
+                    message,
+                })
+                .collect()
         }
     }
 
@@ -406,7 +491,7 @@ pub(crate) mod tests {
     impl Test {
         fn new() -> Test {
             let net = Net::new(1, 0, 0, 0);
-            let room = Room::new(config(), Box::new(net.acceptor()));
+            let room = Room::new(config(), Box::new(net.acceptor()), Box::<Bare>::default());
             Test { net, room, now: 0 }
         }
         fn run(&mut self, ticks: u32) {
@@ -560,6 +645,54 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(xs, [100, 103]);
         assert_eq!(all(&mut a), [], "nobody hears about himself");
+    }
+
+    #[test]
+    fn after_a_death_older_positions_count_no_more() {
+        use net::msg::{Death, Shot};
+        let mut t = Test::new();
+        let (mut a, mut b) = (t.join("a"), t.join("b"));
+        all(&mut b);
+        t.run(500);
+        let now = t.now;
+        // Appearing: sent in order with the rest.
+        let there = |time, x| {
+            ToServer::Position(Position {
+                flash: true,
+                ..at(time, x)
+            })
+        };
+        let died = |time| {
+            ToServer::Died(Death {
+                time,
+                ..Default::default()
+            })
+        };
+        let shot = |time| {
+            ToServer::Shot(Shot {
+                time,
+                ..Default::default()
+            })
+        };
+        t.say(&mut a, there(now, 100));
+        t.say(&mut a, died(now + 1));
+        t.say(&mut a, there(now - 1, 100));
+        // A shot from before still flies.
+        t.say(&mut a, shot(now - 1));
+        t.say(&mut a, shot(now + 5000));
+        t.say(&mut a, died(now + 5000));
+        t.say(&mut a, there(now + 3, 101));
+        let got: Vec<&str> = all(&mut b)
+            .iter()
+            .map(|m| match m {
+                ToClient::Position { at, .. } if at.x == 100 => "before",
+                ToClient::Position { .. } => "back",
+                ToClient::Killed { .. } => "dead",
+                ToClient::Shot { .. } => "shot",
+                m => panic!("{m:?}"),
+            })
+            .collect();
+        assert_eq!(got, ["before", "dead", "shot", "back"]);
     }
 
     #[test]
