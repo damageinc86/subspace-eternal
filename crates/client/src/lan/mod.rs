@@ -16,8 +16,8 @@ use dialog::{Answer, Dialog, Then};
 use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
-use net::msg::{ToServer, Who, PROTOCOL};
-use net::quic::{QuicLink, Target};
+use net::msg::{ToClient, ToServer, Who, PROTOCOL};
+use net::quic::Target;
 use profile::Profile;
 use server::Beacon;
 use session::{Session, Welcome};
@@ -76,7 +76,7 @@ enum Pick {
 
 /// On the way in.
 struct Joining {
-    link: QuicLink,
+    link: Box<dyn Link>,
     /// Let in: what comes after waits for [`Lan::enter`].
     let_in: bool,
 }
@@ -585,7 +585,7 @@ impl Lan {
         };
         link.send(true, hello.encode());
         self.joining = Some(Joining {
-            link,
+            link: Box::new(link),
             let_in: false,
         });
         Ok(())
@@ -595,13 +595,26 @@ impl Lan {
     /// rest of what the server says waits until [`Lan::enter`].
     pub fn poll_joining(&mut self) -> Option<Result<Welcome, String>> {
         let j = self.joining.as_mut().filter(|j| !j.let_in)?;
-        let r = match j.link.poll()? {
-            LinkEvent::Message(m) => match Welcome::read(&m) {
-                Some(w) => Ok(w),
-                None => Err("The beacon answered something this game can't read.".to_owned()),
-            },
-            LinkEvent::Closed(why) if why.is_empty() => Err(session::LOST.to_owned()),
-            LinkEvent::Closed(why) => Err(why),
+        let r = loop {
+            match j.link.poll()? {
+                LinkEvent::Message(m) => match Welcome::read(&m) {
+                    Some(w) => break Ok(w),
+                    // About somebody already inside: positions travel by a
+                    // quicker way and can overtake the welcome. The welcome
+                    // is followed by who is there, so nothing is missed.
+                    None if ToClient::decode(&m).is_some() => {}
+                    None => {
+                        event(format_args!(
+                            "ERROR lan: unreadable answer, {} bytes: {:02x?}",
+                            m.len(),
+                            &m[..m.len().min(32)]
+                        ));
+                        break Err("The beacon answered something this game can't read.".to_owned());
+                    }
+                },
+                LinkEvent::Closed(why) if why.is_empty() => break Err(session::LOST.to_owned()),
+                LinkEvent::Closed(why) => break Err(why),
+            }
         };
         match &r {
             Ok(w) => {
@@ -628,7 +641,7 @@ impl Lan {
             game.world.warp_to_tile(me, x, y, false);
         }
         event(format_args!("lan: in zone {} as \"{}\"", w.zone, w.name));
-        self.session = Some(Session::new(Box::new(j.link), w, self.now()));
+        self.session = Some(Session::new(j.link, w, self.now()));
         Ok(game)
     }
 
@@ -800,6 +813,46 @@ mod tests {
         assert_eq!(Lan::new(l.dir.parent().unwrap()).profile.name, "Dave");
     }
 
+    /// The owner's first two-computer test (2026-12-24): somebody flying in
+    /// the beacon is told to the newcomer all the time, and those quick
+    /// messages can overtake the one that lets him in.
+    #[test]
+    fn positions_that_overtake_the_welcome_do_no_harm() {
+        use net::msg::{Flying, Position};
+        let net = net::memory::Net::new(1, 0, 0, 0);
+        let (mut beacon, mine) = net.pair();
+        let mut l = lan("overtaken");
+        l.joining = Some(Joining {
+            link: Box::new(mine),
+            let_in: false,
+        });
+        for id in [0, 5] {
+            let at = Position::default();
+            beacon.send(false, ToClient::Position { id, at }.encode());
+        }
+        assert_eq!(l.poll_joining(), None, "still waiting");
+        beacon.send(false, ToClient::Left { id: 3 }.encode());
+        let welcome = ToClient::Welcome {
+            id: 1,
+            name: "Dave".into(),
+            zone: "svs".into(),
+            zone_name: "SVS".into(),
+            flying: Flying::default(),
+            host: false,
+        };
+        beacon.send(true, welcome.encode());
+        assert!(matches!(l.poll_joining(), Some(Ok(w)) if w.id == 1));
+
+        // Real nonsense is still refused.
+        let (mut beacon, mine) = net.pair();
+        l.joining = Some(Joining {
+            link: Box::new(mine),
+            let_in: false,
+        });
+        beacon.send(true, vec![250, 1]);
+        assert!(matches!(l.poll_joining(), Some(Err(e)) if e.contains("can't read")));
+    }
+
     #[test]
     fn nobody_there_is_said_in_words() {
         let mut l = lan("nobody");
@@ -817,5 +870,51 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert!(e.contains("No answer"), "{e}");
+    }
+
+    /// Joining over and over while the host flies in his own beacon.
+    #[test]
+    fn joining_while_somebody_flies_always_works() {
+        let mut host = lan("busyhost");
+        host.profile.name = "Host".into();
+        host.profile.firewall_told = true;
+        assert_eq!(host.choose_deploy(0), Some(Next::Beacons));
+        let to: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, host.beacons[0].beacon.port()).into();
+        let ship = ShipKind::Warbird;
+        host.join(to.into(), None, false, ship).unwrap();
+        let end = Instant::now() + std::time::Duration::from_secs(60);
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+        let let_in = |l: &mut Lan| loop {
+            assert!(Instant::now() < end);
+            match l.poll_joining() {
+                Some(r) => break r,
+                None => pause(),
+            }
+        };
+        let w = let_in(&mut host).unwrap();
+        let mut game = host.enter(w, ship).unwrap();
+        let mut chat = crate::chat::Chat::default();
+        let mut failed = 0;
+        for i in 0..100 {
+            let mut b = lan(&format!("guest{i}"));
+            b.profile.name = "Guest".into();
+            b.join(to.into(), None, false, ship).unwrap();
+            let r = loop {
+                assert!(Instant::now() < end);
+                // The host flies on meanwhile.
+                let now = host.now();
+                let s = host.session.as_mut().unwrap();
+                assert_eq!(s.poll(&mut game, &mut chat, now), None);
+                game.run_tick(sim::ship::Input::NONE);
+                s.after_ticks(&game, now);
+                if let Some(r) = b.poll_joining() {
+                    break r;
+                }
+                pause();
+            };
+            failed += usize::from(r.is_err());
+            b.leave();
+        }
+        assert_eq!(failed, 0, "of 100 refused");
     }
 }

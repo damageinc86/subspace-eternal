@@ -1743,3 +1743,14 @@ stage, stage 2 must do it. Not tested: anything on real Windows networks.
 
 Next: the owner's test on two computers (`docs/LAN-TEST-GUIDE.md`), then the
 plan for stage 2 (fighting).
+
+## 2026-12-24 — First test on two computers
+
+The owner's two Windows computers found each other and saw each other fly.
+One join was refused with "The beacon answered something this game can't
+read.": positions (datagrams) can overtake the welcome (a stream), about one
+join in ten while somebody flies inside. The joiner now passes over them
+(`Lan::poll_joining`; two tests, one joining a busy beacon 100 times). Rule for
+later stages: **a datagram may arrive before any reliable message sent earlier.**
+
+Next: the rest of the owner's test list, then the plan for stage 2.
