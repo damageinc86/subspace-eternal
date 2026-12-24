@@ -2397,3 +2397,211 @@ before it scrolls (`ui::ARENA_ROWS`), and its last row sits clear of the
   replaces the built-in one.
 - The Game mode builder's Bots section names new bots from that set, in
   order.
+
+## Warzone Flagging bots: finding the way inside bases (owner, 2026-12-22)
+
+(How these bots came about, what was tried and what is left:
+`docs/WARZONE-BOTS.md`.)
+
+Owner: past the mouth region tiles the bots should use the best pathfinding
+we have, Base Duel's, to follow the corridors to the flag room region tiles
+(where carriers wait to drop their flags), and to attack enemy bases.
+`bots/src/warzone_nav/` (a copy of Base Duel's Marvin graph, search and
+steering, so Base Duel bots are unchanged), plus what Redstar needs:
+
+- **Doors** (`gates.rs`, ours; Marvin's bases have none): routes are planned
+  with every door that can open counted as open, at a cost for the wait it
+  is likely to cause; a door a fixed `DoorMode` keeps shut is a wall. On
+  arrival a bot waits two tiles short, facing the door, and goes only when
+  it is open with time to get through (a closing door warps a ship out).
+- **Shared routes:** a corridor one bot has worked out is reused by its
+  teammates, for any goal along it, in either direction.
+- **Tight places:** goals are where a ship fits (Redstar's flag room marks
+  lie in slots two tiles high); in gaps two tiles wide the push off the
+  walls is off while the ship lines up.
+- **Moving targets:** the old route is flown until the new one is found.
+- **Bases:** each team gets its own base while there are enough; attackers
+  in the enemy flag room go for the flags, not the middle of the room.
+- Marks: `BM_01`/`FR_01` are a base's mouth and flag room, `BM_02`/`FR_02`
+  the next, and so on; both are needed for a base to count.
+
+## Warzone Flagging bots: fighting and teamwork (owner, 2026-12-22)
+
+Owner: attack and defence were "sorely lacking" (a carrier sat on the flags
+and never fired); attacking a warzone base is like Base Duel, with complex
+behaviour trees for anchoring, attaching, swinging and rushing; after a
+successful attack pick up the flags and take the base over or, if
+appropriate, carry them back to an established base.
+
+- **Fighting** (`warzone_fight.rs`; how they aim and dodge: next section).
+  Every role has a stance: how near an enemy must be to
+  be fought, the distance kept, how far the pilot may leave his post.
+  Carriers waiting to drop fight too, close to the flags.
+- **Where everybody is** (`warzone_nav/survey.rs`): each base's corridor is
+  surveyed once; distances are along the corridor, not through walls.
+- **Attaching** (`warzone_tree.rs`): attackers, defenders and carriers far
+  from the base attach to the teammate furthest along the corridor.
+- **Swinging** (our reading, not confirmed by the owner): riders recharge on
+  the anchor, then let go so his speed throws them at the enemy.
+- **Rushing:** attackers gather at the mouth, regroup 60 tiles short of the
+  flag room until they match the defenders (15 s at most), then go together.
+- **After a capture** the team decides as one. Not every flag ours: take the
+  base over with the upper hand or without a base of our own, else carry the
+  flags home. Every flag ours: stay if they drop within 90 s, else all go
+  home, so there is one base to hold and not two.
+- **Holding every flag** nobody attacks; everyone guards, shared evenly over
+  the bases we hold.
+- **Defence in depth** (owner, 2026-12-22; `warzone_lines.rs`): only while a
+  team, humans included, has every flag needed to win. Pilots without flags
+  hold lines in the base's corridor: the smaller half near the entrance, the
+  others half way.
+- **Making a stand** (owner, 2026-12-23: "they constantly retreated all the
+  way back to the flagroom ... they could have held and attempted a stand";
+  replaces lines that broke as soon as one enemy got past): a stand every 70
+  tiles or so of corridor, just inside a corner where there is one. Given up
+  one at a time, when the enemy there is 1.6 times as strong (pilots weighed
+  by energy) for 1.5 s, and at the earliest 5 s after the last step. Further
+  at once only when nobody is left at the stand (then to where the next
+  living are) or most of the enemy is past it (then 90 tiles ahead of them).
+  Ground is taken back a stand at a time when winning, three at a time when
+  the base is clear.
+- **Who slips past** is hunted by one defender (two when there is nobody else
+  to fight); a defender who finds himself behind the enemy attacks from there.
+- **Rotation:** with three or more at the front, one below 25 % energy waits
+  20 tiles behind them until he is at 70 %.
+- **No attaching to run:** a defender in the base never attaches to somebody
+  further in than his post, and lets go of a teammate who falls back.
+- **Raids** (owner, 2026-12-23: "attempt to sneak a few scouts/attackers to our
+  base since they should have known that most of our team is currently
+  attacking"): with half of the living enemies or more (at least two) in or at
+  our base, two or three pilots without flags go for theirs, while there are
+  flags there to take. At least two stay, and one for every two attackers.
+  First those already outside, then ships that can hide, then whoever has no
+  enemy near and can warp out. They don't wait at the mouth for company.
+- **Base watch** (owner, 2026-12-23: "a few non-flag carriers should be
+  breaking off right away into the entrance and middle of base"; replaces the
+  early entrance guards): as soon as any flag is on its way home (carrier in
+  the base or within 140 tiles of its mouth) or waited on there, 60 % of the
+  pilots without flags, at most four, hold the entrance and the middle. The
+  best placed go; riders let go of the carrier at their own post; the others
+  go on fetching and attacking as before. With every flag the whole team
+  joins in.
+- **The lines help each other:** with enemies at the entrance or within 45
+  tiles of it, the middle comes up to 25 tiles behind it.
+- **The captain** (`warzone_captain.rs`; owner, 2026-12-23: "still not very
+  dynamic", with two old Warzone strategy guides as advice). Every attack is
+  one of four plays: *rush* (an open door, no time, or some are inside
+  already), *wave* (meet 55-85 tiles from the entrance, go in with four or
+  after 30 s), *caller* (one sneaks in; at 40 % of the corridor, or once seen
+  inside, the others attach to him) and *thief* (the others make a noise at
+  the entrance, one cloaked ship goes for the flags without shooting). Plays
+  that worked lately are likelier, the last one much less so. All go at once
+  when their base has at most half as many guards as there are attackers
+  ready, or the enemy is about to win. An attack has failed when
+  nobody has been inside for 12 s, or nobody got in within 45 s.
+- **Digging in:** attackers inside facing 1.7 times their strength, with
+  others on the way, hold a corner 45 tiles back for 9 s and go on together.
+- **Getting out:** one or two attackers alone inside against 2.5 times their
+  strength or more, with nobody coming, go back to the entrance and wait for
+  the others.
+- **Greening up:** only where ships start with fewer than 20 greens: up to 25,
+  for 20 s at most, before attacking again.
+- **What the two guides gave us, and what not** (owner, 2026-12-23: only what
+  makes the bots stronger; the authors were veterans, so an even result
+  counts for them). In: attack callers, waves, the lone cloaked thief,
+  raiding while they attack, warping out, light and heavy guard, flanking
+  only while the centre holds, mines ahead of fall-back spots, antiwarp in
+  every fought-over base, hitting whoever just attached, base status, calls,
+  striking thin bases, getting out when alone. Out: greening after every
+  death on arenas that start with 40 greens (tried: 43 % of the flags);
+  saving repels, bricks and thors (about 1 green in 230 is a repel here, a
+  thor one in 2300; they are used when found); changing ships; wall bombing
+  through holes (needs marked spots per map); playing three teams against
+  each other (there are two); point scoring at ten-minute marks.
+- **Warping out:** attackers and fetchers deep in their own base warp to the
+  start (full energy needed: cloak, stealth and antiwarp off first). Flying
+  out of a long corridor took over a minute each time.
+- **Light guard:** after 15 s without an enemy near, two watch the way in (one
+  when three carriers wait there); at once up to four again when one comes.
+- **Flanking:** while the centre holds (0.8 of the enemy's strength or more,
+  not at the last 90 tiles), up to two respawned defenders come in by the
+  entrance, behind the attackers, instead of attaching.
+- **Mines:** guards with nothing to do lay mines 14-54 tiles up the corridor,
+  ten tiles apart, never behind their post, one always kept back.
+- **Greens** (`warzone_greens.rs`): picked up within 14 tiles on the way, and
+  within 26 while waiting to attack. **Rockets** to get away with flags in the
+  open or catch who does; a decoy for running carriers that can stealth.
+- **No herding, no dithering:** one hunter to an enemy who is between the
+  front and a returning guard, half the guards at most; the keeper of the
+  room and whoever fetches a flag there keep the job; a base is given up only
+  after looking lost for 3 s, and taken over only with as many there as the
+  enemy.
+- **"How is base?"** (also "base status", "who is at base", "status") on team
+  chat gets one short answer with attackers, defenders, flags and the stand.
+- **Calls on team chat** (`Live::call`): who holds what, enemies at the
+  entrance and who should come up, a line lost or clear again, enemies deep
+  in the base, a cloaked ship there, going in and with how many, a base taken
+  or lost, the last 30 seconds before a win of either side. One call per
+  2.5 s, and each kind only every so often.
+- **Deployment** (owner, 2026-12-22): Warzone bots all come in on the same
+  tick, both teams together, whatever "Bring in" says, so neither side gets
+  to the flags first.
+- **On a post** a pilot stops, keeps still and looks up the corridor.
+- **Guards:** two and one more per enemy near; chosen defenders keep the job.
+  Outer guards stand 35 corridor tiles before the room. A second base keeps
+  two and one more per enemy. An enemy flag lying in a room we hold, or lost
+  on the way, is fetched by the nearest pilot.
+- **"Name, attach"** (owner, 2026-12-22) overrides any job; only a pilot with
+  flags in hand refuses. He is out of the team's plan and stays on until
+  "detach", until either of them dies, or until he has a flag. A full ship, or
+  one that can't carry anybody, is said so.
+- **Team chat:** orders are answered in plain words on team chat. Attaching
+  is only announced when a human asked for it (it happens all the time).
+
+## Warzone Flagging bots: how a pilot thinks (owner, 2026-12-23)
+
+Owner: "a lot more decision making for shooting and bombing"; waiting pilots
+should work out bombing angles on approaching attackers and sway instead of
+sitting still; a guard let himself be bombed from afar without moving or
+firing; and edge cases should be thought of. The team behaviour stays.
+
+- **Forecast** (`warzone_sense.rs`, shared by all bots): every shot in the air
+  flown ahead about a second with the game's own rules (`sim::weapon::fly`:
+  bounces, blasts, fuses, mines), and every ship: along its corridor if it is
+  in one, else coasting. Also who fights whom, and who was shelled by whom.
+- **Dodging** (`warzone_dodge.rs`): what a pilot is about to do is flown ahead;
+  if it would get him hit, some 25 other moves are flown and the least
+  harmful is made. In every role. He notices a shot after 0.06 s (Normal),
+  0.03 s (Hard), 0.25 s (Easy). Mines hold him for 6 s at most, then he goes
+  with full energy.
+- **Fire control** (`warzone_aim.rs`): 40 firing angles, bank shots included,
+  against where each enemy will be when the shot arrives, seen or not. Worth:
+  damage, kill, flag carrier, chance that he dodges; against the energy it
+  costs, which counts for little when full and a lot when low. Never into his
+  own blast.
+- **Moving:** pilots on a post sway while enemies are about; fights are at a
+  gap set by both energies and the numbers on each side; far off they stay
+  side on between bombs. Shelled without an answer for 1.5 s: after him when
+  strong enough, else out of his sight.
+- **Together:** the same target for up to three, the weakest first.
+- **Items** (`warzone_items.rs`): repel for what can't be dodged, brick across
+  a guarded corridor, decoy when hard pressed, multifire close in, thor for a
+  kill.
+- **Edge cases:** no waiting for each other when the enemy is about to win; a
+  flag nobody can reach is left alone for 90 s; after 3 minutes without a
+  change one guard more goes out; attackers who see an enemy through a gap no
+  ship fits fly on; no dodging into doors.
+- **What a team sees** (`Sight`, 2026-12-23): bots shoot at and chase only
+  enemies that a living teammate sees by the game's rules (screen, radar,
+  X-radar), and look for the others where they were last seen.
+- **Cloak, stealth, X-radar, antiwarp, portals** (`Kit`, owner, 2026-12-23):
+  cloak and stealth on the way in and in wait on a post, on above 80 % energy
+  and off below 45 %, and not for 20 s after being hit while hidden; carriers
+  use stealth only. X-radar stays on where it is free. One able pilot per base
+  with enemies in it (and one in the enemy's flag room) keeps antiwarp up.
+  Portals are laid in our flag room before leaving and 60-140 corridor tiles
+  short of theirs; taken to bring flags home, to help a raided base, or to get
+  away when nearly dead.
+- **Start area:** none of these but X-radar within 70 tiles of (512, 512). The
+  owner calls it an antiwarp area; his map file has no region saying so, so
+  the game itself does not enforce it (question open).

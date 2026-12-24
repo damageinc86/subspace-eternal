@@ -7,6 +7,8 @@ use crate::sector::FlagRoom;
 use crate::skill::Skill;
 use crate::steer::{steer, Wish};
 use crate::tree::{Blackboard, Ctx, Node};
+use crate::warzone_nav::steer::{MMe, MSteer, Override};
+use crate::warzone_team::Role;
 use crate::zero::map::{fu16, ZMap};
 use crate::zero::path::{find_path, Graph as ZGraph, Path as ZPath, Search as ZSearch};
 use crate::zero::steering::Me;
@@ -17,6 +19,37 @@ use sim::ship::Input;
 use sim::world::World;
 use std::sync::Arc;
 
+/// Slow enough to call it standing still (tiles a second).
+const STILL: f32 = 0.35;
+
+/// Keys to stop (nose or tail against the drift, whichever is nearer), and
+/// then to face `watch`.
+fn hold_still(m: &MMe, watch: Option<crate::zero::math::Vector2f>) -> Input {
+    let speed = m.velocity.length();
+    if speed <= STILL {
+        return watch.map_or(Input::NONE, |at| {
+            let mut turn = MSteer::default();
+            turn.face(m, at);
+            Input {
+                forward: false,
+                backward: false,
+                ..turn.steer(m, 1.0 / 60.0, Override::None)
+            }
+        });
+    }
+    let drift = m.velocity * (1.0 / speed);
+    let along = m.heading.dot(drift);
+    let nose = if along < 0.0 { drift * -1.0 } else { drift };
+    let mut turn = MSteer::default();
+    turn.face(m, m.position + nose * 10.0);
+    let aligned = along.abs() > 0.97;
+    Input {
+        forward: aligned && along < 0.0,
+        backward: aligned && along >= 0.0,
+        ..turn.steer(m, 1.0 / 60.0, Override::None)
+    }
+}
+
 /// One bot's brain.
 pub struct Brain {
     pub behaviour: Option<Behaviour>,
@@ -26,6 +59,20 @@ pub struct Brain {
     /// A Base Duel bot's own brain, when this is one.
     pub duel: Option<crate::baseduel::brain::BaseDuelBrain>,
     pub skill: Skill,
+    warzone_nav: crate::warzone_nav::Navigator,
+    warzone_open: crate::warzone_nav::OpenNavigator,
+    warzone_fight: crate::warzone_fight::Fighter,
+    /// Where a Warzone pilot on his post looks.
+    pub warzone_watch: Option<crate::zero::math::Vector2f>,
+    warzone_dodge: crate::warzone_dodge::Dodger,
+    /// What the team planner knows that matters to his gear.
+    pub warzone_situation: crate::warzone_items::Situation,
+    warzone_kit: crate::warzone_items::Kit,
+    warzone_greens: crate::warzone_greens::Greener,
+    /// The job he last logged.
+    warzone_said: Option<Role>,
+    /// The post he has come to rest on.
+    warzone_rest: Option<(i64, i64)>,
     tree: Node,
     pub bb: Blackboard,
     pub(crate) rng: VieRng,
@@ -51,11 +98,415 @@ impl Brain {
             behaviour: None,
             zero: None,
             duel: None,
+            warzone_nav: Default::default(),
+            warzone_open: Default::default(),
+            warzone_fight: Default::default(),
+            warzone_watch: None,
+            warzone_dodge: Default::default(),
+            warzone_situation: Default::default(),
+            warzone_kit: Default::default(),
+            warzone_greens: Default::default(),
+            warzone_said: None,
+            warzone_rest: None,
             skill,
             tree,
             bb: Blackboard::default(),
             rng: VieRng::new(seed),
         }
+    }
+
+    /// A route search is still running (tests hold the world for it).
+    #[cfg(test)]
+    pub fn warzone_waiting(&self) -> bool {
+        self.warzone_nav.waiting() || self.warzone_open.waiting()
+    }
+
+    /// Warzone objectives use the ordinary movement and weapon nodes, not
+    /// the Base Duel or Trench Wars role-specific trees.
+    pub fn think_warzone(
+        &mut self,
+        world: &World,
+        me: u16,
+        cache: &mut MapCache,
+        role: Option<Role>,
+    ) -> Input {
+        // Taken out while in use: the pilot also needs the rest of the cache.
+        let mut picture = std::mem::take(&mut cache.picture);
+        picture.refresh(world);
+        let (keys, fight) = self.warzone_keys(world, me, cache, role, &picture);
+        let out = self.warzone_instincts(world, me, role, keys, &fight, &picture);
+        match fight.enemy {
+            Some(e) => picture.fighting.insert(me, e),
+            None => picture.fighting.remove(&me),
+        };
+        cache.picture = picture;
+        out
+    }
+
+    /// Whatever the pilot was going to do: not into a shot, and the right
+    /// item at the right moment.
+    fn warzone_instincts(
+        &mut self,
+        world: &World,
+        me: u16,
+        role: Option<Role>,
+        want: Input,
+        fight: &crate::warzone_fight::Fight,
+        picture: &crate::warzone_sense::Picture,
+    ) -> Input {
+        let p = &world.players[me as usize];
+        if p.left || !p.in_game || p.is_dead() || want.attach.is_some() {
+            return want;
+        }
+        let react = match self.skill {
+            Skill::Easy => 25,
+            Skill::Normal => 6,
+            _ => 3,
+        };
+        let way = self.warzone_dodge.choose(
+            world,
+            picture,
+            me,
+            want,
+            crate::warzone_dodge::Wishes {
+                leash: fight.leash.map(|(at, l)| ((at.x, at.y), l)),
+                face: fight.face.map(|at| (at.x, at.y)),
+                react,
+            },
+        );
+        let mut keys = way.keys;
+        crate::warzone_items::use_items(world, me, role, fight, &way, &mut keys);
+        self.warzone_kit.use_gear(
+            world,
+            me,
+            role,
+            fight,
+            picture,
+            &self.warzone_situation,
+            &mut keys,
+        );
+        keys
+    }
+
+    fn warzone_keys(
+        &mut self,
+        world: &World,
+        me: u16,
+        cache: &mut MapCache,
+        role: Option<Role>,
+        picture: &crate::warzone_sense::Picture,
+    ) -> (Input, crate::warzone_fight::Fight) {
+        use sim::UNITS_PER_TILE;
+        let Some(p) = world.players.get(me as usize) else {
+            return (Input::NONE, Default::default());
+        };
+        if p.left || !p.in_game || p.spectating || p.is_dead() {
+            self.bb.was_alive = false;
+            return (Input::NONE, Default::default());
+        }
+        if !self.bb.was_alive {
+            self.warzone_nav = Default::default();
+            self.warzone_open = Default::default();
+            self.warzone_fight = Default::default();
+            self.warzone_dodge = Default::default();
+            self.bb = Blackboard::default();
+            self.bb.was_alive = true;
+        }
+        if let Some(m) = Me::read(world, me) {
+            self.bb.mover.observe(world, &m);
+        }
+        for timer in &mut self.bb.timers {
+            *timer = timer.saturating_sub(1);
+        }
+        self.bb.wish = Wish::default();
+        let c = Ctx {
+            world,
+            me,
+            bb: &mut self.bb,
+            rng: &mut self.rng,
+            skill: self.skill,
+            cache,
+        };
+        let attach_target = match role {
+            Some(
+                Role::Attach(target) | Role::Reinforce(target, _, _) | Role::Rejoin(target, _, _),
+            ) => Some(target),
+            _ => None,
+        };
+        if let Some(target) = attach_target {
+            if p.attached_to.is_none()
+                && world.turrets_of(me).is_empty()
+                && world.players.get(target as usize).is_some_and(|q| {
+                    q.in_game
+                        && !q.left
+                        && !q.spectating
+                        && !q.is_dead()
+                        && q.frequency == p.frequency
+                        && q.attached_to.is_none()
+                        && world.turrets_of(target).len()
+                            < world.ships[q.kind.index()].weapons.turret_limit as usize
+                })
+                && p.ship.energy >= p.ship.max_energy
+                && p.ship.bounty >= world.ships[p.kind.index()].weapons.attach_bounty
+                && world.tick % 50 == u32::from(me) % 50
+            {
+                return (
+                    Input {
+                        attach: Some(target),
+                        ..Input::NONE
+                    },
+                    Default::default(),
+                );
+            }
+        }
+        if let Some(Role::Detach(target)) = role {
+            if p.attached_to == Some(target) {
+                return (
+                    Input {
+                        attach: Some(target),
+                        ..Input::NONE
+                    },
+                    Default::default(),
+                );
+            }
+        }
+        let position = (p.ship.x, p.ship.y);
+        let at_tile = |(x, y): (i64, i64)| {
+            (
+                x * UNITS_PER_TILE + UNITS_PER_TILE / 2,
+                y * UNITS_PER_TILE + UNITS_PER_TILE / 2,
+            )
+        };
+        let target = match role {
+            Some(
+                Role::Deposit(t)
+                | Role::EnterBase(t)
+                | Role::Defend(t)
+                | Role::Line(t)
+                | Role::FallBack(t)
+                | Role::Stage(t)
+                | Role::Collect(_, t)
+                | Role::Attack(_, t)
+                | Role::Anchor(t, _)
+                | Role::Assault(t, _)
+                | Role::AssaultMouth(t, _)
+                | Role::Reinforce(_, t, _)
+                | Role::Rejoin(_, _, t),
+            ) => Some(at_tile(t)),
+            Some(Role::Intercept(id) | Role::Escort(id)) => world
+                .players
+                .get(id as usize)
+                .filter(|other| {
+                    !other.left && other.in_game && !other.spectating && !other.is_dead()
+                })
+                .map(|other| {
+                    let current = (other.ship.x, other.ship.y);
+                    if other.frequency != p.frequency && !picture.sight.sees(p.frequency, other.id)
+                    {
+                        // Out of sight: to where he was seen last.
+                        if let Some(at) = picture.sight.last(p.frequency, other.id) {
+                            return (
+                                (at.x * UNITS_PER_TILE as f32) as i64,
+                                (at.y * UNITS_PER_TILE as f32) as i64,
+                            );
+                        }
+                    }
+                    if matches!(role, Some(Role::Intercept(_))) {
+                        let limit = 1024 * UNITS_PER_TILE - 1;
+                        let predicted = (
+                            (current.0 + other.ship.vx * 100).clamp(0, limit),
+                            (current.1 + other.ship.vy * 100).clamp(0, limit),
+                        );
+                        let px = |at: (i64, i64)| {
+                            (at.0 / sim::UNITS_PER_PIXEL, at.1 / sim::UNITS_PER_PIXEL)
+                        };
+                        if crate::reach::ship_line_clear(
+                            &world.map,
+                            px(current),
+                            px(predicted),
+                            world.ships[p.kind.index()].radius_pixels(),
+                        ) {
+                            return predicted;
+                        }
+                    }
+                    current
+                }),
+            _ => None,
+        };
+        // Inside the enemy flag room: the flags themselves.
+        let target = match role {
+            Some(Role::Assault(room, _)) => crate::warzone_live::takeable_flag(world, me, room)
+                .map(at_tile)
+                .or(target),
+            _ => target,
+        };
+        // An enemy near enough to matter comes before the journey.
+        let fight = role.map_or_else(Default::default, |role| {
+            self.warzone_fight.think(world, me, c.skill, role, picture)
+        });
+        let mut fight = fight;
+        if self.warzone_situation.sneak && p.ship.status & sim::ship::flags::CLOAK != 0 {
+            // Past them, not at them.
+            fight.movement = None;
+            fight.chase = None;
+        }
+        let chasing = fight.chase.is_some();
+        let target = fight.chase.map_or(target, |at| {
+            Some((
+                (at.x * UNITS_PER_TILE as f32) as i64,
+                (at.y * UNITS_PER_TILE as f32) as i64,
+            ))
+        });
+        // Nothing to fight: a mine to lay up the corridor, or greens to pick
+        // up on the way.
+        let errand = (fight.enemy.is_none() && !chasing && fight.movement.is_none())
+            .then(|| {
+                self.warzone_situation.mine_at.map(at_tile).or_else(|| {
+                    self.warzone_greens.on_the_way(
+                        world,
+                        me,
+                        role,
+                        self.warzone_situation.green_up,
+                        target,
+                    )
+                })
+            })
+            .flatten();
+        let target = errand.or(target);
+        // Riding: only turn and shoot.
+        if matches!(role, Some(Role::Ride(_))) {
+            let mut keys = fight.movement.unwrap_or(Input::NONE);
+            keys.bullet = fight.bullet;
+            keys.bomb = fight.bomb;
+            keys.thor = fight.thor;
+            return (keys, fight);
+        }
+        let mut interior_keys = fight.movement;
+        if let (Some(goal), None) = (target, fight.movement) {
+            let near = (position.0 - goal.0).abs().max((position.1 - goal.1).abs());
+            let hold = !chasing
+                && errand.is_none()
+                && matches!(
+                    role,
+                    Some(Role::Deposit(_) | Role::Defend(_) | Role::Line(_) | Role::Stage(_))
+                );
+            if c.bb.goal != Some(goal) {
+                let moved = c.bb.goal.is_none_or(|old| {
+                    (old.0 - goal.0).abs().max((old.1 - goal.1).abs()) >= 3 * UNITS_PER_TILE
+                });
+                if moved && errand.is_none() && self.warzone_said != role {
+                    self.warzone_said = role;
+                    c.cache.events.push(format!(
+                        "Warzone player {me}: new destination {role:?}, flags={}, timer={}",
+                        p.ship.flags, p.ship.flag_timer
+                    ));
+                }
+                c.bb.goal = Some(goal);
+            }
+            let entrance_approach = matches!(
+                role,
+                Some(Role::EnterBase(_) | Role::AssaultMouth(..) | Role::Reinforce(..))
+            ) && near <= 24 * UNITS_PER_TILE;
+            // On his post: stop, stay, and look where they will come from
+            // (steering for the exact spot had them circle it, spinning).
+            let guarding =
+                !chasing && matches!(role, Some(Role::Defend(_) | Role::Line(_) | Role::Stage(_)));
+            let reach = if self.warzone_rest == Some(goal) {
+                8
+            } else {
+                3
+            };
+            let rest = guarding && errand.is_none() && near * 2 <= reach * UNITS_PER_TILE;
+            self.warzone_rest = rest.then_some(goal);
+            if rest {
+                interior_keys = Some(
+                    MMe::read(world, me)
+                        .map_or(Input::NONE, |m| hold_still(&m, self.warzone_watch)),
+                );
+            } else if entrance_approach
+                || chasing
+                || matches!(
+                    role,
+                    Some(Role::Deposit(_) | Role::Assault(..) | Role::Anchor(..))
+                )
+                || (self.warzone_open.needs_corridors(world.tick) && near > UNITS_PER_TILE)
+            {
+                let destination = crate::zero::steering::to_tiles(goal.0, goal.1);
+                interior_keys = if !matches!(role, Some(Role::Assault(..) | Role::Anchor(..))) {
+                    self.warzone_nav
+                        .travel(world, me, destination, &mut c.cache.warzone_nav)
+                } else {
+                    self.warzone_nav.assault(
+                        world,
+                        me,
+                        destination,
+                        &mut c.cache.warzone_nav,
+                        matches!(role, Some(Role::Anchor(..))),
+                    )
+                };
+                // Still looking for the way: don't sit, try the open route.
+                if matches!(role, Some(Role::Intercept(_) | Role::Escort(_)))
+                    && !entrance_approach
+                    && self.warzone_nav.searching()
+                {
+                    if let Some(st) = self.warzone_open.travel(
+                        world,
+                        me,
+                        destination,
+                        &mut c.bb.mover,
+                        &mut c.cache.warzone_nav,
+                    ) {
+                        interior_keys = None;
+                        c.bb.wish.move_to = Some(goal);
+                        c.bb.wish.path_steer = Some((st, goal));
+                    }
+                }
+                if interior_keys.is_none() && world.tick % 200 == u32::from(me) % 200 {
+                    c.cache.events.push(format!(
+                        "Warzone player {me}: interior route unavailable: {}, flags={}, timer={}",
+                        self.warzone_nav.diagnostic, p.ship.flags, p.ship.flag_timer
+                    ));
+                }
+            } else if hold && near <= UNITS_PER_TILE / 2 {
+                c.bb.goal = Some(goal);
+                c.bb.wish.arrive = Some(goal);
+            } else {
+                if let Some(st) = self.warzone_open.travel(
+                    world,
+                    me,
+                    crate::zero::steering::to_tiles(goal.0, goal.1),
+                    &mut c.bb.mover,
+                    &mut c.cache.warzone_nav,
+                ) {
+                    c.bb.wish.move_to = Some(goal);
+                    c.bb.wish.path_steer = Some((st, goal));
+                } else {
+                    c.bb.wish.arrive = Some(position);
+                }
+            }
+        }
+        let me_now = Me::read(world, me);
+        let mut keys = steer(&p.ship, me_now.as_ref(), &self.bb.wish);
+        if let Some(interior) = interior_keys {
+            keys.forward = interior.forward;
+            keys.backward = interior.backward;
+            keys.left = interior.left;
+            keys.right = interior.right;
+            keys.afterburner = interior.afterburner;
+            keys.mine = interior.mine;
+        }
+        keys.bullet |= fight.bullet;
+        keys.bomb |= fight.bomb;
+        keys.thor |= fight.thor;
+        if world.tick % 5 == u32::from(me) % 5 {
+            crate::warzone_nav::tactics::combat_items(
+                world,
+                me,
+                matches!(role, Some(Role::Anchor(..))),
+                &mut keys,
+            );
+        }
+        (keys, fight)
     }
 
     /// Decide this tick's keys for player `me`. Nothing while the ship is
@@ -618,6 +1069,9 @@ pub struct MapCache {
     /// Base Duel (Marvin) path graphs by ship radius (pixels), the search
     /// scratch they share, and base routes by (base, radius); `None`
     /// inside: no route (not tried again).
+    warzone_nav: crate::warzone_nav::Cache,
+    /// What the Warzone teams see and forecast, shared by their bots.
+    pub picture: crate::warzone_sense::Picture,
     md_graphs: Vec<(i64, std::sync::Arc<crate::baseduel::graph::MGraph>)>,
     md_search: Option<Box<crate::baseduel::graph::MSearch>>,
     md_routes: std::collections::HashMap<

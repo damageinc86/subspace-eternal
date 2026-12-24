@@ -1518,3 +1518,153 @@ existing file)", the rest unchanged. Done (tests first; screenshots at
 1200x650 and 1920x1080): for an arena with no pack yet and a settings file
 of his own, Save (or S) writes over that file and leaves. With a pack open
 or built-in settings, Save stays as before.
+
+## 2026-12-22 — Warzone bots: navigation inside bases (branch `warzone-flagging-bots-v1`)
+
+Owner asked for a major tuning of the Warzone Flagging bots (branch begun
+with another agent; that chat couldn't be opened) and sent his `redstar.lvl`
+with two bases marked (`BM_01`/`FR_01`, `BM_02`/`FR_02`). Measured with 16
+bots on it, `redstar-sscb.conf`, 8 flags, dropped flags stay the team's:
+
+- Before: carriers stopped at the mouth, none ever reached a flag room;
+  both teams used base 1; no attaches. Cause: routes were only looked for
+  through doors open at that moment, and forgotten at every door change.
+- Now: solo flights mouth to flag room and back all arrive (base 1 about
+  130 s, base 2 about 75 s: `real_map_flights`, ignored test); 8-minute
+  match: carriers in their flag rooms 683 bot-seconds (was 0), 66 attaches,
+  hunters still 5% of the time (was 46%). See DESIGN.
+- Next (proposed to the owner): Base Duel's anchor and rusher fighting
+  inside bases, zero's fighting in open space (bots still fire about once
+  every 30 s, ordinary bots every 2 s), gathering several flags per trip,
+  regrouping attacks, layered defence, plain team-chat replies.
+- Open: no team won in the last matches (flags are held until
+  `FlagDropDelay`, 4 minutes on Redstar, and attackers rarely take a flag
+  room); the map isn't in the repository (ask the owner first).
+
+## 2026-12-22 — Warzone Flagging: fighting and teamwork
+
+Done (branch `warzone-flagging-bots-v1`):
+- See "Warzone Flagging bots: fighting and teamwork" in `docs/DESIGN.md`.
+- Bot-only matches, 8 against 8, on the owner's marked Redstar map with
+  Redstar's settings (8 flags, 4-minute flag timer), four of 30 minutes each:
+  two won, two undecided at the end; 459-664 kills a match; no quiet spells.
+  Bots cost 0.2-0.35 ms a tick.
+- Found in those matches and fixed: a homeless carrier's team claiming and
+  losing a base twice a second; defenders and attackers trading places in a
+  corridor for nine minutes; a team splitting between two bases with every
+  flag in hand; a whole team sitting in a second base.
+
+Next:
+- The owner's impressions from playing; tune from there.
+
+Open questions:
+- What "swinging" means to the owner (no reference file defines it).
+
+## 2026-12-22 — Warzone Flagging: defence in depth, attach orders
+
+Done (branch `warzone-flagging-bots-v1`), both from the owner's play test:
+- A team with every flag holds the corridor in lines and falls back line by
+  line (`warzone_lines.rs`); guards no longer circle their posts (7 full
+  turns in 15 s before).
+- A teammate told by name to attach does so whatever his job, and stays on
+  until "detach" (he used to launch off again after a few seconds).
+- Four 30-minute bot matches on the owner's Redstar map: two won, two open;
+  506-731 kills. The entrance was often reached by the enemy before the
+  guards sent there: it is a minute and a half from the flag room.
+
+## 2026-12-22 — Warzone Flagging: both teams at once, early entrance guards
+
+Done (branch `warzone-flagging-bots-v1`), from the owner's play test:
+- Both teams come in on the same tick (they came one every 3 s, all of
+  frequency 0 first: 45 s for 16 bots).
+- Two pilots man the entrance from three quarters of the flags on.
+- Four 30-minute bot matches on the owner's Redstar map: three rounds won in
+  two of them, two matches without a win. Two guards slow a full attack at
+  the entrance, they don't stop it.
+
+## 2026-12-23 — Warzone Flagging: forecast, dodging, fire control
+
+Done (branch `warzone-flagging-bots-v1`); see "how a pilot thinks" in
+`docs/DESIGN.md`:
+- New against the previous bots, 8 against 8, sides swapped, 20 minutes each:
+  479 kills to 170.
+- A guard on Redstar against a still shooter with perfect aim, 112 duels:
+  109 won, 3 lost (before: 61 won, 19 lost, 32 in which he did nothing).
+- Bot-only matches of 30 minutes on Redstar: about half to one and a half
+  rounds won per match. Once in the last six, attackers waited some 15 s at
+  the enemy's mouth; cause not found.
+- Found on the way: pilots holding a distant fight flickered on the
+  afterburner and burnt half their energy standing still.
+- Bots cost about 0.7 ms a tick (was 0.2; the limit is 2).
+
+Next: the owner's impressions; rockets, portals, cloak and antiwarp.
+
+## 2026-12-23 — Warzone bots: base watch, calls, cloak and portals
+
+Owner: every bot followed the flag carriers into the flag room and set up the
+defence only when the flags had dropped; and they should use cloak, stealth,
+antiwarp and portals.
+
+- Up to four pilots without flags hold the entrance and middle from the
+  moment flags come home. Non-carriers in the flag room 45-90 s after a
+  carrier is inside: 1.6-1.9 before, 0.2-0.9 in six 30-minute matches; at the
+  entrance and middle 0.2-1.5 before, 2.1-3.4 now.
+- The middle supports the entrance; team chat calls; bots no longer see
+  hidden ships; cloak, stealth, X-radar, antiwarp, portals (see DESIGN).
+- Six headless 30-minute matches: three wins in them, 0.38-0.48 ms per tick.
+  Portals were mostly used to escape; going home by portal to a raided base
+  is rare, as those away have mostly died and lost their portal.
+- Open: should the game itself forbid warps within 70 tiles of the start (a
+  region in the map)? What "swinging" means. Rockets are not used.
+
+## 2026-12-23 — Warzone bots: making a stand, and raids
+
+Owner: defenders ran all the way to the flag room instead of holding, also by
+attaching to teammates further in; and nobody went for the enemy's base while
+most of the enemy was attacking.
+
+- Causes: one enemy 40 tiles past a line broke it for everybody, the next line
+  was up to 500 tiles away, and nobody counted as holding it while running.
+  Attackers existed, but were stuck behind the enemy in their own corridor.
+- Now: stands, hunters, rotation, no attaching inward, raids (see DESIGN).
+- Two 30-minute matches each, old against new, same seeds: deepest attacker on
+  average 37-41 % of the way out, now 50 %; somebody of ours in the enemy's
+  base while half of them are in ours 0-4 % of the time, now 55-56 %.
+  Matches are won now (one each) where the old ones had no winner.
+
+## 2026-12-23 — Warzone bots: the captain
+
+Owner: "a decent round, but still not very dynamic", with the session log of
+that round (`egfl`, four bases, ten flags) and two old strategy guides.
+
+- The log: two minutes without a kill while nearly everybody sat at home, five
+  to seven bots after the same enemy, a fifth of the job changes undone within
+  a second, both teams claiming and losing the same base every few seconds.
+- Now: plays, digging in, warping out, light guard, flanking, mines, greens,
+  rockets, "how is base?" (see DESIGN).
+- The headless matches had no greens until now; they do now.
+- Same two 30-minute matches, old against new: time in stretches of over 20 s
+  without a kill 1034 and 936 s, now 715 and 683 s (617-852 s in six matches);
+  the longest 249 and 194 s, now 103 and 95 s; four or more after one enemy 47
+  and 73 s, now none.
+- Not tested on `egfl` itself: that map is not in the reference folder.
+- Still quiet at times: carriers wait 170-240 s for their flags to drop, and
+  a corridor of 1000 tiles takes over a minute to fly.
+
+## 2026-12-23 — Warzone bots: `egfl`, and the guides put to the test
+
+- The owner sent `egfl.lvl` (not in the repository). All four bases are found;
+  30-minute headless matches there have wins, no herding, 330-760 s in lulls.
+- The guides' remaining ideas were tried team against team there, four
+  matches each (one team with it, sides swapped). Striking thin bases: kills
+  1684-1635, 57 % of the flags. Getting out when alone: 1664-1589, 52 %. Both
+  kept, though two unchanged matches differ as much by chance. Greening after
+  each death: 1463-1387 but 43 % of the flags, worse in all four: not here.
+  With 5 instead of 40 starting greens it was even (two matches).
+- About 140 attaches in ten minutes are refused because of enemy antiwarp:
+  as in Continuum.
+
+## 2026-12-23 — Warzone bots: overview written, pull request
+
+The owner: "that seemed to play a lot better than before". History, choices,
+state and what is left are in `docs/WARZONE-BOTS.md`. He squash-merges.

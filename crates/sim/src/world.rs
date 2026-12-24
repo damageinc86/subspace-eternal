@@ -877,7 +877,7 @@ impl World {
     /// Whether an enemy's antiwarp (or the settling after a warp) stops
     /// player `i` warping. As the reference, an enemy counts if it is
     /// within `AntiWarpPixels` on *either* axis.
-    pub(crate) fn antiwarped(&self, i: usize) -> bool {
+    pub fn antiwarped(&self, i: usize) -> bool {
         let me = &self.players[i];
         if me.ship.fake_antiwarp_ticks > 0 {
             return true;

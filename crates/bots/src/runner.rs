@@ -5,6 +5,7 @@
 //! arena manager would: players enter, change ship and leave. Bots fly
 //! through [`Brain::think`], which only reads the world.
 
+use crate::behaviours::Behaviour;
 use crate::brain::{Brain, MapCache};
 use crate::lineup::{plan, Action, Lineup, State};
 use crate::set::Freq;
@@ -30,6 +31,10 @@ pub struct Runner {
     pub events: Vec<String>,
     /// Base Duel bots given their attach bounty this life (by id).
     prized: Vec<bool>,
+    warzone: Option<crate::warzone_live::Live>,
+    pub warzone_chat: Vec<(u16, u16, String)>,
+    /// When each bot last said that it has a flag.
+    flag_said: std::collections::BTreeMap<u16, u32>,
 }
 
 impl Runner {
@@ -45,6 +50,9 @@ impl Runner {
             owner: String::new(),
             events: Vec::new(),
             prized: Vec::new(),
+            warzone: None,
+            warzone_chat: Vec::new(),
+            flag_said: Default::default(),
         }
     }
 
@@ -60,6 +68,9 @@ impl Runner {
     fn leave(&mut self, world: &mut World, id: u16) {
         if let Some(name) = self.name_of(id) {
             self.events.push(format!("{name} leaves"));
+        }
+        if let Some(live) = &mut self.warzone {
+            live.forget(id);
         }
         world.remove_player(id);
         *self.brain_mut(id) = None;
@@ -203,6 +214,7 @@ impl Runner {
     /// to a teammate in the base at once (Marvin needs no bounty to
     /// attach in Devastation). Logged once per life.
     fn auto_prize(&mut self, world: &mut World) {
+        self.warzone_attach_help(world);
         for id in 0..self.brains.len() {
             let duel = self.brains[id].as_ref().is_some_and(|b| b.duel.is_some());
             if self.prized.len() <= id {
@@ -238,18 +250,159 @@ impl Runner {
         }
     }
 
+    /// Warzone bots get Base Duel's help to attach (owner, 2026-12-16 and
+    /// 2026-12-22): the bounty and the energy for it, but never under an
+    /// enemy's guns, so nobody is healed in a fight.
+    fn warzone_attach_help(&mut self, world: &mut World) {
+        use crate::warzone_team::Role;
+        use crate::warzone_tree::{alive, enemy_in_sight, position};
+        let Some(live) = &self.warzone else { return };
+        for id in 0..world.players.len() as u16 {
+            if !matches!(
+                live.role(id),
+                Some(Role::Reinforce(..) | Role::Rejoin(..) | Role::Attach(_))
+            ) {
+                continue;
+            }
+            let p = &world.players[id as usize];
+            if !alive(p)
+                || p.attached_to.is_some()
+                || enemy_in_sight(world, p.frequency, position(p), 40.0).is_some()
+            {
+                continue;
+            }
+            let need = world.ships[p.kind.index()].weapons.attach_bounty;
+            let ship = &mut world.players[id as usize].ship;
+            ship.energy = ship.max_energy;
+            ship.bounty = ship.bounty.max(need);
+        }
+    }
+
     /// The Base Duel match as bots see it this tick (`None`: no Base Duel).
     pub fn set_duel(&mut self, view: Option<crate::duelview::DuelView>) {
         self.cache.duel = view;
     }
 
+    /// Enable objective-driven bots only for an explicit Warzone arena.
+    pub fn set_warzone(&mut self, enabled: bool) {
+        if enabled {
+            self.warzone.get_or_insert_with(Default::default);
+        } else {
+            self.warzone = None;
+            self.warzone_chat.clear();
+        }
+    }
+
+    /// Broadcast confirmed simulation events to the bot's own frequency.
+    pub fn warzone_events(&mut self, world: &World) {
+        use sim::world::Event;
+        let Some(live) = &self.warzone else { return };
+        let told = |id: u16| live.told_to_attach(id);
+        for event in &world.events {
+            let (id, text) = match *event {
+                Event::FlagTaken { player, .. } => {
+                    // Six at once were six lines.
+                    let ago = self
+                        .flag_said
+                        .get(&player)
+                        .map(|&t| world.tick.wrapping_sub(t));
+                    if ago.is_some_and(|t| t < 300) {
+                        continue;
+                    }
+                    self.flag_said.insert(player, world.tick);
+                    (player, "I have a flag.".to_owned())
+                }
+                Event::FlagsDropped { player, count } => (
+                    player,
+                    if count == 1 {
+                        "Dropped a flag.".to_owned()
+                    } else {
+                        format!("Dropped {count} flags.")
+                    },
+                ),
+                // They attach all the time: said only when a human asked.
+                Event::Attached { player, carrier } if told(player) => (
+                    player,
+                    match self.name_of(carrier) {
+                        Some(name) => format!("Attached to {name}."),
+                        None => "Attached to you.".to_owned(),
+                    },
+                ),
+                Event::Detached { player } if told(player) => (player, "Detached.".to_owned()),
+                Event::AttachRefused { player, reason } if told(player) => {
+                    (player, reason.message().to_owned())
+                }
+                _ => continue,
+            };
+            if !self.is_warzone_bot(id) {
+                continue;
+            }
+            if let Some(p) = world.players.get(id as usize) {
+                if self.warzone_chat.len() < 128 {
+                    self.warzone_chat.push((p.frequency, id, text));
+                }
+            }
+        }
+    }
+
     /// Every bot's keys for this tick, by player id.
     pub fn inputs(&mut self, world: &World) -> Vec<(u16, Input)> {
         let mut out = Vec::new();
+        if let Some(live) = &mut self.warzone {
+            let ids: Vec<u16> = self
+                .brains
+                .iter()
+                .enumerate()
+                .filter_map(|(id, b)| {
+                    b.as_ref()
+                        .filter(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
+                        .map(|_| id as u16)
+                })
+                .collect();
+            live.sight = Some(self.cache.picture.sight.clone());
+            live.refresh(world, &ids);
+            self.events.append(&mut live.events);
+            for (freq, id, text) in std::mem::take(&mut live.calls) {
+                // Callsigns stand in the text as `<id>`.
+                let mut said = String::new();
+                for (i, part) in text.split(['<', '>']).enumerate() {
+                    match part.parse::<usize>() {
+                        Ok(id) if i % 2 == 1 => said.push_str(
+                            self.lineup
+                                .bot_of(id as u16)
+                                .map_or("you", |i| self.lineup.bots[i].spec.name.as_str()),
+                        ),
+                        _ => said.push_str(part),
+                    }
+                }
+                if self.warzone_chat.len() < 128 {
+                    self.warzone_chat.push((freq, id, said));
+                }
+            }
+            if world.tick.is_multiple_of(50) {
+                self.cache.picture.corridors = live.corridors();
+            }
+        }
         for (id, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
                 let _timer = crate::perf::BotTimer::new(id as u16);
-                out.push((id as u16, b.think(world, id as u16, &mut self.cache)));
+                let role = self
+                    .warzone
+                    .as_mut()
+                    .and_then(|live| live.effective_role(world, id as u16));
+                let input =
+                    if self.warzone.is_some() && b.behaviour == Some(Behaviour::WarzoneFlagging) {
+                        b.warzone_situation = self
+                            .warzone
+                            .as_ref()
+                            .map(|l| l.situation(id as u16))
+                            .unwrap_or_default();
+                        b.warzone_watch = self.warzone.as_ref().and_then(|l| l.watch(id as u16));
+                        b.think_warzone(world, id as u16, &mut self.cache, role)
+                    } else {
+                        b.think(world, id as u16, &mut self.cache)
+                    };
+                out.push((id as u16, input));
             }
         }
         let lines = std::mem::take(&mut self.cache.events);
@@ -305,6 +458,46 @@ impl Runner {
         let sender_freq = sender
             .and_then(|s| world.players.get(s as usize))
             .map(|p| p.frequency);
+        if self.warzone.is_some() && chat == ChatType::Team {
+            if let Some(sender) = sender.filter(|&id| self.brain(id).is_none()) {
+                let mut friendly = Vec::new();
+                let mut enemies = Vec::new();
+                for p in &world.players {
+                    if p.left || p.spectating {
+                        continue;
+                    }
+                    if let Some(name) = self.name_of(p.id) {
+                        if Some(p.frequency) == sender_freq {
+                            if self.is_warzone_bot(p.id) {
+                                friendly.push((p.id, name.to_owned()));
+                            }
+                        } else {
+                            enemies.push((p.id, name.to_owned()));
+                        }
+                    }
+                }
+                let friendly: Vec<_> = friendly
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str()))
+                    .collect();
+                let enemies: Vec<_> = enemies
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str()))
+                    .collect();
+                if let Some(live) = &mut self.warzone {
+                    // Answered on team chat, like everything they say.
+                    let freq = world.players[sender as usize].frequency;
+                    if let Some((id, text)) = live.status(world, freq, text) {
+                        self.warzone_chat.push((freq, id, text));
+                        return out;
+                    }
+                    for (id, text) in live.command(world, sender, &friendly, &enemies, text) {
+                        self.warzone_chat.push((freq, id, text));
+                    }
+                }
+            }
+            return out;
+        }
         // Base Duel bots: Marvin's `!lagattach [on|off]` (owner,
         // 2026-12-16). Said publicly it sets every Base Duel bot (one
         // answer); privately, just that bot.
@@ -374,6 +567,11 @@ impl Runner {
     /// The brain driving player `id`, if a bot (for diagnostics).
     pub fn brain(&self, id: u16) -> Option<&Brain> {
         self.brains.get(id as usize).and_then(|b| b.as_ref())
+    }
+
+    fn is_warzone_bot(&self, id: u16) -> bool {
+        self.brain(id)
+            .is_some_and(|b| b.behaviour == Some(Behaviour::WarzoneFlagging))
     }
 
     pub fn name_of(&self, id: u16) -> Option<&str> {

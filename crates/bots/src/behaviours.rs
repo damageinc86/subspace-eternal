@@ -28,10 +28,11 @@ pub enum Behaviour {
     BaseDuelAnchor,
     /// Base Duel team rusher.
     BaseDuelRusher,
+    WarzoneFlagging,
 }
 
 impl Behaviour {
-    pub const ALL: [Behaviour; 11] = [
+    pub const ALL: [Behaviour; 12] = [
         Behaviour::PubFighter,
         Behaviour::Duelist,
         Behaviour::Turret,
@@ -43,6 +44,7 @@ impl Behaviour {
         Behaviour::ZeroTurret,
         Behaviour::BaseDuelAnchor,
         Behaviour::BaseDuelRusher,
+        Behaviour::WarzoneFlagging,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +60,7 @@ impl Behaviour {
             Behaviour::ZeroTurret => "Zero turret",
             Behaviour::BaseDuelAnchor => "Base Duel anchor",
             Behaviour::BaseDuelRusher => "Base Duel rusher",
+            Behaviour::WarzoneFlagging => "Warzone Flagging",
         }
     }
 
@@ -76,6 +79,7 @@ impl Behaviour {
             "zero turret" | "zeroturret" => Some(Behaviour::ZeroTurret),
             "base duel anchor" | "bd anchor" | "bdanchor" => Some(Behaviour::BaseDuelAnchor),
             "base duel rusher" | "bd rusher" | "bdrusher" => Some(Behaviour::BaseDuelRusher),
+            "warzone flagging" | "warzone" => Some(Behaviour::WarzoneFlagging),
             _ => None,
         }
     }
@@ -110,6 +114,9 @@ impl Behaviour {
             }
             Behaviour::BaseDuelAnchor => {
                 "Base Duel anchor: holds the base for its team at a safe distance, backs off from incoming fire; teammates attach to it."
+            }
+            Behaviour::WarzoneFlagging => {
+                "Warzone Flagging: collects, deposits and defends flags with its team."
             }
             Behaviour::BaseDuelRusher => {
                 "Base Duel rusher: pushes through the base toward the enemy tile and touches it to win the round."
@@ -190,7 +197,7 @@ impl Behaviour {
     /// runs zero's trees).
     pub fn tree(self) -> Node {
         match self {
-            Behaviour::PubFighter => pub_fighter(),
+            Behaviour::PubFighter | Behaviour::WarzoneFlagging => pub_fighter(),
             Behaviour::Duelist => duelist(),
             Behaviour::Turret => turret(),
             Behaviour::BaseSpider => crate::basing::spider(),
