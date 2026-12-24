@@ -4,11 +4,13 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
 pub const MAX_TEXT: usize = 512;
+/// Longest list in one message.
+pub const MOST: usize = 2000;
 
 /// Who wants in (the design's "door").
 #[derive(Clone, PartialEq, Eq)]
@@ -55,6 +57,98 @@ pub struct Position {
     pub flash: bool,
     pub energy: u16,
     pub bounty: u16,
+    /// Repels, bursts, decoys, thors, bricks, rockets, portals: four bits
+    /// each, lowest first.
+    pub items: u32,
+}
+
+/// What was fired (`sim::weapon::WeaponKind`, taken apart).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Weapon {
+    pub kind: u8,
+    pub level: u8,
+    /// Multifire, mine, EMP, bouncing shrapnel.
+    pub flags: u8,
+    pub shrapnel: u8,
+    pub shrapnel_level: u8,
+    pub bounces: u8,
+    pub seed: i32,
+}
+
+/// A shot as it left the ship.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shot {
+    /// The server's clock when it was fired.
+    pub time: u32,
+    pub x: i16,
+    pub y: i16,
+    pub vx: i16,
+    pub vy: i16,
+    pub direction: u8,
+    pub harmless: bool,
+    pub weapon: Weapon,
+}
+
+/// Where and when a ship died, and who killed it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Death {
+    pub time: u32,
+    pub killer: u16,
+    pub x: i16,
+    pub y: i16,
+    pub vx: i16,
+    pub vy: i16,
+    pub bounty: u16,
+}
+
+/// A prize on the map; `x`, `y` in 1/1000 pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Green {
+    pub x: i32,
+    pub y: i32,
+    pub prize: i8,
+    /// How long it stays, in ticks.
+    pub ticks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    OnMap { x: u16, y: u16, owner: Option<u16> },
+    Carried(u16),
+}
+
+/// What happened in the flag game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagNews {
+    Appeared { count: u16 },
+    Taken { player: u16, flag: u16 },
+    Claimed { player: u16, flag: u16, team: u16 },
+    Dropped { player: u16, count: u16 },
+    Transferred { from: u16, to: u16, count: u16 },
+    Won { team: u16, points: i64 },
+    Reset,
+    Reward { team: u16, points: i64 },
+}
+
+/// A turf round as the screen shows it (`modes::turf::View`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Round {
+    pub playing: bool,
+    pub holder: Option<u16>,
+    pub left: u32,
+    pub claim: Option<u16>,
+    pub between: u32,
+    pub countdown: Option<u16>,
+    pub winner: Option<u16>,
+}
+
+/// What a game mode says to everybody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    Message { text: String, sound: Option<u16> },
+    Countdown(u32),
+    RoundWon { team: u16 },
+    RoundStarted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +181,23 @@ pub enum ToServer {
     },
     /// Clock question: the asker's own clock.
     SyncAsk(u32),
+    Shot(Shot),
+    Died(Death),
+    /// Took the green at (`x`, `y`).
+    Picked {
+        x: i32,
+        y: i32,
+    },
+    /// Used a brick at this pixel, facing this way.
+    Brick {
+        x: i16,
+        y: i16,
+        direction: u8,
+    },
+    /// Rides on this player now (or on nobody).
+    Ride(Option<u16>),
+    /// This player no longer rides on me.
+    DropRider(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +239,48 @@ pub enum ToClient {
         asked: u32,
         server: u32,
     },
+    Shot {
+        id: u16,
+        shot: Shot,
+    },
+    Killed {
+        id: u16,
+        death: Death,
+    },
+    /// Greens that appeared.
+    Greens(Vec<Green>),
+    /// Somebody took the green there.
+    GreenGone {
+        x: i32,
+        y: i32,
+    },
+    /// Which doors are closed now.
+    Doors(u8),
+    Bricks {
+        id: u16,
+        freq: u16,
+        ticks: u32,
+        tiles: Vec<(u16, u16)>,
+    },
+    Ride {
+        id: u16,
+        carrier: Option<u16>,
+    },
+    /// Every flag, as it is now.
+    Flags(Vec<Flag>),
+    FlagNews(FlagNews),
+    Points {
+        id: u16,
+        points: i64,
+    },
+    /// You are moved to this tile, or to a start position; `reset`: your
+    /// ship starts over.
+    Warp {
+        to: Option<(u16, u16)>,
+        reset: bool,
+    },
+    Round(Round),
+    Says(Said),
 }
 
 struct W(Vec<u8>);
@@ -178,6 +331,87 @@ impl W {
             .u8(u8::from(p.flash))
             .u16(p.energy)
             .u16(p.bounty)
+            .u32(p.items)
+    }
+    fn i32(self, v: i32) -> Self {
+        self.u32(v as u32)
+    }
+    fn i64(mut self, v: i64) -> Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    fn maybe(self, v: Option<u16>) -> Self {
+        match v {
+            Some(v) => self.u8(1).u16(v),
+            None => self.u8(0),
+        }
+    }
+    /// How many, then each.
+    fn list<T>(mut self, all: &[T], each: impl Fn(W, &T) -> W) -> Self {
+        let n = all.len().min(MOST);
+        self = self.u16(n as u16);
+        all[..n].iter().fold(self, each)
+    }
+    fn shot(self, s: &Shot) -> Self {
+        let w = &s.weapon;
+        self.u32(s.time)
+            .i16(s.x)
+            .i16(s.y)
+            .i16(s.vx)
+            .i16(s.vy)
+            .u8(s.direction)
+            .u8(u8::from(s.harmless))
+            .u8(w.kind)
+            .u8(w.level)
+            .u8(w.flags)
+            .u8(w.shrapnel)
+            .u8(w.shrapnel_level)
+            .u8(w.bounces)
+            .i32(w.seed)
+    }
+    fn death(self, d: &Death) -> Self {
+        self.u32(d.time)
+            .u16(d.killer)
+            .i16(d.x)
+            .i16(d.y)
+            .i16(d.vx)
+            .i16(d.vy)
+            .u16(d.bounty)
+    }
+    fn flag(self, f: &Flag) -> Self {
+        match *f {
+            Flag::OnMap { x, y, owner } => self.u8(0).u16(x).u16(y).maybe(owner),
+            Flag::Carried(id) => self.u8(1).u16(id),
+        }
+    }
+    fn news(self, n: &FlagNews) -> Self {
+        match *n {
+            FlagNews::Appeared { count } => self.u8(0).u16(count),
+            FlagNews::Taken { player, flag } => self.u8(1).u16(player).u16(flag),
+            FlagNews::Claimed { player, flag, team } => self.u8(2).u16(player).u16(flag).u16(team),
+            FlagNews::Dropped { player, count } => self.u8(3).u16(player).u16(count),
+            FlagNews::Transferred { from, to, count } => self.u8(4).u16(from).u16(to).u16(count),
+            FlagNews::Won { team, points } => self.u8(5).u16(team).i64(points),
+            FlagNews::Reset => self.u8(6),
+            FlagNews::Reward { team, points } => self.u8(7).u16(team).i64(points),
+        }
+    }
+    fn round(self, r: &Round) -> Self {
+        self.u8(u8::from(r.playing))
+            .maybe(r.holder)
+            .u32(r.left)
+            .maybe(r.claim)
+            .u32(r.between)
+            .maybe(r.countdown)
+            .maybe(r.winner)
+    }
+    fn said(self, s: &Said) -> Self {
+        match s {
+            Said::Message { text, sound } => self.u8(0).text(cut(text, MAX_TEXT)).maybe(*sound),
+            Said::Countdown(n) => self.u8(1).u32(*n),
+            Said::RoundWon { team } => self.u8(2).u16(*team),
+            Said::RoundStarted => self.u8(3),
+        }
     }
 }
 
@@ -242,6 +476,128 @@ impl R<'_> {
             flash: self.flag()?,
             energy: self.u16()?,
             bounty: self.u16()?,
+            items: self.u32()?,
+        })
+    }
+    fn i8(&mut self) -> Option<i8> {
+        self.u8().map(|v| v as i8)
+    }
+    fn i32(&mut self) -> Option<i32> {
+        self.take().map(i32::from_le_bytes)
+    }
+    fn i64(&mut self) -> Option<i64> {
+        self.take().map(i64::from_le_bytes)
+    }
+    fn maybe(&mut self) -> Option<Option<u16>> {
+        Some(if self.flag()? {
+            Some(self.u16()?)
+        } else {
+            None
+        })
+    }
+    fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let n = self.u16()? as usize;
+        if n > MOST {
+            return None;
+        }
+        (0..n).map(|_| each(self)).collect()
+    }
+    fn shot(&mut self) -> Option<Shot> {
+        Some(Shot {
+            time: self.u32()?,
+            x: self.i16()?,
+            y: self.i16()?,
+            vx: self.i16()?,
+            vy: self.i16()?,
+            direction: self.u8().filter(|d| *d < 40)?,
+            harmless: self.flag()?,
+            weapon: Weapon {
+                kind: self.u8()?,
+                level: self.u8()?,
+                flags: self.u8()?,
+                shrapnel: self.u8()?,
+                shrapnel_level: self.u8()?,
+                bounces: self.u8()?,
+                seed: self.i32()?,
+            },
+        })
+    }
+    fn death(&mut self) -> Option<Death> {
+        Some(Death {
+            time: self.u32()?,
+            killer: self.u16()?,
+            x: self.i16()?,
+            y: self.i16()?,
+            vx: self.i16()?,
+            vy: self.i16()?,
+            bounty: self.u16()?,
+        })
+    }
+    fn a_flag(&mut self) -> Option<Flag> {
+        Some(if self.flag()? {
+            Flag::Carried(self.u16()?)
+        } else {
+            Flag::OnMap {
+                x: self.u16().filter(|v| *v < 1024)?,
+                y: self.u16().filter(|v| *v < 1024)?,
+                owner: self.maybe()?,
+            }
+        })
+    }
+    fn news(&mut self) -> Option<FlagNews> {
+        Some(match self.u8()? {
+            0 => FlagNews::Appeared { count: self.u16()? },
+            1 => FlagNews::Taken {
+                player: self.u16()?,
+                flag: self.u16()?,
+            },
+            2 => FlagNews::Claimed {
+                player: self.u16()?,
+                flag: self.u16()?,
+                team: self.u16()?,
+            },
+            3 => FlagNews::Dropped {
+                player: self.u16()?,
+                count: self.u16()?,
+            },
+            4 => FlagNews::Transferred {
+                from: self.u16()?,
+                to: self.u16()?,
+                count: self.u16()?,
+            },
+            5 => FlagNews::Won {
+                team: self.u16()?,
+                points: self.i64()?,
+            },
+            6 => FlagNews::Reset,
+            7 => FlagNews::Reward {
+                team: self.u16()?,
+                points: self.i64()?,
+            },
+            _ => return None,
+        })
+    }
+    fn round(&mut self) -> Option<Round> {
+        Some(Round {
+            playing: self.flag()?,
+            holder: self.maybe()?,
+            left: self.u32()?,
+            claim: self.maybe()?,
+            between: self.u32()?,
+            countdown: self.maybe()?,
+            winner: self.maybe()?,
+        })
+    }
+    fn said(&mut self) -> Option<Said> {
+        Some(match self.u8()? {
+            0 => Said::Message {
+                text: self.text(MAX_TEXT)?,
+                sound: self.maybe()?,
+            },
+            1 => Said::Countdown(self.u32()?),
+            2 => Said::RoundWon { team: self.u16()? },
+            3 => Said::RoundStarted,
+            _ => return None,
         })
     }
     fn chat_kind(&mut self) -> Option<ChatKind> {
@@ -278,6 +634,12 @@ impl ToServer {
             ToServer::Flying(f) => W::new(3).flying(f),
             ToServer::Chat { kind, to, text } => W::new(4).u8(*kind as u8).u16(*to).text(text),
             ToServer::SyncAsk(t) => W::new(5).u32(*t),
+            ToServer::Shot(s) => W::new(6).shot(s),
+            ToServer::Died(d) => W::new(7).death(d),
+            ToServer::Picked { x, y } => W::new(8).i32(*x).i32(*y),
+            ToServer::Brick { x, y, direction } => W::new(9).i16(*x).i16(*y).u8(*direction),
+            ToServer::Ride(c) => W::new(10).maybe(*c),
+            ToServer::DropRider(id) => W::new(11).u16(*id),
         }
         .0
     }
@@ -304,6 +666,19 @@ impl ToServer {
                 text: r.text(MAX_TEXT)?,
             },
             5 => ToServer::SyncAsk(r.u32()?),
+            6 => ToServer::Shot(r.shot()?),
+            7 => ToServer::Died(r.death()?),
+            8 => ToServer::Picked {
+                x: r.i32()?,
+                y: r.i32()?,
+            },
+            9 => ToServer::Brick {
+                x: r.i16()?,
+                y: r.i16()?,
+                direction: r.u8().filter(|d| *d < 40)?,
+            },
+            10 => ToServer::Ride(r.maybe()?),
+            11 => ToServer::DropRider(r.u16()?),
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -348,6 +723,36 @@ impl ToClient {
             ToClient::Flying { id, flying } => W::new(5).u16(*id).flying(flying),
             ToClient::Chat { kind, from, text } => W::new(6).u8(*kind as u8).u16(*from).text(text),
             ToClient::SyncAnswer { asked, server } => W::new(7).u32(*asked).u32(*server),
+            ToClient::Shot { id, shot } => W::new(8).u16(*id).shot(shot),
+            ToClient::Killed { id, death } => W::new(9).u16(*id).death(death),
+            ToClient::Greens(g) => {
+                W::new(10).list(g, |w, g| w.i32(g.x).i32(g.y).u8(g.prize as u8).u32(g.ticks))
+            }
+            ToClient::GreenGone { x, y } => W::new(11).i32(*x).i32(*y),
+            ToClient::Doors(d) => W::new(12).u8(*d),
+            ToClient::Bricks {
+                id,
+                freq,
+                ticks,
+                tiles,
+            } => W::new(13)
+                .u16(*id)
+                .u16(*freq)
+                .u32(*ticks)
+                .list(tiles, |w, t| w.u16(t.0).u16(t.1)),
+            ToClient::Ride { id, carrier } => W::new(14).u16(*id).maybe(*carrier),
+            ToClient::Flags(f) => W::new(15).list(f, W::flag),
+            ToClient::FlagNews(n) => W::new(16).news(n),
+            ToClient::Points { id, points } => W::new(17).u16(*id).i64(*points),
+            ToClient::Warp { to, reset } => {
+                let w = W::new(18).u8(u8::from(*reset));
+                match to {
+                    Some((x, y)) => w.u8(1).u16(*x).u16(*y),
+                    None => w.u8(0),
+                }
+            }
+            ToClient::Round(r) => W::new(19).round(r),
+            ToClient::Says(s) => W::new(20).said(s),
         }
         .0
     }
@@ -387,6 +792,57 @@ impl ToClient {
                 asked: r.u32()?,
                 server: r.u32()?,
             },
+            8 => ToClient::Shot {
+                id: r.u16()?,
+                shot: r.shot()?,
+            },
+            9 => ToClient::Killed {
+                id: r.u16()?,
+                death: r.death()?,
+            },
+            10 => ToClient::Greens(r.list(|r| {
+                Some(Green {
+                    x: r.i32()?,
+                    y: r.i32()?,
+                    prize: r.i8()?,
+                    ticks: r.u32()?,
+                })
+            })?),
+            11 => ToClient::GreenGone {
+                x: r.i32()?,
+                y: r.i32()?,
+            },
+            12 => ToClient::Doors(r.u8()?),
+            13 => ToClient::Bricks {
+                id: r.u16()?,
+                freq: r.u16()?,
+                ticks: r.u32()?,
+                tiles: r.list(|r| {
+                    let x = r.u16().filter(|v| *v < 1024)?;
+                    Some((x, r.u16().filter(|v| *v < 1024)?))
+                })?,
+            },
+            14 => ToClient::Ride {
+                id: r.u16()?,
+                carrier: r.maybe()?,
+            },
+            15 => ToClient::Flags(r.list(R::a_flag)?),
+            16 => ToClient::FlagNews(r.news()?),
+            17 => ToClient::Points {
+                id: r.u16()?,
+                points: r.i64()?,
+            },
+            18 => ToClient::Warp {
+                reset: r.flag()?,
+                to: if r.flag()? {
+                    let x = r.u16().filter(|v| *v < 1024)?;
+                    Some((x, r.u16().filter(|v| *v < 1024)?))
+                } else {
+                    None
+                },
+            },
+            19 => ToClient::Round(r.round()?),
+            20 => ToClient::Says(r.said()?),
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -419,6 +875,40 @@ mod tests {
             flash: true,
             energy: 1700,
             bounty: 65535,
+            items: 0x7654_321,
+        }
+    }
+
+    fn shot() -> Shot {
+        Shot {
+            time: 5,
+            x: 1,
+            y: 2,
+            vx: -3,
+            vy: 4,
+            direction: 11,
+            harmless: true,
+            weapon: Weapon {
+                kind: 3,
+                level: 2,
+                flags: 7,
+                shrapnel: 30,
+                shrapnel_level: 1,
+                bounces: 2,
+                seed: -99,
+            },
+        }
+    }
+
+    fn death() -> Death {
+        Death {
+            time: 9,
+            killer: 130,
+            x: 1,
+            y: 2,
+            vx: 3,
+            vy: -4,
+            bounty: 55,
         }
     }
 
@@ -454,6 +944,20 @@ mod tests {
                 text: "héllo".into(),
             },
             ToServer::SyncAsk(77),
+            ToServer::Shot(shot()),
+            ToServer::Died(death()),
+            ToServer::Picked {
+                x: 16_000_000,
+                y: -1,
+            },
+            ToServer::Brick {
+                x: 5,
+                y: 6,
+                direction: 39,
+            },
+            ToServer::Ride(Some(7)),
+            ToServer::Ride(None),
+            ToServer::DropRider(3),
         ]
     }
 
@@ -491,6 +995,90 @@ mod tests {
                 asked: 1,
                 server: 2,
             },
+            ToClient::Shot {
+                id: 2,
+                shot: shot(),
+            },
+            ToClient::Killed {
+                id: 2,
+                death: death(),
+            },
+            ToClient::Greens(vec![
+                Green {
+                    x: 1,
+                    y: 2,
+                    prize: -28,
+                    ticks: 100,
+                };
+                3
+            ]),
+            ToClient::GreenGone { x: 1, y: 2 },
+            ToClient::Doors(255),
+            ToClient::Bricks {
+                id: 1,
+                freq: 2,
+                ticks: 3,
+                tiles: vec![(4, 5), (1023, 0)],
+            },
+            ToClient::Ride {
+                id: 1,
+                carrier: Some(2),
+            },
+            ToClient::Flags(vec![
+                Flag::Carried(4),
+                Flag::OnMap {
+                    x: 510,
+                    y: 269,
+                    owner: Some(1),
+                },
+            ]),
+            ToClient::FlagNews(FlagNews::Appeared { count: 1 }),
+            ToClient::FlagNews(FlagNews::Taken { player: 1, flag: 2 }),
+            ToClient::FlagNews(FlagNews::Claimed {
+                player: 1,
+                flag: 2,
+                team: 3,
+            }),
+            ToClient::FlagNews(FlagNews::Dropped {
+                player: 1,
+                count: 2,
+            }),
+            ToClient::FlagNews(FlagNews::Transferred {
+                from: 1,
+                to: 2,
+                count: 3,
+            }),
+            ToClient::FlagNews(FlagNews::Won {
+                team: 1,
+                points: -2,
+            }),
+            ToClient::FlagNews(FlagNews::Reset),
+            ToClient::FlagNews(FlagNews::Reward { team: 1, points: 2 }),
+            ToClient::Points { id: 1, points: 1 },
+            ToClient::Warp {
+                to: Some((1, 2)),
+                reset: true,
+            },
+            ToClient::Warp {
+                to: None,
+                reset: false,
+            },
+            ToClient::Round(Round {
+                playing: true,
+                holder: Some(1),
+                left: 90,
+                claim: None,
+                between: 7,
+                countdown: Some(3),
+                winner: None,
+            }),
+            ToClient::Says(Said::Message {
+                text: "Go".into(),
+                sound: Some(104),
+            }),
+            ToClient::Says(Said::Countdown(10)),
+            ToClient::Says(Said::RoundWon { team: 1 }),
+            ToClient::Says(Said::RoundStarted),
         ]
     }
 
@@ -526,7 +1114,7 @@ mod tests {
             let n = r.below(60) as usize;
             let mut b: Vec<u8> = (0..n).map(|_| r.below(256) as u8).collect();
             if let Some(k) = b.first_mut() {
-                *k %= 9;
+                *k %= 22;
             }
             let _ = ToServer::decode(&b);
             let _ = ToClient::decode(&b);

@@ -84,6 +84,19 @@ impl Runner {
         self.turf.holder()
     }
 
+    /// A turf round for computers that only watch it ([`turf::View`]).
+    pub fn view(&self) -> Option<turf::View> {
+        self.turf.view()
+    }
+
+    pub fn show(&mut self, v: &turf::View) {
+        self.turf.show(v);
+    }
+
+    pub fn watch(&mut self) {
+        self.turf.watch();
+    }
+
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
         match &self.duel {

@@ -102,6 +102,20 @@ struct Claim {
     ticks_left: u32,
 }
 
+/// A round as the screen shows it, for computers that only watch it (LAN
+/// play: the host runs the round).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub playing: bool,
+    pub holder: Option<u16>,
+    pub left: u32,
+    /// The team claiming the flag room.
+    pub claim: Option<u16>,
+    pub between: u32,
+    pub countdown: Option<u32>,
+    pub winner: Option<u16>,
+}
+
 /// A running mode.
 #[derive(Clone, Debug)]
 pub struct Runner {
@@ -140,6 +154,43 @@ impl Runner {
             shown_countdown: None,
             winner: None,
         }
+    }
+
+    /// The round now; `None` without turf rules.
+    pub fn view(&self) -> Option<View> {
+        self.rules.as_ref()?;
+        Some(View {
+            playing: self.playing,
+            holder: self.holder,
+            left: self.left,
+            claim: self.claim.as_ref().map(|c| c.team),
+            between: self.between,
+            countdown: self.shown_countdown,
+            winner: self.winner,
+        })
+    }
+
+    /// Show the host's round from now on.
+    pub fn show(&mut self, v: &View) {
+        if v.left != self.left {
+            self.sub = 0;
+        }
+        self.playing = v.playing;
+        self.holder = v.holder;
+        self.left = v.left;
+        self.claim = v.claim.map(|team| Claim {
+            team,
+            player: 0,
+            ticks_left: 0,
+        });
+        self.between = v.between;
+        self.shown_countdown = v.countdown;
+        self.winner = v.winner;
+    }
+
+    /// One tick of a round shown by [`Runner::show`]: only what blinks.
+    pub fn watch(&mut self) {
+        self.sub = (self.sub + 1) % 100;
     }
 
     /// Whether a round is being played.
@@ -401,6 +452,34 @@ mod tests {
         }
         assert!(started, "the first round starts after 40 s");
         (w, r)
+    }
+
+    #[test]
+    fn a_watched_round_looks_the_same() {
+        let (mut w, mut r) = setup();
+        let mut seen = Runner::new(&mode());
+        let mut last = None;
+        for t in 0..14_000 {
+            if t == 10 {
+                touch(&mut w, 0);
+            }
+            if t == 2_000 {
+                touch(&mut w, 1);
+            }
+            r.tick(&mut w, &name);
+            w.events.clear();
+            seen.watch();
+            let v = r.view().unwrap();
+            if last != Some(v) {
+                seen.show(&v);
+                last = Some(v);
+            }
+            for team in [0, 1] {
+                assert_eq!(seen.screen_objects(team), r.screen_objects(team), "{t}");
+            }
+            assert_eq!(seen.status(), r.status());
+            assert_eq!(seen.hold_seconds(), r.hold_seconds());
+        }
     }
 
     fn name(id: u16) -> String {
