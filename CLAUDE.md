@@ -36,6 +36,10 @@ owner (damageinc86). Keep it up to date when decisions change.
   troubleshooting.
 - Every list in every menu moves with the mouse wheel (owner,
   2026-12-09): any new menu or list gets wheel scrolling from the start.
+- Leftovers (owner, 2026-12-22): every question he hasn't answered, and
+  every fix or idea put off, goes in `docs/leftovers-to-be-considered.md`
+  in the same session. When he says "work on leftovers", read that file,
+  check what is still open, and report it to him. Its top explains how.
 - Builds reach the owner via GitHub releases: see "Delivery routine" in
   `docs/PROGRESS.md`.
 

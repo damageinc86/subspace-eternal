@@ -1137,7 +1137,7 @@ What the owner asked for (his words, summarised):
 screen, its menu bar and a map we draw together from scratch as DOS-era
 pixel art, inspired by the hangar room of *Raptor: Call of the Shadows* but
 in grey tones; our own art, not copied). **Milestone 3 (server) waits until
-the owner says so.** On the hangar bar, **Local VS.** means a LAN game (its
+the owner says so** (2026-12-23: LAN play is next). On the hangar bar, **Local VS.** means a LAN game (its
 button can exist before networking; it works once networking does).
 
 ### Bots, stage 1 (built 2026-12-01, v0.0.22)

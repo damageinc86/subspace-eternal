@@ -1,92 +1,257 @@
-# Hand-off: the next chat
+# Hand-off: LAN play
 
-Written 2026-12-15, right after Base Duel's screen follow-ups were merged
-into `main` as **#17 (cc4fbd0)**. This is the current hand-off. The other
-`HANDOFF-*.md` files describe older projects.
+Written 2026-12-23, after the owner squash-merged the Warzone Flagging bots
+(**#25**, d432603) and their match tester (**#26**, f358936). This is the
+current hand-off. The other `HANDOFF-*.md` files describe older projects.
 
-The owner's next job: **fix a branch that another agent made.** He will
-say which one. See "Fixing another agent's branch" below.
+**The owner's next job, in his words:** "next we will be working on LAN
+functionality". That is all he has said about it so far. The Warzone bots are
+paused; he will come back to them "at a later date".
+
+Start with a brainstorm. Don't build before he has approved a design.
 
 ## Read first, in this order
 
-1. `CLAUDE.md`: the owner's standing rules. The ones that matter most:
-   - The owner (damageinc86) is not a programmer. Use plain language and
-     click-by-click steps.
-   - Physics and behaviour match SubSpace/Continuum. If you notice a
-     difference, raise it in the owner's exact wording (it's in CLAUDE.md),
-     then wait for his answer.
-   - Every build writes a verbose session log to `logs/`. Ask for it when
-     troubleshooting.
-   - Every list in every menu scrolls with the mouse wheel.
-   - Log each session at the end of `docs/PROGRESS.md`, and keep
-     `docs/DESIGN.md` up to date.
-2. `docs/DESIGN.md`: every decision the owner has made.
-3. The end of `docs/PROGRESS.md`. Note that the merges #12 to #16 (Sniper
-   1996, Storage Depot zone crate builder, Arena Builder editing and menus,
-   builder/zone crate housekeeping) came from other agents' sessions and
-   added **no** PROGRESS.md entries. For those, read their commits and
-   their spec/plan files in `docs/superpowers/`.
+1. `CLAUDE.md`: his standing rules. The ones that matter most:
+   - He is **not a programmer**: plain language, click-by-click steps.
+   - Physics and behaviour match SubSpace/Continuum. When you notice a
+     difference, raise it in the exact wording given there, then wait.
+   - Every build writes a session log to `logs/`; log events for every new
+     system. Every list scrolls with the mouse wheel.
+   - Log each session at the end of `docs/PROGRESS.md`, keep
+     `docs/DESIGN.md` up to date, and put unanswered questions in
+     `docs/leftovers-to-be-considered.md`.
+2. `docs/DESIGN.md`: "Goals" (2: networking), "Licence", "Stats: no central
+   billing server", "Technology", "Milestones" and "Reference material".
+   Search it for "Milestone 3" and "server".
+3. This file's LAN section.
+4. The end of `docs/PROGRESS.md`.
+
+## LAN play
+
+### What the owner has already decided
+
+All of it is in `docs/DESIGN.md`; don't ask again.
+
+- Hosting must be as easy as a lobby in TF2, Risk of Rain or Killer Queen
+  Black: click buttons, pick values, done. No settings files, no technical
+  knowledge.
+- The host's own game runs the server inside itself (a "listen server",
+  button "Host Lobby"). The same server code later becomes a separate program
+  for a rented machine.
+- Joining: games on the LAN are found by themselves; also by typing an
+  address. Join codes, an online list and connecting through home routers are
+  for online play.
+- **Local VS.** on the hangar's menu bar is where LAN games go. It now opens
+  a note, "Will be for LAN play." (`NOTE_LOCAL_VS` in
+  `client/src/hangar/panels.rs`, `Menu::LocalVs` in `client/src/ui.rs`).
+- Zones made in the game (crates and arena packs) are what gets hosted. The
+  hangar's "Live deployment" line, still "Coming soon", was meant to start a
+  local server from a chosen crate.
+- Pictures and other files a zone needs download by themselves on joining.
+- The transport is modern, encrypted UDP: `quinn` (QUIC) or `renet` were
+  named, neither chosen.
+- Players will be identified by a key pair of their own instead of a name and
+  password, with signed stats. That belongs to the stats milestone.
+- Our licence (AGPL) means a server must tell its players where the source
+  code is, for example with `?source`.
+- Milestone 3, the server, was to wait for his word. He has now given it for
+  LAN play. Whether online play is part of this job, he hasn't said.
+
+### What the code has today
+
+**Nothing for networking.** No sockets anywhere; the crates `net`, `server`
+and `directory` are placeholders of a few lines.
+
+**What helps:**
+
+- `sim::world::World` holds a whole arena and any number of players:
+  `add_player`, `remove_player` (ids stay put, free slots are reused),
+  `change_ship`, `change_frequency`, `spectate`, and `step(&[Input])` with
+  one `Input` per player. Bots already play as ordinary players this way.
+- `sim` and `modes` use whole numbers only, no floating point, and a test
+  (`deterministic` in `world.rs`) checks that the same keys give the same
+  result twice. That was on one computer, for one player; two computers
+  staying alike for a whole match has never been tested.
+- `Input` is a small set of keys, so it is cheap to send.
+- Where the world stands in for a server, that is confined: green and door
+  seeds (`World::seed_source`, `sim::doors`), death prizes
+  (`sim::greens`), the flag game (`sim::flaggame`).
+- `modes::Runner::tick(&mut World, ..)` runs the game mode apart from the
+  screen, and `Runner::manage` of the bots already takes a list of humans.
+- Arena packs and zone crates are single files that carry the map, settings,
+  mode and pictures; `arena_builder::pack::read_bytes` and
+  `zonecrate::read_zone` read them from memory.
+- The join screen (`client/src/join.rs`) already shows "Connecting to
+  server", "Downloading level" and "Entering arena", for show.
+
+**What stands in the way:**
+
+- `client/src/game.rs`: `Game` owns the world, the bots, the mode and the
+  screen's state together, for one human, `me`. `run_tick` does bots, world
+  and mode in one go. The part a host must run has to come out of the client
+  (the `server` crate was meant for it), and playing alone must stay as it is.
+- `Game::advance` drops time when a computer can't keep up. On its own that
+  is right; with others it makes the clocks drift apart.
+- **Players have no names.** The person playing is `"You"` everywhere: chat,
+  permissions (`Permissions::launcher("You")`), the roster, the session log.
+  Look for `"You"` in `client/src/main.rs`, `bot_files.rs` and `game.rs`.
+- The world can't yet be written out and read back, which someone joining
+  halfway needs (ships, shots, mines, greens, flags, doors, bricks, the
+  mode's score). There is no serialisation library in the workspace.
+- Bots search their routes on side threads and use floating point, so they
+  can only run on one computer, the host's.
+- Commands such as `?set`, `?flags now`, `?prize` and `?bot` change the
+  world directly; over a network somebody must decide who may.
+- Menus, chat and Esc must not stop the game for the others. Check what
+  stops it now.
+- Files from another computer can't be trusted. Before a joining player's
+  game opens a host's pack or crate: a size limit on unpacking (leftovers
+  F13), a check on picture names (F21) and no writing outside our folders.
+
+### The choice that shapes everything: whose computer decides?
+
+Three ways. Work this out with the owner in plain words (what would he *see*
+on a bad connection?), recommend one, and let him choose.
+
+| | How | For | Against |
+|---|---|---|---|
+| **A. As Continuum** | Each player's computer flies his own ship and tells the others where it is and what it fired; it also decides when he is hit and dies. The server passes this on and runs flags, greens, prizes and scores. | Same feel as the original, also over the internet later; own ship reacts at once; matches "default to Continuum" | Most work: the world now applies hits to everybody, and other ships' positions have to be smoothed; cheating is possible, as in the original |
+| **B. The host decides** | Players send their keys; the host runs the one true world and sends it back. | Fits the code: `World::step` already takes everybody's keys; bots, flags and modes just run on the host; hard to cheat | Own ship lags by the trip there and back unless it is predicted; fights feel different from Continuum once the delay grows |
+| **C. All in step** | Every computer runs the same world from the same keys, tick by tick. | Very little to send | Everyone waits for the slowest; needs all computers to stay exactly alike; bots' keys must come from the host; bad over the internet |
+
+On a LAN the delay is a few thousandths of a second at most by cable, more
+and less even on wifi, so all three can feel right there. What differs is
+what still holds when online play comes. `docs/DESIGN.md` ("Physics
+reference decision") records that Continuum works as A. I lean towards A for
+that reason, or towards B as a first step if he wants to play soon, but
+haven't tested either.
+
+### Questions for the owner
+
+One at a time, with your recommendation; first check whether he has already
+answered in his opening message.
+
+1. **Who plays, and how?** How many people and computers, all Windows? Can he
+   test with two computers? (Decides how we test at all.)
+2. **What do they play first?** One mode to begin with, such as Base Duel or
+   Warzone, or any arena pack or zone?
+3. **Do bots play along** in LAN games, filling up both teams?
+4. **Joining halfway:** may people come in during a round, or only before it
+   starts?
+5. **When the host leaves,** the game ends for everybody: is that fine?
+   (Handing over to another player is a lot of work.)
+6. **Names:** where does a player type his name: once in Options, or on
+   joining?
+7. **Who may do what?** Is the host the only one with Zone Admin, `?set` and
+   bot commands?
+8. **A password** on a LAN game?
+9. The choice above: whose computer decides.
+10. **Only LAN for now, or online play straight after?** It decides how much
+    to build in from the start (encryption, keys, join codes).
+
+He may also want what he hasn't mentioned: spectators, moving to another
+arena of a zone together, chat to a team or one player.
+
+### Things to know when building
+
+- **Windows' firewall** asks for permission the first time a program listens
+  on the network, and an unsigned program from a zip looks suspicious. The
+  owner and his friends need click-by-click help on that screen, and a clear
+  message in the game when it is blocked.
+- Finding games on a LAN by broadcast fails on some wifi networks ("client
+  isolation") and across network adapters, so typing an address must always
+  work, and the host's screen should show his address.
+- Different versions must refuse each other politely: put a protocol version
+  in the first packet.
+- **CI runs two computers' worth of game in one program:** put the network
+  behind something that tests can replace with one in memory, with delay,
+  loss and reordering made up from a seed. Keep sockets out of `sim`,
+  `modes` and `bots`.
+- Session log (his rule): hosting, finding, joining, leaving and why, delay
+  and loss every 10 seconds beside the heartbeat, version refusals, and the
+  first tick at which two computers differ. Ask for **both** logs when
+  something goes wrong. Never write passwords or keys into it.
+- Check every new library's licence for use in an AGPL project, and that it
+  builds on Windows in CI.
+- You can test on one computer by starting the game twice, but Windows'
+  firewall, wifi and finding each other only show on two. Ask him to test
+  those early, with the smallest thing that works: two ships that see each
+  other fly.
+- Continuum's rules for chat reach, lag limits, ship-change limits and team
+  sizes come into play with real people. Where ours lack something, use the
+  wording in `CLAUDE.md` and wait.
+
+### Reference sources for it
+
+In `Documents\subspace-eternal\reference\` on his PC:
+
+| Source | Look at | Use |
+|---|---|---|
+| `grelminar-ASSS.zip` (GPL, may be ported with its notices) | `src/core/net.c`, `game.c`, `lagdata.c`, `security.c`, `mapnewsdl.c`, `flagcore.c`; `src/packets/*.h` (`ppk.h` positions, `timesync.h`, `kill.h`, `green.h`) | What a server passes on, to whom and when |
+| `SubspaceServer-Gigamon.zip` (GPL) | `src/Core/Modules/Network.cs`, `doc/developer-guide.md` | The same in readable C# |
+| `nullspace-master.zip`, `zero-master.zip` (MIT) | `net/Connection.cpp`, `PacketDispatcher.cpp`, `PacketSequencer.cpp`; how other players' ships are moved between packets | The player's side |
+| `dotproduct-master.zip` | `ts/net/Protocol.ts` | Another small client and server |
+| `subspace-infinity-(assofohdz)` | not looked at yet; has a `LICENSE` and `docs` | A Java remake |
+
+`docs/DESIGN.md` ("Facts already taken from the official server's text
+files") has numbers from the 2003 server: positions gathered for 10 ms,
+weapon checks, and more. Continuum players connecting to our server was only
+ever mentioned as a possibility, not asked for.
 
 ## Where things stand
 
-- `main` is at **cc4fbd0** (#17). CI passed on Windows and Linux. The
-  workspace has 884 tests, all passing.
-- Version **0.0.1**. Test downloads are named
-  `subspace-eternal-v0.0.1-windows-x86_64`, and the program inside is
+- `main` is at **f358936** (#26) before this hand-off. All checks passed on
+  Windows and Linux.
+- Version **0.0.1**. The test download is
+  `subspace-eternal-v0.0.1-windows-x86_64`; the program inside is
   `subspace-reborn.exe`.
-- **Delivering a test build:** push the branch, wait for CI, then send the
-  owner the Actions run link and the artifact name. He downloads it from
-  **Artifacts** at the bottom of the run page.
-- **CI** (`.github/workflows/ci.yml`) runs fmt, clippy `-D warnings` and
-  all tests. It packages test zips only for `main` and the branches named
-  in the two `if:` lines.
-  - Add each branch to **both** lines, or the owner gets no build.
-  - Those two lines conflict whenever two branches each add a name. Fix
-    it by keeping main's line and appending your branch's name (that's
-    how #17's conflict was fixed).
-- **CI's clippy is newer than the local one**, and the local toolchain
-  can't update because static.rust-lang.org is blocked. It has rejected:
-  - `chunks_exact(N)` with a constant: use `as_chunks::<N>()`
-  - `x % n == 0`: use `is_multiple_of`
-  - `map_or(true, ..)`: use `is_none_or`
-  - `assert!` on a constant: use `const { assert!(..) }`
-- **Pull requests:** GraphQL is blocked, so `gh pr create` and `gh pr`
-  commands fail. Create one with
+- **Paused, all merged:**
+  - Warzone Flagging bots: `docs/WARZONE-BOTS.md` ("When we come back to
+    these bots" says where to start), measured with
+    `docs/WARZONE-MATCH-TESTER.md`.
+  - Base Duel bots: DESIGN "Base Duel bots".
+- **"Work on leftovers"** means `docs/leftovers-to-be-considered.md`: every
+  question still waiting on him and everything put off.
+- Pull requests **#19, #23 and #24** are out of date: what was still useful
+  in them is in this file and in the leftovers list. He may close them
+  without merging.
+
+## Building, checking and delivering
+
+- **A branch for LAN:** start from `main` and call it **`lan-play`**. That
+  name is already in both `if:` lines of `.github/workflows/ci.yml`; test
+  zips are made only for `main` and the branches named there. Any other name
+  must be added to both lines first, or he gets no download.
+- **Delivering a test build:** push, wait for CI (about ten minutes), then
+  send him the link to the run and the artifact's name. He downloads it from
+  **Artifacts** at the bottom of the page. Once a pull request is open every
+  push starts two runs; only the **push** run has the zip:
+  `gh api "repos/damageinc86/subspace-eternal/actions/runs?branch=<b>&event=push&per_page=1"`.
+- **CI** runs fmt, clippy with `-D warnings` and all tests on Windows and
+  Linux. Run `cargo clippy --workspace --all-targets` yourself, not only the
+  tests. CI's clippy is newer than the local one and has refused:
+  `needless_range_loop` (loop over the slice instead), `chunks_exact(N)` with
+  a constant (`as_chunks`), `x % n == 0` (`is_multiple_of`),
+  `map_or(true, ..)` (`is_none_or`), `assert!` on a constant
+  (`const { assert!(..) }`).
+- **Pull requests:** `gh pr create` fails here. Use
   `gh api repos/damageinc86/subspace-eternal/pulls -f title=... -f head=<branch> -f base=main -F body=@file`.
-  - The owner now likes to **squash and merge on GitHub himself**. Open
-    the PR, check that `gh api .../pulls/N -q .mergeable` is `true`, and
-    give him the link.
-  - Merge it yourself only if he asks:
-    `gh api -X PUT .../pulls/N/merge -f merge_method=squash`.
-- **Pushing:** use `git -c push.negotiate=true push`.
-- **The owner's approved workflow for features:**
-  1. Brainstorm, then a design doc, then a plan.
-  2. "Native" execution: you build every task, writing the tests first.
-  3. One fresh reviewer on opus checks the whole branch.
-  4. Fix the Critical and Important findings, and list the minors for him.
-- **Small corrections** like the Base Duel screen tweaks go straight in:
-  tests first, then a screenshot check, push, and the run link.
-
-## Fixing another agent's branch
-
-- Remote branches that are **not** merged (from `git ls-remote --heads`):
-  - `extended-graphics-per-arena` and `resolution-video-menu`, both from
-    2026-12-13. Their last commit is "Add window resolution presets to
-    the Video menu", and neither has a PR. These are the newest and the
-    most likely candidates, but ask the owner which branch he means.
-  - Older ones: `bots-stage1`, `milestone-1`, video-freeze branches,
-    `feature/*`.
-- Squash merges mean a branch's commits are never "in" main, even when
-  its work is. So `git rev-list origin/main..branch` overcounts. To see
-  what a branch really changes, diff it against main:
-  `git diff origin/main...origin/<branch> --stat` for the branch's own
-  changes, or `git diff origin/main origin/<branch>` for everything.
-- If the branch is old, merge `origin/main` into it first, before any
-  fixing, and run `cargo test --workspace` and clippy. Expect a
-  `ci.yml` conflict (see above).
-- If something is broken, ask the owner what he sees and for the session
-  log from `logs/` next to the game. Use systematic debugging: reproduce
-  the problem with a failing test, then fix it.
+  He **squash-merges on GitHub himself**: check that it is mergeable and give
+  him the link.
+- **Pushing:** `git -c push.negotiate=true push`.
+- After a squash merge a branch's commits are never "in" `main`. Compare with
+  `git diff origin/main...origin/<branch> --stat`.
+- **His approved way of working for features:** brainstorm, design document,
+  plan (in `docs/superpowers/`); you build every task yourself, tests first;
+  one fresh reviewer on opus checks the whole branch; fix the Critical and
+  Important findings, list the minor ones for him and in the leftovers.
+  Small corrections go straight in, with a test and a screenshot.
+- Zone crates are held in memory (`library`, `zones` in `main.rs`): a window
+  that writes packs must set a flag that `main.rs` reloads on
+  (`library_changed`).
+- Everything clickable lights up under the mouse (`ui::hover_fill`); any new
+  menu needs it.
 
 ## Checking screens yourself
 
@@ -104,6 +269,15 @@ Build with `cargo build -p client`, then run
   - `SSR_STARTBD=1` types `.startbd`.
   - `SSR_STATS_OPEN=1|match` opens the stats window.
   - `SSR_SHOW_REGIONS=1` shows the map's regions.
+- Arena builder: `SSR_ARENA_BUILDER="<mode>,<conf folder>/<set>,<maps
+  folder>/<map>"`, e.g. `vie-flags,svstest/svstest,svstest/svstest`.
+- Graphics editor: `SSR_GRAPHICS_EDITOR=1` shows the pack list;
+  `SSR_GRAPHICS_EDITOR=<pack name>` opens that pack with [Edit Extended
+  Graphics] pressed. Packs live in `target/debug/arenas/<name>/<name>.arena`
+  (a zip: `arena.txt`, the .conf, .lvl, .mode, optional `graphics.txt` and
+  `extended/<folder>/<file>.png`).
+- The screenshot can't move the mouse, so hover highlights can't be
+  checked this way; say so to the owner.
 - Remove any test files you copied into `target/debug` afterwards.
 
 ## The owner's PC (linked through the desktop app)
@@ -117,63 +291,11 @@ Build with `cargo build -p client`, then run
   - `Raptor_Hangar_Font_&_Character_Sheet/`
 - Licence: GPL code (ASSS) may be ported with its notices. Code with no
   licence is read for facts only.
+- The folder the game runs from, with `logs/`, is **not** connected. Ask him
+  to send the newest log, or to connect that folder.
 
-## Base Duel: what exists (all on main)
+## Base Duel, packs and graphics
 
-- **Map regions** (`sim::elvl`, `sim::region`): DCME/eLVL regions are read
-  and acted on as ASSS does.
-- **Game mode builder** (Engineering, line 2; `client/src/mode_builder/`):
-  - Three columns: modes, settings folders and files, map folders and maps.
-  - It scans the map's bases (`<base>_0` / `<base>_1` regions) with a
-    progress bar, then you fly it with the chosen settings.
-  - "[ Save mode as... ]" saves the mode.
-- **Rules** (`modes::baseduel`, `duel`, `runner`):
-  - `.startbd` starts a match. A random base is picked, with a 10-second
-    countdown.
-  - A round is won by touching the other team's warp-in tile, or when the
-    other team is wiped (everyone dead or inside their `[Spawn]` area).
-  - There are 5 seconds between rounds, and each round goes to a new base.
-  - A match is first to 5, ahead by 2. After it, everyone goes back to
-    the middle.
-  - Flags are ignored, and warping (Insert key and the Warp prize) is
-    disabled.
-  - Greens are scattered around the middle, as in Continuum's `[Prize]`.
-- **Screen:**
-  - The countdowns use the yellow Trench Wars counter digits
-    (`client/src/counter_digits.rs`).
-  - The round clock (MM:SS) is in the Continuum font, yellow, under
-    "Base N   a - b".
-  - The winner messages are drawn from the Raptor Hangar gold character
-    sheet (`assets/fonts/raptor_hangar_gold_large_sheet.png`, glyph table
-    in `client/src/raptor_sheet.rs`). They are at 2/3 of the sheet's
-    size, centred, 24 px under the countdown.
-- **Stats** (`modes::stats`, `client/src/stats_window.rs`):
-  - The "Stats for last match" button has tabs: Last match, This match,
-    Last round.
-  - After a match it opens by itself for 5 seconds. A click inside keeps
-    it open.
-
-## Base Duel bots (branch `base-duel-bots-behavior-test`, 2026-12-16)
-
-- New bot set `bots/src/baseduel/` (see DESIGN "Base Duel bots"), set up
-  from the Game mode builder's Bots section. Since 2026-12-16 it is a
-  step-for-step copy of My-Marvin's Devastation bot (owner's request);
-  when changing it, read the matching Marvin C++ first (owner's
-  `baked-cake-marv-master.zip` in the reference folder) and keep it
-  faithful. `watch_a_match` (ignored test in
-  `client/src/baseduel_bots_match.rs`) prints every bot's state when
-  something looks wrong.
-
-## Open items
-
-- **Base Duel deferred minors** from the whole-branch review of #11 were
-  listed to the owner and he didn't ask for them. They are noted in the
-  Stage 2/3 entries of `docs/PROGRESS.md`.
-- **Older items still open:**
-  - Arena pack naming: should packs also be lowercase without spaces?
-    Waiting on the owner.
-  - `?go` to your current arena: ours restarts it. Look up what Continuum
-    does, then ask in the CLAUDE.md wording.
-  - Continuum's arena-name limits: same as above.
-  - Later: King of the Hill, ASSS-style modules, bots for pack arenas,
-    a zone welcome-message setting, online zones (Milestone 3).
+How these work is in `docs/DESIGN.md` ("Map regions", "Base Duel bots",
+"Extended graphics live in the arena pack"), and in the entries of
+`docs/PROGRESS.md` from 2026-12-10 to 12-16.

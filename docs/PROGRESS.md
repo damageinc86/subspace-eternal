@@ -1677,3 +1677,25 @@ guide in `docs/WARZONE-MATCH-TESTER.md`. New in the bots' code: `trial::on`
 (an idea for one team only; always off in the game) and `Runner::warzone`.
 Found with it, not solved: a rare match that goes to sleep, see "Known weak
 spots" in `docs/WARZONE-BOTS.md`.
+
+## 2026-12-22 — Leftovers list
+
+Owner: keep every question still waiting on him, from any point in the
+project, in one document, add to it over time, and report from it when he
+says "work on leftovers". Done: `docs/leftovers-to-be-considered.md`; rule in
+`CLAUDE.md`. (Written on its own branch, #24; merged with the entry below.)
+
+## 2026-12-23 — Warzone bots paused, hand-off for LAN play
+
+The owner: the Warzone bots will be revisited later; next is LAN
+functionality, in a new chat.
+
+- `docs/WARZONE-BOTS.md`: "When we come back to these bots", with everything
+  known about the match that went to sleep.
+- `docs/HANDOFF.md` rewritten for LAN play: what is decided, what the code
+  has and lacks, the three ways to share a game, questions for him. It takes
+  over what was useful from the open pull requests #19, #23 and #24.
+- `ci.yml` makes test downloads for a branch named `lan-play`.
+- Nothing in the game itself changed.
+
+Next: a brainstorm with him about LAN play.
