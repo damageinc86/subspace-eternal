@@ -1699,3 +1699,15 @@ functionality, in a new chat.
 - Nothing in the game itself changed.
 
 Next: a brainstorm with him about LAN play.
+
+## 2026-12-23 — LAN play: brainstorm and design
+
+Branch `LAN-functionality-test` (owner's name). He chose fights the Continuum
+way and "keep both" for downloads, and wants joining to rebuild the host's
+folders 1:1. Read for it: the snrrrub papers, ASSS (`game.c`, `arenaman.c`,
+`net.c`), nullspace's `PlayerManager` and `Connection`. Nothing in the game
+changed yet.
+
+Next: his approval of
+`docs/superpowers/specs/2026-12-23-lan-play-design.md`, then the plan for
+stage 1. Open: leftovers Q16.

@@ -55,6 +55,12 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   base? For now the bots recharge while attached to the anchor, then let go
   so his speed throws them forward. (2026-12-22)
 
+**LAN play**
+
+- **Q16. Lag limits.** The reference server moves a player with too much delay
+  (average over 600 ms by default) to spectator. Should ours? No effect on a
+  LAN; it matters online. (2026-12-23, asked)
+
 **Hangar and look**
 
 - **Q6. The dark nebula.** At 1920x1080 the new hangar fills the screen, so

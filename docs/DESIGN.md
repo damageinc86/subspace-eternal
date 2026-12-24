@@ -2605,3 +2605,22 @@ firing; and edge cases should be thought of. The team behaviour stays.
 - **Start area:** none of these but X-radar within 70 tiles of (512, 512). The
   owner calls it an antiwarp area; his map file has no region saying so, so
   the game itself does not enforce it (question open).
+
+## LAN play (owner, 2026-12-23)
+
+Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (waiting for
+his approval; branch `LAN-functionality-test`). Decided so far:
+
+- **Each computer decides for its own ship, as in Continuum** (choice A). The
+  host relays and runs flags, seeds, modes, scores and bots.
+- **Joining gives an exact copy** of the folders and files the host built the
+  zone from, usable in every editor. A player's own different file is never
+  touched: **keep both**, the host's beside it with the host's name.
+- **Modern encryption**, not Continuum's; the snrrrub papers serve as facts.
+- **End goal:** player-run servers, a directory server, and login through an
+  off-the-shelf OAuth server and library: the game passes a token valid for a
+  few minutes when entering a server. This takes the place of the player's own
+  key as identity ("Stats: no central billing server").
+- Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
+  [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
+  through Local VS.
