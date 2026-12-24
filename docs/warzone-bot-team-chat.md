@@ -66,4 +66,4 @@ Keep flag carriers on deposit duty and preserve minimum defensive coverage durin
 - Human flag carrier receives escort; dropped flags are recovered; stale reports cannot override actual game state.
 - No bot-to-bot chat loops or reply flooding; report in returns one response per addressed bot.
 
-This is a specification, not an implemented parser or gameplay integration.
+This began as a specification; the commands above are read by `crates/bots/src/warzone.rs`. Overview of the bots: `docs/WARZONE-BOTS.md`.

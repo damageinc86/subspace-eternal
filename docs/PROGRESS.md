@@ -1663,3 +1663,8 @@ that round (`egfl`, four bases, ten flags) and two old strategy guides.
   With 5 instead of 40 starting greens it was even (two matches).
 - About 140 attaches in ten minutes are refused because of enemy antiwarp:
   as in Continuum.
+
+## 2026-12-23 — Warzone bots: overview written, pull request
+
+The owner: "that seemed to play a lot better than before". History, choices,
+state and what is left are in `docs/WARZONE-BOTS.md`. He squash-merges.

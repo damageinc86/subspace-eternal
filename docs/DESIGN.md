@@ -2400,6 +2400,9 @@ before it scrolls (`ui::ARENA_ROWS`), and its last row sits clear of the
 
 ## Warzone Flagging bots: finding the way inside bases (owner, 2026-12-22)
 
+(How these bots came about, what was tried and what is left:
+`docs/WARZONE-BOTS.md`.)
+
 Owner: past the mouth region tiles the bots should use the best pathfinding
 we have, Base Duel's, to follow the corridors to the flag room region tiles
 (where carriers wait to drop their flags), and to attack enemy bases.
