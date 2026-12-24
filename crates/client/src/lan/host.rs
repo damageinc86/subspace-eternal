@@ -36,7 +36,7 @@ struct Bot {
 type Known = (i64, i64, i32, u32);
 
 pub struct Host {
-    game: Game,
+    pub(super) game: Game,
     people: Vec<Person>,
     bots: Vec<Bot>,
     out: Vec<Out>,

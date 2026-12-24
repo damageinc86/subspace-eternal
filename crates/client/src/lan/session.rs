@@ -467,11 +467,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lan::host::Host;
     use net::memory::Net;
     use net::msg::{Position, Who, PROTOCOL};
     use server::room::Room;
+    use sim::flaggame::FlagState;
     use sim::settings::ShipKind;
     use sim::ship::Input;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     struct Pilot {
         game: Game,
@@ -481,9 +485,38 @@ mod tests {
         clock: u32,
     }
 
+    /// The beacon's game, for the tests to look into.
+    #[derive(Clone)]
+    struct Shared(Rc<RefCell<Host>>);
+
+    impl server::Arena for Shared {
+        fn enter(&mut self, name: &str, ship: u8, host: bool) -> (u16, Flying) {
+            self.0.borrow_mut().enter(name, ship, host)
+        }
+        fn leave(&mut self, id: u16) {
+            self.0.borrow_mut().leave(id)
+        }
+        fn names(&self) -> Vec<String> {
+            self.0.borrow().names()
+        }
+        fn show(&mut self, id: u16) -> Vec<ToClient> {
+            self.0.borrow_mut().show(id)
+        }
+        fn hear(&mut self, id: u16, m: &ToServer, now: u32) -> bool {
+            self.0.borrow_mut().hear(id, m, now)
+        }
+        fn tick(&mut self, now: u32) {
+            self.0.borrow_mut().tick(now)
+        }
+        fn take_out(&mut self) -> Vec<server::arena::Out> {
+            self.0.borrow_mut().take_out()
+        }
+    }
+
     struct Lan {
         net: Net,
         room: Room,
+        host: Shared,
         pilots: Vec<Pilot>,
         now: u32,
     }
@@ -494,13 +527,18 @@ mod tests {
         }
 
         fn zone(zone: &str, delay: u32, loss: u32, jitter: u32) -> Lan {
-            let host = crate::lan::host::Host::new(zone).unwrap();
+            let mut host = Host::new(zone).unwrap();
+            // The same greens every time.
+            let every = sim::greens::SeedSource::INTERVAL_TICKS;
+            host.game.world.seed_source = Some(sim::greens::SeedSource::new(7, every));
+            let host = Shared(Rc::new(RefCell::new(host)));
             let net = Net::new(7, delay, loss, jitter);
             let config = crate::lan::config(zone, 0).unwrap();
-            let room = Room::new(config, Box::new(net.acceptor()), Box::new(host));
+            let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
                 net,
                 room,
+                host,
                 pilots: Vec::new(),
                 now: 0,
             }
@@ -519,7 +557,12 @@ mod tests {
             let welcome = loop {
                 self.tick(&[]);
                 match link.poll() {
-                    Some(LinkEvent::Message(m)) => break Welcome::read(&m).unwrap(),
+                    Some(LinkEvent::Message(m)) => {
+                        // Positions may overtake it.
+                        if let Some(w) = Welcome::read(&m) {
+                            break w;
+                        }
+                    }
                     Some(e) => panic!("{e:?}"),
                     None => {}
                 }
@@ -564,6 +607,434 @@ mod tests {
                 .max((real.y - seen.ship.y).abs())
                 / UNITS_PER_PIXEL
         }
+    }
+
+    impl Lan {
+        /// Everybody (and the beacon) gets these settings.
+        fn set(&mut self, f: impl Fn(&mut sim::world::World)) {
+            f(&mut self.host.0.borrow_mut().game.world);
+            for p in &mut self.pilots {
+                f(&mut p.game.world);
+            }
+        }
+
+        fn put(&mut self, i: usize, x: i64, y: i64) {
+            let g = &mut self.pilots[i].game;
+            let me = g.me;
+            g.world.warp_to_tile(me, x, y, false);
+        }
+
+        fn id(&self, i: usize) -> u16 {
+            self.pilots[i].session.welcome.id
+        }
+
+        /// A tile with nothing for 20 tiles around it.
+        fn open(&self) -> (i64, i64) {
+            let map = &self.pilots[0].game.world.map;
+            let free = |x: i64, y: i64| {
+                (y - 20..y + 20).all(|j| (x - 20..x + 20).all(|i| map.get(i, j) == 0))
+            };
+            let all = (100..900).step_by(20);
+            all.clone()
+                .flat_map(|y| all.clone().map(move |x| (x, y)))
+                .find(|&(x, y)| free(x, y))
+                .unwrap()
+        }
+
+        /// What pilot `a` sees of pilot `b`.
+        fn seen(&self, a: usize, b: usize) -> sim::player::Player {
+            let here = self.pilots[a].session.here(self.id(b)).unwrap();
+            self.pilots[a].game.world.players[here as usize]
+        }
+
+        /// Everybody's picture of what is shared is the beacon's.
+        fn agree(&self) {
+            let host = self.host.0.borrow();
+            let h = &host.game.world;
+            for p in &self.pilots {
+                let w = &p.game.world;
+                let who = &p.session.welcome.name;
+                let server = |id: u16| p.session.server_id(id, &p.game).unwrap();
+                let flags: Vec<FlagState> = (w.flag_game.flags.iter())
+                    .map(|f| match *f {
+                        FlagState::Carried { player } => FlagState::Carried {
+                            player: server(player),
+                        },
+                        f => f,
+                    })
+                    .collect();
+                assert_eq!(flags, h.flag_game.flags, "flags of {who}");
+                assert_eq!(w.map.doors_closed, h.map.doors_closed, "doors of {who}");
+                let bricks = |w: &sim::world::World| -> Vec<(i64, i64, u16)> {
+                    let b = w.map.bricks.iter();
+                    b.map(|b| (b.x, b.y, b.frequency)).collect()
+                };
+                assert_eq!(bricks(w), bricks(h), "bricks of {who}");
+                let greens = |w: &sim::world::World| -> Vec<(i64, i64, i32)> {
+                    // Those about to go may be gone already.
+                    let g = w.greens.list.iter().filter(|g| g.remaining_ticks > 60);
+                    g.map(|g| (g.px, g.py, g.prize_id)).collect()
+                };
+                // One just taken or placed may be on its way.
+                let (mine, his) = (greens(w), greens(h));
+                let odd = mine.iter().filter(|g| !his.contains(g)).count()
+                    + his.iter().filter(|g| !mine.contains(g)).count();
+                assert!(odd <= 2, "greens of {who}: {mine:?} {his:?}");
+                let players = |w: &sim::world::World| w.players.iter().filter(|p| !p.left).count();
+                assert_eq!(players(w), players(h), "players of {who}");
+                for q in w.players.iter().filter(|p| !p.left) {
+                    let there = &h.players[server(q.id) as usize];
+                    assert_eq!(
+                        (q.kind, q.frequency, q.spectating, q.points),
+                        (there.kind, there.frequency, there.spectating, there.points)
+                    );
+                    assert_eq!(q.attached_to.map(server), there.attached_to);
+                    assert_eq!(q.ship.flags, there.ship.flags);
+                }
+                assert_eq!(p.game.mode.status(), host.game.mode.status());
+                assert_eq!(p.game.mode.playing(), host.game.mode.playing());
+            }
+        }
+
+        fn kills(&self, i: usize) -> Vec<(u16, u16)> {
+            let p = &self.pilots[i];
+            let server = |id| p.session.server_id(id, &p.game).unwrap();
+            (p.game.events.iter())
+                .filter_map(|e| match *e {
+                    Event::Killed { player, killer } => Some((server(player), server(killer))),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    const FIRE: Input = Input {
+        bullet: true,
+        ..Input::NONE
+    };
+
+    /// Ann shoots Bob dead, 200 pixels away; Cy watches.
+    fn duel(delay: u32, loss: u32, jitter: u32) {
+        let mut l = Lan::new(delay, loss, jitter);
+        let (a, b, c) = (l.join("Ann", 77), l.join("Bob", 5), l.join("Cy", 9));
+        assert_ne!(
+            l.pilots[a].game.player().frequency,
+            l.pilots[b].game.player().frequency
+        );
+        let (x, y) = l.open();
+        l.put(a, x, y + 12);
+        l.put(b, x, y);
+        l.put(c, x + 15, y);
+        l.run(100, &[]);
+        l.pilots[a].game.player_mut().ship.rotation = 0;
+        l.pilots[b].game.player_mut().ship.bounty = 9;
+        let full = l.pilots[b].game.player().ship.energy;
+        let mut hurt = false;
+        let mut shots = 0;
+        while !l.pilots[b].game.player().is_dead() {
+            l.tick(&[FIRE]);
+            let g = &l.pilots[b].game;
+            hurt |= g.player().ship.energy < full;
+            shots += (g.world.events.iter())
+                .filter(|e| matches!(e, Event::Fired { .. }))
+                .count();
+            assert!(l.now < 3_000, "Bob never dies");
+        }
+        assert!(hurt && shots >= 3, "{shots} shots heard");
+        assert!(!l.pilots[a].game.player().is_dead());
+        l.run(3 * delay + 80, &[]);
+        let kill = (l.id(b), l.id(a));
+        for i in [a, b, c] {
+            assert_eq!(l.kills(i), [kill], "pilot {i} hears of it once");
+        }
+        assert!(l.seen(a, b).is_dead() && l.seen(c, b).is_dead());
+        // Blown up and gone, until he comes back.
+        let mut gone = false;
+        for _ in 0..1000 {
+            l.tick(&[]);
+            gone |= !l.seen(a, b).in_game && !l.seen(c, b).in_game;
+        }
+        assert!(gone, "a dead ship isn't shown");
+        assert!(l.pilots[b].game.player().in_game, "Bob is back");
+        assert!(l.error(a, b) <= 2 && l.error(c, b) <= 2);
+        l.agree();
+    }
+
+    #[test]
+    fn a_fight_ends_the_same_for_everybody() {
+        duel(0, 0, 0);
+    }
+
+    #[test]
+    fn a_fight_over_a_bad_connection() {
+        duel(8, 5, 4);
+    }
+
+    #[test]
+    fn a_green_is_taken_once_and_death_greens_show() {
+        let mut l = Lan::new(1, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.run(1500, &[]);
+        let green = l.pilots[a].game.world.greens.list[0];
+        l.agree();
+        let bounty = |l: &Lan, i: usize| l.pilots[i].game.player().ship.bounty;
+        let (was_a, was_b) = (bounty(&l, a), bounty(&l, b));
+        l.put(a, green.x, green.y);
+        l.run(10, &[]);
+        assert!(bounty(&l, a) != was_a && bounty(&l, b) == was_b);
+        for p in &l.pilots {
+            assert!(!p.game.world.greens.list.contains(&green));
+            let there = p.game.world.greens.list.iter();
+            assert_eq!(
+                there
+                    .filter(|g| (g.px, g.py) == (green.px, green.py))
+                    .count(),
+                0
+            );
+        }
+        l.agree();
+        // Bob dies on the move: a green for all to see.
+        l.set(|w| {
+            w.arena.weapons.death_prize_time = 3000;
+        });
+        l.put(b, 300, 300);
+        l.run(20, &[]);
+        let g = &mut l.pilots[b].game;
+        g.player_mut().ship.vx = 500;
+        let me = g.me;
+        g.world.kill(me as usize, me);
+        l.run(10, &[]);
+        for p in &l.pilots {
+            let near = |g: &&Green| (g.x - 300).abs() < 4 && (g.y - 300).abs() < 4;
+            assert_eq!(p.game.world.greens.list.iter().filter(near).count(), 1);
+        }
+    }
+
+    #[test]
+    fn flags_are_carried_dropped_and_won_for_all() {
+        let mut l = Lan::new(2, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.set(|w| {
+            w.flags_off = false;
+            let f = &mut w.arena.flags;
+            f.flag_mode = 0;
+            f.max_flags = 2;
+            f.flag_drop_delay = 3000;
+            f.enter_game_flagging_delay = 0;
+            f.flag_reward = 5000;
+            for p in &mut w.players {
+                p.flagging_delay = 0;
+            }
+        });
+        l.host.0.borrow_mut().game.world.flag_game.flags.clear();
+        l.run(700, &[]);
+        l.agree();
+        let flags = |l: &Lan| l.pilots[a].game.world.flag_game.flags.clone();
+        let spot = |f: FlagState| match f {
+            FlagState::OnMap { x, y, .. } => (x, y),
+            f => panic!("{f:?}"),
+        };
+        let all = flags(&l);
+        assert_eq!(all.len(), 2);
+        let (x, y) = spot(all[0]);
+        l.put(a, x, y);
+        l.run(12, &[]);
+        l.agree();
+        assert_eq!(l.pilots[a].game.player().ship.flags, 1);
+        assert!(l.pilots[a].game.player().ship.flag_timer > 2900);
+        assert_eq!(l.seen(b, a).ship.flags, 1);
+        // Bob kills him and takes it.
+        let bob = l.pilots[a].session.here(l.id(b)).unwrap();
+        l.put(b, x + 10, y);
+        l.run(10, &[]);
+        let g = &mut l.pilots[a].game;
+        g.world.kill(g.me as usize, bob);
+        l.run(12, &[]);
+        l.agree();
+        assert_eq!(l.pilots[b].game.player().ship.flags, 1);
+        assert_eq!(l.pilots[a].game.player().ship.flags, 0);
+        // The other one too: won, with points.
+        let (x, y) = spot(flags(&l)[1]);
+        l.put(b, x, y);
+        l.run(12, &[]);
+        assert!(flags(&l).is_empty());
+        for p in &l.pilots {
+            let won = |e: &Event| matches!(e, Event::FlagGameWon { .. });
+            assert_eq!(p.game.events.iter().filter(|e| won(e)).count(), 1);
+        }
+        assert!(l.pilots[b].game.player().points > 0);
+        l.agree();
+    }
+
+    #[test]
+    fn bricks_doors_and_items_are_the_same_for_all() {
+        let mut l = Lan::new(2, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.set(|w| w.arena.weapons.brick_time = 6000);
+        l.put(a, 300, 300);
+        l.run(50, &[]);
+        l.pilots[a].game.player_mut().ship.bricks = 1;
+        l.pilots[a].game.player_mut().ship.repels = 2;
+        let brick = Input {
+            brick: true,
+            ..Input::NONE
+        };
+        l.tick(&[brick]);
+        l.run(20, &[]);
+        assert!(!l.pilots[b].game.world.map.bricks.is_empty());
+        for p in &l.pilots {
+            let dropped = |e: &Event| matches!(e, Event::BricksDropped { .. });
+            assert_eq!(p.game.events.iter().filter(|e| dropped(e)).count(), 1);
+        }
+        let ship = l.seen(b, a).ship;
+        assert_eq!((ship.bricks, ship.repels), (0, 2));
+        l.agree();
+        let mut doors = Vec::new();
+        for _ in 0..3000 {
+            l.tick(&[]);
+            let now = l.pilots[a].game.world.map.doors_closed;
+            if doors.last() != Some(&now) {
+                doors.push(now);
+            }
+        }
+        l.run(5, &[]);
+        assert!(doors.len() > 1, "doors move: {doors:?}");
+        // A newcomer finds it all.
+        l.join("Cy", 3);
+        l.run(10, &[]);
+        l.agree();
+    }
+
+    #[test]
+    fn riding_on_a_teammate() {
+        let mut l = Lan::new(3, 0, 0);
+        let (a, b, c) = (l.join("Ann", 1), l.join("Bob", 2), l.join("Cy", 3));
+        l.pilots[b].game.world.change_frequency(0, 0);
+        l.pilots[c].game.world.change_frequency(0, 0);
+        l.set(|w| {
+            for s in &mut w.ships {
+                s.weapons.turret_limit = 1;
+                s.weapons.attach_bounty = 0;
+            }
+        });
+        l.run(150, &[]);
+        let on = |l: &Lan, i: usize, to: usize| Input {
+            attach: Some(l.pilots[i].session.here(l.id(to)).unwrap()),
+            ..Input::NONE
+        };
+        // Both want the one place at the same moment.
+        let keys = [Input::NONE, on(&l, b, a), on(&l, c, a)];
+        l.tick(&keys);
+        let rides = |l: &Lan, i: usize| l.pilots[i].game.player().attached_to.is_some();
+        assert!(rides(&l, b) && rides(&l, c));
+        l.run(30, &[]);
+        assert!(rides(&l, b) && !rides(&l, c), "the first one gets it");
+        l.agree();
+        let ahead = Input {
+            forward: true,
+            ..Input::NONE
+        };
+        l.run(50, &[ahead]);
+        l.run(150, &[]);
+        assert!(l.error(a, b) <= 2 && l.error(b, a) <= 2 && l.error(c, b) <= 2);
+        // Ann shakes him off.
+        let off = Input {
+            detach_turrets: true,
+            ..Input::NONE
+        };
+        l.tick(&[off]);
+        l.run(20, &[]);
+        assert!(!rides(&l, b));
+        l.agree();
+        // He rides again; she dies.
+        l.pilots[b].game.player_mut().ship.energy = l.pilots[b].game.player().ship.max_energy;
+        let again = on(&l, b, a);
+        l.tick(&[Input::NONE, again]);
+        l.run(20, &[]);
+        assert!(rides(&l, b));
+        l.agree();
+        let g = &mut l.pilots[a].game;
+        g.world.kill(g.me as usize, g.me);
+        l.run(20, &[]);
+        assert!(!rides(&l, b));
+        l.agree();
+    }
+
+    /// Trench Wars with its bots, a round won, and somebody coming late.
+    fn trench(delay: u32, loss: u32, jitter: u32) {
+        let mut l = Lan::zone("trench", delay, loss, jitter);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        let mut started = 0;
+        let mut kills = 0;
+        let mut worst = 0;
+        let (mut far, mut looks) = (0, 0);
+        for t in 0..9000 {
+            l.tick(&[]);
+            for o in std::mem::take(&mut l.pilots[a].game.mode_out) {
+                started += u32::from(o == modes::Out::RoundStarted);
+            }
+            if t == 6000 {
+                l.join("Cy", 3);
+            }
+            if t > 500 && t % 50 == 0 {
+                let host = l.host.0.borrow();
+                let p = &l.pilots[b];
+                for q in p.game.world.players.iter().filter(|q| q.in_game) {
+                    let id = p.session.server_id(q.id, &p.game).unwrap();
+                    let real = &host.game.world.players[id as usize];
+                    if real.remote.is_none() && real.in_game && !real.is_dead() && !q.is_dead() {
+                        let off = (real.ship.x - q.ship.x).abs() / UNITS_PER_PIXEL;
+                        worst = worst.max(off);
+                        looks += 1;
+                        far += u32::from(off > 40);
+                    }
+                }
+            }
+        }
+        for i in [a, b] {
+            kills = l.kills(i).len();
+            assert!(kills > 0, "bots fight");
+        }
+        println!("{kills} kills, bots at most {worst} px off, {far} of {looks} looks over 40");
+        // Only one who has just appeared somewhere else is far off.
+        assert!(far * 100 < looks, "{far} of {looks}");
+        assert_eq!(started, 1);
+        assert!(
+            l.pilots[a].game.world.players.len() > 10,
+            "the bots are here"
+        );
+        assert!(!l.pilots[a].game.world.flag_game.flags.is_empty());
+        // With nobody shooting, everything on its way arrives.
+        for _ in 0..200 {
+            l.tick(&[]);
+        }
+        let quiet = |l: &mut Lan| {
+            for _ in 0..500 {
+                l.tick(&[]);
+                let flags = l.host.0.borrow().game.world.flag_game.flags.clone();
+                if l.pilots
+                    .iter()
+                    .all(|p| p.game.world.flag_game.flags == flags)
+                {
+                    return;
+                }
+            }
+            panic!("flags never agree");
+        };
+        quiet(&mut l);
+        if delay == 0 {
+            l.agree();
+        }
+    }
+
+    #[test]
+    fn a_trench_round_with_bots() {
+        trench(0, 0, 0);
+    }
+
+    #[test]
+    fn a_trench_round_over_a_bad_connection() {
+        trench(8, 5, 4);
     }
 
     fn fly_together(delay: u32, loss: u32, jitter: u32) {

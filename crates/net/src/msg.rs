@@ -875,7 +875,7 @@ mod tests {
             flash: true,
             energy: 1700,
             bounty: 65535,
-            items: 0x7654_321,
+            items: 0x0765_4321,
         }
     }
 
