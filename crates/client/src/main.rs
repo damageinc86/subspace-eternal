@@ -31,6 +31,7 @@ mod hangar;
 mod help;
 mod hud_graphics;
 mod join;
+mod lan;
 mod library;
 mod lighting;
 mod lvz;
@@ -170,6 +171,19 @@ fn zone_crates(lib: &library::Library) -> Vec<(String, Result<zonecrate::ZoneCra
             .and_then(|c| zonecrate::check(&c, lib).map(|()| c));
             (f.clone(), c)
         })
+        .collect()
+}
+
+/// The player's own zone crates, by file name (for Deploy LAN beacon).
+fn own_crates(lib: &library::Library) -> Vec<String> {
+    let built_in = library::Library::builtin_crates();
+    lib.crates
+        .keys()
+        .chain(lib.zone_files.keys())
+        .filter(|f| !built_in.contains(&f.as_str()))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -647,8 +661,36 @@ async fn main() {
         page: std::env::var("SSR_HELP").ok().and_then(|v| v.parse().ok()),
     };
 
+    // LAN play: deployed beacons, Local VS., and the beacon we're in.
+    let mut lan = lan::Lan::new(&bot_files::program_dir());
+    // Developer option SSR_LAN=deploy|beacons|shutdown|local|<dialog>, with
+    // SSR_LAN_NAME, SSR_LAN_DEPLOY=<zone key> and SSR_LAN_JOIN=<address>
+    // (screenshots, and two games on one computer).
+    let mut lan_next = lan.dev_start(kind);
+    if let (Screen::Hangar(h), Ok(v)) = (&mut screen, std::env::var("SSR_LAN")) {
+        h.panel = hangar::panels::Panel::dev(&v);
+    }
+    let mut asked_to_keep_window = false;
+    // The beacon's answer, kept until the join screen is done.
+    let mut lan_welcome = None;
+
     loop {
         let frame_started = std::time::Instant::now();
+        // Anywhere but in the zone: we've left the beacon we were in.
+        if lan.session.is_some() && !matches!(screen, Screen::Playing) {
+            lan.leave();
+            chat.me = None;
+        }
+        lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
+        // While others depend on this game, closing its window asks first
+        // and says goodbye properly.
+        if lan.busy() && !asked_to_keep_window {
+            asked_to_keep_window = true;
+            prevent_quit();
+        }
+        if asked_to_keep_window && is_quit_requested() && lan.may_quit() {
+            break;
+        }
         if matches!(screen, Screen::Playing) {
             menu.set_ship_roster(game.world.arena.available_ships());
         }
@@ -773,8 +815,22 @@ async fn main() {
                 None => {}
             }
         }
+        // LAN play's small windows, likewise.
+        let lan_dialog_was_open = lan.dialog.is_some();
+        if let Some(a) = lan.dialog.as_mut().and_then(|d| d.update(&keyboard)) {
+            let ship = match &screen {
+                Screen::Hangar(h) => h.picked(),
+                _ => game.kind(),
+            };
+            lan_next = lan.answered(a, ship);
+        }
+        if lan_next == Some(lan::Next::Quit) {
+            freeze_log::event("quit, with LAN beacons running");
+            break;
+        }
         let settings_was_open = settings.open
             || add_zone_was_open
+            || lan_dialog_was_open
             || banner_was_open
             || shipset.open
             || graphics_pack.open
@@ -788,8 +844,9 @@ async fn main() {
             pads.add_to(&options, &pad_pressed, &mut actions);
         }
         // Zone admins see Settings > Zone Admin while in a zone.
-        settings.admin_visible =
-            matches!(screen, Screen::Playing) && game.permissions.may_see_zone_admin("You", true);
+        settings.admin_visible = matches!(screen, Screen::Playing)
+            && !game.lan
+            && game.permissions.may_see_zone_admin("You", true);
         if sound_pack.open {
             if matches!(screen, Screen::Hangar(_)) {
                 sound_pack.update(&mut sounds, options.mute).await;
@@ -860,8 +917,9 @@ async fn main() {
             // the bar: it closed itself; the bar moves on below.
             bar_step = settings.bar_step.take();
             actions = controls::Actions::default();
-        } else if add_zone_was_open {
-            // Add Zone is typing: no flying, firing or macros.
+        } else if add_zone_was_open || lan_dialog_was_open {
+            // Add Zone (or a LAN window) is typing: no flying, firing or
+            // macros.
             actions = controls::Actions::default();
         } else if !menu.selectable() && matches!(screen, Screen::Playing) {
             run_macros(&options, &keyboard, &mut chat);
@@ -1157,7 +1215,20 @@ async fn main() {
                             None
                         },
                     };
+                    // The LAN lists as they are now.
+                    if h.panel.is_some() {
+                        h.lists = lan.lists(own_crates(&library));
+                    }
                     match h.update(&input, &mut menu.state) {
+                        Some(hangar::HangarEvent::LanPick(kind, line)) => {
+                            use hangar::panels::ListKind;
+                            lan_next = match kind {
+                                ListKind::LocalVs => lan.choose_local(line, h.picked()),
+                                ListKind::Deploy => lan.choose_deploy(line),
+                                ListKind::Beacons => None,
+                            };
+                        }
+                        Some(hangar::HangarEvent::ShutDownBeacon(i)) => lan.shut_down(i),
                         Some(hangar::HangarEvent::Depart(kind, zone)) => {
                             depart = Some((kind, zone))
                         }
@@ -1220,8 +1291,21 @@ async fn main() {
                             menu.open = None;
                             sound_pack.request();
                         }
-                        Some(hangar::HangarEvent::Quit) => break,
+                        Some(hangar::HangarEvent::Quit) if lan.may_quit() => break,
+                        // It asks about the running beacons first.
+                        Some(hangar::HangarEvent::Quit) => {}
                         None => {}
+                    }
+                    match lan_next.take() {
+                        Some(lan::Next::Fly) => {
+                            next = Some(Screen::Joining(join::Join::lan(h.picked()), None));
+                        }
+                        Some(lan::Next::Beacons) => {
+                            h.panel = Some(hangar::panels::Panel::list(
+                                hangar::panels::ListKind::Beacons,
+                            ));
+                        }
+                        Some(lan::Next::Quit) | None => {}
                     }
                     if h.take_bounce_sound() {
                         sounds.play(sound::Sfx::Bounce);
@@ -1248,6 +1332,9 @@ async fn main() {
                     if let Some(z) = &mut add_zone {
                         z.draw(&menu.font);
                     }
+                    if let Some(d) = &lan.dialog {
+                        d.draw(&menu.font);
+                    }
                 }
                 Screen::Joining(j, behind) => {
                     sounds.hold(sound::Sfx::Reverse, false);
@@ -1259,128 +1346,181 @@ async fn main() {
                         *behind = None;
                         clear_background(BLACK);
                     }
-                    if j.update(ticks) {
-                        zone_index = j.zone();
+                    // A LAN beacon: wait to be let in; Esc gives up.
+                    let mut lan_over = None;
+                    if j.is_lan() {
+                        match lan.poll_joining() {
+                            Some(Ok(w)) => {
+                                j.connected();
+                                lan_welcome = Some(w);
+                            }
+                            Some(Err(e)) => lan_over = Some(Some(e)),
+                            None if menu_keys.menu => {
+                                lan.leave();
+                                lan_over = Some(None);
+                            }
+                            None => {}
+                        }
+                    }
+                    let arrived = lan_over.is_none() && j.update(ticks);
+                    let mut lan_game = None;
+                    if arrived && j.is_lan() {
+                        let w = lan_welcome.take().ok_or(lan::session::LOST.to_owned());
+                        match w.and_then(|w| lan.enter(w, j.ship())) {
+                            Ok(g) => lan_game = Some(g),
+                            Err(e) => {
+                                lan.leave();
+                                lan_over = Some(Some(e));
+                            }
+                        }
+                    }
+                    if let Some(why) = &lan_over {
+                        if let Some(why) = why {
+                            lan.dialog = Some(lan::dialog::Dialog::note("Local VS.", why));
+                        }
+                        menu.set_mode(ui::BarMode::Hangar);
+                        sounds.hold(sound::Sfx::Thrust, false);
+                        next = Some(Screen::Hangar(Box::new(hangar::Hangar::new(
+                            &art,
+                            j.ship(),
+                            true,
+                        ))));
+                    }
+                    if arrived && lan_over.is_none() {
+                        if !j.is_lan() {
+                            zone_index = j.zone();
+                        }
                         ship_editor = None;
                         // Each arena loads its own pictures (two arenas'
                         // packs may share a name).
                         hud_pictures = hud_graphics::HudGraphics::none();
                         let arena_start = j.arena_start().cloned();
                         mode_builder = None;
-                        game = match (j.workspace(), j.ship_settings_file(), arena_start) {
-                            // Both mode workspaces start in empty space.
-                            (Some(workspace), _, _) => {
-                                let mut b = mode_builder::ModeBuilder::new(
-                                    &bot_files::program_dir(),
-                                    workspace,
-                                );
-                                // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
-                                // folder>/<map>: pick them and fly the scanned map.
-                                if let Some(name) = dev_graphics.take() {
-                                    if let Some(i) = b.packs.iter().position(|p| p.name == name) {
-                                        b.choose_pack(i);
-                                        b.edit_graphics();
+                        let into_lan = lan_game.is_some();
+                        game = if let Some(g) = lan_game {
+                            chat.me = g.my_name.clone();
+                            g
+                        } else {
+                            match (j.workspace(), j.ship_settings_file(), arena_start) {
+                                // Both mode workspaces start in empty space.
+                                (Some(workspace), _, _) => {
+                                    let mut b = mode_builder::ModeBuilder::new(
+                                        &bot_files::program_dir(),
+                                        workspace,
+                                    );
+                                    // SSR_MODE_BUILDER=[<conf folder>/<set>,]<maps
+                                    // folder>/<map>: pick them and fly the scanned map.
+                                    if let Some(name) = dev_graphics.take() {
+                                        if let Some(i) = b.packs.iter().position(|p| p.name == name)
+                                        {
+                                            b.choose_pack(i);
+                                            b.edit_graphics();
+                                        }
                                     }
+                                    // SSR_MODE_BUILDER: the Game mode builder's
+                                    // settings and map (the graphics editor
+                                    // works on packs).
+                                    let dev_builder = dev_builder.take().filter(|_| {
+                                        b.workspace == mode_builder::Workspace::GameModeBuilder
+                                    });
+                                    if let Some(v) = dev_builder {
+                                        let (set, map) = match v.split_once(',') {
+                                            Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
+                                            None => (None, v.clone()),
+                                        };
+                                        let (sf, sn) = set
+                                            .as_deref()
+                                            .and_then(|s| s.split_once('/'))
+                                            .unwrap_or(("Built-in", "SVS"));
+                                        if let Some(i) = b
+                                            .sets
+                                            .iter()
+                                            .position(|s| s.folder == sf && s.name == sn)
+                                            .filter(|_| map.contains('/'))
+                                        {
+                                            b.choose_set(i);
+                                        }
+                                        if let Some((f, m)) = map.split_once('/') {
+                                            // Base Duel: nothing is chosen on
+                                            // opening.
+                                            b.choose_mode(0);
+                                            let fi = b.folders.iter().position(|x| x.name == f);
+                                            let mi = fi.and_then(|fi| {
+                                                b.folders[fi].maps.iter().position(|x| x.name == m)
+                                            });
+                                            if let (Some(fi), Some(mi)) = (fi, mi) {
+                                                b.choose_map(fi, mi);
+                                                b.request_preview();
+                                            }
+                                        }
+                                    }
+                                    mode_builder = Some(b);
+                                    Game::with(TileMap::empty(), j.ship(), None)
                                 }
-                                // SSR_MODE_BUILDER: the Game mode builder's
-                                // settings and map (the graphics editor
-                                // works on packs).
-                                let dev_builder = dev_builder.take().filter(|_| {
-                                    b.workspace == mode_builder::Workspace::GameModeBuilder
-                                });
-                                if let Some(v) = dev_builder {
-                                    let (set, map) = match v.split_once(',') {
-                                        Some((a, b)) => (Some(a.to_owned()), b.to_owned()),
-                                        None => (None, v.clone()),
-                                    };
-                                    let (sf, sn) = set
-                                        .as_deref()
-                                        .and_then(|s| s.split_once('/'))
-                                        .unwrap_or(("Built-in", "SVS"));
-                                    if let Some(i) = b
-                                        .sets
-                                        .iter()
-                                        .position(|s| s.folder == sf && s.name == sn)
-                                        .filter(|_| map.contains('/'))
-                                    {
-                                        b.choose_set(i);
+                                (_, _, Some(start)) => match Game::arena(&start, j.ship()) {
+                                    Ok((mut g, warnings)) => {
+                                        // The arena as it plays live: greens too.
+                                        g.start_greens(dev_seed());
+                                        ship_editor = Some(Editor::Arena(Box::new(
+                                            arena_builder::ArenaBuilder::open(
+                                                start,
+                                                warnings,
+                                                &bot_files::program_dir(),
+                                            ),
+                                        )));
+                                        g
                                     }
-                                    if let Some((f, m)) = map.split_once('/') {
-                                        // Base Duel: nothing is chosen on
-                                        // opening.
-                                        b.choose_mode(0);
-                                        let fi = b.folders.iter().position(|x| x.name == f);
-                                        let mi = fi.and_then(|fi| {
-                                            b.folders[fi].maps.iter().position(|x| x.name == m)
-                                        });
-                                        if let (Some(fi), Some(mi)) = (fi, mi) {
-                                            b.choose_map(fi, mi);
-                                            b.request_preview();
+                                    Err(e) => {
+                                        freeze_log::event(format_args!("ERROR arena builder: {e}"));
+                                        new_game(
+                                            &zones,
+                                            zone_index,
+                                            j.arena_index(),
+                                            &library,
+                                            j.ship(),
+                                            None,
+                                        )
+                                    }
+                                },
+                                (_, Some((name, file)), None) => {
+                                    match ship_editor::sets::read(file) {
+                                        Ok(doc) => {
+                                            let mut g = Game::preview(&doc.text(), j.ship());
+                                            ship_editor = Some(Editor::Ship(Box::new(
+                                                ship_editor::ShipEditor::open(
+                                                    name.to_owned(),
+                                                    file.to_path_buf(),
+                                                    doc,
+                                                    &mut g,
+                                                ),
+                                            )));
+                                            g
+                                        }
+                                        Err(e) => {
+                                            freeze_log::event(format_args!("ERROR {e}"));
+                                            new_game(
+                                                &zones,
+                                                zone_index,
+                                                j.arena_index(),
+                                                &library,
+                                                j.ship(),
+                                                None,
+                                            )
                                         }
                                     }
                                 }
-                                mode_builder = Some(b);
-                                Game::with(TileMap::empty(), j.ship(), None)
+                                (_, None, None) => new_game(
+                                    &zones,
+                                    zone_index,
+                                    j.arena_index(),
+                                    &library,
+                                    j.ship(),
+                                    None,
+                                ),
                             }
-                            (_, _, Some(start)) => match Game::arena(&start, j.ship()) {
-                                Ok((mut g, warnings)) => {
-                                    // The arena as it plays live: greens too.
-                                    g.start_greens(dev_seed());
-                                    ship_editor = Some(Editor::Arena(Box::new(
-                                        arena_builder::ArenaBuilder::open(
-                                            start,
-                                            warnings,
-                                            &bot_files::program_dir(),
-                                        ),
-                                    )));
-                                    g
-                                }
-                                Err(e) => {
-                                    freeze_log::event(format_args!("ERROR arena builder: {e}"));
-                                    new_game(
-                                        &zones,
-                                        zone_index,
-                                        j.arena_index(),
-                                        &library,
-                                        j.ship(),
-                                        None,
-                                    )
-                                }
-                            },
-                            (_, Some((name, file)), None) => match ship_editor::sets::read(file) {
-                                Ok(doc) => {
-                                    let mut g = Game::preview(&doc.text(), j.ship());
-                                    ship_editor = Some(Editor::Ship(Box::new(
-                                        ship_editor::ShipEditor::open(
-                                            name.to_owned(),
-                                            file.to_path_buf(),
-                                            doc,
-                                            &mut g,
-                                        ),
-                                    )));
-                                    g
-                                }
-                                Err(e) => {
-                                    freeze_log::event(format_args!("ERROR {e}"));
-                                    new_game(
-                                        &zones,
-                                        zone_index,
-                                        j.arena_index(),
-                                        &library,
-                                        j.ship(),
-                                        None,
-                                    )
-                                }
-                            },
-                            (_, None, None) => new_game(
-                                &zones,
-                                zone_index,
-                                j.arena_index(),
-                                &library,
-                                j.ship(),
-                                None,
-                            ),
                         };
+                        // A LAN zone's own map, not one from our library.
+                        let built_in = into_lan.then(library::Library::builtin);
                         if let Some((x, y)) = arena_warp_spot.take() {
                             let s = *game.ship();
                             let tx = if x < 0 { s.x / 16_000 } else { x as i64 };
@@ -1409,7 +1549,7 @@ async fn main() {
                                     _ => MAP_BYTES,
                                 }
                             }
-                            Some((_, c)) => &library.maps[&c.map][..],
+                            Some((_, c)) => &built_in.as_ref().unwrap_or(&library).maps[&c.map][..],
                             None => MAP_BYTES,
                         };
                         tiles_tex = texture(&art::tileset_for(bytes));
@@ -1423,7 +1563,7 @@ async fn main() {
                         next = Some(Screen::Playing);
                         // The built-in zones greet; the player's own zones
                         // say nothing until they set a welcome message.
-                        if ship_editor.is_none() {
+                        if ship_editor.is_none() && !into_lan {
                             if let Some(w) = welcome_for(&zones, zone_index) {
                                 chat.add(chat::Kind::Arena, "", w);
                             }
@@ -1709,8 +1849,10 @@ async fn main() {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
             Some(ui::Action::Quit) => {
-                freeze_log::event("quit from the menu");
-                break;
+                if lan.may_quit() {
+                    freeze_log::event("quit from the menu");
+                    break;
+                }
             }
             Some(ui::Action::Spectate) => game.toggle_spectate(),
             Some(ui::Action::ChangeShip(kind)) => match ship_editor.as_mut().and_then(Editor::ship)
@@ -1771,10 +1913,14 @@ async fn main() {
                 && mode_builder
                     .as_ref()
                     .is_none_or(|b| b.naming.is_none() && b.overwrite.is_none() && !b.leaving),
-            "You",
+            game.my_name.as_deref().unwrap_or("You"),
             &keyboard,
         );
         for line in std::mem::take(&mut chat.sent) {
+            if let Some(s) = &mut lan.session {
+                s.say(&line, statbox.selected_id(&roster(&game)), &game);
+                continue;
+            }
             // The game mode's commands first (Base Duel's `.startbd`), as a
             // zone bot heard them; the line still shows in chat.
             if line.kind == chat::Kind::Public && game.mode_command(&line.text) {
@@ -1784,6 +1930,12 @@ async fn main() {
         }
         for command in std::mem::take(&mut chat.local_commands) {
             freeze_log::event(format_args!("command {command}"));
+            if let Some(s) = &lan.session {
+                if let Some(answer) = commands::in_lan(&command, &s.lag_text()) {
+                    chat.add(chat::Kind::Arena, "", &answer);
+                    continue;
+                }
+            }
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
             apply_command(
@@ -1817,7 +1969,28 @@ async fn main() {
         if let Some(ed) = ship_editor.as_mut().and_then(Editor::ship) {
             ed.targets.before_frame(&mut game);
         }
+        // The LAN beacon we're in: what the others did, then what we did.
+        if game.lan {
+            // Riding on others needs the server's say (a later stage).
+            pressed.attach = None;
+        }
+        let now = lan.now();
+        let over = match &mut lan.session {
+            Some(s) => s.poll(&mut game, &mut chat, now),
+            None => None,
+        };
         let ticks = game.advance(dt, input, pressed);
+        if let Some(why) = over {
+            freeze_log::event(format_args!("lan: over: {why}"));
+            lan.session = None;
+            lan.dialog = Some(lan::dialog::Dialog::note("Local VS.", &why));
+            menu.set_mode(ui::BarMode::Hangar);
+            sounds.hold(sound::Sfx::Thrust, false);
+            chat.me = None;
+            screen = Screen::Hangar(Box::new(hangar::Hangar::new(&art, game.kind(), true)));
+        } else if let Some(s) = &mut lan.session {
+            s.after_ticks(&game, now);
+        }
         // A region's auto-warp to another arena of this zone: go there, as
         // `?go` (ASSS `autowarp.c`); other names are logged and ignored.
         if let Some((name, x, y)) = game.pending_arena_warp.take() {
@@ -2268,6 +2441,9 @@ async fn main() {
         if let Some(z) = &mut add_zone {
             z.draw(&menu.font);
         }
+        if let Some(d) = &lan.dialog {
+            d.draw(&menu.font);
+        }
         set_default_camera();
         if screenshot {
             save_screenshot(&mut chat);
@@ -2301,6 +2477,12 @@ async fn main() {
                 perf_start.elapsed().as_secs_f64() * 1000.0
             );
         }
+    }
+    // Tell the beacon we're in that we go; our own beacons say goodbye as
+    // `lan` ends.
+    if lan.session.is_some() {
+        lan.leave();
+        std::thread::sleep(std::time::Duration::from_millis(150));
     }
 }
 
@@ -3667,7 +3849,8 @@ fn draw_ship(
     draw_turrets(game, art, effects, p.id, cx, cy);
     // Settings > HUD > Names on ships: "Name(bounty)", "Name(bounty:flags)"
     // while carrying flags, in Continuum's own font (owner, 2026-11-29).
-    let Some(label) = names.tag("You", p.ship.bounty, p.ship.flags) else {
+    let me = game.my_name.as_deref().unwrap_or("You");
+    let Some(label) = names.tag(me, p.ship.bounty, p.ship.flags) else {
         return;
     };
     font.draw(

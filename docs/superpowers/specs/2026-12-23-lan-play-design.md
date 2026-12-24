@@ -246,7 +246,8 @@ The death prize must no longer come from the local random stand-in in
 - Shots start at the sent position and are moved ahead by the delay.
 - Clock sync every 5 s: difference = round trip * 3/5 + server time - own
   time; averaged. (Nullspace counts differences up to 10 ticks as 0. That
-  suits clocks that already agree; ours start at unrelated numbers.)
+  suits clocks that already agree; ours start at unrelated numbers. Only the
+  quickest answers are averaged: one read during a slow frame looks late.)
 - No data for 30 s: disconnected (ASSS `Net:DropTimeout` 3000).
 
 `Game::advance` drops time on a slow computer: when joined, sync again at once

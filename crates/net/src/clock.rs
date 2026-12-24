@@ -4,6 +4,9 @@
 //! then; the server's time at arrival is its answer plus three fifths of the
 //! round trip; the last answers are averaged. The clocks start at unrelated
 //! numbers, so all sums wrap around.
+//!
+//! Answers are read once a frame, so one that arrived during a slow frame
+//! (loading a map) looks late: only the quickest answers count.
 
 const KEPT: usize = 16;
 
@@ -42,13 +45,19 @@ impl Clock {
 
     /// The server's clock when ours says `now` (None before any answer).
     pub fn server_tick(&self, now: u32) -> Option<u32> {
-        let first = self.answers.first()?.difference;
-        let sum: i64 = self
+        let quickest = self.answers.iter().map(|a| a.round_trip).min()?;
+        let good: Vec<u32> = self
             .answers
             .iter()
-            .map(|a| i64::from(a.difference.wrapping_sub(first) as i32))
+            .filter(|a| a.round_trip <= quickest + 2)
+            .map(|a| a.difference)
+            .collect();
+        let first = good[0];
+        let sum: i64 = good
+            .iter()
+            .map(|d| i64::from(d.wrapping_sub(first) as i32))
             .sum();
-        let average = (sum as f64 / self.answers.len() as f64).round() as i32;
+        let average = (sum as f64 / good.len() as f64).round() as i32;
         Some(now.wrapping_add(first).wrapping_add(average as u32))
     }
 
@@ -92,6 +101,16 @@ mod tests {
             let off = got.wrapping_sub(theirs.wrapping_add(t)) as i32;
             assert!(off.abs() <= 2, "off by {off}");
         }
+    }
+
+    #[test]
+    fn an_answer_read_late_does_not_count() {
+        let mut c = Clock::default();
+        // Same clocks; the first answer waited 40 ticks for a slow frame.
+        c.answer(0, 0, 40);
+        c.answer(50, 50, 51);
+        c.answer(70, 70, 70);
+        assert_eq!(c.server_tick(100), Some(100));
     }
 
     #[test]

@@ -160,6 +160,8 @@ dependencies = [
  "macroquad",
  "miniz_oxide 0.8.9",
  "modes",
+ "net",
+ "server",
  "sim",
  "windows-sys 0.59.0",
 ]

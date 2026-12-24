@@ -102,6 +102,8 @@ pub struct Chat {
     pub ignore_macros: bool,
     /// `?log`: every message added is also written here.
     pub log: Option<std::fs::File>,
+    /// Our name in a LAN game (else "You").
+    pub me: Option<String>,
 }
 
 /// A chat line we typed: its kind, who it is for (`:name:` private
@@ -161,13 +163,17 @@ pub fn log_line(sender: &str, text: &str) -> String {
 }
 
 impl Chat {
+    fn is_me(&self, sender: &str) -> bool {
+        sender == self.me.as_deref().unwrap_or("You")
+    }
+
     /// A message another player sent with a macro: hidden while
     /// "Ignore macros" is on (Continuum's I key; our own still show). No
     /// caller until other people's messages arrive (online play); bots
     /// send no macros.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn add_macro(&mut self, kind: Kind, sender: &str, text: &str) {
-        if self.ignore_macros && sender != "You" {
+        if self.ignore_macros && !self.is_me(sender) {
             return;
         }
         self.add(kind, sender, text);
@@ -184,7 +190,7 @@ impl Chat {
         if !sender.is_empty() && self.ignored.iter().any(|n| n.eq_ignore_ascii_case(sender)) {
             return;
         }
-        if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && sender != "You" {
+        if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && !self.is_me(sender) {
             return;
         }
         crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));

@@ -30,7 +30,11 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Save recent gameplay video archive",
         ],
         &["Zone crate builder"],
-        &["Live deployment", "Export beacon"],
+        &[
+            "Deploy LAN beacon",
+            "Currently deployed LAN beacons",
+            "Export beacon",
+        ],
     ];
     ENTRIES.get(station).copied().unwrap_or(&[])
 }
@@ -44,10 +48,84 @@ pub enum Panel {
         line: usize,
         soon: bool,
     },
-    LocalVs,
+    /// LAN play's lists: Local VS., and Deployment's two.
+    List {
+        kind: ListKind,
+        line: usize,
+    },
+    /// "Do you really want to shut down this LAN beacon?" (`beacon`: its
+    /// place in the list).
+    Shutdown {
+        beacon: usize,
+        yes: bool,
+    },
     Quit {
         yes: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    LocalVs,
+    /// Deployment > Deploy LAN beacon.
+    Deploy,
+    /// Deployment > Currently deployed LAN beacons.
+    Beacons,
+}
+
+/// A line of a list; `button`: the only part of it that is clicked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub text: String,
+    /// Can be chosen.
+    pub on: bool,
+    pub button: Option<&'static str>,
+}
+
+impl Row {
+    pub fn on(text: String) -> Row {
+        Row {
+            text,
+            on: true,
+            button: None,
+        }
+    }
+    pub fn off(text: String) -> Row {
+        Row {
+            text,
+            on: false,
+            button: None,
+        }
+    }
+}
+
+/// What the lists show now (from `lan::Lan::lists`, every frame).
+#[derive(Clone, Debug, Default)]
+pub struct Lists {
+    pub local: Vec<Row>,
+    pub deploy: Vec<Row>,
+    pub beacons: Vec<Row>,
+    /// A line under the deployed beacons.
+    pub beacons_note: Option<String>,
+}
+
+impl Lists {
+    pub fn rows(&self, kind: ListKind) -> &[Row] {
+        match kind {
+            ListKind::LocalVs => &self.local,
+            ListKind::Deploy => &self.deploy,
+            ListKind::Beacons => &self.beacons,
+        }
+    }
+}
+
+/// Lines of a list shown before it scrolls.
+pub const LIST_ROWS: usize = 14;
+
+/// The first line shown of a list of `n` with line `line` chosen.
+fn first_shown(line: usize, n: usize) -> usize {
+    line.saturating_sub(LIST_ROWS / 2)
+        .min(n.saturating_sub(LIST_ROWS))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +148,12 @@ pub enum PanelResult {
     OpenSoundPackSelector,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
+    /// Show another window in place of this one.
+    Show(Panel),
+    /// A line of a LAN list was chosen.
+    Pick(ListKind, usize),
+    /// Yes to shutting down this beacon.
+    ShutDown(usize),
 }
 
 /// The tool opened by a station entry. Unfinished entries show Coming soon.
@@ -87,14 +171,80 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
         (0, 9) => Some(PanelResult::OpenGraphicsPackSelector),
         (0, 10) => Some(PanelResult::OpenSoundPackSelector),
         (2, 0) => Some(PanelResult::OpenZoneCrateBuilder),
+        (3, 0) => Some(PanelResult::Show(Panel::list(ListKind::Deploy))),
+        (3, 1) => Some(PanelResult::Show(Panel::list(ListKind::Beacons))),
         _ => None,
     }
 }
 
-const NOTE_LOCAL_VS: &str = "Will be for LAN play.";
+/// The entry that shows how many beacons run.
+const DEPLOYED_ENTRY: (usize, usize) = (3, 1);
+const NO_BEACONS: &str = "None. Choose \"Deploy LAN beacon\" to start one.";
 const SOON: &str = "Coming soon.";
 
+/// An entry as shown: the deployed beacons are counted (owner,
+/// 2026-12-23).
+fn entry_text(index: usize, line: usize, lists: &Lists) -> String {
+    let entry = station_entries(index)[line];
+    if (index, line) == DEPLOYED_ENTRY {
+        format!("{entry} [{}]", lists.beacons.len())
+    } else {
+        entry.to_owned()
+    }
+}
+
 impl Panel {
+    /// The Local VS. window as it opens.
+    pub const LOCAL_VS: Panel = Panel::list(ListKind::LocalVs);
+
+    pub const fn list(kind: ListKind) -> Self {
+        Panel::List { kind, line: 0 }
+    }
+
+    /// Developer option SSR_LAN: a LAN window by name (screenshots).
+    pub fn dev(name: &str) -> Option<Self> {
+        Some(match name {
+            "station" => Panel::station(3),
+            "deploy" => Panel::list(ListKind::Deploy),
+            "beacons" => Panel::list(ListKind::Beacons),
+            "shutdown" => Panel::Shutdown {
+                beacon: 0,
+                yes: false,
+            },
+            "local" => Panel::LOCAL_VS,
+            _ => return None,
+        })
+    }
+
+    pub fn is_local_vs(&self) -> bool {
+        matches!(
+            self,
+            Panel::List {
+                kind: ListKind::LocalVs,
+                ..
+            }
+        )
+    }
+
+    /// Keep the chosen line on the list as it comes and goes, and off lines
+    /// that can't be chosen.
+    pub fn settle(&mut self, lists: &Lists) {
+        if let Panel::List { kind, line } = self {
+            let rows = lists.rows(*kind);
+            *line = (*line).min(rows.len().saturating_sub(1));
+            if rows.get(*line).is_some_and(|r| !r.on) {
+                if let Some(i) = (*line..rows.len()).find(|&i| rows[i].on) {
+                    *line = i;
+                }
+            }
+        }
+        if let Panel::Shutdown { beacon, .. } = *self {
+            if beacon >= lists.beacons.len() {
+                *self = Panel::list(ListKind::Beacons);
+            }
+        }
+    }
+
     pub fn station(index: usize) -> Self {
         Panel::Station {
             index,
@@ -105,7 +255,11 @@ impl Panel {
 
     /// The mouse wheel moves a station's chosen line `rows` down
     /// (negative: up), as the arrow keys do (owner, 2026-12-09).
-    pub fn wheel(&mut self, rows: i32) {
+    pub fn wheel(&mut self, rows: i32, lists: &Lists) {
+        if let Panel::List { kind, line } = self {
+            let n = lists.rows(*kind).len() as i64;
+            *line = (*line as i64 + i64::from(rows)).clamp(0, (n - 1).max(0)) as usize;
+        }
         if let Panel::Station { index, line, soon } = self {
             let n = station_entries(*index).len() as i64;
             let to = (*line as i64 + rows as i64).clamp(0, n - 1) as usize;
@@ -117,9 +271,17 @@ impl Panel {
     }
 
     /// One frame of keys.
-    pub fn update(&mut self, k: &MenuKeys) -> PanelResult {
+    pub fn update(&mut self, k: &MenuKeys, lists: &Lists) -> PanelResult {
         if k.menu || k.back {
-            return PanelResult::Close;
+            // The lists of a station lead back to it.
+            return match self {
+                Panel::Shutdown { .. } => PanelResult::Show(Panel::list(ListKind::Beacons)),
+                Panel::List {
+                    kind: ListKind::Deploy | ListKind::Beacons,
+                    ..
+                } if k.back => PanelResult::Show(Panel::station(3)),
+                _ => PanelResult::Close,
+            };
         }
         match self {
             Panel::Station { index, line, soon } => {
@@ -140,11 +302,32 @@ impl Panel {
                 }
                 PanelResult::Stay
             }
-            Panel::LocalVs => {
+            Panel::List { kind, line } => {
+                let rows = lists.rows(*kind);
+                if k.up {
+                    if let Some(i) = (0..*line).rev().find(|&i| rows[i].on) {
+                        *line = i;
+                    }
+                }
+                if k.down {
+                    if let Some(i) = (*line + 1..rows.len()).find(|&i| rows[i].on) {
+                        *line = i;
+                    }
+                }
                 if k.enter {
-                    PanelResult::Close
-                } else {
-                    PanelResult::Stay
+                    let (kind, line) = (*kind, *line);
+                    return self.pick(kind, line, lists);
+                }
+                PanelResult::Stay
+            }
+            Panel::Shutdown { beacon, yes } => {
+                if k.left || k.right {
+                    *yes = !*yes;
+                }
+                match (k.enter, *yes) {
+                    (true, true) => PanelResult::ShutDown(*beacon),
+                    (true, false) => PanelResult::Show(Panel::list(ListKind::Beacons)),
+                    _ => PanelResult::Stay,
                 }
             }
             Panel::Quit { yes } => {
@@ -160,9 +343,21 @@ impl Panel {
         }
     }
 
+    /// Line `line` of a list was chosen.
+    fn pick(&self, kind: ListKind, line: usize, lists: &Lists) -> PanelResult {
+        match lists.rows(kind).get(line) {
+            Some(r) if r.on && kind == ListKind::Beacons => PanelResult::Show(Panel::Shutdown {
+                beacon: line,
+                yes: false,
+            }),
+            Some(r) if r.on => PanelResult::Pick(kind, line),
+            _ => PanelResult::Stay,
+        }
+    }
+
     /// A click on line `clicked` (as Enter on it would): a station's
     /// entry, or "Quit game?"'s Yes (0) / No (1).
-    pub fn click_line(&mut self, clicked: usize) -> PanelResult {
+    pub fn click_line(&mut self, clicked: usize, lists: &Lists) -> PanelResult {
         match self {
             Panel::Station { index, line, soon } => {
                 if let Some(tool) = station_tool(*index, clicked) {
@@ -176,7 +371,15 @@ impl Panel {
             }
             Panel::Quit { .. } if clicked == 0 => PanelResult::QuitGame,
             Panel::Quit { .. } => PanelResult::Close,
-            Panel::LocalVs => PanelResult::Close,
+            Panel::List { kind, line } => {
+                let kind = *kind;
+                if clicked < lists.rows(kind).len() {
+                    *line = clicked;
+                }
+                self.pick(kind, clicked, lists)
+            }
+            Panel::Shutdown { beacon, .. } if clicked == 0 => PanelResult::ShutDown(*beacon),
+            Panel::Shutdown { .. } => PanelResult::Show(Panel::list(ListKind::Beacons)),
         }
     }
 
@@ -188,11 +391,35 @@ impl Panel {
     }
 
     /// The window's size in screen pixels, for `title`.
-    pub fn size(&self, title: &str) -> (f32, f32) {
-        let lines: Vec<&str> = match self {
-            Panel::Station { index, .. } => station_entries(*index).to_vec(),
-            Panel::LocalVs => vec![NOTE_LOCAL_VS],
-            Panel::Quit { .. } => vec!["Yes   No"],
+    pub fn size(&self, title: &str, lists: &Lists) -> (f32, f32) {
+        let lines: Vec<String> = match self {
+            Panel::Station { index, .. } => (0..station_entries(*index).len())
+                .map(|i| entry_text(*index, i, lists))
+                .collect(),
+            Panel::List { kind, .. } => {
+                let mut l: Vec<String> = lists
+                    .rows(*kind)
+                    .iter()
+                    .map(|r| match r.button {
+                        Some(b) => format!("{}  {b}", r.text),
+                        None => r.text.clone(),
+                    })
+                    .collect();
+                // As wide as its widest line, on the page or not.
+                let widest = l.iter().map(String::len).max().unwrap_or(0);
+                l.truncate(LIST_ROWS);
+                if let Some(first) = l.first_mut() {
+                    *first = " ".repeat(widest);
+                }
+                if *kind == ListKind::Beacons {
+                    if l.is_empty() {
+                        l.push(NO_BEACONS.into());
+                    }
+                    l.extend(lists.beacons_note.clone());
+                }
+                l
+            }
+            Panel::Shutdown { .. } | Panel::Quit { .. } => vec!["Yes   No".into()],
         };
         let widest = lines
             .iter()
@@ -217,16 +444,48 @@ impl Panel {
         )
     }
 
+    /// Where the button of the list's `at`th shown line sits: at its right
+    /// end.
+    fn button_rect(area: Rect, at: usize, label: &str) -> Rect {
+        let r = Self::line_rect(area, at);
+        let w = label.len() as f32 * BitmapFont::W + 4.0;
+        Rect::new(r.x + r.w - w - 4.0, r.y, w, r.h)
+    }
+
+    /// The line a HUD point clicks on, if any (the questions: 0 = Yes,
+    /// 1 = No).
+    pub fn line_at(&self, area: Rect, p: Vec2, lists: &Lists) -> Option<usize> {
+        match self {
+            Panel::Station { index, .. } => {
+                (0..station_entries(*index).len()).find(|&i| Self::line_rect(area, i).contains(p))
+            }
+            Panel::List { kind, line } => {
+                let rows = lists.rows(*kind);
+                let first = first_shown(*line, rows.len());
+                (0..rows.len().min(LIST_ROWS))
+                    .find(|&at| match rows[first + at].button {
+                        Some(b) => Self::button_rect(area, at, b).contains(p),
+                        None => Self::line_rect(area, at).contains(p),
+                    })
+                    .map(|at| first + at)
+            }
+            Panel::Shutdown { .. } | Panel::Quit { .. } => {
+                (0..2).find(|&i| Self::answer_rect(area, i).contains(p))
+            }
+        }
+    }
+
     /// Draw in the Settings window's style: dark see-through inside a
     /// grey tube frame, a heading, the lines with the chosen one lit.
-    pub fn draw(&self, font: &BitmapFont, area: Rect, title: &str) {
+    pub fn draw(&self, font: &BitmapFont, area: Rect, title: &str, lists: &Lists) {
         ui::tube_frame(area, Color::new(0.03, 0.06, 0.04, 0.88));
         let x = area.x + 20.0;
         let row = |i: usize| area.y + 14.0 + i as f32 * (BitmapFont::H + 6.0);
         font.draw(title, x, row(0), TextColour::Crimson);
         match self {
             Panel::Station { index, line, soon } => {
-                for (i, entry) in station_entries(*index).iter().enumerate() {
+                for i in 0..station_entries(*index).len() {
+                    let entry = &entry_text(*index, i, lists);
                     let y = row(i + 2);
                     if i == *line {
                         let r = Self::line_rect(area, i);
@@ -241,8 +500,54 @@ impl Panel {
                     font.draw(SOON, x + 16.0, row(n + 2), TextColour::Yellow);
                 }
             }
-            Panel::LocalVs => font.draw(NOTE_LOCAL_VS, x, row(2), TextColour::Green),
-            Panel::Quit { yes } => {
+            Panel::List { kind, line } => {
+                let rows = lists.rows(*kind);
+                let first = first_shown(*line, rows.len());
+                for (at, r) in rows.iter().skip(first).take(LIST_ROWS).enumerate() {
+                    let y = row(at + 2);
+                    let lit = r.on && first + at == *line;
+                    if lit {
+                        let r = Self::line_rect(area, at);
+                        draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.2, 0.9, 0.3, 0.12));
+                    }
+                    let clicked = match r.button {
+                        Some(b) => Self::button_rect(area, at, b),
+                        None => Self::line_rect(area, at),
+                    };
+                    if r.on {
+                        ui::hover_fill(clicked);
+                    }
+                    let alpha = match (r.on, lit) {
+                        (_, true) => 1.0,
+                        (true, false) => 0.75,
+                        (false, _) => 0.45,
+                    };
+                    font.draw_faded(&r.text, x, y, TextColour::Green, alpha);
+                    if let Some(b) = r.button {
+                        font.draw(b, clicked.x + 2.0, y, TextColour::Red);
+                    }
+                }
+                let shown = rows.len().min(LIST_ROWS);
+                if rows.len() > LIST_ROWS {
+                    let more = format!("{}-{} of {}", first + 1, first + shown, rows.len());
+                    let right = area.x + area.w - 20.0 - more.len() as f32 * BitmapFont::W;
+                    font.draw_faded(&more, right, row(0), TextColour::Green, 0.6);
+                }
+                if *kind == ListKind::Beacons {
+                    let mut at = shown;
+                    if rows.is_empty() {
+                        font.draw_faded(NO_BEACONS, x, row(2), TextColour::Green, 0.6);
+                        at = 1;
+                    }
+                    if let Some(note) = &lists.beacons_note {
+                        font.draw(note, x, row(at + 2), TextColour::Yellow);
+                    }
+                }
+            }
+            Panel::Shutdown { yes, .. } | Panel::Quit { yes } => {
+                for i in 0..2 {
+                    ui::hover_fill(Self::answer_rect(area, i));
+                }
                 let (on, off) = (TextColour::Green, TextColour::White);
                 font.draw("Yes", x, row(2), if *yes { on } else { off });
                 font.draw(
@@ -266,6 +571,129 @@ mod tests {
         k
     }
 
+    fn none() -> Lists {
+        Lists::default()
+    }
+
+    fn lists() -> Lists {
+        let mut beacon = Row::on("SVS".into());
+        beacon.button = Some("[Shutdown LAN beacon]");
+        Lists {
+            local: vec![
+                Row::off("Looking".into()),
+                Row::on("Address".into()),
+                Row::off("Old".into()),
+                Row::on("Name".into()),
+            ],
+            deploy: (0..40).map(|i| Row::on(format!("zone {i}"))).collect(),
+            beacons: vec![beacon.clone(), beacon],
+            beacons_note: None,
+        }
+    }
+
+    #[test]
+    fn deployment_leads_to_its_lists_and_counts_beacons() {
+        let l = lists();
+        let mut p = Panel::station(3);
+        assert_eq!(
+            p.click_line(0, &l),
+            PanelResult::Show(Panel::list(ListKind::Deploy))
+        );
+        assert_eq!(
+            p.click_line(1, &l),
+            PanelResult::Show(Panel::list(ListKind::Beacons))
+        );
+        assert_eq!(p.click_line(2, &l), PanelResult::Stay, "still to come");
+        assert_eq!(entry_text(3, 1, &l), "Currently deployed LAN beacons [2]");
+        assert_eq!(
+            entry_text(3, 1, &none()),
+            "Currently deployed LAN beacons [0]"
+        );
+    }
+
+    #[test]
+    fn lists_skip_what_cannot_be_chosen() {
+        let l = lists();
+        let mut p = Panel::LOCAL_VS;
+        p.settle(&l);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &l),
+            PanelResult::Pick(ListKind::LocalVs, 1)
+        );
+        p.update(&keys(|k| k.down = true), &l);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &l),
+            PanelResult::Pick(ListKind::LocalVs, 3)
+        );
+        p.update(&keys(|k| k.down = true), &l);
+        p.update(&keys(|k| k.up = true), &l);
+        assert!(matches!(p, Panel::List { line: 1, .. }));
+        assert_eq!(p.click_line(2, &l), PanelResult::Stay);
+        assert_eq!(p.click_line(9, &l), PanelResult::Stay);
+        // The list shrinks under us.
+        let mut p = Panel::List {
+            kind: ListKind::Deploy,
+            line: 39,
+        };
+        p.settle(&none());
+        assert_eq!(p, Panel::list(ListKind::Deploy));
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &none()),
+            PanelResult::Stay
+        );
+    }
+
+    #[test]
+    fn long_lists_scroll_and_clicks_follow() {
+        let l = lists();
+        let mut p = Panel::list(ListKind::Deploy);
+        let (w, h) = p.size("Deploy", &l);
+        let area = Rect::new(100.0, 50.0, w, h);
+        assert!(h < 400.0, "a page, not forty lines: {h}");
+        let at = |p: &Panel, i| p.line_at(area, Panel::line_rect(area, i).center(), &l);
+        assert_eq!(at(&p, 0), Some(0));
+        p.wheel(20, &l);
+        assert_eq!(at(&p, 0), Some(13));
+        p.wheel(99, &l);
+        assert_eq!(at(&p, LIST_ROWS - 1), Some(39));
+        assert_eq!(at(&p, LIST_ROWS), None);
+        p.wheel(-99, &l);
+        assert_eq!(at(&p, 3), Some(3));
+    }
+
+    #[test]
+    fn shutting_down_asks_first() {
+        let l = lists();
+        let mut p = Panel::list(ListKind::Beacons);
+        // Only the button, not the zone's name.
+        let (w, h) = p.size("x", &l);
+        let area = Rect::new(0.0, 0.0, w, h);
+        let line = Panel::line_rect(area, 1);
+        let y = line.center().y;
+        assert_eq!(p.line_at(area, vec2(line.x + 5.0, y), &l), None);
+        let button = Panel::button_rect(area, 1, "[Shutdown LAN beacon]").center();
+        assert_eq!(p.line_at(area, button, &l), Some(1));
+        let ask = Panel::Shutdown {
+            beacon: 1,
+            yes: false,
+        };
+        assert_eq!(p.click_line(1, &l), PanelResult::Show(ask));
+        let back = PanelResult::Show(Panel::list(ListKind::Beacons));
+        let mut p = ask;
+        assert_eq!(p.click_line(1, &l), back, "No");
+        assert_eq!(p.update(&keys(|k| k.enter = true), &l), back, "No is lit");
+        assert_eq!(p.update(&keys(|k| k.menu = true), &l), back);
+        p.update(&keys(|k| k.left = true), &l);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &l),
+            PanelResult::ShutDown(1)
+        );
+        assert_eq!(p.click_line(0, &l), PanelResult::ShutDown(1));
+        // It went by itself meanwhile.
+        p.settle(&none());
+        assert_eq!(p, Panel::list(ListKind::Beacons));
+    }
+
     #[test]
     fn engineering_order_settings_arena_graphics_modes_bots() {
         assert_eq!(
@@ -280,73 +708,76 @@ mod tests {
             ]
         );
         let mut p = Panel::station(0);
-        p.update(&keys(|k| k.down = true));
-        p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true), &none());
+        p.update(&keys(|k| k.down = true), &none());
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenModeWorkspace(Workspace::ArenaGraphicsEditor)
         );
         assert_eq!(
-            p.click_line(2),
+            p.click_line(2, &none()),
             PanelResult::OpenModeWorkspace(Workspace::ArenaGraphicsEditor)
         );
-        p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true), &none());
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenModeWorkspace(Workspace::GameModeBuilder)
         );
         assert_eq!(
-            p.click_line(3),
+            p.click_line(3, &none()),
             PanelResult::OpenModeWorkspace(Workspace::GameModeBuilder)
         );
-        assert_eq!(p.click_line(4), PanelResult::OpenModeEditor);
-        assert_eq!(p.click_line(5), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(4, &none()), PanelResult::OpenModeEditor);
+        assert_eq!(p.click_line(5, &none()), PanelResult::OpenBotEditor);
     }
 
     #[test]
     fn arena_builder_entry_opens_it() {
         let mut p = Panel::station(0);
-        p.update(&keys(|k| k.down = true));
+        p.update(&keys(|k| k.down = true), &none());
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenArenaBuilder
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(1), PanelResult::OpenArenaBuilder);
+        assert_eq!(p.click_line(1, &none()), PanelResult::OpenArenaBuilder);
     }
 
     #[test]
     fn bot_editor_entry_opens_editor() {
         let mut p = Panel::station(0);
         for _ in 0..5 {
-            p.update(&keys(|k| k.down = true));
+            p.update(&keys(|k| k.down = true), &none());
         }
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenBotEditor
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(5), PanelResult::OpenBotEditor);
+        assert_eq!(p.click_line(5, &none()), PanelResult::OpenBotEditor);
         // Other entries still say "Coming soon."
         let mut p = Panel::station(0);
         for _ in 0..6 {
-            p.update(&keys(|k| k.down = true));
+            p.update(&keys(|k| k.down = true), &none());
         }
-        assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &none()),
+            PanelResult::Stay
+        );
     }
 
     #[test]
     fn engineering_ship_settings_opens_editor() {
         let mut p = Panel::station(0);
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenShipSettings
         );
         let mut p = Panel::station(0);
-        assert_eq!(p.click_line(0), PanelResult::OpenShipSettings);
+        assert_eq!(p.click_line(0, &none()), PanelResult::OpenShipSettings);
         // Line 0 of other stations doesn't.
         let mut p = Panel::station(1);
-        assert_eq!(p.click_line(0), PanelResult::Stay);
+        assert_eq!(p.click_line(0, &none()), PanelResult::Stay);
     }
 
     #[test]
@@ -363,7 +794,14 @@ mod tests {
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
         assert_eq!(station_entries(2), ["Zone crate builder"]);
-        assert_eq!(station_entries(3), ["Live deployment", "Export beacon"]);
+        assert_eq!(
+            station_entries(3),
+            [
+                "Deploy LAN beacon",
+                "Currently deployed LAN beacons",
+                "Export beacon"
+            ]
+        );
         assert!(station_entries(4).is_empty());
     }
 
@@ -383,11 +821,11 @@ mod tests {
             let index = 8 + offset;
             assert_eq!(station_entries(0)[index], label);
             let mut panel = Panel::station(0);
-            assert_eq!(panel.click_line(index), expected);
+            assert_eq!(panel.click_line(index, &none()), expected);
             for _ in 0..index {
-                panel.update(&keys(|k| k.down = true));
+                panel.update(&keys(|k| k.down = true), &none());
             }
-            assert_eq!(panel.update(&keys(|k| k.enter = true)), expected);
+            assert_eq!(panel.update(&keys(|k| k.enter = true), &none()), expected);
         }
     }
 
@@ -395,17 +833,23 @@ mod tests {
     fn storage_depot_opens_crate_builder_by_key_or_mouse() {
         let mut p = Panel::station(2);
         assert_eq!(
-            p.update(&keys(|k| k.enter = true)),
+            p.update(&keys(|k| k.enter = true), &none()),
             PanelResult::OpenZoneCrateBuilder
         );
-        assert_eq!(p.click_line(0), PanelResult::OpenZoneCrateBuilder);
+        assert_eq!(p.click_line(0, &none()), PanelResult::OpenZoneCrateBuilder);
     }
 
     #[test]
     fn enter_shows_soon_then_clears() {
         let mut p = Panel::station(1);
-        assert_eq!(p.update(&keys(|k| k.down = true)), PanelResult::Stay);
-        assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Stay);
+        assert_eq!(
+            p.update(&keys(|k| k.down = true), &none()),
+            PanelResult::Stay
+        );
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &none()),
+            PanelResult::Stay
+        );
         assert_eq!(
             p,
             Panel::Station {
@@ -414,7 +858,7 @@ mod tests {
                 soon: true
             }
         );
-        p.update(&keys(|k| k.enter = true));
+        p.update(&keys(|k| k.enter = true), &none());
         assert_eq!(
             p,
             Panel::Station {
@@ -428,9 +872,9 @@ mod tests {
     #[test]
     fn lines_stop_at_the_ends() {
         let mut p = Panel::station(4);
-        p.update(&keys(|k| k.down = true));
-        p.update(&keys(|k| k.up = true));
-        p.update(&keys(|k| k.up = true));
+        p.update(&keys(|k| k.down = true), &none());
+        p.update(&keys(|k| k.up = true), &none());
+        p.update(&keys(|k| k.up = true), &none());
         assert_eq!(
             p,
             Panel::Station {
@@ -444,20 +888,33 @@ mod tests {
     #[test]
     fn quit_yes_quits_no_closes() {
         let mut p = Panel::Quit { yes: false };
-        assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::Close);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &none()),
+            PanelResult::Close
+        );
         let mut p = Panel::Quit { yes: false };
-        p.update(&keys(|k| k.left = true));
+        p.update(&keys(|k| k.left = true), &none());
         assert_eq!(p, Panel::Quit { yes: true });
-        assert_eq!(p.update(&keys(|k| k.enter = true)), PanelResult::QuitGame);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &none()),
+            PanelResult::QuitGame
+        );
     }
 
     #[test]
     fn menu_key_closes() {
-        for mut p in [Panel::station(0), Panel::LocalVs, Panel::Quit { yes: true }] {
-            assert_eq!(p.update(&keys(|k| k.menu = true)), PanelResult::Close);
+        for mut p in [
+            Panel::station(0),
+            Panel::LOCAL_VS,
+            Panel::Quit { yes: true },
+        ] {
+            assert_eq!(
+                p.update(&keys(|k| k.menu = true), &none()),
+                PanelResult::Close
+            );
         }
         assert_eq!(
-            Panel::LocalVs.update(&keys(|k| k.back = true)),
+            { Panel::LOCAL_VS }.update(&keys(|k| k.back = true), &none()),
             PanelResult::Close
         );
     }
@@ -465,7 +922,7 @@ mod tests {
     #[test]
     fn the_mouse_wheel_moves_a_station_list() {
         let mut p = Panel::station(0);
-        p.wheel(3);
+        p.wheel(3, &none());
         assert_eq!(
             p,
             Panel::Station {
@@ -474,9 +931,9 @@ mod tests {
                 soon: false
             }
         );
-        p.wheel(-9);
+        p.wheel(-9, &none());
         assert!(matches!(p, Panel::Station { line: 0, .. }));
-        p.wheel(99);
+        p.wheel(99, &none());
         let n = station_entries(0).len();
         assert!(matches!(p, Panel::Station { line, .. } if line == n - 1));
     }

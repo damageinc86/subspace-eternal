@@ -254,7 +254,10 @@ mod tests {
         }
         assert!(hits > 3 && booms > hits - 1, "shots do explode on him");
         let s = &w.players[1].ship;
-        assert_eq!((pixels(&w), s.energy, s.bounty), ((8000, 8000), 1_000_000, 5));
+        assert_eq!(
+            (pixels(&w), s.energy, s.bounty),
+            ((8000, 8000), 1_000_000, 5)
+        );
     }
 
     #[test]
@@ -281,7 +284,10 @@ mod tests {
         w.set_remote(1, ShipKind::Shark, 7, false);
         w.step(&[]);
         let p = w.players[1];
-        assert_eq!((p.kind, p.frequency, p.in_game), (ShipKind::Shark, 7, false));
+        assert_eq!(
+            (p.kind, p.frequency, p.in_game),
+            (ShipKind::Shark, 7, false)
+        );
         w.move_remote(1, &at(100, 100), 0);
         assert!(w.players[1].in_game);
         w.set_remote(1, ShipKind::Shark, 8025, true);

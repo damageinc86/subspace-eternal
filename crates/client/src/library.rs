@@ -302,6 +302,11 @@ impl Library {
         l
     }
 
+    /// The crates that come with the game.
+    pub fn builtin_crates() -> [&'static str; 3] {
+        ["svs", "trench", "sniper-1996"]
+    }
+
     /// Built-ins plus the files next to the program (messages for files
     /// that can't be read).
     pub fn load() -> (Library, Vec<String>) {

@@ -542,11 +542,7 @@ impl World {
             let s = self.settings_of(i);
             self.players[i].move_tick(&s, &self.arena, &self.map);
             let p = &self.players[i];
-            if p.remote.is_none()
-                && p.in_game
-                && !p.is_dead()
-                && p.ship.in_wormhole(&self.map)
-            {
+            if p.remote.is_none() && p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
                 let (tx, ty) = spawn_tile(
                     &self.arena,
                     &self.map,

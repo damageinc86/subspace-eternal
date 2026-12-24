@@ -288,6 +288,18 @@ fn number(line: &str) -> Option<u32> {
     arg(line).and_then(|a| a.trim().parse().ok())
 }
 
+/// In a LAN game, the answer to a command that works differently there:
+/// `?lag` tells real numbers, and what would change the arena on this
+/// computer only is off. None: as in a local game.
+pub fn in_lan(line: &str, lag: &str) -> Option<String> {
+    let w = word(line);
+    match (w.as_str(), kind(line)) {
+        ("?ping" | "?lag" | "?packetloss", _) => Some(lag.to_owned()),
+        (_, Some(Admin | Test)) => Some(format!("{w} isn't available in LAN games yet.")),
+        _ => None,
+    }
+}
+
 /// Carry out command `line`. `admin`: the player may use Zone Admin
 /// commands (the zone's launcher always may).
 pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin: bool) -> Effect {
@@ -744,5 +756,15 @@ mod tests {
             run("?sound=4", &mut g, &mut c, &mut s, false),
             Effect::SoundVolume(4)
         );
+    }
+
+    #[test]
+    fn lan_games_show_real_lag_and_keep_the_arena() {
+        assert_eq!(in_lan("?lag", "PING 3").as_deref(), Some("PING 3"));
+        for c in ["?set Bomb:BombSpeed:9", "?bot add", "?prize 5"] {
+            let a = in_lan(c, "").unwrap();
+            assert!(a.contains("isn't available in LAN games yet."), "{a}");
+        }
+        assert_eq!(in_lan("?lines=5", ""), None);
     }
 }

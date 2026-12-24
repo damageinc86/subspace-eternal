@@ -101,6 +101,11 @@ pub struct Game {
     /// name, tile x, tile y; negative keeps that coordinate). The screen
     /// takes it and goes there, as `?go`.
     pub pending_arena_warp: Option<(String, i16, i16)>,
+    /// In somebody's LAN beacon: other players' ships are moved by
+    /// `lan::session`, and commands that change the arena are off.
+    pub lan: bool,
+    /// Our name there (else we are "You").
+    pub my_name: Option<String>,
 }
 
 impl Game {
@@ -171,6 +176,38 @@ impl Game {
             .map(|p| format!("Zone crate: {p}"))
             .collect();
         g.zone = Some((file.to_owned(), c.clone()));
+        Ok(g)
+    }
+
+    /// Enter built-in zone `zone` as a LAN beacon runs it, on team `freq`.
+    /// The game's own map and settings are used, never replacements in the
+    /// player's library, so every computer has the same. Greens, doors,
+    /// flags, the game mode and bots come with later stages of LAN play.
+    pub fn lan(zone: &str, kind: ShipKind, freq: u16, name: &str) -> Result<Self, String> {
+        let lib = crate::library::Library::builtin();
+        let text = lib
+            .crates
+            .get(zone)
+            .ok_or("This beacon runs a zone your game doesn't have.")?;
+        let mut c = crate::zonecrate::parse(text)?;
+        c.bots.clear();
+        c.lineup = None;
+        let mut g = Self::from_crate(zone, &c, &lib, kind, None)?;
+        g.bot_notices.clear();
+        g.mode_info = modes::Mode::none();
+        g.mode = modes::Runner::new(&g.mode_info);
+        g.world.flags_off = true;
+        // Every door open, on all computers alike, until the server sends
+        // the doors' seed.
+        g.world.arena.door_mode = 0;
+        g.world.map.doors_closed = 0;
+        g.lan = true;
+        g.my_name = Some(name.to_owned());
+        // Appear on the team the server chose.
+        if freq != g.player().frequency {
+            g.world.change_frequency(g.me, freq);
+            g.run_tick(Input::NONE);
+        }
         Ok(g)
     }
 
@@ -300,6 +337,8 @@ impl Game {
             accumulator: 0.0,
             trace_ticks: std::env::var_os("SSR_PERF_TICKS").is_some(),
             pending_arena_warp: None,
+            lan: false,
+            my_name: None,
         };
         // The ship appears on the first tick.
         game.run_tick(Input::NONE);
@@ -631,7 +670,7 @@ impl Game {
 
     pub fn player_name(&self, id: u16) -> String {
         if id == self.me {
-            return "You".into();
+            return self.my_name.clone().unwrap_or_else(|| "You".into());
         }
         self.bots
             .name_of(id)
