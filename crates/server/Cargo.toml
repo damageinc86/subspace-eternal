@@ -10,3 +10,4 @@ name = "subspace-server"
 path = "src/main.rs"
 
 [dependencies]
+net = { path = "../net" }
