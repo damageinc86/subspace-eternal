@@ -23,6 +23,7 @@ use crate::greens::{Collector, Greens, SeedSource};
 use crate::map::{Brick, TileMap};
 use crate::player::Player;
 use crate::prize::{apply_prize, generate_prize_id, Prize, PRIZE_COUNT};
+use crate::remote::{Role, Sent, Shot};
 use crate::rng::VieRng;
 use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
@@ -199,6 +200,14 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Who decides what here (LAN play).
+    pub role: crate::remote::Role,
+    /// What players of this computer did that the others must hear about,
+    /// until LAN play takes it (nothing when playing alone).
+    pub sent: Vec<crate::remote::Sent>,
+    /// What came from other computers since the last tick: the next one's
+    /// `events` start with it.
+    pub(crate) arrived: Vec<Event>,
     /// Separate deterministic combat RNG; normal modes never consume it.
     sniper_rng: crate::sniper::SniperRng,
 }
@@ -222,6 +231,9 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            role: Default::default(),
+            sent: Vec::new(),
+            arrived: Vec::new(),
             sniper_rng: crate::sniper::SniperRng(1),
         }
     }
@@ -229,9 +241,16 @@ impl World {
     /// Door changes due this tick; a ship on a door that closes is warped
     /// to a start position (zero `Map::SeedDoors`).
     fn update_doors(&mut self) {
-        let Some(closed) = self.doors.tick(&self.arena, self.tick) else {
+        if self.role == Role::Member {
             return;
-        };
+        }
+        if let Some(closed) = self.doors.tick(&self.arena, self.tick) {
+            self.set_doors(closed);
+        }
+    }
+
+    /// These doors are closed from now on (bit n = tile 162 + n).
+    pub fn set_doors(&mut self, closed: u8) {
         let newly = closed & !self.map.doors_closed;
         let changed = closed != self.map.doors_closed;
         self.map.doors_closed = closed;
@@ -404,6 +423,16 @@ impl World {
         if !p.in_game || p.left || p.is_dead() {
             return;
         }
+        if p.remote.is_some() {
+            // His own computer moves him.
+            self.sent.push(Sent::Warp {
+                player: id,
+                x: tx,
+                y: ty,
+                reset,
+            });
+            return;
+        }
         let s = self.settings_of(i);
         let arena = self.arena;
         let tick = self.tick;
@@ -427,6 +456,11 @@ impl World {
         let i = id as usize;
         let p = &self.players[i];
         if !p.in_game || p.left || p.is_dead() {
+            return;
+        }
+        if p.remote.is_some() {
+            // His own computer moves him.
+            self.sent.push(Sent::ToStart { player: id, reset });
             return;
         }
         let s = self.settings_of(i);
@@ -529,7 +563,7 @@ impl World {
 
     /// One tick. `inputs[i]` are player `i`'s controls (missing = none).
     pub fn step(&mut self, inputs: &[Input]) {
-        self.events.clear();
+        self.events = std::mem::take(&mut self.arrived);
         self.tick = self.tick.wrapping_add(1);
         self.map.tick_bricks();
         self.update_doors();
@@ -568,35 +602,10 @@ impl World {
         // Turrets sit on their carriers.
         self.place_turrets();
 
-        // 2. Weapons.
-        let targets = self.targets();
-        let mut explosions = Vec::new();
-        let mut repelled = Vec::new();
-        self.weapons.tick(
-            &self.map,
-            &self.arena,
-            &targets,
-            &mut explosions,
-            &mut repelled,
-        );
-        for Repelled { player, vx, vy } in repelled {
-            let p = &mut self.players[player as usize];
-            if p.remote.is_some() {
-                continue;
-            }
-            p.ship.vx = vx;
-            p.ship.vy = vy;
-            p.ship.repel_effect_ticks = self.arena.weapons.repel_time as u32;
-            self.events.push(Event::Repelled { player });
-        }
-
-        // 3. Damage.
-        for e in explosions {
-            self.events.push(Event::Explosion(e));
-            for i in 0..self.players.len() {
-                self.apply_damage(i, &e);
-            }
-        }
+        // 2. Weapons, 3. Damage.
+        let mut weapons = std::mem::take(&mut self.weapons);
+        self.weapons_tick(&mut weapons);
+        self.weapons = weapons;
 
         // 4. Controls and firing.
         let count = self.player_count();
@@ -685,6 +694,21 @@ impl World {
                     w.harmless = harmless;
                     w.fired_tick = tick;
                 }
+                if self.role != Role::Alone {
+                    let (vx, vy) = (p.ship.vx, p.ship.vy);
+                    let direction = p.ship.direction() as u8;
+                    self.sent.push(Sent::Shot(Shot {
+                        player: id,
+                        kind,
+                        x: x / UNITS_PER_PIXEL,
+                        y: y / UNITS_PER_PIXEL,
+                        vx,
+                        vy,
+                        direction,
+                        harmless,
+                        tick,
+                    }));
+                }
                 self.events.push(Event::Fired { player: id, kind });
             }
         }
@@ -721,9 +745,46 @@ impl World {
         for (player, id) in taken {
             self.take_prize(player as usize, id);
         }
+        if self.role == Role::Member {
+            for &(px, py) in &self.greens.picked {
+                self.sent.push(Sent::Picked { px, py });
+            }
+        }
 
         // 6. The flag game.
         self.flag_tick();
+    }
+
+    /// Move `weapons` (the arena's, or shots catching up) one tick: what
+    /// they hit, push and damage.
+    pub(crate) fn weapons_tick(&mut self, weapons: &mut Weapons) {
+        let targets = self.targets();
+        let mut explosions = Vec::new();
+        let mut repelled = Vec::new();
+        weapons.tick(
+            &self.map,
+            &self.arena,
+            &targets,
+            &mut explosions,
+            &mut repelled,
+        );
+        for Repelled { player, vx, vy } in repelled {
+            let p = &mut self.players[player as usize];
+            if p.remote.is_some() {
+                continue;
+            }
+            p.ship.vx = vx;
+            p.ship.vy = vy;
+            p.ship.repel_effect_ticks = self.arena.weapons.repel_time as u32;
+            self.events.push(Event::Repelled { player });
+        }
+
+        for e in explosions {
+            self.events.push(Event::Explosion(e));
+            for i in 0..self.players.len() {
+                self.apply_damage(i, &e);
+            }
+        }
     }
 
     /// Original Sniper leaves the session after two uninterrupted hours in
@@ -990,11 +1051,21 @@ impl World {
         };
         if input.brick && item_cd == 0 && bricks > 0 && !in_safe {
             self.players[i].ship.bricks -= 1;
-            let count = self.drop_bricks(i);
-            self.events.push(Event::BricksDropped {
-                player: i as u16,
-                count,
-            });
+            if self.role == Role::Member {
+                // The host lays them, for everybody alike.
+                self.sent.push(Sent::Brick { player: i as u16 });
+            }
+            let count = if self.role == Role::Member {
+                0
+            } else {
+                self.drop_bricks(i)
+            };
+            if self.role != Role::Member {
+                self.events.push(Event::BricksDropped {
+                    player: i as u16,
+                    count,
+                });
+            }
             cd_bomb = bomb_delay;
             cd_item = bomb_delay;
             cd_bullet = bomb_delay;
@@ -1228,7 +1299,18 @@ impl World {
         let first_death = !self.players[i].is_dead();
         let victim_bounty = self.players[i].ship.bounty;
         let victim_frequency = self.players[i].frequency;
-        self.flags_on_death(i, killer);
+        // The host decides what becomes of the flags, and the death green.
+        let member = self.role == Role::Member;
+        if self.role != Role::Alone && self.players[i].remote.is_none() {
+            self.sent.push(Sent::Died {
+                player: i as u16,
+                killer,
+                tick,
+            });
+        }
+        if !member {
+            self.flags_on_death(i, killer);
+        }
         self.unlink(i as u16);
         self.clear_regions(i as u16);
         let p = &mut self.players[i];
@@ -1241,7 +1323,7 @@ impl World {
             let mut rng = VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0x5eed) as i32);
             generate_prize_id(&arena, &mut rng, false)
         };
-        if moving {
+        if moving && !member {
             if arena.sniper_1996 {
                 self.greens
                     .drop_sniper_death_green(x, y, prize, &arena, &self.map);
@@ -1430,7 +1512,7 @@ impl World {
     /// (`bricks.c` `DoBrickModeCallback`, GPL-2.0-or-later, ported) by
     /// `BrickMode`: VIE (the default), ahead, lateral or cage, at most
     /// `BrickSpan` long. Returns how many brick tiles were placed.
-    fn drop_bricks(&mut self, i: usize) -> usize {
+    pub(crate) fn drop_bricks(&mut self, i: usize) -> usize {
         let p = &self.players[i];
         let (dropx, dropy) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
         let (freq, direction) = (p.frequency, p.ship.direction() as i64);
@@ -1540,6 +1622,7 @@ impl World {
         }
         let life = weapons.brick_time.max(0) as u32;
         let mut placed = 0;
+        let mut tiles = Vec::new();
         for ((x1, y1), (x2, y2)) in segments {
             for x in x1.min(x2)..=x1.max(x2) {
                 for y in y1.min(y2)..=y1.max(y2) {
@@ -1551,9 +1634,18 @@ impl World {
                             remaining_ticks: life,
                         });
                         placed += 1;
+                        tiles.push((x, y));
                     }
                 }
             }
+        }
+        if self.role == Role::Host {
+            self.sent.push(Sent::Bricks {
+                player: i as u16,
+                frequency: freq,
+                ticks: life,
+                tiles,
+            });
         }
         placed
     }

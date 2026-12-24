@@ -143,6 +143,13 @@ impl World {
         if self.flags_off {
             return;
         }
+        if self.role == crate::remote::Role::Member {
+            // The host runs the flag game; the drop timer is only shown.
+            for p in &mut self.players {
+                p.ship.flag_timer = p.ship.flag_timer.saturating_sub(1);
+            }
+            return;
+        }
         self.periodic_reward();
         if fs.flag_mode == 2 {
             self.turf_tick();
@@ -390,6 +397,9 @@ impl World {
     /// Player `i` drops every flag he carries near himself, owned by his
     /// team or nobody.
     pub(crate) fn drop_flags(&mut self, i: usize, owned: bool) {
+        if self.role == crate::remote::Role::Member {
+            return;
+        }
         let fs = self.arena.flags;
         let p = &self.players[i];
         let (px, py) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
