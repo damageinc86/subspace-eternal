@@ -744,6 +744,9 @@ Until the server milestone, the local `World` plays the server's part
   dot instead of 2 x 2, your own too. An enemy's decoy looks like his ship.
   Turret riders have no dot of their own; an unstealthed rider gives a stealthed
   carrier away.
+- **Your team's decoys on the radar** (owner, 2026-12-24; nullspace
+  `Radar::RenderDecoy`), your own too, are brown (row 36); an enemy's looks like
+  his ship.
 - **Your team's flags on the radar** (owner, 2026-12-24; nullspace `Game.cpp`)
   flash between red and orange (row 26, one round of the sheet in 1.28 s).
 - **Target bounty on the radar** (owner, 2026-12-24; nullspace `Radar.cpp`): an

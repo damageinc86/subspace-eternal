@@ -519,6 +519,7 @@ const RADAR_TEAM_FLAG: u32 = 26;
 const RADAR_ENEMY_FLAG: u32 = 31;
 const RADAR_ENEMY_TARGET: u32 = 33;
 const RADAR_ENEMY: u32 = 34;
+const RADAR_TEAM_DECOY: u32 = 36;
 
 /// A dot on the radar: where (world pixels), its colour, and how many
 /// pixels wide and high.
@@ -607,9 +608,9 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
         .iter()
         .map(|g| ((g.px / 1000 + 8, g.py / 1000 + 8), colour, 2.0))
         .collect();
-    // Weapons the ship's settings let it see, and decoys (zubspace's
-    // colours: bombs and mines orange; decoys as ships, own team yellow,
-    // enemies blue).
+    // Weapons the ship's settings let it see (zubspace's colours: bombs and
+    // mines orange), and decoys: our team's brown, so that we know them
+    // (nullspace `Radar::RenderDecoy`).
     let me = game.player();
     let sees = &game.world.ships[me.kind.index()].weapons;
     for w in &game.world.weapons.list {
@@ -618,8 +619,8 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
         }
         let colour = match w.radar_dot(me.frequency, sees.see_bomb_level, sees.see_mines) {
             Some(RadarDot::Bomb) => Color::from_rgba(245, 115, 65, 255),
-            Some(RadarDot::Decoy { team: true }) => Color::from_rgba(255, 255, 57, 255),
-            Some(RadarDot::Decoy { team: false }) => Color::from_rgba(82, 82, 214, 255),
+            Some(RadarDot::Decoy { team: true }) => row(RADAR_TEAM_DECOY),
+            Some(RadarDot::Decoy { team: false }) => row(RADAR_ENEMY),
             None => continue,
         };
         let mut mark = ((w.x / 1000, w.y / 1000), colour, 2.0);
@@ -995,6 +996,33 @@ mod tests {
         assert_eq!(dots(&g), all[..2]);
         g.world.players[rider as usize].ship.status |= stealth;
         assert_eq!(dots(&g), all[..1]);
+    }
+
+    #[test]
+    fn only_our_team_can_tell_a_decoy_from_a_ship() {
+        use sim::settings::ShipKind;
+        let art = crate::art::Art::load(&[]);
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        let mate = g.world.add_player(ShipKind::Warbird, 0);
+        let enemy = g.world.add_player(ShipKind::Warbird, 1);
+        g.run_tick(sim::ship::Input::NONE);
+        g.world.greens.list.clear();
+        for id in [g.me, mate, enemy] {
+            let (s, p) = (g.world.ships[0], g.world.players[id as usize]);
+            let decoy = WeaponKind::Decoy { rotation: 0 };
+            let (x, y) = (p.ship.x, p.ship.y);
+            let w = &mut g.world.weapons;
+            w.spawn(id, p.frequency, &s, &g.world.arena, x, y, 0, 0, 0, decoy);
+        }
+        let marks = super::radar_marks(&g, &art, 20);
+        let colours: Vec<[u8; 4]> = marks.iter().map(|m| m.1.into()).collect();
+        const BROWN: [u8; 4] = [173, 115, 16, 255];
+        const YELLOW: [u8; 4] = [255, 255, 57, 255];
+        // Decoys first (mine, a teammate's, an enemy's), then the ships.
+        assert_eq!(colours[..2], [BROWN, BROWN]);
+        assert_eq!(colours[3], YELLOW);
+        assert_eq!(colours[2], colours[4], "an enemy's looks like his ship");
+        assert_eq!(colours.len(), 5);
     }
 
     #[test]

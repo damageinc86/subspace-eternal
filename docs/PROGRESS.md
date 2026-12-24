@@ -1814,3 +1814,5 @@ and zero draw them. Asked: Q20 (target bounty).
 Then the target bounty (yes): `?target` now changes the radar, and starts at 20.
 
 Then your team's flags on the radar (yes): they flash red and orange.
+
+Then your team's decoys on the radar (yes): they are brown.
