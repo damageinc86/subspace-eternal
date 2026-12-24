@@ -1758,3 +1758,31 @@ Next: the rest of the owner's test list, then the plan for stage 2.
 Renamed (owner, 2026-12-24): the programs are `subspace-eternal`,
 `subspace-eternal-server` and `subspace-eternal-directory`, and the window says
 "Subspace Eternal". Older entries keep the old names.
+
+## 2026-12-24 — LAN play stage 2: the whole game in the built-in zones
+
+The owner's two-computer test of stage 1 worked. He asked for everything next:
+"full gameplay". Built after
+`docs/superpowers/plans/2026-12-24-lan-stage2-full-play.md` (the design's
+stage 2, and stage 4's flags, modes and bots, for SVS and Trench Wars):
+
+- `sim`: `World::role` says who decides; `World::sent` holds what the others
+  must hear; `remote.rs` plays what came from them. Alone nothing changed
+  (`tests/unchanged.rs`).
+- `net`: protocol 2, with shots, deaths, greens, doors, bricks, riding, flags,
+  points, warps and rounds.
+- `server::Arena`: the room asks it about the game. `lan::host::Host` is that
+  arena: a whole `Game` without a screen, on the beacon's thread. After each
+  tick it tells what differs from what everybody was told last, so nothing
+  can be forgotten, and a newcomer gets all of it.
+- `lan::wire` turns world into messages and back for both sides.
+- `modes::turf::View`: a round others can watch.
+
+The tests play whole games over the network in memory: a duel, flags, greens,
+bricks, doors, riding, and Trench rounds with sixteen bots, also with 80 ms
+each way and 5 % loss; `Lan::agree` compares every computer with the beacon.
+Two real copies of the game in one Trench beacon logged the same 82 kills in
+the same order.
+
+Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 3 (own crates and
+the exact copy of the host's files).

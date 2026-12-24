@@ -1,50 +1,55 @@
-# LAN test 1: two ships
+# LAN test 2: the whole game
 
-For the owner: about ten minutes, two Windows computers on one network.
+For the owner: about twenty minutes, two Windows computers on one network.
 
-**In this build:** built-in zones only (SVS and Trench Wars), ships that see
-each other fly, names, teams and chat. **Not yet:** hitting each other (your
-shots show only on your own screen), greens, flags, bots, your own crates.
-All doors stay open.
+**New in this build:** everything that happens in SVS and Trench Wars when you
+play alone now happens between computers: hits and deaths, greens, doors,
+bricks, mines, riding on teammates, flags, the Trench Wars rounds, and its
+bots. **Not yet:** your own crates, Base Duel, several arenas, Zone Admin, and
+moving players with too much lag to spectator.
 
 ## Get ready
 
 1. Download the zip and unpack it on **both** computers. Use the same download
-   for both: different versions refuse each other.
+   for both: different versions refuse each other, last test's too.
 
-## On the first computer (the host)
+## Get in
 
-2. Start the game. Click **Deployment**, then **Deploy LAN beacon**, then
-   **SVS**.
-3. Type your player name and press **OK**, then **OK** on the note about
-   Windows.
-4. If Windows asks about the network, press **Allow access** (Windows 11:
-   **Allow**). If it shows boxes for Private and Public networks, tick both.
-   If the game vanished behind that window, click it on the
-   taskbar.
-5. The list of deployed beacons shows SVS and an address such as
-   `192.168.1.20:7650`. Leave the game running.
-6. Press Esc, click **Local VS.** at the bottom, then the **SVS** line. You're
-   in.
+2. On the first computer (the host): **Deployment**, **Deploy LAN beacon**,
+   then **SVS**.
+3. If Windows asks about the network again (the game has a new file name),
+   press **Allow access** (Windows 11: **Allow**), with both boxes ticked if
+   it shows any.
+4. Press Esc, click **Local VS.**, then the **SVS** line.
+5. On the second computer: **Local VS.**, then the **SVS** line.
 
-## On the second computer
+## Try this in SVS
 
-7. Start the game and click **Local VS.** SVS should appear within a few
-   seconds, with the host's name. Click it and type a name.
-8. If it doesn't appear, click **Enter an address...** and type the address
-   from step 5.
+You are on different teams.
 
-## Try this
+- Shoot each other: bullets, bombs, mines, repels, bursts. Does a hit you see
+  on your own ship feel fair? Does a kill show on both screens?
+- After a death: does the ship blow up, go away, and come back on the other
+  screen?
+- Take a green the other one sees. It should go away on both screens.
+- Watch the doors together: open and closed at the same moment?
+- Riding: type `=0` on both computers to be on one team. Collect greens until
+  your bounty is 12, wait for full energy, choose the other player on the
+  roster with Page Up / Page Down, and press **F7**. F7 again lets go.
+- Press the spectate key and watch the other one play.
 
-- Find each other (names are on the roster, dots on the radar) and fly side by
-  side. Is the other ship smooth? Does it ever jump?
-- Bounce off walls, change ship, press the spectate key and come back.
-- Say something to each other. `'text` goes to your team only.
-- Type `?lag` on both computers and note what it says.
-- Open menus on one computer: the other must keep flying.
-- On the host: Deployment, **Currently deployed LAN beacons**,
-  **[Shutdown LAN beacon]**, Yes. The other computer should be back in the
-  hangar with a message.
+## Then Trench Wars
+
+6. On the host: Esc to the hangar, **Deployment**, **Deploy LAN beacon**,
+   **Trench Wars**. Both of you enter it through **Local VS.**
+7. After 40 seconds the first round starts and sends everybody to the start.
+   The clock at the top, the arrows beside it and "Round started!" should be
+   the same on both computers.
+8. Fly into the flag room and take the flag for your team.
+9. Say `!help` to a bot in a private message.
+10. If you can, let the second computer leave and come back in the middle of a
+    round. The clock, flags and scores should be right at once.
+11. Type `?lag` on both computers and note what it says.
 
 ## If the second computer can't get in
 
@@ -55,4 +60,4 @@ and **Public** beside it, press OK, and try again.
 ## Send back
 
 What you saw, and the newest file from the `logs` folder of **both**
-computers.
+computers. The host's file also holds what the beacon did.
