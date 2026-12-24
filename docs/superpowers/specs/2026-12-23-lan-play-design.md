@@ -1,6 +1,6 @@
 # LAN play: design
 
-Status: **waiting for the owner's approval.** Branch `LAN-functionality-test`.
+Status: **approved by the owner, 2026-12-23**, with his changes worked in. Branch `LAN-functionality-test`.
 Part 1 is for the owner, in plain words. Part 2 is for the builder.
 
 Marked **(owner)**: he decided it. Marked **(my call)**: chosen for him, his
@@ -47,8 +47,12 @@ DEPLOYMENT
   beacon? [Yes] [No]" (owner). Yes sends everybody in it back to the hangar
   with the message "The host shut down this LAN beacon."
 - Several beacons can run at once (owner: "[#]").
-- A beacon runs the crate as it was when deployed. After editing the crate,
-  shut the beacon down and deploy it again (my call).
+- A beacon runs the crate as it was made (owner). Any crate will do: one on
+  your Local Zones list, or one you just built and never used, offline or on
+  a LAN. Deploying it as a beacon doesn't change your Local Zones list. A
+  crate edited while its beacon runs is used from the next deployment.
+- **Every arena of the zone keeps running** (owner), from deployment to
+  shutdown, bots and all, also when nobody is in it. People jump in and out.
 - Quitting the game with beacons running warns first: "This also shuts down
   your LAN beacons (3 players inside). Quit? [Yes] [No]" (my call).
 - Going to the hangar, flying another zone or opening a menu does not stop
@@ -65,8 +69,8 @@ LOCAL VS.
 - Beacons on your network appear by themselves, your own included. You enter
   your own zone here, like everybody else (owner).
 - **Enter an address...** is for networks where they don't appear.
-- The first time, the game asks for your player name; you can change it later
-  in Options (my call). If the name is taken in that zone you become
+- The first time, the game asks for your player name; the Local VS. window
+  shows it and lets you change it (my call). If the name is taken in that zone you become
   "Dave (2)" there.
 - A different version of the game is listed greyed out, with "Different
   version: 0.0.1".
@@ -116,6 +120,8 @@ If a download is cut off, nothing is put in the folders.
 - **Fights work the Continuum way** (owner, choice A): your computer flies
   your ship and decides when you are hit. The host passes it on and runs
   flags, greens' seeds, doors, bricks, the game mode, scores and the bots.
+- Somebody with too much lag is moved to spectator, as in the original
+  (owner): by default when his delay averages over 600 ms.
 - Only the host has Zone Admin, `?set`, `?bot` and similar commands (my call).
 - Menus, chat and Esc never stop the game for the others.
 - When the host's game closes or crashes, the others see "Connection to
@@ -155,7 +161,7 @@ Each stage ends in a test build.
 3. **Your zones.** Downloading crates with the full folder structure.
 4. **The whole zone.** Flags, game modes, Base Duel, several arenas with
    `?go`, extended graphics, bots, host's commands.
-5. **Finishing.** Long sessions, bad connections, several beacons.
+5. **Finishing.** Long sessions, bad connections, lag limits, several beacons.
 
 ---
 
@@ -239,7 +245,8 @@ The death prize must no longer come from the local random stand-in in
   over 200 ms; jump if 4 tiles or more away, or if it just warped.
 - Shots start at the sent position and are moved ahead by the delay.
 - Clock sync every 5 s: difference = round trip * 3/5 + server time - own
-  time; differences up to 10 ticks count as 0; averaged.
+  time; averaged. (Nullspace counts differences up to 10 ticks as 0. That
+  suits clocks that already agree; ours start at unrelated numbers.)
 - No data for 30 s: disconnected (ASSS `Net:DropTimeout` 3000).
 
 `Game::advance` drops time on a slow computer: when joined, sync again at once
@@ -251,8 +258,12 @@ traffic. On a LAN send all, but keep the choice in one function.
 settings, seeds and present greens, door state, bricks, flags, mode state ->
 playing. No list of weapons, as in ASSS.
 
-Arenas start when somebody enters and stop when the last person has left;
-bots alone don't keep one running. The zone's main arena stays.
+Every arena of the crate runs from deployment to shutdown (owner). Give each
+its own thread, and log the time its ticks take: several arenas with bots are
+the heaviest thing this program does.
+
+Lag limits (stage 5) follow ASSS `lagaction.c`: `Lag:PingToSpec` 600,
+`Lag:SpikeToSpec` 3000 and its other settings, with ASSS's defaults.
 
 **Refused by the server:** positions off the map or not a number the format
 allows, weapons above the ship's maximum, a flag touched far from its place,

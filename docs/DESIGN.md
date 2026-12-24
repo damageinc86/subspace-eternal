@@ -2608,8 +2608,8 @@ firing; and edge cases should be thought of. The team behaviour stays.
 
 ## LAN play (owner, 2026-12-23)
 
-Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (waiting for
-his approval; branch `LAN-functionality-test`). Decided so far:
+Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
+2026-12-23; branch `LAN-functionality-test`). Decided so far:
 
 - **Each computer decides for its own ship, as in Continuum** (choice A). The
   host relays and runs flags, seeds, modes, scores and bots.
@@ -2624,3 +2624,7 @@ his approval; branch `LAN-functionality-test`). Decided so far:
 - Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
   [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
   through Local VS.
+- A beacon runs the crate **as it was made**, whether or not it is on Local
+  Zones or was ever used. **Every arena keeps running** until the beacon is
+  shut down, also when empty.
+- **Too much lag moves a player to spectator**, as in the original.

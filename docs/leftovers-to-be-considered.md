@@ -55,12 +55,6 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   base? For now the bots recharge while attached to the anchor, then let go
   so his speed throws them forward. (2026-12-22)
 
-**LAN play**
-
-- **Q16. Lag limits.** The reference server moves a player with too much delay
-  (average over 600 ms by default) to spectator. Should ours? No effect on a
-  LAN; it matters online. (2026-12-23, asked)
-
 **Hangar and look**
 
 - **Q6. The dark nebula.** At 1920x1080 the new hangar fills the screen, so
@@ -204,6 +198,9 @@ that it still happens before fixing it.
   later date"): weak spots and ideas are in `docs/WARZONE-BOTS.md`.
 
 ## Settled
+
+- **Q16. Lag limits online** (2026-12-23): yes, move a player with too much
+  lag to spectator as the original does. In LAN play's stage 5.
 
 Move finished items here: number, date, answer. These looked open in old
 notes but were already settled when this list was made; don't ask again:
