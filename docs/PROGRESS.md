@@ -1816,3 +1816,7 @@ Then the target bounty (yes): `?target` now changes the radar, and starts at 20.
 Then your team's flags on the radar (yes): they flash red and orange.
 
 Then your team's decoys on the radar (yes): they are brown.
+
+Then the rest of the radar: bombs and mines flash grey, explosions leave a red
+flash, the portal is a circling white pixel (yes to all). The radar keeps SVS's
+zoom in every zone (his decision).

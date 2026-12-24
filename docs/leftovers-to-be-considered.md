@@ -86,21 +86,6 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q23. Bombs and mines on the radar.** In Continuum their dots flash grey
-  (`colors.bm2` row 35; nullspace and zero `WeaponManager.cpp`). Ours are a steady
-  orange, after zubspace. Replicate? (Asked 2026-12-24.)
-- **Q24. Bomb explosions on the radar.** In Continuum a red dot flashes for 1.25 s
-  where any bomb, mine or thor went off, on the small radar (row 37, same files).
-  Ours shows nothing. Replicate? (Asked 2026-12-24.)
-- **Q25. Your portal on the radar.** In Continuum it is a white 1-pixel dot circling
-  a 2 x 2 square, one and a half times a second (row 25; nullspace
-  `ShipController.cpp`). Ours is a steady light blue. Replicate? (Asked
-  2026-12-24.)
-
-- **Q26. Each zone's own radar scale.** In Continuum `Radar:MapZoomFactor` sets how
-  much of the map the small radar shows. Ours always uses SVS's 10 (`radar.rs`,
-  `MAP_ZOOM`); Trench Wars says 6. Replicate? (Asked 2026-12-24.)
-
 ## C. Continuum behaviour to look up, then ask
 
 Look these up in the reference folder first, then ask in the exact wording
@@ -218,6 +203,10 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q23-Q25. Bombs, explosions and your portal on the radar** (2026-12-24): yes to
+  all three. Built; `docs/DESIGN.md`, "Weapons on the radar".
+- **Q26. Each zone's own radar scale** (2026-12-24): **no**. SVS's zoom everywhere,
+  with the player's Radar zoom on top. Don't ask again.
 - **Q22. Your team's decoys on the radar** (2026-12-24): yes, brown. Built.
 - **Q21. Your team's flags on the radar** (2026-12-24): yes, they flash red and
   orange. Built.

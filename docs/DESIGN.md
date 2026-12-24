@@ -313,9 +313,11 @@ bombs). Bombs come from greens, as in SVS. `InitialBounty` is 0 for all.
   (same exit for a while) is not used yet (SVS: 0).
 - **Weapons on the radar** (zubspace): bombs and thors only if the ship's
   `SeeBombLevel` is set and the bomb's level is at least that (SVS: no
-  ship), mines only with `SeeMines` (SVS: Lancaster), orange; decoys always,
-  as ships (own team yellow, enemy blue); your portal light blue. Bullets,
-  shrapnel and repels never show.
+  ship), mines only with `SeeMines` (SVS: Lancaster); decoys always. Bullets,
+  shrapnel and repels never show. Since 2026-12-24 (owner), as nullspace and
+  zero: bombs and mines flash grey (`colors.bm2` row 35); any bomb, mine or thor
+  going off leaves a red flash for 1.25 s (row 37); your portal is a white pixel
+  going round a square one and a half times a second.
 - **Death prizes:** when a ship dies the server picks a prize (ASSS
   `game.c`: `Prize:TeamkillPrize` for a teamkill if
   `Prize:UseTeamkillPrize`, otherwise a weighted random prize from
@@ -621,7 +623,9 @@ Mockups in `docs/mockups/` (made by the owner in Photoshop):
   Above it, right-aligned: clock and map square ("3:36pm  G7", A-T across,
   1-20 down). Colours from the references (walls grey, doors light grey,
   safe zone green, enemy goal blue, own goal teal). Chat stops at the
-  radar. MapZoomFactor fixed at SVS's 10 until zone settings load.
+  radar. **MapZoomFactor stays SVS's 10 in every zone**
+  (owner, 2026-12-24), with the player's Radar zoom on top; a zone's own value is
+  ignored on purpose.
 - **Fonts**: menu labels in *Squarish Sans CT* (OFL Bank Gothic revival,
   owner approved after a side-by-side comparison); text in the CP437 8x16
   PC font. See `assets/fonts/README.md`.

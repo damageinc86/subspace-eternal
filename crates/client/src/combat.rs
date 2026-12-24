@@ -75,6 +75,9 @@ pub struct Effects {
     rocket_start: Option<u64>,
     /// Tick a bomb last hurt us (camera shake for `JitterTime`).
     jitter_start: Option<u64>,
+    /// Bombs that went off lately, for the radar: where (pixels), and the
+    /// tick their dot goes.
+    blasts: Vec<((i64, i64), u64)>,
 }
 
 /// Camera shake after bomb damage (C nullspace `Game::Update`): for
@@ -115,6 +118,9 @@ fn explosion_look(kind: &WeaponKind) -> Option<(Effect, u32, u32, Sfx)> {
     }
 }
 
+/// How long a bomb's explosion shows on the radar (nullspace
+/// `CreateExplosion`).
+const BLAST_TICKS: u64 = 125;
 /// Bomb flash: 6 frames over 18 ticks.
 const BOMB_FLASH_TICKS: u64 = 18;
 /// The rocket's ignition sound (`rocket1`) lasts 32 751 samples at
@@ -128,6 +134,21 @@ impl Effects {
             Some(start) => jitter_offset(game.tick, start, game.world.arena.weapons.jitter_time),
             None => (0.0, 0.0),
         }
+    }
+
+    /// A weapon went off: bombs, mines and thors leave a dot on the radar.
+    fn note_blast(&mut self, e: &sim::weapon::Explosion, tick: u64) {
+        self.blasts.retain(|b| b.1 > tick);
+        if e.kind.bomb().is_some() {
+            let at = (e.x / 1000, e.y / 1000);
+            self.blasts.push((at, tick + BLAST_TICKS));
+        }
+    }
+
+    /// Where the radar shows an explosion at `tick`.
+    pub fn blasts(&self, tick: u64) -> Vec<(i64, i64)> {
+        let shown = self.blasts.iter().filter(|b| b.1 > tick);
+        shown.map(|b| b.0).collect()
     }
 
     /// Handle the events of this frame's ticks: animations, sounds and
@@ -165,6 +186,7 @@ impl Effects {
                     }
                 }
                 Event::Explosion(e) => {
+                    self.note_blast(&e, tick);
                     let (x, y) = ((e.x / 1000) as f32, (e.y / 1000) as f32);
                     let v = volume(e.x, e.y);
                     if let Some((effect, frames, ticks, sfx)) = explosion_look(&e.kind) {
@@ -515,11 +537,14 @@ pub fn draw_greens(
 
 /// `colors.bm2` rows, each cycling with the tick (nullspace `Colors.h`).
 const RADAR_PRIZE: u32 = 23;
+const RADAR_PORTAL: u32 = 25;
 const RADAR_TEAM_FLAG: u32 = 26;
 const RADAR_ENEMY_FLAG: u32 = 31;
 const RADAR_ENEMY_TARGET: u32 = 33;
 const RADAR_ENEMY: u32 = 34;
+const RADAR_BOMB: u32 = 35;
 const RADAR_TEAM_DECOY: u32 = 36;
+const RADAR_EXPLOSION: u32 = 37;
 
 /// A dot on the radar: where (world pixels), its colour, and how many
 /// pixels wide and high.
@@ -591,9 +616,10 @@ pub fn ship_drawn(game: &Game, id: u16) -> bool {
 }
 
 /// Everything on the radar but our own ship: greens, bombs and mines we may
-/// see, decoys, our team's flags, other ships, our portal. `target`: the
-/// bounty from which an enemy stands out (`?target`).
-pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
+/// see, decoys, our team's flags, other ships, our portal, and `blasts`
+/// ([`Effects::blasts`]). `target`: the bounty from which an enemy stands
+/// out (`?target`).
+pub fn radar_marks(game: &Game, art: &Art, target: u32, blasts: &[(i64, i64)]) -> Vec<Mark> {
     let colours = &art.effect(Effect::Colors).image;
     let width = colours.width.max(1) as u64;
     let row = |row| {
@@ -608,8 +634,8 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
         .iter()
         .map(|g| ((g.px / 1000 + 8, g.py / 1000 + 8), colour, 2.0))
         .collect();
-    // Weapons the ship's settings let it see (zubspace's colours: bombs and
-    // mines orange), and decoys: our team's brown, so that we know them
+    // Weapons the ship's settings let it see (bombs and mines flash grey),
+    // and decoys: our team's brown, so that we know them
     // (nullspace `Radar::RenderDecoy`).
     let me = game.player();
     let sees = &game.world.ships[me.kind.index()].weapons;
@@ -618,7 +644,7 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
             continue;
         }
         let colour = match w.radar_dot(me.frequency, sees.see_bomb_level, sees.see_mines) {
-            Some(RadarDot::Bomb) => Color::from_rgba(245, 115, 65, 255),
+            Some(RadarDot::Bomb) => row(RADAR_BOMB),
             Some(RadarDot::Decoy { team: true }) => row(RADAR_TEAM_DECOY),
             Some(RadarDot::Decoy { team: false }) => row(RADAR_ENEMY),
             None => continue,
@@ -654,12 +680,28 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
         };
         marks.push((at, c, dot_size(p.ship.flags)));
     }
-    // Your portal, light blue.
+    // Bombs that went off, flashing red.
+    let blast = row(RADAR_EXPLOSION);
+    marks.extend(blasts.iter().map(|&at| (at, blast, 2.0)));
+    // Your portal, a small white dot going round.
     if let Some((x, y)) = me.ship.portal {
-        let blue = Color::from_rgba(105, 180, 255, 255);
-        marks.push(((x / 1000, y / 1000), blue, 2.0));
+        let (dx, dy) = portal_spin(me.ship.portal_ticks);
+        let at = (x / 1000 - 8 + dx * 16, y / 1000 - 8 + dy * 16);
+        marks.push((at, row(RADAR_PORTAL), 1.0));
     }
     marks
+}
+
+/// Which corner of its square tile (0 or 1 tiles right and down) the
+/// portal's dot is in with `ticks` left: one and a half rounds a second
+/// (nullspace `ShipController::Render`).
+fn portal_spin(ticks: u32) -> (i64, i64) {
+    match ticks * 3 % 200 / 50 {
+        0 => (0, 1),
+        1 => (1, 1),
+        2 => (1, 0),
+        _ => (0, 0),
+    }
 }
 
 /// Weapons in flight (decoys are drawn as their owner's ship).
@@ -975,7 +1017,7 @@ mod tests {
         }
         // (tile, red, size) of each dot.
         let dots = |g: &crate::game::Game| -> Vec<(i64, bool, f32)> {
-            let marks = super::radar_marks(g, &art, 20);
+            let marks = super::radar_marks(g, &art, 20, &[]);
             let red = |c: macroquad::prelude::Color| c.r > 0.9 && c.g < 0.5;
             marks.iter().map(|m| (m.0 .0 / 16, red(m.1), m.2)).collect()
         };
@@ -999,6 +1041,76 @@ mod tests {
     }
 
     #[test]
+    fn bombs_explosions_and_the_portal_on_the_radar() {
+        let art = crate::art::Art::load(&[]);
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        g.world.greens.list.clear();
+        // A bomb seen: grey, on and off.
+        g.world.ships[0].weapons.see_bomb_level = 1;
+        let (s, arena, me) = (g.world.ships[0], g.world.arena, g.me);
+        let bomb = WeaponKind::Bomb(BombWeapon::new(0, false, false, 0));
+        let at = 8_000_000;
+        let w = &mut g.world.weapons;
+        w.spawn(me, 0, &s, &arena, at, at, 0, 0, 0, bomb);
+        // How a dot of the first kind on the radar changes in one round.
+        let flashes = |g: &mut crate::game::Game, blasts: &[(i64, i64)]| {
+            let mut seen: Vec<[u8; 4]> = Vec::new();
+            for t in 0..128 {
+                g.tick = t;
+                let c = super::radar_marks(g, &art, 20, blasts)[0].1.into();
+                if seen.last() != Some(&c) {
+                    seen.push(c);
+                }
+            }
+            (seen[0], seen[1], seen.len())
+        };
+        const OFF: [u8; 4] = [0, 0, 0, 255];
+        assert_eq!(flashes(&mut g, &[]), ([173, 173, 173, 255], OFF, 16));
+        g.world.weapons.list.clear();
+        assert_eq!(flashes(&mut g, &[(5, 5)]), ([206, 8, 8, 255], OFF, 16));
+
+        // An explosion stays for 1.25 s; a bullet's shows nothing.
+        let mut e = Effects::default();
+        let boom = |kind| sim::weapon::Explosion {
+            kind,
+            x: 7_000,
+            y: 9_000,
+            owner: 0,
+            frequency: 0,
+            hit_player: None,
+            remaining_ticks: 0,
+            harmless: false,
+            fired_tick: 0,
+        };
+        let bullet = WeaponKind::Bullet(BulletWeapon {
+            level: 0,
+            multi: false,
+            link: None,
+        });
+        e.note_blast(&boom(bullet), 100);
+        assert!(e.blasts(100).is_empty());
+        e.note_blast(&boom(bomb), 100);
+        assert_eq!(e.blasts(224), [(7, 9)]);
+        assert!(e.blasts(225).is_empty());
+
+        // The portal: one white pixel, round and round.
+        let p = g.player_mut();
+        p.ship.portal = Some((8_008_000, 8_008_000));
+        let mut spots = Vec::new();
+        for ticks in (0..200).rev() {
+            g.player_mut().ship.portal_ticks = ticks;
+            let m = super::radar_marks(&g, &art, 20, &[])[0];
+            assert_eq!((<[u8; 4]>::from(m.1), m.2), ([255; 4], 1.0));
+            if spots.last() != Some(&m.0) {
+                spots.push(m.0);
+            }
+        }
+        let round = [(8000, 8000), (8016, 8000), (8016, 8016), (8000, 8016)];
+        assert_eq!(spots[..4], round);
+        assert_eq!(spots.len(), 12, "three rounds in two seconds");
+    }
+
+    #[test]
     fn only_our_team_can_tell_a_decoy_from_a_ship() {
         use sim::settings::ShipKind;
         let art = crate::art::Art::load(&[]);
@@ -1014,7 +1126,7 @@ mod tests {
             let w = &mut g.world.weapons;
             w.spawn(id, p.frequency, &s, &g.world.arena, x, y, 0, 0, 0, decoy);
         }
-        let marks = super::radar_marks(&g, &art, 20);
+        let marks = super::radar_marks(&g, &art, 20, &[]);
         let colours: Vec<[u8; 4]> = marks.iter().map(|m| m.1.into()).collect();
         const BROWN: [u8; 4] = [173, 115, 16, 255];
         const YELLOW: [u8; 4] = [255, 255, 57, 255];
@@ -1038,7 +1150,7 @@ mod tests {
         let mut seen = Vec::new();
         for t in 0..128 {
             g.tick = t;
-            let marks = super::radar_marks(&g, &art, 20);
+            let marks = super::radar_marks(&g, &art, 20, &[]);
             assert_eq!(marks.len(), 1, "only our own");
             let c = <[u8; 4]>::from(marks[0].1);
             if seen.last() != Some(&c) {
@@ -1062,7 +1174,7 @@ mod tests {
         g.world.greens.list.clear();
         g.world.arena.flags.flagger_on_radar = true;
         let colours = |g: &crate::game::Game, target| -> Vec<[u8; 3]> {
-            let marks = super::radar_marks(g, &art, target);
+            let marks = super::radar_marks(g, &art, target, &[]);
             let rgb = |c: macroquad::prelude::Color| <[u8; 4]>::from(c);
             (marks.iter().map(|m| rgb(m.1)))
                 .map(|c| [c[0], c[1], c[2]])

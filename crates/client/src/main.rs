@@ -2399,7 +2399,7 @@ async fn main() {
         radar.update(game.map(), options.radar_size, options.radar_zoom);
         let full_map = actions.held(A::BigRadar) || std::env::var("SSR_FULLMAP").is_ok();
         let clock = chrono::Local::now().format("%-I:%M%P").to_string();
-        let marks = combat::radar_marks(&game, &art, session.target);
+        let marks = combat::radar_marks(&game, &art, session.target, &effects.blasts(game.tick));
         radar.draw(
             &menu.font,
             game.view_ship().pixel_pos(),

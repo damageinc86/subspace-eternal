@@ -23,7 +23,8 @@ pub const CORNER_INSET: f32 = 6.0;
 /// Space kept free below the radar for the menu bar (as in the owner's
 /// mockup, where the radar sits above the button row).
 pub const MENU_BAR_SPACE: f32 = 30.0;
-/// `Radar:MapZoomFactor` (SVS uses 10; zone settings will set it later).
+/// `Radar:MapZoomFactor`: SVS's in every zone, whatever its settings say;
+/// the player's own Radar zoom works on top (owner, 2026-12-24).
 pub const MAP_ZOOM: u32 = 10;
 
 const BACKGROUND: [u8; 4] = [10, 25, 10, 255];
@@ -243,7 +244,8 @@ impl Radar {
             1.0,
             GRAY,
         );
-        // Marks: 2 x 2 dots, 3 x 3 for ships with flags, as the reference.
+        // Marks: mostly 2 x 2 dots, 3 x 3 for ships with flags, as the
+        // reference.
         for &((px, py), colour, size) in marks {
             let p = place(px, py);
             if inside(p) {
