@@ -86,6 +86,11 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
+- **Q17. Kill points and flaggers on the radar.** Killing somebody gives no
+  points yet, and `Flag:FlaggerOnRadar` isn't followed. Both were put off
+  until there was a server; LAN beacons are one now. Shall they be built?
+  (Asked 2026-12-24, `docs/DESIGN.md` "Not done yet".)
+
 ## C. Continuum behaviour to look up, then ask
 
 Look these up in the reference folder first, then ask in the exact wording
@@ -196,6 +201,10 @@ that it still happens before fixing it.
 
 - **L15.** Come back to the Warzone Flagging bots (owner, 2026-12-23: "at a
   later date"): weak spots and ideas are in `docs/WARZONE-BOTS.md`.
+
+- **L16.** While watching another player in a LAN game, "S2CLatency" always
+  reads 0 ms: each computer only knows its own delay. Comes with the lag
+  limits (LAN play's stage 5).
 
 ## Settled
 

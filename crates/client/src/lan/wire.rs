@@ -13,8 +13,10 @@ use sim::UNITS_PER_PIXEL;
 
 /// Positions at most this often, whatever the settings say (nullspace).
 const FASTEST: i64 = 5;
-/// The most a ship or a shot is moved ahead for its age.
+/// The most a ship is moved ahead for its position's age.
 const OLDEST: i32 = 100;
+/// Shots older than this are not worth showing.
+const OLDEST_SHOT: i32 = 1000;
 
 /// Ticks between a ship's positions in an arena with these settings.
 pub fn position_wait(cfg: &sim::cfg::Cfg) -> u32 {
@@ -27,11 +29,30 @@ pub fn age(now: u32, time: u32) -> u32 {
     (now.wrapping_sub(time) as i32).clamp(0, OLDEST) as u32
 }
 
+/// How far a shot has come. `None`: too old to begin with; but a mine still
+/// lies there.
+pub fn shot_age(now: u32, s: &msg::Shot) -> Option<u32> {
+    let age = (now.wrapping_sub(s.time) as i32).max(0);
+    let oldest = if s.weapon.kind == REPEL {
+        OLDEST
+    } else {
+        OLDEST_SHOT
+    };
+    (age <= oldest || is_mine(s)).then_some(age.min(oldest) as u32)
+}
+
+/// Ticks from `now` until `until`; `None` when it is past.
+pub fn left(now: u32, until: u32) -> Option<u32> {
+    let left = until.wrapping_sub(now) as i32;
+    (left > 0).then_some(left as u32)
+}
+
 pub fn flying(p: &Player) -> msg::Flying {
     msg::Flying {
         ship: p.kind.index() as u8,
         freq: p.frequency,
         spectating: p.spectating,
+        entries: p.entries,
     }
 }
 
@@ -96,7 +117,9 @@ impl Teller {
             flash,
             energy: s.energy_points().min(65_535) as u16,
             bounty: s.bounty,
-            items: (items.iter().rev()).fold(0, |all, &n| all << 4 | u32::from(n.min(15))),
+            items: (items.iter().rev()).fold(0, |all, &n| all << 4 | u32::from(n.min(15)))
+                | u32::from(s.super_ticks > 0) << 28
+                | u32::from(s.shield_ticks > 0) << 29,
         })
     }
 }
@@ -121,6 +144,8 @@ pub fn state(at: &Position) -> RemoteState {
             bricks: n(4),
             rockets: n(5),
             portals: n(6),
+            super_power: at.items >> 28 & 1 != 0,
+            shields: at.items >> 29 & 1 != 0,
         },
     }
 }
@@ -157,13 +182,14 @@ const MULTI: u8 = 1;
 const MINE: u8 = 2;
 const EMP: u8 = 4;
 const BOUNCING: u8 = 8;
+const REPEL: u8 = 4;
 
 /// A mine stays: it must not get lost on the way.
 pub fn is_mine(s: &msg::Shot) -> bool {
     s.weapon.flags & MINE != 0
 }
 
-fn weapon(kind: &WeaponKind) -> Option<msg::Weapon> {
+pub fn weapon(kind: &WeaponKind) -> Option<msg::Weapon> {
     let bullet = |kind, b: &BulletWeapon| msg::Weapon {
         kind,
         level: b.level,
@@ -192,7 +218,7 @@ fn weapon(kind: &WeaponKind) -> Option<msg::Weapon> {
         WeaponKind::BouncingBullet(b) => bullet(1, b),
         WeaponKind::Bomb(b) => bomb(2, b),
         WeaponKind::ProximityBomb(b) => bomb(3, b),
-        WeaponKind::Repel => plain(4, 0),
+        WeaponKind::Repel => plain(REPEL, 0),
         WeaponKind::Decoy { rotation } => plain(5, *rotation),
         WeaponKind::Burst { active } => plain(6, u8::from(*active)),
         WeaponKind::Thor(b) => bomb(7, b),
@@ -205,7 +231,7 @@ fn weapon(kind: &WeaponKind) -> Option<msg::Weapon> {
 fn weapon_kind(w: &msg::Weapon) -> Option<WeaponKind> {
     let on = |f| w.flags & f != 0;
     let bullet = BulletWeapon {
-        level: w.level.min(2),
+        level: w.level.min(3),
         multi: on(MULTI),
         link: None,
     };
@@ -214,14 +240,14 @@ fn weapon_kind(w: &msg::Weapon) -> Option<WeaponKind> {
         shrapnel_level: w.shrapnel_level.min(2),
         shrapnel_bouncing: on(BOUNCING),
         rng_seed: w.seed,
-        ..BombWeapon::new(w.level.min(2), on(MINE), on(EMP), w.bounces.into())
+        ..BombWeapon::new(w.level.min(3), on(MINE), on(EMP), w.bounces.into())
     };
     Some(match w.kind {
         0 => WeaponKind::Bullet(bullet),
         1 => WeaponKind::BouncingBullet(bullet),
         2 => WeaponKind::Bomb(bomb),
         3 => WeaponKind::ProximityBomb(bomb),
-        4 => WeaponKind::Repel,
+        REPEL => WeaponKind::Repel,
         5 => WeaponKind::Decoy {
             rotation: w.level % 40,
         },
@@ -418,6 +444,9 @@ mod tests {
         ] {
             assert_eq!(weapon_kind(&weapon(&k).unwrap()), Some(k));
         }
+        // A flag can make weapons a level stronger still.
+        let strong = WeaponKind::Bullet(BulletWeapon { level: 3, ..bullet });
+        assert_eq!(weapon_kind(&weapon(&strong).unwrap()), Some(strong));
         // Nonsense is made harmless or refused.
         let odd = msg::Weapon {
             kind: 2,
@@ -429,7 +458,7 @@ mod tests {
         let Some(WeaponKind::Bomb(b)) = weapon_kind(&odd) else {
             panic!()
         };
-        assert_eq!((b.level, b.shrapnel_count, b.shrapnel_level), (2, 31, 2));
+        assert_eq!((b.level, b.shrapnel_count, b.shrapnel_level), (3, 31, 2));
         assert_eq!(weapon_kind(&msg::Weapon { kind: 9, ..odd }), None);
     }
 
@@ -440,9 +469,11 @@ mod tests {
         w.step(&[]);
         let p = &mut w.players[0];
         (p.ship.repels, p.ship.bursts, p.ship.portals) = (3, 40, 1);
+        p.ship.shield_ticks = 9;
         let at = Teller::default().tell(p, 5, 10).unwrap();
         assert!(at.flash, "the first one is an arrival");
         let i = state(&at).items;
         assert_eq!((i.repels, i.bursts, i.portals, i.thors), (3, 15, 1, 0));
+        assert!(i.shields && !i.super_power);
     }
 }

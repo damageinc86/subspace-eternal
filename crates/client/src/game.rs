@@ -213,6 +213,8 @@ impl Game {
         // The flags are the beacon's to tell.
         g.world.set_flags(Vec::new());
         g.world.sent.clear();
+        // As the server put us in.
+        g.player_mut().entries = 0;
         g.lan = true;
         g.my_name = Some(name.to_owned());
         Ok(g)

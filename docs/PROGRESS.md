@@ -1784,5 +1784,13 @@ each way and 5 % loss; `Lan::agree` compares every computer with the beacon.
 Two real copies of the game in one Trench beacon logged the same 82 kills in
 the same order.
 
+A fresh reviewer found four serious things, all fixed with tests: taking the
+same ship again told nobody (`Player::entries` counts now); one bad message
+could stop a beacon; after a stall old shots arrived in a heap; bricks could
+be missing on one computer. Greens and bricks now carry the server's time when
+they end, and what depends on the clock waits until it is read. The beacon
+weakens shots to what the ship can have. Put off: L16 in the leftovers.
+Asked: Q17 (kill points).
+
 Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 3 (own crates and
 the exact copy of the host's files).

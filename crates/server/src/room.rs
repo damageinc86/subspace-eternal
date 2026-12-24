@@ -289,6 +289,8 @@ impl Room {
                 return;
             };
             self.handle(i, m, now);
+            // At once, so that everything goes out in the order it came.
+            self.send_out();
         }
     }
 
@@ -367,6 +369,7 @@ impl Room {
             ToServer::Picked { .. }
             | ToServer::Brick { .. }
             | ToServer::Ride(_)
+            | ToServer::ScoreReset
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
             }
@@ -451,6 +454,7 @@ pub(crate) mod tests {
                     ship,
                     freq,
                     spectating,
+                    entries: 0,
                 },
             )
         }
@@ -704,6 +708,7 @@ pub(crate) mod tests {
             ship: 4,
             freq: 8025,
             spectating: true,
+            entries: 0,
         };
         t.say(&mut a, ToServer::Flying(f));
         t.say(&mut a, ToServer::Flying(f));

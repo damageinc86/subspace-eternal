@@ -17,6 +17,8 @@ pub const LOST: &str = "Connection to server lost";
 /// Ask the time this often (Continuum: every 5 s), the first few quicker.
 const SYNC: u32 = 500;
 const FIRST_SYNCS: (u32, u32) = (6, 20);
+/// Messages kept until the clock is read (a tenth of a second or so).
+const MOST_WAITING: usize = 10_000;
 
 /// What the server said when it let us in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +72,10 @@ pub struct Session {
     teller: Teller,
     /// Whom we ride on (his server id), as the server knows it.
     rides: Option<u16>,
+    /// Our points, as the server knows them.
+    points: i64,
+    /// Came before we could read the server's clock.
+    waiting: Vec<ToClient>,
     next_sync: u32,
     asked: u32,
     answered: u32,
@@ -88,6 +94,8 @@ impl Session {
             others: Vec::new(),
             teller: Teller::default(),
             rides: None,
+            points: 0,
+            waiting: Vec::new(),
             next_sync: now,
             asked: 0,
             answered: 0,
@@ -156,10 +164,31 @@ impl Session {
                 }
             }
         }
+        if self.clock.server_tick(now).is_some() {
+            for m in std::mem::take(&mut self.waiting) {
+                self.hear(m, game, chat, now);
+            }
+        }
         None
     }
 
     fn hear(&mut self, m: ToClient, game: &mut Game, chat: &mut Chat, now: u32) {
+        let clock = self.clock.server_tick(now);
+        // How old it is counts, and we can't tell yet.
+        let timed = matches!(
+            m,
+            ToClient::Shot { .. }
+                | ToClient::Greens(_)
+                | ToClient::GreenGone { .. }
+                | ToClient::Bricks { .. }
+        );
+        if timed && clock.is_none() {
+            if self.waiting.len() < MOST_WAITING {
+                self.waiting.push(m);
+            }
+            return;
+        }
+        let clock = clock.unwrap_or(0);
         match m {
             ToClient::Welcome { .. } => {}
             ToClient::Entered {
@@ -173,7 +202,7 @@ impl Session {
                 }
                 let here = game.world.add_remote(kind(f.ship), f.freq);
                 game.world
-                    .outside(|w| w.set_remote(here, kind(f.ship), f.freq, f.spectating));
+                    .outside(|w| w.set_remote(here, kind(f.ship), f.freq, f.spectating, f.entries));
                 game.names.retain(|(i, _)| *i != here);
                 game.names.push((here, name.clone()));
                 self.others.push(Other {
@@ -216,15 +245,17 @@ impl Session {
             }
             ToClient::Flying { id, flying: f } => {
                 if let Some(here) = self.here(id) {
-                    game.world
-                        .outside(|w| w.set_remote(here, kind(f.ship), f.freq, f.spectating));
+                    game.world.outside(|w| {
+                        w.set_remote(here, kind(f.ship), f.freq, f.spectating, f.entries)
+                    });
                 }
             }
             ToClient::Shot { id, shot } => {
                 let Some(here) = self.here(id) else { return };
                 if let Some(s) = wire::sim_shot(here, &shot) {
-                    let age = self.age(now, shot.time);
-                    game.world.outside(|w| w.fire_remote(&s, age));
+                    if let Some(age) = wire::shot_age(clock, &shot) {
+                        game.world.outside(|w| w.fire_remote(&s, age));
+                    }
                 }
             }
             ToClient::Killed { id, death } => {
@@ -242,17 +273,18 @@ impl Session {
                     .outside(|w| w.died_remote(here, killer, &wire::dead_state(&death)));
             }
             ToClient::Greens(list) => {
-                let new = list.iter().map(|g| {
+                let new = list.iter().filter_map(|g| {
+                    let remaining_ticks = wire::left(clock, g.until)?;
                     let (px, py) = (i64::from(g.x), i64::from(g.y));
-                    Green {
+                    Some(Green {
                         x: px.div_euclid(UNITS_PER_TILE),
                         y: py.div_euclid(UNITS_PER_TILE),
                         px,
                         py,
                         prize_id: g.prize.into(),
-                        remaining_ticks: g.ticks,
+                        remaining_ticks,
                         age_ticks: 0,
-                    }
+                    })
                 });
                 game.world.greens.list.extend(new);
             }
@@ -267,9 +299,12 @@ impl Session {
             ToClient::Bricks {
                 id,
                 freq,
-                ticks,
+                until,
                 tiles,
             } => {
+                let Some(ticks) = wire::left(clock, until) else {
+                    return;
+                };
                 let tiles: Vec<(i64, i64)> =
                     tiles.iter().map(|t| (t.0.into(), t.1.into())).collect();
                 let count = tiles.len();
@@ -302,6 +337,9 @@ impl Session {
                 }
             }
             ToClient::Points { id, points } => {
+                if id == self.welcome.id {
+                    self.points = points;
+                }
                 if let Some(here) = self.anyone(id, game) {
                     game.world.players[here as usize].points = points;
                 }
@@ -351,6 +389,10 @@ impl Session {
         }
         self.tell_done(game, now);
         self.tell_ride(game);
+        if game.player().points == 0 && self.points != 0 {
+            self.points = 0;
+            self.send(true, &ToServer::ScoreReset);
+        }
         if let Some(time) = self.clock.server_tick(now) {
             let wait = wire::position_wait(&game.cfg);
             if let Some(at) = self.teller.tell(game.player(), time, wait) {
@@ -958,6 +1000,138 @@ mod tests {
         l.run(20, &[]);
         assert!(!rides(&l, b));
         l.agree();
+    }
+
+    #[test]
+    fn the_same_ship_again_is_a_new_ship_for_all() {
+        let mut l = Lan::new(2, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        let (x, y) = l.open();
+        l.put(a, x, y);
+        l.run(50, &[]);
+        let id = l.id(a);
+        let free = FlagState::OnMap {
+            x: 9,
+            y: 9,
+            owner: None,
+        };
+        l.host
+            .0
+            .borrow_mut()
+            .game
+            .world
+            .set_flags(vec![FlagState::Carried { player: id }, free]);
+        l.run(10, &[]);
+        assert_eq!(l.pilots[a].game.player().ship.flags, 1);
+        l.tick(&[FIRE]);
+        l.run(5, &[]);
+        assert_eq!(l.pilots[b].game.world.weapons.list.len(), 1);
+        let kind = l.pilots[a].game.kind();
+        l.pilots[a].game.change_ship(kind);
+        l.run(20, &[]);
+        assert_eq!(l.pilots[a].game.player().ship.flags, 0);
+        assert!(l.pilots[b].game.world.weapons.list.is_empty());
+        assert!(l.error(b, a) <= 1);
+        l.agree();
+        // His score is his to reset.
+        l.host.0.borrow_mut().game.world.players[id as usize].points = 50;
+        l.run(5, &[]);
+        assert_eq!(l.seen(b, a).points, 50);
+        l.pilots[a].game.player_mut().points = 0;
+        l.run(5, &[]);
+        assert_eq!(l.seen(b, a).points, 0);
+        l.agree();
+    }
+
+    /// Ann's game stands still for `ticks`; the others go on.
+    fn stall(l: &mut Lan, ticks: u32, keys: &[Input]) {
+        let ann = l.pilots.remove(0);
+        l.run(ticks, keys);
+        l.pilots.insert(0, ann);
+    }
+
+    #[test]
+    fn after_standing_still_shots_and_bricks_are_where_they_should_be() {
+        let mut l = Lan::new(1, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        let (x, y) = l.open();
+        l.put(a, x + 15, y);
+        l.put(b, x, y + 15);
+        l.set(|w| w.arena.weapons.brick_time = 1000);
+        l.run(50, &[]);
+        l.pilots[b].game.player_mut().ship.rotation = 0;
+        stall(&mut l, 200, &[FIRE]);
+        l.run(2, &[]);
+        let shots = |l: &Lan, i: usize| -> Vec<i64> {
+            let w = l.pilots[i].game.world.weapons.list.iter();
+            let mut y: Vec<i64> = w.map(|w| w.y / UNITS_PER_PIXEL).collect();
+            y.sort_unstable();
+            y
+        };
+        let (his, hers) = (shots(&l, b), shots(&l, a));
+        assert!(his.len() > 2 && his.len() == hers.len(), "{his:?} {hers:?}");
+        for (p, q) in his.iter().zip(&hers) {
+            assert!((p - q).abs() < 12, "{his:?} {hers:?}");
+        }
+        // Bricks laid while she stands still end with everybody's; new ones
+        // on the same place hold.
+        l.pilots[b].game.player_mut().ship.bricks = 2;
+        let brick = Input {
+            brick: true,
+            ..Input::NONE
+        };
+        stall(&mut l, 1, &[brick]);
+        stall(&mut l, 300, &[]);
+        l.run(690, &[]);
+        l.agree();
+        l.run(20, &[]);
+        assert!(l.pilots[a].game.world.map.bricks.is_empty());
+        l.tick(&[Input::NONE, brick]);
+        l.run(500, &[]);
+        assert!(!l.pilots[a].game.world.map.bricks.is_empty());
+        l.agree();
+    }
+
+    #[test]
+    fn nonsense_neither_harms_nor_floods_the_beacon() {
+        let mut l = Lan::new(0, 0, 0);
+        let a = l.join("Ann", 1);
+        l.run(50, &[]);
+        let s = *l.pilots[a].game.ship();
+        let (x, y) = (
+            (s.x / UNITS_PER_PIXEL) as i16,
+            (s.y / UNITS_PER_PIXEL) as i16,
+        );
+        for m in [
+            ToServer::Ride(Some(60_000)),
+            ToServer::DropRider(60_000),
+            ToServer::Picked { x: -1, y: 5 },
+        ] {
+            l.pilots[a].session.send(true, &m);
+            l.run(3, &[]);
+        }
+        for _ in 0..100 {
+            for x in [x, x.wrapping_add(5000)] {
+                let direction = 0;
+                l.pilots[a]
+                    .session
+                    .send(true, &ToServer::Brick { x, y, direction });
+            }
+            l.tick(&[]);
+        }
+        let host = l.host.0.borrow();
+        assert!(host.game.world.map.bricks.len() < 60);
+        // No stronger than his ship may be.
+        let w = &host.game.world;
+        let most = w.ships[0].weapons;
+        let bomb = sim::weapon::BombWeapon {
+            shrapnel_count: 31,
+            ..sim::weapon::BombWeapon::new(3, false, true, 200)
+        };
+        let k = w.allowed(l.id(a), sim::weapon::WeaponKind::Bomb(bomb));
+        let b = k.bomb().unwrap();
+        assert!(b.shrapnel_count <= most.shrapnel_max && b.emp == most.emp_bomb);
+        assert_eq!(b.remaining_bounces, most.bomb_bounce_count.into());
     }
 
     /// Trench Wars with its bots, a round won, and somebody coming late.

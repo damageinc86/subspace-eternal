@@ -38,6 +38,8 @@ pub struct Flying {
     pub ship: u8,
     pub freq: u16,
     pub spectating: bool,
+    /// Counts new ships taken, also of the same kind.
+    pub entries: u8,
 }
 
 /// A ship at a moment, as in SubSpace's position packets: whole pixels,
@@ -58,7 +60,7 @@ pub struct Position {
     pub energy: u16,
     pub bounty: u16,
     /// Repels, bursts, decoys, thors, bricks, rockets, portals: four bits
-    /// each, lowest first.
+    /// each, lowest first; then a bit for Super and one for Shields.
     pub items: u32,
 }
 
@@ -107,8 +109,8 @@ pub struct Green {
     pub x: i32,
     pub y: i32,
     pub prize: i8,
-    /// How long it stays, in ticks.
-    pub ticks: u32,
+    /// The server's clock when it goes.
+    pub until: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +200,8 @@ pub enum ToServer {
     Ride(Option<u16>),
     /// This player no longer rides on me.
     DropRider(u16),
+    /// `?scorereset`.
+    ScoreReset,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +263,8 @@ pub enum ToClient {
     Bricks {
         id: u16,
         freq: u16,
-        ticks: u32,
+        /// The server's clock when they go.
+        until: u32,
         tiles: Vec<(u16, u16)>,
     },
     Ride {
@@ -318,7 +323,10 @@ impl W {
         self.bytes(s.as_bytes())
     }
     fn flying(self, f: &Flying) -> Self {
-        self.u8(f.ship).u16(f.freq).u8(u8::from(f.spectating))
+        self.u8(f.ship)
+            .u16(f.freq)
+            .u8(u8::from(f.spectating))
+            .u8(f.entries)
     }
     fn position(self, p: &Position) -> Self {
         self.u32(p.time)
@@ -462,6 +470,7 @@ impl R<'_> {
             ship: self.u8()?,
             freq: self.u16()?,
             spectating: self.flag()?,
+            entries: self.u8()?,
         })
     }
     fn position(&mut self) -> Option<Position> {
@@ -640,6 +649,7 @@ impl ToServer {
             ToServer::Brick { x, y, direction } => W::new(9).i16(*x).i16(*y).u8(*direction),
             ToServer::Ride(c) => W::new(10).maybe(*c),
             ToServer::DropRider(id) => W::new(11).u16(*id),
+            ToServer::ScoreReset => W::new(12),
         }
         .0
     }
@@ -679,6 +689,7 @@ impl ToServer {
             },
             10 => ToServer::Ride(r.maybe()?),
             11 => ToServer::DropRider(r.u16()?),
+            12 => ToServer::ScoreReset,
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -726,19 +737,19 @@ impl ToClient {
             ToClient::Shot { id, shot } => W::new(8).u16(*id).shot(shot),
             ToClient::Killed { id, death } => W::new(9).u16(*id).death(death),
             ToClient::Greens(g) => {
-                W::new(10).list(g, |w, g| w.i32(g.x).i32(g.y).u8(g.prize as u8).u32(g.ticks))
+                W::new(10).list(g, |w, g| w.i32(g.x).i32(g.y).u8(g.prize as u8).u32(g.until))
             }
             ToClient::GreenGone { x, y } => W::new(11).i32(*x).i32(*y),
             ToClient::Doors(d) => W::new(12).u8(*d),
             ToClient::Bricks {
                 id,
                 freq,
-                ticks,
+                until,
                 tiles,
             } => W::new(13)
                 .u16(*id)
                 .u16(*freq)
-                .u32(*ticks)
+                .u32(*until)
                 .list(tiles, |w, t| w.u16(t.0).u16(t.1)),
             ToClient::Ride { id, carrier } => W::new(14).u16(*id).maybe(*carrier),
             ToClient::Flags(f) => W::new(15).list(f, W::flag),
@@ -805,7 +816,7 @@ impl ToClient {
                     x: r.i32()?,
                     y: r.i32()?,
                     prize: r.i8()?,
-                    ticks: r.u32()?,
+                    until: r.u32()?,
                 })
             })?),
             11 => ToClient::GreenGone {
@@ -816,7 +827,7 @@ impl ToClient {
             13 => ToClient::Bricks {
                 id: r.u16()?,
                 freq: r.u16()?,
-                ticks: r.u32()?,
+                until: r.u32()?,
                 tiles: r.list(|r| {
                     let x = r.u16().filter(|v| *v < 1024)?;
                     Some((x, r.u16().filter(|v| *v < 1024)?))
@@ -917,6 +928,7 @@ mod tests {
             ship: 7,
             freq: 8025,
             spectating: true,
+            entries: 3,
         }
     }
 
@@ -958,6 +970,7 @@ mod tests {
             ToServer::Ride(Some(7)),
             ToServer::Ride(None),
             ToServer::DropRider(3),
+            ToServer::ScoreReset,
         ]
     }
 
@@ -1008,7 +1021,7 @@ mod tests {
                     x: 1,
                     y: 2,
                     prize: -28,
-                    ticks: 100,
+                    until: 100,
                 };
                 3
             ]),
@@ -1017,7 +1030,7 @@ mod tests {
             ToClient::Bricks {
                 id: 1,
                 freq: 2,
-                ticks: 3,
+                until: 3,
                 tiles: vec![(4, 5), (1023, 0)],
             },
             ToClient::Ride {

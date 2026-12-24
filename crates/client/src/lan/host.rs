@@ -15,6 +15,7 @@ use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, Out, To};
 use sim::flaggame::FlagState;
 use sim::remote::Sent;
+use sim::UNITS_PER_PIXEL;
 
 struct Person {
     id: u16,
@@ -22,6 +23,8 @@ struct Person {
     host: bool,
     /// Whom he rides on, as far as he knows.
     rides: Option<u16>,
+    /// The arena's tick when he last laid a brick.
+    brick: Option<u32>,
 }
 
 struct Bot {
@@ -42,6 +45,8 @@ pub struct Host {
     out: Vec<Out>,
     /// Ticks between the bots' positions.
     wait: u32,
+    /// The server's clock at the last tick.
+    now: u32,
     // What everybody was told last.
     rides: Vec<Option<u16>>,
     points: Vec<i64>,
@@ -57,6 +62,7 @@ impl Host {
         let game = Game::host(zone)?;
         Ok(Host {
             wait: wire::position_wait(&game.cfg),
+            now: 0,
             game,
             people: Vec::new(),
             bots: Vec::new(),
@@ -167,7 +173,7 @@ impl Host {
                 } => self.all(ToClient::Bricks {
                     id: player,
                     freq: frequency,
-                    ticks,
+                    until: now.wrapping_add(ticks),
                     tiles: tiles.iter().map(|t| (t.0 as u16, t.1 as u16)).collect(),
                 }),
                 Sent::Warp {
@@ -210,8 +216,8 @@ impl Host {
             self.people[k].rides = carrier;
             // When his carrier or he himself died or left, he knows.
             let up = |id: u16| {
-                let p = &self.game.world.players[id as usize];
-                p.in_game && !p.is_dead() && !p.left
+                let p = self.game.world.players.get(id as usize);
+                p.is_some_and(|p| p.in_game && !p.is_dead() && !p.left)
             };
             if carrier.is_none() && !(up(id) && knows.is_some_and(up)) {
                 continue;
@@ -263,7 +269,7 @@ impl Host {
                 y: y as i32,
             });
         }
-        for m in greens(&new, tick) {
+        for m in greens(&new, tick, self.now) {
             self.all(m);
         }
         self.greens = now;
@@ -362,12 +368,12 @@ impl Host {
 }
 
 /// Greens as messages, not too many in one.
-fn greens(list: &[Known], tick: u32) -> Vec<ToClient> {
+fn greens(list: &[Known], tick: u32, now: u32) -> Vec<ToClient> {
     let green = |&(x, y, prize, goes): &Known| net::msg::Green {
         x: x as i32,
         y: y as i32,
         prize: prize.clamp(-128, 127) as i8,
-        ticks: goes.wrapping_sub(tick),
+        until: goes.wrapping_sub(tick).wrapping_add(now),
     };
     list.chunks(MOST)
         .map(|c| ToClient::Greens(c.iter().map(green).collect()))
@@ -395,6 +401,7 @@ impl Arena for Host {
             name: name.to_owned(),
             host,
             rides: None,
+            brick: None,
         });
         (id, flying)
     }
@@ -427,7 +434,7 @@ impl Arena for Host {
         }
         all.extend(self.doors.map(ToClient::Doors));
         let w = &self.game.world;
-        all.extend(greens(&self.greens, w.tick));
+        all.extend(greens(&self.greens, w.tick, self.now));
         // Bricks laid together go together.
         for bricks in (w.map.bricks)
             .chunk_by(|a, b| (a.frequency, a.remaining_ticks) == (b.frequency, b.remaining_ticks))
@@ -436,7 +443,7 @@ impl Arena for Host {
                 // Laid before his time: nobody's.
                 id: u16::MAX,
                 freq: bricks[0].frequency,
-                ticks: bricks[0].remaining_ticks,
+                until: self.now.wrapping_add(bricks[0].remaining_ticks),
                 tiles: bricks.iter().map(|b| (b.x as u16, b.y as u16)).collect(),
             });
         }
@@ -472,15 +479,25 @@ impl Arena for Host {
                 if !w.allows_ship(wire::kind(f.ship)) {
                     return false;
                 }
-                w.outside(|w| w.set_remote(id, wire::kind(f.ship), f.freq, f.spectating));
+                w.outside(|w| {
+                    w.set_remote(id, wire::kind(f.ship), f.freq, f.spectating, f.entries)
+                });
             }
             ToServer::Shot(shot) => {
-                let Some(s) = wire::sim_shot(id, shot) else {
+                let Some(mut s) = wire::sim_shot(id, shot) else {
                     return false;
                 };
-                w.outside(|w| w.fire_remote(&s, wire::age(now, shot.time)));
-                let mine = wire::is_mine(shot);
-                self.say(To::Others(id), mine, ToClient::Shot { id, shot: *shot });
+                s.kind = w.allowed(id, s.kind);
+                let mut shot = *shot;
+                shot.weapon = wire::weapon(&s.kind).unwrap_or(shot.weapon);
+                if let Some(age) = wire::shot_age(now, &shot) {
+                    w.outside(|w| w.fire_remote(&s, age));
+                }
+                self.say(
+                    To::Others(id),
+                    wire::is_mine(&shot),
+                    ToClient::Shot { id, shot },
+                );
             }
             ToServer::Died(d) => {
                 if w.players[id as usize].is_dead() {
@@ -501,8 +518,18 @@ impl Arena for Host {
                 }
             }
             ToServer::Brick { x, y, direction } => {
+                // One at a time, and where his ship is.
+                let p = &w.players[id as usize];
+                let near = |a: i16, b: i64| (i64::from(a) - b / UNITS_PER_PIXEL).abs() < 1000;
                 let map = 0..1024 * 16;
-                if up && map.contains(x) && map.contains(y) {
+                let there = map.contains(x) && map.contains(y);
+                let delay = w.ships[p.kind.index()].weapons.bomb_fire_delay as u32;
+                let tick = w.tick;
+                let me = self.people.iter_mut().find(|p| p.id == id);
+                let Some(me) = me else { return false };
+                let again = (me.brick).is_some_and(|t| tick.wrapping_sub(t) < delay / 2);
+                if up && there && !again && near(*x, p.ship.x) && near(*y, p.ship.y) {
+                    me.brick = Some(tick);
                     w.outside(|w| w.brick_for(id, (*x).into(), (*y).into(), *direction));
                 }
             }
@@ -521,6 +548,7 @@ impl Arena for Host {
                     w.outside(|w| w.drop_rider(*rider));
                 }
             }
+            ToServer::ScoreReset => w.players[id as usize].points = 0,
             ToServer::Chat { kind, to, text } => self.bots_hear(id, *kind, *to, text),
             ToServer::Hello { .. } | ToServer::SyncAsk(_) => {}
         }
@@ -528,6 +556,7 @@ impl Arena for Host {
     }
 
     fn tick(&mut self, now: u32) {
+        self.now = now;
         let people: Vec<u16> = self.people.iter().map(|p| p.id).collect();
         self.game.host_tick(&people);
         self.tell_bots();

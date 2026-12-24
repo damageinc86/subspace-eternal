@@ -70,6 +70,9 @@ pub struct Player {
     /// Flown on another computer (LAN play), and the rest of his slide to
     /// where he really is (`crate::remote`). None: flown here.
     pub remote: Option<crate::remote::Slide>,
+    /// Counts new ships taken (also of the same kind) and team changes, so
+    /// that other computers notice every one.
+    pub entries: u8,
 }
 
 impl Player {
@@ -97,6 +100,7 @@ impl Player {
             sniper_safe_ticks: 0,
             sniper_safe_expired: false,
             remote: None,
+            entries: 0,
         }
     }
 
@@ -108,6 +112,7 @@ impl Player {
     /// Change ship: the new ship appears at a start position on the next
     /// tick, with its starting values.
     pub fn change_ship(&mut self, kind: ShipKind) {
+        self.entries = self.entries.wrapping_add(1);
         self.kind = kind;
         self.in_game = false;
         self.enter_delay = 0;

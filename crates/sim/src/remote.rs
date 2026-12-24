@@ -14,7 +14,7 @@ use crate::flaggame::FlagState;
 use crate::map::Brick;
 use crate::settings::ShipKind;
 use crate::ship::ENERGY_UNITS;
-use crate::weapon::{WeaponKind, Weapons};
+use crate::weapon::{BombWeapon, WeaponKind, Weapons};
 use crate::world::{Event, World};
 use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
@@ -152,6 +152,9 @@ pub struct Items {
     pub bricks: u8,
     pub rockets: u8,
     pub portals: u8,
+    /// Running now.
+    pub super_power: bool,
+    pub shields: bool,
 }
 
 impl World {
@@ -173,10 +176,18 @@ impl World {
         id
     }
 
-    /// He changed ship or team, or started or stopped watching.
-    pub fn set_remote(&mut self, id: u16, kind: ShipKind, frequency: u16, spectating: bool) {
+    /// He changed ship or team, or started or stopped watching. `entries`:
+    /// his [`Player::entries`](crate::player::Player::entries).
+    pub fn set_remote(
+        &mut self,
+        id: u16,
+        kind: ShipKind,
+        frequency: u16,
+        spectating: bool,
+        entries: u8,
+    ) {
         let p = self.players[id as usize];
-        if p.kind != kind {
+        if p.kind != kind || p.entries != entries {
             self.change_ship(id, kind);
         }
         if p.spectating != spectating {
@@ -190,6 +201,7 @@ impl World {
             p.frequency = frequency;
             p.ship.frequency = frequency;
         }
+        self.players[id as usize].entries = entries;
     }
 
     /// Position `s` arrived, `age` ticks old.
@@ -222,6 +234,8 @@ impl World {
         ship.bricks = s.items.bricks;
         ship.rockets = s.items.rockets;
         ship.portals = s.items.portals;
+        ship.super_ticks = s.items.super_power.into();
+        ship.shield_ticks = s.items.shields.into();
         for _ in 0..age {
             ship.integrate(&settings, &self.arena, &self.map);
         }
@@ -242,6 +256,33 @@ impl World {
         if s.flash {
             p.flash();
         }
+    }
+
+    /// `kind` as strong as player `id`'s ship can fire it at most.
+    pub fn allowed(&self, id: u16, mut kind: WeaponKind) -> WeaponKind {
+        let s = &self.ships[self.players[id as usize].kind.index()].weapons;
+        let f = &self.arena.flags;
+        let guns =
+            (s.max_guns.max(s.initial_guns).max(1) - 1 + u8::from(f.flagger_gun_upgrade)).min(3);
+        let bombs =
+            (s.max_bombs.max(s.initial_bombs).max(1) - 1 + u8::from(f.flagger_bomb_upgrade)).min(3);
+        match &mut kind {
+            WeaponKind::Bullet(b) | WeaponKind::BouncingBullet(b) => b.level = b.level.min(guns),
+            WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) => {
+                b.level = b.level.min(bombs);
+                b.shrapnel_count = b.shrapnel_count.min(s.shrapnel_max);
+                b.remaining_bounces = b.remaining_bounces.min(s.bomb_bounce_count.into());
+                b.emp &= s.emp_bomb;
+            }
+            WeaponKind::Thor(b) => {
+                *b = BombWeapon {
+                    rng_seed: b.rng_seed,
+                    ..BombWeapon::new(0, false, false, 0)
+                }
+            }
+            _ => {}
+        }
+        kind
     }
 
     /// Remote player `shot.player` fired, `age` ticks ago: the shot appears
@@ -370,14 +411,14 @@ impl World {
     /// The host laid bricks.
     pub fn add_bricks(&mut self, frequency: u16, ticks: u32, tiles: &[(i64, i64)]) {
         for &(x, y) in tiles {
-            if self.map.brick_at(x, y).is_none() {
-                self.map.bricks.push(Brick {
-                    x,
-                    y,
-                    frequency,
-                    remaining_ticks: ticks,
-                });
-            }
+            // One still there has just run out for the host.
+            self.map.bricks.retain(|b| (b.x, b.y) != (x, y));
+            self.map.bricks.push(Brick {
+                x,
+                y,
+                frequency,
+                remaining_ticks: ticks,
+            });
         }
     }
 
@@ -609,7 +650,7 @@ mod tests {
     fn riding_goes_by_the_hosts_word() {
         let mut w = two(Role::Host);
         assert!(!w.may_ride(1, 0), "another team");
-        w.set_remote(1, ShipKind::Javelin, 0, false);
+        w.set_remote(1, ShipKind::Javelin, 0, false, 0);
         w.move_remote(1, &there(8200, 8500), 0);
         for s in &mut w.ships {
             s.weapons.turret_limit = 1;
@@ -781,7 +822,7 @@ mod tests {
     #[test]
     fn changes_ship_team_and_watches() {
         let mut w = world(at(8000, 8000));
-        w.set_remote(1, ShipKind::Shark, 7, false);
+        w.set_remote(1, ShipKind::Shark, 7, false, 0);
         w.step(&[]);
         let p = w.players[1];
         assert_eq!(
@@ -790,10 +831,10 @@ mod tests {
         );
         w.move_remote(1, &at(100, 100), 0);
         assert!(w.players[1].in_game);
-        w.set_remote(1, ShipKind::Shark, 8025, true);
+        w.set_remote(1, ShipKind::Shark, 8025, true, 0);
         w.move_remote(1, &at(200, 100), 0);
         assert!(!w.players[1].in_game && w.players[1].spectating);
-        w.set_remote(1, ShipKind::Shark, 1, false);
+        w.set_remote(1, ShipKind::Shark, 1, false, 0);
         assert_eq!(w.players[1].frequency, 1);
         // Leaving frees the place, and the next one there is our own kind.
         w.remove_player(1);
