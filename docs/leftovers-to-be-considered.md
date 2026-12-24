@@ -86,10 +86,6 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q21. Your team's flags on the radar.** In Continuum their dots flash between
-  red and orange (`colors.bm2` row 26; nullspace `Game.cpp`). Ours are a steady
-  gold. Replicate? (Asked 2026-12-24.)
-
 ## C. Continuum behaviour to look up, then ask
 
 Look these up in the reference folder first, then ask in the exact wording
@@ -207,6 +203,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q21. Your team's flags on the radar** (2026-12-24): yes, they flash red and
+  orange. Built.
 - **Q20. Target bounty on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
   "Target bounty on the radar".
 - **Q19. Flaggers on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,

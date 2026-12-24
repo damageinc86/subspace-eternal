@@ -515,6 +515,7 @@ pub fn draw_greens(
 
 /// `colors.bm2` rows, each cycling with the tick (nullspace `Colors.h`).
 const RADAR_PRIZE: u32 = 23;
+const RADAR_TEAM_FLAG: u32 = 26;
 const RADAR_ENEMY_FLAG: u32 = 31;
 const RADAR_ENEMY_TARGET: u32 = 33;
 const RADAR_ENEMY: u32 = 34;
@@ -632,15 +633,13 @@ pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
         }
         marks.push(mark);
     }
-    // Your team's flags on the map (C nullspace: only those).
+    // Your team's flags on the map, flashing red and orange (C nullspace:
+    // only those).
     for f in &game.world.flag_game.flags {
         if let sim::flaggame::FlagState::OnMap { x, y, owner } = *f {
             if owner == Some(me.frequency) && me.flagging_delay == 0 {
-                marks.push((
-                    (x * 16 + 8, y * 16 + 8),
-                    Color::from_rgba(230, 200, 40, 255),
-                    2.0,
-                ));
+                let at = (x * 16 + 8, y * 16 + 8);
+                marks.push((at, row(RADAR_TEAM_FLAG), 2.0));
             }
         }
     }
@@ -996,6 +995,32 @@ mod tests {
         assert_eq!(dots(&g), all[..2]);
         g.world.players[rider as usize].ship.status |= stealth;
         assert_eq!(dots(&g), all[..1]);
+    }
+
+    #[test]
+    fn our_teams_flags_flash_red_and_orange() {
+        use sim::flaggame::FlagState;
+        let art = crate::art::Art::load(&[]);
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        g.world.greens.list.clear();
+        g.player_mut().flagging_delay = 0;
+        let flag = |x, owner| FlagState::OnMap { x, y: 5, owner };
+        g.world
+            .set_flags(vec![flag(1, Some(0)), flag(2, Some(1)), flag(3, None)]);
+        let mut seen = Vec::new();
+        for t in 0..128 {
+            g.tick = t;
+            let marks = super::radar_marks(&g, &art, 20);
+            assert_eq!(marks.len(), 1, "only our own");
+            let c = <[u8; 4]>::from(marks[0].1);
+            if seen.last() != Some(&c) {
+                seen.push(c);
+            }
+        }
+        const RED: [u8; 4] = [206, 8, 8, 255];
+        const ORANGE: [u8; 4] = [255, 165, 66, 255];
+        assert_eq!(seen[..4], [RED, ORANGE, RED, ORANGE]);
+        assert_eq!(seen.len(), 9, "about seven colours a second");
     }
 
     #[test]
