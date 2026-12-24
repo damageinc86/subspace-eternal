@@ -67,6 +67,9 @@ pub struct Player {
     /// Consecutive safe-zone ticks, local Sniper rules only.
     pub sniper_safe_ticks: u32,
     pub sniper_safe_expired: bool,
+    /// Flown on another computer (LAN play), and the rest of his slide to
+    /// where he really is (`crate::remote`). None: flown here.
+    pub remote: Option<crate::remote::Slide>,
 }
 
 impl Player {
@@ -93,6 +96,7 @@ impl Player {
             spectating: false,
             sniper_safe_ticks: 0,
             sniper_safe_expired: false,
+            remote: None,
         }
     }
 
@@ -176,6 +180,11 @@ impl Player {
         }
         if self.in_game {
             self.ship.integrate(settings, arena, map);
+            if let Some(slide) = &mut self.remote {
+                let (x, y) = slide.step();
+                self.ship.x += x;
+                self.ship.y += y;
+            }
         }
     }
 
@@ -192,7 +201,7 @@ impl Player {
         tick: u32,
         player_count: u32,
     ) -> bool {
-        if self.left {
+        if self.left || self.remote.is_some() {
             return false;
         }
         let delay = arena.enter_delay;

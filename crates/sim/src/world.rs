@@ -244,7 +244,7 @@ impl World {
         let count = self.player_count();
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            if !p.in_game || p.is_dead() || p.left {
+            if !p.in_game || p.is_dead() || p.left || p.remote.is_some() {
                 continue;
             }
             let s = self.settings_of(i);
@@ -542,7 +542,11 @@ impl World {
             let s = self.settings_of(i);
             self.players[i].move_tick(&s, &self.arena, &self.map);
             let p = &self.players[i];
-            if p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
+            if p.remote.is_none()
+                && p.in_game
+                && !p.is_dead()
+                && p.ship.in_wormhole(&self.map)
+            {
                 let (tx, ty) = spawn_tile(
                     &self.arena,
                     &self.map,
@@ -581,6 +585,9 @@ impl World {
         );
         for Repelled { player, vx, vy } in repelled {
             let p = &mut self.players[player as usize];
+            if p.remote.is_some() {
+                continue;
+            }
             p.ship.vx = vx;
             p.ship.vy = vy;
             p.ship.repel_effect_ticks = self.arena.weapons.repel_time as u32;
@@ -693,7 +700,7 @@ impl World {
         let collectors: Vec<Collector> = self
             .players
             .iter()
-            .filter(|p| p.in_game && !p.is_dead())
+            .filter(|p| p.in_game && !p.is_dead() && p.remote.is_none())
             .map(|p| Collector {
                 id: p.id,
                 x: p.ship.x,
@@ -787,6 +794,10 @@ impl World {
                     player: id,
                     region: r,
                 });
+                // Another computer's ship is warped there.
+                if self.players[i].remote.is_some() {
+                    continue;
+                }
                 let Some(aw) = elvl.regions[r as usize].autowarp.clone() else {
                     continue;
                 };
@@ -1571,7 +1582,7 @@ impl World {
             return;
         }
         let p = &mut self.players[i];
-        if !p.in_game || p.is_dead() || p.ship.energy == 0 {
+        if p.remote.is_some() || !p.in_game || p.is_dead() || p.ship.energy == 0 {
             return;
         }
         let s = self.ships[p.kind.index()];
