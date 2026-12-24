@@ -219,8 +219,8 @@ ever mentioned as a possibility, not asked for.
 
 ## Building, checking and delivering
 
-- **A branch for LAN:** start from `main` and call it **`lan-play`**. That
-  name is already in both `if:` lines of `.github/workflows/ci.yml`; test
+- **The branch for LAN** is **`LAN-functionality-test`** (owner's name for it,
+  2026-12-23). It is in both `if:` lines of `.github/workflows/ci.yml`; test
   zips are made only for `main` and the branches named there. Any other name
   must be added to both lines first, or he gets no download.
 - **Delivering a test build:** push, wait for CI (about ten minutes), then
