@@ -1820,3 +1820,6 @@ Then your team's decoys on the radar (yes): they are brown.
 Then the rest of the radar: bombs and mines flash grey, explosions leave a red
 flash, the portal is a circling white pixel (yes to all). The radar keeps SVS's
 zoom in every zone (his decision).
+
+The owner tested the LAN beacon on two computers: it "worked great"; both could be
+killed and the kill gave points. He couldn't deploy bot sets as the host: L17.
