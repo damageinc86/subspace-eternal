@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 3;
+pub const PROTOCOL: u16 = 4;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -153,6 +153,33 @@ pub struct Round {
     pub winner: Option<u16>,
 }
 
+/// One of the beacon's bots (`bots::lineup::LineupBot`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bot {
+    pub name: String,
+    pub ship: u8,
+    /// `None`: the beacon chooses.
+    pub freq: Option<u16>,
+    pub skill: String,
+    pub behaviour: String,
+    /// Called back by the host.
+    pub held: bool,
+    /// In play: its player id and team.
+    pub plays: Option<(u16, u16)>,
+}
+
+/// The beacon's bots and how they come in (`bots::lineup::Lineup`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bots {
+    pub teams: String,
+    /// Pilots to keep in the arena; 0: off.
+    pub keep: u8,
+    /// Seconds between two bots; 0: all at once.
+    pub every: u8,
+    pub deploy: bool,
+    pub bots: Vec<Bot>,
+}
+
 /// What a game mode says to everybody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
@@ -211,6 +238,11 @@ pub enum ToServer {
     DropRider(u16),
     /// `?scorereset`.
     ScoreReset,
+    /// From the host: how he wants the bots. `order` counts these.
+    Bots {
+        order: u32,
+        bots: Bots,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +263,8 @@ pub enum ToClient {
         flying: Flying,
         /// He was already here when you came in.
         already: bool,
+        /// Nobody's computer flies him. A bot told of again has a new name.
+        bot: bool,
     },
     Left {
         id: u16,
@@ -295,6 +329,13 @@ pub enum ToClient {
     },
     Round(Round),
     Says(Said),
+    /// To the host: the bots as they are, after his order number `order`.
+    Bots {
+        order: u32,
+        bots: Bots,
+        /// Why his wish can't be met right now.
+        note: String,
+    },
 }
 
 struct W(Vec<u8>);
@@ -421,6 +462,16 @@ impl W {
             .u32(r.between)
             .maybe(r.countdown)
             .maybe(r.winner)
+    }
+    fn bots(self, b: &Bots) -> Self {
+        let w = self.text(cut(&b.teams, MAX_NAME)).u8(b.keep).u8(b.every);
+        w.u8(u8::from(b.deploy)).list(&b.bots, |w, b| {
+            let w = w.text(cut(&b.name, MAX_NAME)).u8(b.ship).maybe(b.freq);
+            let w = w.text(cut(&b.skill, MAX_NAME));
+            let w = w.text(cut(&b.behaviour, MAX_NAME)).u8(u8::from(b.held));
+            w.maybe(b.plays.map(|p| p.0))
+                .u16(b.plays.map_or(0, |p| p.1))
+        })
     }
     fn said(self, s: &Said) -> Self {
         match s {
@@ -606,6 +657,28 @@ impl R<'_> {
             winner: self.maybe()?,
         })
     }
+    fn bots(&mut self) -> Option<Bots> {
+        Some(Bots {
+            teams: self.text(MAX_NAME)?,
+            keep: self.u8()?,
+            every: self.u8()?,
+            deploy: self.flag()?,
+            bots: self.list(|r| {
+                let mut b = Bot {
+                    name: r.text(MAX_NAME)?,
+                    ship: r.u8()?,
+                    freq: r.maybe()?,
+                    skill: r.text(MAX_NAME)?,
+                    behaviour: r.text(MAX_NAME)?,
+                    held: r.flag()?,
+                    plays: None,
+                };
+                let (id, freq) = (r.maybe()?, r.u16()?);
+                b.plays = id.map(|id| (id, freq));
+                Some(b)
+            })?,
+        })
+    }
     fn said(&mut self) -> Option<Said> {
         Some(match self.u8()? {
             0 => Said::Message {
@@ -659,6 +732,7 @@ impl ToServer {
             ToServer::Ride(c) => W::new(10).maybe(*c),
             ToServer::DropRider(id) => W::new(11).u16(*id),
             ToServer::ScoreReset => W::new(12),
+            ToServer::Bots { order, bots } => W::new(13).u32(*order).bots(bots),
         }
         .0
     }
@@ -699,6 +773,10 @@ impl ToServer {
             10 => ToServer::Ride(r.maybe()?),
             11 => ToServer::DropRider(r.u16()?),
             12 => ToServer::ScoreReset,
+            13 => ToServer::Bots {
+                order: r.u32()?,
+                bots: r.bots()?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -733,11 +811,13 @@ impl ToClient {
                 name,
                 flying,
                 already,
+                bot,
             } => W::new(2)
                 .u16(*id)
                 .text(name)
                 .flying(flying)
-                .u8(u8::from(*already)),
+                .u8(u8::from(*already))
+                .u8(u8::from(*bot)),
             ToClient::Left { id } => W::new(3).u16(*id),
             ToClient::Position { id, at } => W::new(4).u16(*id).position(at),
             ToClient::Flying { id, flying } => W::new(5).u16(*id).flying(flying),
@@ -778,6 +858,9 @@ impl ToClient {
             }
             ToClient::Round(r) => W::new(19).round(r),
             ToClient::Says(s) => W::new(20).said(s),
+            ToClient::Bots { order, bots, note } => {
+                W::new(21).u32(*order).bots(bots).text(cut(note, MAX_TEXT))
+            }
         }
         .0
     }
@@ -798,6 +881,7 @@ impl ToClient {
                 name: r.text(MAX_NAME)?,
                 flying: r.flying()?,
                 already: r.flag()?,
+                bot: r.flag()?,
             },
             3 => ToClient::Left { id: r.u16()? },
             4 => ToClient::Position {
@@ -873,6 +957,11 @@ impl ToClient {
             },
             19 => ToClient::Round(r.round()?),
             20 => ToClient::Says(r.said()?),
+            21 => ToClient::Bots {
+                order: r.u32()?,
+                bots: r.bots()?,
+                note: r.text(MAX_TEXT)?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -927,6 +1016,32 @@ mod tests {
                 bounces: 2,
                 seed: -99,
             },
+        }
+    }
+
+    fn bots() -> Bots {
+        let bot = Bot {
+            name: "Anvil".into(),
+            ship: 2,
+            freq: Some(1),
+            skill: "Hard".into(),
+            behaviour: "Base Spider".into(),
+            held: true,
+            plays: Some((5, 1)),
+        };
+        Bots {
+            teams: "even".into(),
+            keep: 8,
+            every: 3,
+            deploy: true,
+            bots: vec![
+                Bot {
+                    freq: None,
+                    plays: None,
+                    ..bot.clone()
+                },
+                bot,
+            ],
         }
     }
 
@@ -990,6 +1105,10 @@ mod tests {
             ToServer::Ride(None),
             ToServer::DropRider(3),
             ToServer::ScoreReset,
+            ToServer::Bots {
+                order: 8,
+                bots: bots(),
+            },
         ]
     }
 
@@ -1008,6 +1127,7 @@ mod tests {
                 name: "Ann".into(),
                 flying: flying(),
                 already: false,
+                bot: true,
             },
             ToClient::Left { id: 9 },
             ToClient::Position {
@@ -1119,6 +1239,11 @@ mod tests {
             ToClient::Says(Said::Countdown(10)),
             ToClient::Says(Said::RoundWon { team: 1 }),
             ToClient::Says(Said::RoundStarted),
+            ToClient::Bots {
+                order: 9,
+                bots: bots(),
+                note: "Only 3 bots.".into(),
+            },
         ]
     }
 
@@ -1154,7 +1279,7 @@ mod tests {
             let n = r.below(60) as usize;
             let mut b: Vec<u8> = (0..n).map(|_| r.below(256) as u8).collect();
             if let Some(k) = b.first_mut() {
-                *k %= 22;
+                *k %= 23;
             }
             let _ = ToServer::decode(&b);
             let _ = ToClient::decode(&b);

@@ -848,9 +848,11 @@ async fn main() {
         if !bar_open {
             pads.add_to(&options, &pad_pressed, &mut actions);
         }
-        // Zone admins see Settings > Zone Admin while in a zone.
+        // Zone admins see Settings > Zone Admin while in a zone; in a LAN
+        // beacon its host does, for the bots.
+        settings.only_bots = game.lan;
         settings.admin_visible = matches!(screen, Screen::Playing)
-            && !game.lan
+            && (!game.lan || lan.session.as_ref().is_some_and(|s| s.welcome.host))
             && game.permissions.may_see_zone_admin("You", true);
         if sound_pack.open {
             if matches!(screen, Screen::Hangar(_)) {
@@ -1947,7 +1949,7 @@ async fn main() {
         for command in std::mem::take(&mut chat.local_commands) {
             freeze_log::event(format_args!("command {command}"));
             if let Some(s) = &lan.session {
-                if let Some(answer) = commands::in_lan(&command, &s.lag_text()) {
+                if let Some(answer) = commands::in_lan(&command, &s.lag_text(), s.welcome.host) {
                     chat.add(chat::Kind::Arena, "", &answer);
                     continue;
                 }

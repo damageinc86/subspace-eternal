@@ -6,9 +6,11 @@
 //! [`Host::tick`] compares the arena with what everybody was told last and
 //! tells the difference.
 
+use super::orders;
 use super::wire::{self, Teller};
 use crate::game::Game;
 use bots::brain::Reply;
+use bots::lineup::Lineup;
 use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
 use modes::turf::View;
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
@@ -55,6 +57,11 @@ pub struct Host {
     flags: Vec<FlagState>,
     doors: Option<u8>,
     round: Option<View>,
+    /// To the host: the bots, and a note about them.
+    lineup: Option<(Lineup, Option<String>)>,
+    /// His last order.
+    order: u32,
+    log: Vec<String>,
 }
 
 impl Host {
@@ -74,6 +81,9 @@ impl Host {
             flags: Vec::new(),
             doors: None,
             round: None,
+            lineup: None,
+            order: 0,
+            log: Vec::new(),
         })
     }
 
@@ -101,7 +111,7 @@ impl Host {
             .filter(|p| !p.left && p.remote.is_none())
             .map(|p| (p.id, game.player_name(p.id), wire::flying(p)))
             .collect();
-        let same = |b: &Bot| now.iter().any(|n| n.0 == b.id && n.1 == b.name);
+        let same = |b: &Bot| now.iter().any(|n| n.0 == b.id);
         let mut gone = Vec::new();
         self.bots.retain(|b| {
             let stays = same(b);
@@ -115,7 +125,16 @@ impl Host {
         }
         for (id, name, flying) in now {
             match self.bots.iter_mut().find(|b| b.id == id) {
-                Some(b) if b.flying == flying => {}
+                Some(b) if b.flying == flying && b.name == name => {}
+                // Renamed, or another one came in his place this very tick.
+                Some(b) if b.name != name => {
+                    b.name.clone_from(&name);
+                    b.flying = flying;
+                    b.at = None;
+                    b.teller.again();
+                    self.tell_bot(id, name, flying);
+                    self.all(ToClient::Flying { id, flying });
+                }
                 Some(b) => {
                     b.flying = flying;
                     b.at = None;
@@ -130,15 +149,38 @@ impl Host {
                         teller: Teller::default(),
                         at: None,
                     });
-                    self.all(ToClient::Entered {
-                        id,
-                        name,
-                        flying,
-                        already: true,
-                    });
+                    self.tell_bot(id, name, flying);
                 }
             }
         }
+    }
+
+    fn tell_bot(&mut self, id: u16, name: String, flying: Flying) {
+        self.all(ToClient::Entered {
+            id,
+            name,
+            flying,
+            already: true,
+            bot: true,
+        });
+    }
+
+    /// The host sees the bots as they are, for his Zone Admin.
+    fn tell_lineup(&mut self) {
+        let Some(host) = self.people.iter().find(|p| p.host).map(|p| p.id) else {
+            return;
+        };
+        let bots = &self.game.bots;
+        if (self.lineup.as_ref()).is_some_and(|(l, n)| *l == bots.lineup && *n == bots.note) {
+            return;
+        }
+        let m = ToClient::Bots {
+            order: self.order,
+            bots: orders::message(&bots.lineup, Some),
+            note: bots.note.clone().unwrap_or_default(),
+        };
+        self.lineup = Some((bots.lineup.clone(), bots.note.clone()));
+        self.say(To::One(host), true, m);
     }
 
     /// Shots and deaths of bots, bricks, and where the mode wants people.
@@ -399,6 +441,9 @@ impl Arena for Host {
         self.scores[id as usize] = Score::default();
         if host {
             self.game.bots.owner = name.to_owned();
+            // He hasn't seen the bots yet, and counts his orders anew.
+            self.lineup = None;
+            self.order = 0;
         }
         self.people.push(Person {
             id,
@@ -431,6 +476,7 @@ impl Arena for Host {
                 name: b.name.clone(),
                 flying: b.flying,
                 already: true,
+                bot: true,
             });
             if let Some(at) = b.at {
                 all.push(ToClient::Position { id: b.id, at });
@@ -553,6 +599,31 @@ impl Arena for Host {
                     w.outside(|w| w.drop_rider(*rider));
                 }
             }
+            ToServer::Bots { order, bots } => {
+                let host = self.people.iter().any(|p| p.id == id && p.host);
+                let wants = orders::lineup(bots, Some);
+                let (Some(wants), true) = (wants, host) else {
+                    self.log
+                        .push(format!("player {id}: order for bots refused"));
+                    return false;
+                };
+                let had = &mut self.game.bots.lineup;
+                let new = orders::merge(had, wants);
+                let brief = |l: &Lineup| {
+                    let held = l.bots.iter().filter(|b| b.held).count();
+                    (l.bots.len(), held, l.deploy_all, l.dispersal)
+                };
+                if brief(had) != brief(&new) {
+                    let (n, held, deploy, how) = brief(&new);
+                    self.log.push(format!(
+                        "the host's bots: {n}, {held} called back, deploy {deploy}, {how:?}"
+                    ));
+                }
+                *had = new;
+                // Always answered, so that he knows it arrived.
+                self.order = *order;
+                self.lineup = None;
+            }
             ToServer::ScoreReset => w.players[id as usize].set_score(Score::default()),
             ToServer::Chat { kind, to, text } => self.bots_hear(id, *kind, *to, text),
             ToServer::Hello { .. } | ToServer::SyncAsk(_) => {}
@@ -571,6 +642,11 @@ impl Arena for Host {
         self.tell_greens();
         self.tell_flags_and_mode();
         self.tell_bot_chat();
+        self.tell_lineup();
+    }
+
+    fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
     }
 
     fn take_out(&mut self) -> Vec<Out> {

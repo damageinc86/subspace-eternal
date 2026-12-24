@@ -4,9 +4,9 @@ For the owner: about twenty minutes, two Windows computers on one network.
 
 **New in this build:** everything that happens in SVS and Trench Wars when you
 play alone now happens between computers: hits and deaths, greens, doors,
-bricks, mines, riding on teammates, flags, the Trench Wars rounds, and its
-bots. **Not yet:** your own crates, Base Duel, several arenas, Zone Admin, and
-moving players with too much lag to spectator.
+bricks, mines, riding on teammates, flags, the Trench Wars rounds, and bots,
+also the host's own bot sets. **Not yet:** your own crates, Base Duel, several
+arenas, Arena settings, and moving players with too much lag to spectator.
 
 ## Get ready
 
@@ -52,6 +52,15 @@ You are on different teams.
 10. If you can, let the second computer leave and come back in the middle of a
     round. The clock, flags and scores should be right at once.
 11. Type `?lag` on both computers and note what it says.
+
+## Bots, as the host
+
+12. In a beacon you deployed: Esc, **Options**, **Settings**, then **Zone Admin** at
+    the bottom of the list. Under **Bot settings** choose a kind of bot, for
+    example **Zero bot solo**.
+13. Choose a set with `<` and `>`, click **[Load]**, then **[Deploy]**. The bots
+    should come in on both screens. Try **[Recall]**, and renaming a bot.
+14. SVS takes six players and bots on a team; more wait until there is room.
 
 ## If the second computer can't get in
 

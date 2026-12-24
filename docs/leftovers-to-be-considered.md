@@ -201,11 +201,9 @@ that it still happens before fixing it.
   reads 0 ms: each computer only knows its own delay. Comes with the lag
   limits (LAN play's stage 5).
 
-- **L17.** The host of a LAN beacon can't deploy bot sets (or use anything else in
-  Zone Admin, or `?bot`) while in it: `main.rs` hides Zone Admin when `game.lan`, and
-  `commands::in_lan` refuses the commands. Only bots that come with the zone play
-  (Trench Wars' sixteen). The owner missed it in his test (2026-12-24); asked
-  whether to build it before own crates (stage 3).
+- **L17.** In a LAN beacon the host can't change Arena settings (team spawns) or
+  use `?set` and the other admin commands yet, nor save his bots with the zone
+  (Ctrl+S). Bots themselves: built 2026-12-24.
 
 ## Settled
 

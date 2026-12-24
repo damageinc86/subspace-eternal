@@ -1,9 +1,11 @@
 //! Being in somebody's LAN beacon: our ship is told to the server, everybody
 //! else's ships are moved in our own [`Game`] by what the server passes on.
 
+use super::orders;
 use super::wire::{self, kind, Teller};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
+use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
 use net::msg::{cut, ChatKind, Flying, ToClient, ToServer, MAX_TEXT};
@@ -59,6 +61,7 @@ struct Other {
     /// His id on the server, and in our own world.
     server: u16,
     here: u16,
+    bot: bool,
     /// When his newest position or his death was (the server's clock).
     at: Option<u32>,
 }
@@ -75,6 +78,12 @@ pub struct Session {
     rides: Option<u16>,
     /// Our score, as the server knows it.
     score: Score,
+    /// The host's: the beacon's bots as it told them (or as we ordered
+    /// them); what differs in the game was changed there. `None`: not told
+    /// yet.
+    lineup: Option<Lineup>,
+    /// Orders for bots sent so far.
+    orders: u32,
     /// Came before we could read the server's clock.
     waiting: Vec<ToClient>,
     next_sync: u32,
@@ -96,6 +105,8 @@ impl Session {
             teller: Teller::default(),
             rides: None,
             score: Score::default(),
+            lineup: None,
+            orders: 0,
             waiting: Vec::new(),
             next_sync: now,
             asked: 0,
@@ -197,8 +208,14 @@ impl Session {
                 name,
                 flying: f,
                 already,
+                bot,
             } => {
-                if id == self.welcome.id || self.here(id).is_some() {
+                if id == self.welcome.id {
+                    return;
+                }
+                if let Some(here) = self.here(id) {
+                    game.names.retain(|(i, _)| *i != here);
+                    game.names.push((here, name));
                     return;
                 }
                 let here = game.world.add_remote(kind(f.ship), f.freq);
@@ -209,23 +226,27 @@ impl Session {
                 self.others.push(Other {
                     server: id,
                     here,
+                    bot,
                     at: None,
                 });
                 crate::freeze_log::event(format_args!(
                     "lan: player {id} \"{name}\" {} flying {f:?}",
                     if already { "was here," } else { "entered," }
                 ));
-                if !already {
+                if !already && !bot {
                     chat.add(Kind::Arena, "", &format!("{name} entered arena"));
                 }
             }
             ToClient::Left { id } => {
-                let Some(here) = self.here(id) else { return };
-                chat.add(
-                    Kind::Arena,
-                    "",
-                    &format!("{} left arena", game.player_name(here)),
-                );
+                let Some(o) = self.others.iter().find(|o| o.server == id) else {
+                    return;
+                };
+                let here = o.here;
+                // Bots come and go quietly, as when playing alone.
+                if !o.bot {
+                    let text = format!("{} left arena", game.player_name(here));
+                    chat.add(Kind::Arena, "", &text);
+                }
                 game.world.outside(|w| w.remove_player(here));
                 game.names.retain(|(i, _)| *i != here);
                 self.others.retain(|o| o.server != id);
@@ -355,6 +376,21 @@ impl Session {
             }
             ToClient::Round(r) => game.mode.show(&wire::view(&r)),
             ToClient::Says(s) => game.mode_out.push(wire::mode_out(s)),
+            ToClient::Bots { order, bots, note } => {
+                // Told before our last order arrived, or while we have a
+                // new one: the answer to that comes.
+                let edited = (self.lineup.as_ref()).is_some_and(|l| *l != game.bots.lineup);
+                if !self.welcome.host || order != self.orders || edited {
+                    return;
+                }
+                let Some(l) = orders::lineup(&bots, |id| self.here(id)) else {
+                    crate::freeze_log::event("ERROR lan: bots that make no sense");
+                    return;
+                };
+                game.bots.note = Some(note).filter(|n| !n.is_empty());
+                game.bots.lineup = l.clone();
+                self.lineup = Some(l);
+            }
             ToClient::Chat { kind, from, text } => {
                 let sender = self
                     .here(from)
@@ -391,6 +427,7 @@ impl Session {
         }
         self.tell_done(game, now);
         self.tell_ride(game);
+        self.tell_bots(game);
         // `?scorereset`: only that brings it back to nothing here.
         if game.player().score() == Score::default() && self.score != Score::default() {
             self.score = Score::default();
@@ -456,6 +493,23 @@ impl Session {
                 Done::Bricks { .. } | Done::Warp { .. } | Done::ToStart { .. } => {}
             }
         }
+    }
+
+    /// The host changed the bots (Zone Admin, `?bot`).
+    fn tell_bots(&mut self, game: &Game) {
+        let wants = &game.bots.lineup;
+        if self.lineup.as_ref().is_none_or(|l| l == wants) {
+            return;
+        }
+        let bots = orders::message(wants, |here| self.server_id(here, game));
+        self.lineup = Some(wants.clone());
+        self.orders = self.orders.wrapping_add(1);
+        let order = self.orders;
+        crate::freeze_log::event(format_args!(
+            "lan: order {order} for bots: {} listed",
+            bots.bots.len()
+        ));
+        self.send(true, &ToServer::Bots { order, bots });
     }
 
     fn tell_ride(&mut self, game: &Game) {
@@ -566,6 +620,8 @@ mod tests {
         now: u32,
     }
 
+    const SECRET: u128 = 99;
+
     impl Lan {
         fn new(delay: u32, loss: u32, jitter: u32) -> Lan {
             Lan::zone("svs", delay, loss, jitter)
@@ -578,7 +634,7 @@ mod tests {
             host.game.world.seed_source = Some(sim::greens::SeedSource::new(7, every));
             let host = Shared(Rc::new(RefCell::new(host)));
             let net = Net::new(7, delay, loss, jitter);
-            let config = crate::lan::config(zone, 0).unwrap();
+            let config = crate::lan::config(zone, SECRET).unwrap();
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
                 net,
@@ -590,13 +646,21 @@ mod tests {
         }
 
         fn join(&mut self, name: &str, clock: u32) -> usize {
+            self.enter(name, clock, 0)
+        }
+
+        fn join_as_host(&mut self, name: &str) -> usize {
+            self.enter(name, 3, SECRET)
+        }
+
+        fn enter(&mut self, name: &str, clock: u32, host_secret: u128) -> usize {
             let mut link = self.net.connect();
             let hello = ToServer::Hello {
                 protocol: PROTOCOL,
                 version: "x".into(),
                 who: Who::Guest(name.into()),
                 ship: 0,
-                host_secret: 0,
+                host_secret,
             };
             link.send(true, hello.encode());
             let welcome = loop {
@@ -1151,6 +1215,107 @@ mod tests {
         let b = k.bomb().unwrap();
         assert!(b.shrapnel_count <= most.shrapnel_max && b.emp == most.emp_bomb);
         assert_eq!(b.remaining_bounces, most.bomb_bounce_count.into());
+    }
+
+    fn deploys_bots(delay: u32, loss: u32, jitter: u32) {
+        use bots::lineup::State;
+        use bots::set::Freq;
+        let mut l = Lan::new(delay, loss, jitter);
+        let (h, g) = (l.join_as_host("Dave"), l.join("Guest", 8));
+        assert!(l.pilots[h].session.welcome.host && !l.pilots[g].session.welcome.host);
+        // SVS takes six a team; room for all sixteen here.
+        l.set(|w| w.arena.flags.max_per_team = 0);
+        let wait = 3 * delay + 120;
+        l.run(wait, &[]);
+        let (sets, _) = crate::bot_files::library_in(std::path::Path::new("nowhere"));
+        let set = sets.iter().find(|s| s.name == "TW base (16)").unwrap();
+        let count = |l: &Lan, i: usize| {
+            let w = &l.pilots[i].game.world;
+            w.players.iter().filter(|p| !p.left).count()
+        };
+        let lineup = |l: &mut Lan, f: &dyn Fn(&mut Lineup)| f(&mut l.pilots[h].game.bots.lineup);
+        let quiet = |l: &Lan| {
+            // Bots come and go without a word.
+            let said = l.pilots[g].chat.messages.iter();
+            assert_eq!(said.filter(|m| m.kind == Kind::Arena).count(), 0);
+        };
+
+        // As Zone Admin does: a set loaded, then deployed.
+        lineup(&mut l, &|x| x.add_set(set));
+        l.run(wait, &[]);
+        assert_eq!(count(&l, g), 2, "loaded, not deployed");
+        lineup(&mut l, &|x| x.deploy_all = true);
+        // They come one every 3 s; meanwhile he goes on editing.
+        l.run(300, &[]);
+        lineup(&mut l, &|x| x.bots[0].spec.name = "Zed".into());
+        l.run(5_000, &[]);
+        assert_eq!((count(&l, h), count(&l, g)), (18, 18));
+        let names = |l: &Lan, i: usize| -> Vec<String> {
+            let g = &l.pilots[i].game;
+            let mut v: Vec<String> = (g.world.players.iter().filter(|p| !p.left))
+                .map(|p| g.player_name(p.id))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&l, h), names(&l, g));
+        assert!(names(&l, g).contains(&"Zed".to_owned()));
+        let playing = l.pilots[h].game.bots.lineup.in_play();
+        assert_eq!(playing, 16, "his Zone Admin shows them in play");
+        quiet(&l);
+
+        // Renamed and moved to another team; one called back; one deleted.
+        lineup(&mut l, &|x| {
+            x.bots[0].spec.name = "Yan".into();
+            x.bots[1].spec.freq = Freq::Fixed(7);
+            x.bots[2].held = true;
+            x.bots.remove(3);
+        });
+        l.run(wait + 700, &[]);
+        assert_eq!((count(&l, h), count(&l, g)), (16, 16));
+        assert!(names(&l, g).contains(&"Yan".to_owned()));
+        let bots = &l.pilots[h].game.bots.lineup.bots;
+        assert_eq!((bots.len(), bots[2].state), (15, State::Waiting));
+        let State::InPlay { id, freq: 7, .. } = bots[1].state else {
+            panic!("{:?}", bots[1]);
+        };
+        assert_eq!(l.pilots[h].game.world.players[id as usize].frequency, 7);
+        quiet(&l);
+
+        // Nobody else can.
+        l.pilots[g].game.bots.lineup.add_set(set);
+        l.run(wait, &[]);
+        let m = ToServer::Bots {
+            order: 1,
+            bots: Default::default(),
+        };
+        l.pilots[g].session.send(true, &m);
+        l.run(wait, &[]);
+        assert_eq!(count(&l, h), 16);
+        assert_eq!(l.host.0.borrow().game.bots.lineup.bots.len(), 15);
+
+        // He leaves and comes back: the bots stayed, and he has them again.
+        l.pilots.remove(h).session.leave();
+        l.run(wait, &[]);
+        let h = l.join_as_host("Dave");
+        l.run(wait, &[]);
+        assert_eq!(l.pilots[h].game.bots.lineup.in_play(), 14);
+        l.pilots[h].game.bots.lineup.bots.clear();
+        l.run(wait, &[]);
+        for p in &l.pilots {
+            let here = p.game.world.players.iter().filter(|p| !p.left);
+            assert_eq!(here.count(), 2, "all sent away");
+        }
+    }
+
+    #[test]
+    fn the_host_deploys_bots() {
+        deploys_bots(0, 0, 0);
+    }
+
+    #[test]
+    fn the_host_deploys_bots_over_a_bad_connection() {
+        deploys_bots(8, 5, 4);
     }
 
     /// Trench Wars with its bots, a round won, and somebody coming late.

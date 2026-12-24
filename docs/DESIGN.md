@@ -2661,6 +2661,13 @@ Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
   give everybody the same greens only while all count the same players and
   ticks. **The host judges who touched a flag** from the ships it sees. Two
   players who take one green at the same moment both get it, as in Continuum.
+- **The host runs the beacon's bots from his own Zone Admin** (owner,
+  2026-12-24), and with `?bot`: everything but Arena settings, while all keep
+  playing. Only the host: he who joins his own beacon from Local VS. His game holds
+  a copy of the beacon's line-up and sends it back when he changed it
+  (`lan::orders`); the beacon keeps what each bot is doing. Bots come and go without
+  a chat line, as when playing alone. Saving them with the zone isn't possible in a
+  beacon yet; Save as set is.
 - Mines, bricks and deaths can't get lost on the way; other shots can, as in
   Continuum.
 - **Joining gives an exact copy** of the folders and files the host built the

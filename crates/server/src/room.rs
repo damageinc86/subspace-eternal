@@ -222,6 +222,7 @@ impl Room {
                 name: p.name.clone(),
                 flying: p.flying,
                 already: true,
+                bot: false,
             };
             new.link.send(true, there.encode());
             // Where he was last: a ship standing still in a safe zone
@@ -235,6 +236,7 @@ impl Room {
                 name: name.clone(),
                 flying,
                 already: false,
+                bot: false,
             };
             p.link.send(true, came.encode());
         }
@@ -370,6 +372,7 @@ impl Room {
             | ToServer::Brick { .. }
             | ToServer::Ride(_)
             | ToServer::ScoreReset
+            | ToServer::Bots { .. }
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
             }

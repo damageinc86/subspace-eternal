@@ -303,6 +303,9 @@ impl Game {
 
     /// Save the bot lineup and admins into the zone's crate file.
     pub fn save_lineup(&mut self) -> Result<(), String> {
+        if self.lan {
+            return Err("A LAN beacon can't keep its bots yet. Use Save as set.".into());
+        }
         if self.zone_arenas.is_some() {
             return Err("Saving bots isn't available for zones of several arenas yet.".into());
         }
@@ -502,7 +505,11 @@ impl Game {
             eprintln!("perf tick={tick} bot_manage_begin");
         }
         tick_stage(1, tick);
-        self.bots.manage(&mut self.world, people);
+        // In a beacon we only watch its bots.
+        let member = self.world.role == sim::remote::Role::Member;
+        if !member {
+            self.bots.manage(&mut self.world, people);
+        }
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
         }
@@ -521,7 +528,7 @@ impl Game {
                 }
             }));
         self.bots
-            .set_warzone(matches!(self.mode_info.kind, modes::ModeKind::Warzone));
+            .set_warzone(!member && matches!(self.mode_info.kind, modes::ModeKind::Warzone));
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }

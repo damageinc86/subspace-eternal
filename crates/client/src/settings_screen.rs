@@ -449,6 +449,8 @@ pub struct SettingsScreen {
     pub bar_step: Option<bool>,
     /// Show the Zone Admin section (a zone admin, in a zone).
     pub admin_visible: bool,
+    /// Leave Arena settings out (a LAN beacon's can't be changed yet).
+    pub only_bots: bool,
     /// The Zone Admin line chosen in its folding list (`None`: the Zone
     /// Admin line itself).
     admin_line: Option<Page>,
@@ -552,6 +554,7 @@ impl Default for SettingsScreen {
             from_bar: false,
             bar_step: None,
             admin_visible: false,
+            only_bots: false,
             admin_line: None,
             admin_folded: false,
             bots_folded: false,
@@ -640,7 +643,9 @@ impl SettingsScreen {
     /// The Zone Admin page to show: the chosen line's (the Zone Admin
     /// line itself shows General settings).
     pub fn admin_page(&self) -> Page {
-        self.admin_line.unwrap_or(Page::General)
+        (self.admin_line)
+            .filter(|p| !(self.only_bots && *p == Page::Arena))
+            .unwrap_or(Page::General)
     }
 
     /// Choose the Zone Admin line `line` (developer option, tests).
@@ -661,7 +666,12 @@ impl SettingsScreen {
         for (i, s) in self.sections().iter().enumerate() {
             v.push(SideLine::Section(i));
             if *s == Section::ZoneAdmin && !self.admin_folded {
-                v.extend([Page::General, Page::Arena, Page::BotSettings].map(SideLine::Admin));
+                v.extend(
+                    [Page::General, Page::Arena, Page::BotSettings]
+                        .into_iter()
+                        .filter(|p| !(self.only_bots && *p == Page::Arena))
+                        .map(SideLine::Admin),
+                );
                 if !self.bots_folded {
                     v.extend(
                         Page::ALL

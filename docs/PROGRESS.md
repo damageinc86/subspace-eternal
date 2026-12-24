@@ -1823,3 +1823,15 @@ zoom in every zone (his decision).
 
 The owner tested the LAN beacon on two computers: it "worked great"; both could be
 killed and the kill gave points. He couldn't deploy bot sets as the host: L17.
+
+## 2026-12-24 — The host's bots in a LAN beacon
+
+He said yes to building this before own crates. Zone Admin (without Arena settings)
+and `?bot` work for the host of a beacon: `lan/orders.rs`, protocol 4. Tested with a
+host who edits while the bots come in, renames, moves, calls back and deletes them,
+leaves and returns, also over a bad connection; a guest's orders are refused. In two
+real copies, ten bots came in on both screens (SVS takes six a team).
+
+Developer option: `SSR_LAN_JOIN` with `SSR_LAN_DEPLOY` joins as the host.
+
+Next: stage 3 (own crates and the exact copy of the host's files).

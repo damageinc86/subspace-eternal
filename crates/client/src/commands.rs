@@ -307,11 +307,14 @@ fn number(line: &str) -> Option<u32> {
 
 /// In a LAN game, the answer to a command that works differently there:
 /// `?lag` tells real numbers, and what would change the arena on this
-/// computer only is off. None: as in a local game.
-pub fn in_lan(line: &str, lag: &str) -> Option<String> {
+/// computer only is off; the beacon's host has `?bot`. None: as in a
+/// local game.
+pub fn in_lan(line: &str, lag: &str, host: bool) -> Option<String> {
     let w = word(line);
     match (w.as_str(), kind(line)) {
         ("?ping" | "?lag" | "?packetloss", _) => Some(lag.to_owned()),
+        ("?bot", _) if host => None,
+        ("?bot", _) => Some("Only the host of this beacon can use ?bot.".into()),
         (_, Some(Admin | Test)) => Some(format!("{w} isn't available in LAN games yet.")),
         _ => None,
     }
@@ -777,11 +780,14 @@ mod tests {
 
     #[test]
     fn lan_games_show_real_lag_and_keep_the_arena() {
-        assert_eq!(in_lan("?lag", "PING 3").as_deref(), Some("PING 3"));
-        for c in ["?set Bomb:BombSpeed:9", "?bot add", "?prize 5"] {
-            let a = in_lan(c, "").unwrap();
+        assert_eq!(in_lan("?lag", "PING 3", false).as_deref(), Some("PING 3"));
+        assert_eq!(in_lan("?bot add", "", true), None);
+        let no = in_lan("?bot add", "", false).unwrap();
+        assert!(no.contains("Only the host"));
+        for c in ["?set Bomb:BombSpeed:9", "?prize 5"] {
+            let a = in_lan(c, "", true).unwrap();
             assert!(a.contains("isn't available in LAN games yet."), "{a}");
         }
-        assert_eq!(in_lan("?lines=5", ""), None);
+        assert_eq!(in_lan("?lines=5", "", false), None);
     }
 }

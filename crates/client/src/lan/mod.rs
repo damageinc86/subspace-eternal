@@ -7,6 +7,7 @@
 
 pub mod dialog;
 pub mod host;
+mod orders;
 pub mod profile;
 pub mod session;
 mod wire;
@@ -194,7 +195,9 @@ impl Lan {
             _ => self.dialog.take(),
         };
         let to = read_address(&var("SSR_LAN_JOIN")?).ok()?;
-        self.go(Then::Join(to, None, false, ship))
+        // With SSR_LAN_DEPLOY it is our own beacon: we are its host.
+        let own = !self.beacons.is_empty();
+        self.go(Then::Join(to, None, own, ship))
     }
 
     /// This computer's clock, in hundredths of a second.
