@@ -1810,3 +1810,5 @@ its old number.
 
 Then flaggers on the radar (yes too): red enemies and bigger dots, as nullspace
 and zero draw them. Asked: Q20 (target bounty).
+
+Then the target bounty (yes): `?target` now changes the radar, and starts at 20.

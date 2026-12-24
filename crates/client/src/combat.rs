@@ -516,6 +516,8 @@ pub fn draw_greens(
 /// `colors.bm2` rows, each cycling with the tick (nullspace `Colors.h`).
 const RADAR_PRIZE: u32 = 23;
 const RADAR_ENEMY_FLAG: u32 = 31;
+const RADAR_ENEMY_TARGET: u32 = 33;
+const RADAR_ENEMY: u32 = 34;
 
 /// A dot on the radar: where (world pixels), its colour, and how many
 /// pixels wide and high.
@@ -530,10 +532,17 @@ pub fn dot_size(flags: u16) -> f32 {
     }
 }
 
-/// Whether a ship on team `team` carrying `flags` shows as an enemy flagger
-/// (`Flag:FlaggerOnRadar`): only enemies change colour.
-fn red_flagger(game: &Game, team: u16, flags: u16) -> bool {
-    flags > 0 && team != game.player().frequency && game.world.arena.flags.flagger_on_radar
+/// The colour row of an enemy's dot (nullspace `Radar::GetIndicator`): red
+/// with flags where `Flag:FlaggerOnRadar` is on, else a lighter blue from
+/// bounty `target` (`?target`) up.
+fn enemy_row(game: &Game, enemy: &sim::player::Player, target: u32) -> u32 {
+    if enemy.ship.flags > 0 && game.world.arena.flags.flagger_on_radar {
+        RADAR_ENEMY_FLAG
+    } else if u32::from(enemy.ship.bounty) >= target {
+        RADAR_ENEMY_TARGET
+    } else {
+        RADAR_ENEMY
+    }
 }
 
 /// Other ships the radar shows: (player id, pixel position, same team).
@@ -580,15 +589,16 @@ pub fn ship_drawn(game: &Game, id: u16) -> bool {
 }
 
 /// Everything on the radar but our own ship: greens, bombs and mines we may
-/// see, decoys, our team's flags, other ships, our portal.
-pub fn radar_marks(game: &Game, art: &Art) -> Vec<Mark> {
+/// see, decoys, our team's flags, other ships, our portal. `target`: the
+/// bounty from which an enemy stands out (`?target`).
+pub fn radar_marks(game: &Game, art: &Art, target: u32) -> Vec<Mark> {
     let colours = &art.effect(Effect::Colors).image;
     let width = colours.width.max(1) as u64;
     let row = |row| {
         let c = colours.get((game.tick % width) as u32, row);
         Color::from_rgba(c[0], c[1], c[2], 255)
     };
-    let (colour, flagger) = (row(RADAR_PRIZE), row(RADAR_ENEMY_FLAG));
+    let colour = row(RADAR_PRIZE);
     let mut marks: Vec<Mark> = game
         .world
         .greens
@@ -614,12 +624,10 @@ pub fn radar_marks(game: &Game, art: &Art) -> Vec<Mark> {
         let mut mark = ((w.x / 1000, w.y / 1000), colour, 2.0);
         // An enemy's decoy looks just like his ship.
         if let WeaponKind::Decoy { .. } = w.kind {
-            let flags = (game.world.players.get(w.owner as usize)).map_or(0, |p| p.ship.flags);
-            if w.frequency != me.frequency {
-                mark.2 = dot_size(flags);
-                if red_flagger(game, w.frequency, flags) {
-                    mark.1 = flagger;
-                }
+            let owner = game.world.players.get(w.owner as usize);
+            if let Some(p) = owner.filter(|_| w.frequency != me.frequency) {
+                mark.1 = row(enemy_row(game, p, target));
+                mark.2 = dot_size(p.ship.flags);
             }
         }
         marks.push(mark);
@@ -636,16 +644,13 @@ pub fn radar_marks(game: &Game, art: &Art) -> Vec<Mark> {
             }
         }
     }
-    // Other ships: your team yellow, enemies blue (as decoys show).
-    // Enemies with flags red, where the arena says so.
+    // Other ships: your team yellow, enemies by flags and bounty.
     for (id, at, team) in ship_marks(game) {
         let p = &game.world.players[id as usize];
-        let c = if red_flagger(game, p.frequency, p.ship.flags) {
-            flagger
-        } else if team {
+        let c = if team {
             Color::from_rgba(255, 255, 57, 255)
         } else {
-            Color::from_rgba(82, 82, 214, 255)
+            row(enemy_row(game, p, target))
         };
         marks.push((at, c, dot_size(p.ship.flags)));
     }
@@ -970,7 +975,7 @@ mod tests {
         }
         // (tile, red, size) of each dot.
         let dots = |g: &crate::game::Game| -> Vec<(i64, bool, f32)> {
-            let marks = super::radar_marks(g, &art);
+            let marks = super::radar_marks(g, &art, 20);
             let red = |c: macroquad::prelude::Color| c.r > 0.9 && c.g < 0.5;
             marks.iter().map(|m| (m.0 .0 / 16, red(m.1), m.2)).collect()
         };
@@ -991,6 +996,37 @@ mod tests {
         assert_eq!(dots(&g), all[..2]);
         g.world.players[rider as usize].ship.status |= stealth;
         assert_eq!(dots(&g), all[..1]);
+    }
+
+    #[test]
+    fn enemies_worth_the_target_bounty_are_a_lighter_blue() {
+        use sim::settings::ShipKind;
+        let art = crate::art::Art::load(&[]);
+        let mut g = crate::game::Game::new(sim::map::TileMap::empty());
+        let mate = g.world.add_player(ShipKind::Warbird, 0);
+        let enemy = g.world.add_player(ShipKind::Javelin, 1);
+        g.run_tick(sim::ship::Input::NONE);
+        g.world.greens.list.clear();
+        g.world.arena.flags.flagger_on_radar = true;
+        let colours = |g: &crate::game::Game, target| -> Vec<[u8; 3]> {
+            let marks = super::radar_marks(g, &art, target);
+            let rgb = |c: macroquad::prelude::Color| <[u8; 4]>::from(c);
+            (marks.iter().map(|m| rgb(m.1)))
+                .map(|c| [c[0], c[1], c[2]])
+                .collect()
+        };
+        const YELLOW: [u8; 3] = [255, 255, 57];
+        const BLUE: [u8; 3] = [82, 82, 214];
+        const LIGHT: [u8; 3] = [165, 165, 255];
+        g.world.players[mate as usize].ship.bounty = 500;
+        for (bounty, target, colour) in [(19, 20, BLUE), (20, 20, LIGHT), (20, 50, BLUE)] {
+            g.world.players[enemy as usize].ship.bounty = bounty;
+            assert_eq!(colours(&g, target), [YELLOW, colour], "{bounty} {target}");
+        }
+        // Flags count for more.
+        g.world.players[enemy as usize].ship.bounty = 90;
+        g.world.players[enemy as usize].ship.flags = 1;
+        assert_eq!(colours(&g, 20)[1], [255, 57, 74]);
     }
 
     #[test]

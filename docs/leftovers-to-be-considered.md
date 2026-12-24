@@ -86,10 +86,9 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
   `main` by way of the LAN hand-off. May they be closed? (2026-12-22,
   widened 2026-12-23)
 
-- **Q20. Target bounty on the radar.** Enemies whose bounty is at least your
-  `?target` (20 to begin with) are a lighter blue on Continuum's radar
-  (`colors.bm2` row 33; nullspace `Radar.cpp`). Our `?target` keeps the number but
-  nothing shows. Replicate? (Asked 2026-12-24.)
+- **Q21. Your team's flags on the radar.** In Continuum their dots flash between
+  red and orange (`colors.bm2` row 26; nullspace `Game.cpp`). Ours are a steady
+  gold. Replicate? (Asked 2026-12-24.)
 
 ## C. Continuum behaviour to look up, then ask
 
@@ -208,6 +207,8 @@ that it still happens before fixing it.
 
 ## Settled
 
+- **Q20. Target bounty on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
+  "Target bounty on the radar".
 - **Q19. Flaggers on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
   "Flaggers on the radar".
 - **Q17. Bounty for kills** and **Q18. wins and losses** (2026-12-24): yes, both

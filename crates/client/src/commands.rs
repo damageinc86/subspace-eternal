@@ -248,7 +248,7 @@ impl Place {
 }
 
 /// Choices made with commands this session.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Session {
     pub kill_messages: bool,
     pub away: Option<String>,
@@ -256,8 +256,25 @@ pub struct Session {
     pub leave: Place,
     pub no_pub_chat: bool,
     pub obscene: bool,
+    /// Enemies with this bounty or more stand out on the radar.
     pub target: u32,
     pub log: Option<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            kill_messages: false,
+            away: None,
+            enter: Place::default(),
+            leave: Place::default(),
+            no_pub_chat: false,
+            obscene: false,
+            // As nullspace.
+            target: 20,
+            log: None,
+        }
+    }
 }
 
 /// What the caller must do after a command.
