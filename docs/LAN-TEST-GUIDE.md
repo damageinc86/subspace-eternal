@@ -55,7 +55,7 @@ You are on different teams.
 
 ## Bots, as the host
 
-12. In a beacon you deployed: Esc, **Options**, **Settings**, then **Zone Admin** at
+12. In a beacon you deployed: Esc, **Options**, then **Zone Admin** at
     the bottom of the list. Under **Bot settings** choose a kind of bot, for
     example **Zero bot solo**.
 13. Choose a set with `<` and `>`, click **[Load]**, then **[Deploy]**. The bots
