@@ -25,6 +25,7 @@ pub mod set;
 pub mod skill;
 pub mod steer;
 pub mod tree;
+pub mod trial;
 pub mod warzone;
 pub mod warzone_aim;
 pub mod warzone_captain;

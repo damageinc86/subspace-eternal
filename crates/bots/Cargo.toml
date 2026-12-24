@@ -7,3 +7,8 @@ repository.workspace = true
 
 [dependencies]
 sim = { path = "../sim" }
+
+# Bot matches without the game, measured (docs/WARZONE-MATCH-TESTER.md).
+[[example]]
+name = "warzone_match"
+test = true

@@ -293,6 +293,11 @@ impl Runner {
         }
     }
 
+    /// The Warzone teams' plans, for the match tester.
+    pub fn warzone(&self) -> Option<&crate::warzone_live::Live> {
+        self.warzone.as_ref()
+    }
+
     /// Broadcast confirmed simulation events to the bot's own frequency.
     pub fn warzone_events(&mut self, world: &World) {
         use sim::world::Event;

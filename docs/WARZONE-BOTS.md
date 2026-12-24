@@ -117,6 +117,11 @@ Known weak spots:
   up would be smarter.
 - **Portals** mostly serve to escape. Coming home by portal to a raided base
   works in tests but was not seen in the matches measured.
+- **A match that went to sleep.** One match in 28 on `egfl` (30 minutes, start
+  81): 17 flags picked up where 30-70 are usual, a quarter of all time spent
+  going for flags, attackers seldom past the entrance. The same start came out
+  normal six times after that; the cause was not found. If it shows again,
+  play with `--plans --lulls`.
 - **A wait at the enemy's mouth** of some 15 s was seen once in six matches of
   step 5; the cause was not found.
 
@@ -152,11 +157,9 @@ All in `crates/bots/src/`:
   owner's, not in our own matches.
 - **Measure before and after**, on the same starts, and try a new idea on one
   team only. Two matches are not enough to tell a small gain from luck.
+- **The match tester** plays and measures bot matches, and tries an idea on
+  one team only: `docs/WARZONE-MATCH-TESTER.md`.
 - **Not in the repository:** the owner's maps (`redstar.lvl` with his regions,
-  `egfl.lvl`), the two strategy guides, and the program that played and
-  measured the matches. Ask him for the maps; the program would have to be
-  written again. It ran the 16-bot set with `testdata/modern/redstar-sscb.conf`
-  (on `egfl` with 10 flags and `FlagDropDelay` 17000, as in his round). Give
-  the world a green seed: without it there are no greens.
+  `egfl.lvl`) and the two strategy guides. Ask him for them.
 - The bots must stay above what they are now: his standing wish is that the
   base behaviours are built on, not taken apart.
