@@ -74,7 +74,7 @@ struct Other {
 }
 
 /// So long after coming in our game checks the whole record.
-const CHECK: u32 = 1000;
+const CHECK: u32 = 300;
 /// Longest whole record taken from a host.
 const MOST_WHOLE: usize = 96 << 20;
 
@@ -98,6 +98,9 @@ pub struct Session {
     check_at: Option<u32>,
     checks: bool,
     asked_whole: Option<(Known, u32)>,
+    /// Our copy for the host: being read, and how far it is sent.
+    reading: Option<std::thread::JoinHandle<Option<Vec<u8>>>>,
+    gift: Option<(Vec<u8>, usize)>,
     /// With what we knew when we asked.
     pub whole: Option<(Vec<u8>, Known)>,
     link: Box<dyn Link>,
@@ -144,6 +147,8 @@ impl Session {
             checks: false,
             asked_whole: None,
             whole: None,
+            reading: None,
+            gift: None,
             wanted: None,
             records: Vec::new(),
             warps: 0,
@@ -191,6 +196,7 @@ impl Session {
         for m in say.into_iter().flatten() {
             self.send(true, &m);
         }
+        self.give_copy();
         let since = *self.check_at.get_or_insert(now.wrapping_add(CHECK));
         if !self.checks && now.wrapping_sub(since) as i32 >= 0 {
             self.checks = true;
@@ -206,6 +212,80 @@ impl Session {
             self.coming.clear();
             self.send(true, &ToServer::Whole);
         }
+    }
+
+    /// Our copy goes to the host: read on a thread of its own, and sent no
+    /// faster than it leaves.
+    fn give_copy(&mut self) {
+        if let Some(f) = self.witness.as_mut().and_then(|w| w.give.take()) {
+            self.reading = std::thread::Builder::new().spawn(move || f.read()).ok();
+        }
+        if self.reading.as_ref().is_some_and(|t| t.is_finished()) {
+            let read = self.reading.take().and_then(|t| t.join().ok()).flatten();
+            if read.is_none() {
+                crate::freeze_log::event("ERROR lan: our copy of the record can't be read");
+            }
+            self.gift = read.map(|all| (all, 0));
+        }
+        for _ in 0..2 {
+            if self.link.queued() > 4 * net::msg::PIECE {
+                return;
+            }
+            let Some((all, at)) = &mut self.gift else {
+                return;
+            };
+            let to = all.len().min(*at + net::msg::PIECE);
+            let (last, data) = (to == all.len(), all[*at..to].to_vec());
+            *at = to;
+            if last {
+                self.gift = None;
+            }
+            self.send(true, &ToServer::Gift { last, data });
+        }
+    }
+
+    /// `?givecopy`: what to say.
+    pub fn offer_copy(&mut self) -> &'static str {
+        match self.witness.as_mut().is_some_and(|w| w.offer_copy()) {
+            true => "Your copy is offered to the host.",
+            false => {
+                "You have no copy with more in it than this host has, or it is offered already."
+            }
+        }
+    }
+
+    /// Before we go: the beacon writes down all we did up to now, we sign
+    /// it, and our copy has it (owner, 2026-12-25). It takes a moment, and
+    /// never longer than `most`.
+    pub fn finish(&mut self, most: std::time::Duration) {
+        if self.witness.as_ref().is_none_or(|w| !w.watches()) {
+            return;
+        }
+        self.send(true, &ToServer::Leaving);
+        let until = std::time::Instant::now() + most;
+        while std::time::Instant::now() < until {
+            let Some(e) = self.link.poll() else {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            };
+            let LinkEvent::Message(m) = e else { return };
+            let Some(m) = ToClient::decode(&m) else {
+                continue;
+            };
+            if self.hear_last(&m) {
+                return;
+            }
+        }
+        crate::freeze_log::event("lan: left before the last page was signed");
+    }
+
+    /// Whether that was the beacon's goodbye.
+    fn hear_last(&mut self, m: &ToClient) -> bool {
+        let answers = self.witness.as_mut().map(|w| w.hear_now(m));
+        for a in answers.into_iter().flatten() {
+            self.send(true, &a);
+        }
+        *m == ToClient::Goodbye
     }
 
     /// The connection, to go to another arena with.
@@ -317,6 +397,7 @@ impl Session {
             | ToClient::Vouched { .. }
             | ToClient::Notes(_)
             | ToClient::Give
+            | ToClient::Goodbye
             | ToClient::Piece { .. } => {}
             ToClient::Whole { last, data } => {
                 if self.asked_whole.is_none() {
@@ -1024,6 +1105,12 @@ mod tests {
                     "zone",
                     "arena",
                     &self.place,
+                    crate::lan::copies::About {
+                        zone: "Zone".into(),
+                        host: "Dave".into(),
+                        group: format!("{:?}", self.place),
+                        own: host_secret != 0,
+                    },
                 )),
                 host: "Dave".into(),
             };
@@ -1431,6 +1518,14 @@ mod tests {
             win(&mut l);
         }
         settle(&mut l);
+        // Ann's computer goes off here; the others play on for a moment, so
+        // that her copy lacks the end Bob knows.
+        let mut ann = l.pilots.remove(a);
+        ann.session.witness.as_mut().unwrap().forget();
+        drop(ann);
+        l.run(4000, &[]);
+        let (d, b) = (d, b - 1);
+        die(&mut l, d, b);
         let view = l.book.view();
         let (kills, matches) = (of(&view, "Ann").stats.kills(), view.matches.len());
         assert_eq!((kills.0, matches), (3, 3));
@@ -1457,7 +1552,9 @@ mod tests {
             "{:?}",
             l.pilots[a].lines
         );
-        let offers = l.book.offers();
+        // (Dave's own game has a copy too.)
+        let mut offers = l.book.offers();
+        offers.retain(|o| o.from == "Ann");
         assert_eq!(offers.len(), 1);
         assert_eq!(
             (offers[0].offer.matches, &offers[0].offer.host[..]),
@@ -1469,7 +1566,7 @@ mod tests {
                 .filter(|m| m.text.contains("[Put back records]"))
                 .count()
         };
-        assert_eq!(told(&l), 1);
+        assert_eq!(told(&l), 2);
         // Not before he says so.
         assert!(!l.book.waits());
         l.book.want_back(offers[0].place, &offers[0].from);
@@ -1479,7 +1576,7 @@ mod tests {
         assert!(l.book.waits() && l.book.offers().is_empty());
 
         let mut l = l.another_day(|_| {});
-        l.checks = true;
+        (l.checks, l.cheated) = (true, true);
         assert_eq!(chain_of(&l).id, id);
         assert_eq!(chain_of(&l).flaws, [""; 0]);
         let view = l.book.view();
@@ -1489,13 +1586,17 @@ mod tests {
             all.filter(|m| m.result.contains(" won ")).count()
         };
         assert_eq!(won(&view), matches);
-        // Bob remembers the old one, which goes on.
+        // Bob knows a little more of the old one than Ann's copy had: he is
+        // told why that is gone, and nobody is accused.
         let b = l.join("Bob", 5);
         settle(&mut l);
-        assert_eq!(l.faults(b), [""; 0]);
+        let f = l.faults(b);
+        assert!(
+            f.len() == 1 && f[0].contains("put a player's copy"),
+            "{f:?}"
+        );
         // Ann remembers the one that was there meanwhile: she is told why it
         // is gone, and isn't offered it back.
-        l.cheated = true;
         let a = l.join("Ann", 5);
         die(&mut l, a, b);
         win(&mut l);
@@ -1503,8 +1604,71 @@ mod tests {
         let f = l.faults(a);
         assert!(f.last().unwrap().contains("put a player's copy"), "{f:?}");
         assert_eq!(f.len(), 2, "{f:?}");
-        assert!(l.book.offers().is_empty());
+        assert!(l.book.offers().iter().all(|o| o.from != "Ann"));
         assert_eq!(of(&l.book.view(), "Ann").stats.kills().0, 4);
+    }
+
+    /// What happens is in the record in that very tick, and who goes has all
+    /// of it in his own copy, signed, whatever becomes of the host then.
+    #[test]
+    fn everything_up_to_the_last_tick_is_in_everybodys_copy() {
+        use crate::lan::copies;
+        let mut l = Lan::new(0, 0, 0);
+        l.checks = true;
+        let d = l.join_as_host("Dave");
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        settle(&mut l);
+        let entries = |l: &Lan| l.book.head(0).unwrap().1;
+        let kills = |l: &Lan| {
+            let v = l.book.view();
+            let p = v.pilots.iter().find(|p| p.name == "Ann").unwrap();
+            p.all.values().next().unwrap().stats.kills().0
+        };
+        let kill = |l: &mut Lan, by: usize, who: usize| {
+            let here = l.pilots[who].session.here(l.id(by)).unwrap();
+            let g = &mut l.pilots[who].game;
+            let me = g.me as usize;
+            g.world.outside(|w| w.kill(me, here));
+        };
+        let had = (entries(&l), kills(&l));
+        kill(&mut l, a, b);
+        for _ in 0..5 {
+            l.run(1, &[]);
+        }
+        assert_eq!((entries(&l) > had.0, kills(&l)), (true, had.1 + 1));
+        l.run(1000, &[]);
+        // Again, and Ann goes at once.
+        kill(&mut l, a, d);
+        l.run(4, &[]);
+        l.pilots[a].session.send(true, &ToServer::Leaving);
+        for _ in 0..90 {
+            l.run(1, &[]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let all = kills(&l);
+        assert_eq!(all, had.1 + 2);
+        assert_eq!(l.faults(a), [""; 0]);
+        let ann = l.pilots.remove(a);
+        drop(ann);
+        let groups = copies::groups(&l.people.join("Ann"));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            (&groups[0].about.host[..], groups[0].about.own),
+            ("Dave", false)
+        );
+        let chains = copies::chains(&groups[0].files);
+        let v = server::book::view_chains("Zone", &chains);
+        assert_eq!(of(&v, "Ann").stats.kills().0, all);
+        // Bob's and Dave's are there for her to look at too.
+        assert!(!of(&v, "Bob").is_empty() && !of(&v, "Dave").is_empty());
+        // And she signed up to the end.
+        let c = &chains[0];
+        let me = c.souls.iter().position(|s| s.name == "Ann").unwrap();
+        assert_eq!(c.signed_to(me as u32), c.last_page_of(me as u32));
+        // The beacon signed it as well: it can be put back.
+        let signed = std::fs::read_to_string(groups[0].files[0].with_extension("signed"));
+        let n: u32 = signed.unwrap().split('\t').next().unwrap().parse().unwrap();
+        assert!(n + 3 >= c.head().0, "{n} of {}", c.head().0);
     }
 
     /// The host brings back an old copy of his files, to undo a bad evening:
@@ -1675,6 +1839,15 @@ mod tests {
                     let w = p.session.witness.as_ref().unwrap();
                     assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
                     let name = p.session.welcome.name.clone();
+                    // Politely, or his computer goes off.
+                    if rng.below(2) == 0 {
+                        p.session.send(true, &ToServer::Leaving);
+                        l.pilots.push(p);
+                        l.run(100, &[]);
+                        p = l.pilots.pop().unwrap();
+                        let w = p.session.witness.as_ref().unwrap();
+                        assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
+                    }
                     p.session.leave();
                     drop(p);
                     l.run(20 + rng.below(100), &[]);

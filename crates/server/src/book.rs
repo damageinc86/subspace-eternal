@@ -68,6 +68,7 @@ pub struct Book {
     chains: Mutex<Vec<Option<Shelf>>>,
     /// The chains as they are surely on the disk: file, entries.
     synced: Mutex<Vec<(PathBuf, u32)>>,
+    saving: Mutex<()>,
     offers: Mutex<Vec<Offered>>,
     /// Offers the host was told of; and what came of those he wanted.
     told: Mutex<Vec<(usize, Offer)>>,
@@ -146,7 +147,7 @@ impl Shelf {
         let Some(id) = self.key.as_ref().map(Key::id) else {
             return;
         };
-        if self.chain.keys.last() != Some(&id) {
+        if self.chain.keys.last().map(|k| k.0) != Some(id) {
             self.add(&Block {
                 by: Some(id),
                 ..Default::default()
@@ -180,8 +181,10 @@ impl Shelf {
         let mut f = File::options().create(true).append(true).open(&self.path)?;
         let before = f.metadata()?.len();
         f.write_all(self.unsaved.as_bytes()).inspect_err(|_| {
-            // Half an entry would spoil the ones after it.
-            let _ = f.set_len(before);
+            // Half an entry would spoil the ones after it. (A file opened
+            // for adding only can't be cut on Windows.)
+            let whole = File::options().write(true).open(&self.path);
+            let _ = whole.and_then(|f| f.set_len(before));
         })?;
         self.unsaved.clear();
         Ok(())
@@ -213,39 +216,60 @@ fn returned_path(book: &Path, place: usize) -> PathBuf {
 }
 
 /// Such a copy takes the chain's place; what was there is kept beside it.
-/// Whether it did.
-fn put_back(book: &Path, place: usize) -> std::io::Result<bool> {
+/// `None`: there is none. `Some(false)`: more was played here since, and the
+/// record stays as it is. (Cut off anywhere, the next time goes on from
+/// there.)
+fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
     let (from, at) = (returned_path(book, place), chain_path(book, place));
-    let good = read_chain(&from).is_some_and(|c| c.0.flaws.is_empty());
-    if !good {
-        return Ok(false);
+    if !from.exists() {
+        return Ok(None);
     }
-    let was = read_chain(&at).map(|c| (c.0.id, c.0.head().0));
+    let found = read_chain(&from).filter(|c| c.0.flaws.is_empty());
+    let was = read_chain(&at).map(|c| c.0);
+    let ready = found.as_ref().is_some_and(|(c, ..)| {
+        let last = c.returned.last();
+        last.is_some_and(|r| r.at == c.head().0)
+    });
+    let better = |c: &Chain| was.as_ref().is_none_or(|w| w.wins_by(c));
+    let Some((mut copy, whole, _)) = found.filter(|c| ready || better(&c.0)) else {
+        std::fs::rename(&from, from.with_extension(format!("not-used-{}", now())))?;
+        return Ok(Some(false));
+    };
+    if !ready {
+        // First the copy says all there is to say; then the files change.
+        let was = was.unwrap_or_default();
+        let mut returned = vec![Returned {
+            id: was.id,
+            entries: was.head().0,
+            time: now(),
+            at: copy.head().0 + 1,
+            era: was.era.max(copy.era) + 1,
+        }];
+        // (Whoever knows only the ones before it learns of those too.)
+        let other = |r: &&Returned| r.id != copy.id && !copy.returned.contains(r);
+        returned.extend(was.returned.iter().filter(other).map(|r| Returned {
+            at: 0,
+            era: 0,
+            ..*r
+        }));
+        // The one that counts stands last.
+        returned.reverse();
+        let text = copy.add(&Block {
+            returned,
+            ..Default::default()
+        });
+        let mut f = File::options().write(true).open(&from)?;
+        f.set_len(whole as u64)?;
+        use std::io::{Seek, Write};
+        f.seek(std::io::SeekFrom::End(0))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
     if at.exists() {
         std::fs::rename(&at, at.with_extension(format!("before-{}", now())))?;
     }
     std::fs::rename(&from, &at)?;
-    let Some((chain, _, _)) = read_chain(&at) else {
-        return Ok(false);
-    };
-    let mut s = Shelf {
-        chain,
-        path: at,
-        recent: VecDeque::new(),
-        unsaved: String::new(),
-        failed: false,
-        key: None,
-    };
-    let (id, entries) = was.unwrap_or_default();
-    s.add(&Block {
-        returned: vec![Returned {
-            id,
-            entries,
-            time: now(),
-        }],
-        ..Default::default()
-    });
-    Ok(true)
+    Ok(Some(true))
 }
 
 fn read_chain(path: &Path) -> Option<(Chain, usize, usize)> {
@@ -577,6 +601,69 @@ fn shown(c: &Chain, number: u32) -> Option<Match> {
     Some(out)
 }
 
+/// Matches of a second record are numbered from here on where chains are
+/// shown together: they may have the same numbers.
+const NEXT: u32 = 10_000_000;
+
+/// What these chains show, without a book: somebody's copies. Everybody goes
+/// by his name, as nothing else is known of him.
+pub fn view_chains(zone: &str, all: &[Chain]) -> View {
+    let mut out = View {
+        zone: zone.to_owned(),
+        ..Default::default()
+    };
+    let mut pilots: BTreeMap<String, Pilot> = BTreeMap::new();
+    for (i, c) in all.iter().enumerate() {
+        let (number, name) = c.arena.clone();
+        let older = all[..i].iter().filter(|k| k.arena == c.arena).count();
+        let mut b = Inner {
+            arenas: vec![Arena { number, name }],
+            ..Default::default()
+        };
+        b.take(0, c);
+        let sure = b.sure([Some(c)].into_iter());
+        let v = b.view(&heads(&[], [c].into_iter()), &sure);
+        let name = v.arenas.into_iter().next().unwrap_or_default();
+        out.arenas.push(match older {
+            0 => name,
+            n => format!("{name} (before, {n})"),
+        });
+        out.season = out.season.max(v.season);
+        let mut twice: BTreeMap<String, u32> = BTreeMap::new();
+        for p in v.pilots {
+            let n = twice.entry(p.name.clone()).or_default();
+            *n += 1;
+            let name = match *n {
+                1 => p.name.clone(),
+                n => format!("{} ({n})", p.name),
+            };
+            let all = pilots.entry(name.clone()).or_default();
+            all.name = name;
+            all.seen = all.seen.max(p.seen);
+            all.season.extend(p.season.into_values().map(|r| (i, r)));
+            all.all.extend(p.all.into_values().map(|r| (i, r)));
+            all.sure.extend(p.sure.into_values().map(|s| (i, s)));
+        }
+        out.matches.extend(v.matches.into_iter().map(|h| Head {
+            arena: i,
+            number: h.number.saturating_add(NEXT.saturating_mul(older as u32)),
+            ..h
+        }));
+    }
+    out.pilots = pilots.into_values().collect();
+    out.pilots.sort_by_key(|p| std::cmp::Reverse(p.seen));
+    out.matches.sort_by_key(|h| std::cmp::Reverse(h.start));
+    out
+}
+
+pub fn match_of_chains(all: &[Chain], number: u32) -> Option<Match> {
+    let (older, n) = ((number / NEXT) as usize, number % NEXT);
+    all.iter().enumerate().find_map(|(i, c)| {
+        let before = all[..i].iter().filter(|k| k.arena == c.arena).count();
+        shown(c, n).filter(|_| before == older)
+    })
+}
+
 /// Every arena's chain of the book in `path`, each with its arena's name,
 /// checked signature for signature.
 pub fn check(path: &Path) -> Vec<(String, Option<Chain>)> {
@@ -663,15 +750,17 @@ impl Book {
         };
         inner.zone = zone.to_owned();
         let (mut chains, mut flaws, mut altered) = (Vec::new(), Vec::new(), false);
-        let mut back = false;
+        let (mut back, mut unused) = (false, false);
         // (More chains than arenas: the book itself was lost.)
         while chains.len() < inner.arenas.len()
             || chain_path(path, chains.len()).exists()
             || returned_path(path, chains.len()).exists()
         {
             let (i, at) = (chains.len(), chain_path(path, chains.len()));
-            if returned_path(path, i).exists() && put_back(path, i).map_err(fail)? {
-                back = true;
+            match put_back(path, i).map_err(fail)? {
+                Some(true) => back = true,
+                Some(false) => unused = true,
+                None => {}
             }
             // Not even its first entry is whole: the computer went off while
             // it was begun, and it is begun again.
@@ -761,6 +850,11 @@ impl Book {
                 "The copy of this zone's records is back. What was there instead is kept beside it, \
                  in the folder with the scores.",
             )
+        } else if unused {
+            Some(
+                "A player's copy of the records was here to be put back, but by now yours have more \
+                 in them. Yours stay.",
+            )
         } else if lost && inner.people.is_empty() {
             Some(
                 "The file with this zone's scores was damaged. It was put aside, and everybody \
@@ -774,6 +868,7 @@ impl Book {
             old,
             chains: Mutex::new(chains),
             synced: Mutex::default(),
+            saving: Mutex::default(),
             offers: Mutex::default(),
             told: Mutex::default(),
             came: Mutex::default(),
@@ -1062,9 +1157,14 @@ impl Book {
         let n = synced.iter().find(|s| s.0 == path)?.1;
         drop(synced);
         self.chain(place, |s| {
-            let hash = s.chain.hash_at(n)?;
-            Some((n, s.key.as_ref()?.vouch(&s.chain.id, n, &hash)))
+            let (c, key) = (&s.chain, s.key.as_ref()?);
+            Some((n, key.vouch(&c.id, c.era, n, &c.hash_at(n)?)))
         })?
+    }
+
+    /// How often a copy was put back in the arena.
+    pub fn era(&self, place: usize) -> u32 {
+        self.chain(place, |s| s.chain.era).unwrap_or(0)
     }
 
     /// The copies that were put back in the arena, the last ones.
@@ -1106,17 +1206,11 @@ impl Book {
         all.retain(|x| (x.place, &x.from[..]) != (place, from));
     }
 
-    /// The best copy offered for each arena.
+    /// The copies offered, by arena.
     pub fn offers(&self) -> Vec<Offered> {
-        let all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
-        let mut best: BTreeMap<usize, &Offered> = BTreeMap::new();
-        for o in all.iter() {
-            let b = best.entry(o.place).or_insert(o);
-            if (o.offer.matches, o.offer.time) > (b.offer.matches, b.offer.time) {
-                *b = o;
-            }
-        }
-        best.into_values().cloned().collect()
+        let mut all = (self.offers.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        all.sort_by_key(|o| o.place);
+        all
     }
 
     /// The host wants them back.
@@ -1155,22 +1249,22 @@ impl Book {
             entries,
             head,
             sig,
+            era: c.era,
         };
-        if !c.keys.contains(&key) || !note.is_real() {
+        if !c.keys.iter().any(|k| k.0 == key) || !note.is_real() {
             return Err("no beacon signed it".into());
         }
         let own = self.chain(place, |s| {
-            let keys = s
-                .chain
-                .keys
-                .iter()
-                .copied()
-                .chain(s.key.as_ref().map(Key::id));
-            (s.chain.id == c.id, keys.into_iter().any(|k| k == key))
+            let mut keys = s.chain.keys.iter().map(|k| k.0);
+            let ours = keys.any(|k| k == key) || s.key.as_ref().map(Key::id) == Some(key);
+            (s.chain.id == c.id, ours, s.chain.wins_by(&c))
         });
-        let (same, ours) = own.unwrap_or_default();
+        let (same, ours, better) = own.unwrap_or((false, false, true));
         if same && !ours {
             return Err("your beacon didn't sign it".into());
+        }
+        if !better {
+            return Err("your own records have more in them".into());
         }
         let to = returned_path(&self.path, place);
         let new = to.with_extension("coming");
@@ -1374,15 +1468,14 @@ impl Book {
                 .map(|s| (s.path.clone(), s.chain.head().0));
             grown.collect::<Vec<_>>()
         };
-        let mut synced = self.synced.lock().unwrap_or_else(|e| e.into_inner());
-        if *synced != paths {
-            for p in &paths {
-                if !synced.contains(p) {
-                    File::options().append(true).open(&p.0)?.sync_all()?;
-                }
-            }
-            *synced = paths;
+        // (An arena may want to know meanwhile: no lock while the disk works.)
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let synced = |b: &Self| b.synced.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let had = synced(self);
+        for p in paths.iter().filter(|p| !had.contains(p)) {
+            File::options().append(true).open(&p.0)?.sync_all()?;
         }
+        *self.synced.lock().unwrap_or_else(|e| e.into_inner()) = paths;
         Ok(())
     }
 
@@ -1545,11 +1638,12 @@ mod tests {
         let now = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
         assert!(now.starts_with(&text));
         let c = Chain::read(&now).unwrap().0;
-        assert_eq!((c.flaws.len(), &c.keys[..]), (0, &[key][..]));
+        assert_eq!((c.flaws.len(), &c.keys[..]), (0, &[(key, 0)][..]));
         let note = Note {
             place: [0; 16],
             chain: c.id,
             key,
+            era: 0,
             entries: n,
             head: c.hash_at(n).unwrap(),
             sig,
@@ -1561,48 +1655,159 @@ mod tests {
         assert_eq!((b.signs(0), b.head(0).unwrap().1), (Some(key), c.head().0));
     }
 
-    /// A copy put back is from before a reset: the scoreboard stays empty,
-    /// the all-time record comes back; what was there is kept.
-    #[test]
-    fn a_copy_from_before_a_reset_is_put_back() {
-        let p = at("putback");
-        let ann = [1; 32];
-        let kills = |n| {
-            let mut r = Record::default();
-            r.stats.add(Number::KillsPeople, n);
-            r.beaten.insert([2; 32], n as u32);
-            vec![(ann, r)]
-        };
-        let (b, _) = Book::open(&p, "Night").unwrap();
+    fn a_kill() -> Vec<(Id, Record<Id>)> {
+        let mut r = Record::default();
+        r.stats.add(Number::KillsPeople, 1);
+        r.beaten.insert([2; 32], 1);
+        vec![([1; 32], r)]
+    }
+
+    fn a_night(p: &Path) -> Book {
+        let (b, _) = Book::open(p, "Night").unwrap();
         b.places(&arenas(&[("n1", "a")]));
-        b.person(0, &ann, "Ann", None);
+        b.person(0, &[1; 32], "Ann", None);
         b.person(0, &[2; 32], "Bob", None);
-        page(&b, 0, 0, &kills(5));
+        b
+    }
+
+    /// As a player's game would have it.
+    fn a_copy(b: &Book, p: &Path) -> String {
         b.save().unwrap();
-        let text = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let text = std::fs::read_to_string(chain_path(p, 0)).unwrap();
         let (n, sig) = b.vouch(0).unwrap();
         assert_eq!(b.head(0).unwrap().1, n);
-        let copy = write_word(&b.signs(0).unwrap(), &sig) + &text;
-        b.reset();
-        page(&b, 0, 1, &kills(1));
-        assert!(b.receive(0, copy.as_bytes()).unwrap().contains("real"));
-        assert_eq!(b.stats(&ann, 0, true).kills().0, 6, "nothing changes yet");
+        write_word(&b.signs(0).unwrap(), &sig) + &text
+    }
+
+    fn lose(p: &Path) {
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    fn kills(b: &Book) -> u64 {
+        b.stats(&[1; 32], 0, true).kills().0
+    }
+
+    /// Everything is lost and put back, twice, once cut off in the middle:
+    /// whoever knows any of the records learns why his isn't there.
+    #[test]
+    fn copies_put_back_explain_themselves() {
+        let p = at("putback");
+        let b = a_night(&p);
+        page(&b, 0, 0, &a_kill());
+        let short = a_copy(&b, &p);
+        page(&b, 0, 0, &a_kill());
+        let long = a_copy(&b, &p);
+        let (id, end, _) = b.head(0).unwrap();
         drop(b);
+        lose(&p);
+        let b = a_night(&p);
+        b.reset();
+        let (new, n, _) = b.head(0).unwrap();
+        assert!(b.receive(0, short.as_bytes()).unwrap().contains("vouch"));
+        assert_eq!(kills(&b), 0, "nothing changes yet");
+        drop(b);
+        // (The power goes between the two files.)
+        std::fs::copy(chain_path(&p, 0), p.with_extension("aside")).unwrap();
+        assert_eq!(put_back(&p, 0).unwrap(), Some(true));
+        std::fs::rename(chain_path(&p, 0), returned_path(&p, 0)).unwrap();
         let (b, note) = Book::open(&p, "Night").unwrap();
         assert!(note.unwrap().contains("is back"));
-        b.places(&arenas(&[("n1", "a")]));
-        assert_eq!(b.stats(&ann, 0, true).kills().0, 5);
-        assert_eq!(b.stats(&ann, 0, false).kills().0, 0);
-        let r = b.returned(0);
-        assert_eq!((r.len(), b.season(), b.waits()), (1, 1, false));
-        assert!(r[0].explains(&b.head(0).unwrap().0, n + 1));
-        let kept = std::fs::read_dir(p.parent().unwrap()).unwrap().flatten();
-        let kept = kept.filter(|f| f.file_name().to_string_lossy().contains("before-"));
-        assert_eq!(kept.count(), 1);
+        drop(b);
+        let b = a_night(&p);
+        assert_eq!((kills(&b), b.era(0), b.head(0).unwrap().0), (1, 1, id));
+        let knows = |b: &Book, id: &Hash, n: u32, era: u32| {
+            crate::chain::replaced(&b.returned(0), &b.head(0).unwrap().0, id, n, era).is_some()
+        };
+        assert!(knows(&b, &new, n, 0));
+        assert!(knows(&b, &id, end, 0), "the end the copy didn't have");
+        assert!(!knows(&b, &id, 2, 0), "that must still be there");
+        assert!(!knows(&b, &id, end, 1), "known since: no excuse");
+        // A longer one comes later.
+        b.receive(0, long.as_bytes()).unwrap();
+        drop(b);
+        let b = a_night(&p);
+        assert_eq!((kills(&b), b.era(0)), (2, 2));
+        assert!(knows(&b, &new, n, 0), "{:?}", b.returned(0));
+        drop(b);
+        let text = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        assert_eq!(Chain::read(&text).unwrap().0.flaws, [""; 0]);
+        lose(&p);
+    }
+
+    /// He said yes, and then they played on: nothing of that may be lost.
+    #[test]
+    fn a_copy_with_less_in_it_is_never_put_back() {
+        let p = at("less");
+        let b = a_night(&p);
+        page(&b, 0, 0, &a_kill());
+        let copy = a_copy(&b, &p);
+        for _ in 0..3 {
+            page(&b, 0, 0, &a_kill());
+        }
+        let e = b.receive(0, copy.as_bytes()).unwrap_err();
+        assert!(e.contains("more in them"), "{e}");
+        drop(b);
+        lose(&p);
+        let b = a_night(&p);
+        b.receive(0, copy.as_bytes()).unwrap();
+        for _ in 0..5 {
+            page(&b, 0, 0, &a_kill());
+        }
+        drop(b);
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert!(note.unwrap().contains("Yours stay"));
+        assert!(!b.waits());
+        drop(b);
+        assert_eq!(kills(&a_night(&p)), 5);
         // Not a chain at all.
         for bad in ["", "x\ny\n", "\u{fffd}"] {
-            assert!(b.receive(0, bad.as_bytes()).is_err());
+            assert!(a_night(&p).receive(0, bad.as_bytes()).is_err());
         }
+        lose(&p);
+    }
+
+    #[test]
+    fn a_boast_hides_no_offer_and_a_slow_disk_stops_no_arena() {
+        let p = at("boast");
+        let b = std::sync::Arc::new(a_night(&p));
+        let o = |matches| Offer {
+            entries: 9,
+            matches,
+            time: 5,
+            host: "Dave".into(),
+        };
+        b.offered(0, "Ann", o(3));
+        b.offered(0, "Eve", o(u32::MAX));
+        assert!(b.offers().iter().any(|o| o.from == "Ann"));
+        b.save().unwrap();
+        let _disk = b.saving.lock().unwrap();
+        assert!(b.vouch(0).is_some());
+        drop(_disk);
+        drop(b);
+        lose(&p);
+    }
+
+    /// A friend's copies, looked at without a book.
+    #[test]
+    fn copies_are_shown_like_a_book() {
+        let p = at("shown");
+        let b = a_night(&p);
+        page(&b, 0, 0, &a_kill());
+        drop(b);
+        let first = read_chain(&chain_path(&p, 0)).unwrap().0;
+        lose(&p);
+        let b = a_night(&p);
+        page(&b, 0, 0, &a_kill());
+        page(&b, 0, 0, &a_kill());
+        drop(b);
+        let second = read_chain(&chain_path(&p, 0)).unwrap().0;
+        let v = view_chains("Night (your copy)", &[second, first]);
+        assert_eq!(v.arenas, ["a", "a (before, 1)"]);
+        let ann = v.pilots.iter().find(|p| p.name == "Ann").unwrap();
+        let n = |a: usize| ann.all[&a].stats.kills().0;
+        assert_eq!((v.pilots.len(), n(0), n(1)), (2, 2, 1));
+        assert_eq!(ann.all[&0].beaten["Bob"], 2);
+        lose(&p);
     }
 
     #[test]

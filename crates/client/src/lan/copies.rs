@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 /// All copies together take no more than this.
 const MOST: u64 = 500 << 20;
+/// And one no more than this: a beacon doesn't take back a longer one.
+const MOST_ONE: u64 = 90 << 20;
 /// Missing matches named.
 const NAMED: usize = 5;
 
@@ -24,6 +26,92 @@ pub struct Copies {
     /// host's.
     arena: String,
     place: String,
+    pub about: About,
+}
+
+/// Whose beacon a copy is from, beside the copy, for the hangar's list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    pub zone: String,
+    pub host: String,
+    /// All arenas of one zone of one beacon belong together.
+    pub group: String,
+    /// It is our own beacon.
+    pub own: bool,
+}
+
+/// The copies of one zone of one beacon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub about: About,
+    pub files: Vec<PathBuf>,
+}
+
+fn about_path(copy: &Path) -> PathBuf {
+    copy.with_extension("about")
+}
+
+impl About {
+    fn write(&self) -> String {
+        let plain = |t: &str| t.replace(['\n', '\r', '\t'], " ");
+        let (zone, host) = (plain(&self.zone), plain(&self.host));
+        format!("{zone}\t{host}\t{}\t{}\n", self.group, u8::from(self.own))
+    }
+
+    fn read(copy: &Path) -> Option<About> {
+        let t = std::fs::read_to_string(about_path(copy)).ok()?;
+        let f: Vec<&str> = t.trim_end().split('\t').collect();
+        let [zone, host, group, own] = f[..] else {
+            return None;
+        };
+        Some(About {
+            zone: zone.into(),
+            host: host.into(),
+            group: group.into(),
+            own: own == "1",
+        })
+    }
+}
+
+/// Everything this player has copies of.
+pub fn groups(dir: &Path) -> Vec<Group> {
+    let files = std::fs::read_dir(dir.join("copies")).into_iter().flatten();
+    let mut all: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
+    all.retain(|p| p.extension().is_some_and(|e| e == "chain"));
+    all.sort();
+    let mut out: Vec<Group> = Vec::new();
+    for p in all {
+        let Some(about) = About::read(&p) else {
+            continue;
+        };
+        match out.iter_mut().find(|g| g.about.group == about.group) {
+            Some(g) => g.files.push(p),
+            None => out.push(Group {
+                about,
+                files: vec![p],
+            }),
+        }
+    }
+    out
+}
+
+/// The records in those files that say something of their own: of two that
+/// were one once, the one with more in it. The newest of each arena first.
+pub fn chains(files: &[PathBuf]) -> Vec<Chain> {
+    let mut out: Vec<Chain> = Vec::new();
+    for p in files {
+        let text = std::fs::read(p).unwrap_or_default();
+        let Some((c, _)) = Chain::read(&String::from_utf8_lossy(&text)) else {
+            continue;
+        };
+        match out.iter_mut().find(|k| k.id == c.id) {
+            Some(k) if k.wins_by(&c) => *k = c,
+            Some(_) => {}
+            None => out.push(c),
+        }
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.last_time()));
+    out
 }
 
 /// The copy that is being kept, for what is still to come. Nobody else
@@ -32,6 +120,7 @@ pub struct Copies {
 pub struct Copy {
     file: File,
     path: PathBuf,
+    size: u64,
     /// Its entries.
     pub entries: u32,
 }
@@ -41,6 +130,9 @@ pub struct Copy {
 pub struct Found {
     pub offer: Offer,
     path: PathBuf,
+    /// Another beacon, whose host has the same name: nobody but the player
+    /// knows whether it is the same friend.
+    pub foreign: bool,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -67,6 +159,10 @@ impl Copy {
             if *n != self.entries + 1 {
                 return Err(std::io::Error::other("an entry is missing"));
             }
+            self.size += text.len() as u64;
+            if self.size > MOST_ONE {
+                return Err(std::io::Error::other("it is too long"));
+            }
             self.file.write_all(text.as_bytes())?;
             self.entries = *n;
         }
@@ -88,7 +184,8 @@ impl Found {
         let (n, key, sig) = read_signed(&self.path)?;
         let text = std::fs::read_to_string(&self.path).ok()?;
         let part = Chain::up_to(&text, n)?;
-        Some((write_word(&key, &sig) + part).into_bytes())
+        let all = (write_word(&key, &sig) + part).into_bytes();
+        (all.len() as u64 <= MOST_ONE + 1000).then_some(all)
     }
 }
 
@@ -99,12 +196,13 @@ fn name(m: &Played) -> String {
 }
 
 impl Copies {
-    pub fn new(dir: &Path, zone: &str, arena: &str, place: &[u8; 16]) -> Copies {
+    pub fn new(dir: &Path, zone: &str, arena: &str, place: &[u8; 16], about: About) -> Copies {
         let which = [zone.as_bytes(), b"\0", arena.as_bytes()].concat();
         Copies {
             dir: dir.join("copies"),
             arena: hex(&net::cert::sha256(&which)[..8]),
             place: hex(&place[..8]),
+            about,
         }
     }
 
@@ -182,7 +280,14 @@ impl Copies {
                 time: k.last_time(),
                 host: k.host().unwrap_or("?").to_owned(),
             };
-            best = Some((gain as u32, Found { offer, path }));
+            best = Some((
+                gain as u32,
+                Found {
+                    offer,
+                    path,
+                    foreign: !same && !ours,
+                },
+            ));
         }
         (lines, best.map(|b| b.1))
     }
@@ -190,6 +295,9 @@ impl Copies {
     /// Keep this record, as the host's file has it. A copy that has
     /// something else in it stays beside it (`found` may be that one).
     pub fn keep(&self, c: &Chain, text: &str, found: &mut Option<Found>) -> std::io::Result<Copy> {
+        if text.len() as u64 > MOST_ONE {
+            return Err(std::io::Error::other("it is too long"));
+        }
         std::fs::create_dir_all(&self.dir)?;
         let path = self.file(&c.id);
         let entries = c.head().0;
@@ -219,6 +327,8 @@ impl Copies {
                 let aside = path.with_extension(format!("{time}.chain"));
                 // (Written anew: a locked file can't be moved everywhere.)
                 std::fs::write(&aside, &had)?;
+                File::options().append(true).open(&aside)?.sync_all()?;
+                let _ = std::fs::copy(about_path(&path), about_path(&aside));
                 if word_path(&path).exists() {
                     std::fs::copy(word_path(&path), word_path(&aside))?;
                 }
@@ -232,16 +342,19 @@ impl Copies {
             had.clear();
         }
         file.write_all(&text.as_bytes()[had.len()..])?;
-        self.make_room(&path);
+        let _ = std::fs::write(about_path(&path), self.about.write());
+        let other = found.as_ref().map(|f| f.path.clone());
+        self.make_room(&[Some(path.clone()), other]);
         Ok(Copy {
             file,
             path,
+            size: text.len() as u64,
             entries,
         })
     }
 
-    /// The oldest copies go when there are too many; never this one.
-    fn make_room(&self, not: &Path) {
+    /// The oldest copies go when there are too many; never these.
+    fn make_room(&self, not: &[Option<PathBuf>]) {
         let files = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
         let mut all: Vec<_> = files
             .filter(|f| f.path().extension().is_some_and(|e| e == "chain"))
@@ -256,10 +369,41 @@ impl Copies {
             if sum <= MOST {
                 break;
             }
-            if path != not && std::fs::remove_file(&path).is_ok() {
+            if !not.contains(&Some(path.clone())) && std::fs::remove_file(&path).is_ok() {
                 let _ = std::fs::remove_file(word_path(&path));
+                let _ = std::fs::remove_file(about_path(&path));
                 sum -= len;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use server::chain::Block;
+
+    #[test]
+    fn a_copy_never_grows_without_end() {
+        let d = crate::lan::testzone::folder("room");
+        let c = Copies::new(&d, "z", "a", &[1; 16], About::default());
+        let mut k = Chain::new([5; 32]);
+        let mut text = k.first_line();
+        text += &k.add(&Block {
+            arena: Some(("n".into(), "a".into())),
+            ..Default::default()
+        });
+        std::fs::create_dir_all(&c.dir).unwrap();
+        let friend = c.dir.join("friend.chain");
+        std::fs::write(&friend, "a friend's").unwrap();
+        let mut mine = c.keep(&k, &text, &mut None).unwrap();
+        mine.size = MOST_ONE;
+        assert!(mine.add(&[(2, "more".into())]).is_err());
+        drop(mine);
+        assert!(friend.exists());
+        assert!(c
+            .keep(&k, &" ".repeat(MOST_ONE as usize + 1), &mut None)
+            .is_err());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

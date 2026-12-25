@@ -198,9 +198,10 @@ impl Recorder {
         self.close("not finished");
     }
 
-    /// Unless `all`, only when a match began or ended.
+    /// Unless `all`, only when a match began or ended, or something happened
+    /// to somebody with a record.
     pub fn take(&mut self, all: bool) -> Vec<News> {
-        if !all && self.cuts.is_empty() {
+        if !all && self.cuts.is_empty() && self.deeds.is_empty() {
             return Vec::new();
         }
         self.cut(None, None);

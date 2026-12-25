@@ -30,7 +30,7 @@ const KEEP: u32 = 1000;
 const PAGE: u32 = 6000;
 /// Signatures go into the chain after a match, when it ends, and at least
 /// this often.
-const SIGN: u32 = 30_000;
+const SIGN: u32 = 6000;
 /// A player with our key in use who has said nothing for this long is a
 /// connection that broke: the new one takes his place.
 const GONE: u32 = 700;
@@ -47,7 +47,10 @@ const SIGNING: u32 = 300;
 /// How long the beacon waits for the last signatures when it ends.
 const LAST_WORD: std::time::Duration = std::time::Duration::from_millis(800);
 /// Only pages this new are signed.
-const NEW: u32 = 100;
+const NEW: u32 = 2000;
+/// One who goes waits no longer than this for his signature, and then for
+/// the disk.
+const GOING: u32 = 30;
 /// Fingerprints in one message.
 const LISTED: usize = 500;
 /// Of the whole record, this much may be on its way to somebody: the game
@@ -56,6 +59,14 @@ const QUEUE: usize = 4 * PIECE;
 const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
+
+/// He told us that he is going: his last page, and its way to the disk.
+struct Leaving {
+    since: u32,
+    page: Option<u32>,
+    saving: Option<std::thread::JoinHandle<()>>,
+    done: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -113,6 +124,7 @@ struct Player {
     /// When his score was last cleared.
     cleared: u32,
     showed: bool,
+    leaving: Option<Leaving>,
     /// Messages of notes from him, in the current count.
     notes: (u32, u32),
     offered: bool,
@@ -242,6 +254,11 @@ impl Room {
         // Here everybody has been told just what the arena has counted: only
         // now a page can be compared.
         self.write_records(now, now.is_multiple_of(100));
+        // (Owner, 2026-12-25: what happens is in the record in the very tick
+        // it happens.)
+        if !self.page.deeds.is_empty() {
+            self.write_page(now, false);
+        }
         if self.ran.wrapping_sub(self.page_since) >= PAGE {
             self.turn_page(now);
         }
@@ -256,6 +273,8 @@ impl Room {
             for i in 0..self.players.len() {
                 self.keep(i);
             }
+        }
+        if now.is_multiple_of(100) {
             self.vouch();
         }
         let all = |page: u32| {
@@ -322,7 +341,8 @@ impl Room {
         let since = self.ran.wrapping_sub(self.page_since);
         let empty = p.did.is_empty() && p.end.is_none() && p.begin.is_none();
         if empty && !more && !book.scores_wait(place) {
-            self.page_since = self.ran;
+            // (A little of what was done may still be on its way.)
+            self.page_since = self.ran.wrapping_sub(since.min(200));
             return;
         }
         p.seconds = since / 100;
@@ -395,6 +415,50 @@ impl Room {
         book.tell(what);
     }
 
+    /// One who is going: all he did is in a page, he signs it, and it is on
+    /// the disk with the beacon's signature, before he is let go.
+    fn see_off(&mut self, i: usize, now: u32) {
+        let Some(l) = self.players[i].leaving.as_ref().filter(|l| !l.done) else {
+            return;
+        };
+        let late = |t: u32| now.wrapping_sub(l.since) >= t;
+        let Some(page) = l.page else {
+            self.turn_page(now);
+            let last = self.last_page;
+            if let Some(l) = &mut self.players[i].leaving {
+                l.page = Some(last);
+            }
+            return;
+        };
+        let p = &self.players[i];
+        let his = p.number.and_then(|n| self.newest.get(&n));
+        let signed = !p.signs || his.is_some_and(|s| s.page >= page);
+        match &l.saving {
+            None if signed || late(GOING) => {
+                let book = self.config.book.as_ref().map(|b| b.0.clone());
+                self.write_signatures();
+                self.tell_entries();
+                let save = move || {
+                    let _ = book.map(|b| b.save());
+                };
+                let t = std::thread::Builder::new().spawn(save).ok();
+                if let Some(l) = &mut self.players[i].leaving {
+                    l.done = t.is_none();
+                    l.saving = t;
+                }
+            }
+            Some(t) if t.is_finished() || late(3 * GOING) => {
+                self.vouch();
+                let p = &mut self.players[i];
+                p.link.send(true, ToClient::Goodbye.encode());
+                if let Some(l) = &mut p.leaving {
+                    l.done = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn tell_host(&mut self, text: &str) {
         let m = ToClient::Chat {
             kind: ChatKind::Arena,
@@ -456,6 +520,7 @@ impl Room {
             entries,
             head,
             key: book.signs(place).unwrap_or(NOBODY),
+            era: book.era(place),
             persons,
         };
         self.players[i].link.send(true, m.encode());
@@ -540,6 +605,7 @@ impl Room {
             }
             return;
         };
+        self.see_off(i, now);
         self.take_gift(i);
         let p = &mut self.players[i];
         if p.clears && now.wrapping_sub(p.cleared) >= 100 {
@@ -775,6 +841,13 @@ impl Room {
         }
         self.write_signatures();
         self.tell_entries();
+        // (So that everybody's copy counts up to the end.)
+        if let Some((book, _)) = &self.config.book {
+            if let Err(e) = book.save() {
+                self.log.push(format!("ERROR {e}"));
+            }
+        }
+        self.vouch();
         for i in 0..self.players.len() {
             self.part(i);
             self.players[i].link.close(why);
@@ -885,6 +958,7 @@ impl Room {
             wants_stats: Vec::new(),
             cleared: now.wrapping_sub(100),
             showed: false,
+            leaving: None,
             notes: (0, now),
             offered: false,
             gift: None,
@@ -1026,6 +1100,14 @@ impl Room {
             ToServer::Hello { .. } | ToServer::Look { .. } | ToServer::Ask { .. } => {}
             ToServer::Records(of) => {
                 p.wants = Some(of);
+            }
+            ToServer::Leaving => {
+                p.leaving.get_or_insert(Leaving {
+                    since: now,
+                    page: None,
+                    saving: None,
+                    done: false,
+                });
             }
             ToServer::SyncAsk(asked) => {
                 let a = ToClient::SyncAnswer { asked, server: now };

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 pub const FIRST_PORT: u16 = 7650;
 /// The scores are saved this often (ASSS `Persist:SyncSeconds`: 180 s), and
 /// when the beacon ends.
-const SAVE: u32 = 1000;
+const SAVE: u32 = 200;
 /// Most ticks run in a row to catch up.
 const CATCH_UP: i32 = 25;
 /// What everybody inside is told when the host shuts it down (owner).

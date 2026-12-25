@@ -794,6 +794,7 @@ impl Arena for Host {
             | ToServer::Differs { .. }
             | ToServer::Remembers(_)
             | ToServer::Whole
+            | ToServer::Leaving
             | ToServer::Notes(_)
             | ToServer::Offer(_)
             | ToServer::Gift { .. }

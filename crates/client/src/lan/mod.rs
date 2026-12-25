@@ -46,6 +46,8 @@ use std::time::Instant;
 use zone::Zone;
 
 /// The folder of the score books, and their files' ending.
+/// A line of the records window that stands for copies.
+const GROUP: &str = "copies";
 const SCORES: &str = "scores";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -108,6 +110,9 @@ struct Joining {
     /// Our own beacon.
     own: bool,
 }
+
+/// So long the beacon has for our last page when we leave.
+const GOODBYE: std::time::Duration = std::time::Duration::from_millis(400);
 
 const UNREADABLE: &str = "The beacon answered something this game can't read.";
 
@@ -624,12 +629,40 @@ impl Lan {
             .filter(|b| b.2 > 0)
             .collect();
         all.sort_by_key(|b| (b.1.to_lowercase(), b.0.clone()));
+        // Then our own copies of friends' records (owner, 2026-12-25). Of
+        // our own beacons only if the book itself is gone.
+        let mut others = copies::groups(&self.dir);
+        others.retain(|g| !g.about.own || !all.iter().any(|b| b.1 == g.about.zone));
+        others.sort_by_key(|g| (g.about.zone.to_lowercase(), g.about.host.clone()));
+        let others = others.into_iter().map(|g| {
+            let a = g.about;
+            let path = self.dir.join("copies").join(a.group).with_extension(GROUP);
+            let s = if g.files.len() == 1 { "" } else { "s" };
+            let n = g.files.len();
+            (
+                path,
+                format!("{:<30} {n:>4} arena{s}  your copy from {}", a.zone, a.host),
+            )
+        });
         (all.into_iter())
             .map(|(p, zone, n)| {
                 let s = if n == 1 { "" } else { "s" };
-                (p, format!("{zone:<30} {n:>4} pilot{s}"))
+                (p, format!("{zone:<30} {n:>4} pilot{s}  hosted here"))
             })
+            .chain(others)
             .collect()
+    }
+
+    /// The copies behind such a line: the zone's name, and the records.
+    fn copied(&self, path: &Path) -> Option<(String, Vec<server::chain::Chain>)> {
+        if path.extension().is_none_or(|e| e != GROUP) {
+            return None;
+        }
+        let id = path.file_stem()?.to_string_lossy().into_owned();
+        let g = copies::groups(&self.dir);
+        let g = g.into_iter().find(|g| g.about.group == id)?;
+        let title = format!("{} (your copy from {})", g.about.zone, g.about.host);
+        Some((title, copies::chains(&g.files)))
     }
 
     /// The book in `path`, if it is open in this game: newer than its file.
@@ -639,6 +672,9 @@ impl Lan {
     }
 
     pub fn records(&self, path: &Path) -> Option<server::records::View> {
+        if let Some((zone, all)) = self.copied(path) {
+            return Some(server::book::view_chains(&zone, &all));
+        }
         match self.open_already(path) {
             Some(b) => Some(b.view()),
             None => server::book::view(path),
@@ -651,13 +687,21 @@ impl Lan {
         if let Some(b) = self.open_already(path) {
             let _ = b.save();
         }
+        let copied = self.copied(path);
         let path = path.to_owned();
         std::thread::spawn(move || {
             let mut out = witness::Checked {
                 good: true,
                 ..Default::default()
             };
-            for (name, chain) in server::book::check(&path) {
+            let all = match copied {
+                // (The newest last: its marks are the ones shown.)
+                Some((_, all)) => (all.into_iter().rev())
+                    .map(|c| (c.arena.1.clone(), Some(c)))
+                    .collect(),
+                None => server::book::check(&path),
+            };
+            for (name, chain) in all {
                 match chain {
                     Some(c) => witness::judge_chain(&name, &c, &mut out),
                     None => {
@@ -698,6 +742,9 @@ impl Lan {
     }
 
     pub fn record_match(&self, path: &Path, n: u32) -> Option<server::records::Match> {
+        if let Some((_, all)) = self.copied(path) {
+            return server::book::match_of_chains(&all, n);
+        }
         let open = self.open_already(path).and_then(|b| b.a_match(n));
         open.or_else(|| server::book::a_match(path, n))
     }
@@ -1141,11 +1188,12 @@ impl Lan {
     /// `?go`: from the arena we're in to another of the zone. False if we
     /// aren't in a beacon.
     pub fn go_to_arena(&mut self, arena: usize, ship: ShipKind) -> bool {
-        let Some(s) = self.session.take() else {
+        let Some(mut s) = self.session.take() else {
             return false;
         };
         event(format_args!("lan: to arena {arena}"));
         let own = s.welcome.host;
+        s.finish(GOODBYE);
         let mut link = s.into_link();
         let hello = self.hello(link.connection(), arena as u16, ship, own);
         link.send(true, hello.encode());
@@ -1361,6 +1409,13 @@ impl Lan {
         let arena = if number.is_empty() { name } else { number };
         let place = witness::place(&server, &zone.number(), &arena);
         let seen = witness::path(&self.dir, &place);
+        let group = witness::place(&server, &zone.number(), "");
+        let about = copies::About {
+            zone: zone.name().to_owned(),
+            host: self.host_of.clone(),
+            group: group.iter().map(|b| format!("{b:02x}")).collect(),
+            own: w.host,
+        };
         let keeps = witness::Keeps {
             place,
             notes: notes::Notes::load(&self.dir),
@@ -1369,6 +1424,7 @@ impl Lan {
                 &zone.number(),
                 &arena,
                 &place,
+                about,
             )),
             host: self.host_of.clone(),
         };
@@ -1394,6 +1450,7 @@ impl Lan {
             event("lan: gave up joining");
         }
         if let Some(mut s) = self.session.take() {
+            s.finish(GOODBYE);
             s.leave();
             event(format_args!("lan: left {}", s.welcome.zone_name));
         }

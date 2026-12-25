@@ -382,6 +382,8 @@ pub enum ToServer {
     Whole,
     /// What I know of other beacons' records, for the others here.
     Notes(Vec<Note>),
+    /// I'm about to go: write down what I did, for me to sign.
+    Leaving,
     /// I have a copy of this arena's record that has more in it.
     Offer(Offer),
     /// Part of that copy, once asked for.
@@ -535,6 +537,8 @@ pub enum ToClient {
         head: [u8; 32],
         /// What the beacon signs its [`Note`]s with.
         key: crate::player::Id,
+        /// How often a player's copy was put in its place.
+        era: u32,
         persons: String,
     },
     /// The beacon's word that the record goes at least this far.
@@ -546,6 +550,8 @@ pub enum ToClient {
     Notes(Vec<Note>),
     /// The host wants the copy you offered.
     Give,
+    /// All you did is written down and signed: go in peace.
+    Goodbye,
     /// Part of a new entry of the record; `last`: the end of it.
     Entry {
         last: bool,
@@ -601,7 +607,7 @@ impl W {
     fn notes(self, all: &[Note]) -> Self {
         self.list(&all[..all.len().min(MOST_NOTES)], |w, n| {
             let w = w.raw(&n.place).raw(&n.chain).raw(&n.key);
-            w.u32(n.entries).raw(&n.head).raw(&n.sig)
+            w.u32(n.era).u32(n.entries).raw(&n.head).raw(&n.sig)
         })
     }
     fn text(self, s: &str) -> Self {
@@ -780,6 +786,7 @@ impl R<'_> {
                 place: r.take()?,
                 chain: r.take()?,
                 key: r.take()?,
+                era: r.u32()?,
                 entries: r.u32()?,
                 head: r.take()?,
                 sig: r.take()?,
@@ -1050,6 +1057,7 @@ impl ToServer {
             ToServer::Differs { page, why } => W::new(20).u32(*page).text(cut(why, MAX_TEXT)),
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
+            ToServer::Leaving => W::new(26),
             ToServer::Notes(all) => W::new(23).notes(all),
             ToServer::Offer(o) => W::new(24)
                 .u32(o.entries)
@@ -1147,6 +1155,7 @@ impl ToServer {
             },
             21 => ToServer::Remembers(r.u32()?),
             22 => ToServer::Whole,
+            26 => ToServer::Leaving,
             23 => ToServer::Notes(r.notes()?),
             24 => ToServer::Offer(Offer {
                 entries: r.u32()?,
@@ -1201,16 +1210,19 @@ impl ToClient {
                 entries,
                 head,
                 key,
+                era,
                 persons,
             } => W::new(29)
                 .raw(id)
                 .u32(*entries)
                 .raw(head)
                 .raw(key)
+                .u32(*era)
                 .text(persons),
             ToClient::Vouched { entries, sig } => W::new(33).u32(*entries).raw(sig),
             ToClient::Notes(all) => W::new(34).notes(all),
             ToClient::Give => W::new(35),
+            ToClient::Goodbye => W::new(36),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, all } => {
                 W::new(31).u8(u8::from(*last)).list(all, |w, h| w.raw(h))
@@ -1343,6 +1355,7 @@ impl ToClient {
                 entries: r.u32()?,
                 head: r.take()?,
                 key: r.take()?,
+                era: r.u32()?,
                 persons: r.text(MOST_PERSONS)?,
             },
             33 => ToClient::Vouched {
@@ -1351,6 +1364,7 @@ impl ToClient {
             },
             34 => ToClient::Notes(r.notes()?),
             35 => ToClient::Give,
+            36 => ToClient::Goodbye,
             30 => ToClient::Entry {
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
@@ -1490,6 +1504,7 @@ mod tests {
             chain: [2; 32],
             key: [3; 32],
             entries: 4,
+            era: 1,
             head: [5; 32],
             sig: [6; 64],
         }
@@ -1633,6 +1648,7 @@ mod tests {
             },
             ToServer::Remembers(70_000),
             ToServer::Whole,
+            ToServer::Leaving,
             ToServer::Notes(vec![a_note()]),
             ToServer::Offer(Offer {
                 entries: 7,
@@ -1724,6 +1740,7 @@ mod tests {
                 entries: 9,
                 head: [2; 32],
                 key: [3; 32],
+                era: 2,
                 persons: "person\t0".into(),
             },
             ToClient::Vouched {
@@ -1732,6 +1749,7 @@ mod tests {
             },
             ToClient::Notes(vec![a_note(), a_note()]),
             ToClient::Give,
+            ToClient::Goodbye,
             ToClient::Entry {
                 last: true,
                 data: vec![1, 2],

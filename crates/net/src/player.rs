@@ -129,17 +129,20 @@ pub struct Note {
     pub key: Id,
     pub entries: u32,
     pub head: [u8; 32],
+    /// How often a player's copy had been put in the record's place then.
+    pub era: u32,
     pub sig: Proof,
 }
 
-fn note_words(chain: &[u8; 32], entries: u32, head: &[u8; 32]) -> Vec<u8> {
+fn note_words(chain: &[u8; 32], era: u32, entries: u32, head: &[u8; 32]) -> Vec<u8> {
     let first = b"subspace-eternal: this record goes this far\0";
-    [first, &chain[..], &entries.to_le_bytes(), &head[..]].concat()
+    let (era, entries) = (era.to_le_bytes(), entries.to_le_bytes());
+    [first, &chain[..], &era, &entries, &head[..]].concat()
 }
 
 impl Key {
-    pub fn vouch(&self, chain: &[u8; 32], entries: u32, head: &[u8; 32]) -> Proof {
-        let s = self.0.sign(&note_words(chain, entries, head));
+    pub fn vouch(&self, chain: &[u8; 32], era: u32, entries: u32, head: &[u8; 32]) -> Proof {
+        let s = self.0.sign(&note_words(chain, era, entries, head));
         s.as_ref().try_into().unwrap_or([0; 64])
     }
 }
@@ -148,7 +151,7 @@ impl Note {
     pub fn is_real(&self) -> bool {
         UnparsedPublicKey::new(&ED25519, &self.key)
             .verify(
-                &note_words(&self.chain, self.entries, &self.head),
+                &note_words(&self.chain, self.era, self.entries, &self.head),
                 &self.sig,
             )
             .is_ok()
@@ -207,7 +210,8 @@ mod tests {
             key: k.id(),
             entries: 7,
             head: [3; 32],
-            sig: k.vouch(&[2; 32], 7, &[3; 32]),
+            era: 1,
+            sig: k.vouch(&[2; 32], 1, 7, &[3; 32]),
         };
         assert!(n.is_real());
         n.entries = 8;

@@ -432,7 +432,8 @@ impl Block {
             t += &format!("by\t{}\n", hex(k));
         }
         for r in &self.returned {
-            t += &format!("returned\t{}\t{}\t{}\n", hex(&r.id), r.entries, r.time);
+            let (id, n) = (hex(&r.id), r.entries);
+            t += &format!("returned\t{id}\t{n}\t{}\t{}\t{}\n", r.time, r.at, r.era);
         }
         for p in &self.persons {
             t += &p.write();
@@ -518,11 +519,13 @@ impl Block {
             match f[..] {
                 ["arena", number, name] => b.arena = Some((number.into(), name.into())),
                 ["by", k] => b.by = Some(id(k)?),
-                ["returned", old, n, time] => {
+                ["returned", old, n, time, at, era] => {
                     b.returned.push(Returned {
                         id: id(old)?,
                         entries: n.parse().ok()?,
                         time: time.parse().ok()?,
+                        at: at.parse().ok()?,
+                        era: era.parse().ok()?,
                     });
                 }
                 ["person", n, l, key, name] => b.persons.push(PersonLine {
@@ -628,14 +631,26 @@ pub struct Returned {
     pub id: Hash,
     pub entries: u32,
     pub time: u64,
+    /// The entry that says so: what the copy didn't have was from here on.
+    /// 0: taken over from the chain that was replaced, about one before it.
+    pub at: u32,
+    /// How many times that was done to this record, this one included.
+    pub era: u32,
 }
 
-impl Returned {
-    /// Whether that explains why what somebody knows of a chain (`id`, up
-    /// to this entry) isn't there any more.
-    pub fn explains(&self, id: &Hash, entry: u32) -> bool {
-        self.id == *id && entry <= self.entries
-    }
+/// Why entry `n` of chain `id`, known when the record was of `era`, isn't in
+/// chain `here` any more: a copy was put back since.
+pub fn replaced<'a>(
+    returned: &'a [Returned],
+    here: &Hash,
+    id: &Hash,
+    n: u32,
+    era: u32,
+) -> Option<&'a Returned> {
+    returned.iter().find(|r| match id == here {
+        true => r.at != 0 && r.era > era && r.at <= n,
+        false => r.id == *id && n <= r.entries,
+    })
 }
 
 /// Somebody in a chain, and what it adds up to for him.
@@ -651,11 +666,16 @@ pub struct Soul {
     pub season: Record<u32>,
     pub reset: Stats,
     pub score: Option<Score>,
+    /// More time played, deaths and kills than there was time for, so far;
+    /// and at which second of the record.
+    over: (u64, u64, u64),
+    over_at: u64,
 }
 
 #[derive(Clone, Debug)]
 struct PageInfo {
     entry: u32,
+    time: u64,
     here: Vec<(u32, bool)>,
     signed: BTreeSet<u32>,
     altered: bool,
@@ -663,8 +683,6 @@ struct PageInfo {
     others: u32,
     /// Who did something in it: his kills on people and bots, his deaths.
     did: Vec<(u32, u64, u64, u64)>,
-    /// The next page is of the same moment.
-    more: bool,
     deeds: Vec<Deed<u32>>,
     /// Its numbers can't be.
     odd: bool,
@@ -700,11 +718,15 @@ pub struct Chain {
     hashes: Vec<Hash>,
     pub arena: (String, String),
     pub souls: Vec<Soul>,
-    /// Every key the beacon ever signed with.
-    pub keys: Vec<Id>,
+    /// Every key the beacon ever signed with, and the era it began in.
+    pub keys: Vec<(Id, u32)>,
+    /// How often a copy was put back.
+    pub era: u32,
     /// Copies the host put back.
     pub returned: Vec<Returned>,
     pub season: u32,
+    /// Seconds played over in all.
+    seconds: u64,
     pages: Vec<PageInfo>,
     open: Option<Open>,
     pub matches: Vec<Played>,
@@ -823,6 +845,41 @@ impl Chain {
         self.matches.iter().filter(after)
     }
 
+    /// The last page he was there for, and the last such one he signed.
+    pub fn last_page_of(&self, who: u32) -> Option<u32> {
+        let mut pages = self.pages.iter().rev();
+        let his = pages.find(|p| p.here.iter().any(|h| h.0 == who));
+        his.map(|p| p.entry)
+    }
+
+    pub fn signed_to(&self, who: u32) -> Option<u32> {
+        let mut pages = self.pages.iter().rev();
+        pages.find(|p| p.signed.contains(&who)).map(|p| p.entry)
+    }
+
+    /// How much was done after entry `n`: matches, and pages.
+    pub fn after(&self, n: u32) -> (usize, usize) {
+        let pages = self.pages.iter().rev().take_while(|p| p.entry > n);
+        // (One broken off weighs no more than its pages.)
+        let whole = |m: &&Played| {
+            let h = &m.game.head;
+            h.kind == "Visit" || !["not finished", "broken off"].contains(&&h.result[..])
+        };
+        let matches = self.matches_after(n).filter(whole);
+        (matches.count(), pages.count())
+    }
+
+    /// Whether `copy` has more that this one lacks than the other way round.
+    pub fn wins_by(&self, copy: &Chain) -> bool {
+        let both = self.common(copy);
+        copy.after(both) > self.after(both)
+    }
+
+    /// Why entry `n` of chain `id`, known in `era`, isn't here any more.
+    pub fn replaced(&self, id: &Hash, n: u32, era: u32) -> Option<&Returned> {
+        replaced(&self.returned, &self.id, id, n, era)
+    }
+
     /// When the last thing in it happened.
     pub fn last_time(&self) -> u64 {
         self.souls.iter().map(|s| s.seen).max().unwrap_or(0)
@@ -880,8 +937,16 @@ impl Chain {
         if let Some(a) = &b.arena {
             self.arena.clone_from(a);
         }
-        self.keys.extend(b.by);
-        self.returned.extend(&b.returned);
+        let n = self.hashes.len() as u32;
+        for r in &b.returned {
+            if r.at != 0 && (r.at != n || r.era <= self.era) {
+                self.flaw("it says wrongly when a copy was put back");
+                continue;
+            }
+            self.era = self.era.max(if r.at == 0 { 0 } else { r.era });
+            self.returned.push(*r);
+        }
+        self.keys.extend(b.by.map(|k| (k, self.era)));
         for p in &b.persons {
             let count = self.souls.len();
             match self.souls.get_mut(p.number as usize) {
@@ -967,6 +1032,7 @@ impl Chain {
         let odd = p
             .impossible()
             .or_else(|| self.long_streak(p))
+            .or_else(|| self.too_much(p))
             .filter(|_| new);
         if let Some(why) = odd {
             self.flaw(&format!("impossible numbers: {why}"));
@@ -975,6 +1041,7 @@ impl Chain {
         self.pages.push(PageInfo {
             deeds: p.deeds.clone().unwrap_or_default(),
             odd: odd.is_some(),
+            time: p.time,
             entry: self.hashes.len() as u32,
             here: p.here.clone(),
             signed: BTreeSet::new(),
@@ -986,7 +1053,6 @@ impl Chain {
                     (*n, people, bots, r.stats.deaths())
                 })
                 .collect(),
-            more: p.more,
         });
         let hosts = p.here.iter().filter(|h| h.1);
         self.hosts.extend(hosts.map(|h| h.0));
@@ -1028,6 +1094,34 @@ impl Chain {
                 ..Default::default()
             });
         }
+    }
+
+    /// Many short pages must not add up to what one long one may not say.
+    fn too_much(&mut self, p: &Page) -> Option<&'static str> {
+        self.seconds = self.seconds.saturating_add(p.seconds.into());
+        let now = self.seconds;
+        let mut odd = false;
+        for (n, r) in &p.did {
+            let Some(s) = self.souls.get_mut(*n as usize) else {
+                continue;
+            };
+            let since = now - std::mem::replace(&mut s.over_at, now);
+            let st = &r.stats;
+            let (a, b) = st.kills();
+            let time = st.get(Number::Played);
+            let time = time.saturating_add(st.get(Number::Watched));
+            let grown = |had: u64, more: u64, a_second: u64| {
+                let all = had.saturating_add(more);
+                all.saturating_sub(since.saturating_mul(a_second))
+            };
+            s.over = (
+                grown(s.over.0, time, 100),
+                grown(s.over.1, st.deaths(), 1),
+                grown(s.over.2, a.saturating_add(b), 50),
+            );
+            odd |= s.over.0 > 400 || s.over.1 > 10 || s.over.2 > 500;
+        }
+        odd.then_some("more time, deaths or kills than there was time for")
     }
 
     /// Nobody kills more in a row than he ever killed.
@@ -1217,20 +1311,22 @@ impl Chain {
         until: u32,
         rest: Option<(u64, u64, u64)>,
     ) -> bool {
-        let (mut moments, mut sum) = (0, (0u64, 0u64, 0u64));
+        let (mut first, mut sum) = (None, (0u64, 0u64, 0u64));
         for p in &self.pages {
             if p.entry <= after || p.entry > until {
                 continue;
             }
+            first.get_or_insert(p.time);
             for d in p.did.iter().filter(|d| d.0 == who) {
-                if rest.is_none() && moments >= 3 {
+                // (The beacon waits half a minute for one who is silent.)
+                let late = p.time.saturating_sub(first.unwrap_or(p.time)) > 90;
+                if rest.is_none() && late && (d.1, d.2, d.3) != (0, 0, 0) {
                     return true;
                 }
                 sum.0 = sum.0.saturating_add(d.1);
                 sum.1 = sum.1.saturating_add(d.2);
                 sum.2 = sum.2.saturating_add(d.3);
             }
-            moments += u32::from(!p.more);
         }
         // (His own reset may have been on its way when he left.)
         let mut clears = self.clears.iter();
@@ -1374,7 +1470,7 @@ pub(crate) mod tests {
 
         fn page(&mut self, kills: u64, end: Option<&str>, begin: bool) -> u32 {
             let mut p = Page {
-                time: 1000,
+                time: 1000 + 60 * u64::from(self.chain.head().0),
                 seconds: 30,
                 here: vec![(0, true), (1, false), (2, false)],
                 did: [(0, did(1)), (1, did(kills))].into(),

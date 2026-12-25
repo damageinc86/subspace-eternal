@@ -499,9 +499,9 @@ impl RecordsWindow {
     pub fn title(&self) -> String {
         let zone = self.view.as_ref().map_or("", |v| &v.zone);
         match &self.page {
-            Page::Zones => "Pilot records: the zones you hosted".into(),
+            Page::Zones => "Pilot records: zones hosted here, and your copies of others".into(),
             Page::Pilot(n) => format!("{zone}: {n}"),
-            Page::Match(n) => format!("{zone}: match {n}"),
+            Page::Match(n) => format!("{zone}: match {}", n % 10_000_000),
             Page::Check => format!("{zone}: checked by your computer"),
             _ => format!("{zone}: records"),
         }

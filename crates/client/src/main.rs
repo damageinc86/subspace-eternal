@@ -923,7 +923,7 @@ async fn main() {
                 Some(s) => {
                     if let Some(n) = records.wants_match() {
                         s.ask_records(Some(n), now);
-                    } else if get_time() - records_asked > 5.0 || records.waits() {
+                    } else if get_time() - records_asked > 1.0 || records.waits() {
                         records_asked = get_time();
                         s.ask_records(None, now);
                     }
@@ -2104,6 +2104,10 @@ async fn main() {
         for command in std::mem::take(&mut chat.local_commands) {
             freeze_log::event(format_args!("command {command}"));
             if let Some(s) = &mut lan.session {
+                if commands::word(&command) == "?givecopy" {
+                    chat.add(chat::Kind::Arena, "", s.offer_copy());
+                    continue;
+                }
                 if commands::word(&command) == "?stats" {
                     let line = chat::Sent {
                         kind: chat::Kind::Public,
