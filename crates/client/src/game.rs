@@ -1486,6 +1486,49 @@ mod tests {
         assert!(g.time_text().contains("flag"), "{}", g.time_text());
     }
 
+    /// The whole game of a built-in zone, bots, greens and mode, as it was
+    /// when the parts that run a zone moved out of the game's program
+    /// (owner, 2026-12-25: playing alone must not change).
+    #[test]
+    fn the_same_game_as_before() {
+        for (file, as_before) in [("svs", 0x111ad5253a65deeeu64), ("trench", 0xb11ea324d1eefabe)] {
+            let mut g = from_builtin(file);
+            g.world.greens.set_seed(4711);
+            g.world.doors.reseed(815, 0);
+            g.start_greens(Some(4711));
+            // (Trench Wars has bots of its own.)
+            if g.bots.lineup.bots.is_empty() {
+                g.bots.lineup.load(&bots::set::builtin_sets()[0]);
+                g.bots.lineup.dispersal.bring_in = bots::lineup::BringIn::AllAtOnce;
+                g.bots.lineup.deploy_all = true;
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            let mut add = |n: i64| {
+                for b in n.to_le_bytes() {
+                    hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            };
+            for t in 0..6_000u32 {
+                g.run_tick(Input {
+                    forward: t % 200 < 90,
+                    right: t % 170 < 25,
+                    bullet: t % 60 < 5,
+                    ..Input::NONE
+                });
+                if t % 10 == 0 {
+                    for p in &g.world.players {
+                        add(p.ship.x);
+                        add(p.ship.y);
+                        add(p.ship.energy.into());
+                        add(p.points as i64);
+                    }
+                }
+            }
+            assert!(g.world.players.len() > 1, "{file}: bots are in");
+            assert!(hash == as_before, "{file}: {hash:#x}");
+        }
+    }
+
     #[test]
     fn full_turf_round_ends_with_a_winner() {
         // The Trench Wars zone with its 16 basing bots: within an hour of
