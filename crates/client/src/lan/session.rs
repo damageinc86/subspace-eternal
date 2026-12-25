@@ -1948,13 +1948,26 @@ mod tests {
                 win(&mut l);
             }
         }
+        // Everybody goes home, the host last.
+        for p in &mut l.pilots[1..] {
+            p.session.send(true, &ToServer::Leaving);
+        }
+        for _ in 0..90 {
+            l.run(1, &[]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         l.book.save().unwrap();
         let size = |f: &std::path::Path| std::fs::metadata(f.join("z.0.chain")).unwrap().len();
         println!("with its details {} bytes", size(&l.folder));
         for i in 0..5 {
             assert_eq!(l.faults(i), [""; 0]);
         }
-        let l = l.another_day(|f| println!("without {} bytes", size(f)));
+        let l = l.another_day(|f| {
+            println!("without {} bytes", size(f));
+            if std::env::var("KEEP").is_ok() {
+                std::fs::copy(f.join("z.0.chain"), "/tmp/hour.short").unwrap();
+            }
+        });
         assert_eq!(l.book.view().matches.len(), 8);
     }
 

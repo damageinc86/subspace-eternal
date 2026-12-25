@@ -837,6 +837,9 @@ impl Lan {
         for f in &book.flaws {
             event(format_args!("ERROR lan: records of \"{zone}\": {f}"));
         }
+        for f in &book.shrunk {
+            event(format_args!("lan: records of \"{zone}\": {f}"));
+        }
         if let Some(n) = note {
             event(format_args!("ERROR lan: {n}"));
             self.dialog = Some(Dialog::note("Scores", &n));

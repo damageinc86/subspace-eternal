@@ -1951,8 +1951,15 @@ The owner: details are fine while playing, but a player's copy should come down 
 results when he leaves, and the host's record when the beacon closes; every match keeps
 its final table. Built as signed totals (`server/src/chain/sum.rs`); what it does:
 `docs/DESIGN.md`, "Details only while playing, results afterwards". Protocol 11. Records
-of the builds before go on, and shrink too.
+of the builds before go on; what others signed in them before there were totals keeps
+its details, because otherwise it would no longer count as confirmed.
 
-@@REVIEW3@@
+A review of the first version found ten faults, all put right and tested. The worst: totals
+a player's game had refused, or had not counted yet, could still end up confirmed; and
+shrinking could make confirmed matches unconfirmed. Now only a signature right under the
+totals confirms them, and a stretch of details goes only if the file without it reads
+exactly the same (matches, marks, confirmed kills); otherwise it stays.
+
+Tested: 40 busy games on a bad connection and longer ones, in two zones; two real copies.
 
 Next: the owner's test.

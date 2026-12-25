@@ -11,6 +11,7 @@ down and signed every ten seconds, and at once when somebody leaves.
 
 **New since test 8:** when you leave, and when the beacon closes, the records shrink to
 the results: everybody's totals and the final table of every match. The files stay small.
+Matches from test 8 that somebody signed keep their story; that is meant to be so.
 
 ## Get ready
 

@@ -2864,11 +2864,16 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     match is shown until then only.
   - The chain holds without the pages: totals name the fingerprint of the entry before
     their first page. Pages in which something was altered are never left out.
+  - Nothing is left out if the file would then say anything else: every match, mark and
+    confirmed kill is compared first. So pages that somebody signed whose signature under
+    the totals is missing (his computer was cut off) stay, and so does what was signed
+    in builds before there were totals.
+  - Only a signature right under the totals confirms them; one under a later page doesn't.
   - Totals nobody but the host signed count as confirmed by nobody, whatever was signed
     before. If a player's game was cut off, it still has its own details, and next time
     compares them with the host's totals and matches.
   - Size, measured (`an_ordinary_hour`: five people, ten kills a minute, a match every
-    eight minutes): 288 KB an hour while playing, 38 KB left of it: some 14 MB a year at an
-    hour a day.
+    eight minutes): some 300 KB an hour while playing, 42 KB left of it: some 15 MB a year at
+    an hour a day.
 Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
 Protocol 11.

@@ -231,7 +231,7 @@ that it still happens before fixing it.
 - **L20. `?stats` when playing alone.** It works in LAN beacons only: nothing keeps
   stats of local games yet. (2026-12-24)
 - **L21. Very long records.** Mostly solved on 2026-12-25: after a session only signed
-  results stay, some 14 MB a year for an arena played an hour a day. Over 90 MB (six years
+  results stay, some 15 MB a year for an arena played an hour a day. Over 90 MB (six years
   of that) no copy is kept, over 96 MB it isn't checked. Later, if ever needed: send a
   newcomer only what is new to him.
 - **L22. Scrambling the record file.** In the approved design, not built: every change
