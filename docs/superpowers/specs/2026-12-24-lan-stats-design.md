@@ -53,8 +53,12 @@ it is a visit: from the first person entering until the last one leaves.
   are. There is nothing to type or remember. A changed name keeps its record.
 - **Zones and arenas:** each gets a hidden number of its own when built; older crates
   get one the first time they are deployed. Renaming changes nothing.
-- **An edited zone keeps its record** (my proposal). The version is noted beside each
-  match.
+- **An edited zone keeps its record** (owner, 2026-12-24): a new map, settings, game
+  mode or extended graphics change nothing for returning players; they still have all
+  their stats. The version is noted beside each match.
+- An arena is known by its hidden number, or else by its name in the zone. So one
+  that was built anew under the same name goes on too. Of an arena taken out of the
+  zone the records stay, and it goes on if it comes back.
 - **If a friend hosts your zone from his computer, he starts a book of his own.** Yours
   stays with you.
 - **Kept in the Windows user's own folder, not in the game folder.** Otherwise every
