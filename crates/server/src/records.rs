@@ -305,6 +305,8 @@ pub struct Match {
     /// Who was there besides the host, and whether he confirmed it. (Not
     /// part of what is signed.)
     pub signers: Vec<(String, bool)>,
+    /// What happened, in words, and how many seconds after it began.
+    pub story: Vec<(u32, String)>,
 }
 
 /// How sure a match is.
@@ -316,14 +318,17 @@ pub enum Mark {
     Few,
     Everyone,
     Altered,
+    /// Its numbers can't be.
+    Odd,
 }
 
 impl Mark {
-    const ALL: [(Mark, &'static str); 4] = [
+    const ALL: [(Mark, &'static str); 5] = [
         (Mark::Nobody, "nobody"),
         (Mark::Few, "some"),
         (Mark::Everyone, "everyone"),
         (Mark::Altered, "altered"),
+        (Mark::Odd, "odd"),
     ];
     fn word(self) -> &'static str {
         Mark::ALL[self as usize].1
@@ -439,6 +444,9 @@ impl Match {
         for (name, did) in &self.signers {
             t += &format!("signer\t{}\t{}\n", plain(name), u8::from(*did));
         }
+        for (at, what) in self.story.iter().take(MOST_STORY) {
+            t += &format!("story\t{at}\t{}\n", plain(what));
+        }
         t + "end\n"
     }
 
@@ -463,6 +471,10 @@ pub fn read_matches(text: &str) -> Vec<Match> {
             let f: Vec<&str> = line.split('\t').collect();
             if let (["signer", name, did], true) = (&f[..], m.signers.len() < 1000) {
                 m.signers.push(((*name).to_owned(), *did == "1"));
+                continue;
+            }
+            if let (["story", at, what], true) = (&f[..], m.story.len() < MOST_STORY) {
+                m.story.push((at.parse().unwrap_or(0), (*what).to_owned()));
                 continue;
             }
             let who = match f[..] {
@@ -516,6 +528,8 @@ pub const MOST_PILOTS: usize = 300;
 pub const MOST_MATCHES: usize = 500;
 /// Most in one match.
 const MOST_ENTRANTS: usize = 20_000;
+/// Most lines of its story that are shown.
+const MOST_STORY: usize = 5000;
 /// Longest text of records taken from a host.
 pub const MOST_TEXT: usize = 8 << 20;
 
@@ -719,6 +733,7 @@ mod tests {
                 who("Anvil", None, true, 1),
             ],
             signers: vec![("Bob".into(), true)],
+            story: vec![(65, "Ann killed Bob (bomb)".into())],
         }
     }
 

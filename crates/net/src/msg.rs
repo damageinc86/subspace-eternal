@@ -4,7 +4,8 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 9;
+use crate::player::Note;
+pub const PROTOCOL: u16 = 10;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -14,6 +15,8 @@ pub const MOST: usize = 2000;
 
 /// Longest path of a zone's file, below the game folder, in bytes.
 pub const MAX_PATH: usize = 240;
+/// Notes in one message.
+pub const MOST_NOTES: usize = 200;
 /// Longest list of those present, in bytes.
 const MOST_PERSONS: usize = 40 * 1024;
 /// Bytes of a file in one message.
@@ -377,6 +380,27 @@ pub enum ToServer {
     Remembers(u32),
     /// The whole record of this arena, to check it.
     Whole,
+    /// What I know of other beacons' records, for the others here.
+    Notes(Vec<Note>),
+    /// I have a copy of this arena's record that has more in it.
+    Offer(Offer),
+    /// Part of that copy, once asked for.
+    Gift {
+        last: bool,
+        data: Vec<u8>,
+    },
+}
+
+/// A copy of a record a player has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub entries: u32,
+    /// Matches in it that the host's doesn't have.
+    pub matches: u32,
+    /// When the last thing in it happened (seconds since 1970).
+    pub time: u64,
+    /// Who hosted then.
+    pub host: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -509,8 +533,19 @@ pub enum ToClient {
         id: [u8; 32],
         entries: u32,
         head: [u8; 32],
+        /// What the beacon signs its [`Note`]s with.
+        key: crate::player::Id,
         persons: String,
     },
+    /// The beacon's word that the record goes at least this far.
+    Vouched {
+        entries: u32,
+        sig: crate::player::Proof,
+    },
+    /// What somebody here knows of other beacons' records.
+    Notes(Vec<Note>),
+    /// The host wants the copy you offered.
+    Give,
     /// Part of a new entry of the record; `last`: the end of it.
     Entry {
         last: bool,
@@ -562,6 +597,12 @@ impl W {
         self = self.u16(n as u16);
         self.0.extend(&b[..n]);
         self
+    }
+    fn notes(self, all: &[Note]) -> Self {
+        self.list(&all[..all.len().min(MOST_NOTES)], |w, n| {
+            let w = w.raw(&n.place).raw(&n.chain).raw(&n.key);
+            w.u32(n.entries).raw(&n.head).raw(&n.sig)
+        })
     }
     fn text(self, s: &str) -> Self {
         self.bytes(s.as_bytes())
@@ -732,6 +773,19 @@ impl R<'_> {
         let (a, rest) = self.0.split_at(n);
         self.0 = rest;
         Some(a.to_vec())
+    }
+    fn notes(&mut self) -> Option<Vec<Note>> {
+        let all = self.list(|r| {
+            Some(Note {
+                place: r.take()?,
+                chain: r.take()?,
+                key: r.take()?,
+                entries: r.u32()?,
+                head: r.take()?,
+                sig: r.take()?,
+            })
+        })?;
+        (all.len() <= MOST_NOTES).then_some(all)
     }
     fn text(&mut self, most: usize) -> Option<String> {
         String::from_utf8(self.bytes(most)?).ok()
@@ -996,6 +1050,13 @@ impl ToServer {
             ToServer::Differs { page, why } => W::new(20).u32(*page).text(cut(why, MAX_TEXT)),
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
+            ToServer::Notes(all) => W::new(23).notes(all),
+            ToServer::Offer(o) => W::new(24)
+                .u32(o.entries)
+                .u32(o.matches)
+                .i64(o.time as i64)
+                .text(cut(&o.host, MAX_NAME)),
+            ToServer::Gift { last, data } => W::new(25).u8(u8::from(*last)).bytes(data),
             ToServer::Stats { of, period } => W::new(17).maybe(*of).u8(*period),
             ToServer::Records(n) => {
                 let w = W::new(16).u8(u8::from(n.is_some()));
@@ -1086,6 +1147,17 @@ impl ToServer {
             },
             21 => ToServer::Remembers(r.u32()?),
             22 => ToServer::Whole,
+            23 => ToServer::Notes(r.notes()?),
+            24 => ToServer::Offer(Offer {
+                entries: r.u32()?,
+                matches: r.u32()?,
+                time: r.i64()? as u64,
+                host: r.text(MAX_NAME)?,
+            }),
+            25 => ToServer::Gift {
+                last: r.flag()?,
+                data: r.bytes(PIECE)?,
+            },
             17 => ToServer::Stats {
                 of: r.maybe()?,
                 period: r.u8()?,
@@ -1128,8 +1200,17 @@ impl ToClient {
                 id,
                 entries,
                 head,
+                key,
                 persons,
-            } => W::new(29).raw(id).u32(*entries).raw(head).text(persons),
+            } => W::new(29)
+                .raw(id)
+                .u32(*entries)
+                .raw(head)
+                .raw(key)
+                .text(persons),
+            ToClient::Vouched { entries, sig } => W::new(33).u32(*entries).raw(sig),
+            ToClient::Notes(all) => W::new(34).notes(all),
+            ToClient::Give => W::new(35),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
             ToClient::Since { last, all } => {
                 W::new(31).u8(u8::from(*last)).list(all, |w, h| w.raw(h))
@@ -1261,8 +1342,15 @@ impl ToClient {
                 id: r.take()?,
                 entries: r.u32()?,
                 head: r.take()?,
+                key: r.take()?,
                 persons: r.text(MOST_PERSONS)?,
             },
+            33 => ToClient::Vouched {
+                entries: r.u32()?,
+                sig: r.take()?,
+            },
+            34 => ToClient::Notes(r.notes()?),
+            35 => ToClient::Give,
             30 => ToClient::Entry {
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
@@ -1395,6 +1483,17 @@ pub fn cut(text: &str, most: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_note() -> Note {
+        Note {
+            place: [1; 16],
+            chain: [2; 32],
+            key: [3; 32],
+            entries: 4,
+            head: [5; 32],
+            sig: [6; 64],
+        }
+    }
     use crate::memory::Rng;
 
     fn position() -> Position {
@@ -1534,6 +1633,17 @@ mod tests {
             },
             ToServer::Remembers(70_000),
             ToServer::Whole,
+            ToServer::Notes(vec![a_note()]),
+            ToServer::Offer(Offer {
+                entries: 7,
+                matches: 3,
+                time: 1_798_162_915,
+                host: "Dave".into(),
+            }),
+            ToServer::Gift {
+                last: true,
+                data: vec![9],
+            },
             ToServer::Stats {
                 of: Some(3),
                 period: 2,
@@ -1613,8 +1723,15 @@ mod tests {
                 id: [1; 32],
                 entries: 9,
                 head: [2; 32],
+                key: [3; 32],
                 persons: "person\t0".into(),
             },
+            ToClient::Vouched {
+                entries: 5,
+                sig: [6; 64],
+            },
+            ToClient::Notes(vec![a_note(), a_note()]),
+            ToClient::Give,
             ToClient::Entry {
                 last: true,
                 data: vec![1, 2],

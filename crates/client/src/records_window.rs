@@ -125,7 +125,13 @@ fn hours(ticks: u64) -> String {
     format!("{}h {:02}m", m / 60, m % 60)
 }
 
-fn date(seconds: u64) -> String {
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+pub fn date(seconds: u64) -> String {
     use chrono::TimeZone;
     let t = i64::try_from(seconds).unwrap_or(0);
     match chrono::Local.timestamp_opt(t, 0) {
@@ -292,12 +298,13 @@ fn sure(m: Mark) -> (&'static str, &'static str) {
             "Unconfirmed: nobody but the host was there, or nobody's game signed it.",
         ),
         Mark::Altered => ("ALTERED", "ALTERED after it was written. It doesn't count."),
+        Mark::Odd => ("ODD", "ODD: it has numbers that can't be."),
     }
 }
 
 fn sure_colour(m: Mark) -> TextColour {
     match m {
-        Mark::Altered => TextColour::Crimson,
+        Mark::Altered | Mark::Odd => TextColour::Crimson,
         _ => TextColour::Green,
     }
 }
@@ -367,6 +374,12 @@ fn match_lines(m: &Match) -> Vec<Line> {
     out.push(line(
         "(b): a bot. Bots have no records of their own.".into(),
     ));
+    if !m.story.is_empty() {
+        out.push(line(String::new()));
+        out.push(heading("What happened to people, one by one"));
+        let story = m.story.iter();
+        out.extend(story.map(|(at, what)| line(format!("{:>8}  {what}", clock((*at).into())))));
+    }
     out
 }
 
@@ -957,6 +970,7 @@ mod tests {
             head: view().matches[0].clone(),
             entrants: vec![ann, bot],
             signers: vec![("Ann".into(), true), ("Bob".into(), false)],
+            story: vec![(65, "Ann killed Bob (bomb)".into())],
         };
         w.show_match(9, None);
         w.show_match(2, Some(m));
@@ -968,6 +982,7 @@ mod tests {
             t.iter().any(|l| l == "Signed by: Ann") && t.iter().any(|l| l == "Not signed by: Bob")
         );
         assert!(t.iter().any(|l| l.starts_with("Anvil (b)")));
+        assert!(t.iter().any(|l| l.trim() == "1:05  Ann killed Bob (bomb)"));
         w.back();
         assert_eq!(w.page, Page::Matches);
         w.back();

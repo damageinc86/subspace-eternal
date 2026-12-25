@@ -3,7 +3,7 @@
 
 use super::orders;
 use super::wire::{self, kind, Teller};
-use super::witness::{Known, Witness};
+use super::witness::{Keeps, Known, Witness};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
 use bots::lineup::Lineup;
@@ -169,8 +169,9 @@ impl Session {
 
     /// Watch over the arena's record with our key; `path`: where what we
     /// remember of it is kept.
-    pub fn watch(&mut self, key: Key, path: PathBuf, now: u32) {
-        self.witness = Some(Witness::new(key, &*self.link, path, &self.welcome, now));
+    pub fn watch(&mut self, key: Key, path: PathBuf, keeps: Keeps, now: u32) {
+        let w = Witness::new(key, &*self.link, path, keeps, &self.welcome, now);
+        self.witness = Some(w);
     }
 
     /// Our game asks for the whole record by itself, a while after we came.
@@ -183,8 +184,12 @@ impl Session {
                 w.once("the host doesn't show his whole record");
             }
         }
-        if let Some(w) = &mut self.witness {
+        let say = self.witness.as_mut().map(|w| {
             w.tick(now);
+            std::mem::take(&mut w.say)
+        });
+        for m in say.into_iter().flatten() {
+            self.send(true, &m);
         }
         let since = *self.check_at.get_or_insert(now.wrapping_add(CHECK));
         if !self.checks && now.wrapping_sub(since) as i32 >= 0 {
@@ -309,6 +314,9 @@ impl Session {
             | ToClient::Book { .. }
             | ToClient::Entry { .. }
             | ToClient::Since { .. }
+            | ToClient::Vouched { .. }
+            | ToClient::Notes(_)
+            | ToClient::Give
             | ToClient::Piece { .. } => {}
             ToClient::Whole { last, data } => {
                 if self.asked_whole.is_none() {
@@ -809,6 +817,8 @@ mod tests {
         session: Session,
         /// His computer's clock runs from anywhere.
         clock: u32,
+        /// What the checks of the record said.
+        lines: Vec<String>,
     }
 
     /// The beacon's game, for the tests to look into.
@@ -879,6 +889,12 @@ mod tests {
         folder: std::path::PathBuf,
         /// The host does wrong in this test: faults are expected.
         cheated: bool,
+        /// The games check the whole record by themselves, keep copies and
+        /// compare notes, and the beacon saves, as they really do.
+        checks: bool,
+        /// Where the players' own folders are, and which arena this is.
+        people: std::path::PathBuf,
+        place: [u8; 16],
         host: Shared,
         pilots: Vec<Pilot>,
         now: u32,
@@ -948,8 +964,11 @@ mod tests {
                 room,
                 zone,
                 book,
+                people: folder.clone(),
+                place: [1; 16],
                 folder,
                 cheated: false,
+                checks: false,
                 host,
                 pilots: Vec::new(),
                 now: 0,
@@ -967,7 +986,7 @@ mod tests {
         fn enter(&mut self, name: &str, clock: u32, host_secret: u128) -> usize {
             let mut link = self.net.connect();
             // Everybody has a key of his own.
-            let key = net::player::Key::load_or_make(&self.folder.join(name)).unwrap();
+            let key = net::player::Key::load_or_make(&self.people.join(name)).unwrap();
             let hello = ToServer::Hello {
                 protocol: PROTOCOL,
                 version: "x".into(),
@@ -996,12 +1015,25 @@ mod tests {
             let game = self.zone.member(i, kind(0), freq, &welcome.name);
             let now = clock.wrapping_add(self.now);
             let mut session = Session::new(Box::new(link), welcome, now);
-            session.watch(key, self.folder.join(format!("{name}.seen")), now);
+            let own = self.people.join(name);
+            let keeps = Keeps {
+                place: self.place,
+                notes: crate::lan::notes::Notes::load(&own),
+                copies: Some(crate::lan::copies::Copies::new(
+                    &own,
+                    "zone",
+                    "arena",
+                    &self.place,
+                )),
+                host: "Dave".into(),
+            };
+            session.watch(key, witness::path(&own, &self.place), keeps, now);
             self.pilots.push(Pilot {
                 game: game.unwrap(),
                 chat: Chat::default(),
                 session,
                 clock,
+                lines: Vec::new(),
             });
             self.pilots.len() - 1
         }
@@ -1015,6 +1047,21 @@ mod tests {
                 assert_eq!(p.session.poll(&mut p.game, &mut p.chat, now), None);
                 p.game.run_tick(keys.get(i).copied().unwrap_or(Input::NONE));
                 p.session.after_ticks(&mut p.game, now);
+                if !self.checks {
+                    continue;
+                }
+                p.session.check_soon(now);
+                if let Some((data, known)) = p.session.whole.take() {
+                    let mut c = witness::check(&data, &known);
+                    if !self.cheated {
+                        assert!(c.good, "{:?}", c.lines);
+                    }
+                    p.lines.extend(c.lines.clone());
+                    p.session.witness.as_mut().unwrap().found(&mut c);
+                }
+            }
+            if self.checks && self.now.is_multiple_of(500) {
+                self.book.save().unwrap();
             }
         }
 
@@ -1342,7 +1389,7 @@ mod tests {
         let a = l.join("Ann", 77);
         l.run(200, &[]);
         let (w, memory) = whole(&mut l, a);
-        let c = witness::check(&w, &memory);
+        let mut c = witness::check(&w, &memory);
         assert!(
             !c.good && c.flaws.iter().any(|f| f.contains("it was changed")),
             "{:?}",
@@ -1350,8 +1397,8 @@ mod tests {
         );
         let w = l.pilots[a].session.witness.as_mut().unwrap();
         let had = w.memory.faults.len();
-        w.found(&c);
-        w.found(&c);
+        w.found(&mut c);
+        w.found(&mut c);
         assert_eq!(w.memory.faults.len(), had + c.flaws.len(), "told once");
 
         // Everything thrown away.
@@ -1370,6 +1417,186 @@ mod tests {
         );
     }
 
+    /// The host's records are gone. A friend's game has a copy: he takes it
+    /// back, everybody's numbers are there again, and nobody is accused.
+    #[test]
+    fn a_lost_record_comes_back() {
+        let mut l = Lan::new(0, 0, 0);
+        l.checks = true;
+        let d = l.join_as_host("Dave");
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        for _ in 0..3 {
+            die(&mut l, a, b);
+            die(&mut l, d, a);
+            win(&mut l);
+        }
+        settle(&mut l);
+        let view = l.book.view();
+        let (kills, matches) = (of(&view, "Ann").stats.kills(), view.matches.len());
+        assert_eq!((kills.0, matches), (3, 3));
+        let id = chain_of(&l).id;
+
+        // The scores folder is lost, keys and all.
+        let mut l = l.another_day(|f| {
+            for e in std::fs::read_dir(f).unwrap().flatten() {
+                if e.file_name().to_string_lossy().starts_with("z.") {
+                    std::fs::remove_file(e.path()).unwrap();
+                }
+            }
+        });
+        (l.checks, l.cheated) = (true, true);
+        l.join_as_host("Dave");
+        l.run(100, &[]);
+        assert_ne!(chain_of(&l).id, id);
+        let a = l.join("Ann", 9);
+        settle(&mut l);
+        assert!(l.faults(a)[0].contains("began a new record"));
+        let named = |s: &String| s.contains("3 matches that the host's record doesn't have");
+        assert!(
+            l.pilots[a].lines.iter().any(named),
+            "{:?}",
+            l.pilots[a].lines
+        );
+        let offers = l.book.offers();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(
+            (offers[0].offer.matches, &offers[0].offer.host[..]),
+            (3, "Dave")
+        );
+        let told = |l: &Lan| {
+            let all = &l.pilots[0].chat.messages;
+            all.iter()
+                .filter(|m| m.text.contains("[Put back records]"))
+                .count()
+        };
+        assert_eq!(told(&l), 1);
+        // Not before he says so.
+        assert!(!l.book.waits());
+        l.book.want_back(offers[0].place, &offers[0].from);
+        settle(&mut l);
+        let news = l.book.take_told();
+        assert!(news[0].contains("no longer has the key"), "{news:?}");
+        assert!(l.book.waits() && l.book.offers().is_empty());
+
+        let mut l = l.another_day(|_| {});
+        l.checks = true;
+        assert_eq!(chain_of(&l).id, id);
+        assert_eq!(chain_of(&l).flaws, [""; 0]);
+        let view = l.book.view();
+        assert_eq!(of(&view, "Ann").stats.kills(), kills);
+        let won = |v: &View| {
+            let all = v.matches.iter();
+            all.filter(|m| m.result.contains(" won ")).count()
+        };
+        assert_eq!(won(&view), matches);
+        // Bob remembers the old one, which goes on.
+        let b = l.join("Bob", 5);
+        settle(&mut l);
+        assert_eq!(l.faults(b), [""; 0]);
+        // Ann remembers the one that was there meanwhile: she is told why it
+        // is gone, and isn't offered it back.
+        l.cheated = true;
+        let a = l.join("Ann", 5);
+        die(&mut l, a, b);
+        win(&mut l);
+        settle(&mut l);
+        let f = l.faults(a);
+        assert!(f.last().unwrap().contains("put a player's copy"), "{f:?}");
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(l.book.offers().is_empty());
+        assert_eq!(of(&l.book.view(), "Ann").stats.kills().0, 4);
+    }
+
+    /// The host brings back an old copy of his files, to undo a bad evening:
+    /// one who was never there before finds out, from a note somebody gave
+    /// him in another beacon. And what is missing has a name.
+    #[test]
+    fn players_compare_notes() {
+        let files = |f: &std::path::Path| {
+            let all = std::fs::read_dir(f).unwrap().flatten().map(|e| e.path());
+            all.filter(|p| p.is_file()).collect::<Vec<_>>()
+        };
+        let mut l = Lan::new(0, 0, 0);
+        l.checks = true;
+        let (d, a) = (l.join_as_host("Dave"), l.join("Ann", 77));
+        die(&mut l, d, a);
+        win(&mut l);
+        settle(&mut l);
+        let mut l = l.another_day(|f| {
+            std::fs::create_dir_all(f.join("old")).unwrap();
+            for p in files(f) {
+                std::fs::copy(&p, f.join("old").join(p.file_name().unwrap())).unwrap();
+            }
+        });
+        l.checks = true;
+        let (d, a) = (l.join_as_host("Dave"), l.join("Ann", 77));
+        die(&mut l, a, d);
+        win(&mut l);
+        settle(&mut l);
+        // Ann and Cy meet at Eve's.
+        let mut eve = Lan::new(0, 0, 0);
+        (eve.checks, eve.place, eve.people) = (true, [2; 16], l.folder.clone());
+        eve.join("Ann", 5);
+        eve.join("Cy", 9);
+        settle(&mut eve);
+        eve.room.shut_down("bye");
+        drop(eve);
+        let mut l = l.another_day(|f| {
+            for p in files(f) {
+                let old = f.join("old").join(p.file_name().unwrap());
+                std::fs::copy(old, p).unwrap();
+            }
+        });
+        (l.checks, l.cheated) = (true, true);
+        l.join_as_host("Dave");
+        let c = l.join("Cy", 77);
+        settle(&mut l);
+        let f = l.faults(c);
+        assert!(f.len() == 1 && f[0].contains("once signed"), "{f:?}");
+        let a = l.join("Ann", 77);
+        settle(&mut l);
+        let named = |s: &String| s.contains("has a copy with a match that the host's");
+        assert!(
+            l.pilots[a].lines.iter().any(named),
+            "{:?}",
+            l.pilots[a].lines
+        );
+        // He can have it back; nothing false is taken for it.
+        let o = l.book.offers();
+        assert_eq!(o[0].offer.matches, 1);
+        let copy = l.pilots[a]
+            .session
+            .witness
+            .as_ref()
+            .unwrap()
+            .gift()
+            .unwrap();
+        let text = String::from_utf8(copy.clone()).unwrap();
+        let bad = |t: String| l.book.receive(0, t.as_bytes()).unwrap_err();
+        let e = bad(text.replacen("kills=1", "kills=9", 1));
+        assert!(e.contains("changed"), "{e}");
+        let less = text.trim_end().rfind("\n=\t").unwrap();
+        let less = text[..less].rfind("\n=\t").unwrap();
+        let end = less + 1 + text[less + 1..].find('\n').unwrap() + 1;
+        assert!(bad(text[..end].to_owned()).contains("signed"));
+        assert!(!l.book.waits());
+        let real = l.book.receive(0, &copy).unwrap();
+        assert!(real.contains("it is real"), "{real}");
+        let l = l.another_day(|_| {});
+        let all = l.book.view().matches;
+        let won = all.iter().filter(|m| m.result.contains(" won "));
+        assert_eq!(won.count(), 2, "{all:?}");
+    }
+
+    /// Everything the games do by themselves is done.
+    fn settle(l: &mut Lan) {
+        for _ in 0..30 {
+            l.run(300, &[]);
+            // (Files are read on threads, in real time.)
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Hours of everything at once, on a bad connection: an honest host is
     /// never accused. (`SEEDS`: how many such games.)
     #[test]
@@ -1386,6 +1613,7 @@ mod tests {
     fn busy(zone: &str, seed: u64, ticks: u32) {
         let mut l = Lan::zone(zone, 6, 6, 5);
         let mut rng = net::memory::Rng(seed * 7919 + 3);
+        l.checks = true;
         l.join_as_host("Dave");
         for n in ["Ann", "Bob", "Cy"] {
             l.join(n, seed as u32);
@@ -1487,6 +1715,7 @@ mod tests {
             }
         }
         l.run(7000, &[]);
+        l.checks = false;
         for p in &l.pilots {
             let w = p.session.witness.as_ref().unwrap();
             assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
@@ -1514,7 +1743,7 @@ mod tests {
         for i in [a, b] {
             let f = l.faults(i);
             assert_eq!(f.len(), 1, "{f:?}");
-            assert!(f[0].contains("kills of people"), "{f:?}");
+            assert!(f[0].contains("don't add up"), "{f:?}");
         }
         // (The match's own table says the truth: they don't fit.)
         assert_eq!(marks(&l), [Mark::Altered]);

@@ -36,23 +36,27 @@ impl Key {
     /// The key kept in `dir`, made on first use. One that can't be read is
     /// put aside, never thrown away.
     pub fn load_or_make(dir: &Path) -> Result<Key, String> {
-        let path = dir.join(FILE);
-        match std::fs::read(&path) {
+        Key::at(&dir.join(FILE))
+    }
+
+    /// The key in this file, made on first use.
+    pub fn at(path: &Path) -> Result<Key, String> {
+        match std::fs::read(path) {
             Ok(b) => {
                 if let Ok(k) = Ed25519KeyPair::from_pkcs8(&b) {
                     return Ok(Key(k));
                 }
-                let _ = std::fs::rename(&path, dir.join("player.key.damaged"));
+                let _ = std::fs::rename(path, path.with_extension("key.damaged"));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             // There is one: making another would lose his record.
-            Err(e) => return Err(format!("{FILE} can't be read ({e})")),
+            Err(e) => return Err(format!("{} can't be read ({e})", path.display())),
         }
         let new = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
             .map_err(|_| "no key could be made")?;
-        std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&path, new.as_ref()))
-            .map_err(|e| format!("{FILE} can't be saved ({e})"))?;
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
+            .and_then(|()| std::fs::write(path, new.as_ref()))
+            .map_err(|e| format!("{} can't be saved ({e})", path.display()))?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
         Ok(Key(k))
     }
@@ -114,6 +118,43 @@ impl ChainKey {
     }
 }
 
+/// A beacon's word that its record goes this far. Players pass it on to each
+/// other: nobody can make one up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// Which arena of which beacon: a fingerprint.
+    pub place: [u8; 16],
+    pub chain: [u8; 32],
+    /// The key the beacon signs with for this chain.
+    pub key: Id,
+    pub entries: u32,
+    pub head: [u8; 32],
+    pub sig: Proof,
+}
+
+fn note_words(chain: &[u8; 32], entries: u32, head: &[u8; 32]) -> Vec<u8> {
+    let first = b"subspace-eternal: this record goes this far\0";
+    [first, &chain[..], &entries.to_le_bytes(), &head[..]].concat()
+}
+
+impl Key {
+    pub fn vouch(&self, chain: &[u8; 32], entries: u32, head: &[u8; 32]) -> Proof {
+        let s = self.0.sign(&note_words(chain, entries, head));
+        s.as_ref().try_into().unwrap_or([0; 64])
+    }
+}
+
+impl Note {
+    pub fn is_real(&self) -> bool {
+        UnparsedPublicKey::new(&ED25519, &self.key)
+            .verify(
+                &note_words(&self.chain, self.entries, &self.head),
+                &self.sig,
+            )
+            .is_ok()
+    }
+}
+
 /// 32 bytes nobody can guess.
 pub fn random() -> Result<[u8; 32], String> {
     use ring::rand::SecureRandom;
@@ -160,6 +201,17 @@ mod tests {
         assert!(!signed(&c.id(), &[1; 32], &[5; 32], 1, &s), "more pages");
         assert!(!signed(&c.id(), &[2; 32], &[5; 32], 3, &s), "another chain");
         assert!(!signed(&c.id(), &[1; 32], &[6; 32], 3, &s), "another page");
+        let mut n = Note {
+            place: [1; 16],
+            chain: [2; 32],
+            key: k.id(),
+            entries: 7,
+            head: [3; 32],
+            sig: k.vouch(&[2; 32], 7, &[3; 32]),
+        };
+        assert!(n.is_real());
+        n.entries = 8;
+        assert!(!n.is_real());
         std::fs::write(d.join(FILE), b"junk").unwrap();
         assert_ne!(Key::load_or_make(&d).unwrap().id(), k.id());
         assert!(d.join("player.key.damaged").is_file());

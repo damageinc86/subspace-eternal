@@ -2,6 +2,7 @@
 //! passes on their ships and chat; the arena behind this trait knows the
 //! rules (bots, flags, greens, doors, game modes).
 
+use crate::chain::Deed;
 use crate::records::{Match, Period, Record, Stats};
 use net::msg::{Flying, Score, ToClient, ToServer};
 use net::player::Id;
@@ -99,6 +100,8 @@ impl House {
 pub struct News {
     /// Whose, his name, what he did.
     pub people: Vec<(Id, String, Record<Id>)>,
+    /// What happened to people, one by one.
+    pub deeds: Vec<Deed<Id>>,
     /// Then the match was over (`None`: it isn't kept).
     pub end: Option<Option<Match>>,
     /// Or then one began: its kind, and when (seconds since 1970).

@@ -6,6 +6,7 @@ use crate::game::Game;
 use modes::{ModeKind, Out};
 use net::player::Id;
 use server::arena::News;
+use server::chain::{Deed, Party, What};
 use server::records::{Entrant, Head, Match, Number, Period, Record, Stats};
 use sim::weapon::Class;
 use sim::world::Event;
@@ -57,6 +58,8 @@ pub struct Recorder {
     who: Vec<Option<Who>>,
     stays: u32,
     people: BTreeMap<Id, (String, Record<Id>)>,
+    /// What happened to people since the last cut.
+    deeds: Vec<Deed<Id>>,
     /// Who left while a game was on: his part of it.
     away: BTreeMap<Id, Stats>,
     open: Option<Open>,
@@ -208,6 +211,7 @@ impl Recorder {
     fn cut(&mut self, end: Option<Option<Match>>, begin: Option<(String, u64)>) {
         let people = std::mem::take(&mut self.people);
         self.cuts.push(News {
+            deeds: std::mem::take(&mut self.deeds),
             people: (people.into_iter())
                 .map(|(key, (name, r))| (key, name, r))
                 .collect(),
@@ -276,6 +280,31 @@ impl Recorder {
         }
     }
 
+    fn party(&self, id: u16) -> Party<Id> {
+        match self.get(id) {
+            Some(w) if w.bot => Party::Bot(w.name.clone()),
+            Some(w) => (w.key).map_or_else(|| Party::Other(w.name.clone()), Party::Person),
+            None => Party::Other(String::new()),
+        }
+    }
+
+    /// Written down one by one, if it concerns somebody with a record.
+    fn tell(&mut self, what: What<Id>) {
+        let of = |p: &Party<Id>| p.person().is_some();
+        let concerns = match &what {
+            What::Kill { dead, by, .. } => of(dead) || of(by),
+            What::Took { who, .. }
+            | What::Dropped { who, .. }
+            | What::Claimed { who }
+            | What::Tag { who } => of(who),
+            What::Told(_) => self.open.is_some(),
+        };
+        if concerns {
+            let at = self.open.as_ref().map_or(0, |o| o.ticks / 100);
+            self.deeds.push(Deed { at, what });
+        }
+    }
+
     /// Hits player `id` took.
     pub fn hurt(&mut self, id: u16, by: u16, weapon: Class, hits: u64, amount: u64) {
         self.add(id, Number::Taken, amount);
@@ -300,6 +329,12 @@ impl Recorder {
                 w.run = 0;
                 w.hit.take()
             });
+        let with = last.flatten().filter(|h| h.0 == killer);
+        self.tell(What::Kill {
+            dead: self.party(player),
+            by: self.party(killer),
+            weapon: with.map(|h| h.1 as u8),
+        });
         self.add(player, Number::DeathsShip1.row(dead.kind.index()), 1);
         if self.get(player).is_some_and(|w| w.flags > 0) {
             self.add(killer, Number::FlagKills, 1);
@@ -335,7 +370,7 @@ impl Recorder {
             1,
         );
         self.add(killer, Number::KillsShip1.row(by.kind.index()), 1);
-        if let Some(Some((_, weapon))) = last.filter(|h| h.is_some_and(|h| h.0 == killer)) {
+        if let Some((_, weapon)) = with {
             self.add(killer, Number::WithBullet.row(weapon as usize), 1);
         }
         let run = (self.who.get_mut(killer as usize))
@@ -350,6 +385,14 @@ impl Recorder {
                 *r.beaten.entry(beaten).or_default() += 1;
             }
         }
+    }
+
+    fn took(&mut self, id: u16, count: u32, won: bool) {
+        self.tell(What::Took {
+            who: self.party(id),
+            count,
+            won,
+        });
     }
 
     fn event(&mut self, game: &Game, e: &Event) {
@@ -382,12 +425,20 @@ impl Recorder {
                 self.add(player, Number::Rides, 1);
                 self.add(carrier, Number::Riders, 1);
             }
-            Event::FlagTaken { player, .. } => self.add(player, Number::FlagsTaken, 1),
+            Event::FlagTaken { player, .. } => {
+                self.took(player, 1, false);
+                self.add(player, Number::FlagsTaken, 1)
+            }
             Event::FlagsTransferred { to, count, .. } => {
+                self.took(to, count.into(), true);
                 self.add(to, Number::FlagsTaken, count.into());
                 self.add(to, Number::FlagsWon, count.into());
             }
             Event::FlagsDropped { player, count } => {
+                self.tell(What::Dropped {
+                    who: self.party(player),
+                    count: count.into(),
+                });
                 self.add(player, Number::FlagsDropped, count.into());
                 // As ASSS (`basicstats.c`): losing them by dying is neither
                 // a drop nor a neutral one.
@@ -404,7 +455,12 @@ impl Recorder {
                     }
                 }
             }
-            Event::FlagClaimed { player, .. } => self.add(player, Number::FlagsClaimed, 1),
+            Event::FlagClaimed { player, .. } => {
+                self.tell(What::Claimed {
+                    who: self.party(player),
+                });
+                self.add(player, Number::FlagsClaimed, 1)
+            }
             Event::FlagGameWon { frequency, points } => {
                 self.won(game, frequency, Number::GamesWon, Number::GamesLost);
                 self.close(&format!("Freq {frequency} won {points} points"));
@@ -441,6 +497,7 @@ impl Recorder {
                 self.begin(kind_of(game).0);
             }
             (Out::RoundWon { team }, Some(_)) => {
+                self.tell(What::Told(format!("Freq {team} won the round")));
                 self.won(game, *team, Number::DuelsWon, Number::DuelsLost);
             }
             (Out::RoundWon { team }, None) => {
@@ -455,7 +512,12 @@ impl Recorder {
                 self.close(&format!("Freq {team} won {a} - {b}"));
                 self.ended = true;
             }
-            (Out::Tag { player }, _) => self.add(*player, Number::Tags, 1),
+            (Out::Tag { player }, _) => {
+                self.tell(What::Tag {
+                    who: self.party(*player),
+                });
+                self.add(*player, Number::Tags, 1)
+            }
             _ => {}
         }
     }

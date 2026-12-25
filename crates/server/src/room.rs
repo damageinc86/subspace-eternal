@@ -11,7 +11,7 @@ use crate::door::{different, Guest, Nobody};
 use crate::records::Period;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
-use net::player::{proven, Id, NOBODY};
+use net::player::{proven, Id, Proof, NOBODY};
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -38,6 +38,10 @@ const GONE: u32 = 700;
 const RUSH: u32 = 200;
 /// Lines in the log about what one player's game did wrong.
 const GRUMBLES: u32 = 10;
+/// Messages of notes one player may send in a minute.
+const NOTES: u32 = 6;
+/// Longest copy of a record taken from a player.
+const MOST_GIFT: usize = 96 << 20;
 /// Signatures wait this long for the others'.
 const SIGNING: u32 = 300;
 /// How long the beacon waits for the last signatures when it ends.
@@ -109,6 +113,12 @@ struct Player {
     /// When his score was last cleared.
     cleared: u32,
     showed: bool,
+    /// Messages of notes from him, in the current count.
+    notes: (u32, u32),
+    offered: bool,
+    /// The copy he gives back, as far as it has come; and the check of it.
+    gift: Option<Vec<u8>>,
+    checking: Option<std::thread::JoinHandle<Result<&'static str, String>>>,
     whole_at: Option<u32>,
     grumbles: u32,
 }
@@ -137,6 +147,8 @@ pub struct Room {
     /// when.
     ended: Option<(u32, u32)>,
     last_page: u32,
+    /// Our word how far the record goes, as last told.
+    vouched: Option<(u32, Proof)>,
     signed_at: u32,
     /// Ticks this arena has run. (The clock jumps when the computer slept.)
     ran: u32,
@@ -192,6 +204,7 @@ impl Room {
             sigs: Vec::new(),
             ended: None,
             last_page: 0,
+            vouched: None,
             signed_at: 0,
             ran: 0,
             rush: (0, 0),
@@ -243,6 +256,7 @@ impl Room {
             for i in 0..self.players.len() {
                 self.keep(i);
             }
+            self.vouch();
         }
         let all = |page: u32| {
             let mut signs = self.players.iter().filter(|p| p.signs);
@@ -279,6 +293,7 @@ impl Room {
                     m.head.kind, m.head.seconds, m.head.result, m.head.people
                 ));
             }
+            self.page.deeds.extend(n.deeds);
             (self.page.end, self.page.begin) = (n.end, n.begin);
             let here = self.page.end.is_some() || self.page.begin.is_some();
             cuts |= here;
@@ -338,6 +353,59 @@ impl Room {
         }
     }
 
+    /// How far the record surely goes, signed, for everybody to pass on.
+    fn vouch(&mut self) {
+        let found = (self.config.book.as_ref()).and_then(|(b, place)| b.vouch(*place));
+        let Some((entries, sig)) = found.filter(|f| self.vouched.is_none_or(|v| v.0 < f.0)) else {
+            return;
+        };
+        self.vouched = Some((entries, sig));
+        self.tell_others(usize::MAX, true, &ToClient::Vouched { entries, sig });
+    }
+
+    /// A copy of the record from a player: asked for when the host wants it,
+    /// and checked on a thread of its own.
+    fn take_gift(&mut self, i: usize) {
+        let Some((book, place)) = self.config.book.clone() else {
+            return;
+        };
+        let p = &mut self.players[i];
+        if p.offered && p.gift.is_none() && p.checking.is_none() && book.is_wanted(place, &p.name) {
+            p.gift = Some(Vec::new());
+            p.link.send(true, ToClient::Give.encode());
+            self.log
+                .push(format!("player {}: asked for his copy of the record", p.id));
+        }
+        if !p.checking.as_ref().is_some_and(|c| c.is_finished()) {
+            return;
+        }
+        let r = p.checking.take().and_then(|c| c.join().ok());
+        let r = r.unwrap_or_else(|| Err("a mistake in the game".into()));
+        p.offered = false;
+        book.no_offer(place, &p.name);
+        let what = match &r {
+            Ok(real) => format!(
+                "{}'s copy of this zone's records is here. {real} It is put back the next time \
+                 you deploy the zone.",
+                p.name
+            ),
+            Err(e) => format!("{}'s copy of the records can't be used: {e}.", p.name),
+        };
+        self.log.push(what.clone());
+        book.tell(what);
+    }
+
+    fn tell_host(&mut self, text: &str) {
+        let m = ToClient::Chat {
+            kind: ChatKind::Arena,
+            from: u16::MAX,
+            text: text.into(),
+        };
+        for p in self.players.iter_mut().filter(|p| p.host) {
+            p.link.send(true, m.encode());
+        }
+    }
+
     /// New entries of the chain go to everybody here.
     fn tell_entries(&mut self) {
         let Some((book, place)) = &self.config.book else {
@@ -375,14 +443,26 @@ impl Room {
         }
         let here: Vec<u32> = self.players.iter().filter_map(|p| p.number).collect();
         let persons = book.persons(place, &here);
-        let persons = persons.iter().map(|p| p.write()).collect();
+        // (And whether the host put a copy back: whoever remembers what was
+        // there before learns why it isn't there any more.)
+        let back = crate::chain::Block {
+            returned: book.returned(place),
+            ..Default::default()
+        };
+        let persons: String = persons.iter().map(|p| p.write()).collect();
+        let persons = persons + &back.write();
         let m = ToClient::Book {
             id,
             entries,
             head,
+            key: book.signs(place).unwrap_or(NOBODY),
             persons,
         };
         self.players[i].link.send(true, m.encode());
+        if let Some((entries, sig)) = self.vouched {
+            let m = ToClient::Vouched { entries, sig };
+            self.players[i].link.send(true, m.encode());
+        }
         let p = &mut self.players[i];
         if let Some(k) = &p.key {
             p.number = book.person(place, k, &p.name, None);
@@ -460,6 +540,7 @@ impl Room {
             }
             return;
         };
+        self.take_gift(i);
         let p = &mut self.players[i];
         if p.clears && now.wrapping_sub(p.cleared) >= 100 {
             (p.clears, p.cleared) = (false, now);
@@ -601,6 +682,9 @@ impl Room {
         self.keep(i);
         let (c, p) = (&self.config, &self.players[i]);
         c.house.left(c.arena, &p.name);
+        if let Some((book, place)) = &c.book {
+            book.no_offer(*place, &p.name);
+        }
         if let Some(k) = &p.key {
             c.house.key_left(c.arena, k);
         }
@@ -801,6 +885,10 @@ impl Room {
             wants_stats: Vec::new(),
             cleared: now.wrapping_sub(100),
             showed: false,
+            notes: (0, now),
+            offered: false,
+            gift: None,
+            checking: None,
             whole_at: None,
             grumbles: 0,
         };
@@ -1014,6 +1102,48 @@ impl Room {
                 self.grumble(i, &format!("saw something else than entry {page}: {why}"));
             }
             ToServer::Signer { .. } | ToServer::Signed { .. } => self.hear_signer(i, m),
+            // (Each game checks them itself: nobody can make one up.)
+            ToServer::Notes(all) => {
+                if count(&mut p.notes, now, 6000) <= NOTES {
+                    self.tell_others(i, true, &ToClient::Notes(all));
+                }
+            }
+            ToServer::Offer(o) => {
+                if std::mem::replace(&mut p.offered, true) || p.key.is_none() {
+                    return;
+                }
+                let name = p.name.clone();
+                let Some((book, place)) = &self.config.book else {
+                    return;
+                };
+                let new = book.offered(*place, &name, o.clone());
+                self.log.push(format!(
+                    "player {id} has a copy of the record: {} entries, {} more matches",
+                    o.entries, o.matches
+                ));
+                if !new {
+                    return;
+                }
+                self.tell_host(&format!(
+                    "{name}'s game has a copy of this zone's records that has more in it ({} \
+                     matches). To put it back: hangar, Deployment, Currently deployed LAN \
+                     beacons, [Put back records].",
+                    o.matches
+                ));
+            }
+            ToServer::Gift { last, data } => {
+                let Some(all) = &mut p.gift else { return };
+                all.extend(data);
+                if all.len() > MOST_GIFT {
+                    p.gift = Some(Vec::new());
+                    return self.grumble(i, "his copy is too long");
+                }
+                if let (true, Some((book, place))) = (last, self.config.book.clone()) {
+                    let all = p.gift.take().unwrap_or_default();
+                    let check = move || book.receive(place, &all);
+                    p.checking = std::thread::Builder::new().spawn(check).ok();
+                }
+            }
             ToServer::Stats { of, period } => {
                 if count(&mut p.chatter, now, 1000) <= CHATTER {
                     p.wants_stats.push((of, Period::from_number(period)));

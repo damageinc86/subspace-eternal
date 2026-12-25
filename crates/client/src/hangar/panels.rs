@@ -172,6 +172,8 @@ pub enum PanelResult {
     ShutDown(usize),
     /// Yes to resetting this zone's scores.
     ResetScores(ListKind, usize),
+    /// Line of a copy of records a player has.
+    PutBack(usize),
 }
 
 /// The tool opened by a station entry. Unfinished entries show Coming soon.
@@ -208,7 +210,13 @@ const SOON: &str = "Coming soon.";
 fn entry_text(index: usize, line: usize, lists: &Lists) -> String {
     let entry = station_entries(index)[line];
     if (index, line) == DEPLOYED_ENTRY {
-        format!("{entry} [{}]", lists.beacons.len())
+        // (Copies of records have lines there too.)
+        let is_beacon =
+            |r: &&Row| r.buttons.first() != Some(&crate::lan::dialog::PUT_BACK_BUTTON) && r.on;
+        format!(
+            "{entry} [{}]",
+            lists.beacons.iter().filter(is_beacon).count()
+        )
     } else {
         entry.to_owned()
     }
@@ -408,6 +416,7 @@ impl Panel {
                 line,
                 yes: false,
             }),
+            Some(&crate::lan::dialog::PUT_BACK_BUTTON) => PanelResult::PutBack(line),
             Some(_) => PanelResult::Show(Panel::Shutdown {
                 beacon: line,
                 yes: false,
@@ -788,6 +797,19 @@ mod tests {
         // It went by itself meanwhile.
         p.settle(&none());
         assert_eq!(p, Panel::list(ListKind::Beacons));
+    }
+
+    #[test]
+    fn copies_of_records_have_lines_under_the_beacons() {
+        let mut l = lists();
+        let n = l.beacons.len();
+        let before = entry_text(3, 1, &l);
+        let mut row = Row::on("SVS: Ann has 3 lost matches".into());
+        row.buttons = vec!["[Put back records]"];
+        l.beacons.push(row);
+        assert_eq!(entry_text(3, 1, &l), before, "no beacon");
+        let mut p = Panel::list(ListKind::Beacons);
+        assert_eq!(p.click_line(n, &l), PanelResult::PutBack(n));
     }
 
     #[test]

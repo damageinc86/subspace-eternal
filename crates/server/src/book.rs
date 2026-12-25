@@ -3,13 +3,13 @@
 //! resets the zone's scores. As ASSS's `persist` keeps the "reset"
 //! interval, for each arena.
 
-use crate::chain::{label, Block, Carry, Chain, End, Hash, Page, PersonLine, Sig};
+use crate::chain::{label, Block, Carry, Chain, Deed, End, Hash, Page, PersonLine, Returned, Sig};
 use crate::records::{
     hex, id, plain, read_matches, read_record, Head, Mark, Match, Number, Pilot, Record, Stats,
     View, MOST_MATCHES, MOST_PILOTS,
 };
-use net::msg::Score;
-use net::player::Id;
+use net::msg::{Offer, Score};
+use net::player::{Id, Key, Note, Proof};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -68,9 +68,23 @@ pub struct Book {
     chains: Mutex<Vec<Option<Shelf>>>,
     /// The chains as they are surely on the disk: file, entries.
     synced: Mutex<Vec<(PathBuf, u32)>>,
+    offers: Mutex<Vec<Offered>>,
+    /// Offers the host was told of; and what came of those he wanted.
+    told: Mutex<Vec<(usize, Offer)>>,
+    came: Mutex<Vec<String>>,
     /// What was wrong when it was opened, for the session log.
     pub flaws: Vec<String>,
     _lock: File,
+}
+
+/// A copy of an arena's record somebody inside has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offered {
+    pub place: usize,
+    pub from: String,
+    pub offer: Offer,
+    /// The host said yes.
+    pub wanted: bool,
 }
 
 /// By player and arena: kills on people and bots that are confirmed.
@@ -87,6 +101,8 @@ struct Shelf {
     unsaved: String,
     /// An entry made no sense and was left out: a mistake in the game.
     failed: bool,
+    /// The beacon signs with this how far the chain goes.
+    key: Option<Key>,
 }
 
 /// Entries kept in memory for those present.
@@ -104,6 +120,7 @@ pub struct PageIn {
     /// `Some(None)`: it isn't kept.
     pub end: Option<Option<Match>>,
     pub begin: Option<(String, u64)>,
+    pub deeds: Vec<Deed<Id>>,
 }
 
 impl Shelf {
@@ -115,9 +132,26 @@ impl Shelf {
             path,
             recent: VecDeque::new(),
             failed: false,
+            key: None,
         };
         s.add(first);
         s
+    }
+
+    /// The key beside the chain's file, made if there is none; the chain
+    /// says which it is.
+    fn take_key(&mut self) {
+        // (Without one the record is kept all the same.)
+        self.key = Key::at(&self.path.with_extension("key")).ok();
+        let Some(id) = self.key.as_ref().map(Key::id) else {
+            return;
+        };
+        if self.chain.keys.last() != Some(&id) {
+            self.add(&Block {
+                by: Some(id),
+                ..Default::default()
+            });
+        }
     }
 
     /// One more entry, written down at once: a player who was told of it
@@ -157,6 +191,61 @@ impl Shelf {
 /// The file of an arena's chain.
 fn chain_path(book: &Path, place: usize) -> PathBuf {
     book.with_extension(format!("{place}.chain"))
+}
+
+/// A beacon's signature under a copy, as it is sent.
+pub fn write_word(key: &Id, sig: &Proof) -> String {
+    format!("{}\t{}\n", hex(key), hex(sig))
+}
+
+pub fn read_word(line: &str) -> Option<(Id, Proof)> {
+    let (key, sig) = line.split_once('\t')?;
+    if sig.len() != 128 || !sig.is_ascii() {
+        return None;
+    }
+    let sig = [id(&sig[..64])?, id(&sig[64..])?].concat();
+    Some((id(key)?, sig.try_into().ok()?))
+}
+
+/// A copy a player gave back, until the zone is deployed again.
+fn returned_path(book: &Path, place: usize) -> PathBuf {
+    book.with_extension(format!("{place}.returned"))
+}
+
+/// Such a copy takes the chain's place; what was there is kept beside it.
+/// Whether it did.
+fn put_back(book: &Path, place: usize) -> std::io::Result<bool> {
+    let (from, at) = (returned_path(book, place), chain_path(book, place));
+    let good = read_chain(&from).is_some_and(|c| c.0.flaws.is_empty());
+    if !good {
+        return Ok(false);
+    }
+    let was = read_chain(&at).map(|c| (c.0.id, c.0.head().0));
+    if at.exists() {
+        std::fs::rename(&at, at.with_extension(format!("before-{}", now())))?;
+    }
+    std::fs::rename(&from, &at)?;
+    let Some((chain, _, _)) = read_chain(&at) else {
+        return Ok(false);
+    };
+    let mut s = Shelf {
+        chain,
+        path: at,
+        recent: VecDeque::new(),
+        unsaved: String::new(),
+        failed: false,
+        key: None,
+    };
+    let (id, entries) = was.unwrap_or_default();
+    s.add(&Block {
+        returned: vec![Returned {
+            id,
+            entries,
+            time: now(),
+        }],
+        ..Default::default()
+    });
+    Ok(true)
 }
 
 fn read_chain(path: &Path) -> Option<(Chain, usize, usize)> {
@@ -481,6 +570,7 @@ fn shown(c: &Chain, number: u32) -> Option<Match> {
     out.head.mark = c.mark(m);
     let (did, not) = c.signers(m);
     let all = did.iter().map(|n| (n, true));
+    out.story = c.story(m);
     out.signers = (all.chain(not.iter().map(|n| (n, false))))
         .map(|(n, did)| ((*n).to_owned(), did))
         .collect();
@@ -573,9 +663,16 @@ impl Book {
         };
         inner.zone = zone.to_owned();
         let (mut chains, mut flaws, mut altered) = (Vec::new(), Vec::new(), false);
+        let mut back = false;
         // (More chains than arenas: the book itself was lost.)
-        while chains.len() < inner.arenas.len() || chain_path(path, chains.len()).exists() {
+        while chains.len() < inner.arenas.len()
+            || chain_path(path, chains.len()).exists()
+            || returned_path(path, chains.len()).exists()
+        {
             let (i, at) = (chains.len(), chain_path(path, chains.len()));
+            if returned_path(path, i).exists() && put_back(path, i).map_err(fail)? {
+                back = true;
+            }
             // Not even its first entry is whole: the computer went off while
             // it was begun, and it is begun again.
             if std::fs::read(&at).is_ok_and(|b| crate::chain::hardly_begun(&b)) {
@@ -611,7 +708,19 @@ impl Book {
                 recent: VecDeque::new(),
                 unsaved: String::new(),
                 failed: false,
+                key: None,
             }));
+        }
+        // (A copy that was put back may be from before a reset.)
+        for (i, s) in chains.iter_mut().enumerate() {
+            let Some(s) = s else { continue };
+            if s.chain.season != inner.season {
+                s.add(&Block {
+                    reset: Some(inner.season),
+                    ..Default::default()
+                });
+                inner.take(i, &s.chain);
+            }
         }
         // A match that was on when the computer went off ends here.
         for (i, s) in chains.iter_mut().enumerate() {
@@ -647,6 +756,11 @@ impl Book {
                 "Somebody or something changed this zone's records outside the game. What was \
                  changed is marked as altered and doesn't count any more.",
             )
+        } else if back {
+            Some(
+                "The copy of this zone's records is back. What was there instead is kept beside it, \
+                 in the folder with the scores.",
+            )
         } else if lost && inner.people.is_empty() {
             Some(
                 "The file with this zone's scores was damaged. It was put aside, and everybody \
@@ -660,6 +774,9 @@ impl Book {
             old,
             chains: Mutex::new(chains),
             synced: Mutex::default(),
+            offers: Mutex::default(),
+            told: Mutex::default(),
+            came: Mutex::default(),
             inner: Mutex::new((inner, true)),
             flaws,
             _lock: lock,
@@ -782,6 +899,9 @@ impl Book {
                 *slot = Some(Shelf::begin(chain_path(&self.path, place), id, &carry));
             }
         });
+        for s in chains.iter_mut().flatten().filter(|s| s.key.is_none()) {
+            s.take_key();
+        }
     }
 
     /// Somebody is in the arena: his number in its chain. `key`: what he
@@ -872,6 +992,7 @@ impl Book {
                 .collect(),
             others: p.others,
             begin: p.begin,
+            deeds: Some(p.deeds.iter().map(|d| d.map(&number)).collect()),
             ..Default::default()
         };
         for (k, r) in &p.did {
@@ -926,6 +1047,164 @@ impl Book {
             ..Default::default()
         };
         self.chain(place, |s| s.add(&b));
+    }
+
+    /// What the beacon signs with in this chain.
+    pub fn signs(&self, place: usize) -> Option<Id> {
+        self.chain(place, |s| s.key.as_ref().map(Key::id))?
+    }
+
+    /// The beacon's word how far the chain surely goes: only what is on the
+    /// disk itself, or a power cut would make a liar of an honest host.
+    pub fn vouch(&self, place: usize) -> Option<(u32, Proof)> {
+        let path = chain_path(&self.path, place);
+        let synced = self.synced.lock().unwrap_or_else(|e| e.into_inner());
+        let n = synced.iter().find(|s| s.0 == path)?.1;
+        drop(synced);
+        self.chain(place, |s| {
+            let hash = s.chain.hash_at(n)?;
+            Some((n, s.key.as_ref()?.vouch(&s.chain.id, n, &hash)))
+        })?
+    }
+
+    /// The copies that were put back in the arena, the last ones.
+    pub fn returned(&self, place: usize) -> Vec<Returned> {
+        let all = self.chain(place, |s| s.chain.returned.clone());
+        let all = all.unwrap_or_default();
+        all[all.len().saturating_sub(20)..].to_vec()
+    }
+
+    /// Somebody's game has a copy of the arena's record with more in it.
+    /// Whether that is news to the host.
+    pub fn offered(&self, place: usize, from: &str, o: Offer) -> bool {
+        // (One is here already: it waits to be put back.)
+        if returned_path(&self.path, place).exists() {
+            return false;
+        }
+        let mut all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|x| (x.place, &x.from[..]) != (place, from));
+        if all.len() < 50 {
+            all.push(Offered {
+                place,
+                from: from.into(),
+                offer: o.clone(),
+                wanted: false,
+            });
+        }
+        drop(all);
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        let new = !told.contains(&(place, o.clone())) && told.len() < 50;
+        if new {
+            told.push((place, o));
+        }
+        new
+    }
+
+    /// He left, or it came to nothing.
+    pub fn no_offer(&self, place: usize, from: &str) {
+        let mut all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|x| (x.place, &x.from[..]) != (place, from));
+    }
+
+    /// The best copy offered for each arena.
+    pub fn offers(&self) -> Vec<Offered> {
+        let all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut best: BTreeMap<usize, &Offered> = BTreeMap::new();
+        for o in all.iter() {
+            let b = best.entry(o.place).or_insert(o);
+            if (o.offer.matches, o.offer.time) > (b.offer.matches, b.offer.time) {
+                *b = o;
+            }
+        }
+        best.into_values().cloned().collect()
+    }
+
+    /// The host wants them back.
+    pub fn want_back(&self, place: usize, from: &str) {
+        let mut all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        for o in all.iter_mut() {
+            o.wanted |= (o.place, &o.from[..]) == (place, from);
+        }
+    }
+
+    pub fn is_wanted(&self, place: usize, from: &str) -> bool {
+        let all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        let his = |o: &&Offered| (o.place, &o.from[..]) == (place, from);
+        all.iter().find(his).is_some_and(|o| o.wanted)
+    }
+
+    /// The copy came: it waits for the next time the zone is deployed. (On a
+    /// thread of its own: it can be long.) Its first line is this beacon's own
+    /// word that the record went that far. What to tell the host.
+    pub fn receive(&self, place: usize, text: &[u8]) -> Result<&'static str, String> {
+        let t = std::str::from_utf8(text).map_err(|_| "it can't be read")?;
+        let (word, t) = t.split_once('\n').ok_or("it can't be read")?;
+        let (c, whole) = Chain::read(t).ok_or("it can't be read")?;
+        if let Some(f) = c.flaws.first() {
+            return Err(format!("it was changed ({f})"));
+        }
+        if whole != t.len() || c.souls.is_empty() {
+            return Err("it isn't whole".into());
+        }
+        let (key, sig) = read_word(word).ok_or("it can't be read")?;
+        let (entries, head) = c.head();
+        let note = Note {
+            place: [0; 16],
+            chain: c.id,
+            key,
+            entries,
+            head,
+            sig,
+        };
+        if !c.keys.contains(&key) || !note.is_real() {
+            return Err("no beacon signed it".into());
+        }
+        let own = self.chain(place, |s| {
+            let keys = s
+                .chain
+                .keys
+                .iter()
+                .copied()
+                .chain(s.key.as_ref().map(Key::id));
+            (s.chain.id == c.id, keys.into_iter().any(|k| k == key))
+        });
+        let (same, ours) = own.unwrap_or_default();
+        if same && !ours {
+            return Err("your beacon didn't sign it".into());
+        }
+        let to = returned_path(&self.path, place);
+        let new = to.with_extension("coming");
+        std::fs::write(&new, t)
+            .and_then(|()| File::options().append(true).open(&new)?.sync_all())
+            .and_then(|()| std::fs::rename(&new, to))
+            .map_err(|e| format!("it can't be saved ({e})"))?;
+        let mut all = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|o| o.place != place);
+        drop(all);
+        Ok(if ours {
+            "It carries your own beacon's signature: it is real."
+        } else {
+            "Your computer no longer has the key it was signed with, so only the player it came \
+             from can vouch for it."
+        })
+    }
+
+    /// Whether a copy waits for the next time the zone is deployed.
+    pub fn waits(&self) -> bool {
+        let n = self.with(|(b, _)| b.arenas.len());
+        (0..n).any(|i| returned_path(&self.path, i).exists())
+    }
+
+    /// For the host, wherever he is.
+    pub fn tell(&self, what: String) {
+        self.came
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(what);
+    }
+
+    pub fn take_told(&self) -> Vec<String> {
+        std::mem::take(&mut *self.came.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Whether a signature is his whose it says it is.
@@ -1181,15 +1460,38 @@ mod tests {
 
     /// What the room does when something was done: into the chain.
     fn page(b: &Book, place: usize, season: u32, did: &[(Id, Record<Id>)]) {
-        let did: BTreeMap<Id, Record<Id>> = did.iter().cloned().collect();
+        let mut did: BTreeMap<Id, Record<Id>> = did.iter().cloned().collect();
+        for (_, r) in did.clone() {
+            for (dead, n) in &r.beaten {
+                let dead = did.entry(*dead).or_default();
+                dead.stats.add(Number::DeathsPeople, (*n).into());
+            }
+        }
         for (k, r) in &did {
             b.add(season, k, &name(k), place, r);
+        }
+        // (Who beat whom, one by one.)
+        let mut deeds = Vec::new();
+        for (k, r) in &did {
+            for (dead, n) in &r.beaten {
+                let one = Deed {
+                    at: 0,
+                    what: crate::chain::What::Kill {
+                        dead: crate::chain::Party::Person(*dead),
+                        by: crate::chain::Party::Person(*k),
+                        weapon: None,
+                    },
+                };
+                deeds.extend(std::iter::repeat_n(one, *n as usize));
+            }
         }
         b.page(
             place,
             PageIn {
                 season,
+                seconds: 30,
                 did,
+                deeds,
                 ..Default::default()
             },
         );
@@ -1197,6 +1499,110 @@ mod tests {
 
     fn name(k: &Id) -> String {
         ["", "Ann", "Bob"][k[0] as usize].into()
+    }
+
+    /// A record from before there were notes and "what happened" goes on:
+    /// nothing in it changes, and the beacon signs from now on.
+    #[test]
+    fn a_record_of_the_version_before_goes_on() {
+        let p = at("before");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut c = Chain::new([7; 32]);
+        let mut text = c.first_line();
+        let mut did = Record::default();
+        did.stats.add(Number::KillsPeople, 4);
+        text += &c.add(&Block {
+            arena: Some(("n1".into(), "a".into())),
+            persons: vec![PersonLine {
+                number: 0,
+                label: label(&[7; 32], &[1; 32]),
+                key: None,
+                name: "Ann".into(),
+            }],
+            ..Default::default()
+        });
+        text += &c.add(&Block {
+            page: Some(Page {
+                seconds: 60,
+                here: vec![(0, false)],
+                did: [(0, did)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        std::fs::write(chain_path(&p, 0), &text).unwrap();
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert_eq!((note, &b.flaws[..]), (None, &[][..]));
+        b.places(&arenas(&[("n1", "a")]));
+        assert_eq!(b.vouch(0), None, "not before it is on the disk");
+        b.save().unwrap();
+        let (n, sig) = b.vouch(0).unwrap();
+        // (Her own key, once she is there again.)
+        b.person(0, &[1; 32], "Ann", None);
+        assert_eq!(b.stats(&[1; 32], 0, true).kills().0, 4);
+        let key = b.signs(0).unwrap();
+        drop(b);
+        let now = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        assert!(now.starts_with(&text));
+        let c = Chain::read(&now).unwrap().0;
+        assert_eq!((c.flaws.len(), &c.keys[..]), (0, &[key][..]));
+        let note = Note {
+            place: [0; 16],
+            chain: c.id,
+            key,
+            entries: n,
+            head: c.hash_at(n).unwrap(),
+            sig,
+        };
+        assert!(note.is_real());
+        // The same key the next time.
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        b.places(&arenas(&[("n1", "a")]));
+        assert_eq!((b.signs(0), b.head(0).unwrap().1), (Some(key), c.head().0));
+    }
+
+    /// A copy put back is from before a reset: the scoreboard stays empty,
+    /// the all-time record comes back; what was there is kept.
+    #[test]
+    fn a_copy_from_before_a_reset_is_put_back() {
+        let p = at("putback");
+        let ann = [1; 32];
+        let kills = |n| {
+            let mut r = Record::default();
+            r.stats.add(Number::KillsPeople, n);
+            r.beaten.insert([2; 32], n as u32);
+            vec![(ann, r)]
+        };
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        b.places(&arenas(&[("n1", "a")]));
+        b.person(0, &ann, "Ann", None);
+        b.person(0, &[2; 32], "Bob", None);
+        page(&b, 0, 0, &kills(5));
+        b.save().unwrap();
+        let text = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        let (n, sig) = b.vouch(0).unwrap();
+        assert_eq!(b.head(0).unwrap().1, n);
+        let copy = write_word(&b.signs(0).unwrap(), &sig) + &text;
+        b.reset();
+        page(&b, 0, 1, &kills(1));
+        assert!(b.receive(0, copy.as_bytes()).unwrap().contains("real"));
+        assert_eq!(b.stats(&ann, 0, true).kills().0, 6, "nothing changes yet");
+        drop(b);
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert!(note.unwrap().contains("is back"));
+        b.places(&arenas(&[("n1", "a")]));
+        assert_eq!(b.stats(&ann, 0, true).kills().0, 5);
+        assert_eq!(b.stats(&ann, 0, false).kills().0, 0);
+        let r = b.returned(0);
+        assert_eq!((r.len(), b.season(), b.waits()), (1, 1, false));
+        assert!(r[0].explains(&b.head(0).unwrap().0, n + 1));
+        let kept = std::fs::read_dir(p.parent().unwrap()).unwrap().flatten();
+        let kept = kept.filter(|f| f.file_name().to_string_lossy().contains("before-"));
+        assert_eq!(kept.count(), 1);
+        // Not a chain at all.
+        for bad in ["", "x\ny\n", "\u{fffd}"] {
+            assert!(b.receive(0, bad.as_bytes()).is_err());
+        }
     }
 
     #[test]

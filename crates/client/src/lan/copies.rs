@@ -1,0 +1,264 @@
+//! Every player keeps a whole copy of the record of each arena he played in
+//! (owner, 2026-12-24: yes, on friends' computers, for LAN games only, never
+//! online). So a record can't vanish with the host's computer: the copy
+//! tells which matches are missing, and the host can have it put back.
+
+use net::msg::Offer;
+use net::player::{Id, Proof};
+use server::book::{read_word, write_word};
+use server::chain::{Chain, Hash, Played};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+/// All copies together take no more than this.
+const MOST: u64 = 500 << 20;
+/// Missing matches named.
+const NAMED: usize = 5;
+
+/// Where the copies of one arena are.
+#[derive(Clone, Debug, Default)]
+pub struct Copies {
+    dir: PathBuf,
+    /// Fingerprints: of the zone's arena, whoever hosts it, and of this
+    /// host's.
+    arena: String,
+    place: String,
+}
+
+/// The copy that is being kept, for what is still to come. Nobody else
+/// writes in it meanwhile, not another game on this computer either.
+#[derive(Debug)]
+pub struct Copy {
+    file: File,
+    path: PathBuf,
+    /// Its entries.
+    pub entries: u32,
+}
+
+/// A copy with more in it than the host has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub offer: Offer,
+    path: PathBuf,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The beacon's signature under a copy, beside it: entries, key, signature.
+fn word_path(copy: &Path) -> PathBuf {
+    copy.with_extension("signed")
+}
+
+fn read_signed(copy: &Path) -> Option<(u32, Id, Proof)> {
+    let t = std::fs::read_to_string(word_path(copy)).ok()?;
+    let (n, word) = t.trim_end().split_once('\t')?;
+    let (key, sig) = read_word(word)?;
+    Some((n.parse().ok()?, key, sig))
+}
+
+impl Copy {
+    /// The next entries, as they came.
+    pub fn add(&mut self, entries: &[(u32, String)]) -> std::io::Result<()> {
+        let had = self.entries;
+        for (n, text) in entries.iter().filter(|e| e.0 > had) {
+            if *n != self.entries + 1 {
+                return Err(std::io::Error::other("an entry is missing"));
+            }
+            self.file.write_all(text.as_bytes())?;
+            self.entries = *n;
+        }
+        Ok(())
+    }
+
+    /// The beacon signed the record up to here.
+    pub fn signed(&self, n: u32, key: &Id, sig: &Proof) -> std::io::Result<()> {
+        let new = self.path.with_extension("signing");
+        std::fs::write(&new, format!("{n}\t{}", write_word(key, sig)))?;
+        std::fs::rename(new, word_path(&self.path))
+    }
+}
+
+impl Found {
+    /// What the host gets: the beacon's signature, and the record up to
+    /// there.
+    pub fn read(&self) -> Option<Vec<u8>> {
+        let (n, key, sig) = read_signed(&self.path)?;
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let part = Chain::up_to(&text, n)?;
+        Some((write_word(&key, &sig) + part).into_bytes())
+    }
+}
+
+fn name(m: &Played) -> String {
+    let h = &m.game.head;
+    let day = crate::records_window::date(h.start);
+    format!("match {} ({day}, {}, {})", h.number, h.kind, h.result)
+}
+
+impl Copies {
+    pub fn new(dir: &Path, zone: &str, arena: &str, place: &[u8; 16]) -> Copies {
+        let which = [zone.as_bytes(), b"\0", arena.as_bytes()].concat();
+        Copies {
+            dir: dir.join("copies"),
+            arena: hex(&net::cert::sha256(&which)[..8]),
+            place: hex(&place[..8]),
+        }
+    }
+
+    fn file(&self, chain: &Hash) -> PathBuf {
+        let name = format!("{}-{}-{}.chain", self.arena, self.place, hex(&chain[..8]));
+        self.dir.join(name)
+    }
+
+    /// Our copies of this arena, whoever hosted it: also whether it was this
+    /// host.
+    fn all(&self) -> Vec<(PathBuf, bool)> {
+        let files = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let mut out: Vec<(PathBuf, bool)> = files
+            .filter_map(|f| {
+                let name = f.file_name().into_string().ok()?;
+                let rest = name.strip_suffix(".chain")?.strip_prefix(&self.arena)?;
+                let ours = rest.strip_prefix('-')?.starts_with(&self.place);
+                Some((f.path(), ours))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// What our copies have that this record `c` of host `host` doesn't: in
+    /// words, and the best of them for the host to take back.
+    pub fn compare(&self, c: &Chain, host: &str) -> (Vec<String>, Option<Found>) {
+        let (mut lines, mut best) = (Vec::new(), None::<(u32, Found)>);
+        for (path, ours) in self.all() {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some((k, _)) = Chain::read(&text).filter(|k| k.0.flaws.is_empty()) else {
+                continue;
+            };
+            let same = k.id == c.id;
+            // (The same zone is played at other friends' too.)
+            let his = same || ours || k.host().is_some_and(|h| h == host);
+            // He put another one in its place himself.
+            let known = |r: &server::chain::Returned| r.id == k.id && r.time >= k.last_time();
+            if !his || c.returned.iter().any(known) {
+                continue;
+            }
+            let both = k.common(c);
+            let missing: Vec<&Played> = k.matches_after(both).collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let mut names: Vec<String> = (missing.iter().rev().take(NAMED))
+                .map(|m| name(m))
+                .collect();
+            if missing.len() > NAMED {
+                names.push("and more before that".into());
+            }
+            lines.push(format!(
+                "Your computer has a copy with {} that the host's record doesn't have: {}.",
+                match missing.len() {
+                    1 => "a match".into(),
+                    n => format!("{n} matches"),
+                },
+                names.join("; ")
+            ));
+            // Only what the beacon signed for is of use to him, and only if
+            // he wins more by it than he loses.
+            let signed = read_signed(&path).map_or(0, |s| s.0);
+            let gain = missing.len() - k.matches_after(signed.max(both)).count();
+            let lose = c.matches_after(both).count();
+            if gain <= lose || best.as_ref().is_some_and(|b| b.0 >= gain as u32) {
+                continue;
+            }
+            let offer = Offer {
+                entries: signed,
+                matches: gain as u32,
+                time: k.last_time(),
+                host: k.host().unwrap_or("?").to_owned(),
+            };
+            best = Some((gain as u32, Found { offer, path }));
+        }
+        (lines, best.map(|b| b.1))
+    }
+
+    /// Keep this record, as the host's file has it. A copy that has
+    /// something else in it stays beside it (`found` may be that one).
+    pub fn keep(&self, c: &Chain, text: &str, found: &mut Option<Found>) -> std::io::Result<Copy> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.file(&c.id);
+        let entries = c.head().0;
+        let open = || -> std::io::Result<File> {
+            let f = File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            f.try_lock().map_err(|_| {
+                std::io::Error::other("another copy of the game is keeping this record")
+            })?;
+            Ok(f)
+        };
+        let mut file = open()?;
+        let mut had = Vec::new();
+        file.read_to_end(&mut had)?;
+        if !text.as_bytes().starts_with(&had) {
+            let old = std::str::from_utf8(&had).ok().and_then(Chain::read);
+            let good = old.is_some_and(|k| {
+                let whole = k.0.flaws.is_empty() && k.0.head().0 > 0;
+                whole && k.0.common(c) < k.0.head().0
+            });
+            if good {
+                let time = crate::records_window::now();
+                let aside = path.with_extension(format!("{time}.chain"));
+                // (Written anew: a locked file can't be moved everywhere.)
+                std::fs::write(&aside, &had)?;
+                if word_path(&path).exists() {
+                    std::fs::copy(word_path(&path), word_path(&aside))?;
+                }
+                if let Some(f) = found.as_mut().filter(|f| f.path == path) {
+                    f.path = aside;
+                }
+            }
+            let _ = std::fs::remove_file(word_path(&path));
+            file.set_len(0)?;
+            file.rewind()?;
+            had.clear();
+        }
+        file.write_all(&text.as_bytes()[had.len()..])?;
+        self.make_room(&path);
+        Ok(Copy {
+            file,
+            path,
+            entries,
+        })
+    }
+
+    /// The oldest copies go when there are too many; never this one.
+    fn make_room(&self, not: &Path) {
+        let files = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let mut all: Vec<_> = files
+            .filter(|f| f.path().extension().is_some_and(|e| e == "chain"))
+            .filter_map(|f| {
+                let m = f.metadata().ok()?;
+                Some((m.modified().ok()?, m.len(), f.path()))
+            })
+            .collect();
+        all.sort();
+        let mut sum: u64 = all.iter().map(|f| f.1).sum();
+        for (_, len, path) in all {
+            if sum <= MOST {
+                break;
+            }
+            if path != not && std::fs::remove_file(&path).is_ok() {
+                let _ = std::fs::remove_file(word_path(&path));
+                sum -= len;
+            }
+        }
+    }
+}

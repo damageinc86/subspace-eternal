@@ -44,12 +44,280 @@ pub struct PersonLine {
     pub name: String,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     /// (`key` of an entrant: his label.)
     Match(Match),
     /// Too short, or nobody played: it isn't kept.
     Dropped,
+}
+
+/// Somebody something happened to: one with a record, or a name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Party<P> {
+    Person(P),
+    Bot(String),
+    Other(String),
+}
+
+/// What happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What<P> {
+    /// `weapon`: as in the rows of [`Number`].
+    Kill {
+        dead: Party<P>,
+        by: Party<P>,
+        weapon: Option<u8>,
+    },
+    /// Took flags from the map, or from somebody he killed (`won`).
+    Took {
+        who: Party<P>,
+        count: u32,
+        won: bool,
+    },
+    Dropped {
+        who: Party<P>,
+        count: u32,
+    },
+    Claimed {
+        who: Party<P>,
+    },
+    Tag {
+        who: Party<P>,
+    },
+    /// In words: who won a round or the game.
+    Told(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deed<P> {
+    /// Seconds since the match began.
+    pub at: u32,
+    pub what: What<P>,
+}
+
+impl<P> Party<P> {
+    pub fn map<Q>(&self, f: &impl Fn(&P) -> Option<Q>) -> Party<Q> {
+        match self {
+            Party::Person(p) => f(p).map_or(Party::Other(String::new()), Party::Person),
+            Party::Bot(n) => Party::Bot(n.clone()),
+            Party::Other(n) => Party::Other(n.clone()),
+        }
+    }
+
+    pub fn person(&self) -> Option<&P> {
+        match self {
+            Party::Person(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+impl<P> Deed<P> {
+    pub fn map<Q>(&self, f: &impl Fn(&P) -> Option<Q>) -> Deed<Q> {
+        let what = match &self.what {
+            What::Kill { dead, by, weapon } => What::Kill {
+                dead: dead.map(f),
+                by: by.map(f),
+                weapon: *weapon,
+            },
+            What::Took { who, count, won } => What::Took {
+                who: who.map(f),
+                count: *count,
+                won: *won,
+            },
+            What::Dropped { who, count } => What::Dropped {
+                who: who.map(f),
+                count: *count,
+            },
+            What::Claimed { who } => What::Claimed { who: who.map(f) },
+            What::Tag { who } => What::Tag { who: who.map(f) },
+            What::Told(t) => What::Told(t.clone()),
+        };
+        Deed { at: self.at, what }
+    }
+}
+
+const WEAPONS: [&str; 6] = ["bullet", "bomb", "mine", "thor", "burst", "shrapnel"];
+
+fn party(p: &Party<u32>) -> String {
+    match p {
+        Party::Person(n) => format!("p{n}"),
+        Party::Bot(n) => format!("b{}", plain(n)),
+        Party::Other(n) => format!("o{}", plain(n)),
+    }
+}
+
+fn read_party(t: &str) -> Option<Party<u32>> {
+    let rest = t.get(1..)?;
+    match t.as_bytes()[0] {
+        b'p' => Some(Party::Person(rest.parse().ok()?)),
+        b'b' => Some(Party::Bot(rest.into())),
+        b'o' => Some(Party::Other(rest.into())),
+        _ => None,
+    }
+}
+
+impl Deed<u32> {
+    fn write(&self) -> String {
+        let what = match &self.what {
+            What::Kill { dead, by, weapon } => {
+                let w = weapon.map_or("-".into(), |w| w.to_string());
+                format!("kill\t{}\t{}\t{w}", party(dead), party(by))
+            }
+            What::Took { who, count, won } => {
+                format!("took\t{}\t{count}\t{}", party(who), u8::from(*won))
+            }
+            What::Dropped { who, count } => format!("dropped\t{}\t{count}", party(who)),
+            What::Claimed { who } => format!("claimed\t{}", party(who)),
+            What::Tag { who } => format!("tag\t{}", party(who)),
+            What::Told(t) => format!("told\t{}", plain(t)),
+        };
+        format!("deed\t{}\t{what}\n", self.at)
+    }
+
+    fn read(f: &[&str]) -> Option<Deed<u32>> {
+        let what = match f[2..] {
+            ["kill", dead, by, w] => What::Kill {
+                dead: read_party(dead)?,
+                by: read_party(by)?,
+                weapon: match w {
+                    "-" => None,
+                    w => Some(w.parse().ok()?),
+                },
+            },
+            ["took", who, count, won] => What::Took {
+                who: read_party(who)?,
+                count: count.parse().ok()?,
+                won: yes(won)?,
+            },
+            ["dropped", who, count] => What::Dropped {
+                who: read_party(who)?,
+                count: count.parse().ok()?,
+            },
+            ["claimed", who] => What::Claimed {
+                who: read_party(who)?,
+            },
+            ["tag", who] => What::Tag {
+                who: read_party(who)?,
+            },
+            ["told", t] => What::Told(t.into()),
+            _ => return None,
+        };
+        Some(Deed {
+            at: f[1].parse().ok()?,
+            what,
+        })
+    }
+}
+
+/// What is counted again from the deeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counted {
+    people: u64,
+    bots: u64,
+    deaths: u64,
+    took: u64,
+    won: u64,
+    dropped: u64,
+    claimed: u64,
+    tags: u64,
+}
+
+impl Counted {
+    fn of(s: &Stats) -> Counted {
+        let (people, bots) = s.kills();
+        Counted {
+            people,
+            bots,
+            deaths: s.deaths(),
+            took: s.get(Number::FlagsTaken),
+            won: s.get(Number::FlagsWon),
+            dropped: s.get(Number::FlagsDropped),
+            claimed: s.get(Number::FlagsClaimed),
+            tags: s.get(Number::Tags),
+        }
+    }
+}
+
+impl Page {
+    /// Its totals, added up again from what happened: whether they are the
+    /// same.
+    pub fn recount(&self) -> bool {
+        let Some(deeds) = &self.deeds else {
+            return true;
+        };
+        let mut all: BTreeMap<u32, Counted> = BTreeMap::new();
+        let mut pairs: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for d in deeds {
+            let mut of = |p: &Party<u32>, f: &dyn Fn(&mut Counted)| {
+                if let Party::Person(n) = p {
+                    f(all.entry(*n).or_default());
+                }
+            };
+            match &d.what {
+                What::Kill { dead, by, .. } => {
+                    of(dead, &|c| c.deaths += 1);
+                    if dead != by {
+                        let bot = matches!(dead, Party::Bot(_));
+                        of(by, &|c| {
+                            *(if bot { &mut c.bots } else { &mut c.people }) += 1
+                        });
+                    }
+                    if let (Party::Person(d), Party::Person(b)) = (dead, by) {
+                        *pairs.entry((*b, *d)).or_default() += 1;
+                    }
+                }
+                What::Took { who, count, won } => of(who, &|c| {
+                    c.took += u64::from(*count);
+                    c.won += u64::from(*count) * u64::from(*won);
+                }),
+                What::Dropped { who, count } => of(who, &|c| c.dropped += u64::from(*count)),
+                What::Claimed { who } => of(who, &|c| c.claimed += 1),
+                What::Tag { who } => of(who, &|c| c.tags += 1),
+                What::Told(_) => {}
+            }
+        }
+        let who: BTreeSet<u32> = all.keys().chain(self.did.keys()).copied().collect();
+        let same = |n: &u32| {
+            let says = self.did.get(n).map(|r| Counted::of(&r.stats));
+            says.unwrap_or_default() == all.get(n).copied().unwrap_or_default()
+        };
+        // (Killing a teammate isn't beating him.)
+        let beat = |(b, r): (&u32, &Record<u32>)| {
+            let mut all = r.beaten.iter();
+            all.all(|(d, n)| pairs.get(&(*b, *d)).is_some_and(|p| n <= p))
+        };
+        who.iter().all(same) && self.did.iter().all(beat)
+    }
+
+    /// Numbers that can't be, whoever says so.
+    fn impossible(&self) -> Option<&'static str> {
+        let seconds = u64::from(self.seconds);
+        for r in self.did.values() {
+            let s = &r.stats;
+            let played = s.get(Number::Played);
+            if played.saturating_add(s.get(Number::Watched)) > seconds * 100 + 200 {
+                return Some("somebody played longer than there was time");
+            }
+            if s.sum(Number::TimeShip1, 9) > played || s.get(Number::FlagTime) > played {
+                return Some("more time in ships or with flags than played");
+            }
+            let (people, bots) = s.kills();
+            let kills = people.saturating_add(bots);
+            if s.sum(Number::KillsShip1, 9) > kills || s.sum(Number::WithBullet, 6) > kills {
+                return Some("more kills with ships or weapons than kills");
+            }
+            if s.deaths() > seconds + 5 {
+                return Some("somebody died faster than anybody comes back");
+            }
+            if kills > (seconds + 5) * 50 {
+                return Some("more kills than anybody can make in that time");
+            }
+        }
+        None
+    }
 }
 
 /// What everybody did since the page before.
@@ -71,6 +339,9 @@ pub struct Page {
     pub end: Option<End>,
     /// One begins after this page: its kind, and when.
     pub begin: Option<(String, u64)>,
+    /// What happened to people, one by one. (`None`: from before it was
+    /// written down.)
+    pub deeds: Option<Vec<Deed<u32>>>,
 }
 
 /// Totals from before there were chains.
@@ -94,12 +365,17 @@ pub struct Sig {
 const MOST_SOULS: usize = 20_000;
 const MOST_DID: usize = 2_000;
 const MOST_ENTRANTS: usize = 200_000;
+const MOST_DEEDS: usize = 50_000;
 
 /// One entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Block {
     /// The arena's hidden number and its name (first entry).
     pub arena: Option<(String, String)>,
+    /// The key the beacon signs its notes with from now on.
+    pub by: Option<Id>,
+    /// The host put a copy back.
+    pub returned: Vec<Returned>,
     pub persons: Vec<PersonLine>,
     pub carry: BTreeMap<u32, Carry>,
     pub carry_scores: BTreeMap<u32, Score>,
@@ -152,6 +428,12 @@ impl Block {
         if let Some((number, name)) = &self.arena {
             t += &format!("arena\t{}\t{}\n", plain(number), plain(name));
         }
+        if let Some(k) = &self.by {
+            t += &format!("by\t{}\n", hex(k));
+        }
+        for r in &self.returned {
+            t += &format!("returned\t{}\t{}\t{}\n", hex(&r.id), r.entries, r.time);
+        }
         for p in &self.persons {
             t += &p.write();
         }
@@ -192,6 +474,10 @@ impl Block {
             for (n, s) in &p.scores {
                 t += &score_line(*n, s);
             }
+            if let Some(all) = &p.deeds {
+                t += &format!("deeds\t{}\n", all.len());
+                t.extend(all.iter().map(Deed::write));
+            }
             match &p.end {
                 Some(End::Match(m)) => t += &m.write(true),
                 Some(End::Dropped) => t += "dropped\n",
@@ -231,6 +517,14 @@ impl Block {
             }
             match f[..] {
                 ["arena", number, name] => b.arena = Some((number.into(), name.into())),
+                ["by", k] => b.by = Some(id(k)?),
+                ["returned", old, n, time] => {
+                    b.returned.push(Returned {
+                        id: id(old)?,
+                        entries: n.parse().ok()?,
+                        time: time.parse().ok()?,
+                    });
+                }
                 ["person", n, l, key, name] => b.persons.push(PersonLine {
                     number: n.parse().ok()?,
                     label: id(l)?,
@@ -297,6 +591,17 @@ impl Block {
                     let r = b.page.as_mut()?.did.entry(n.parse().ok()?).or_default();
                     r.beaten.insert(whom.parse().ok()?, k.parse().ok()?);
                 }
+                ["deeds", n] => {
+                    let n: usize = n.parse().ok()?;
+                    b.page.as_mut()?.deeds = Some(Vec::with_capacity(n.min(1000)));
+                }
+                ["deed", _, _, ..] => {
+                    let all = b.page.as_mut()?.deeds.as_mut()?;
+                    all.push(Deed::read(&f)?);
+                    if all.len() > MOST_DEEDS {
+                        return None;
+                    }
+                }
                 ["dropped"] => b.page.as_mut()?.end = Some(End::Dropped),
                 ["begin", kind, start] => {
                     b.page.as_mut()?.begin = Some((kind.into(), start.parse().ok()?));
@@ -313,6 +618,23 @@ impl Block {
             }
         }
         a_match.is_empty().then_some(b)
+    }
+}
+
+/// A player's copy was put in this chain's place: which one was there until
+/// then, how far it went, and when that was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Returned {
+    pub id: Hash,
+    pub entries: u32,
+    pub time: u64,
+}
+
+impl Returned {
+    /// Whether that explains why what somebody knows of a chain (`id`, up
+    /// to this entry) isn't there any more.
+    pub fn explains(&self, id: &Hash, entry: u32) -> bool {
+        self.id == *id && entry <= self.entries
     }
 }
 
@@ -343,6 +665,9 @@ struct PageInfo {
     did: Vec<(u32, u64, u64, u64)>,
     /// The next page is of the same moment.
     more: bool,
+    deeds: Vec<Deed<u32>>,
+    /// Its numbers can't be.
+    odd: bool,
 }
 
 /// A match that is being played.
@@ -375,6 +700,10 @@ pub struct Chain {
     hashes: Vec<Hash>,
     pub arena: (String, String),
     pub souls: Vec<Soul>,
+    /// Every key the beacon ever signed with.
+    pub keys: Vec<Id>,
+    /// Copies the host put back.
+    pub returned: Vec<Returned>,
     pub season: u32,
     pages: Vec<PageInfo>,
     open: Option<Open>,
@@ -384,6 +713,8 @@ pub struct Chain {
     /// Everybody who was ever the host.
     hosts: BTreeSet<u32>,
     entrants: usize,
+    /// Its pages say what happened, one by one.
+    lists: bool,
     /// What is wrong with it, in words.
     pub flaws: Vec<String>,
 }
@@ -443,6 +774,13 @@ impl Chain {
         }
     }
 
+    /// The chain's file as it was after entry `n`.
+    pub fn up_to(text: &str, n: u32) -> Option<&str> {
+        let from = text.find(&format!("\n=\t{n}\t"))? + 1;
+        let end = from + text[from..].find('\n')? + 1;
+        Some(&text[..end])
+    }
+
     pub fn first_line(&self) -> String {
         format!("{FIRST}\t{}\n", hex(&self.id))
     }
@@ -468,6 +806,33 @@ impl Chain {
     pub fn number_of(&self, label: &Id) -> Option<u32> {
         let i = self.souls.iter().position(|s| s.label == *label)?;
         Some(i as u32)
+    }
+
+    /// How many entries both have in common.
+    pub fn common(&self, other: &Chain) -> u32 {
+        if self.id != other.id {
+            return 0;
+        }
+        let both = self.hashes.iter().zip(&other.hashes);
+        both.take_while(|(a, b)| a == b).count() as u32
+    }
+
+    /// Matches that ended after entry `n`.
+    pub fn matches_after(&self, n: u32) -> impl Iterator<Item = &Played> {
+        let after = move |m: &&Played| self.pages.get(m.to).is_some_and(|p| p.entry > n);
+        self.matches.iter().filter(after)
+    }
+
+    /// When the last thing in it happened.
+    pub fn last_time(&self) -> u64 {
+        self.souls.iter().map(|s| s.seen).max().unwrap_or(0)
+    }
+
+    /// Who hosted last.
+    pub fn host(&self) -> Option<&str> {
+        let mut pages = self.pages.iter().rev();
+        let host = pages.find_map(|p| p.here.iter().find(|h| h.1))?;
+        self.souls.get(host.0 as usize).map(|s| &s.name[..])
     }
 
     pub fn is_open(&self) -> bool {
@@ -515,6 +880,8 @@ impl Chain {
         if let Some(a) = &b.arena {
             self.arena.clone_from(a);
         }
+        self.keys.extend(b.by);
+        self.returned.extend(&b.returned);
         for p in &b.persons {
             let count = self.souls.len();
             match self.souls.get_mut(p.number as usize) {
@@ -587,7 +954,27 @@ impl Chain {
 
     fn turn(&mut self, p: &Page, good: bool) {
         let index = self.pages.len();
+        self.lists |= p.deeds.is_some();
+        if self.lists && p.deeds.is_none() && !p.did.is_empty() {
+            self.flaw("it doesn't say what happened");
+        }
+        let counted = p.recount();
+        if !counted {
+            self.flaw("counted again from what happened, it comes to something else");
+        }
+        // (Older pages were never held to that.)
+        let new = p.deeds.is_some();
+        let odd = p
+            .impossible()
+            .or_else(|| self.long_streak(p))
+            .filter(|_| new);
+        if let Some(why) = odd {
+            self.flaw(&format!("impossible numbers: {why}"));
+        }
+        let good = good && counted;
         self.pages.push(PageInfo {
+            deeds: p.deeds.clone().unwrap_or_default(),
+            odd: odd.is_some(),
             entry: self.hashes.len() as u32,
             here: p.here.clone(),
             signed: BTreeSet::new(),
@@ -641,6 +1028,55 @@ impl Chain {
                 ..Default::default()
             });
         }
+    }
+
+    /// Nobody kills more in a row than he ever killed.
+    fn long_streak(&self, p: &Page) -> Option<&'static str> {
+        let long = p.did.iter().any(|(n, r)| {
+            let before = self.souls.get(*n as usize).map(|s| s.all.stats.kills());
+            let (a, b) = before.unwrap_or_default();
+            let (c, d) = r.stats.kills();
+            let all = a.saturating_add(b).saturating_add(c).saturating_add(d);
+            r.stats.get(Number::Streak) > all
+        });
+        long.then_some("more kills in a row than kills")
+    }
+
+    /// What happened in a match, in words, with the seconds since it began.
+    pub fn story(&self, m: &Played) -> Vec<(u32, String)> {
+        let pages = self.pages.get(m.from..=m.to).unwrap_or_default();
+        let name = |p: &Party<u32>| match p {
+            Party::Person(n) => {
+                (self.souls.get(*n as usize)).map_or_else(String::new, |s| s.name.clone())
+            }
+            Party::Bot(n) => format!("{n} (b)"),
+            Party::Other(n) if n.is_empty() => "somebody".into(),
+            Party::Other(n) => n.clone(),
+        };
+        let flags = |n: &u32| match n {
+            1 => "a flag".to_owned(),
+            n => format!("{n} flags"),
+        };
+        let words = |w: &What<u32>| match w {
+            What::Kill { dead, by, .. } if dead == by => format!("{} killed himself", name(dead)),
+            What::Kill { dead, by, weapon } => {
+                let with = weapon.and_then(|w| WEAPONS.get(w as usize));
+                let with = with.map_or(String::new(), |w| format!(" ({w})"));
+                format!("{} killed {}{with}", name(by), name(dead))
+            }
+            What::Took {
+                who,
+                count,
+                won: true,
+            } => format!("{} won {} with that kill", name(who), flags(count)),
+            What::Took { who, count, .. } => format!("{} took {}", name(who), flags(count)),
+            What::Dropped { who, count } => format!("{} dropped {}", name(who), flags(count)),
+            What::Claimed { who } => format!("{} claimed a flag", name(who)),
+            What::Tag { who } => format!("{} touched the warp-in tile", name(who)),
+            What::Told(t) => t.clone(),
+        };
+        let all = pages.iter().flat_map(|p| &p.deeds);
+        all.map(|d| (d.at, words(&d.what))).collect()
     }
 
     fn finish(&mut self, end: &End, to: usize) {
@@ -724,6 +1160,9 @@ impl Chain {
         };
         if m.altered || pages.iter().any(|p| p.altered) {
             return Mark::Altered;
+        }
+        if pages.iter().any(|p| p.odd) {
+            return Mark::Odd;
         }
         let (mut any, mut all) = (false, true);
         for (i, p) in pages.iter().enumerate() {
@@ -1253,6 +1692,137 @@ pub(crate) mod tests {
             m.page(1, None, false);
         }
         assert!(m.chain.while_away(1, n, n + 9, None), "long after");
+    }
+
+    #[test]
+    fn pages_are_counted_again_from_what_happened() {
+        let kill = |dead, by, weapon| Deed {
+            at: 5,
+            what: What::Kill { dead, by, weapon },
+        };
+        let (ann, bob) = (Party::Person(1), Party::Person(2));
+        let bot = Party::Bot("Anvil".into());
+        let mut a = did(2);
+        a.stats.add(Number::KillsBots, 1);
+        a.stats.add(Number::FlagsTaken, 3);
+        a.beaten.insert(2, 2);
+        let mut b = Record::default();
+        b.stats.add(Number::DeathsPeople, 2);
+        b.stats.add(Number::DeathsOwn, 1);
+        let page = Page {
+            seconds: 30,
+            here: vec![(0, true), (1, false), (2, false)],
+            did: [(1, a), (2, b)].into(),
+            deeds: Some(vec![
+                kill(bob.clone(), ann.clone(), Some(1)),
+                kill(bob.clone(), ann.clone(), None),
+                kill(bot, ann.clone(), Some(0)),
+                kill(bob.clone(), bob.clone(), None),
+                Deed {
+                    at: 7,
+                    what: What::Took {
+                        who: ann.clone(),
+                        count: 3,
+                        won: false,
+                    },
+                },
+                Deed {
+                    at: 9,
+                    what: What::Told("Freq 0 won the round".into()),
+                },
+            ]),
+            ..Default::default()
+        };
+        assert!(page.recount());
+        let block = Block {
+            page: Some(page.clone()),
+            ..Default::default()
+        };
+        assert_eq!(Block::read(&block.write()), Some(block.clone()));
+        // Another killer, one more kill, one less flag: it doesn't add up.
+        let lies: [fn(&mut Page); 4] = [
+            |p| p.did.get_mut(&1).unwrap().stats.add(Number::KillsPeople, 1),
+            |p| {
+                drop(
+                    p.deeds
+                        .as_mut()
+                        .unwrap()
+                        .pop()
+                        .and(p.deeds.as_mut().unwrap().pop()),
+                )
+            },
+            |p| drop(p.deeds.as_mut().unwrap().remove(1)),
+            |p| {
+                p.did.get_mut(&1).unwrap().beaten.insert(2, 3);
+            },
+        ];
+        for (i, lie) in lies.iter().enumerate() {
+            let mut p = page.clone();
+            lie(&mut p);
+            assert!(!p.recount(), "{i}");
+            let mut m = made();
+            m.add(&block);
+            let kills = m.chain.souls[1].all.stats.get(Number::KillsPeople);
+            m.add(&Block {
+                page: Some(p),
+                ..Default::default()
+            });
+            assert!(m.chain.flaws[0].contains("counted again"));
+            let now = m.chain.souls[1].all.stats.get(Number::KillsPeople);
+            assert_eq!(kills, now, "it doesn't count");
+        }
+        // Left out altogether, once they are written down.
+        let mut m = made();
+        m.add(&block);
+        m.page(1, None, false);
+        assert!(m.chain.flaws[0].contains("doesn't say what happened"));
+    }
+
+    #[test]
+    fn impossible_numbers_are_odd() {
+        let lies = [
+            (Number::Played, 5000),
+            (Number::TimeShip1, 200),
+            (Number::FlagTime, 200),
+            (Number::KillsShip1, 5),
+            (Number::WithBomb, 5),
+            (Number::Streak, 500),
+            (Number::DeathsBots, 40),
+            (Number::KillsBots, 1800),
+        ];
+        for (n, v) in lies {
+            let mut m = made();
+            // (Of what goes on at the end of `made`.)
+            let mut p = Page {
+                seconds: 30,
+                here: vec![(0, true), (1, false), (2, false)],
+                did: [(0, did(0)), (1, did(0))].into(),
+                ..Default::default()
+            };
+            p.did.get_mut(&1).unwrap().stats.add(n, v);
+            // (Told in as many words, so that they add up.)
+            let (me, bot) = (Party::Person(1), Party::Bot("Anvil".into()));
+            let kill = |dead: &Party<u32>, by: &Party<u32>| Deed {
+                at: 1,
+                what: What::Kill {
+                    dead: dead.clone(),
+                    by: by.clone(),
+                    weapon: None,
+                },
+            };
+            p.deeds = Some(match n {
+                Number::DeathsBots => vec![kill(&me, &bot); v as usize],
+                Number::KillsBots => vec![kill(&bot, &me); v as usize],
+                _ => Vec::new(),
+            });
+            m.add(&Block {
+                page: Some(p),
+                ..Default::default()
+            });
+            m.page(1, Some("won"), false);
+            assert_eq!(marks(&m.chain)[3], Odd, "{n:?}");
+            assert!(m.chain.flaws[0].contains("impossible"), "{n:?}");
+        }
     }
 
     #[test]

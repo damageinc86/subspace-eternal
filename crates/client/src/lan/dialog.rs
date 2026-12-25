@@ -10,6 +10,8 @@ use sim::settings::ShipKind;
 pub const SHUTDOWN_BUTTON: &str = "[Shutdown LAN beacon]";
 pub const SHUTDOWN_QUESTION: &str = "Do you really want to shut down this LAN beacon?";
 
+pub const PUT_BACK_BUTTON: &str = "[Put back records]";
+
 pub const RESET_BUTTON: &str = "[Reset scores]";
 pub const RESET_QUESTION: &str = "Do you really want to reset all scores of this zone?";
 
@@ -24,11 +26,30 @@ pub enum Then {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
-    Name { text: String, then: Then },
-    Address { text: String },
-    Note { title: String, text: String },
-    Firewall { then: Then },
-    Quit { inside: usize },
+    Name {
+        text: String,
+        then: Then,
+    },
+    Address {
+        text: String,
+    },
+    Note {
+        title: String,
+        text: String,
+    },
+    Firewall {
+        then: Then,
+    },
+    Quit {
+        inside: usize,
+    },
+    /// Take a player's copy of the records of a running beacon (its port)?
+    PutBack {
+        port: u16,
+        place: usize,
+        from: String,
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +93,7 @@ impl Dialog {
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
+            Dialog::PutBack { .. } => "Put back records",
         }
     }
 
@@ -83,7 +105,7 @@ impl Dialog {
             Dialog::Address { .. } => "Type the address the host sees under Deployment, \
                                        \"Currently deployed LAN beacons\"."
                 .to_owned(),
-            Dialog::Note { text, .. } => text.clone(),
+            Dialog::Note { text, .. } | Dialog::PutBack { text, .. } => text.clone(),
             Dialog::Firewall { .. } => "Windows asks once whether this game may use your \
                                         network. Press \"Allow access\" (or \"Allow\"), or \
                                         nobody can join you. If it shows boxes for Private and \
@@ -110,7 +132,9 @@ impl Dialog {
     fn buttons(&self) -> &'static [(Answer, &'static str)] {
         match self {
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
-            Dialog::Quit { .. } => &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")],
+            Dialog::Quit { .. } | Dialog::PutBack { .. } => {
+                &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")]
+            }
             _ => &[(Answer::Yes, "[OK]"), (Answer::No, "[Cancel]")],
         }
     }
@@ -130,7 +154,7 @@ impl Dialog {
         match self {
             _ if esc => Some(Answer::No),
             // Enter must not quit a game others are in by accident.
-            Dialog::Quit { .. } => None,
+            Dialog::Quit { .. } | Dialog::PutBack { .. } => None,
             _ if enter => Some(Answer::Yes),
             _ => None,
         }

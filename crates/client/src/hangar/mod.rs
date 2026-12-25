@@ -67,6 +67,8 @@ pub enum HangarEvent {
     ShutDownBeacon(usize),
     /// Reset the scores of a zone: a deployed beacon's, or one in the list.
     ResetScores(ListKind, usize),
+    /// Take a player's copy of a beacon's records (line of the beacons).
+    PutBack(usize),
     Quit,
 }
 
@@ -620,6 +622,7 @@ impl Hangar {
                     self.panel = Some(Panel::list(kind));
                     Some(HangarEvent::ResetScores(kind, i))
                 }
+                PanelResult::PutBack(line) => Some(HangarEvent::PutBack(line)),
                 PanelResult::ShutDown(i) => {
                     self.panel = Some(Panel::list(ListKind::Beacons));
                     Some(HangarEvent::ShutDownBeacon(i))

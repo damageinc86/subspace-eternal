@@ -5,10 +5,12 @@
 //! [`Lan`] holds all of it for the main loop, which only shows windows and
 //! passes on what was chosen.
 
+mod copies;
 pub mod dialog;
 mod download;
 pub mod files;
 pub mod host;
+mod notes;
 mod orders;
 mod place;
 pub mod profile;
@@ -218,6 +220,8 @@ pub struct Lan {
     joining: Option<Joining>,
     /// The zone we're in, or on the way to.
     zone: Option<Arc<Zone>>,
+    /// Whose beacon that is.
+    host_of: String,
     /// For the chat, once inside.
     said: Vec<String>,
     /// Files still being put in place for a zone we no longer wait for.
@@ -300,6 +304,7 @@ impl Lan {
             finder: None,
             joining: None,
             zone: None,
+            host_of: String::new(),
             said: Vec::new(),
             placing: Vec::new(),
             new_files: false,
@@ -380,6 +385,14 @@ impl Lan {
                     d.zone_name
                 ),
             ));
+        }
+        // (Not over what the host is typing or reading.)
+        if self.dialog.is_none() {
+            let books = self.beacons.iter().filter_map(|d| d.book.as_ref());
+            let news: Vec<String> = books.flat_map(|b| b.take_told()).collect();
+            if !news.is_empty() {
+                self.dialog = Some(Dialog::note("Records", &news.join(" ")));
+            }
         }
         self.publish();
         match (looking, &mut self.finder) {
@@ -530,6 +543,29 @@ impl Lan {
                     None => vec![dialog::SHUTDOWN_BUTTON],
                 },
             })
+            // After the beacons: copies of their records players have.
+            .chain(self.offers().into_iter().map(|(d, o)| {
+                let n = o.offer.matches;
+                let text = format!(
+                    "{}: {} has {n} lost match{}",
+                    d.zone_name,
+                    o.from,
+                    if n == 1 { "" } else { "es" }
+                );
+                Row {
+                    text: if o.wanted {
+                        text + ", being copied"
+                    } else {
+                        text
+                    },
+                    on: !o.wanted,
+                    buttons: if o.wanted {
+                        vec![]
+                    } else {
+                        vec![dialog::PUT_BACK_BUTTON]
+                    },
+                }
+            }))
             .collect();
         Lists {
             local,
@@ -649,14 +685,14 @@ impl Lan {
         if !self.checking.as_ref()?.is_finished() {
             return None;
         }
-        let c = self.checking.take()?.join().ok()?;
+        let mut c = self.checking.take()?.join().ok()?;
         event(format_args!(
             "{}lan: whole record checked: {}",
             if c.good { "" } else { "ERROR " },
             c.lines.join(" ")
         ));
         if let Some(w) = self.session.as_mut().and_then(|s| s.witness.as_mut()) {
-            w.found(&c);
+            w.found(&mut c);
         }
         Some(c)
     }
@@ -684,7 +720,16 @@ impl Lan {
         self.books.retain(|b| b.1.strong_count() > 0);
         let open = self.books.iter().find(|b| b.0 == path);
         if let Some(b) = open.and_then(|b| b.1.upgrade()) {
-            return Ok(b);
+            let used = |d: &Deployed| d.book.as_ref().is_some_and(|o| Arc::ptr_eq(o, &b));
+            if !b.waits() || self.beacons.iter().any(used) {
+                return Ok(b);
+            }
+            // A copy is to be put back, which only opening it does: the
+            // beacon that had it open is still saying goodbye.
+            drop(b);
+            for t in std::mem::take(&mut self.closing) {
+                let _ = t.join();
+            }
         }
         let (book, note) = Book::open(&path, zone)?;
         for f in &book.flaws {
@@ -728,6 +773,44 @@ impl Lan {
                 ));
             }
         }
+    }
+
+    /// The copies players have of our beacons' records, the best of each
+    /// arena.
+    fn offers(&self) -> Vec<(&Deployed, server::book::Offered)> {
+        let with = |d| std::iter::repeat(d);
+        let of = |d: &Deployed| d.book.as_ref().map_or(Vec::new(), |b| b.offers());
+        let all = self.beacons.iter().flat_map(|d| with(d).zip(of(d)));
+        all.collect()
+    }
+
+    /// [Put back records] on this line of the deployed beacons: ask first.
+    pub fn ask_put_back(&mut self, line: usize) {
+        let Some(i) = line.checked_sub(self.beacons.len()) else {
+            return;
+        };
+        let Some((d, o)) = self.offers().into_iter().nth(i) else {
+            return;
+        };
+        let text = format!(
+            "{from}'s computer has a copy of the records of \"{zone}\" from when {host} hosted \
+             it, last played {day}. It has {n} finished match{es} yours doesn't have. Yes copies it \
+             here; it takes the place of your records of that arena the next time you deploy the \
+             zone. Yours are kept beside it, but no longer shown. Say Yes only if you trust {from}. \
+             Put it back?",
+            from = o.from,
+            zone = d.zone_name,
+            host = server::name::clean(&o.offer.host),
+            day = crate::records_window::date(o.offer.time),
+            n = o.offer.matches,
+            es = if o.offer.matches == 1 { "" } else { "es" },
+        );
+        self.dialog = Some(Dialog::PutBack {
+            port: d.beacon.port(),
+            place: o.place,
+            from: o.from,
+            text,
+        });
     }
 
     /// A line of the Deploy window was chosen.
@@ -828,6 +911,19 @@ impl Lan {
             (Dialog::Quit { .. }, Answer::Yes) => {
                 self.quit_agreed = true;
                 Some(Next::Quit)
+            }
+            (
+                Dialog::PutBack {
+                    port, place, from, ..
+                },
+                Answer::Yes,
+            ) => {
+                let d = self.beacons.iter().find(|d| d.beacon.port() == port);
+                if let Some(b) = d.and_then(|d| d.book.as_ref()) {
+                    event("lan: the host wants a player's copy of the records");
+                    b.want_back(place, &from);
+                }
+                None
             }
             (Dialog::Note { .. }, Answer::Yes) => None,
         }
@@ -1186,6 +1282,7 @@ impl Lan {
                     host.escape_debug(),
                     arenas.len()
                 ));
+                self.host_of = server::name::clean(&host);
                 if files == 0 {
                     self.zone = Some(Arc::new(Zone::built_in(&zone)?));
                     let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
@@ -1250,12 +1347,24 @@ impl Lan {
         let place = zone.numbered_arenas().into_iter().nth(w.arena.into());
         let (number, name) = place.unwrap_or_default();
         let arena = if number.is_empty() { name } else { number };
-        let seen = witness::path(&self.dir, &server, &zone.number(), &arena);
+        let place = witness::place(&server, &zone.number(), &arena);
+        let seen = witness::path(&self.dir, &place);
+        let keeps = witness::Keeps {
+            place,
+            notes: notes::Notes::load(&self.dir),
+            copies: Some(copies::Copies::new(
+                &self.dir,
+                &zone.number(),
+                &arena,
+                &place,
+            )),
+            host: self.host_of.clone(),
+        };
         let mut session = Session::new(j.link, w, self.now());
         // (Without a key we play without a record: nothing to watch.)
         if self.key.is_some() {
             match Key::load_or_make(&self.dir) {
-                Ok(k) => session.watch(k, seen, self.now()),
+                Ok(k) => session.watch(k, seen, keeps, self.now()),
                 Err(e) => event(format_args!("ERROR lan: {e}")),
             }
         }

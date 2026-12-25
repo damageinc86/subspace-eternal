@@ -1360,6 +1360,7 @@ async fn main() {
                             };
                         }
                         Some(hangar::HangarEvent::ShutDownBeacon(i)) => lan.shut_down(i),
+                        Some(hangar::HangarEvent::PutBack(line)) => lan.ask_put_back(line),
                         Some(hangar::HangarEvent::ResetScores(kind, i)) => {
                             lan.reset_scores(kind == hangar::panels::ListKind::Beacons, i);
                         }

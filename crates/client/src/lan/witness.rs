@@ -6,11 +6,15 @@
 //! Only fingerprints are kept for that, no names and no numbers: it is no
 //! history that comes along anywhere.
 
+use super::copies::{Copies, Copy, Found};
+use super::notes::Notes;
 use super::session::Welcome;
 use net::link::Link;
 use net::msg::{FlagNews, Said, Score, ToClient, ToServer};
-use net::player::{signed, ChainKey, Key, Proof};
-use server::chain::{label, link, Block, Chain, End, Hash, Page, PersonLine};
+use net::player::{signed, ChainKey, Id, Key, Note, Proof};
+use server::chain::{
+    label, link, Block, Chain, End, Hash, Page, Party, PersonLine, Returned, What,
+};
 use server::records::{Mark, Number, Record, Stats, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -32,6 +36,8 @@ const APART: u64 = 3000;
 /// Longest entry, in bytes, and most fingerprints taken.
 const MOST_ENTRY: usize = 8 << 20;
 const MOST_SINCE: usize = 4_000_000;
+/// Of so many entries we know the fingerprints, and wait for the whole.
+const HEADS: usize = 5000;
 
 /// What is kept of an arena's record between visits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -117,10 +123,27 @@ impl Memory {
 
 /// Where the memory of an arena is kept: known by the beacon's certificate
 /// and the zone, so another host's record of the same zone is another one.
-pub fn path(dir: &Path, server: &[u8], zone: &str, arena: &str) -> PathBuf {
+pub fn path(dir: &Path, place: &[u8; 16]) -> PathBuf {
+    dir.join("seen").join(hex(place) + ".txt")
+}
+
+/// The fingerprint of that arena of that beacon.
+pub fn place(server: &[u8], zone: &str, arena: &str) -> [u8; 16] {
     let who = [server, b"\0", zone.as_bytes(), b"\0", arena.as_bytes()].concat();
-    let name = hex(&net::cert::sha256(&who)[..16]);
-    dir.join("seen").join(name + ".txt")
+    let mut out = [0; 16];
+    out.copy_from_slice(&net::cert::sha256(&who)[..16]);
+    out
+}
+
+/// What we keep of the arena besides our memory of it.
+#[derive(Clone, Debug, Default)]
+pub struct Keeps {
+    pub place: [u8; 16],
+    pub notes: Notes,
+    /// `None`: no copy is kept.
+    pub copies: Option<Copies>,
+    /// Who the host is.
+    pub host: String,
 }
 
 /// What one player did since the last page, as told by the beacon to all.
@@ -157,6 +180,12 @@ pub struct Known {
     label: Hash,
     name: String,
     came: u32,
+    host: String,
+    /// What the beacon signed, to us or to others.
+    notes: Vec<Note>,
+    copies: Option<Copies>,
+    /// A copy is being kept already.
+    keeping: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +241,8 @@ pub struct Witness {
     results: Vec<Result<String, String>>,
     /// How many games, rounds and matches everybody was told of.
     told_of: [u64; 3],
+    /// Who killed whom, as told to all: (dead, by).
+    kills: Vec<(String, String)>,
     /// A match is on, as far as we were told of its beginning.
     playing: bool,
     /// Our deaths (by whom, when) and damage the host hasn't written down.
@@ -219,6 +250,24 @@ pub struct Witness {
     hurt: u64,
     reset: bool,
     now: u32,
+    keeps: Keeps,
+    /// The key the beacon signs with, and its last word for an entry whose
+    /// fingerprint we haven't seen.
+    beacon: Id,
+    word: Option<(u32, Proof)>,
+    /// Fingerprints of the last entries.
+    heads: BTreeMap<u32, Hash>,
+    /// Our copy, and entries that aren't in it yet. (`None`: not kept any
+    /// more.)
+    copy: Option<Copy>,
+    waiting: Option<Vec<(u32, String)>>,
+    /// When our notes go to the others, and when they last did.
+    pass_on: Option<u32>,
+    passed_on: Option<u32>,
+    /// Our copy has more in it than the host's record.
+    found: Option<Found>,
+    /// To be sent.
+    pub say: Vec<ToServer>,
     /// For the chat, and the session log.
     pub notices: Vec<String>,
     told: usize,
@@ -226,7 +275,14 @@ pub struct Witness {
 
 impl Witness {
     /// `path`: from [`path`].
-    pub fn new(key: Key, link: &dyn Link, path: PathBuf, me: &Welcome, now: u32) -> Witness {
+    pub fn new(
+        key: Key,
+        link: &dyn Link,
+        path: PathBuf,
+        keeps: Keeps,
+        me: &Welcome,
+        now: u32,
+    ) -> Witness {
         let before = Memory::load(&path);
         let seen = Seen {
             name: me.name.clone(),
@@ -263,11 +319,22 @@ impl Witness {
             duel: false,
             results: Vec::new(),
             told_of: [0; 3],
+            kills: Vec::new(),
             playing: false,
             deaths: Vec::new(),
             hurt: 0,
             reset: false,
             now,
+            keeps,
+            beacon: [0; 32],
+            word: None,
+            heads: BTreeMap::new(),
+            copy: None,
+            waiting: Some(Vec::new()),
+            pass_on: None,
+            passed_on: None,
+            found: None,
+            say: Vec::new(),
             notices: Vec::new(),
             told: 0,
         }
@@ -290,9 +357,92 @@ impl Witness {
     }
 
     /// What checking the whole record came to: what is new is told.
-    pub fn found(&mut self, c: &Checked) {
+    pub fn found(&mut self, c: &mut Checked) {
         for f in &c.flaws {
             self.once(&format!("checking all of it: {f}"));
+        }
+        if c.chain != self.id {
+            return;
+        }
+        if let (Some((n, h)), Some((m, sig))) = (c.word, self.word) {
+            if n == m {
+                self.heads.insert(n, h);
+                self.vouched(n, sig);
+            }
+        }
+        if let Some(copy) = c.copy.take() {
+            self.copy = Some(copy);
+            self.write_copy();
+        } else if self.copy.is_none() {
+            self.waiting = None;
+        }
+        if let (Some(f), None) = (&c.found, &self.found) {
+            crate::freeze_log::event(format_args!(
+                "lan: our copy of the record has {} more matches: offered to the host",
+                f.offer.matches
+            ));
+            self.say.push(ToServer::Offer(f.offer.clone()));
+            self.found = Some(f.clone());
+        }
+    }
+
+    /// What came since goes into our copy.
+    fn write_copy(&mut self) {
+        let (Some(copy), Some(all)) = (&mut self.copy, &mut self.waiting) else {
+            return;
+        };
+        let done = copy.add(all);
+        all.clear();
+        if let Err(e) = done {
+            crate::freeze_log::event(format_args!("ERROR lan: our copy of the record: {e}"));
+            (self.copy, self.waiting) = (None, None);
+        }
+        self.sign_copy();
+    }
+
+    /// The beacon's last word stands beside the copy it is about.
+    fn sign_copy(&mut self) {
+        let notes = self.keeps.notes.about(&self.keeps.place);
+        let of_it = |n: &&Note| n.chain == self.id && n.key == self.beacon;
+        let (Some(n), Some(c)) = (notes.iter().find(of_it), &self.copy) else {
+            return;
+        };
+        if n.entries <= c.entries && self.heads.get(&n.entries) == Some(&n.head) {
+            if let Err(e) = c.signed(n.entries, &n.key, &n.sig) {
+                crate::freeze_log::event(format_args!("ERROR lan: our copy of the record: {e}"));
+            }
+        }
+    }
+
+    /// The beacon signed how far its record goes: a note, once we know that
+    /// it is so.
+    fn vouched(&mut self, entries: u32, sig: Proof) {
+        self.word = None;
+        let Some(head) = self.heads.get(&entries).copied() else {
+            // (From before we came: the whole record will show it.)
+            self.word = (entries <= self.book.0).then_some((entries, sig));
+            return;
+        };
+        let n = Note {
+            place: self.keeps.place,
+            chain: self.id,
+            key: self.beacon,
+            entries,
+            head,
+            sig,
+        };
+        if !n.is_real() {
+            return self.once("the beacon's own signature isn't real");
+        }
+        if self.keeps.notes.learn(n, true) {
+            self.save_notes();
+        }
+        self.sign_copy();
+    }
+
+    fn save_notes(&self) {
+        if let Err(e) = self.keeps.notes.save() {
+            crate::freeze_log::event(format_args!("ERROR lan: notes of records: {e}"));
         }
     }
 
@@ -309,6 +459,11 @@ impl Witness {
                 crate::freeze_log::event(format_args!("ERROR lan: memory of a record: {e}"));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn gift(&self) -> Option<Vec<u8>> {
+        self.found.as_ref()?.read()
     }
 
     /// A game that doesn't sign.
@@ -374,7 +529,7 @@ impl Witness {
     /// Everything the beacon says, in order. The answers.
     pub fn hear(&mut self, m: &ToClient, now: u32) -> Vec<ToServer> {
         self.now = now;
-        let mut answers = Vec::new();
+        let mut answers = std::mem::take(&mut self.say);
         if self.signer.is_none() {
             self.results.clear();
         }
@@ -394,6 +549,10 @@ impl Witness {
                     left: false,
                     score: None,
                 };
+                if !*bot && self.signer.is_some() {
+                    // (He may not know what we know.)
+                    self.pass_on.get_or_insert(now.wrapping_add(300));
+                }
                 // (A bot told of again has a new name only.)
                 self.seen.insert(*id, s);
             }
@@ -408,6 +567,11 @@ impl Witness {
             ToClient::Flying { id, flying } => self.fly(*id, flying.freq, flying.spectating),
             ToClient::Killed { id, death } => {
                 let bot = self.seen.get(id).is_some_and(|s| s.bot);
+                let name = |id: &u16| self.seen.get(id).map(|s| s.name.clone());
+                if self.signer.is_some() {
+                    let both = name(id).zip(name(&death.killer));
+                    self.kills.extend(both);
+                }
                 if let Some(t) = self.of(*id) {
                     t.deaths += 1;
                 }
@@ -481,8 +645,41 @@ impl Witness {
                 id,
                 entries,
                 head,
+                key,
                 persons,
-            } => self.begin(id, *entries, head, persons, &mut answers),
+            } => {
+                self.beacon = *key;
+                self.begin(id, *entries, head, persons, &mut answers);
+                self.pass_on = Some(now.wrapping_add(200));
+            }
+            ToClient::Vouched { entries, sig } => self.vouched(*entries, *sig),
+            ToClient::Notes(all) => {
+                let mut new = 0;
+                for n in all {
+                    new += usize::from(self.keeps.notes.learn(*n, false));
+                }
+                if new > 0 {
+                    self.save_notes();
+                }
+            }
+            ToClient::Give => {
+                let copy = self.found.as_ref().and_then(Found::read);
+                let Some(copy) = copy else {
+                    self.notices
+                        .push("Your copy of the records can't be read.".into());
+                    return answers;
+                };
+                self.notices.push(
+                    "The host wants his records back: your copy is on its way to him.".into(),
+                );
+                let count = copy.len().div_ceil(net::msg::PIECE);
+                answers.extend(copy.chunks(net::msg::PIECE).enumerate().map(|(i, p)| {
+                    ToServer::Gift {
+                        last: i + 1 == count,
+                        data: p.to_vec(),
+                    }
+                }));
+            }
             ToClient::Since { last, all } => {
                 if self.proving.is_some() && self.since.len() < MOST_SINCE {
                     self.since.extend(all);
@@ -524,13 +721,25 @@ impl Witness {
         self.signer = Some(signer);
         self.id = *id;
         (self.book, self.head) = ((entries, *head), (entries, *head));
-        for p in Block::read(persons).unwrap_or_default().persons {
+        self.heads.insert(entries, *head);
+        let told = Block::read(persons).unwrap_or_default();
+        for p in told.persons {
             self.person(p);
         }
+        // (Whether that is really in the record, the check of it shows.)
+        let explained = (self.before.as_ref())
+            .and_then(|b| (told.returned.iter()).find(|r| r.explains(&b.chain, b.at.0)));
+        let explained = explained.map(put_back);
         // What happened before isn't for us to judge.
         self.tally.clear();
         self.results.clear();
+        self.kills.clear();
         let knew = self.before.as_ref().map(|b| (b.chain == *id, b.at));
+        if let Some(why) = explained {
+            // What we remember is still in it, or it was replaced.
+            self.fault(why);
+            return self.remember(*id);
+        }
         match knew {
             Some((true, (n, _))) if n < entries => {
                 // Remembered once he showed that it goes on from there.
@@ -575,6 +784,15 @@ impl Witness {
                     .into(),
             );
         }
+        let due = |t: u32| now.wrapping_sub(t) as i32 >= 0;
+        let rested = self.passed_on.is_none_or(|t| now.wrapping_sub(t) >= 2000);
+        if self.pass_on.is_some_and(due) && rested {
+            (self.pass_on, self.passed_on) = (None, Some(now));
+            let all = self.keeps.notes.some(net::msg::MOST_NOTES);
+            if !all.is_empty() {
+                self.say.push(ToServer::Notes(all));
+            }
+        }
     }
 
     /// The chain we are in.
@@ -594,6 +812,20 @@ impl Witness {
                 .get(&self.me)
                 .map_or(String::new(), |s| s.name.clone()),
             came: self.book.0,
+            host: self.keeps.host.clone(),
+            notes: (self.keeps.notes.about(&self.keeps.place).into_iter())
+                .chain(self.word.map(|(entries, sig)| Note {
+                    place: self.keeps.place,
+                    chain: self.id,
+                    key: self.beacon,
+                    entries,
+                    // (Not known: the check finds it.)
+                    head: [0; 32],
+                    sig,
+                }))
+                .collect(),
+            copies: self.keeps.copies.clone(),
+            keeping: self.copy.is_some(),
         }
     }
 
@@ -662,6 +894,19 @@ impl Witness {
         };
         let n = n + 1;
         self.head = (n, hash);
+        self.heads.insert(n, hash);
+        while self.heads.len() > HEADS {
+            self.heads.pop_first();
+        }
+        if let Some(w) = &mut self.waiting {
+            w.push((n, text.to_owned()));
+            if w.len() > HEADS {
+                // (The whole record never came.)
+                self.waiting = None;
+            } else if w.len() >= 50 {
+                self.write_copy();
+            }
+        }
         if self.proving.is_none() && self.memory.chain == self.id {
             self.memory.at = self.head;
         }
@@ -697,6 +942,7 @@ impl Witness {
             if !more {
                 self.judge(a);
                 self.keep();
+                self.write_copy();
             }
         }
     }
@@ -711,6 +957,7 @@ impl Witness {
         self.tally.clear();
         self.results.clear();
         self.told_of = [0; 3];
+        self.kills.clear();
         let last = batch.last().map_or(0, |p| p.0);
         if let Some(why) = &wrong {
             let what = format!(
@@ -767,6 +1014,7 @@ impl Witness {
             self.hurt = self.hurt.saturating_sub(taken);
         }
         wrong = wrong.or_else(|| self.present(batch));
+        wrong = wrong.or_else(|| self.one_by_one(batch));
         let elapsed = u64::from(self.now.wrapping_sub(self.began));
         let mut times = Vec::new();
         for (n, r) in &did {
@@ -869,6 +1117,50 @@ impl Witness {
         }
         self.deaths_written(&did);
         wrong.or_else(|| self.ends(batch))
+    }
+
+    /// Kill by kill, among those who were there all the time.
+    fn one_by_one(&self, batch: &[(u32, Hash, Page)]) -> Option<String> {
+        if batch.iter().any(|(_, _, p)| !p.recount()) {
+            return Some("its totals don't add up from what happened".into());
+        }
+        let me = self.seen.get(&self.me).map(|s| s.name.clone());
+        let steady = |n: &String| !self.tally.get(n).is_some_and(|t| t.loose);
+        let name = |p: &Party<u32>| match p {
+            Party::Person(n) => self.persons.get(n).map(|p| p.name.clone()),
+            Party::Bot(n) | Party::Other(n) => Some(n.clone()).filter(|n| !n.is_empty()),
+        };
+        let mut says: BTreeMap<(String, String), i64> = BTreeMap::new();
+        for d in batch.iter().flat_map(|p| p.2.deeds.iter().flatten()) {
+            if let What::Kill { dead, by, .. } = &d.what {
+                // (Who isn't there any more has no name.)
+                let (Some(dead), Some(by)) = (name(dead), name(by)) else {
+                    continue;
+                };
+                *says.entry((dead, by)).or_default() += 1;
+            }
+        }
+        let persons: BTreeSet<&String> = self.persons.values().map(|p| &p.name).collect();
+        let concerns = |k: &(String, String)| persons.contains(&k.0) || persons.contains(&k.1);
+        for k in self.kills.iter().filter(|k| concerns(k)) {
+            *says.entry(k.clone()).or_default() -= 1;
+        }
+        for ((dead, by), n) in says {
+            // Of our own deaths nobody tells us: we know them ourselves.
+            let ours = Some(&dead) == me.as_ref();
+            let known = |d: &&(String, u32)| d.0 == by || d.0.is_empty() || by == dead;
+            let most = match ours {
+                true => self.deaths.iter().filter(known).count() as i64,
+                false => 0,
+            };
+            if n > most && steady(&dead) && steady(&by) {
+                return Some(format!("{by} killing {dead}, which didn't happen"));
+            }
+            if n < 0 && steady(&dead) && steady(&by) {
+                return Some(format!("{by} killed {dead}, and it isn't in it"));
+            }
+        }
+        None
     }
 
     /// Who was there, who is the host, and the scoreboard: as we see it.
@@ -981,6 +1273,7 @@ impl Witness {
 
 impl Drop for Witness {
     fn drop(&mut self) {
+        self.write_copy();
         if self.signer.is_some() && self.proving.is_none() {
             let me = self.seen.get(&self.me).map(|s| s.name.clone());
             let t = me
@@ -994,7 +1287,7 @@ impl Drop for Witness {
 }
 
 /// What came of checking a whole record.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct Checked {
     pub good: bool,
     pub lines: Vec<String>,
@@ -1002,6 +1295,20 @@ pub struct Checked {
     pub flaws: Vec<String>,
     /// How sure its matches are, by our own check.
     pub marks: BTreeMap<u32, Mark>,
+    /// The record it was, our copy of it, and one of ours that has more.
+    pub chain: Hash,
+    /// Its fingerprint where the beacon signed it before we came.
+    pub word: Option<(u32, Hash)>,
+    pub copy: Option<Copy>,
+    pub found: Option<Found>,
+}
+
+fn put_back(r: &Returned) -> String {
+    format!(
+        "on {} the host put a player's copy of this record in the place of his own. What his own \
+         had after that copy isn't in it any more.",
+        crate::records_window::date(r.time)
+    )
 }
 
 impl Checked {
@@ -1025,7 +1332,11 @@ pub fn judge_chain(name: &str, c: &Chain, out: &mut Checked) {
         count(Mark::Nobody),
         count(Mark::Altered)
     ));
-    let altered = count(Mark::Altered);
+    let altered = count(Mark::Altered) + count(Mark::Odd);
+    out.lines.extend(c.returned.iter().map(|r| {
+        let what = put_back(r);
+        what[..1].to_uppercase() + &what[1..]
+    }));
     for f in c.flaws.iter().take(MOST_FAULTS) {
         out.bad(f.clone());
     }
@@ -1047,21 +1358,61 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
         let place: usize = place.strip_prefix("place\t")?.parse().ok()?;
         let at = rest.find("\nend\n")? + 5;
         let view = View::read(&rest[..at])?;
-        Some((place, view, Chain::read(&rest[at..])?.0))
+        let (chain, whole) = Chain::read(&rest[at..])?;
+        Some((place, view, chain, &rest[at..at + whole]))
     });
-    let Some((place, view, c)) = parts else {
+    let Some((place, view, c, whole)) = parts else {
         out.bad("What the host sent can't be read.".into());
         return out;
     };
     let name = view.arenas.get(place).map_or("this arena", |a| a);
     judge_chain(name, &c, &mut out);
+    out.chain = c.id;
     let holds = |at: (u32, Hash)| c.hash_at(at.0) == Some(at.1);
+    let explained = |id: &Hash, n: u32| c.returned.iter().any(|r| r.explains(id, n));
     let before = known.before.as_ref().filter(|b| b.chain == c.id);
+    // (Not if the host put a copy back since.)
+    let before = before.filter(|b| holds(b.at) || !explained(&c.id, b.at.0));
     if c.id != known.chain || !holds(known.now) || before.is_some_and(|b| !holds(b.at)) {
         out.bad("It isn't the record your computer remembers.".into());
     } else if c.flaws.is_empty() {
         out.lines
             .push("It holds everything your computer remembers of it.".into());
+    }
+    // What it once signed must still be so.
+    for n in known
+        .notes
+        .iter()
+        .filter(|n| n.chain == c.id && c.keys.contains(&n.key))
+    {
+        let head = c.hash_at(n.entries);
+        // (Its word from before we came: only now we see for what.)
+        if n.head == [0; 32] {
+            out.word = head.map(|h| (n.entries, h));
+            continue;
+        }
+        let fits = head == Some(n.head);
+        if !fits && n.is_real() && !explained(&c.id, n.entries) {
+            out.bad(format!(
+                "This beacon once signed that its record had {} entries, and they aren't the \
+                 ones it shows now: something was changed or taken out.",
+                n.entries
+            ));
+            break;
+        }
+    }
+    if let Some(copies) = &known.copies {
+        let (lines, found) = copies.compare(&c, &known.host);
+        out.lines.extend(lines);
+        out.found = found;
+        if c.flaws.is_empty() && c.id == known.chain && holds(known.now) && !known.keeping {
+            match copies.keep(&c, whole, &mut out.found) {
+                Ok(k) => out.copy = Some(k),
+                Err(e) => crate::freeze_log::event(format_args!(
+                    "ERROR lan: no copy of the record is kept: {e}"
+                )),
+            }
+        }
     }
     let me = c.number_of(&known.label);
     if let (Some(me), Some(b)) = (me, before) {
@@ -1117,8 +1468,9 @@ mod tests {
     #[test]
     fn the_memory_is_kept() {
         let d = crate::lan::testzone::folder("memory");
-        let p = path(&d, &[1; 32], "zone", "arena");
-        assert_ne!(p, path(&d, &[2; 32], "zone", "arena"), "another host");
+        let of = |server: u8| path(&d, &place(&[server; 32], "zone", "arena"));
+        let p = of(1);
+        assert_ne!(p, of(2), "another host");
         assert_eq!(Memory::load(&p), None);
         let m = Memory {
             chain: [3; 32],
@@ -1178,7 +1530,7 @@ mod tests {
                 ..Default::default()
             };
             before(&mut m);
-            m.save(&dir.join("seen")).unwrap();
+            m.save(&dir.join("seen.txt")).unwrap();
             let me = Welcome {
                 id: 0,
                 name: "Ann".into(),
@@ -1189,7 +1541,14 @@ mod tests {
                 host: false,
             };
             let net = net::memory::Net::new(1, 0, 0, 0);
-            let w = Witness::new(key, &net.connect(), dir.join("seen"), &me, 0);
+            let w = Witness::new(
+                key,
+                &net.connect(),
+                dir.join("seen.txt"),
+                Keeps::default(),
+                &me,
+                0,
+            );
             let mut l = Liar {
                 w,
                 chain,
@@ -1228,6 +1587,7 @@ mod tests {
                 id: self.chain.id,
                 entries,
                 head,
+                key: [0; 32],
                 persons: persons.collect(),
             };
             self.say(m)
@@ -1364,7 +1724,7 @@ mod tests {
         l.begin();
         l.w.tick(l.now + PATIENCE - 1);
         assert_eq!(l.faults(), 0);
-        let kept = Memory::load(&l.dir.join("seen")).unwrap();
+        let kept = Memory::load(&l.dir.join("seen.txt")).unwrap();
         assert_eq!(kept.at.0, 1, "what she knew isn't lost before that");
         l.w.tick(l.now + PATIENCE);
         assert_eq!(l.faults(), 1);
