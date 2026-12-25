@@ -320,14 +320,16 @@ impl Witness {
     /// What we tell the beacon about ourselves.
     pub fn sent(&mut self, m: &ToServer) {
         match m {
-            // (Without a record of ours there is nothing to compare.)
-            ToServer::Died(_) | ToServer::Hurt(_) if self.signer.is_none() => {}
             ToServer::Died(d) => {
                 let by = match self.seen.get(&d.killer) {
                     Some(k) if d.killer != self.me && !k.left => k.name.clone(),
                     _ => String::new(),
                 };
                 self.deaths.push((by, self.now));
+                // (We may die before we hear of the record; or never do.)
+                if self.signer.is_none() && self.deaths.len() > 100 {
+                    self.deaths.remove(0);
+                }
             }
             ToServer::Hurt(all) => {
                 self.hurt += all.iter().map(|h| u64::from(h.amount)).sum::<u64>();
@@ -903,6 +905,8 @@ impl Witness {
 
     /// Our deaths the host has now are done with.
     fn deaths_written(&mut self, did: &BTreeMap<u32, Record<u32>>) {
+        let own = self.number.and_then(|me| did.get(&me));
+        let mut left = own.map_or(0, |r| r.stats.deaths()).min(1 << 20) as usize;
         for (n, r) in did {
             let Some(name) = self.persons.get(n).map(|p| p.name.clone()) else {
                 continue;
@@ -916,23 +920,24 @@ impl Witness {
                 .saturating_sub(seen)
                 .min(self.deaths.len() as u64);
             for _ in 0..most {
-                if let Some(i) = self.deaths.iter().position(|d| d.0 == name) {
+                let his = self.deaths.iter().position(|d| d.0 == name);
+                if let Some(i) = his.filter(|_| left > 0) {
                     self.deaths.remove(i);
+                    left -= 1;
                 }
             }
         }
-        // Those by bots, and our own doing.
-        let own = self.number.and_then(|me| did.get(&me));
-        let others = own.map_or(0, |r| {
-            r.stats.get(Number::DeathsBots) + r.stats.get(Number::DeathsOwn)
-        });
+        // As many as the page has: those by bots and our own doing first,
+        // then whoever's (a killer who has left counts as ourselves).
         let known: Vec<&String> = self.persons.values().map(|p| &p.name).collect();
-        let mut left = others;
-        self.deaths.retain(|d| {
-            let done = left > 0 && !known.contains(&&d.0);
-            left -= u64::from(done);
-            !done
-        });
+        for any in [false, true] {
+            let left = &mut left;
+            self.deaths.retain(|d| {
+                let done = *left > 0 && (any || !known.contains(&&d.0));
+                *left -= usize::from(done);
+                !done
+            });
+        }
         let (now, before) = (self.now, self.deaths.len());
         self.deaths.retain(|d| now.wrapping_sub(d.1) < LATE);
         let late = before - self.deaths.len();
@@ -1320,6 +1325,36 @@ mod tests {
         }
         let last = l.chain.head().0;
         assert_eq!(l.w.pages[&last].1.unwrap().0, last);
+    }
+
+    /// She dies in the moment before she hears of the record.
+    #[test]
+    fn a_death_before_the_record_is_known_counts() {
+        let mut l = Liar::new("early", |_| {});
+        let death = net::msg::Death {
+            time: 0,
+            killer: 0,
+            x: 0,
+            y: 0,
+            vx: 0,
+            vy: 0,
+            bounty: 0,
+        };
+        l.w.sent(&ToServer::Died(death));
+        l.begin();
+        l.since(1);
+        let mut r = Record::default();
+        r.stats.add(Number::DeathsOwn, 1);
+        let once = r.clone();
+        assert!(l.page(move |p| {
+            p.did.insert(0, once);
+        }));
+        assert!(
+            !l.page(move |p| {
+                p.did.insert(0, r);
+            }),
+            "but only once"
+        );
     }
 
     #[test]

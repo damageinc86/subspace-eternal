@@ -1372,7 +1372,8 @@ mod tests {
     #[test]
     fn an_honest_host_is_never_accused() {
         let var = |k: &str, or: u64| std::env::var(k).map_or(or, |v| v.parse().unwrap());
-        for seed in 1..=var("SEEDS", 1) {
+        let first = var("FIRST", 1);
+        for seed in first..first + var("SEEDS", 1) {
             for zone in ["trench", "svs"] {
                 busy(zone, seed, var("TICKS", 12_000) as u32);
             }
