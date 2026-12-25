@@ -8,6 +8,7 @@
 mod copies;
 pub mod dialog;
 mod download;
+pub mod export;
 mod notes;
 mod place;
 pub mod profile;
@@ -212,6 +213,8 @@ pub struct Lan {
     closing: Vec<JoinHandle<()>>,
     /// Yes was the answer to quitting.
     quit_agreed: bool,
+    /// The zone being exported.
+    export: Option<export::Export>,
     /// The dialog has just opened: letters typed before aren't meant for it.
     fresh: bool,
     finder: Option<Finder>,
@@ -243,6 +246,8 @@ pub enum Next {
     Fly,
     /// Show the list of deployed beacons.
     Beacons,
+    /// Export beacon: which own bot sets go along?
+    ExportSets,
     Quit,
 }
 
@@ -318,6 +323,7 @@ impl Lan {
             hidden: false,
             address: None,
             closing: Vec::new(),
+            export: None,
             quit_agreed: false,
             fresh: true,
             finder: None,
@@ -517,7 +523,7 @@ impl Lan {
         }));
         self.picks.push(Pick::Name);
 
-        let deploy = (self.own_crates.iter())
+        let deploy: Vec<Row> = (self.own_crates.iter())
             .map(|n| Row::on(n.clone()))
             .chain((BUILT_IN.iter()).map(|(_, n)| Row::on(format!("{n}  (built in)"))))
             .collect();
@@ -588,6 +594,8 @@ impl Lan {
             .collect();
         Lists {
             local,
+            export: deploy.clone(),
+            export_sets: self.export_rows(),
             deploy,
             beacons,
             scores: self.kept_rows.clone(),
@@ -1021,6 +1029,14 @@ impl Lan {
                     event("lan: the host wants a player's copy of the records");
                     b.want_back(place, &from);
                 }
+                None
+            }
+            (Dialog::OverwriteBeacon, Answer::Yes) => {
+                self.export_now(true);
+                None
+            }
+            (Dialog::Exported { path }, Answer::Yes) => {
+                export::show_folder(&path);
                 None
             }
             (Dialog::Note { .. }, Answer::Yes) => None,

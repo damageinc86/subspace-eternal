@@ -3,6 +3,7 @@
 //! Zone Host and the server programs all use it.
 
 pub mod arena_builder;
+pub mod beacon;
 pub mod bot_files;
 pub mod extended;
 pub mod freeze_log;
@@ -11,5 +12,6 @@ pub mod lan;
 pub mod library;
 pub mod lvz;
 pub mod mode_editor;
+pub mod rights;
 pub mod ship_editor;
 pub mod zonecrate;

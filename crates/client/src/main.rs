@@ -1372,6 +1372,11 @@ async fn main() {
                             lan_next = match kind {
                                 ListKind::LocalVs => lan.choose_local(line, h.picked()),
                                 ListKind::Deploy => lan.choose_deploy(line),
+                                ListKind::Export => lan.choose_export(line),
+                                ListKind::ExportSets => {
+                                    lan.choose_export_set(line);
+                                    None
+                                }
                                 ListKind::Beacons | ListKind::Scores => None,
                             };
                         }
@@ -1460,6 +1465,11 @@ async fn main() {
                         Some(lan::Next::Beacons) => {
                             h.panel = Some(hangar::panels::Panel::list(
                                 hangar::panels::ListKind::Beacons,
+                            ));
+                        }
+                        Some(lan::Next::ExportSets) => {
+                            h.panel = Some(hangar::panels::Panel::list(
+                                hangar::panels::ListKind::ExportSets,
                             ));
                         }
                         Some(lan::Next::Quit) | None => {}

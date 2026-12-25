@@ -135,9 +135,18 @@ impl Zone {
         Ok(g)
     }
 
-    /// Arena `i` as the beacon runs it.
+    /// Arena `i` as the beacon runs it, with the crate's bots.
     pub fn host(&self, i: usize) -> Result<Game, String> {
-        let mut g = self.game(i, ShipKind::Warbird, true)?;
+        self.host_with(i, None)
+    }
+
+    /// The same with the line-up `bots` (as in a zone's bot file) in place
+    /// of the crate's, whose bot sets may be on its maker's computer only.
+    pub fn host_with(&self, i: usize, bots: Option<&str>) -> Result<Game, String> {
+        let mut g = self.game(i, ShipKind::Warbird, bots.is_none())?;
+        if let Some(text) = bots {
+            g.bots.lineup = crate::bot_files::parse_zone(text).0;
+        }
         let name = match self.c.arenas.get(i) {
             Some(a) => a.name.clone(),
             None => self.key.clone(),

@@ -43,6 +43,12 @@ pub enum Dialog {
     Quit {
         inside: usize,
     },
+    /// A beacon file of this name is there already.
+    OverwriteBeacon,
+    /// Where the beacon file went.
+    Exported {
+        path: std::path::PathBuf,
+    },
     /// Take a player's copy of the records of a running beacon (its port)?
     PutBack {
         port: u16,
@@ -93,6 +99,7 @@ impl Dialog {
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
+            Dialog::OverwriteBeacon | Dialog::Exported { .. } => "Export beacon",
             Dialog::PutBack { .. } => "Put back records",
         }
     }
@@ -112,6 +119,14 @@ impl Dialog {
                                         Public networks, tick both. If the game disappears \
                                         behind that window, that is normal."
                 .to_owned(),
+            Dialog::OverwriteBeacon => {
+                "There is a beacon file of this zone already. Overwrite it?".to_owned()
+            }
+            Dialog::Exported { path } => format!(
+                "The public beacon is ready: {}\n\nOpen the Zone Host program and load it there to \
+                 host this zone on the internet. The file is safe to share.",
+                path.display()
+            ),
             Dialog::Quit { inside } => format!(
                 "This also shuts down your LAN beacons ({inside} player{} inside). Quit?",
                 if *inside == 1 { "" } else { "s" }
@@ -132,7 +147,8 @@ impl Dialog {
     fn buttons(&self) -> &'static [(Answer, &'static str)] {
         match self {
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
-            Dialog::Quit { .. } | Dialog::PutBack { .. } => {
+            Dialog::Exported { .. } => &[(Answer::No, "[OK]"), (Answer::Yes, "[Open folder]")],
+            Dialog::OverwriteBeacon | Dialog::Quit { .. } | Dialog::PutBack { .. } => {
                 &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")]
             }
             _ => &[(Answer::Yes, "[OK]"), (Answer::No, "[Cancel]")],
@@ -154,7 +170,8 @@ impl Dialog {
         match self {
             _ if esc => Some(Answer::No),
             // Enter must not quit a game others are in by accident.
-            Dialog::Quit { .. } | Dialog::PutBack { .. } => None,
+            Dialog::Quit { .. } | Dialog::PutBack { .. } | Dialog::OverwriteBeacon => None,
+            Dialog::Exported { .. } if enter => Some(Answer::No),
             _ if enter => Some(Answer::Yes),
             _ => None,
         }

@@ -943,6 +943,8 @@ impl Hangar {
                 ListKind::Deploy => "Deploy LAN beacon",
                 ListKind::Beacons => "Currently deployed LAN beacons",
                 ListKind::Scores => "Reset zone scores",
+                ListKind::Export => "Export beacon: which zone?",
+                ListKind::ExportSets => "Which of your own bot sets go along?",
             }
             .to_owned(),
             Some(Panel::Reset { .. }) => crate::lan::dialog::RESET_QUESTION.to_owned(),
