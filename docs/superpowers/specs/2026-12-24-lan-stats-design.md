@@ -77,11 +77,12 @@ it is a visit: from the first person entering until the last one leaves.
    book. On joining, the host must show that today's book continues from there.
 5. **Round by round.** Entries are written and signed as the match goes, so a match
    broken off on purpose shows.
-6. **A seal whose key moves on**, the old one wiped. An extra layer only.
+6. (A seal whose key moves on: **not wanted**, owner, 2026-12-24. Instead: players'
+   games compare notes, and each keeps a copy of the whole record.)
 7. (The PC's security chip: **not wanted**, owner, 2026-12-24.)
 8. **Recount.** The events of recent matches are kept; any game can add them up again.
    Impossible numbers are marked.
-9. **The zone's fingerprint** beside each match, and a scrambled file.
+9. **The zone's fingerprint** beside each match, and a scrambled file (not built: L22).
 
 An altered record is marked, never deleted. If the host's book is lost or damaged,
 the game says so and starts a new one; it never stops anybody from playing.
@@ -112,7 +113,8 @@ the game says so and starts a new one; it never stops anybody from playing.
 1. Keys, zone numbers, the book, scores that come back, [Reset scores].
 2. The full records and their windows.
 3. Signing by everyone, the chain, witnesses, marks.
-4. Recount, impossible numbers; the rest is being decided (leftovers, Q31).
+4. Recount, impossible numbers, games comparing notes, copies on every player's
+   computer. (Built 2026-12-25.)
 
 A test build after each. **Tests that decide it:** leave and return, restart the host,
 a new game version in a new folder, reset, an edited zone; then a set of attacks:

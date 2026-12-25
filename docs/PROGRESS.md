@@ -1905,3 +1905,23 @@ the record, hostile numbers, and an upgrade cut off by a power cut. Put off: L21
 
 Next: the owner's test, then step 4 (moving seal key, security chip, recount, impossible
 numbers), when he says so.
+
+## 2026-12-25 — Lasting LAN stats, step 4: recount, notes and copies
+
+He chose from Q31: compare notes and copies on friends' computers, yes ("we are just
+focusing on LAN game records"); no online time stamps, no Windows-bound key, no moving
+seal key. Linux and Mac releases are planned. Plan:
+`docs/superpowers/plans/2026-12-24-lan-stats-step4.md`; what it does: `docs/DESIGN.md`,
+"Recounted, compared and copied". Protocol 10. Records of the last build go on.
+
+Tested: a page that doesn't add up, impossible numbers, a lost scores folder put back
+from a friend's copy, an old copy of the files found out by somebody who only had a note
+from another beacon, forged and shortened copies refused, a copy from before a reset.
+Against false alarms: 120 games of 20000 ticks with the checks, copies and notes on. Two
+real copies of the game: a record of the last build went on, was deleted, offered, put
+back by clicking, and shown again.
+
+@@REVIEW@@
+
+Next: the owner's test. Then, when he says so, stage 5 of LAN play (bad connections,
+several beacons), or L23.

@@ -716,6 +716,12 @@ impl Lan {
         self.open_book(path, zone)
     }
 
+    fn wait_for_goodbyes(&mut self) {
+        for t in std::mem::take(&mut self.closing) {
+            let _ = t.join();
+        }
+    }
+
     fn open_book(&mut self, path: PathBuf, zone: &str) -> Result<Arc<Book>, String> {
         self.books.retain(|b| b.1.strong_count() > 0);
         let open = self.books.iter().find(|b| b.0 == path);
@@ -727,11 +733,17 @@ impl Lan {
             // A copy is to be put back, which only opening it does: the
             // beacon that had it open is still saying goodbye.
             drop(b);
-            for t in std::mem::take(&mut self.closing) {
-                let _ = t.join();
-            }
+            self.wait_for_goodbyes();
         }
-        let (book, note) = Book::open(&path, zone)?;
+        let opened = Book::open(&path, zone).or_else(|e| {
+            // An old beacon may be putting it down this very moment.
+            if self.closing.is_empty() {
+                return Err(e);
+            }
+            self.wait_for_goodbyes();
+            Book::open(&path, zone)
+        });
+        let (book, note) = opened?;
         for f in &book.flaws {
             event(format_args!("ERROR lan: records of \"{zone}\": {f}"));
         }

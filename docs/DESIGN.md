@@ -2726,9 +2726,11 @@ Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` 
 
 ### Lasting scores in LAN games (2026-12-24)
 
-Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Steps 1 to 3
-are built; step 4 (recount, impossible numbers, and what he picks from Q31) is not.
-**No security chip** (owner, 2026-12-24).
+Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. All four
+steps are built. **Decided by the owner (2026-12-24):** no security chip, no online time
+stamps, no key locked to a Windows account (Linux and Mac releases will come), no moving
+seal key. Yes to games comparing notes, and to a copy of the record on every player's
+computer: for LAN games only, never online.
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
@@ -2803,4 +2805,32 @@ are built; step 4 (recount, impossible numbers, and what he picks from Q31) is n
 Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 `follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
 `client/src/records_window.rs`, `arena_builder::manage::give_numbers`, `server::chain`, `client/src/lan/witness.rs`.
-Protocol 9.
+
+- **Recounted, compared and copied** (step 4, 2026-12-25):
+  - A page lists **what happened to people one by one**: who killed whom and with what,
+    flags, tiles. Every game adds the page up again from that, and compares it kill by
+    kill with what it saw. A match in the Records window tells its story. A page that
+    doesn't add up doesn't count. Pages of older records have no such list.
+  - **Impossible numbers** are marked **ODD**: more time than passed, more kills by weapon
+    or ship than kills, a streak longer than all kills, dying faster than ships come back.
+  - **Notes.** The beacon has a key of its own for each chain (`<zone>.<n>.key`, named in
+    the chain) and signs how far its record goes, only for what is safely on the disk
+    (a power cut must not make a liar of an honest host). Players' games keep the newest
+    such note of each arena (`seen\notes.txt`, 500 at most) and pass them on to everybody
+    in any beacon they are in. A beacon whose record goes less far, or differs, is found
+    out also by one who never was there. Notes hold fingerprints only, no names.
+  - **Copies.** Each player's game keeps the whole record of the arenas it was in
+    (`copies\`, 500 MB at most, the oldest go first). [Check] names the matches the host's
+    record lacks. If a copy has more matches than the host would lose, his game offers it
+    to him: a line in his chat, and **[Put back records]** under "Currently deployed LAN
+    beacons". After his Yes it is sent, checked (chain, signatures, and the beacon's own
+    signature under it) and used **the next time he deploys the zone**; what was there is
+    kept beside it (`.before-<time>`). The record itself says that a copy was put back,
+    and everybody who remembers the other one is told so once, instead of an accusation.
+  - Without the beacon's old key (lost with the folder) nobody can prove that a copy is
+    real; he is told so and asked whether he trusts the player.
+  - Copies of the same zone hosted by somebody else are never offered: it must be the same
+    beacon, the same chain, or a host of the same name.
+  - Limits: a match nobody else was in, everybody working together, or a changed game
+    program feeding false events while playing.
+Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`. Protocol 10.

@@ -22,24 +22,15 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
-**Stats and records** (design approved 2026-12-24, steps 1 to 3 built:
+**Stats and records** (design approved 2026-12-24, all four steps built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
-
-- **Q31. What instead of the security chip?** (asked 2026-12-24) Looked into:
-  (A) players' games tell each other the newest fingerprint they know of a host's record
-  (as ROTE's helpers and transparency logs' gossip); (B) each keeps a whole copy of the
-  signed record, to show what was cut off and to give a lost one back, used with that
-  host only: needs his yes, as LAN history stays home; (C) each game checks the bots'
-  kills for itself, a light form of replaying the match. Not advised: online time
-  stamps (leaves the LAN), a key locked to the Windows account (lost with a new
-  Windows), the moving seal key (the host holds it himself). Advised: A and B.
 
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
 goes along to an online profile, server or ranking. So no signed copies that travel
 and no linking of LAN records to a login.
 
 **Decided by the owner (2026-12-24):** use every protection we can find against the
-LAN host altering stats, round results and rankings. In the design; step 3 is built (chain, signatures, witnesses), step 4 not:
+LAN host altering stats, round results and rankings. In the design; all built but the scrambled file (L22):
 
 - Matches in a chain (each holds the SHA-256 of the one before), as in Crosby and
   Wallach's tamper-evident logs; round by round, so an unfinished match shows too.
@@ -219,7 +210,8 @@ that it still happens before fixing it.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
   `docs/SNIPER_1996.md`.
-- **L13.** Mac and Linux downloads (paused 2026-12-01).
+- **L13.** Mac and Linux downloads (paused 2026-12-01). The owner plans them (2026-12-24):
+  build nothing that only works on Windows.
 - **L14.** Reading more facts out of the Continuum program, to tie its rules
   to its messages.
 
@@ -242,8 +234,17 @@ that it still happens before fixing it.
   year for one arena. Opening it then takes about a second, and each player who joins
   gets all of it to check; over 96 MB it is no longer checked. Later: begin a new file
   each year, and send only what is new. (2026-12-24, review)
+- **L22. Scrambling the record file.** In the approved design, not built: every change
+  already shows, and with an open program anybody can undo a scramble. Advised: leave it
+  out. (2026-12-25)
+- **L23. Each game checks kills on bots for itself** (option 3 of Q31). Now they are the
+  host's word, but for the kills everybody sees. Only if he still wants it. (2026-12-24)
 
 ## Settled
+
+- **Q31. What instead of the security chip?** (2026-12-24) Games compare notes: yes.
+  Copies on friends' computers: yes, never online. No online time stamps, no key locked
+  to a Windows account, no moving seal key. Built 2026-12-25.
 
 - **Q30. `?stats`** (2026-12-24): **yes**, as in ASSS. Built for LAN beacons;
   `docs/DESIGN.md`, "Lasting scores in LAN games".

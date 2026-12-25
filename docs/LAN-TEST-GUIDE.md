@@ -1,10 +1,12 @@
-# LAN test 7: records signed by everybody
+# LAN test 8: notes, copies, and records that come back
 
 For the owner: about twenty minutes. Two Windows computers on one network. The rest of
 the guide is from the last builds, for what you haven't tested yet.
 
-**New in this build:** every player's game signs the match results, so a host can't
-change them later without it showing. **Not yet:** the last protections (step 4).
+**New in this build:** every match can be counted again from what happened in it;
+impossible numbers are marked **ODD**; the players' games tell each other how far each
+host's record goes; and every player's game keeps a copy of the record, from which a
+lost one can be put back. This was the last step of the lasting stats.
 
 ## Get ready
 
@@ -22,6 +24,23 @@ change them later without it showing. **Not yet:** the last protections (step 4)
 4. Press Esc, click **Local VS.**, and enter it yourself.
 5. On the second computer: **Local VS.**, then the zone's line. You see
    "Downloading zone" for a moment, or not at all when it is quick.
+
+## Lose the records and get them back
+
+You need two players inside, and at least one finished match.
+
+- Type `?records`, **[Matches]**, and click a match. Under the table stands what
+  happened, one by one: who killed whom, and with what.
+- Shut the beacon down and close the game on the host. Press the Windows key and R
+  together, type `%APPDATA%\Subspace Eternal` and press Enter. Move the folder
+  `scores` to your desktop, so it is gone from there.
+- Start the game, deploy the same zone, and let the **second computer** join. He is told
+  that the old record is gone. After about ten seconds the host sees a new line under
+  **Deployment**, **Currently deployed LAN beacons**: "... has 1 lost match", with
+  **[Put back records]**. Click it, read the question, click **[Yes]**.
+- A window says that the copy is here. Shut the beacon down and deploy the zone again.
+  The old scores and matches are back, for both of you.
+- The second player is told once that the host put a copy back. That is as it should be.
 
 ## Try to cheat
 
@@ -42,7 +61,8 @@ game. (In other zones both leave once: the visit is the match.)
 - Shut down, close the game, and put your safe copy back. Then play another match, shut
   down, and put that older copy back once more: the other player is told that something
   is missing.
-- In normal play nobody should ever see a line that begins with "Records:". If you do,
+- In normal play (no cheating, nothing lost or put back) nobody should ever see a line
+  that begins with "Records:". If you do,
   please send me both logs: that is what I most need to know.
 
 ## The records
