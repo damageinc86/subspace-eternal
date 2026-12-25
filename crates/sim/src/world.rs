@@ -431,6 +431,14 @@ impl World {
                 y: ty,
                 reset,
             });
+            // Until his word of it comes back, he counts as there: a game
+            // mode looks at him this very tick.
+            self.detach(id);
+            let p = &mut self.players[i];
+            p.remote = Some(Default::default());
+            p.ship.x = tx * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+            p.ship.y = ty * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+            (p.ship.vx, p.ship.vy) = (0, 0);
             return;
         }
         let s = self.settings_of(i);
@@ -1828,6 +1836,7 @@ impl World {
                 amount: (damage / ENERGY_UNITS as i64) as u32,
                 by: e.owner,
             });
+            self.tell_hurt(me, e.owner, damage);
             return;
         }
         if in_safe {
@@ -1840,7 +1849,10 @@ impl World {
             amount: (damage / ENERGY_UNITS as i64) as u32,
             by: e.owner,
         });
-        if p.ship.energy == 0 {
+        let dead = p.ship.energy == 0;
+        self.tell_hurt(me, e.owner, damage);
+        let p = &mut self.players[i];
+        if dead {
             self.kill(me as usize, e.owner);
             return;
         }

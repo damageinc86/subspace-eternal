@@ -4,6 +4,74 @@
 
 use net::msg::{Flying, ToClient, ToServer};
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+/// A file of the zone, for those who join.
+#[derive(Clone, Debug)]
+pub struct SharedFile {
+    /// Below the game folder, with `/`.
+    pub path: String,
+    pub data: Arc<Vec<u8>>,
+    pub sha: [u8; 32],
+}
+
+impl SharedFile {
+    pub fn new(path: String, data: Vec<u8>) -> SharedFile {
+        SharedFile {
+            sha: net::cert::sha256(&data),
+            path,
+            data: Arc::new(data),
+        }
+    }
+}
+
+/// What the arenas of one zone know of each other.
+#[derive(Debug, Default)]
+pub struct House {
+    /// Who is in which arena: nobody's name is used twice in a zone.
+    names: Mutex<Vec<(u16, String)>>,
+    /// People and bots in each.
+    counts: Vec<AtomicUsize>,
+}
+
+impl House {
+    pub fn new(arenas: usize) -> House {
+        House {
+            names: Mutex::default(),
+            counts: (0..arenas).map(|_| AtomicUsize::new(0)).collect(),
+        }
+    }
+
+    /// The name he gets, no longer free from now on.
+    pub fn name(&self, arena: u16, wanted: &str, bots: &[String]) -> String {
+        let mut all = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        let taken: Vec<&str> = (all.iter().map(|n| &n.1))
+            .chain(bots)
+            .map(String::as_str)
+            .collect();
+        let name = crate::name::unique(wanted, &taken);
+        all.push((arena, name.clone()));
+        name
+    }
+
+    pub fn left(&self, arena: u16, name: &str) {
+        let mut all = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|n| (n.0, &n.1[..]) != (arena, name));
+    }
+
+    pub fn count(&self, arena: u16, n: usize) {
+        if let Some(c) = self.counts.get(arena as usize) {
+            c.store(n, Relaxed);
+        }
+    }
+
+    pub fn counts(&self) -> Vec<u16> {
+        let n = |c: &AtomicUsize| c.load(Relaxed).min(65_535) as u16;
+        self.counts.iter().map(n).collect()
+    }
+}
+
 /// Who a message is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum To {

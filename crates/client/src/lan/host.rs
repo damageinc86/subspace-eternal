@@ -12,6 +12,7 @@ use crate::game::Game;
 use bots::brain::Reply;
 use bots::lineup::Lineup;
 use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
+use modes::duel::Show;
 use modes::turf::View;
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, Out, To};
@@ -28,6 +29,8 @@ struct Person {
     rides: Option<u16>,
     /// The arena's tick when he last laid a brick.
     brick: Option<u32>,
+    /// Orders to go to a tile sent to him.
+    warps: u8,
 }
 
 struct Bot {
@@ -57,6 +60,8 @@ pub struct Host {
     flags: Vec<FlagState>,
     doors: Option<u8>,
     round: Option<View>,
+    /// Base Duel's match, without its clock.
+    duel: Option<Show>,
     /// To the host: the bots, and a note about them.
     lineup: Option<(Lineup, Option<String>)>,
     /// His last order.
@@ -65,10 +70,9 @@ pub struct Host {
 }
 
 impl Host {
-    /// Built-in zone `zone`, as it was made.
-    pub fn new(zone: &str) -> Result<Host, String> {
-        let game = Game::host(zone)?;
-        Ok(Host {
+    /// A game made for it ([`super::zone::Zone::host`]).
+    pub fn new(game: Game) -> Host {
+        Host {
             wait: wire::position_wait(&game.cfg),
             now: 0,
             game,
@@ -81,10 +85,11 @@ impl Host {
             flags: Vec::new(),
             doors: None,
             round: None,
+            duel: None,
             lineup: None,
             order: 0,
             log: Vec::new(),
-        })
+        }
     }
 
     fn say(&mut self, to: To, reliable: bool, message: ToClient) {
@@ -227,6 +232,9 @@ impl Host {
                 } => {
                     let spot = (x.clamp(0, 1023) as u16, y.clamp(0, 1023) as u16);
                     let to = Some(spot);
+                    if let Some(p) = self.people.iter_mut().find(|p| p.id == player) {
+                        p.warps = p.warps.wrapping_add(1);
+                    }
                     self.say(To::One(player), true, ToClient::Warp { to, reset });
                 }
                 Sent::ToStart { player, reset } => {
@@ -234,7 +242,10 @@ impl Host {
                     self.say(To::One(player), true, m);
                 }
                 // Only players' computers say these.
-                Sent::Picked { .. } | Sent::Brick { .. } | Sent::DropRider { .. } => {}
+                Sent::Picked { .. }
+                | Sent::Brick { .. }
+                | Sent::DropRider { .. }
+                | Sent::Hurt { .. } => {}
             }
         }
     }
@@ -353,10 +364,44 @@ impl Host {
                 self.all(ToClient::Round(wire::round(&v)));
             }
         }
+        self.tell_duel();
         for o in std::mem::take(&mut self.game.mode_out) {
-            if let Some(s) = wire::said(&o) {
-                self.all(ToClient::Says(s));
+            self.all(ToClient::Says(wire::said(&o)));
+        }
+    }
+
+    /// Base Duel: the match when it changes, its stats when a round ends
+    /// and every second of one.
+    fn tell_duel(&mut self) {
+        let Some(shown) = self.game.mode.duel_shown() else {
+            return;
+        };
+        let still = Some(Show { ticks: 0, ..shown });
+        let news = self.duel != still;
+        if news {
+            self.duel = still;
+            self.all(ToClient::Match(wire::duel(&shown)));
+        }
+        if news || shown.phase == 3 && shown.ticks.is_multiple_of(100) {
+            for which in 0..3 {
+                // The other two only change with the match.
+                if news || which == 1 {
+                    let m = self.stats(which);
+                    self.all(m);
+                }
             }
+        }
+    }
+
+    fn stats(&self, which: u8) -> ToClient {
+        let table = self.game.mode.stats().and_then(|r| match which {
+            0 => r.last_match.as_ref(),
+            1 => r.this_match.as_ref(),
+            _ => r.last_round.as_ref(),
+        });
+        ToClient::Stats {
+            which,
+            stats: table.map(wire::stats),
         }
     }
 
@@ -451,6 +496,7 @@ impl Arena for Host {
             host,
             rides: None,
             brick: None,
+            warps: 0,
         });
         (id, flying)
     }
@@ -512,6 +558,10 @@ impl Arena for Host {
             }
         }
         all.extend(self.round.map(|v| ToClient::Round(wire::round(&v))));
+        if let Some(s) = self.game.mode.duel_shown() {
+            all.push(ToClient::Match(wire::duel(&s)));
+            all.extend((0..3).map(|which| self.stats(which)));
+        }
         all
     }
 
@@ -523,6 +573,10 @@ impl Arena for Host {
         };
         match m {
             ToServer::Position(at) => {
+                // From before the mode sent him elsewhere: it no longer counts.
+                if (self.people.iter()).any(|p| p.id == id && p.warps != at.warps) {
+                    return true;
+                }
                 let age = wire::age(now, at.time);
                 w.outside(|w| w.move_remote(id, &wire::state(at), age));
             }
@@ -624,9 +678,32 @@ impl Arena for Host {
                 self.order = *order;
                 self.lineup = None;
             }
+            ToServer::Hurt(list) => {
+                for &(by, amount) in list.iter().take(64) {
+                    let real = (w.players.get(by as usize)).is_some_and(|p| !p.left);
+                    if real {
+                        w.outside(|w| {
+                            w.events.push(sim::world::Event::Damaged {
+                                player: id,
+                                bomb: false,
+                                amount: amount.min(100_000),
+                                by,
+                            })
+                        });
+                    }
+                }
+            }
             ToServer::ScoreReset => w.players[id as usize].set_score(Score::default()),
-            ToServer::Chat { kind, to, text } => self.bots_hear(id, *kind, *to, text),
-            ToServer::Hello { .. } | ToServer::SyncAsk(_) => {}
+            ToServer::Chat { kind, to, text } => {
+                // The mode's own commands first (Base Duel's `.startbd`).
+                if *kind != ChatKind::Public || !self.game.mode_command_of(id, text) {
+                    self.bots_hear(id, *kind, *to, text);
+                }
+            }
+            ToServer::Hello { .. }
+            | ToServer::Look { .. }
+            | ToServer::Ask { .. }
+            | ToServer::SyncAsk(_) => {}
         }
         true
     }

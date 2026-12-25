@@ -120,6 +120,7 @@ impl Teller {
             items: (items.iter().rev()).fold(0, |all, &n| all << 4 | u32::from(n.min(15)))
                 | u32::from(s.super_ticks > 0) << 28
                 | u32::from(s.shield_ticks > 0) << 29,
+            warps: 0,
         })
     }
 }
@@ -407,9 +408,88 @@ pub fn view(r: &Round) -> View {
     }
 }
 
-/// `None`: Base Duel's, which needs crates of one's own (a later stage).
-pub fn said(o: &modes::Out) -> Option<Said> {
-    Some(match o {
+pub fn duel(s: &modes::duel::Show) -> msg::Match {
+    msg::Match {
+        phase: s.phase,
+        score: s.score,
+        base: s.base,
+        ticks: s.ticks,
+    }
+}
+
+pub fn duel_shown(m: &msg::Match) -> modes::duel::Show {
+    modes::duel::Show {
+        phase: m.phase,
+        // Room to count on.
+        score: m.score.map(|n| n.min(u32::MAX / 2)),
+        base: m.base,
+        ticks: m.ticks.min(u32::MAX / 2),
+    }
+}
+
+pub fn stats(t: &modes::stats::Table) -> msg::Stats {
+    msg::Stats {
+        ticks: t.ticks,
+        winner: t.winner,
+        lines: (t.lines.iter())
+            .map(|l| msg::StatLine {
+                id: l.id,
+                name: l.name.clone(),
+                team: l.team,
+                counts: [
+                    l.st, l.k, l.d, l.tk, l.ks, l.ks_count, l.kse, l.att, l.atby, l.rep, l.brst,
+                    l.ticks,
+                ],
+                given: l.dg,
+                taken: l.dt,
+                bounty: l.bounty,
+                left_fight: l.left_fight,
+                left_arena: l.left_arena,
+            })
+            .collect(),
+    }
+}
+
+pub fn table(s: msg::Stats) -> modes::stats::Table {
+    // Numbers get added up: nothing absurd.
+    let n = |v: u32| v.min(1 << 20);
+    let big = |v: u64| v.min(1 << 40);
+    modes::stats::Table {
+        ticks: s.ticks.min(1 << 24),
+        winner: s.winner.filter(|w| *w < 2),
+        lines: (s.lines.into_iter())
+            .filter(|l| l.team < 2)
+            .map(|l| {
+                let [st, k, d, tk, ks, ks_count, kse, att, atby, rep, brst, ticks] = l.counts;
+                modes::stats::Line {
+                    id: l.id,
+                    name: l.name,
+                    team: l.team,
+                    st: n(st),
+                    k: n(k),
+                    d: n(d),
+                    tk: n(tk),
+                    ks: n(ks),
+                    ks_count: n(ks_count),
+                    kse: n(kse),
+                    dg: big(l.given),
+                    dt: big(l.taken),
+                    att: n(att),
+                    atby: n(atby),
+                    rep: n(rep),
+                    brst: n(brst),
+                    ticks: ticks.min(1 << 24),
+                    bounty: l.bounty,
+                    left_fight: l.left_fight,
+                    left_arena: l.left_arena,
+                }
+            })
+            .collect(),
+    }
+}
+
+pub fn said(o: &modes::Out) -> Said {
+    match o {
         modes::Out::Message { text, sound } => Said::Message {
             text: text.clone(),
             sound: sound.map(u16::from),
@@ -417,12 +497,23 @@ pub fn said(o: &modes::Out) -> Option<Said> {
         modes::Out::Countdown(n) => Said::Countdown(*n),
         modes::Out::RoundWon { team } => Said::RoundWon { team: *team },
         modes::Out::RoundStarted => Said::RoundStarted,
-        _ => return None,
-    })
+        modes::Out::DuelCountdown { slot, seconds } => Said::DuelCountdown {
+            slot: *slot as u8,
+            seconds: *seconds,
+        },
+        modes::Out::Announce { slot, text } => Said::Announce {
+            slot: *slot as u8,
+            text: text.clone(),
+        },
+        modes::Out::Tag { player } => Said::Tag { player: *player },
+        modes::Out::MatchWon { team } => Said::MatchWon { team: *team },
+    }
 }
 
-pub fn mode_out(s: Said) -> modes::Out {
-    match s {
+/// `None`: about a picture this game doesn't know.
+pub fn mode_out(s: Said) -> Option<modes::Out> {
+    let slot = modes::baseduel::GraphicSlot::from_number;
+    Some(match s {
         Said::Message { text, sound } => modes::Out::Message {
             text,
             sound: sound.map(|n| n as u8),
@@ -430,7 +521,17 @@ pub fn mode_out(s: Said) -> modes::Out {
         Said::Countdown(n) => modes::Out::Countdown(n),
         Said::RoundWon { team } => modes::Out::RoundWon { team },
         Said::RoundStarted => modes::Out::RoundStarted,
-    }
+        Said::DuelCountdown { slot: n, seconds } => modes::Out::DuelCountdown {
+            slot: slot(n)?,
+            seconds,
+        },
+        Said::Announce { slot: n, text } => modes::Out::Announce {
+            slot: slot(n)?,
+            text,
+        },
+        Said::Tag { player } => modes::Out::Tag { player },
+        Said::MatchWon { team } => modes::Out::MatchWon { team },
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,402 @@
+//! The way into a zone: tells whoever looks which zone it is, sends its
+//! files, and hands those who say hello to the arena they want.
+
+use crate::arena::SharedFile;
+use net::link::{Acceptor, Link, LinkEvent};
+use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+
+/// Time to say something after connecting, and between two messages.
+const PATIENCE: u32 = 3000;
+/// Pieces sent to one player in one tick at most: more wait their turn, so
+/// a big zone doesn't pile up in memory.
+const PIECES: u32 = 32;
+
+/// Somebody who said hello, on his way to an arena.
+pub type Guest = (Box<dyn Link>, Vec<u8>);
+
+/// What everybody may know of a zone.
+#[derive(Clone, Debug, Default)]
+pub struct About {
+    /// A built-in zone's key, or the crate's file name.
+    pub zone: String,
+    pub zone_name: String,
+    pub host: String,
+    pub arenas: Vec<String>,
+    /// The crate first; none for a built-in zone.
+    pub files: Vec<SharedFile>,
+    /// The game's version, shown when versions differ.
+    pub version: String,
+}
+
+struct Visitor {
+    link: Box<dyn Link>,
+    heard: u32,
+    looked: bool,
+    /// Bytes he was sent.
+    sent: u64,
+}
+
+pub struct Door {
+    about: Arc<About>,
+    outside: Box<dyn Acceptor>,
+    /// To each arena.
+    arenas: Vec<Sender<Guest>>,
+    /// From the arenas: players who go to another one.
+    moving: Receiver<Guest>,
+    visitors: Vec<Visitor>,
+    size: u64,
+    log: Vec<String>,
+}
+
+/// A connection whose first message was read already.
+struct Led {
+    first: Option<Vec<u8>>,
+    link: Box<dyn Link>,
+}
+
+impl Link for Led {
+    fn send(&mut self, reliable: bool, data: Vec<u8>) {
+        self.link.send(reliable, data);
+    }
+    fn poll(&mut self) -> Option<LinkEvent> {
+        match self.first.take() {
+            Some(m) => Some(LinkEvent::Message(m)),
+            None => self.link.poll(),
+        }
+    }
+    fn close(&mut self, reason: &str) {
+        self.link.close(reason);
+    }
+}
+
+/// Where an arena's players come from.
+pub struct Corridor(pub Receiver<Guest>);
+
+impl Acceptor for Corridor {
+    fn accept(&mut self) -> Option<Box<dyn Link>> {
+        let (link, hello) = self.0.try_recv().ok()?;
+        Some(Box::new(Led {
+            first: Some(hello),
+            link,
+        }))
+    }
+}
+
+impl Door {
+    pub fn new(
+        about: Arc<About>,
+        outside: Box<dyn Acceptor>,
+        arenas: Vec<Sender<Guest>>,
+        moving: Receiver<Guest>,
+    ) -> Door {
+        Door {
+            size: about.files.iter().map(|f| f.data.len() as u64).sum(),
+            about,
+            outside,
+            arenas,
+            moving,
+            visitors: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    pub fn tick(&mut self, now: u32) {
+        while let Some(link) = self.outside.accept() {
+            self.visitors.push(Visitor {
+                link,
+                heard: now,
+                looked: false,
+                sent: 0,
+            });
+        }
+        while let Ok((link, hello)) = self.moving.try_recv() {
+            self.lead(link, hello);
+        }
+        for mut v in std::mem::take(&mut self.visitors) {
+            if self.serve(&mut v, now) {
+                self.visitors.push(v);
+            }
+        }
+    }
+
+    pub fn shut_down(&mut self, why: &str) {
+        for v in &mut self.visitors {
+            v.link.close(why);
+        }
+        self.visitors.clear();
+        while let Ok((mut link, _)) = self.moving.try_recv() {
+            link.close(why);
+        }
+    }
+
+    /// To the arena he asks for.
+    fn lead(&mut self, mut link: Box<dyn Link>, hello: Vec<u8>) {
+        let arena = match ToServer::decode(&hello) {
+            Some(ToServer::Hello { arena, .. }) => arena as usize,
+            // The arena itself says what is wrong with it.
+            _ => 0,
+        };
+        match self.arenas.get(arena) {
+            Some(a) => {
+                if let Err(mut e) = a.send((link, hello)) {
+                    e.0 .0.close("This arena doesn't run any more.");
+                }
+            }
+            None => link.close("This zone has no such arena."),
+        }
+    }
+
+    fn refuse(&mut self, v: &mut Visitor, why: &str) {
+        self.log.push(format!("refused somebody: {why}"));
+        v.link.close(why);
+    }
+
+    /// Hear one visitor; `false`: he is gone from here.
+    fn serve(&mut self, v: &mut Visitor, now: u32) -> bool {
+        for _ in 0..PIECES {
+            let m = match v.link.poll() {
+                None if now.wrapping_sub(v.heard) < PATIENCE => return true,
+                None => {
+                    v.link.close("");
+                    return false;
+                }
+                Some(LinkEvent::Closed(_)) => return false,
+                Some(LinkEvent::Message(m)) => m,
+            };
+            v.heard = now;
+            if matches!(ToServer::hello_protocol(&m), Some(p) if p != PROTOCOL) {
+                let why = different(&self.about.version);
+                self.refuse(v, &why);
+                return false;
+            }
+            match ToServer::decode(&m) {
+                Some(ToServer::Hello { .. }) => {
+                    // His connection goes on in the arena.
+                    let link = std::mem::replace(&mut v.link, Box::new(Nobody));
+                    self.lead(link, m);
+                    return false;
+                }
+                Some(ToServer::Look { .. }) if !v.looked => {
+                    v.looked = true;
+                    self.show(v);
+                }
+                Some(ToServer::Ask { file, at }) if v.looked => {
+                    let f = self.about.files.get(file as usize);
+                    let Some(rest) = f.and_then(|f| f.data.get(at as usize..)) else {
+                        self.refuse(v, "Your game asked for a file this zone doesn't have.");
+                        return false;
+                    };
+                    let data = rest[..rest.len().min(PIECE)].to_vec();
+                    v.sent += data.len() as u64 + 64;
+                    // Once would do; nobody needs it again and again.
+                    if v.sent > 3 * self.size + 1_000_000 {
+                        self.refuse(v, "Your game asked for too much.");
+                        return false;
+                    }
+                    let m = ToClient::Piece { file, at, data };
+                    v.link.send(true, m.encode());
+                }
+                _ => {
+                    self.refuse(v, "That didn't look like this game.");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn show(&mut self, v: &mut Visitor) {
+        let a = &self.about;
+        let zone = ToClient::Zone {
+            zone: a.zone.clone(),
+            zone_name: a.zone_name.clone(),
+            host: a.host.clone(),
+            arenas: a.arenas.clone(),
+            files: a.files.len() as u16,
+        };
+        v.link.send(true, zone.encode());
+        for some in a.files.chunks(LISTED) {
+            let list = some
+                .iter()
+                .map(|f| FileInfo {
+                    path: f.path.clone(),
+                    size: f.data.len() as u32,
+                    sha: f.sha,
+                })
+                .collect();
+            v.link.send(true, ToClient::Files(list).encode());
+        }
+    }
+}
+
+/// What a game of another version is told.
+pub fn different(version: &str) -> String {
+    format!(
+        "This beacon runs version {version} of the game, yours is different. Both need the same \
+         version."
+    )
+}
+
+/// No connection at all.
+pub struct Nobody;
+
+impl Link for Nobody {
+    fn send(&mut self, _: bool, _: Vec<u8>) {}
+    fn poll(&mut self) -> Option<LinkEvent> {
+        None
+    }
+    fn close(&mut self, _: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use net::memory::Net;
+    use net::msg::Who;
+    use std::sync::mpsc::channel;
+
+    fn door(net: &Net) -> (Door, Vec<Receiver<Guest>>, Sender<Guest>) {
+        let file = |path: &str, data: Vec<u8>| SharedFile::new(path.into(), data);
+        let about = About {
+            zone: "night".into(),
+            zone_name: "Night".into(),
+            host: "Dave".into(),
+            arenas: vec!["a".into(), "b".into()],
+            files: vec![
+                file("crates/Night.crate", vec![7; 80_000]),
+                file("conf/x/x.conf", Vec::new()),
+            ],
+            version: "1".into(),
+        };
+        let (to, from): (Vec<_>, Vec<_>) = (0..2).map(|_| channel()).unzip();
+        let (back, moving) = channel();
+        let d = Door::new(Arc::new(about), Box::new(net.acceptor()), to, moving);
+        (d, from, back)
+    }
+
+    fn look() -> Vec<u8> {
+        ToServer::Look {
+            protocol: PROTOCOL,
+            version: "1".into(),
+        }
+        .encode()
+    }
+
+    fn hello(arena: u16) -> Vec<u8> {
+        ToServer::Hello {
+            protocol: PROTOCOL,
+            version: "1".into(),
+            arena,
+            who: Who::Guest("Ann".into()),
+            ship: 0,
+            host_secret: 0,
+        }
+        .encode()
+    }
+
+    fn next(l: &mut impl Link) -> Option<ToClient> {
+        match l.poll()? {
+            LinkEvent::Message(m) => Some(ToClient::decode(&m).unwrap()),
+            LinkEvent::Closed(why) => panic!("{why}"),
+        }
+    }
+
+    #[test]
+    fn shows_the_zone_sends_files_and_leads_inside() {
+        let net = Net::new(1, 0, 0, 0);
+        let (mut d, arenas, back) = door(&net);
+        let mut l = net.connect();
+        l.send(true, look());
+        l.send(
+            true,
+            ToServer::Ask {
+                file: 0,
+                at: 65_536,
+            }
+            .encode(),
+        );
+        l.send(true, ToServer::Ask { file: 1, at: 0 }.encode());
+        d.tick(1);
+        assert!(matches!(
+            next(&mut l),
+            Some(ToClient::Zone { files: 2, .. })
+        ));
+        let Some(ToClient::Files(f)) = next(&mut l) else {
+            panic!()
+        };
+        assert_eq!((f[0].size, &f[1].path[..]), (80_000, "conf/x/x.conf"));
+        let Some(ToClient::Piece { at, data, .. }) = next(&mut l) else {
+            panic!()
+        };
+        assert_eq!((at, data.len()), (65_536, 80_000 - 65_536));
+        assert!(matches!(next(&mut l), Some(ToClient::Piece { data, .. }) if data.is_empty()));
+        l.send(true, hello(1));
+        d.tick(2);
+        let mut inside = Corridor(arenas.into_iter().nth(1).unwrap());
+        let mut there = inside.accept().expect("led to arena b");
+        assert_eq!(there.poll(), Some(LinkEvent::Message(hello(1))));
+        l.send(true, vec![5]);
+        assert_eq!(there.poll(), Some(LinkEvent::Message(vec![5])));
+        // On to a third arena, which there isn't.
+        back.send((there, hello(2))).unwrap();
+        d.tick(3);
+        assert!(matches!(l.poll(), Some(LinkEvent::Closed(w)) if w.contains("no such arena")));
+    }
+
+    #[test]
+    fn refuses_other_versions_nonsense_and_the_silent() {
+        let net = Net::new(1, 0, 0, 0);
+        let (mut d, _arenas, _back) = door(&net);
+        let told = |d: &mut Door, first: &[Vec<u8>], at: u32| {
+            let mut l = net.connect();
+            for m in first {
+                l.send(true, m.clone());
+            }
+            d.tick(at);
+            d.tick(at + PATIENCE);
+            loop {
+                match l.poll() {
+                    Some(LinkEvent::Closed(why)) => return why,
+                    Some(_) => {}
+                    None => return "?".into(),
+                }
+            }
+        };
+        assert!(told(&mut d, &[vec![1, 4, 0, 1, 0, b'x']], 0).contains("version 1"));
+        assert!(told(&mut d, &[vec![9, 9]], 0).contains("look like this game"));
+        assert_eq!(told(&mut d, &[], 0), "");
+        assert_eq!(told(&mut d, &[look()], 0), "");
+        let ask = |file, at| ToServer::Ask { file, at }.encode();
+        assert!(told(&mut d, &[ask(0, 0)], 0).contains("look like this game"));
+        for bad in [ask(2, 0), ask(0, 80_001)] {
+            assert!(told(&mut d, &[look(), bad], 0).contains("doesn't have"));
+        }
+    }
+
+    #[test]
+    fn nobody_downloads_without_end() {
+        let net = Net::new(1, 0, 0, 0);
+        let (mut d, _arenas, _back) = door(&net);
+        let mut l = net.connect();
+        l.send(true, look());
+        for now in 0..1000 {
+            for _ in 0..4 {
+                l.send(true, ToServer::Ask { file: 0, at: 0 }.encode());
+            }
+            d.tick(now);
+            while let Some(e) = l.poll() {
+                if let LinkEvent::Closed(why) = e {
+                    assert!(why.contains("too much"));
+                    return;
+                }
+            }
+        }
+        panic!("never stopped");
+    }
+}

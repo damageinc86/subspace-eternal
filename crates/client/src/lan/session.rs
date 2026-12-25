@@ -30,6 +30,7 @@ pub struct Welcome {
     pub name: String,
     pub zone: String,
     pub zone_name: String,
+    pub arena: u16,
     pub flying: Flying,
     pub host: bool,
 }
@@ -42,6 +43,7 @@ impl Welcome {
                 name,
                 zone,
                 zone_name,
+                arena,
                 flying,
                 host,
             } => Some(Welcome {
@@ -49,6 +51,7 @@ impl Welcome {
                 name,
                 zone,
                 zone_name,
+                arena,
                 flying,
                 host,
             }),
@@ -74,6 +77,8 @@ pub struct Session {
     /// What the server knows we fly.
     flying: Flying,
     teller: Teller,
+    /// How often the server has sent us to a tile.
+    warps: u8,
     /// Whom we ride on (his server id), as the server knows it.
     rides: Option<u16>,
     /// Our score, as the server knows it.
@@ -103,6 +108,7 @@ impl Session {
             clock: Clock::default(),
             others: Vec::new(),
             teller: Teller::default(),
+            warps: 0,
             rides: None,
             score: Score::default(),
             lineup: None,
@@ -118,6 +124,11 @@ impl Session {
 
     fn send(&mut self, reliable: bool, m: &ToServer) {
         self.link.send(reliable, m.encode());
+    }
+
+    /// The connection, to go to another arena with.
+    pub fn into_link(self) -> Box<dyn Link> {
+        self.link
     }
 
     pub fn leave(&mut self) {
@@ -202,7 +213,12 @@ impl Session {
         }
         let clock = clock.unwrap_or(0);
         match m {
-            ToClient::Welcome { .. } => {}
+            // Said on the way in.
+            ToClient::Welcome { .. }
+            | ToClient::Zone { .. }
+            | ToClient::Files(_)
+            | ToClient::Piece { .. } => {}
+            ToClient::Arenas(n) => game.arena_counts = n,
             ToClient::Entered {
                 id,
                 name,
@@ -369,13 +385,20 @@ impl Session {
             }
             ToClient::Warp { to, reset } => {
                 let me = game.me;
+                if to.is_some() {
+                    self.warps = self.warps.wrapping_add(1);
+                }
                 game.world.outside(|w| match to {
                     Some((x, y)) => w.warp_to_tile(me, x.into(), y.into(), reset),
                     None => w.send_to_start(me, reset),
                 });
             }
             ToClient::Round(r) => game.mode.show(&wire::view(&r)),
-            ToClient::Says(s) => game.mode_out.push(wire::mode_out(s)),
+            ToClient::Match(m) => game.mode.show_duel(&wire::duel_shown(&m)),
+            ToClient::Stats { which, stats } => {
+                game.mode.show_stats(which, stats.map(wire::table));
+            }
+            ToClient::Says(s) => game.mode_out.extend(wire::mode_out(s)),
             ToClient::Bots { order, bots, note } => {
                 // Told before our last order arrived, or while we have a
                 // new one: the answer to that comes.
@@ -435,7 +458,8 @@ impl Session {
         }
         if let Some(time) = self.clock.server_tick(now) {
             let wait = wire::position_wait(&game.cfg);
-            if let Some(at) = self.teller.tell(game.player(), time, wait) {
+            if let Some(mut at) = self.teller.tell(game.player(), time, wait) {
+                at.warps = self.warps;
                 self.send(at.flash, &ToServer::Position(at));
             }
         }
@@ -454,7 +478,9 @@ impl Session {
     fn tell_done(&mut self, game: &mut Game, now: u32) {
         let tick = game.world.tick;
         let clock = self.clock.server_tick(now);
-        for d in std::mem::take(&mut game.world.sent) {
+        let sent = std::mem::take(&mut game.world.sent);
+        self.tell_hurt(&sent, game);
+        for d in sent {
             match d {
                 Done::Shot(s) => {
                     let shot = clock.and_then(|t| wire::shot(&s, tick, t));
@@ -489,9 +515,35 @@ impl Session {
                         self.send(true, &ToServer::DropRider(id));
                     }
                 }
-                // Only a beacon says these.
-                Done::Bricks { .. } | Done::Warp { .. } | Done::ToStart { .. } => {}
+                // Only a beacon says these; damage was told above.
+                Done::Bricks { .. }
+                | Done::Warp { .. }
+                | Done::ToStart { .. }
+                | Done::Hurt { .. } => {}
             }
+        }
+    }
+
+    /// Damage taken, for Base Duel's stats (before a death it caused).
+    fn tell_hurt(&mut self, sent: &[Done], game: &Game) {
+        if game.mode.stats().is_none() {
+            return;
+        }
+        let mut all: Vec<(u16, u32)> = Vec::new();
+        for d in sent {
+            let Done::Hurt { by, amount } = *d else {
+                continue;
+            };
+            let Some(by) = self.server_id(by, game) else {
+                continue;
+            };
+            match all.iter_mut().find(|h| h.0 == by) {
+                Some(h) => h.1 = h.1.saturating_add(amount),
+                None => all.push((by, amount)),
+            }
+        }
+        if !all.is_empty() {
+            self.send(true, &ToServer::Hurt(all));
         }
     }
 
@@ -567,6 +619,8 @@ impl Session {
 mod tests {
     use super::*;
     use crate::lan::host::Host;
+    use crate::lan::testzone;
+    use crate::lan::zone::Zone;
     use net::memory::Net;
     use net::msg::{Position, Who, PROTOCOL};
     use server::room::Room;
@@ -615,6 +669,7 @@ mod tests {
     struct Lan {
         net: Net,
         room: Room,
+        zone: Zone,
         host: Shared,
         pilots: Vec<Pilot>,
         now: u32,
@@ -628,17 +683,30 @@ mod tests {
         }
 
         fn zone(zone: &str, delay: u32, loss: u32, jitter: u32) -> Lan {
-            let mut host = Host::new(zone).unwrap();
+            Lan::arena(Zone::built_in(zone).unwrap(), 0, delay, loss, jitter)
+        }
+
+        fn arena(zone: Zone, arena: u16, delay: u32, loss: u32, jitter: u32) -> Lan {
+            let mut host = Host::new(zone.host(arena.into()).unwrap());
             // The same greens every time.
             let every = sim::greens::SeedSource::INTERVAL_TICKS;
             host.game.world.seed_source = Some(sim::greens::SeedSource::new(7, every));
             let host = Shared(Rc::new(RefCell::new(host)));
             let net = Net::new(7, delay, loss, jitter);
-            let config = crate::lan::config(zone, SECRET).unwrap();
+            let config = server::Config {
+                zone: zone.key.clone(),
+                zone_name: zone.name().into(),
+                version: "x".into(),
+                host_secret: SECRET,
+                arena,
+                house: Default::default(),
+                door: None,
+            };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
                 net,
                 room,
+                zone,
                 host,
                 pilots: Vec::new(),
                 now: 0,
@@ -658,6 +726,7 @@ mod tests {
             let hello = ToServer::Hello {
                 protocol: PROTOCOL,
                 version: "x".into(),
+                arena: 0,
                 who: Who::Guest(name.into()),
                 ship: 0,
                 host_secret,
@@ -676,7 +745,8 @@ mod tests {
                     None => {}
                 }
             };
-            let game = Game::lan(&welcome.zone, kind(0), welcome.flying.freq, &welcome.name);
+            let (i, freq) = (welcome.arena.into(), welcome.flying.freq);
+            let game = self.zone.member(i, kind(0), freq, &welcome.name);
             self.pilots.push(Pilot {
                 game: game.unwrap(),
                 chat: Chat::default(),
@@ -1395,6 +1465,133 @@ mod tests {
         trench(8, 5, 4);
     }
 
+    /// Two on two in a zone of the host's own: rounds won by tagging and by
+    /// wiping the others out, everybody told the same.
+    fn base_duel(delay: u32, loss: u32, jitter: u32) {
+        let d = testzone::folder(&format!("duel{delay}"));
+        testzone::build(&d);
+        let zone = Zone::own(testzone::shared(&d)).unwrap();
+        assert_eq!(zone.arenas(), ["myduel", "nightturf", "svs"]);
+        let mut l = Lan::arena(zone, 0, delay, loss, jitter);
+        for (i, name) in ["Ann", "Bob", "Cy", "Di"].iter().enumerate() {
+            l.join(name, 10 * i as u32);
+        }
+        let freqs: Vec<u16> = (l.pilots.iter())
+            .map(|p| p.game.player().frequency)
+            .collect();
+        assert_eq!(freqs, [0, 1, 0, 1]);
+        l.run(200, &[]);
+        let say = |l: &mut Lan, i: usize, text: &str| {
+            let line = Sent {
+                kind: Kind::Public,
+                to: None,
+                text: text.into(),
+            };
+            let p = &mut l.pilots[i];
+            p.session.say(&line, None, &p.game);
+        };
+        say(&mut l, 1, ".startbd");
+        let slow = 4 * delay + 4 * jitter + 60;
+        l.run(slow, &[]);
+        for p in &mut l.pilots {
+            assert!(p.game.mode_out.iter().any(|o| matches!(o,
+                modes::Out::Message { text, .. } if text.starts_with("Bob started"))));
+            assert!(p
+                .game
+                .mode_out
+                .iter()
+                .any(|o| matches!(o, modes::Out::DuelCountdown { seconds: 10, .. })));
+            assert_eq!(p.game.mode.score_line().as_deref(), Some("Base -   0 - 0"));
+        }
+        let rules = |l: &Lan| match &l.pilots[0].game.mode_info.kind {
+            modes::ModeKind::BaseDuel(r) => r.clone(),
+            _ => panic!("a Base Duel"),
+        };
+        let rules = rules(&l);
+        let points = |l: &Lan| {
+            let line = l.host.0.borrow().game.mode.score_line();
+            line.map(|l| l.rsplit("   ").next().unwrap().to_owned())
+        };
+        let mut hurt = 0;
+        for round in 0..5 {
+            // Everybody is in the base, and the round goes on.
+            let started = l.now;
+            while l.host.0.borrow().game.mode.round_clock().is_none() {
+                l.tick(&[]);
+                assert!(l.now < started + 1500, "round {round} never starts");
+            }
+            l.run(slow + 200, &[]);
+            let score = format!("{round} - 0");
+            assert_eq!(points(&l), Some(score), "it doesn't end by itself");
+            let base = l.host.0.borrow().game.mode.duel_shown().unwrap().base;
+            let warp = rules.bases[base.unwrap() as usize].warp;
+            for (i, p) in l.pilots.iter().enumerate() {
+                let s = p.game.ship();
+                let off = |a: i64, b: i64| (a / UNITS_PER_TILE - b).abs();
+                let (x, y) = warp[freqs[i] as usize];
+                assert!(off(s.x, x) < 20 && off(s.y, y) < 20, "pilot {i} is there");
+                assert!(p.game.mode.round_clock().is_some());
+            }
+            if round % 2 == 0 {
+                // Cy touches the others' tile.
+                let (x, y) = warp[1];
+                l.put(2, x, y);
+            } else {
+                // Ann's shots kill both.
+                for i in [1, 3] {
+                    let g = &mut l.pilots[i].game;
+                    let me = g.me;
+                    let ann = l.pilots[i].session.here(0).unwrap();
+                    let g = &mut l.pilots[i].game;
+                    g.world.sent.push(Done::Hurt {
+                        by: ann,
+                        amount: 300,
+                    });
+                    hurt += 300;
+                    g.world.outside(|w| w.kill(me as usize, ann));
+                }
+            }
+            l.run(slow, &[]);
+            let score = format!("{} - 0", round + 1);
+            if round < 4 {
+                assert_eq!(points(&l), Some(score.clone()));
+                for p in &l.pilots {
+                    let line = p.game.mode.score_line().unwrap();
+                    assert!(line.ends_with(&score), "{line}");
+                }
+            }
+        }
+        // Won: five to nothing, the stats the same everywhere.
+        l.run(slow, &[]);
+        let host = l.host.0.borrow();
+        let r = host.game.mode.stats().unwrap();
+        let table = r.last_match.clone().expect("a match's stats");
+        assert_eq!(table.winner, Some(0));
+        let line = |n: &str| table.lines.iter().find(|l| l.name == n).unwrap().clone();
+        let (ann, cy, bob) = (line("Ann"), line("Cy"), line("Bob"));
+        assert_eq!((ann.k, ann.dg, cy.st), (4, hurt, 3));
+        assert_eq!((bob.d, bob.dt), (2, 600));
+        for p in &l.pilots {
+            assert_eq!(p.game.mode.score_line(), None);
+            let mine = p.game.mode.stats().unwrap();
+            assert_eq!(mine.last_match.as_ref(), Some(&table));
+            assert_eq!(mine.last_round, r.last_round);
+            assert_eq!(mine.this_match, None);
+            assert!(p.game.mode_out.contains(&modes::Out::MatchWon { team: 0 }));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_base_duel_match() {
+        base_duel(0, 0, 0);
+    }
+
+    #[test]
+    fn a_base_duel_match_over_a_bad_connection() {
+        base_duel(15, 5, 6);
+    }
+
     fn fly_together(delay: u32, loss: u32, jitter: u32) {
         let mut l = Lan::new(delay, loss, jitter);
         let a = l.join("Ann", 4_000_000_000);
@@ -1545,7 +1742,8 @@ mod tests {
 
     #[test]
     fn a_lan_game_makes_nothing_shared_itself() {
-        let g = Game::lan("svs", ShipKind::Lancaster, 3, "Zed").unwrap();
+        let zone = |z| Zone::built_in(z).map(|z| z.member(0, ShipKind::Lancaster, 3, "Zed"));
+        let g = zone("svs").unwrap().unwrap();
         assert_eq!(g.world.players.len(), 1);
         assert_eq!((g.kind(), g.player().frequency), (ShipKind::Lancaster, 3));
         assert!(g.bots.lineup.bots.is_empty());
@@ -1555,7 +1753,7 @@ mod tests {
             g.run_tick(Input::NONE);
         }
         assert!(g.world.greens.list.is_empty() && g.world.flag_game.flags.is_empty());
-        assert!(Game::lan("nowhere", ShipKind::Warbird, 0, "Zed").is_err());
-        assert!(Game::lan("trench", ShipKind::Warbird, 0, "Zed").is_ok());
+        assert!(zone("nowhere").is_err());
+        assert!(zone("trench").unwrap().is_ok());
     }
 }

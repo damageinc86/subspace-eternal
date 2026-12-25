@@ -680,6 +680,20 @@ async fn main() {
     loop {
         let frame_started = std::time::Instant::now();
         // Anywhere but in the zone: we've left the beacon we were in.
+        // To another arena of the beacon we're in, with the connection we
+        // have; anywhere else means leaving it.
+        if let Screen::Joining(j, _) = &screen {
+            let (arena, ship) = (j.other_arena(), j.ship());
+            if arena.is_some_and(|a| lan.go_to_arena(a, ship)) {
+                screen = Screen::Joining(join::Join::lan(ship), None);
+            }
+        }
+        if lan.take_new_files() {
+            library = library::Library::load().0;
+            zones = zone_crates(&library);
+            zone_index = zone_index_of(&zones, &game, zone_index);
+            menu.state.zones = zone_entries(&zones);
+        }
         if lan.session.is_some() && !matches!(screen, Screen::Playing) {
             lan.leave();
             chat.me = None;
@@ -1370,6 +1384,7 @@ async fn main() {
                             None => {}
                         }
                     }
+                    j.line = lan.progress();
                     let arrived = lan_over.is_none() && j.update(ticks);
                     let mut lan_game = None;
                     if arrived && j.is_lan() {
@@ -1528,7 +1543,10 @@ async fn main() {
                             }
                         };
                         // A LAN zone's own map, not one from our library.
-                        let built_in = into_lan.then(library::Library::builtin);
+                        let pieces = match lan.zone() {
+                            Some(z) if into_lan => z.library(),
+                            _ => &library,
+                        };
                         if let Some((x, y)) = arena_warp_spot.take() {
                             let s = *game.ship();
                             let tx = if x < 0 { s.x / 16_000 } else { x as i64 };
@@ -1557,7 +1575,7 @@ async fn main() {
                                     _ => MAP_BYTES,
                                 }
                             }
-                            Some((_, c)) => &built_in.as_ref().unwrap_or(&library).maps[&c.map][..],
+                            Some((_, c)) => &pieces.maps[&c.map][..],
                             None => MAP_BYTES,
                         };
                         tiles_tex = texture(&art::tileset_for(bytes));
@@ -1571,6 +1589,9 @@ async fn main() {
                         next = Some(Screen::Playing);
                         // The built-in zones greet; the player's own zones
                         // say nothing until they set a welcome message.
+                        for t in lan.take_said() {
+                            chat.add(chat::Kind::Arena, "", &t);
+                        }
                         if ship_editor.is_none() && !into_lan {
                             if let Some(w) = welcome_for(&zones, zone_index) {
                                 chat.add(chat::Kind::Arena, "", w);
@@ -2121,7 +2142,12 @@ async fn main() {
                     .and_then(|s| s.graphics.as_ref())
                     .filter(|(n, _)| *n == name)
                     .map(|(_, p)| p);
-                match carried.map_or_else(|| library.pack(&name), Ok) {
+                // (In a LAN zone they come with it.)
+                let pieces = match lan.zone() {
+                    Some(z) if game.lan => z.library(),
+                    _ => &library,
+                };
+                match carried.map_or_else(|| pieces.pack(&name), Ok) {
                     Ok(files) => {
                         let (g, notices) = hud_graphics::HudGraphics::new(&name, files);
                         hud_pictures = g;
@@ -3303,7 +3329,8 @@ fn arena_list_text(game: &Game) -> String {
 }
 
 /// The Arenas list's lines: this zone's arenas and how many players are
-/// in each (only ours runs in single player: the others 0).
+/// in each (only ours runs in single player: the others 0; a LAN beacon
+/// tells).
 fn arena_rows(game: &Game) -> Vec<ui::ArenaRow> {
     let here = game.zone_arenas.as_ref().map_or(0, |z| z.current);
     let n = game.world.players.len() as u32;
@@ -3312,7 +3339,11 @@ fn arena_rows(game: &Game) -> Vec<ui::ArenaRow> {
         .enumerate()
         .map(|(i, name)| ui::ArenaRow {
             name,
-            count: if i == here { n } else { 0 },
+            count: match game.arena_counts.get(i) {
+                Some(n) => (*n).into(),
+                None if i == here => n,
+                None => 0,
+            },
         })
         .collect()
 }

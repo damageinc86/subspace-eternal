@@ -32,6 +32,11 @@ macro_rules! graphic_slots {
                 match self { $(Self::$slot => $fallback),+ }
             }
 
+            /// The slot numbered `n` (`slot as u8`).
+            pub fn from_number(n: u8) -> Option<Self> {
+                PRESENTATION_SLOTS.get(n as usize).copied()
+            }
+
             /// The slot with id `id` (`warp-in`), any letter case.
             pub fn from_id(id: &str) -> Option<Self> {
                 PRESENTATION_SLOTS.iter().copied().find(|s| s.id().eq_ignore_ascii_case(id))

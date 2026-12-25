@@ -19,6 +19,10 @@ pub trait Link: Send {
     fn poll(&mut self) -> Option<LinkEvent>;
     /// End the connection; the other side is told `reason`.
     fn close(&mut self, reason: &str);
+    /// The server's identity, on a player's side once connected.
+    fn server(&self) -> Option<crate::cert::Fingerprint> {
+        None
+    }
 }
 
 /// Where new connections come from.

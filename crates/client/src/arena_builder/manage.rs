@@ -62,7 +62,7 @@ fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
 
 /// Rebuild only affected zone manifests and embedded pack members. Keep
 /// unrelated archive members, including future metadata, intact.
-fn crate_change(bytes: &[u8], old: &str, new: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+pub fn crate_change(bytes: &[u8], old: &str, new: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     if !zonecrate::is_zip(bytes) {
         return Ok(None);
     }

@@ -104,6 +104,8 @@ pub struct Game {
     /// In somebody's LAN beacon: other players' ships are moved by
     /// `lan::session`, and commands that change the arena are off.
     pub lan: bool,
+    /// How many are in each arena there; empty when playing alone.
+    pub arena_counts: Vec<u16>,
     /// Our name there (else we are "You").
     pub my_name: Option<String>,
 }
@@ -182,55 +184,35 @@ impl Game {
         Ok(g)
     }
 
-    /// Built-in zone `zone` with the game's own map and settings, never
-    /// replacements in the player's library, so every computer has the same.
-    fn lan_zone(zone: &str, bots: bool, kind: ShipKind) -> Result<Self, String> {
-        let lib = crate::library::Library::builtin();
-        let text = lib
-            .crates
-            .get(zone)
-            .ok_or("This beacon runs a zone your game doesn't have.")?;
-        let mut c = crate::zonecrate::parse(text)?;
-        if !bots {
-            c.bots.clear();
-            c.lineup = None;
-        }
-        Self::from_crate(zone, &c, &lib, kind, None)
-    }
-
-    /// Enter built-in zone `zone` as a LAN beacon runs it, on team `freq`:
-    /// our ship is ours, everything shared comes from the beacon.
-    pub fn lan(zone: &str, kind: ShipKind, freq: u16, name: &str) -> Result<Self, String> {
-        let mut g = Self::lan_zone(zone, false, kind)?;
-        g.bot_notices.clear();
-        g.world.role = sim::remote::Role::Member;
-        g.world.seed_source = None;
+    /// From here on a LAN beacon's arena on a player's computer, on team
+    /// `freq`: our ship is ours, everything shared comes from the beacon.
+    pub fn join_beacon(&mut self, freq: u16, name: &str) {
+        self.bot_notices.clear();
+        self.world.role = sim::remote::Role::Member;
+        self.world.seed_source = None;
         // Appear on the team the server chose.
-        if freq != g.player().frequency {
-            g.world.change_frequency(g.me, freq);
-            g.run_tick(Input::NONE);
+        if freq != self.player().frequency {
+            self.world.change_frequency(self.me, freq);
+            self.run_tick(Input::NONE);
         }
         // The flags are the beacon's to tell.
-        g.world.set_flags(Vec::new());
-        g.world.sent.clear();
+        self.world.set_flags(Vec::new());
+        self.world.sent.clear();
         // As the server put us in.
-        g.player_mut().entries = 0;
-        g.lan = true;
-        g.my_name = Some(name.to_owned());
-        Ok(g)
+        self.player_mut().entries = 0;
+        self.lan = true;
+        self.my_name = Some(name.to_owned());
     }
 
-    /// Built-in zone `zone` as a beacon runs it: its bots and all, and no
-    /// player of our own ([`Game::host_tick`]).
-    pub fn host(zone: &str) -> Result<Self, String> {
-        let mut g = Self::lan_zone(zone, true, ShipKind::Warbird)?;
-        g.world.remove_player(g.me);
-        g.me = NOBODY;
-        g.world.role = sim::remote::Role::Host;
-        g.lan = true;
-        g.bots.arena_name = zone.to_owned();
-        g.start_greens(None);
-        Ok(g)
+    /// From here on as a beacon runs it, with no player of our own
+    /// ([`Game::host_tick`]).
+    pub fn run_beacon(&mut self, arena: &str) {
+        self.world.remove_player(self.me);
+        self.me = NOBODY;
+        self.world.role = sim::remote::Role::Host;
+        self.lan = true;
+        self.bots.arena_name = arena.to_owned();
+        self.start_greens(None);
     }
 
     /// Enter arena `i` of zone `c` (a zone of several arenas, file name
@@ -363,6 +345,7 @@ impl Game {
             trace_ticks: std::env::var_os("SSR_PERF_TICKS").is_some(),
             pending_arena_warp: None,
             lan: false,
+            arena_counts: Vec::new(),
             my_name: None,
         };
         // The ship appears on the first tick.
@@ -657,18 +640,27 @@ impl Game {
     /// `.startbd`). True if the mode took it; what it says goes to
     /// `mode_out`.
     pub fn mode_command(&mut self, text: &str) -> bool {
-        let bots = &self.bots;
+        self.mode_command_of(self.me, text)
+    }
+
+    /// [`Game::mode_command`] for a line player `who` typed.
+    pub fn mode_command_of(&mut self, who: u16, text: &str) -> bool {
+        let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
         let name = |id: u16| {
             if id == me {
                 "You".to_owned()
             } else {
-                bots.name_of(id).unwrap_or("Someone").to_owned()
+                (bots.name_of(id))
+                    .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
+                    .unwrap_or("Someone")
+                    .to_owned()
             }
         };
-        match self.mode.command(&mut self.world, me, text, &name) {
+        match self.mode.command(&mut self.world, who, text, &name) {
             Some(out) => {
-                crate::freeze_log::event(format_args!("mode command {}", text.trim()));
+                let log = self.log_name();
+                crate::freeze_log::event(format_args!("{log}mode command {}", text.trim()));
                 self.mode_out.extend(out);
                 true
             }

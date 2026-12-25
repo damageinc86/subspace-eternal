@@ -6,30 +6,39 @@
 //! passes on what was chosen.
 
 pub mod dialog;
+mod download;
+mod files;
 pub mod host;
 mod orders;
+mod place;
 pub mod profile;
 pub mod session;
+#[cfg(test)]
+mod testzone;
 mod wire;
+pub mod zone;
 
 use crate::freeze_log::event;
 use crate::hangar::panels::{Lists, Row};
-use crate::library::Library;
 use dialog::{Answer, Dialog, Then};
+use download::Download;
 use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
-use net::msg::{ToClient, ToServer, Who, PROTOCOL};
+use net::msg::{FileInfo, ToClient, ToServer, Who, PROTOCOL};
 use net::quic::Target;
+use place::From;
 use profile::Profile;
-use server::Beacon;
+use server::{About, Beacon};
 use session::{Session, Welcome};
 use sim::settings::ShipKind;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Instant;
+use zone::Zone;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -43,25 +52,11 @@ fn random() -> u64 {
         .finish()
 }
 
-/// How a beacon of built-in zone `zone` runs.
-pub fn config(zone: &str, host_secret: u128) -> Result<server::Config, String> {
-    let lib = Library::builtin();
-    let c = crate::zonecrate::parse(lib.crates.get(zone).ok_or("There is no such zone.")?)?;
-    Ok(server::Config {
-        zone: zone.to_owned(),
-        zone_name: BUILT_IN
-            .iter()
-            .find(|(k, _)| *k == zone)
-            .map_or(c.name.clone(), |(_, n)| (*n).to_owned()),
-        version: VERSION.to_owned(),
-        host_secret,
-    })
-}
-
 /// A beacon this game runs.
 struct Deployed {
     beacon: Beacon,
     zone_name: String,
+    zone: Arc<Zone>,
 }
 
 /// What a line of the Local VS. window does.
@@ -74,14 +69,74 @@ enum Pick {
     Nothing,
 }
 
+/// How far we are on the way in.
+enum Stage {
+    /// Asked what zone it is: its name, host and how many files, and the
+    /// files listed so far.
+    Looking(Option<(String, String, u16)>, Vec<FileInfo>),
+    /// Which of the files are on this computer already?
+    Checking(From, Vec<FileInfo>, JoinHandle<Vec<Option<Vec<u8>>>>),
+    Getting(From, Download),
+    /// Files go into the folders, and the zone is made ready.
+    Placing(JoinHandle<Result<(Zone, Vec<String>), String>>),
+    /// Said hello.
+    Waiting,
+    /// Let in: what comes after waits for [`Lan::enter`].
+    LetIn,
+}
+
 /// On the way in.
 struct Joining {
     link: Box<dyn Link>,
-    /// Let in: what comes after waits for [`Lan::enter`].
-    let_in: bool,
+    stage: Stage,
+    ship: ShipKind,
+    /// Our own beacon.
+    own: bool,
+}
+
+const UNREADABLE: &str = "The beacon answered something this game can't read.";
+
+/// A downloaded zone goes into the folders below `base`, and is made ready.
+/// Also lines for the chat.
+fn put_in_place(base: &Path, from: &From, d: Download) -> Result<(Zone, Vec<String>), String> {
+    let files = d.files()?;
+    // Nothing is placed that this game can't play.
+    let zone = Zone::own(files.clone()).map_err(|e| format!("This zone can't be played: {e}"))?;
+    let mut said = Vec::new();
+    match place::place(base, from, &files) {
+        Ok(p) => {
+            for l in &p.lines {
+                event(format_args!("lan: file {l}"));
+            }
+            if p.written > 0 {
+                said.push(format!(
+                    "{} of {}'s files for this zone are now in your folders. The zone waits in \
+                     Storage Depot.",
+                    p.written, from.host
+                ));
+            }
+            for (yours, his) in p.beside.iter().take(8) {
+                said.push(format!(
+                    "You have your own {}: {}'s is {}.",
+                    yours.replace('/', "\\"),
+                    from.host,
+                    his.replace('/', "\\")
+                ));
+            }
+        }
+        Err(e) => {
+            event(format_args!("ERROR lan: files not placed: {e}"));
+            said.push(format!(
+                "{}'s files couldn't be put in your folders: {e}. You can still play.",
+                from.host
+            ));
+        }
+    }
+    Ok((zone, said))
 }
 
 pub struct Lan {
+    base: PathBuf,
     dir: PathBuf,
     profile: Profile,
     identity: Option<Identity>,
@@ -96,13 +151,19 @@ pub struct Lan {
     /// The address to tell friends, looked up now and then.
     address: Option<(Instant, Option<Ipv4Addr>)>,
     /// Beacons still saying goodbye.
-    closing: Vec<std::thread::JoinHandle<()>>,
+    closing: Vec<JoinHandle<()>>,
     /// Yes was the answer to quitting.
     quit_agreed: bool,
     /// The dialog has just opened: letters typed before aren't meant for it.
     fresh: bool,
     finder: Option<Finder>,
     joining: Option<Joining>,
+    /// The zone we're in, or on the way to.
+    zone: Option<Arc<Zone>>,
+    /// For the chat, once inside.
+    said: Vec<String>,
+    /// Files were put in the folders: the library must be read again.
+    new_files: bool,
     pub session: Option<Session>,
     pub dialog: Option<Dialog>,
     /// What Local VS.'s lines do, as last shown.
@@ -150,6 +211,7 @@ impl Lan {
     pub fn new(base: &Path) -> Lan {
         let dir = base.join("lan");
         Lan {
+            base: base.to_owned(),
             profile: Profile::load(&dir),
             dir,
             identity: None,
@@ -165,6 +227,9 @@ impl Lan {
             fresh: true,
             finder: None,
             joining: None,
+            zone: None,
+            said: Vec::new(),
+            new_files: false,
             session: None,
             dialog: None,
             picks: Vec::new(),
@@ -343,14 +408,9 @@ impl Lan {
         }));
         self.picks.push(Pick::Name);
 
-        let deploy = BUILT_IN
-            .iter()
-            .map(|(_, n)| Row::on(format!("{n}  (built in)")))
-            .chain(
-                self.own_crates
-                    .iter()
-                    .map(|n| Row::off(format!("{n}  (own crates: in a later test build)"))),
-            )
+        let deploy = (self.own_crates.iter())
+            .map(|n| Row::on(n.clone()))
+            .chain((BUILT_IN.iter()).map(|(_, n)| Row::on(format!("{n}  (built in)"))))
             .collect();
 
         let address = match self.address {
@@ -400,8 +460,10 @@ impl Lan {
 
     /// A line of the Deploy window was chosen.
     pub fn choose_deploy(&mut self, line: usize) -> Option<Next> {
-        let (key, _) = BUILT_IN.get(line)?;
-        self.ask_name_then(Then::Deploy((*key).to_owned()))
+        let own = self.own_crates.get(line).cloned();
+        let built_in = || BUILT_IN.get(line - self.own_crates.len());
+        let key = own.or_else(|| Some(built_in()?.0.to_owned()))?;
+        self.ask_name_then(Then::Deploy(key))
     }
 
     /// A line of Local VS. was chosen, flying `ship`.
@@ -445,7 +507,10 @@ impl Lan {
                         event(format_args!("ERROR lan: no beacon: {e}"));
                         self.dialog = Some(Dialog::note(
                             "No LAN beacon",
-                            &format!("The LAN beacon couldn't be deployed: {e}."),
+                            &format!(
+                                "The LAN beacon couldn't be deployed: {}.",
+                                e.trim_end_matches('.')
+                            ),
                         ));
                         None
                     }
@@ -503,17 +568,44 @@ impl Lan {
     }
 
     fn deploy(&mut self, key: &str) -> Result<(), String> {
-        let config = config(key, self.secret)?;
+        let zone = if BUILT_IN.iter().any(|(k, _)| *k == key) {
+            Zone::built_in(key)?
+        } else {
+            let (files, notes) = files::collect(&self.base, key)?;
+            for n in notes {
+                event(format_args!("lan: {n}"));
+            }
+            for f in &files {
+                event(format_args!(
+                    "lan: shares {} ({} bytes, {})",
+                    f.path,
+                    f.data.len(),
+                    short(&f.sha)
+                ));
+            }
+            Zone::own(files)?
+        };
+        let zone = Arc::new(zone);
         let identity = match &self.identity {
             Some(i) => i.clone(),
             None => Identity::load_or_make(&self.dir)?,
         };
-        let zone_name = config.zone_name.clone();
-        let zone = key.to_owned();
-        let beacon = Beacon::start(config, &identity, move || {
-            // Built-in zones are always sound (a test makes them all).
-            Box::new(host::Host::new(&zone).expect("a built-in zone"))
-        })?;
+        let zone_name = zone.name().to_owned();
+        let about = About {
+            zone: zone.key.clone(),
+            zone_name: zone_name.clone(),
+            host: self.profile.name.clone(),
+            arenas: zone.arenas(),
+            files: zone.files.clone(),
+            version: VERSION.into(),
+        };
+        let arenas = (0..about.arenas.len())
+            .map(|i| -> server::Maker {
+                let zone = zone.clone();
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?))))
+            })
+            .collect();
+        let beacon = Beacon::start(about, self.secret, &identity, arenas)?;
         event(format_args!(
             "lan: beacon \"{zone_name}\" ({key}) deployed on port {}, address {}, server {}",
             beacon.port(),
@@ -521,7 +613,11 @@ impl Lan {
             short(&identity.fingerprint())
         ));
         self.identity = Some(identity);
-        self.beacons.push(Deployed { beacon, zone_name });
+        self.beacons.push(Deployed {
+            beacon,
+            zone_name,
+            zone,
+        });
         self.publish();
         if self.responder.is_none() {
             // Once started it stays: with no beacons it answers nothing.
@@ -580,65 +676,243 @@ impl Lan {
             "lan: joining {to:?} as \"{}\"",
             self.profile.name
         ));
-        let mut link = net::quic::connect(to, print)?;
-        let hello = ToServer::Hello {
+        let port = match &to {
+            Target::At(a) => a.port(),
+            Target::Name(_, p) => *p,
+        };
+        let mut link: Box<dyn Link> = Box::new(net::quic::connect(to, print)?);
+        // We have our own beacon's zone.
+        let mine = self.beacons.iter().find(|d| d.beacon.port() == port);
+        self.zone = mine.filter(|_| own).map(|d| d.zone.clone());
+        let own = self.zone.is_some();
+        let stage = if own {
+            link.send(true, self.hello(0, ship, own).encode());
+            Stage::Waiting
+        } else {
+            let look = ToServer::Look {
+                protocol: PROTOCOL,
+                version: VERSION.into(),
+            };
+            link.send(true, look.encode());
+            Stage::Looking(None, Vec::new())
+        };
+        self.said.clear();
+        self.joining = Some(Joining {
+            link,
+            stage,
+            ship,
+            own,
+        });
+        Ok(())
+    }
+
+    fn hello(&self, arena: u16, ship: ShipKind, own: bool) -> ToServer {
+        ToServer::Hello {
             protocol: PROTOCOL,
             version: VERSION.into(),
+            arena,
             who: Who::Guest(self.profile.name.clone()),
             ship: ship.index() as u8,
             // Only our own beacon learns our secret.
             host_secret: if own { self.secret } else { 0 },
+        }
+    }
+
+    /// `?go`: from the arena we're in to another of the zone. False if we
+    /// aren't in a beacon.
+    pub fn go_to_arena(&mut self, arena: usize, ship: ShipKind) -> bool {
+        let Some(s) = self.session.take() else {
+            return false;
         };
-        link.send(true, hello.encode());
+        event(format_args!("lan: to arena {arena}"));
+        let own = s.welcome.host;
+        let mut link = s.into_link();
+        link.send(true, self.hello(arena as u16, ship, own).encode());
         self.joining = Some(Joining {
-            link: Box::new(link),
-            let_in: false,
+            link,
+            stage: Stage::Waiting,
+            ship,
+            own,
         });
-        Ok(())
+        true
+    }
+
+    /// The join screen's line while a zone downloads.
+    pub fn progress(&self) -> Option<String> {
+        match &self.joining.as_ref()?.stage {
+            Stage::Getting(_, d) => {
+                let (got, all) = d.progress();
+                Some(format!("Downloading zone: {}%", got * 100 / all.max(1)))
+            }
+            Stage::Placing(_) => Some("Downloading zone: 100%".into()),
+            _ => None,
+        }
+    }
+
+    /// The zone we're in: its map and pictures aren't our library's.
+    pub fn zone(&self) -> Option<&Zone> {
+        self.zone.as_deref()
+    }
+
+    /// What to say in the chat once inside.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Whether files were put in the folders since the last call.
+    pub fn take_new_files(&mut self) -> bool {
+        std::mem::take(&mut self.new_files)
     }
 
     /// On the join screen: let in, refused, or still waiting. Let in, the
     /// rest of what the server says waits until [`Lan::enter`].
     pub fn poll_joining(&mut self) -> Option<Result<Welcome, String>> {
-        let j = self.joining.as_mut().filter(|j| !j.let_in)?;
-        let r = loop {
-            match j.link.poll()? {
-                LinkEvent::Message(m) => match Welcome::read(&m) {
-                    Some(w) => break Ok(w),
-                    // About somebody already inside: positions travel by a
-                    // quicker way and can overtake the welcome. The welcome
-                    // is followed by who is there, so nothing is missed.
-                    None if ToClient::decode(&m).is_some() => {}
-                    None => {
-                        event(format_args!(
-                            "ERROR lan: unreadable answer, {} bytes: {:02x?}",
-                            m.len(),
-                            &m[..m.len().min(32)]
-                        ));
-                        break Err("The beacon answered something this game can't read.".to_owned());
-                    }
-                },
-                LinkEvent::Closed(why) if why.is_empty() => break Err(session::LOST.to_owned()),
-                LinkEvent::Closed(why) => break Err(why),
+        let mut j = self.joining.take()?;
+        match self.go_on(&mut j) {
+            Ok(None) => {
+                self.joining = Some(j);
+                None
             }
-        };
-        match &r {
-            Ok(w) => {
-                j.let_in = true;
+            Ok(Some(w)) => {
+                j.stage = Stage::LetIn;
+                self.joining = Some(j);
                 event(format_args!("lan: let in: {w:?}"));
+                Some(Ok(w))
             }
             Err(e) => {
+                j.link.close("");
                 event(format_args!("lan: not let in: {e}"));
-                self.joining = None;
+                Some(Err(e))
             }
         }
-        Some(r)
+    }
+
+    /// One step further on the way in.
+    fn go_on(&mut self, j: &mut Joining) -> Result<Option<Welcome>, String> {
+        if matches!(j.stage, Stage::LetIn) {
+            return Ok(None);
+        }
+        // Work done elsewhere goes on whether or not something arrives.
+        j.stage = match std::mem::replace(&mut j.stage, Stage::LetIn) {
+            Stage::Checking(from, list, t) if t.is_finished() => {
+                let have = t.join().map_err(|_| "Your files can't be read.")?;
+                let d = Download::new(list, have);
+                event(format_args!("lan: {} bytes to download", d.progress().1));
+                Stage::Getting(from, d)
+            }
+            Stage::Placing(t) if t.is_finished() => {
+                let (zone, said) = t.join().map_err(|_| "This zone can't be played.")??;
+                self.zone = Some(Arc::new(zone));
+                self.said = said;
+                self.new_files = true;
+                j.link.send(true, self.hello(0, j.ship, j.own).encode());
+                Stage::Waiting
+            }
+            Stage::Getting(from, mut d) => {
+                for a in d.asks() {
+                    j.link.send(true, a.encode());
+                }
+                if d.finished() {
+                    let base = self.base.clone();
+                    Stage::Placing(std::thread::spawn(move || put_in_place(&base, &from, d)))
+                } else {
+                    Stage::Getting(from, d)
+                }
+            }
+            s => s,
+        };
+        while let Some(e) = j.link.poll() {
+            let m = match e {
+                LinkEvent::Message(m) => m,
+                LinkEvent::Closed(why) if why.is_empty() => return Err(session::LOST.into()),
+                LinkEvent::Closed(why) => return Err(why),
+            };
+            let Some(said) = ToClient::decode(&m) else {
+                event(format_args!(
+                    "ERROR lan: unreadable answer, {} bytes: {:02x?}",
+                    m.len(),
+                    &m[..m.len().min(32)]
+                ));
+                return Err(UNREADABLE.into());
+            };
+            if let Some(w) = self.hear(j, &m, said)? {
+                return Ok(Some(w));
+            }
+        }
+        Ok(None)
+    }
+
+    fn hear(
+        &mut self,
+        j: &mut Joining,
+        m: &[u8],
+        said: ToClient,
+    ) -> Result<Option<Welcome>, String> {
+        match (&mut j.stage, said) {
+            (Stage::Waiting, ToClient::Welcome { .. }) => return Ok(Welcome::read(m)),
+            (
+                Stage::Looking(about @ None, _),
+                ToClient::Zone {
+                    zone,
+                    zone_name,
+                    host,
+                    arenas,
+                    files,
+                },
+            ) => {
+                event(format_args!(
+                    "lan: zone \"{}\" ({}) of {}: {} arenas, {files} files",
+                    zone_name.escape_debug(),
+                    zone.escape_debug(),
+                    host.escape_debug(),
+                    arenas.len()
+                ));
+                if files == 0 {
+                    self.zone = Some(Arc::new(Zone::built_in(&zone)?));
+                    j.link.send(true, self.hello(0, j.ship, j.own).encode());
+                    j.stage = Stage::Waiting;
+                } else {
+                    *about = Some((zone, host, files));
+                }
+            }
+            (Stage::Looking(Some((zone, host, n)), list), ToClient::Files(more)) => {
+                list.extend(more);
+                if list.len() < *n as usize {
+                    return Ok(None);
+                }
+                files::check_list(list.iter().map(|f| (&f.path[..], f.size as usize)))
+                    .map_err(|e| format!("This zone can't be downloaded: {e}."))?;
+                let from = From {
+                    host: server::name::clean(host),
+                    id: j.link.server().map_or("0".into(), |f| short(&f)),
+                    zone: zone.clone(),
+                };
+                let list = std::mem::take(list);
+                let (base, f) = (self.base.clone(), from.clone());
+                let names: Vec<_> = list.iter().map(|f| (f.path.clone(), f.sha)).collect();
+                let t = std::thread::spawn(move || place::have(&base, &f, &names));
+                j.stage = Stage::Checking(from, list, t);
+            }
+            (Stage::Getting(_, d), ToClient::Piece { file, at, data }) => {
+                d.piece(file, at, &data)?;
+                for a in d.asks() {
+                    j.link.send(true, a.encode());
+                }
+            }
+            // About somebody already inside: positions travel by a quicker
+            // way and can overtake the welcome; or from the arena we come
+            // from. The welcome is followed by who is there, so nothing is
+            // missed.
+            _ => {}
+        }
+        Ok(None)
     }
 
     /// The join screen is done: into the zone.
     pub fn enter(&mut self, w: Welcome, ship: ShipKind) -> Result<crate::game::Game, String> {
         let j = self.joining.take().ok_or(session::LOST)?;
-        let mut game = crate::game::Game::lan(&w.zone, ship, w.flying.freq, &w.name)?;
+        let zone = self.zone.as_ref().ok_or(session::LOST)?;
+        let mut game = zone.member(w.arena as usize, ship, w.flying.freq, &w.name)?;
         if let Some((x, y)) = std::env::var("SSR_LAN_SPOT")
             .ok()
             .and_then(|v| v.split_once(',').map(|(x, y)| (x.parse(), y.parse())))
@@ -646,7 +920,12 @@ impl Lan {
             let (me, x, y) = (game.me, x.unwrap_or(512), y.unwrap_or(512));
             game.world.warp_to_tile(me, x, y, false);
         }
-        event(format_args!("lan: in zone {} as \"{}\"", w.zone, w.name));
+        event(format_args!(
+            "lan: in zone {} arena {} as \"{}\"",
+            w.zone.escape_debug(),
+            w.arena,
+            w.name
+        ));
         self.session = Some(Session::new(j.link, w, self.now()));
         Ok(game)
     }
@@ -682,6 +961,13 @@ impl Drop for Lan {
 mod tests {
     use super::*;
 
+    /// One at a time: only one game on a computer answers those who look.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ALONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lan(name: &str) -> Lan {
         let d = std::env::temp_dir().join(format!("sse-lan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -707,17 +993,18 @@ mod tests {
     #[test]
     fn built_in_zones_can_be_run() {
         for (key, name) in BUILT_IN {
-            let c = config(key, 5).unwrap();
-            assert_eq!((c.zone.as_str(), c.zone_name.as_str()), (key, name));
-            assert!(host::Host::new(key).is_ok());
+            let z = Zone::built_in(key).unwrap();
+            assert_eq!((z.key.as_str(), z.name()), (key, name));
+            assert!(z.host(0).is_ok() && z.arenas().len() == 1);
         }
-        assert!(config("nowhere", 5).is_err());
+        assert!(Zone::built_in("nowhere").is_err());
     }
 
     /// Name, firewall help, beacon, found, joined, shut down, over the real
     /// network code.
     #[test]
     fn deploy_find_join_and_shut_down() {
+        let _alone = alone();
         let mut l = lan("all");
         let ship = ShipKind::Javelin;
         assert_eq!(l.choose_deploy(99), None);
@@ -749,7 +1036,8 @@ mod tests {
             assert!(Instant::now() < end, "not found");
             l.frame(true);
             let lists = l.lists(vec!["Mine".into()]);
-            assert!(lists.deploy.len() == 3 && !lists.deploy[2].on);
+            assert!(lists.deploy.len() == 3 && lists.deploy.iter().all(|r| r.on));
+            assert!(lists.deploy[0].text == "Mine", "own crates first");
             assert_eq!(lists.beacons.len(), 1);
             let i = l
                 .picks
@@ -830,7 +1118,9 @@ mod tests {
         let mut l = lan("overtaken");
         l.joining = Some(Joining {
             link: Box::new(mine),
-            let_in: false,
+            stage: Stage::Waiting,
+            ship: ShipKind::Warbird,
+            own: false,
         });
         for id in [0, 5] {
             let at = Position::default();
@@ -843,6 +1133,7 @@ mod tests {
             name: "Dave".into(),
             zone: "svs".into(),
             zone_name: "SVS".into(),
+            arena: 0,
             flying: Flying::default(),
             host: false,
         };
@@ -853,7 +1144,9 @@ mod tests {
         let (mut beacon, mine) = net.pair();
         l.joining = Some(Joining {
             link: Box::new(mine),
-            let_in: false,
+            stage: Stage::Waiting,
+            ship: ShipKind::Warbird,
+            own: false,
         });
         beacon.send(true, vec![250, 1]);
         assert!(matches!(l.poll_joining(), Some(Err(e)) if e.contains("can't read")));
@@ -881,6 +1174,7 @@ mod tests {
     /// Joining over and over while the host flies in his own beacon.
     #[test]
     fn joining_while_somebody_flies_always_works() {
+        let _alone = alone();
         let mut host = lan("busyhost");
         host.profile.name = "Host".into();
         host.profile.firewall_told = true;
@@ -922,5 +1216,169 @@ mod tests {
             b.leave();
         }
         assert_eq!(failed, 0, "of 100 refused");
+    }
+
+    fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let Some(t) = f() {
+                return t;
+            }
+            assert!(Instant::now() < end, "takes too long");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// The host's own zone, over the real network code: downloaded, put in
+    /// the folders, played, and on to its other arenas.
+    #[test]
+    fn a_zone_of_ones_own() {
+        let _alone = alone();
+        let mut h = lan("ownhost");
+        testzone::build(&h.base);
+        h.profile.name = "Dave".into();
+        h.profile.firewall_told = true;
+        let ship = ShipKind::Spider;
+        h.lists(vec!["warzone night".into()]);
+        assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
+        let port = h.beacons[0].beacon.port();
+        assert_eq!(h.beacons[0].zone_name, "Warzone Night");
+
+        let mut g = lan("ownguest");
+        g.profile.name = "Ann".into();
+        testzone::put(&g.base, "conf/pub/pub.conf", b"; Ann's own");
+        g.dialog = Some(Dialog::Address {
+            text: format!("127.0.0.1:{port}"),
+        });
+        assert_eq!(g.answered(Answer::Yes, ship), Some(Next::Fly));
+        let mut shown = Vec::new();
+        let w = wait(|| {
+            shown.extend(g.progress());
+            g.poll_joining().map(Result::unwrap)
+        });
+        assert!(shown.iter().any(|s| s.starts_with("Downloading zone: ")));
+        assert!(g.take_new_files() && !g.take_new_files());
+        let said = g.take_said();
+        assert!(said[0].contains("of Dave's files"), "{said:?}");
+        assert_eq!(
+            said[1],
+            r"You have your own conf\pub: Dave's is conf\pub (Dave)."
+        );
+        assert!(g.base.join("arenas/My Duel/My Duel.arena").is_file());
+        let mut game = g.enter(w, ship).unwrap();
+        assert_eq!(game.arena_names(), ["myduel", "nightturf", "svs"]);
+        assert!(game.mode.duel_shown().is_some() && game.extended.graphics.len() == 1);
+
+        // The host's own player needs no download and says so with his
+        // secret.
+        let to = Target::At(([127, 0, 0, 1], port).into());
+        assert_eq!(h.go(Then::Join(to, None, true, ship)), Some(Next::Fly));
+        let w = wait(|| h.poll_joining().map(Result::unwrap));
+        assert!(w.host && w.name == "Dave" && !h.take_new_files());
+        let mut his = h.enter(w, ship).unwrap();
+
+        // `?go nightturf`, then svs; the name stays.
+        let mut chat = crate::chat::Chat::default();
+        let mut turn = |l: &mut Lan, game: &mut crate::game::Game| {
+            let now = l.now();
+            let s = l.session.as_mut().unwrap();
+            assert_eq!(s.poll(game, &mut chat, now), None);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(game, now);
+        };
+        for arena in [1, 2] {
+            assert!(g.go_to_arena(arena, ship));
+            let w = wait(|| g.poll_joining().map(Result::unwrap));
+            assert_eq!((w.arena as usize, &w.name[..]), (arena, "Ann"));
+            assert_eq!(g.progress(), None);
+            game = g.enter(w, ship).unwrap();
+            assert_eq!(game.zone_arenas.as_ref().unwrap().current, arena);
+            // The host, alone in the first arena now, sees where she is.
+            wait(|| {
+                turn(&mut h, &mut his);
+                turn(&mut g, &mut game);
+                let there = |c: &[u16]| c.len() == 3 && c[0] == 1 && c[arena] >= 1;
+                let all = [&his, &game].iter().all(|g| there(&g.arena_counts));
+                all.then_some(())
+            });
+        }
+
+        // Coming back: nothing to download.
+        g.leave();
+        let to = Target::At(([127, 0, 0, 1], port).into());
+        assert_eq!(g.go(Then::Join(to, None, false, ship)), Some(Next::Fly));
+        wait(|| g.poll_joining().map(Result::unwrap));
+        assert_eq!(g.take_said(), [""; 0]);
+        for l in [h, g] {
+            let base = l.base.clone();
+            drop(l);
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
+    /// A host who sends something else than he announced: nothing is put
+    /// anywhere.
+    #[test]
+    fn a_bad_download_leaves_nothing() {
+        use net::link::Acceptor;
+        let good = |path: &str, data: &[u8]| FileInfo {
+            path: path.into(),
+            size: data.len() as u32,
+            sha: net::cert::sha256(data),
+        };
+        let text = b"name = X\nmap = svs\nships = svs\nmode = none\n";
+        let the_crate = || good("crates/x.crate", text);
+        let evil = [
+            // Announced one thing, sent another.
+            (
+                vec![the_crate()],
+                b"name = Y\nmap = svs\nships = svs\nmode = none\n".to_vec(),
+            ),
+            // Somewhere it doesn't belong.
+            (vec![the_crate(), good("../x.conf", text)], text.to_vec()),
+            // Not what its name says.
+            (
+                vec![the_crate(), good("library/modes/x.mode", text)],
+                text.to_vec(),
+            ),
+            // A zone that can't be played.
+            (
+                vec![good("crates/x.crate", b"name = X\n")],
+                b"name = X\n".to_vec(),
+            ),
+        ];
+        for (i, (list, data)) in evil.into_iter().enumerate() {
+            let net = net::memory::Net::new(1, 0, 0, 0);
+            let mut l = lan(&format!("bad{i}"));
+            l.joining = Some(Joining {
+                link: Box::new(net.connect()),
+                stage: Stage::Looking(None, Vec::new()),
+                ship: ShipKind::Warbird,
+                own: false,
+            });
+            let mut host = net.acceptor().accept().unwrap();
+            let zone = ToClient::Zone {
+                zone: "x".into(),
+                zone_name: "X".into(),
+                host: "Eve".into(),
+                arenas: vec!["x".into()],
+                files: list.len() as u16,
+            };
+            host.send(true, zone.encode());
+            host.send(true, ToClient::Files(list).encode());
+            let e = wait(|| {
+                while let Some(LinkEvent::Message(m)) = host.poll() {
+                    if let Some(ToServer::Ask { file, at }) = ToServer::decode(&m) {
+                        let data = data.clone();
+                        host.send(true, ToClient::Piece { file, at, data }.encode());
+                    }
+                }
+                l.poll_joining()
+            });
+            let e = e.unwrap_err();
+            println!("{e}");
+            assert_eq!(testzone::tree(&l.base).len(), 0, "{e}");
+            assert!(!l.take_new_files());
+        }
     }
 }

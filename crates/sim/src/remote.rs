@@ -100,6 +100,11 @@ pub enum Sent {
     DropRider {
         player: u16,
     },
+    /// Member: `by`'s weapon did `amount` energy points of damage to us.
+    Hurt {
+        by: u16,
+        amount: u32,
+    },
     /// Host: brick tiles laid.
     Bricks {
         player: u16,
@@ -349,6 +354,15 @@ impl World {
         (p.ship.vx, p.ship.vy) = (s.vx, s.vy);
         p.ship.bounty = s.bounty;
         self.kill(id as usize, killer);
+    }
+
+    /// A hit of `damage` energy units on a ship flown here, for the
+    /// host's stats.
+    pub(crate) fn tell_hurt(&mut self, player: u16, by: u16, damage: i64) {
+        if self.role == Role::Member && self.players[player as usize].remote.is_none() {
+            let amount = (damage / ENERGY_UNITS as i64) as u32;
+            self.sent.push(Sent::Hurt { by, amount });
+        }
     }
 
     /// The host says who rides on whom.
@@ -668,10 +682,13 @@ mod tests {
     #[test]
     fn game_modes_ask_the_owner_to_move() {
         let mut w = two(Role::Host);
-        let was = w.players[1].ship.x;
+        w.ride(1, Some(0));
         w.warp_to_tile(1, 5, 6, true);
+        // Where he is told to go counts at once.
+        assert_eq!(pixels(&w), (5 * 16 + 8, 6 * 16 + 8));
+        assert_eq!(w.players[1].attached_to, None);
         w.send_to_start(1, false);
-        assert_eq!(w.players[1].ship.x, was);
+        assert_eq!(pixels(&w), (5 * 16 + 8, 6 * 16 + 8));
         assert_eq!(
             w.sent,
             [

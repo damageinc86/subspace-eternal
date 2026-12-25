@@ -9,7 +9,7 @@ use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -37,6 +37,7 @@ pub struct QuicLink {
     out: mpsc::UnboundedSender<Out>,
     inbox: mpsc::Receiver<LinkEvent>,
     closed: bool,
+    server: Arc<OnceLock<Fingerprint>>,
 }
 
 impl Link for QuicLink {
@@ -62,6 +63,10 @@ impl Link for QuicLink {
     fn close(&mut self, reason: &str) {
         let _ = self.out.send(Out::Close(reason.to_owned()));
         self.closed = true;
+    }
+
+    fn server(&self) -> Option<Fingerprint> {
+        self.server.get().copied()
     }
 }
 
@@ -197,6 +202,7 @@ fn link() -> (
         out,
         inbox,
         closed: false,
+        server: Arc::default(),
     };
     (l, out_rx, in_tx)
 }
@@ -437,12 +443,18 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
+    let server = l.server.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
         .spawn(move || {
             rt.block_on(async {
                 match open(to, config).await {
                     Ok((endpoint, conn, tx, rx)) => {
+                        let certs = (conn.peer_identity())
+                            .and_then(|c| c.downcast::<Vec<CertificateDer<'static>>>().ok());
+                        if let Some(c) = certs.as_ref().and_then(|c| c.first()) {
+                            let _ = server.set(fingerprint_of(c));
+                        }
                         carry(conn, tx, rx, out, inbox).await;
                         let _ =
                             tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle())

@@ -80,9 +80,24 @@ pub fn templates() -> [(&'static str, &'static str); 2] {
     ]
 }
 
+/// `name` without the ` (Dave)` a LAN download puts behind what the player
+/// has already: such things can be saved again under their name.
+pub fn without_host(name: &str) -> &str {
+    let ok = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    let mut left = name;
+    while let Some((start, end)) = left.strip_suffix(')').and_then(|n| n.rsplit_once(" (")) {
+        if end.is_empty() || !end.chars().all(ok) {
+            break;
+        }
+        left = start;
+    }
+    left
+}
+
 /// Whether `name` can be a set's folder and file name, with the reason
 /// shown to the user if not.
 pub fn valid_name(name: &str) -> Result<(), String> {
+    let name = without_host(name);
     let ok = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
     if name.trim().is_empty() {
         Err("Type a name for the set.".into())
@@ -165,6 +180,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn what_came_from_a_host_can_be_saved_again() {
+        for good in ["pub (Dave)", "pub (Dave 2)", "pub (Dave) (Ann-B)"] {
+            assert_eq!(valid_name(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "(Dave)",
+            "pub (",
+            "pub ()",
+            "pub (a/b)",
+            "pub(Dave)",
+            "a.b (Dave)",
+        ] {
+            assert!(valid_name(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

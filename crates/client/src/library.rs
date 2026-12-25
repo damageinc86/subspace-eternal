@@ -426,6 +426,60 @@ impl Library {
         (l, msgs)
     }
 
+    /// The library files among a LAN zone's `files` (below the game folder)
+    /// take the place of built-in ones, as the host's own do for him.
+    /// Messages for what can't be read.
+    pub fn add_files(&mut self, files: &[server::SharedFile]) -> Vec<String> {
+        let mut msgs = Vec::new();
+        let mut folders: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
+        for f in files {
+            let parts: Vec<&str> = f.path.split('/').collect();
+            let last = parts[parts.len() - 1];
+            let name = last.rsplit_once('.').map_or(last, |n| n.0).to_lowercase();
+            let bytes = || f.data.to_vec();
+            let text = || String::from_utf8_lossy(&f.data).into_owned();
+            match parts[..] {
+                ["library", "maps", _] => {
+                    self.maps.insert(name, bytes());
+                }
+                ["library", "ships", _] => {
+                    self.ships.insert(name, text());
+                }
+                ["library", "modes", _] => {
+                    self.modes.insert(name, text());
+                }
+                ["library", "packs", _] => match crate::lvz::import(&f.data) {
+                    Ok(i) => {
+                        let files = i.files.into_iter().collect();
+                        self.packs.insert(
+                            name,
+                            PackFiles {
+                                pack: i.pack,
+                                files,
+                            },
+                        );
+                    }
+                    Err(e) => msgs.push(format!("{}: {e}", f.path)),
+                },
+                ["library", "packs", folder, file] => {
+                    let folder = folders.entry(folder.to_lowercase()).or_default();
+                    folder.insert(file.to_owned(), bytes());
+                }
+                _ => {}
+            }
+        }
+        for (name, mut files) in folders {
+            let txt = files.remove("pack.txt").unwrap_or_default();
+            match modes::pack::parse_pack(&String::from_utf8_lossy(&txt)) {
+                Ok(pack) => {
+                    self.packs.insert(name, PackFiles { pack, files });
+                }
+                Err(e) => msgs.push(format!("picture pack {name}: pack.txt {e}")),
+            }
+        }
+        msgs
+    }
+
     /// A picture pack by name.
     pub fn pack(&self, name: &str) -> Result<&PackFiles, String> {
         self.packs

@@ -4,10 +4,12 @@
 //! says where his ship is; the server checks that it makes sense and passes
 //! it on to the others.
 
-use crate::arena::{Arena, To};
-use crate::name;
+use crate::arena::{Arena, House, To};
+use crate::door::{different, Guest, Nobody};
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PROTOCOL};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
 /// No sign of life for this long (ASSS `Net:DropTimeout`).
 const SILENCE: u32 = 3000;
@@ -23,13 +25,18 @@ const MAP: i16 = 1024 * 16;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The built-in zone's key ("svs").
+    /// A built-in zone's key ("svs"), or the crate's file name.
     pub zone: String,
     pub zone_name: String,
     /// The game's version, shown when versions differ.
     pub version: String,
     /// Known only to the host's own game.
     pub host_secret: u128,
+    /// Which arena of the zone this is.
+    pub arena: u16,
+    pub house: Arc<House>,
+    /// The way back to the door, for those who go to another arena.
+    pub door: Option<Sender<Guest>>,
 }
 
 struct Player {
@@ -56,6 +63,8 @@ pub struct Room {
     /// Connected, but hasn't said hello yet, and since when.
     knocking: Vec<(Box<dyn Link>, u32)>,
     players: Vec<Player>,
+    /// How many are in each arena, as everybody here was told.
+    counts: Vec<u16>,
     log: Vec<String>,
 }
 
@@ -83,6 +92,7 @@ impl Room {
             arena,
             knocking: Vec::new(),
             players: Vec::new(),
+            counts: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -108,6 +118,21 @@ impl Room {
         self.clear_out(now);
         self.arena.tick(now);
         self.send_out();
+        if now.is_multiple_of(100) {
+            self.tell_counts();
+        }
+    }
+
+    /// Every second: how many are where, if that changed.
+    fn tell_counts(&mut self) {
+        let c = &self.config;
+        c.house
+            .count(c.arena, self.players.len() + self.arena.names().len());
+        let counts = c.house.counts();
+        if self.counts != counts {
+            self.counts = counts.clone();
+            self.tell_others(usize::MAX, true, &ToClient::Arenas(counts));
+        }
     }
 
     /// Send what the arena has to say.
@@ -131,6 +156,7 @@ impl Room {
     pub fn shut_down(&mut self, why: &str) {
         for p in &mut self.players {
             p.link.close(why);
+            self.config.house.left(self.config.arena, &p.name);
         }
         for (l, _) in &mut self.knocking {
             l.close(why);
@@ -160,11 +186,8 @@ impl Room {
         match ToServer::hello_protocol(hello) {
             Some(PROTOCOL) => {}
             Some(_) => {
-                return refuse(format!(
-                    "This beacon runs version {} of the game, yours is different. Both need the \
-                     same version.",
-                    self.config.version
-                ))
+                let why = different(&self.config.version);
+                return refuse(why);
             }
             None => return refuse("That didn't look like this game.".into()),
         }
@@ -185,12 +208,8 @@ impl Room {
         if self.players.len() >= MOST_PLAYERS {
             return refuse("This beacon is full.".into());
         }
-        let bots = self.arena.names();
-        let taken: Vec<&str> = (self.players.iter().map(|p| &p.name))
-            .chain(&bots)
-            .map(String::as_str)
-            .collect();
-        let name = name::unique(&wanted, &taken);
+        let c = &self.config;
+        let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let host = host_secret != 0 && host_secret == self.config.host_secret;
         let (id, flying) = self
             .arena
@@ -212,6 +231,7 @@ impl Room {
             name: name.clone(),
             zone: self.config.zone.clone(),
             zone_name: self.config.zone_name.clone(),
+            arena: self.config.arena,
             flying,
             host,
         };
@@ -243,6 +263,8 @@ impl Room {
         for m in self.arena.show(id) {
             new.link.send(true, m.encode());
         }
+        new.link
+            .send(true, ToClient::Arenas(self.counts.clone()).encode());
         self.log.push(format!(
             "player {id} \"{name}\" entered (asked for \"{}\", version {}, freq {}{})",
             wanted.escape_debug(),
@@ -290,6 +312,18 @@ impl Room {
                 self.let_go(i, now, "Your game sent something this beacon can't read.");
                 return;
             };
+            if let (ToServer::Hello { .. }, Some(door)) = (&m, &self.config.door) {
+                // On to another arena, with the connection he has.
+                let p = &mut self.players[i];
+                let link = std::mem::replace(&mut p.link, Box::new(Nobody));
+                // His name is his there too.
+                self.config.house.left(self.config.arena, &p.name);
+                let _ = door.send((link, m.encode()));
+                p.heard = now.wrapping_sub(SILENCE);
+                self.log
+                    .push(format!("player {} goes to another arena", p.id));
+                return;
+            }
             self.handle(i, m, now);
             // At once, so that everything goes out in the order it came.
             self.send_out();
@@ -307,8 +341,8 @@ impl Room {
         let p = &mut self.players[i];
         let id = p.id;
         match m {
-            // Once is enough.
-            ToServer::Hello { .. } => {}
+            // Once is enough; and here are no files.
+            ToServer::Hello { .. } | ToServer::Look { .. } | ToServer::Ask { .. } => {}
             ToServer::SyncAsk(asked) => {
                 let a = ToClient::SyncAnswer { asked, server: now };
                 p.link.send(false, a.encode());
@@ -372,6 +406,7 @@ impl Room {
             | ToServer::Brick { .. }
             | ToServer::Ride(_)
             | ToServer::ScoreReset
+            | ToServer::Hurt(_)
             | ToServer::Bots { .. }
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
@@ -419,6 +454,7 @@ impl Room {
             let mut p = self.players.remove(i);
             p.link.close("");
             self.arena.leave(p.id);
+            self.config.house.left(self.config.arena, &p.name);
             self.log
                 .push(format!("player {} \"{}\" left", p.id, p.name));
             self.tell_others(usize::MAX, true, &ToClient::Left { id: p.id });
@@ -437,6 +473,9 @@ pub(crate) mod tests {
             zone_name: "SVS".into(),
             version: "1.2.3".into(),
             host_secret: 99,
+            arena: 0,
+            house: Arc::new(House::new(1)),
+            door: None,
         }
     }
 
@@ -513,6 +552,7 @@ pub(crate) mod tests {
             let m = ToServer::Hello {
                 protocol,
                 version: "1.2.3".into(),
+                arena: 0,
                 who,
                 ship: 1,
                 host_secret: secret,
@@ -536,6 +576,7 @@ pub(crate) mod tests {
                 LinkEvent::Message(m) => ToClient::decode(&m).unwrap(),
                 LinkEvent::Closed(w) => panic!("closed: {w}"),
             })
+            .filter(|m| !matches!(m, ToClient::Arenas(_)))
             .collect()
     }
 

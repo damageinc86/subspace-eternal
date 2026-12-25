@@ -13,8 +13,12 @@ pub struct Identity {
     pub(crate) key: Vec<u8>,
 }
 
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
 pub fn fingerprint_of(cert: &[u8]) -> Fingerprint {
-    Sha256::digest(cert).into()
+    sha256(cert)
 }
 
 /// The first bytes of a fingerprint, for the session log.

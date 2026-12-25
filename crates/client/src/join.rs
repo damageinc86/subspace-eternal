@@ -43,6 +43,10 @@ pub struct Join {
     arena_index: usize,
     /// Into a LAN beacon; true until it has let us in.
     lan: Option<bool>,
+    /// Said instead of our own line (a LAN zone's download).
+    pub line: Option<String>,
+    /// To another arena of the zone we're in.
+    arena_change: bool,
     /// Time for the stars, which never wait.
     sky: u32,
 }
@@ -63,6 +67,8 @@ impl Join {
             arena_index: 0,
             mode_workspace: None,
             lan: None,
+            line: None,
+            arena_change: false,
             sky: 0,
         }
     }
@@ -79,7 +85,7 @@ impl Join {
         self.lan.is_some()
     }
 
-    /// The beacon let us in (built-in zones have nothing to download).
+    /// The beacon let us in (what there was to download is here).
     pub fn connected(&mut self) {
         self.lan = Some(false);
         self.tick = CONNECTING + DOWNLOADING;
@@ -101,8 +107,14 @@ impl Join {
     pub fn local_arena(ship: ShipKind, zone: usize, arena: usize) -> Self {
         Self {
             arena_index: arena,
+            arena_change: true,
             ..Self::local(ship, zone)
         }
+    }
+
+    /// The arena to go to, when it is another one of the zone we're in.
+    pub fn other_arena(&self) -> Option<usize> {
+        self.arena_change.then_some(self.arena_index)
     }
 
     /// Which arena of the zone this joins.
@@ -188,6 +200,9 @@ impl Join {
 
     /// The line of text under the ship.
     pub fn text(&self) -> Option<String> {
+        if self.line.is_some() {
+            return self.line.clone();
+        }
         let t = self.tick;
         Some(if t < CONNECTING {
             "Connecting to server".to_owned()

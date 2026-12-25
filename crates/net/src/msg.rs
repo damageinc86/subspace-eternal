@@ -4,13 +4,20 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 4;
+pub const PROTOCOL: u16 = 5;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
 pub const MAX_TEXT: usize = 512;
 /// Longest list in one message.
 pub const MOST: usize = 2000;
+
+/// Longest path of a zone's file, below the game folder, in bytes.
+pub const MAX_PATH: usize = 240;
+/// Bytes of a file in one message.
+pub const PIECE: usize = 32 * 1024;
+/// Files listed in one message.
+pub const LISTED: usize = 200;
 
 /// Who wants in (the design's "door").
 #[derive(Clone, PartialEq, Eq)]
@@ -29,6 +36,15 @@ impl std::fmt::Debug for Who {
             Who::Pass(_) => write!(f, "Pass(..)"),
         }
     }
+}
+
+/// A zone's file, as the joining computer is told of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Below the game folder, with `/`: `conf/pub/pub.conf`.
+    pub path: String,
+    pub size: u32,
+    pub sha: [u8; 32],
 }
 
 /// What a player flies.
@@ -62,6 +78,9 @@ pub struct Position {
     /// Repels, bursts, decoys, thors, bricks, rockets, portals: four bits
     /// each, lowest first; then a bit for Super and one for Shields.
     pub items: u32,
+    /// From a player: how many of the server's [`ToClient::Warp`]s to a
+    /// tile his ship has obeyed (its last 8 bits).
+    pub warps: u8,
 }
 
 /// What was fired (`sim::weapon::WeaponKind`, taken apart).
@@ -153,6 +172,41 @@ pub struct Round {
     pub winner: Option<u16>,
 }
 
+/// A Base Duel match as the screen shows it (`modes::duel::Show`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Match {
+    pub phase: u8,
+    pub score: [u32; 2],
+    pub base: Option<u16>,
+    pub ticks: u32,
+}
+
+/// A player's Base Duel numbers (`modes::stats::Line`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatLine {
+    pub id: u16,
+    pub name: String,
+    pub team: u16,
+    /// ST, K, D, TK, KS, KS#, KSE, Att, AtBy, Rep, Brst, and ticks played.
+    pub counts: [u32; 12],
+    pub given: u64,
+    pub taken: u64,
+    pub bounty: u16,
+    pub left_fight: bool,
+    pub left_arena: bool,
+}
+
+/// A round's or a match's numbers (`modes::stats::Table`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub ticks: u32,
+    pub winner: Option<u16>,
+    pub lines: Vec<StatLine>,
+}
+
+/// Most lines of stats told.
+pub const MOST_LINES: usize = 300;
+
 /// One of the beacon's bots (`bots::lineup::LineupBot`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bot {
@@ -183,10 +237,30 @@ pub struct Bots {
 /// What a game mode says to everybody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    Message { text: String, sound: Option<u16> },
+    Message {
+        text: String,
+        sound: Option<u16>,
+    },
     Countdown(u32),
-    RoundWon { team: u16 },
+    RoundWon {
+        team: u16,
+    },
     RoundStarted,
+    /// Base Duel. `slot`: which of its pictures goes with it.
+    DuelCountdown {
+        slot: u8,
+        seconds: u32,
+    },
+    Announce {
+        slot: u8,
+        text: String,
+    },
+    Tag {
+        player: u16,
+    },
+    MatchWon {
+        team: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +274,22 @@ pub enum ChatKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToServer {
+    /// Before saying hello: what zone is this, and which files has it?
+    Look {
+        protocol: u16,
+        version: String,
+    },
+    /// Send file number `file` from byte `at` on ([`PIECE`] bytes).
+    Ask {
+        file: u16,
+        at: u32,
+    },
+    /// Let me in. Said again inside: into another arena.
     Hello {
         protocol: u16,
         version: String,
+        /// Which of the zone's arenas.
+        arena: u16,
         who: Who,
         /// The ship flown out of the hangar.
         ship: u8,
@@ -238,6 +325,8 @@ pub enum ToServer {
     DropRider(u16),
     /// `?scorereset`.
     ScoreReset,
+    /// Damage our ship took: from whom, and how many energy points.
+    Hurt(Vec<(u16, u32)>),
     /// From the host: how he wants the bots. `order` counts these.
     Bots {
         order: u32,
@@ -247,12 +336,31 @@ pub enum ToServer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToClient {
+    /// The answer to a look; `files` of them are listed next.
+    Zone {
+        /// A built-in zone's key, or the crate's file name.
+        zone: String,
+        zone_name: String,
+        host: String,
+        arenas: Vec<String>,
+        files: u16,
+    },
+    /// Some of the files, in order. The first of all is the crate.
+    Files(Vec<FileInfo>),
+    Piece {
+        file: u16,
+        at: u32,
+        data: Vec<u8>,
+    },
+    /// How many are in each arena.
+    Arenas(Vec<u16>),
     /// You're in: your id, your name here, the zone and your team.
     Welcome {
         id: u16,
         name: String,
         zone: String,
         zone_name: String,
+        arena: u16,
         flying: Flying,
         /// This is the host's own player.
         host: bool,
@@ -328,6 +436,13 @@ pub enum ToClient {
         reset: bool,
     },
     Round(Round),
+    Match(Match),
+    /// Base Duel's stats of the last match (0), this match (1) or the last
+    /// round (2).
+    Stats {
+        which: u8,
+        stats: Option<Stats>,
+    },
     Says(Said),
     /// To the host: the bots as they are, after his order number `order`.
     Bots {
@@ -390,6 +505,7 @@ impl W {
             .u16(p.energy)
             .u16(p.bounty)
             .u32(p.items)
+            .u8(p.warps)
     }
     fn i32(self, v: i32) -> Self {
         self.u32(v as u32)
@@ -463,6 +579,18 @@ impl W {
             .maybe(r.countdown)
             .maybe(r.winner)
     }
+    fn stats(self, s: &Stats) -> Self {
+        let w = self.u32(s.ticks).maybe(s.winner);
+        w.list(&s.lines[..s.lines.len().min(MOST_LINES)], |w, l| {
+            let w = w.u16(l.id).text(cut(&l.name, MAX_NAME)).u16(l.team);
+            let w = l.counts.iter().fold(w, |w, n| w.u32(*n));
+            w.i64(l.given as i64)
+                .i64(l.taken as i64)
+                .u16(l.bounty)
+                .u8(u8::from(l.left_fight))
+                .u8(u8::from(l.left_arena))
+        })
+    }
     fn bots(self, b: &Bots) -> Self {
         let w = self.text(cut(&b.teams, MAX_NAME)).u8(b.keep).u8(b.every);
         w.u8(u8::from(b.deploy)).list(&b.bots, |w, b| {
@@ -479,6 +607,10 @@ impl W {
             Said::Countdown(n) => self.u8(1).u32(*n),
             Said::RoundWon { team } => self.u8(2).u16(*team),
             Said::RoundStarted => self.u8(3),
+            Said::DuelCountdown { slot, seconds } => self.u8(4).u8(*slot).u32(*seconds),
+            Said::Announce { slot, text } => self.u8(5).u8(*slot).text(cut(text, MAX_TEXT)),
+            Said::Tag { player } => self.u8(6).u16(*player),
+            Said::MatchWon { team } => self.u8(7).u16(*team),
         }
     }
 }
@@ -546,6 +678,7 @@ impl R<'_> {
             energy: self.u16()?,
             bounty: self.u16()?,
             items: self.u32()?,
+            warps: self.u8()?,
         })
     }
     fn i8(&mut self) -> Option<i8> {
@@ -657,6 +790,29 @@ impl R<'_> {
             winner: self.maybe()?,
         })
     }
+    fn stats(&mut self) -> Option<Stats> {
+        Some(Stats {
+            ticks: self.u32()?,
+            winner: self.maybe()?,
+            lines: self.list(|r| {
+                let mut l = StatLine {
+                    id: r.u16()?,
+                    name: r.text(MAX_NAME)?,
+                    team: r.u16()?,
+                    ..Default::default()
+                };
+                for n in &mut l.counts {
+                    *n = r.u32()?;
+                }
+                l.given = r.i64()? as u64;
+                l.taken = r.i64()? as u64;
+                l.bounty = r.u16()?;
+                l.left_fight = r.flag()?;
+                l.left_arena = r.flag()?;
+                Some(l)
+            })?,
+        })
+    }
     fn bots(&mut self) -> Option<Bots> {
         Some(Bots {
             teams: self.text(MAX_NAME)?,
@@ -688,6 +844,18 @@ impl R<'_> {
             1 => Said::Countdown(self.u32()?),
             2 => Said::RoundWon { team: self.u16()? },
             3 => Said::RoundStarted,
+            4 => Said::DuelCountdown {
+                slot: self.u8()?,
+                seconds: self.u32()?,
+            },
+            5 => Said::Announce {
+                slot: self.u8()?,
+                text: self.text(MAX_TEXT)?,
+            },
+            6 => Said::Tag {
+                player: self.u16()?,
+            },
+            7 => Said::MatchWon { team: self.u16()? },
             _ => return None,
         })
     }
@@ -705,16 +873,19 @@ impl R<'_> {
 impl ToServer {
     pub fn encode(&self) -> Vec<u8> {
         match self {
+            // The protocol number stays first for ever, so any version can
+            // read it and refuse politely.
+            ToServer::Look { protocol, version } => W::new(1).u16(*protocol).u8(0).text(version),
+            ToServer::Ask { file, at } => W::new(15).u16(*file).u32(*at),
             ToServer::Hello {
                 protocol,
                 version,
+                arena,
                 who,
                 ship,
                 host_secret,
             } => {
-                // The protocol number stays first for ever, so any version
-                // can read it and refuse politely.
-                let w = W::new(1).u16(*protocol).text(version);
+                let w = W::new(1).u16(*protocol).u8(1).text(version).u16(*arena);
                 let w = match who {
                     Who::Guest(n) => w.u8(0).text(n),
                     Who::Pass(b) => w.u8(1).bytes(b),
@@ -733,6 +904,7 @@ impl ToServer {
             ToServer::DropRider(id) => W::new(11).u16(*id),
             ToServer::ScoreReset => W::new(12),
             ToServer::Bots { order, bots } => W::new(13).u32(*order).bots(bots),
+            ToServer::Hurt(h) => W::new(14).list(h, |w, h| w.u16(h.0).u32(h.1)),
         }
         .0
     }
@@ -740,16 +912,31 @@ impl ToServer {
     pub fn decode(data: &[u8]) -> Option<Self> {
         let mut r = R(data);
         let m = match r.u8()? {
-            1 => ToServer::Hello {
-                protocol: r.u16()?,
-                version: r.text(MAX_NAME)?,
-                who: match r.u8()? {
-                    0 => Who::Guest(r.text(MAX_NAME)?),
-                    1 => Who::Pass(r.bytes(16 * 1024)?),
-                    _ => return None,
-                },
-                ship: r.u8()?,
-                host_secret: r.u128()?,
+            1 => {
+                let protocol = r.u16()?;
+                if r.flag()? {
+                    ToServer::Hello {
+                        protocol,
+                        version: r.text(MAX_NAME)?,
+                        arena: r.u16()?,
+                        who: match r.u8()? {
+                            0 => Who::Guest(r.text(MAX_NAME)?),
+                            1 => Who::Pass(r.bytes(16 * 1024)?),
+                            _ => return None,
+                        },
+                        ship: r.u8()?,
+                        host_secret: r.u128()?,
+                    }
+                } else {
+                    ToServer::Look {
+                        protocol,
+                        version: r.text(MAX_NAME)?,
+                    }
+                }
+            }
+            15 => ToServer::Ask {
+                file: r.u16()?,
+                at: r.u32()?,
             },
             2 => ToServer::Position(r.position()?),
             3 => ToServer::Flying(r.flying()?),
@@ -777,12 +964,14 @@ impl ToServer {
                 order: r.u32()?,
                 bots: r.bots()?,
             },
+            14 => ToServer::Hurt(r.list(|r| Some((r.u16()?, r.u32()?)))?),
             _ => return None,
         };
         r.0.is_empty().then_some(m)
     }
 
-    /// The protocol number of a Hello from any version of the game.
+    /// The protocol number of the first message from any version of the
+    /// game.
     pub fn hello_protocol(data: &[u8]) -> Option<u16> {
         let mut r = R(data);
         (r.u8()? == 1).then(|| r.u16())?
@@ -792,18 +981,39 @@ impl ToServer {
 impl ToClient {
     pub fn encode(&self) -> Vec<u8> {
         match self {
+            ToClient::Zone {
+                zone,
+                zone_name,
+                host,
+                arenas,
+                files,
+            } => W::new(24)
+                .text(cut(zone, MAX_NAME))
+                .text(cut(zone_name, MAX_NAME))
+                .text(cut(host, MAX_NAME))
+                .list(arenas, |w, a| w.text(cut(a, MAX_NAME)))
+                .u16(*files),
+            ToClient::Files(f) => W::new(25).list(f, |w, f| {
+                let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
+                w.0.extend(f.sha);
+                w
+            }),
+            ToClient::Piece { file, at, data } => W::new(26).u16(*file).u32(*at).bytes(data),
+            ToClient::Arenas(n) => W::new(27).list(n, |w, n| w.u16(*n)),
             ToClient::Welcome {
                 id,
                 name,
                 zone,
                 zone_name,
+                arena,
                 flying,
                 host,
             } => W::new(1)
                 .u16(*id)
                 .text(name)
-                .text(zone)
-                .text(zone_name)
+                .text(cut(zone, MAX_NAME))
+                .text(cut(zone_name, MAX_NAME))
+                .u16(*arena)
                 .flying(flying)
                 .u8(u8::from(*host)),
             ToClient::Entered {
@@ -861,6 +1071,16 @@ impl ToClient {
             ToClient::Bots { order, bots, note } => {
                 W::new(21).u32(*order).bots(bots).text(cut(note, MAX_TEXT))
             }
+            ToClient::Match(m) => W::new(22)
+                .u8(m.phase)
+                .u32(m.score[0])
+                .u32(m.score[1])
+                .maybe(m.base)
+                .u32(m.ticks),
+            ToClient::Stats { which, stats } => {
+                let w = W::new(23).u8(*which).u8(u8::from(stats.is_some()));
+                stats.iter().fold(w, W::stats)
+            }
         }
         .0
     }
@@ -873,9 +1093,30 @@ impl ToClient {
                 name: r.text(MAX_NAME)?,
                 zone: r.text(MAX_NAME)?,
                 zone_name: r.text(MAX_NAME)?,
+                arena: r.u16()?,
                 flying: r.flying()?,
                 host: r.flag()?,
             },
+            24 => ToClient::Zone {
+                zone: r.text(MAX_NAME)?,
+                zone_name: r.text(MAX_NAME)?,
+                host: r.text(MAX_NAME)?,
+                arenas: r.list(|r| r.text(MAX_NAME))?,
+                files: r.u16()?,
+            },
+            25 => ToClient::Files(r.list(|r| {
+                Some(FileInfo {
+                    path: r.text(MAX_PATH)?,
+                    size: r.u32()?,
+                    sha: r.take()?,
+                })
+            })?),
+            26 => ToClient::Piece {
+                file: r.u16()?,
+                at: r.u32()?,
+                data: r.bytes(PIECE)?,
+            },
+            27 => ToClient::Arenas(r.list(R::u16)?),
             2 => ToClient::Entered {
                 id: r.u16()?,
                 name: r.text(MAX_NAME)?,
@@ -962,6 +1203,16 @@ impl ToClient {
                 bots: r.bots()?,
                 note: r.text(MAX_TEXT)?,
             },
+            22 => ToClient::Match(Match {
+                phase: r.u8().filter(|p| *p < 5)?,
+                score: [r.u32()?, r.u32()?],
+                base: r.maybe()?,
+                ticks: r.u32()?,
+            }),
+            23 => ToClient::Stats {
+                which: r.u8().filter(|w| *w < 3)?,
+                stats: if r.flag()? { Some(r.stats()?) } else { None },
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -995,6 +1246,7 @@ mod tests {
             energy: 1700,
             bounty: 65535,
             items: 0x0765_4321,
+            warps: 200,
         }
     }
 
@@ -1071,6 +1323,7 @@ mod tests {
             ToServer::Hello {
                 protocol: PROTOCOL,
                 version: "0.0.1".into(),
+                arena: 2,
                 who: Who::Guest("Dave".into()),
                 ship: 3,
                 host_secret: u128::MAX - 5,
@@ -1078,10 +1331,20 @@ mod tests {
             ToServer::Hello {
                 protocol: 9,
                 version: String::new(),
+                arena: 0,
                 who: Who::Pass(vec![0, 255, 7]),
                 ship: 0,
                 host_secret: 0,
             },
+            ToServer::Look {
+                protocol: PROTOCOL,
+                version: "0.0.1".into(),
+            },
+            ToServer::Ask {
+                file: 3,
+                at: 65_536,
+            },
+            ToServer::Hurt(vec![(1, 250), (9, 1)]),
             ToServer::Position(position()),
             ToServer::Flying(flying()),
             ToServer::Chat {
@@ -1119,6 +1382,7 @@ mod tests {
                 name: "Dave (2)".into(),
                 zone: "svs".into(),
                 zone_name: "SVS".into(),
+                arena: 1,
                 flying: flying(),
                 host: true,
             },
@@ -1128,6 +1392,52 @@ mod tests {
                 flying: flying(),
                 already: false,
                 bot: true,
+            },
+            ToClient::Zone {
+                zone: "warzone night".into(),
+                zone_name: "Warzone Night".into(),
+                host: "Dave".into(),
+                arenas: vec!["redstar".into(), "svs".into()],
+                files: 2,
+            },
+            ToClient::Files(vec![FileInfo {
+                path: "maps/red/redstar.lvl".into(),
+                size: 77,
+                sha: [9; 32],
+            }]),
+            ToClient::Piece {
+                file: 1,
+                at: 32_768,
+                data: vec![1, 2, 3],
+            },
+            ToClient::Arenas(vec![4, 0]),
+            ToClient::Match(Match {
+                phase: 3,
+                score: [2, 1],
+                base: Some(6),
+                ticks: 500,
+            }),
+            ToClient::Stats {
+                which: 1,
+                stats: None,
+            },
+            ToClient::Stats {
+                which: 2,
+                stats: Some(Stats {
+                    ticks: 9,
+                    winner: Some(1),
+                    lines: vec![StatLine {
+                        id: 3,
+                        name: "Ann".into(),
+                        team: 1,
+                        counts: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                        given: 1 << 40,
+                        taken: 5,
+                        bounty: 20,
+                        left_fight: true,
+                        left_arena: false,
+                    }],
+                }),
             },
             ToClient::Left { id: 9 },
             ToClient::Position {
@@ -1239,6 +1549,16 @@ mod tests {
             ToClient::Says(Said::Countdown(10)),
             ToClient::Says(Said::RoundWon { team: 1 }),
             ToClient::Says(Said::RoundStarted),
+            ToClient::Says(Said::DuelCountdown {
+                slot: 1,
+                seconds: 10,
+            }),
+            ToClient::Says(Said::Announce {
+                slot: 7,
+                text: "Won".into(),
+            }),
+            ToClient::Says(Said::Tag { player: 3 }),
+            ToClient::Says(Said::MatchWon { team: 1 }),
             ToClient::Bots {
                 order: 9,
                 bots: bots(),
@@ -1272,6 +1592,39 @@ mod tests {
         }
     }
 
+    /// The fullest messages still fit in one.
+    #[test]
+    fn long_lists_fit() {
+        let file = FileInfo {
+            path: "x".repeat(MAX_PATH),
+            ..Default::default()
+        };
+        let line = StatLine {
+            name: "x".repeat(MAX_NAME),
+            ..Default::default()
+        };
+        let stats = Stats {
+            lines: vec![line; 500],
+            ..Default::default()
+        };
+        for m in [
+            ToClient::Files(vec![file; LISTED]),
+            ToClient::Piece {
+                file: 0,
+                at: 0,
+                data: vec![0; PIECE],
+            },
+            ToClient::Stats {
+                which: 0,
+                stats: Some(stats),
+            },
+        ] {
+            let b = m.encode();
+            assert!(b.len() <= crate::link::MAX_MESSAGE, "{}", b.len());
+            assert!(ToClient::decode(&b).is_some());
+        }
+    }
+
     #[test]
     fn garbage_never_panics() {
         let mut r = Rng(5);
@@ -1279,7 +1632,7 @@ mod tests {
             let n = r.below(60) as usize;
             let mut b: Vec<u8> = (0..n).map(|_| r.below(256) as u8).collect();
             if let Some(k) = b.first_mut() {
-                *k %= 23;
+                *k %= 29;
             }
             let _ = ToServer::decode(&b);
             let _ = ToClient::decode(&b);

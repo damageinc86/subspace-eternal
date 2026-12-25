@@ -68,6 +68,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
     let sections = r.u32()?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut objects_data = None;
+    let mut all = 0;
     for _ in 0..sections {
         if r.take(4)? != b"CONT" {
             return Err("a section is damaged".into());
@@ -77,6 +78,10 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
         let packed = r.u32()? as usize;
         let name = r.name()?;
         let data = r.take(packed)?;
+        all += size;
+        if all > crate::arena_builder::zip::MOST_BYTES {
+            return Err("it is too large when unpacked".into());
+        }
         // Packed with zlib, or (when the sizes match) stored as it is.
         let data = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, size.max(1))
         {
