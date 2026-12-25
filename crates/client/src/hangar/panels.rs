@@ -160,6 +160,8 @@ pub enum PanelResult {
     OpenShipsetSelector,
     OpenGraphicsPackSelector,
     OpenSoundPackSelector,
+    /// Data Terminal > Pilot records.
+    OpenRecords,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
     /// Show another window in place of this one.
@@ -186,6 +188,7 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
         (0, 8) => Some(PanelResult::OpenShipsetSelector),
         (0, 9) => Some(PanelResult::OpenGraphicsPackSelector),
         (0, 10) => Some(PanelResult::OpenSoundPackSelector),
+        (1, 0) => Some(PanelResult::OpenRecords),
         (2, 0) => Some(PanelResult::OpenZoneCrateBuilder),
         (2, 1) => Some(PanelResult::Show(Panel::list(ListKind::Scores))),
         (3, 0) => Some(PanelResult::Show(Panel::list(ListKind::Deploy))),
@@ -920,7 +923,7 @@ mod tests {
         assert_eq!(p.click_line(0, &none()), PanelResult::OpenShipSettings);
         // Line 0 of other stations doesn't.
         let mut p = Panel::station(1);
-        assert_eq!(p.click_line(0, &none()), PanelResult::Stay);
+        assert_eq!(p.click_line(0, &none()), PanelResult::OpenRecords);
     }
 
     #[test]

@@ -22,15 +22,19 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
-**Stats and records** (asked 2026-12-24; design waiting for approval:
+**Stats and records** (design approved 2026-12-24, steps 1 and 2 built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
+
+- **Q27. `?stats`** (asked 2026-12-24). In ASSS it prints a player's stats in the chat:
+  yours, or somebody's by private message, with `forever`, `game` or `reset` (the
+  default) for the period (`stats.c`). Ours has only the Records window. Replicate it?
 
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
 goes along to an online profile, server or ranking. So no signed copies that travel
 and no linking of LAN records to a login.
 
 **Decided by the owner (2026-12-24):** use every protection we can find against the
-LAN host altering stats, round results and rankings. Proposed for the design:
+LAN host altering stats, round results and rankings. In the design, steps 3 and 4:
 
 - Matches in a chain (each holds the SHA-256 of the one before), as in Crosby and
   Wallach's tamper-evident logs; round by round, so an unfinished match shows too.

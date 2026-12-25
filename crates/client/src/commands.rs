@@ -78,6 +78,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?score", Offline, "the score of a soccer game"),
     ("?team", Offline, "the teammates of the ticked player"),
     ("?scorereset", Offline, "resets your score"),
+    (
+        "?records",
+        Offline,
+        "in a LAN beacon: everybody's records in this zone",
+    ),
     ("?arena", Offline, "lists the Local Zones"),
     (
         "?go",
@@ -291,6 +296,8 @@ pub enum Effect {
     SaveMap(String),
     /// Start (`Some`) or stop logging; `true` = include earlier messages.
     Log(Option<String>, bool),
+    /// Open the records window.
+    Records,
     ListZones,
     GoZone(String),
     SaveMacros,
@@ -494,6 +501,8 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             p.set_score(Default::default());
             say(chat, "Your score is reset.");
         }
+        "?records" if game.lan => return Effect::Records,
+        "?records" => say(chat, "Records are kept in LAN beacons (Local VS.)."),
         "?arena" => return Effect::ListZones,
         // `?go` alone goes back to the main arena (owner, 2026-12-09).
         "?go" => return Effect::GoZone(arg(line).unwrap_or("").to_owned()),

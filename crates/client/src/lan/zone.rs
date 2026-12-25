@@ -83,6 +83,17 @@ impl Zone {
         number.unwrap_or_else(|| self.key.clone())
     }
 
+    /// A short fingerprint of the zone as it is now, noted beside its
+    /// matches.
+    pub fn version(&self) -> String {
+        if self.files.is_empty() {
+            return "built in".into();
+        }
+        let all: Vec<u8> = self.files.iter().flat_map(|f| f.sha).collect();
+        let sha = net::cert::sha256(&all);
+        sha[..4].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// The arenas' numbers (empty: none) and names.
     pub fn numbered_arenas(&self) -> Vec<(String, String)> {
         let number = |i: usize| match self.c.arenas.get(i).map(|a| &a.source) {

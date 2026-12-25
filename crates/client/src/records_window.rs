@@ -1,0 +1,876 @@
+//! The records of a zone (owner, 2026-12-24): pilots, one pilot, matches,
+//! one match. In a LAN beacon the host's computer tells them; in the hangar
+//! (Data Terminal > Pilot records) the zones this player hosted are read
+//! from their books.
+
+use crate::ui::{self, BitmapFont, TextColour};
+use macroquad::prelude::*;
+use server::records::{Entrant, Head, Match, Number, Pilot, Record, View};
+use sim::settings::ShipKind;
+
+const COLUMNS: usize = 90;
+/// Lines shown before they scroll.
+const ROWS: usize = 26;
+pub const LABEL: &str = "Records";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Hangar: the zones hosted here.
+    Zones,
+    Pilots,
+    Pilot(String),
+    Matches,
+    Match(u32),
+}
+
+/// What a click does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Close,
+    Go(Page),
+    Zone(usize),
+    /// This season (true) or all time.
+    Season(bool),
+    NextArena,
+}
+
+/// What the window needs from outside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Hangar: the zone of this line was chosen.
+    Zone(usize),
+    Match(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub text: String,
+    pub colour: TextColour,
+    pub hit: Option<Hit>,
+}
+
+fn line(text: String) -> Line {
+    Line {
+        text,
+        colour: TextColour::Green,
+        hit: None,
+    }
+}
+
+fn heading(text: &str) -> Line {
+    Line {
+        colour: TextColour::Pink,
+        ..line(text.to_owned())
+    }
+}
+
+pub struct RecordsWindow {
+    pub open: bool,
+    /// Opened in the hangar: it has the keys and the mouse to itself.
+    pub hangar: bool,
+    page: Page,
+    season: bool,
+    /// `None`: all arenas together.
+    arena: Option<usize>,
+    scroll: usize,
+    zones: Vec<String>,
+    view: Option<View>,
+    a_match: Option<Match>,
+    /// Said instead when nothing comes.
+    problem: Option<String>,
+}
+
+impl Default for RecordsWindow {
+    fn default() -> Self {
+        RecordsWindow {
+            open: false,
+            hangar: false,
+            page: Page::Pilots,
+            season: true,
+            arena: None,
+            scroll: 0,
+            zones: Vec::new(),
+            view: None,
+            a_match: None,
+            problem: None,
+        }
+    }
+}
+
+/// "3:07:45", "7:45": hours, minutes, seconds.
+fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// "12h 05m", for long times.
+fn hours(ticks: u64) -> String {
+    let m = ticks / 6000;
+    format!("{}h {:02}m", m / 60, m % 60)
+}
+
+fn date(seconds: u64) -> String {
+    use chrono::TimeZone;
+    let t = i64::try_from(seconds).unwrap_or(0);
+    match chrono::Local.timestamp_opt(t, 0) {
+        chrono::LocalResult::Single(t) => t.format("%Y-%m-%d %H:%M").to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// `text` at most `n` letters long.
+fn cut(text: &str, n: usize) -> String {
+    text.chars().take(n).collect()
+}
+
+/// "K / D" to two places, deaths counted as one at least.
+fn ratio(kills: u64, deaths: u64) -> String {
+    format!("{:.2}", kills as f64 / deaths.max(1) as f64)
+}
+
+fn won_lost(r: &Record<String>) -> (u64, u64) {
+    let s = |a, b, c| r.stats.get(a) + r.stats.get(b) + r.stats.get(c);
+    (
+        s(Number::MatchesWon, Number::RoundsWon, Number::GamesWon),
+        s(Number::MatchesLost, Number::RoundsLost, Number::GamesLost),
+    )
+}
+
+const PILOTS_HEAD: &str =
+    "Pilot                 K     D   K/D | Bots K     D | Streak   Damage   Won-Lost     Time";
+
+fn pilot_row(name: &str, r: &Record<String>) -> String {
+    let n = |x| r.stats.get(x);
+    let (won, lost) = won_lost(r);
+    let (k, d) = (n(Number::KillsPeople), n(Number::DeathsPeople));
+    format!(
+        "{:<18}{k:>5} {d:>5} {:>5} |{:>7} {:>5} |{:>7} {:>8}  {:>9} {:>8}",
+        cut(name, 18),
+        ratio(k, d),
+        n(Number::KillsBots),
+        n(Number::DeathsBots),
+        n(Number::Streak),
+        n(Number::Given),
+        format!("{won}-{lost}"),
+        hours(n(Number::Played)),
+    )
+}
+
+const WEAPONS: [&str; 6] = ["Bullets", "Bombs", "Mines", "Thors", "Bursts", "Shrapnel"];
+
+fn pilot_lines(p: &Pilot, r: &Record<String>) -> Vec<Line> {
+    let n = |x| r.stats.get(x);
+    let mut out = vec![
+        line(format!("Last seen {}", date(p.seen))),
+        line(format!(
+            "Played {}, watched {}",
+            hours(n(Number::Played)),
+            hours(n(Number::Watched))
+        )),
+        line(String::new()),
+        heading("Fighting              Kills   Deaths    K/D"),
+    ];
+    for (who, k, d) in [
+        ("People", Number::KillsPeople, Number::DeathsPeople),
+        ("Bots", Number::KillsBots, Number::DeathsBots),
+    ] {
+        let (k, d) = (n(k), n(d));
+        out.push(line(format!("{who:<18}{k:>9}{d:>9}{:>7}", ratio(k, d))));
+    }
+    out.push(line(format!(
+        "Best streak {}   Team kills {}   Own fault {}",
+        n(Number::Streak),
+        n(Number::TeamKills),
+        n(Number::DeathsOwn)
+    )));
+    out.push(line(format!(
+        "Damage given {}   taken {}   Repels {}   Rides {}   Riders {}",
+        n(Number::Given),
+        n(Number::Taken),
+        n(Number::Repels),
+        n(Number::Rides),
+        n(Number::Riders)
+    )));
+    out.push(line(String::new()));
+    out.push(heading(
+        "Weapon                Shots     Hits  Kills with it",
+    ));
+    for (i, w) in WEAPONS.iter().enumerate() {
+        let of = |first: Number| n(first.row(i));
+        let (shots, hits, kills) = (
+            of(Number::ShotsBullet),
+            of(Number::HitsBullet),
+            of(Number::WithBullet),
+        );
+        // Shrapnel isn't shot, it comes out of bombs.
+        let shots = if i == 5 {
+            "-".into()
+        } else {
+            shots.to_string()
+        };
+        out.push(line(format!("{w:<18}{shots:>9}{hits:>9}{kills:>15}")));
+    }
+    out.push(line(String::new()));
+    out.push(heading("Ship                   Time    Kills   Deaths"));
+    for (i, ship) in ShipKind::ALL.iter().enumerate() {
+        let of = |first: Number| n(first.row(i));
+        let time = of(Number::TimeShip1);
+        if time > 0 {
+            out.push(line(format!(
+                "{:<18}{:>9}{:>9}{:>9}",
+                format!("{ship:?}"),
+                hours(time),
+                of(Number::KillsShip1),
+                of(Number::DeathsShip1)
+            )));
+        }
+    }
+    out.push(line(String::new()));
+    out.push(heading("Flags and games"));
+    out.push(line(format!(
+        "Flags taken {}   dropped {}   claimed {}   carried for {}",
+        n(Number::FlagsTaken),
+        n(Number::FlagsDropped),
+        n(Number::FlagsClaimed),
+        clock(n(Number::FlagTime) / 100)
+    )));
+    for (what, won, lost) in [
+        ("Flag games", Number::GamesWon, Number::GamesLost),
+        ("Turf rounds", Number::RoundsWon, Number::RoundsLost),
+        ("Base Duels", Number::MatchesWon, Number::MatchesLost),
+        ("Base Duel rounds", Number::DuelsWon, Number::DuelsLost),
+    ] {
+        if n(won) + n(lost) > 0 {
+            out.push(line(format!(
+                "{what:<18} won {:<6} lost {}",
+                n(won),
+                n(lost)
+            )));
+        }
+    }
+    if n(Number::Tags) > 0 {
+        out.push(line(format!("Warp-in tiles touched {}", n(Number::Tags))));
+    }
+    let mut beaten: Vec<(&String, &u32)> = r.beaten.iter().collect();
+    beaten.sort_by_key(|b| std::cmp::Reverse(b.1));
+    if !beaten.is_empty() {
+        out.push(line(String::new()));
+        out.push(heading("Beat most"));
+        out.extend((beaten.iter().take(10)).map(|(who, k)| line(format!("{who:<24}{k:>6}"))));
+    }
+    out
+}
+
+fn match_row(h: &Head) -> String {
+    format!(
+        "{:<17}{:<17}{:<12}{:<22}{:>7} {:>6}",
+        date(h.start),
+        cut(&h.arena_name, 16),
+        cut(&h.kind, 11),
+        cut(&h.result, 21),
+        clock(h.seconds.into()),
+        h.people
+    )
+}
+
+const MATCHES_HEAD: &str =
+    "When             Arena            Match       Result                 Length People";
+
+fn match_lines(m: &Match) -> Vec<Line> {
+    let h = &m.head;
+    let mut out = vec![
+        line(format!(
+            "{} in {}, {}, {} long",
+            h.kind,
+            h.arena_name,
+            date(h.start),
+            clock(h.seconds.into())
+        )),
+        line(format!(
+            "Season {}   Zone version {}",
+            h.season + 1,
+            h.version
+        )),
+    ];
+    if !h.result.is_empty() {
+        out.push(Line {
+            colour: TextColour::Yellow,
+            ..line(h.result.clone())
+        });
+    }
+    let mut team = None;
+    for e in &m.entrants {
+        if team != Some(e.team) {
+            team = Some(e.team);
+            out.push(line(String::new()));
+            out.push(heading(&format!(
+                "{:<20}    K     D | Bots K     D |  Given  Taken  Flags Tags    Time",
+                format!("Freq {}", e.team)
+            )));
+        }
+        out.push(entrant_row(e));
+    }
+    out.push(line(String::new()));
+    out.push(line(
+        "(b): a bot. Bots have no records of their own.".into(),
+    ));
+    out
+}
+
+fn entrant_row(e: &Entrant) -> Line {
+    let n = |x| e.stats.get(x);
+    let name = if e.bot {
+        format!("{} (b)", cut(&e.name, 16))
+    } else {
+        cut(&e.name, 20)
+    };
+    let text = format!(
+        "{name:<20}{:>5} {:>5} |{:>7} {:>5} |{:>7}{:>7}{:>7}{:>5}{:>8}",
+        n(Number::KillsPeople),
+        n(Number::DeathsPeople),
+        n(Number::KillsBots),
+        n(Number::DeathsBots),
+        n(Number::Given),
+        n(Number::Taken),
+        n(Number::FlagsTaken) + n(Number::FlagsClaimed),
+        n(Number::Tags),
+        clock(n(Number::Played) / 100),
+    );
+    Line {
+        colour: if e.bot {
+            TextColour::Blue
+        } else {
+            TextColour::Green
+        },
+        ..line(text)
+    }
+}
+
+impl RecordsWindow {
+    /// In a beacon.
+    pub fn open_here(&mut self) {
+        *self = RecordsWindow {
+            open: true,
+            ..Default::default()
+        };
+    }
+
+    /// In the hangar: the zones hosted here.
+    pub fn open_hangar(&mut self, zones: Vec<String>) {
+        *self = RecordsWindow {
+            open: true,
+            hangar: true,
+            page: Page::Zones,
+            zones,
+            ..Default::default()
+        };
+    }
+
+    /// Whether there is nothing to show yet.
+    pub fn waits(&self) -> bool {
+        self.view.is_none() && self.problem.is_none()
+    }
+
+    /// Which match is waited for, if any.
+    pub fn wants_match(&self) -> Option<u32> {
+        match self.page {
+            Page::Match(n) if self.a_match.is_none() => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn show(&mut self, view: Option<View>) {
+        match view {
+            Some(v) => {
+                if self.arena.is_some_and(|a| a >= v.arenas.len()) {
+                    self.arena = None;
+                }
+                self.view = Some(v);
+                self.problem = None;
+            }
+            None => self.problem = Some("This zone's scores and records aren't kept.".into()),
+        }
+    }
+
+    pub fn show_match(&mut self, n: u32, m: Option<Match>) {
+        if self.page == Page::Match(n) {
+            match m {
+                Some(m) => self.a_match = Some(m),
+                None => self.problem = Some("This match isn't in the records any more.".into()),
+            }
+        }
+    }
+
+    /// Everybody's record as chosen: the season or all time, one arena or
+    /// all.
+    fn pilots<'a>(&self, v: &'a View) -> Vec<(&'a Pilot, Record<String>)> {
+        let mut out: Vec<(&Pilot, Record<String>)> = (v.pilots.iter())
+            .map(|p| {
+                let of = if self.season { &p.season } else { &p.all };
+                let mut r = Record::default();
+                for (_, one) in of
+                    .iter()
+                    .filter(|(a, _)| self.arena.is_none_or(|w| w == **a))
+                {
+                    r.merge(one);
+                }
+                (p, r)
+            })
+            .filter(|(_, r)| !r.is_empty())
+            .collect();
+        let key = |r: &Record<String>| {
+            let n = |x| r.stats.get(x);
+            (
+                n(Number::KillsPeople),
+                n(Number::KillsBots),
+                n(Number::Played),
+            )
+        };
+        out.sort_by_key(|(_, r)| std::cmp::Reverse(key(r)));
+        out
+    }
+
+    pub fn title(&self) -> String {
+        let zone = self.view.as_ref().map_or("", |v| &v.zone);
+        match &self.page {
+            Page::Zones => "Pilot records: the zones you hosted".into(),
+            Page::Pilot(n) => format!("{zone}: {n}"),
+            Page::Match(n) => format!("{zone}: match {n}"),
+            _ => format!("{zone}: records"),
+        }
+    }
+
+    /// The clickable labels under the title; `true`: chosen.
+    pub fn buttons(&self) -> Vec<(String, Hit, bool)> {
+        let mut out = Vec::new();
+        let mut add = |label: &str, hit, on| out.push((format!("[{label}]"), hit, on));
+        let lists = matches!(self.page, Page::Pilots | Page::Matches);
+        if lists {
+            let pilots = self.page == Page::Pilots;
+            add("Pilots", Hit::Go(Page::Pilots), pilots);
+            add("Matches", Hit::Go(Page::Matches), !pilots);
+        }
+        match &self.page {
+            Page::Pilot(_) => add("Back", Hit::Go(Page::Pilots), false),
+            Page::Match(_) => add("Back", Hit::Go(Page::Matches), false),
+            _ if lists && self.hangar => add("Zones", Hit::Go(Page::Zones), false),
+            _ => {}
+        }
+        if matches!(self.page, Page::Pilots | Page::Pilot(_)) {
+            add("This season", Hit::Season(true), self.season);
+            add("All time", Hit::Season(false), !self.season);
+        }
+        if lists || matches!(self.page, Page::Pilot(_)) {
+            let arenas = self.view.as_ref().map_or(&[][..], |v| &v.arenas);
+            if arenas.len() > 1 {
+                let name = self.arena.and_then(|a| arenas.get(a));
+                let label = format!("Arena: {}", name.map_or("all", |n| n));
+                add(&label, Hit::NextArena, self.arena.is_some());
+            }
+        }
+        add("Close", Hit::Close, false);
+        out
+    }
+
+    pub fn lines(&self) -> Vec<Line> {
+        if let Some(p) = &self.problem {
+            return vec![line(p.clone())];
+        }
+        if self.page == Page::Zones {
+            if self.zones.is_empty() {
+                return vec![
+                    line("Nobody has a record yet.".into()),
+                    line("Deploy a LAN beacon, and play in it with your friends.".into()),
+                ];
+            }
+            return (self.zones.iter().enumerate())
+                .map(|(i, z)| Line {
+                    hit: Some(Hit::Zone(i)),
+                    ..line(z.clone())
+                })
+                .collect();
+        }
+        let Some(v) = &self.view else {
+            return vec![line("Waiting for the records...".into())];
+        };
+        let nothing = || vec![line("Nothing here yet.".into())];
+        match &self.page {
+            Page::Zones => Vec::new(),
+            Page::Pilots => {
+                let all = self.pilots(v);
+                if all.is_empty() {
+                    return nothing();
+                }
+                let rows = all.iter().map(|(p, r)| Line {
+                    hit: Some(Hit::Go(Page::Pilot(p.name.clone()))),
+                    ..line(pilot_row(&p.name, r))
+                });
+                std::iter::once(heading(PILOTS_HEAD)).chain(rows).collect()
+            }
+            Page::Pilot(name) => {
+                let p = self.pilots(v).into_iter().find(|(p, _)| p.name == *name);
+                p.map_or_else(nothing, |(p, r)| pilot_lines(p, &r))
+            }
+            Page::Matches => {
+                let here = |h: &&Head| self.arena.is_none_or(|a| a == h.arena);
+                let rows: Vec<Line> = (v.matches.iter().filter(here))
+                    .map(|h| Line {
+                        hit: Some(Hit::Go(Page::Match(h.number))),
+                        ..line(match_row(h))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return nothing();
+                }
+                std::iter::once(heading(MATCHES_HEAD)).chain(rows).collect()
+            }
+            Page::Match(_) => match &self.a_match {
+                Some(m) => match_lines(m),
+                None => vec![line("Waiting for the match...".into())],
+            },
+        }
+    }
+
+    pub fn act(&mut self, hit: Hit) -> Option<Ask> {
+        self.scroll = 0;
+        self.problem = None;
+        match hit {
+            Hit::Close => self.open = false,
+            Hit::Season(on) => self.season = on,
+            Hit::NextArena => {
+                let n = self.view.as_ref().map_or(0, |v| v.arenas.len());
+                self.arena = match self.arena {
+                    None if n > 0 => Some(0),
+                    Some(a) if a + 1 < n => Some(a + 1),
+                    _ => None,
+                };
+            }
+            Hit::Zone(i) => {
+                self.view = None;
+                self.page = Page::Pilots;
+                self.arena = None;
+                return Some(Ask::Zone(i));
+            }
+            Hit::Go(page) => {
+                self.page = page;
+                self.a_match = None;
+                return self.wants_match().map(Ask::Match);
+            }
+        }
+        None
+    }
+
+    /// Esc: a step back, then closed.
+    pub fn back(&mut self) {
+        let to = match self.page {
+            Page::Pilot(_) => Some(Page::Pilots),
+            Page::Match(_) => Some(Page::Matches),
+            Page::Pilots | Page::Matches if self.hangar => Some(Page::Zones),
+            _ => None,
+        };
+        match to {
+            Some(p) => {
+                self.act(Hit::Go(p));
+            }
+            None => self.open = false,
+        }
+    }
+
+    pub fn scroll(&mut self, by: i32) {
+        let most = self.lines().len().saturating_sub(ROWS) as i32;
+        self.scroll = (self.scroll as i32 + by).clamp(0, most.max(0)) as usize;
+    }
+
+    /// The button in a beacon: under "Game mode details".
+    pub fn button_rect(ui_w: f32) -> Rect {
+        let d = crate::mode_details::ModeDetails::button_rect_for(ui_w);
+        let w = LABEL.len() as f32 * BitmapFont::W + 10.0;
+        Rect::new(d.x, d.y + d.h + 3.0, w, d.h)
+    }
+
+    fn frame(ui_w: f32) -> Rect {
+        let w = COLUMNS as f32 * BitmapFont::W + 20.0;
+        let h = (ROWS as f32 + 5.0) * BitmapFont::H + 10.0;
+        Rect::new(((ui_w - w) / 2.0).max(2.0).floor(), 50.0, w, h)
+    }
+
+    fn button_rects(&self, f: Rect) -> Vec<(String, Hit, bool, Rect)> {
+        let mut x = f.x + 10.0;
+        (self.buttons().into_iter())
+            .map(|(label, hit, on)| {
+                let r = ui::text_rect(x, f.y + 6.0 + 1.5 * BitmapFont::H, &label);
+                x += r.w + 8.0;
+                (label, hit, on, r)
+            })
+            .collect()
+    }
+
+    fn row_rect(f: Rect, i: usize) -> Rect {
+        let y = f.y + 6.0 + (i as f32 + 3.5) * BitmapFont::H;
+        Rect::new(f.x + 6.0, y - 1.0, f.w - 12.0, BitmapFont::H)
+    }
+
+    /// What a click at `p` hits.
+    pub fn hit(&self, ui_w: f32, p: (f32, f32)) -> Option<Hit> {
+        let f = Self::frame(ui_w);
+        let at = vec2(p.0, p.1);
+        if let Some(b) = self.button_rects(f).into_iter().find(|b| b.3.contains(at)) {
+            return Some(b.1);
+        }
+        let rows = self.lines().into_iter().skip(self.scroll).take(ROWS);
+        rows.enumerate()
+            .find(|(i, _)| Self::row_rect(f, *i).contains(at))
+            .and_then(|(_, l)| l.hit)
+    }
+
+    /// A click in a game: on the button, or in the window. Whether it was
+    /// used, and what to fetch.
+    pub fn click(&mut self, ui_w: f32, p: (f32, f32)) -> (bool, Option<Ask>) {
+        if !self.hangar && Self::button_rect(ui_w).contains(vec2(p.0, p.1)) {
+            if self.open {
+                self.open = false;
+            } else {
+                self.open_here();
+            }
+            return (true, None);
+        }
+        if !self.open {
+            return (false, None);
+        }
+        let inside = Self::frame(ui_w).contains(vec2(p.0, p.1));
+        let hit = self.hit(ui_w, p);
+        (inside, hit.and_then(|h| self.act(h)))
+    }
+
+    /// Whether the mouse is over the open window.
+    pub fn under(&self, ui_w: f32, p: (f32, f32)) -> bool {
+        self.open && Self::frame(ui_w).contains(vec2(p.0, p.1))
+    }
+
+    /// `button`: we're in a beacon.
+    pub fn draw(&self, font: &BitmapFont, button: bool) {
+        let ui_w = crate::view::ui_w();
+        if button {
+            let b = Self::button_rect(ui_w);
+            let lit = self.open || ui::hovered(b, crate::view::ui_mouse());
+            ui::tube_frame(
+                b,
+                if lit {
+                    Color::new(0.10, 0.35, 0.12, 0.95)
+                } else {
+                    Color::new(0.02, 0.08, 0.03, 0.85)
+                },
+            );
+            font.draw(LABEL, b.x + 5.0, b.y + 3.0, TextColour::Green);
+        }
+        if !self.open {
+            return;
+        }
+        let f = Self::frame(ui_w);
+        ui::tube_frame(f, Color::new(0.02, 0.06, 0.03, 0.95));
+        font.draw(
+            &cut(&self.title(), 60),
+            f.x + 10.0,
+            f.y + 6.0,
+            TextColour::Crimson,
+        );
+        for (label, _, on, r) in self.button_rects(f) {
+            ui::hover_fill(r);
+            let c = if on {
+                TextColour::Yellow
+            } else {
+                TextColour::Blue
+            };
+            font.draw(&label, r.x + 2.0, r.y + 1.0, c);
+        }
+        let lines = self.lines();
+        let first = self.scroll.min(lines.len().saturating_sub(1));
+        for (i, l) in lines.iter().skip(first).take(ROWS).enumerate() {
+            let r = Self::row_rect(f, i);
+            if l.hit.is_some() {
+                ui::hover_fill(r);
+            }
+            font.draw(&cut(&l.text, COLUMNS), f.x + 10.0, r.y + 1.0, l.colour);
+        }
+        if lines.len() > ROWS {
+            let last = (first + ROWS).min(lines.len());
+            let more = format!("{}-{last} of {}", first + 1, lines.len());
+            let x = f.x + f.w - 10.0 - more.len() as f32 * BitmapFont::W;
+            font.draw_faded(&more, x, f.y + 6.0, TextColour::Green, 0.6);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn record(list: &[(Number, u64)]) -> Record<String> {
+        let mut r = Record::default();
+        for (n, v) in list {
+            r.stats.add(*n, *v);
+        }
+        r
+    }
+
+    fn view() -> View {
+        let pilot = |name: &str, kills: u64| Pilot {
+            name: name.into(),
+            seen: 1_798_162_915,
+            season: BTreeMap::from([(0, record(&[(Number::KillsPeople, kills)]))]),
+            all: BTreeMap::from([
+                (0, record(&[(Number::KillsPeople, kills + 10)])),
+                (
+                    1,
+                    record(&[(Number::KillsBots, 99), (Number::Played, 6000)]),
+                ),
+            ]),
+        };
+        let head = |number, arena| Head {
+            number,
+            arena,
+            arena_name: "duel".into(),
+            kind: "Base Duel".into(),
+            result: "Freq 0 won 5 - 3".into(),
+            seconds: 125,
+            people: 2,
+            ..Default::default()
+        };
+        View {
+            zone: "Night".into(),
+            season: 1,
+            arenas: vec!["duel".into(), "turf".into()],
+            pilots: vec![pilot("Ann", 3), pilot("Bob", 7)],
+            matches: vec![head(2, 1), head(1, 0)],
+        }
+    }
+
+    fn texts(w: &RecordsWindow) -> Vec<String> {
+        w.lines().into_iter().map(|l| l.text).collect()
+    }
+
+    #[test]
+    fn pilots_by_season_and_arena() {
+        let mut w = RecordsWindow::default();
+        w.open_here();
+        assert!(texts(&w)[0].contains("Waiting"));
+        w.show(Some(view()));
+        let t = texts(&w);
+        assert!(
+            t[1].starts_with("Bob ") && t[2].starts_with("Ann "),
+            "most kills first"
+        );
+        assert!(t[1].contains("     7 "));
+        w.act(Hit::Season(false));
+        let t = texts(&w);
+        assert!(
+            t[1].contains("   17 ") && t[1].contains("   99 "),
+            "all arenas: {}",
+            t[1]
+        );
+        w.act(Hit::NextArena);
+        w.act(Hit::NextArena);
+        assert!(w.buttons().iter().any(|b| b.0 == "[Arena: turf]" && b.2));
+        assert!(texts(&w)[1].contains("    0 "), "that arena alone");
+        w.act(Hit::Season(true));
+        assert_eq!(texts(&w), ["Nothing here yet."]);
+        w.act(Hit::NextArena);
+        assert_eq!(w.arena, None, "round to all");
+    }
+
+    #[test]
+    fn from_a_list_to_one_and_back() {
+        let mut w = RecordsWindow::default();
+        w.open_hangar(vec!["Night".into()]);
+        assert_eq!(w.act(Hit::Zone(0)), Some(Ask::Zone(0)));
+        w.show(Some(view()));
+        let hit = w.lines()[1].hit.clone().unwrap();
+        assert_eq!(hit, Hit::Go(Page::Pilot("Bob".into())));
+        assert_eq!(w.act(hit), None);
+        assert!(w.title().contains("Bob"));
+        assert!(texts(&w).iter().any(|t| t.starts_with("People ")));
+        w.back();
+        w.act(Hit::Go(Page::Matches));
+        let hit = w.lines()[1].hit.clone().unwrap();
+        assert_eq!(w.act(hit), Some(Ask::Match(2)));
+        assert_eq!(w.wants_match(), Some(2));
+        let bot = Entrant {
+            bot: true,
+            name: "Anvil".into(),
+            team: 1,
+            ..Default::default()
+        };
+        let ann = Entrant {
+            name: "Ann".into(),
+            ..Default::default()
+        };
+        let m = Match {
+            head: view().matches[0].clone(),
+            entrants: vec![ann, bot],
+        };
+        w.show_match(9, None);
+        w.show_match(2, Some(m));
+        assert_eq!(w.wants_match(), None);
+        let t = texts(&w);
+        assert!(t.iter().any(|l| l == "Freq 0 won 5 - 3"));
+        assert!(t.iter().any(|l| l.starts_with("Anvil (b)")));
+        w.back();
+        assert_eq!(w.page, Page::Matches);
+        w.back();
+        assert_eq!(w.page, Page::Zones);
+        w.back();
+        assert!(!w.open);
+    }
+
+    #[test]
+    fn everything_fits_and_clicks_land() {
+        let mut w = RecordsWindow::default();
+        w.open_here();
+        let mut v = view();
+        let mut big = record(&[]);
+        for i in 0..200 {
+            big.stats.add(Number::KillsPeople.row(i), 1_500);
+        }
+        let long = "W".repeat(23);
+        for i in 0..60 {
+            v.pilots.push(Pilot {
+                name: format!("{long}{i}"),
+                season: BTreeMap::from([(0, big.clone())]),
+                ..Default::default()
+            });
+        }
+        v.matches[0].arena_name = "a".repeat(40);
+        w.show(Some(v));
+        for l in [PILOTS_HEAD, MATCHES_HEAD] {
+            assert!(l.len() <= COLUMNS, "{} letters", l.len());
+        }
+        for page in [Page::Pilots, Page::Matches, Page::Pilot(format!("{long}0"))] {
+            w.act(Hit::Go(page));
+            for l in w.lines() {
+                assert!(l.text.len() <= COLUMNS, "{}: {}", l.text.len(), l.text);
+            }
+        }
+        w.act(Hit::Go(Page::Pilots));
+        // The second line is the first pilot, whatever is scrolled.
+        let f = RecordsWindow::frame(1000.0);
+        let c = RecordsWindow::row_rect(f, 1).center();
+        assert_eq!(w.hit(1000.0, (c.x, c.y)), w.lines()[1].hit);
+        w.scroll(5);
+        assert_eq!(w.hit(1000.0, (c.x, c.y)), w.lines()[6].hit);
+        w.scroll(9999);
+        assert_eq!(w.scroll, w.lines().len() - ROWS);
+        let close = w.button_rects(f).pop().unwrap();
+        assert!(close.3.x + close.3.w < f.x + f.w, "the buttons fit");
+        let at = close.3.center();
+        assert_eq!(w.click(1000.0, (at.x, at.y)), (true, None));
+        assert!(!w.open);
+        let b = RecordsWindow::button_rect(1000.0).center();
+        assert_eq!(w.click(1000.0, (b.x, b.y)), (true, None));
+        assert!(w.open);
+    }
+}

@@ -2,6 +2,7 @@
 //! passes on their ships and chat; the arena behind this trait knows the
 //! rules (bots, flags, greens, doors, game modes).
 
+use crate::records::{Match, Record};
 use net::msg::{Flying, Score, ToClient, ToServer};
 use net::player::Id;
 
@@ -92,6 +93,14 @@ impl House {
     }
 }
 
+/// For the zone's record book.
+#[derive(Clone, Debug, Default)]
+pub struct News {
+    /// Whose, his name, what he did.
+    pub people: Vec<(Id, String, Record<Id>)>,
+    pub matches: Vec<Match>,
+}
+
 /// Who a message is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum To {
@@ -126,6 +135,17 @@ pub trait Arena {
     }
 
     fn set_score(&mut self, _id: u16, _score: Score) {}
+
+    /// Whose record player `id`'s is, if anybody's.
+    fn known(&mut self, _id: u16, _key: Option<Id>) {}
+
+    /// What people did since the last call, and matches that are over.
+    fn take_news(&mut self) -> News {
+        News::default()
+    }
+
+    /// The beacon ends: so does what is being played.
+    fn end(&mut self) {}
 
     /// The host reset the zone's scores: everybody's, bots too.
     fn reset_scores(&mut self) {}

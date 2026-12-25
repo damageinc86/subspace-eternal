@@ -120,6 +120,41 @@ pub enum WeaponKind {
     },
 }
 
+/// What a weapon is called in the records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Bullet,
+    Bomb,
+    Mine,
+    Thor,
+    Burst,
+    Shrapnel,
+}
+
+impl Class {
+    pub const ALL: [Class; 6] = [
+        Class::Bullet,
+        Class::Bomb,
+        Class::Mine,
+        Class::Thor,
+        Class::Burst,
+        Class::Shrapnel,
+    ];
+
+    /// `None`: it hurts nobody.
+    pub fn of(kind: &WeaponKind) -> Option<Class> {
+        Some(match kind {
+            WeaponKind::Bullet(_) | WeaponKind::BouncingBullet(_) => Class::Bullet,
+            WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) if b.mine => Class::Mine,
+            WeaponKind::Bomb(_) | WeaponKind::ProximityBomb(_) => Class::Bomb,
+            WeaponKind::Thor(_) => Class::Thor,
+            WeaponKind::Burst { .. } => Class::Burst,
+            WeaponKind::Shrapnel { .. } => Class::Shrapnel,
+            WeaponKind::Repel | WeaponKind::Decoy { .. } => return None,
+        })
+    }
+}
+
 impl WeaponKind {
     pub fn bomb(&self) -> Option<&BombWeapon> {
         match self {

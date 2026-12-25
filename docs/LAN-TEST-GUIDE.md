@@ -1,12 +1,11 @@
-# LAN test 4: scores that come back, and your own zones
+# LAN test 5: the records
 
-For the owner: about ten minutes for the scores, twenty more for your own zones if
-you haven't tested those yet. Two Windows computers on one network.
+For the owner: about fifteen minutes. Two Windows computers on one network. The rest of
+the guide is from the last builds, for what you haven't tested yet.
 
-**New in this build:** points, wins and losses come back when a player returns, until
-the host resets them. **From the last build:** your own zone crates, with your folders
-and files, Base Duel and several arenas. **Not yet:** the full stats and records, and
-the protections against changing them.
+**New in this build:** full records for everybody, with kills on bots counted apart from
+kills on people, a list of matches, and windows for both. **Not yet:** the protections
+against changing them.
 
 ## Get ready
 
@@ -24,6 +23,21 @@ the protections against changing them.
 4. Press Esc, click **Local VS.**, and enter it yourself.
 5. On the second computer: **Local VS.**, then the zone's line. You see
    "Downloading zone" for a moment, or not at all when it is quick.
+
+## The records
+
+Do this in any zone with bots, once both of you are inside:
+
+- Kill each other a few times, and some bots. Type `?records`, or click **Records** at
+  the top, under **Game mode details**. It brings itself up to date every few seconds.
+- Kills on people and kills on bots should stand in separate columns.
+- Click a pilot: weapons, ships, flags, games, whom he beat most. **[Back]** or Esc.
+- Click **[Matches]**, then a match. A Base Duel, a turf round or a flag game stands
+  there when it is over. In other zones one visit stands there when everybody has left.
+- **[This season]** and **[All time]**: after **[Reset scores]** (see below) this season
+  is empty, and all time still has everything.
+- Shut the beacon down. In the hangar: **Data Terminal**, **Pilot records**, then the
+  zone. Only zones hosted on that computer are there.
 
 ## Scores come back
 

@@ -3,6 +3,10 @@
 //! resets the zone's scores. As ASSS's `persist` keeps the "reset"
 //! interval, for each arena.
 
+use crate::records::{
+    hex, id, plain, read_matches, read_record, write_record, Match, Pilot, Record, View,
+    MOST_MATCHES, MOST_PILOTS,
+};
 use net::msg::Score;
 use net::player::Id;
 use std::collections::BTreeMap;
@@ -10,7 +14,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const FIRST_LINE: &str = "subspace-eternal scores 1";
+const FIRST_LINE: &str = "subspace-eternal scores 2";
+/// Version 1 had the scoreboard only.
+const FIRST_LINE_1: &str = "subspace-eternal scores 1";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Arena {
@@ -26,6 +32,9 @@ struct Person {
     seen: u64,
     /// By arena.
     scores: BTreeMap<usize, Score>,
+    /// The records likewise: since the last reset, and of all time.
+    season: BTreeMap<usize, Record<Id>>,
+    all: BTreeMap<usize, Record<Id>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +45,8 @@ struct Inner {
     /// Arenas only join; one that left the zone may come back.
     arenas: Vec<Arena>,
     people: BTreeMap<Id, Person>,
+    /// Number of the last match.
+    matches: u32,
 }
 
 /// A book, open in this game; no other one on this computer can have it.
@@ -43,6 +54,8 @@ struct Inner {
 pub struct Book {
     path: PathBuf,
     inner: Mutex<(Inner, bool)>,
+    /// The newest matches, and those not in the file yet.
+    matches: Mutex<(Vec<Match>, Vec<Match>)>,
     _lock: File,
 }
 
@@ -51,6 +64,8 @@ pub struct Book {
 pub struct About {
     pub zone: String,
     pub players: usize,
+    /// With a record.
+    pub pilots: usize,
 }
 
 fn now() -> u64 {
@@ -59,30 +74,10 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn id(t: &str) -> Option<Id> {
-    let mut out = [0; 32];
-    if t.len() != 64 || !t.is_ascii() {
-        return None;
-    }
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
-/// On one line, between tabs.
-fn plain(t: &str) -> String {
-    t.chars().filter(|c| !c.is_control()).collect()
-}
-
 impl Inner {
     fn write(&self) -> String {
         let mut t = format!("{FIRST_LINE}\nzone\t{}\n", plain(&self.zone));
-        t += &format!("season\t{}\n", self.season);
+        t += &format!("season\t{}\nmatches\t{}\n", self.season, self.matches);
         for a in &self.arenas {
             t += &format!("arena\t{}\t{}\n", plain(&a.number), plain(&a.name));
         }
@@ -94,6 +89,11 @@ impl Inner {
                     s.points, s.kill_points, s.wins, s.losses
                 );
             }
+            for (of, all) in [("season", &p.season), ("all", &p.all)] {
+                for (arena, r) in all {
+                    t += &write_record(r, *arena, of, |k| hex(k));
+                }
+            }
         }
         // Shows that it is whole.
         t + "end\n"
@@ -102,7 +102,7 @@ impl Inner {
     /// `None`: not a whole, sound book.
     fn read(text: &str) -> Option<Inner> {
         let mut lines = text.lines();
-        if lines.next()? != FIRST_LINE {
+        if ![FIRST_LINE, FIRST_LINE_1].contains(&lines.next()?) {
             return None;
         }
         let mut b = Inner::default();
@@ -112,6 +112,13 @@ impl Inner {
             match f[..] {
                 ["zone", name] => b.zone = name.to_owned(),
                 ["season", n] => b.season = n.parse().ok()?,
+                ["matches", n] => b.matches = n.parse().ok()?,
+                ["stats" | "beat", ..] => {
+                    let p = b.people.get_mut(&last?)?;
+                    if read_record(&f, &mut p.season, &mut p.all, id)? >= b.arenas.len() {
+                        return None;
+                    }
+                }
                 ["arena", number, name] => b.arenas.push(Arena {
                     number: number.to_owned(),
                     name: name.to_owned(),
@@ -121,7 +128,7 @@ impl Inner {
                     let p = Person {
                         name: name.to_owned(),
                         seen: seen.parse().ok()?,
-                        scores: BTreeMap::new(),
+                        ..Default::default()
                     };
                     b.people.insert(key, p);
                     last = Some(key);
@@ -147,13 +154,78 @@ impl Inner {
     }
 }
 
+/// The file of a book's matches.
+fn matches_path(path: &Path) -> PathBuf {
+    path.with_extension("matches")
+}
+
+/// The matches in the file, the last `most`.
+fn load_matches(path: &Path, most: usize) -> Vec<Match> {
+    let text = std::fs::read(matches_path(path)).unwrap_or_default();
+    let mut all = read_matches(&String::from_utf8_lossy(&text));
+    all.drain(..all.len().saturating_sub(most));
+    all
+}
+
+impl Inner {
+    fn view(&self, matches: &[Match]) -> View {
+        let name = |k: &Id| (self.people.get(k)).map_or("somebody".into(), |p| p.name.clone());
+        let named = |all: &BTreeMap<usize, Record<Id>>| {
+            (all.iter())
+                .map(|(arena, r)| {
+                    let mut n = Record::<String> {
+                        stats: r.stats.clone(),
+                        ..Default::default()
+                    };
+                    for (k, times) in &r.beaten {
+                        *n.beaten.entry(name(k)).or_default() += times;
+                    }
+                    (*arena, n)
+                })
+                .collect()
+        };
+        let mut people: Vec<&Person> = (self.people.values())
+            .filter(|p| !p.all.is_empty())
+            .collect();
+        people.sort_by_key(|p| std::cmp::Reverse(p.seen));
+        View {
+            zone: self.zone.clone(),
+            season: self.season,
+            arenas: self.arenas.iter().map(|a| a.name.clone()).collect(),
+            pilots: (people.into_iter().take(MOST_PILOTS))
+                .map(|p| Pilot {
+                    name: p.name.clone(),
+                    seen: p.seen,
+                    season: named(&p.season),
+                    all: named(&p.all),
+                })
+                .collect(),
+            matches: matches.iter().rev().map(|m| m.head.clone()).collect(),
+        }
+    }
+}
+
+/// What the book in `path` shows, without opening it.
+pub fn view(path: &Path) -> Option<View> {
+    let b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
+    Some(b.view(&load_matches(path, MOST_MATCHES)))
+}
+
+/// One of its matches.
+pub fn a_match(path: &Path, number: u32) -> Option<Match> {
+    let all = load_matches(path, usize::MAX);
+    all.into_iter().rev().find(|m| m.head.number == number)
+}
+
 /// The book in `path`, without opening it.
 pub fn about(path: &Path) -> Option<About> {
     let b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
     let with_score = b.people.values().filter(|p| !p.scores.is_empty()).count();
+    let pilots = b.people.values().filter(|p| !p.all.is_empty()).count();
     Some(About {
         zone: b.zone,
         players: with_score,
+        pilots,
     })
 }
 
@@ -188,8 +260,12 @@ impl Book {
             Err(e) => return Err(fail(e)),
         };
         inner.zone = zone.to_owned();
+        // (The matches are written first: after a crash the count is behind.)
+        let last = load_matches(path, 1).last().map_or(0, |m| m.head.number);
+        inner.matches = inner.matches.max(last);
         let book = Book {
             path: path.to_owned(),
+            matches: Mutex::new((load_matches(path, MOST_MATCHES), Vec::new())),
             inner: Mutex::new((inner, true)),
             _lock: lock,
         };
@@ -273,12 +349,87 @@ impl Book {
         });
     }
 
+    /// What somebody did since the last time. From before a reset it counts
+    /// for all time only.
+    pub fn add(&self, season: u32, who: &Id, name: &str, arena: usize, new: &Record<Id>) {
+        self.with(|(b, changed)| {
+            if new.is_empty() || arena >= b.arenas.len() {
+                return;
+            }
+            let now_season = season == b.season;
+            let p = b.people.entry(*who).or_default();
+            p.name = name.to_owned();
+            p.seen = now();
+            p.all.entry(arena).or_default().merge(new);
+            if now_season {
+                p.season.entry(arena).or_default().merge(new);
+            }
+            *changed = true;
+        });
+    }
+
+    /// A match is over: it gets its number.
+    pub fn add_match(&self, mut m: Match, arena: usize) {
+        self.with(|(b, changed)| {
+            b.matches += 1;
+            m.head.number = b.matches;
+            m.head.season = b.season;
+            m.head.arena = arena;
+            m.head.arena_name = b
+                .arenas
+                .get(arena)
+                .map_or(String::new(), |a| a.name.clone());
+            *changed = true;
+        });
+        let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
+        all.1.push(m.clone());
+        all.0.push(m);
+        let more = all.0.len().saturating_sub(MOST_MATCHES);
+        all.0.drain(..more);
+    }
+
+    pub fn view(&self) -> View {
+        let all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
+        self.with(|(b, _)| b.view(&all.0))
+    }
+
+    pub fn a_match(&self, number: u32) -> Option<Match> {
+        let all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
+        all.0.iter().find(|m| m.head.number == number).cloned()
+    }
+
+    /// New matches go to the end of their file.
+    fn save_matches(&self) -> std::io::Result<()> {
+        use std::io::Write;
+        let new = {
+            let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut all.1)
+        };
+        if new.is_empty() {
+            return Ok(());
+        }
+        let text: String = new.iter().map(|m| m.write(true)).collect();
+        let r = File::options()
+            .create(true)
+            .append(true)
+            .open(matches_path(&self.path))
+            // (One that was cut off by a crash ends here.)
+            .and_then(|mut f| f.write_all(format!("\n{text}").as_bytes()).map(|()| f))
+            .and_then(|f| f.sync_all());
+        if r.is_err() {
+            let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
+            all.1.splice(0..0, new);
+        }
+        r
+    }
+
     /// The host's reset: everybody's scoreboard line, in every arena.
     pub fn reset(&self) {
         self.with(|(b, changed)| {
             b.season = b.season.wrapping_add(1);
             for p in b.people.values_mut() {
                 p.scores.clear();
+                p.season.clear();
             }
             *changed = true;
         });
@@ -287,6 +438,8 @@ impl Book {
     /// Write it down if anything changed: beside the old one first, so that
     /// there is always a whole one.
     pub fn save(&self) -> Result<(), String> {
+        self.save_matches()
+            .map_err(|e| format!("the zone's matches can't be saved ({e})"))?;
         let text = self.with(|(b, changed)| std::mem::take(changed).then(|| b.write()));
         let Some(text) = text else { return Ok(()) };
         let new = self.path.with_extension("new");
@@ -355,6 +508,7 @@ mod tests {
         let shown = About {
             zone: "Night".into(),
             players: 2,
+            pilots: 0,
         };
         assert_eq!(about(&p), Some(shown));
         b.reset();
@@ -416,5 +570,79 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n.contains("damaged")), "{names:?}");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    fn record(kills: u64, beaten: Id) -> Record<Id> {
+        let mut r = Record::default();
+        r.stats.add(crate::records::Number::KillsPeople, kills);
+        r.beaten.insert(beaten, kills as u32);
+        r
+    }
+
+    #[test]
+    fn records_and_matches_are_kept() {
+        use crate::records::{Entrant, Number};
+        let p = at("records");
+        let (ann, bob) = ([1; 32], [2; 32]);
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        b.places(&arenas(&[("n1", "a"), ("", "b")]));
+        b.add(0, &ann, "Ann", 0, &record(3, bob));
+        b.add(0, &ann, "Ann", 0, &record(2, bob));
+        b.add(0, &bob, "Bob", 1, &record(1, ann));
+        b.reset();
+        // From before the reset, told a little late.
+        b.add(0, &ann, "Ann", 0, &record(1, bob));
+        b.add(1, &ann, "Ann", 1, &record(4, bob));
+        let m = |result: &str| {
+            let mut m = Match::default();
+            m.head.result = result.into();
+            m.entrants.push(Entrant {
+                key: Some(ann),
+                name: "Ann".into(),
+                ..Default::default()
+            });
+            m
+        };
+        b.add_match(m("one"), 0);
+        b.save().unwrap();
+        b.add_match(m("two"), 1);
+        let shown = b.view();
+        let kills = |r: &BTreeMap<usize, Record<String>>, arena| {
+            r.get(&arena)
+                .map_or(0, |r| r.stats.get(Number::KillsPeople))
+        };
+        let a = shown.pilots.iter().find(|p| p.name == "Ann").unwrap();
+        assert_eq!((kills(&a.all, 0), kills(&a.all, 1)), (6, 4));
+        assert_eq!((kills(&a.season, 0), kills(&a.season, 1)), (0, 4));
+        assert_eq!(a.all[&0].beaten["Bob"], 6);
+        assert!(shown.pilots.iter().any(|p| p.name == "Bob"));
+        let heads: Vec<(u32, &str)> = (shown.matches.iter())
+            .map(|h| (h.number, &h.result[..]))
+            .collect();
+        assert_eq!(heads, [(2, "two"), (1, "one")]);
+        assert_eq!(b.a_match(1).unwrap().head.arena_name, "a");
+        drop(b);
+        // Read again, with and without opening it; numbers go on.
+        assert_eq!(view(&p), Some(shown.clone()));
+        assert_eq!(super::a_match(&p, 2).unwrap().entrants[0].key, Some(ann));
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        assert_eq!(b.view(), shown);
+        b.add_match(m("three"), 0);
+        assert_eq!(b.view().matches[0].number, 3);
+        drop(b);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// Yesterday's version of the game had scores only.
+    #[test]
+    fn a_book_of_version_1_is_read() {
+        let old = format!(
+            "{FIRST_LINE_1}\nzone\tZ\nseason\t2\narena\t\ta\nplayer\t{}\t5\tAnn\n\
+             score\t0\t10\t5\t1\t0\nend\n",
+            hex(&[1; 32])
+        );
+        let b = Inner::read(&old).unwrap();
+        assert_eq!(b.people[&[1; 32]].scores[&0].points, 10);
+        assert_eq!(Inner::read(&b.write()), Some(b));
     }
 }

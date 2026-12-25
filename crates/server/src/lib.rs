@@ -9,6 +9,7 @@ pub mod arena;
 pub mod book;
 pub mod door;
 pub mod name;
+pub mod records;
 pub mod room;
 
 use arena::House;

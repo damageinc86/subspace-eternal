@@ -103,7 +103,15 @@ fn play() -> (u64, usize, usize) {
             hash.write(format!("{x:?}").as_bytes());
         }
         for e in &w.events {
-            hash.write(format!("{e:?}").as_bytes());
+            // (Written before damage named its weapon.)
+            let mut text = format!("{e:?}");
+            if let Some(at) = text
+                .find(", weapon: ")
+                .filter(|_| text.starts_with("Damaged"))
+            {
+                text.replace_range(at.., " }");
+            }
+            hash.write(text.as_bytes());
             events += 1;
             kills += usize::from(matches!(e, sim::world::Event::Killed { .. }));
         }

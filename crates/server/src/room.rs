@@ -8,7 +8,7 @@ use crate::arena::{Arena, House, To};
 use crate::book::Book;
 use crate::door::{different, Guest, Nobody};
 use net::link::{Acceptor, Link, LinkEvent};
-use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PROTOCOL};
+use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
 use net::player::{proven, Id, NOBODY};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -60,6 +60,10 @@ struct Player {
     /// Messages and chat lines in the current count, and since when.
     messages: (u32, u32),
     chatter: (u32, u32),
+    /// When he last asked for records.
+    asked: Option<u32>,
+    /// The records he waits for.
+    wants: Option<Option<u32>>,
     /// Positions refused, for the log.
     refused: u32,
 }
@@ -130,16 +134,68 @@ impl Room {
             self.listen(i, now);
         }
         self.clear_out(now);
+        self.answer_records(now);
         self.arena.tick(now);
         self.send_out();
         if now.is_multiple_of(100) {
             self.tell_counts();
+            self.write_records();
             self.follow_reset();
         }
         if now.is_multiple_of(KEEP) {
             for i in 0..self.players.len() {
                 self.keep(i);
             }
+        }
+    }
+
+    /// What people did, and matches that ended, go into the book.
+    fn write_records(&mut self) {
+        let news = self.arena.take_news();
+        let Some((book, place)) = &self.config.book else {
+            return;
+        };
+        for (key, name, r) in &news.people {
+            book.add(self.season, key, name, *place, r);
+        }
+        for m in news.matches {
+            self.log.push(format!(
+                "{} over after {} s: {} ({} people)",
+                m.head.kind, m.head.seconds, m.head.result, m.head.people
+            ));
+            book.add_match(m, *place);
+        }
+    }
+
+    /// Records can be long: each player gets some five times a second at
+    /// most, and only what he asked for last.
+    fn answer_records(&mut self, now: u32) {
+        for i in 0..self.players.len() {
+            let p = &mut self.players[i];
+            if p.asked.is_some_and(|t| now.wrapping_sub(t) < 20) {
+                continue;
+            }
+            if let Some(of) = p.wants.take() {
+                p.asked = Some(now);
+                self.show_records(i, of);
+            }
+        }
+    }
+
+    /// The records, or one match, for player `i`.
+    fn show_records(&mut self, i: usize, of: Option<u32>) {
+        self.write_records();
+        let text = self.config.book.as_ref().and_then(|(b, _)| match of {
+            None => Some(b.view().write()),
+            Some(n) => b.a_match(n).map(|m| m.write(false)),
+        });
+        let text = text.unwrap_or_default().into_bytes();
+        let n = text.len().div_ceil(PIECE).max(1);
+        for k in 0..n {
+            let data = text[k * PIECE..text.len().min((k + 1) * PIECE)].to_vec();
+            let last = k + 1 == n;
+            let m = ToClient::Records { of, last, data };
+            self.players[i].link.send(true, m.encode());
         }
     }
 
@@ -216,6 +272,8 @@ impl Room {
 
     /// Tell everybody why it ends.
     pub fn shut_down(&mut self, why: &str) {
+        self.arena.end();
+        self.write_records();
         self.follow_reset();
         for i in 0..self.players.len() {
             self.part(i);
@@ -290,6 +348,7 @@ impl Room {
         if let Some(s) = kept {
             self.arena.set_score(id, s);
         }
+        self.arena.known(id, mine.then_some(key));
         let mut new = Player {
             id,
             key: mine.then_some(key),
@@ -301,6 +360,8 @@ impl Room {
             heard: now,
             messages: (0, now),
             chatter: (0, now),
+            asked: None,
+            wants: None,
             refused: 0,
         };
         let welcome = ToClient::Welcome {
@@ -434,6 +495,9 @@ impl Room {
         match m {
             // Once is enough; and here are no files.
             ToServer::Hello { .. } | ToServer::Look { .. } | ToServer::Ask { .. } => {}
+            ToServer::Records(of) => {
+                p.wants = Some(of);
+            }
             ToServer::SyncAsk(asked) => {
                 let a = ToClient::SyncAnswer { asked, server: now };
                 p.link.send(false, a.encode());

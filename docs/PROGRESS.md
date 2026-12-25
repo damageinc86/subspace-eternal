@@ -1865,3 +1865,14 @@ and with two real copies that were ended abruptly.
 
 Next: the owner's test, then step 2 (the full records and their windows; kills on bots
 apart from kills on people).
+
+## 2026-12-24 — Lasting LAN stats, step 2: records and their windows
+
+"Proceed to next step." Built: full records for each person (kills on bots apart),
+matches, the Records window in a beacon and in the hangar. Protocol 7. Scores of the
+last build's books go on. Tested over a bad connection with a kill on a person, on a
+bot and by a bot, a flag game, a whole Base Duel match, a reset; and with two real
+copies of the game.
+
+Next: the owner's test, then step 3 (every player's game signs the matches). Waiting
+for his answer: Q27 (`?stats`).

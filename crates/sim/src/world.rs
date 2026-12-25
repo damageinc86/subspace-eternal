@@ -29,7 +29,9 @@ use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
 use crate::spawn::spawn_tile;
 use crate::trig::scaled;
-use crate::weapon::{BombWeapon, BulletWeapon, Explosion, Repelled, Target, WeaponKind, Weapons};
+use crate::weapon::{
+    BombWeapon, BulletWeapon, Class, Explosion, Repelled, Target, WeaponKind, Weapons,
+};
 use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
 /// Ticks a repel blocks the next one.
@@ -57,6 +59,7 @@ pub enum Event {
         amount: u32,
         /// Who fired it (stats: damage given).
         by: u16,
+        weapon: Class,
     },
     Repelled {
         player: u16,
@@ -1826,6 +1829,7 @@ impl World {
         }
 
         let is_bomb = e.kind.bomb().is_some();
+        let weapon = Class::of(&e.kind).unwrap_or(Class::Bullet);
         let energy = p.ship.energy as i64;
         // Your own bomb can't kill you: it leaves 1 point.
         if damage > energy && !in_safe && is_bomb && e.owner == me {
@@ -1835,8 +1839,9 @@ impl World {
                 bomb: true,
                 amount: (damage / ENERGY_UNITS as i64) as u32,
                 by: e.owner,
+                weapon,
             });
-            self.tell_hurt(me, e.owner, damage);
+            self.tell_hurt(me, e.owner, weapon, damage);
             return;
         }
         if in_safe {
@@ -1848,9 +1853,10 @@ impl World {
             bomb: is_bomb,
             amount: (damage / ENERGY_UNITS as i64) as u32,
             by: e.owner,
+            weapon,
         });
         let dead = p.ship.energy == 0;
-        self.tell_hurt(me, e.owner, damage);
+        self.tell_hurt(me, e.owner, weapon, damage);
         let p = &mut self.players[i];
         if dead {
             self.kill(me as usize, e.owner);
@@ -2434,7 +2440,8 @@ mod tests {
             player: 0,
             bomb: false,
             amount: 300,
-            by: 1
+            by: 1,
+            weapon: Class::Bullet,
         }));
         assert_eq!((full - w.players[0].ship.energy) / ENERGY_UNITS, 300);
     }

@@ -2726,8 +2726,8 @@ Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` 
 
 ### Lasting scores in LAN games (2026-12-24)
 
-Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Step 1 is
-built; steps 2 to 4 (records and windows, signing by everyone, seals) are not.
+Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Steps 1 and 2
+are built; steps 3 and 4 (signing by everyone, seals) are not.
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
@@ -2745,5 +2745,21 @@ built; steps 2 to 4 (records and windows, signing by everyone, seals) are not.
   `SSR_DATA_DIR` (developer option) names another place.
 - LAN history stays in LAN games (owner): nothing of this goes online.
 
-Code: `net::player`, `server::book`, `server::room` (`keep`, `follow_reset`),
-`arena_builder::manage::give_numbers`.
+- **Records** (step 2): for each person and arena, this season and all time. Kills on
+  bots count apart from kills on people (owner). Also deaths, best streak, damage,
+  shots, hits and kills by weapon, time and kills by ship, flags, games won and lost,
+  whom he beat most. Bots have no record. [Reset scores] begins a new season; all time
+  goes on.
+- **Matches**: a Base Duel match, a turf round, a flag game; in other zones a visit,
+  from the first person in to the last one out. Bots stand in its table, marked (b).
+  Without a person nothing is kept; nor are visits and unfinished flag games under a
+  minute without a kill. A match still open when the host's game is killed is lost,
+  the numbers up to the last save are not.
+- **Windows**: in a beacon, the "Records" button or `?records`; in the hangar, Data
+  Terminal, "Pilot records", for the zones hosted on this computer. Other players are
+  told names, never keys.
+- The number of hits and the damage come from the computer of the one who was hit.
+
+Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
+`follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
+`client/src/records_window.rs`, `arena_builder::manage::give_numbers`. Protocol 7.

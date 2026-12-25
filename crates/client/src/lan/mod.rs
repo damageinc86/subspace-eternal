@@ -12,6 +12,7 @@ pub mod host;
 mod orders;
 mod place;
 pub mod profile;
+mod recorder;
 pub mod session;
 #[cfg(test)]
 mod testzone;
@@ -567,6 +568,48 @@ impl Lan {
         self.kept = all.into_iter().map(|k| k.0).collect();
     }
 
+    /// The zones of which there are records, for the hangar's window: file
+    /// and what its line says.
+    pub fn record_books(&self) -> Vec<(PathBuf, String)> {
+        let mut all: Vec<(PathBuf, String, usize)> = std::fs::read_dir(self.dir.join(SCORES))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == SCORES))
+            .filter_map(|p| {
+                let a = server::book::about(&p)?;
+                Some((p, a.zone, a.pilots))
+            })
+            .filter(|b| b.2 > 0)
+            .collect();
+        all.sort_by_key(|b| (b.1.to_lowercase(), b.0.clone()));
+        (all.into_iter())
+            .map(|(p, zone, n)| {
+                let s = if n == 1 { "" } else { "s" };
+                (p, format!("{zone:<30} {n:>4} pilot{s}"))
+            })
+            .collect()
+    }
+
+    /// The book in `path`, if it is open in this game: newer than its file.
+    fn open_already(&self, path: &Path) -> Option<Arc<Book>> {
+        let b = self.books.iter().find(|b| b.0 == path)?;
+        b.1.upgrade()
+    }
+
+    pub fn records(&self, path: &Path) -> Option<server::records::View> {
+        match self.open_already(path) {
+            Some(b) => Some(b.view()),
+            None => server::book::view(path),
+        }
+    }
+
+    pub fn record_match(&self, path: &Path, n: u32) -> Option<server::records::Match> {
+        let open = self.open_already(path).and_then(|b| b.a_match(n));
+        open.or_else(|| server::book::a_match(path, n))
+    }
+
     /// The book of the zone with this number: the one open already, if any.
     fn book(&mut self, number: &str, zone: &str) -> Result<Arc<Book>, String> {
         // A crate may come from anywhere: only a plain name becomes a file's.
@@ -777,7 +820,7 @@ impl Lan {
         let arenas = (0..about.arenas.len())
             .map(|i| -> server::Maker {
                 let zone = zone.clone();
-                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?))))
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?, &zone.version()))))
             })
             .collect();
         let book = match self.book(&zone.number(), &zone_name) {

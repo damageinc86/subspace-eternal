@@ -8,7 +8,7 @@ use crate::game::Game;
 use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
-use net::msg::{cut, ChatKind, Flying, ToClient, ToServer, MAX_TEXT};
+use net::msg::{cut, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
 use sim::greens::Green;
 use sim::player::Score;
 use sim::remote::Sent as Done;
@@ -69,7 +69,17 @@ struct Other {
     at: Option<u32>,
 }
 
+/// Records asked for, as far as they have come.
+struct Wanted {
+    of: Option<u32>,
+    asked: u32,
+    data: Vec<u8>,
+}
+
 pub struct Session {
+    wanted: Option<Wanted>,
+    /// Records that came: which, and their text.
+    pub records: Vec<(Option<u32>, String)>,
     link: Box<dyn Link>,
     pub welcome: Welcome,
     clock: Clock,
@@ -108,6 +118,8 @@ impl Session {
             clock: Clock::default(),
             others: Vec::new(),
             teller: Teller::default(),
+            wanted: None,
+            records: Vec::new(),
             warps: 0,
             rides: None,
             score: Score::default(),
@@ -218,6 +230,20 @@ impl Session {
             | ToClient::Zone { .. }
             | ToClient::Files(_)
             | ToClient::Piece { .. } => {}
+            ToClient::Records { of, last, data } => {
+                let Some(w) = self.wanted.as_mut().filter(|w| w.of == of) else {
+                    return;
+                };
+                w.data.extend(data);
+                if w.data.len() > server::records::MOST_TEXT {
+                    self.wanted = None;
+                } else if last {
+                    let text = std::mem::take(&mut w.data);
+                    self.wanted = None;
+                    self.records
+                        .push((of, String::from_utf8_lossy(&text).into_owned()));
+                }
+            }
             ToClient::Arenas(n) => game.arena_counts = n,
             ToClient::Entered {
                 id,
@@ -524,26 +550,49 @@ impl Session {
         }
     }
 
-    /// Damage taken, for Base Duel's stats (before a death it caused).
+    /// Damage taken, for the host's records (before a death it caused).
     fn tell_hurt(&mut self, sent: &[Done], game: &Game) {
-        if game.mode.stats().is_none() {
-            return;
-        }
-        let mut all: Vec<(u16, u32)> = Vec::new();
+        let mut all: Vec<Hurt> = Vec::new();
         for d in sent {
-            let Done::Hurt { by, amount } = *d else {
+            let Done::Hurt { by, weapon, amount } = *d else {
                 continue;
             };
             let Some(by) = self.server_id(by, game) else {
                 continue;
             };
-            match all.iter_mut().find(|h| h.0 == by) {
-                Some(h) => h.1 = h.1.saturating_add(amount),
-                None => all.push((by, amount)),
-            }
+            let weapon = weapon as u8;
+            let i = match all.iter().position(|h| (h.by, h.weapon) == (by, weapon)) {
+                Some(i) => i,
+                None => {
+                    all.push(Hurt {
+                        by,
+                        weapon,
+                        ..Default::default()
+                    });
+                    all.len() - 1
+                }
+            };
+            all[i].hits = all[i].hits.saturating_add(1);
+            all[i].amount = all[i].amount.saturating_add(amount);
         }
         if !all.is_empty() {
             self.send(true, &ToServer::Hurt(all));
+        }
+    }
+
+    /// Ask for the zone's records (`of`: one match). What is on its way
+    /// already isn't asked for twice; the answer comes in `records`.
+    pub fn ask_records(&mut self, of: Option<u32>, now: u32) {
+        // Some of it here already: the rest is on its way.
+        let patience = |w: &Wanted| if w.data.is_empty() { 300 } else { 6000 };
+        let waiting = |w: &Wanted| w.of == of && now.wrapping_sub(w.asked) < patience(w);
+        if !self.wanted.as_ref().is_some_and(waiting) {
+            self.wanted = Some(Wanted {
+                of,
+                asked: now,
+                data: Vec::new(),
+            });
+            self.send(true, &ToServer::Records(of));
         }
     }
 
@@ -661,6 +710,24 @@ mod tests {
         fn tick(&mut self, now: u32) {
             self.0.borrow_mut().tick(now)
         }
+        fn score(&self, id: u16) -> net::msg::Score {
+            self.0.borrow().score(id)
+        }
+        fn set_score(&mut self, id: u16, s: net::msg::Score) {
+            self.0.borrow_mut().set_score(id, s)
+        }
+        fn reset_scores(&mut self) {
+            self.0.borrow_mut().reset_scores()
+        }
+        fn known(&mut self, id: u16, key: Option<net::player::Id>) {
+            self.0.borrow_mut().known(id, key)
+        }
+        fn take_news(&mut self) -> server::arena::News {
+            self.0.borrow_mut().take_news()
+        }
+        fn end(&mut self) {
+            self.0.borrow_mut().end()
+        }
         fn take_out(&mut self) -> Vec<server::arena::Out> {
             self.0.borrow_mut().take_out()
         }
@@ -670,6 +737,9 @@ mod tests {
         net: Net,
         room: Room,
         zone: Zone,
+        /// The zone's record book, and where it is.
+        book: std::sync::Arc<server::Book>,
+        folder: std::path::PathBuf,
         host: Shared,
         pilots: Vec<Pilot>,
         now: u32,
@@ -687,12 +757,18 @@ mod tests {
         }
 
         fn arena(zone: Zone, arena: u16, delay: u32, loss: u32, jitter: u32) -> Lan {
-            let mut host = Host::new(zone.host(arena.into()).unwrap());
+            let mut host = Host::new(zone.host(arena.into()).unwrap(), "test");
             // The same greens every time.
             let every = sim::greens::SeedSource::INTERVAL_TICKS;
             host.game.world.seed_source = Some(sim::greens::SeedSource::new(7, every));
             let host = Shared(Rc::new(RefCell::new(host)));
             let net = Net::new(7, delay, loss, jitter);
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let folder = testzone::folder(&format!("session{n}"));
+            let (book, _) = server::Book::open(&folder.join("z.scores"), "Z").unwrap();
+            let book = std::sync::Arc::new(book);
+            let places = book.places(&zone.numbered_arenas());
             let config = server::Config {
                 zone: zone.key.clone(),
                 zone_name: zone.name().into(),
@@ -701,13 +777,15 @@ mod tests {
                 arena,
                 house: Default::default(),
                 door: None,
-                book: None,
+                book: Some((book.clone(), places[arena as usize])),
             };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
                 net,
                 room,
                 zone,
+                book,
+                folder,
                 host,
                 pilots: Vec::new(),
                 now: 0,
@@ -724,6 +802,8 @@ mod tests {
 
         fn enter(&mut self, name: &str, clock: u32, host_secret: u128) -> usize {
             let mut link = self.net.connect();
+            // Everybody has a key of his own.
+            let key = net::player::Key::load_or_make(&self.folder.join(name)).unwrap();
             let hello = ToServer::Hello {
                 protocol: PROTOCOL,
                 version: "x".into(),
@@ -731,8 +811,8 @@ mod tests {
                 who: Who::Guest(name.into()),
                 ship: 0,
                 host_secret,
-                key: net::player::NOBODY,
-                proof: [0; 64],
+                key: key.id(),
+                proof: key.prove(&link.connection().unwrap()),
             };
             link.send(true, hello.encode());
             let welcome = loop {
@@ -888,6 +968,167 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    impl Drop for Lan {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Lan {
+        /// Pilot `i`'s all-time record in the arena, from the book as others
+        /// see it over the network.
+        fn records(&mut self, i: usize) -> server::records::View {
+            let now = self.pilots[i].clock.wrapping_add(self.now);
+            self.pilots[i].session.ask_records(None, now);
+            for _ in 0..200 {
+                self.tick(&[]);
+                if let Some((None, t)) = self.pilots[i].session.records.pop() {
+                    return server::records::View::read(&t).expect("readable");
+                }
+            }
+            panic!("no records came");
+        }
+
+        fn a_match(&mut self, i: usize, n: u32) -> server::records::Match {
+            let now = self.pilots[i].clock.wrapping_add(self.now);
+            self.pilots[i].session.ask_records(Some(n), now);
+            for _ in 0..200 {
+                self.tick(&[]);
+                if let Some((Some(_), t)) = self.pilots[i].session.records.pop() {
+                    return server::records::Match::read(&t).expect("readable");
+                }
+            }
+            panic!("no match came");
+        }
+    }
+
+    use server::records::{Number, Record, View};
+
+    fn of<'a>(v: &'a View, name: &str) -> &'a Record<String> {
+        let p = v.pilots.iter().find(|p| p.name == name);
+        p.unwrap_or_else(|| panic!("{name} has a record"))
+            .all
+            .values()
+            .next()
+            .unwrap()
+    }
+
+    /// Ann shoots Bob, fights a bot, takes flags and wins a game, over a
+    /// bad connection: all of it stands in the book, bots apart.
+    #[test]
+    fn what_everybody_does_is_recorded() {
+        let mut l = Lan::new(8, 5, 4);
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        let (x, y) = l.open();
+        l.put(a, x, y + 12);
+        l.put(b, x, y);
+        l.run(100, &[]);
+        l.pilots[a].game.player_mut().ship.rotation = 0;
+        while !l.pilots[b].game.player().is_dead() {
+            l.tick(&[FIRE]);
+            assert!(l.now < 3_000, "Bob never dies");
+        }
+        l.run(100, &[]);
+        let v = l.records(b);
+        let (ann, bob) = (of(&v, "Ann"), of(&v, "Bob"));
+        let n = |r: &Record<String>, n| r.stats.get(n);
+        assert_eq!(
+            (n(ann, Number::KillsPeople), n(ann, Number::KillsBots)),
+            (1, 0)
+        );
+        assert_eq!(
+            (n(bob, Number::DeathsPeople), n(bob, Number::DeathsBots)),
+            (1, 0)
+        );
+        assert_eq!(n(ann, Number::WithBullet), 1);
+        assert_eq!(n(ann, Number::KillsShip1), 1);
+        assert_eq!(ann.beaten, [("Bob".to_owned(), 1)].into());
+        assert!(n(ann, Number::HitsBullet) >= 2);
+        assert!(n(ann, Number::ShotsBullet) >= n(ann, Number::HitsBullet) / 3);
+        assert!(n(ann, Number::Given) > 0);
+        assert_eq!(n(ann, Number::Given), n(bob, Number::Taken));
+        assert!(n(ann, Number::Played) > 100 && n(ann, Number::Watched) == 0);
+
+        // A bot, each way; and a teammate by mistake.
+        let me = l.id(a);
+        let host = |l: &Lan, f: &mut dyn FnMut(&mut sim::world::World)| {
+            l.host.0.borrow_mut().game.world.outside(|w| f(w));
+        };
+        let freq = l.pilots[a].game.player().frequency;
+        let mut bot = 0;
+        host(&l, &mut |w| bot = w.add_player(ShipKind::Javelin, 1 - freq));
+        l.run(100, &[]);
+        host(&l, &mut |w| w.kill(bot as usize, me));
+        l.run(700, &[]);
+        let here = l.pilots[a].session.here(bot).unwrap();
+        let g = &mut l.pilots[a].game;
+        let my = g.me as usize;
+        g.world.outside(|w| w.kill(my, here));
+        l.run(100, &[]);
+        // Flags, and the game won by her team.
+        host(&l, &mut |w| {
+            w.events.push(Event::FlagTaken {
+                player: me,
+                flag: 0,
+            });
+            w.events.push(Event::FlagGameWon {
+                frequency: freq,
+                points: 500,
+            });
+        });
+        l.run(20, &[]);
+        let v = l.records(a);
+        let (ann, bob) = (of(&v, "Ann"), of(&v, "Bob"));
+        assert_eq!(
+            (n(ann, Number::KillsPeople), n(ann, Number::KillsBots)),
+            (1, 1)
+        );
+        assert_eq!(
+            (n(ann, Number::DeathsPeople), n(ann, Number::DeathsBots)),
+            (0, 1)
+        );
+        assert_eq!(n(ann, Number::Streak), 2);
+        assert_eq!(
+            (n(ann, Number::GamesWon), n(bob, Number::GamesLost)),
+            (1, 1)
+        );
+        assert_eq!(n(ann, Number::FlagsTaken), 1);
+        assert!(
+            !v.pilots.iter().any(|p| p.name.starts_with("Player")),
+            "no bots"
+        );
+
+        // The flag game stands there as a match, the bot in its table.
+        assert_eq!(v.matches.len(), 1, "{:?}", v.matches);
+        let m = l.a_match(b, v.matches[0].number);
+        assert_eq!(m.head.kind, "Flag game");
+        assert_eq!(m.head.result, format!("Freq {freq} won 500 points"));
+        assert_eq!((m.head.people, m.head.version.as_str()), (2, "test"));
+        assert_eq!(m.entrants.iter().filter(|e| e.bot).count(), 1);
+        assert!(
+            m.entrants.iter().all(|e| e.key.is_none()),
+            "no keys are told"
+        );
+
+        // The season ends; all time goes on. Then the beacon ends.
+        l.book.reset();
+        l.run(200, &[]);
+        let v = l.records(a);
+        let p = v.pilots.iter().find(|p| p.name == "Ann").unwrap();
+        let kills = |r: &std::collections::BTreeMap<usize, Record<String>>| {
+            r.values().map(|r| n(r, Number::KillsBots)).sum::<u64>()
+        };
+        assert_eq!((kills(&p.season), kills(&p.all)), (0, 1));
+        l.run(6100, &[]);
+        l.room.shut_down("bye");
+        let last = l.book.view().matches[0].clone();
+        assert_eq!(
+            (last.kind.as_str(), last.result.as_str()),
+            ("Flag game", "not finished")
+        );
+        assert_eq!(last.season, 1);
     }
 
     const FIRE: Input = Input {
@@ -1548,6 +1789,7 @@ mod tests {
                     let g = &mut l.pilots[i].game;
                     g.world.sent.push(Done::Hurt {
                         by: ann,
+                        weapon: sim::weapon::Class::Bomb,
                         amount: 300,
                     });
                     hurt += 300;
@@ -1566,6 +1808,20 @@ mod tests {
         }
         // Won: five to nothing, the stats the same everywhere.
         l.run(slow, &[]);
+        let v = l.records(1);
+        let n = |name: &str, n| of(&v, name).stats.get(n);
+        assert_eq!(
+            (n("Ann", Number::MatchesWon), n("Di", Number::MatchesLost)),
+            (1, 1)
+        );
+        assert_eq!((n("Cy", Number::DuelsWon), n("Cy", Number::Tags)), (5, 3));
+        assert_eq!(n("Ann", Number::KillsPeople), 4);
+        assert_eq!(n("Ann", Number::HitsBomb), 4);
+        let m = l.a_match(0, v.matches[0].number);
+        assert_eq!(m.head.kind, "Base Duel");
+        assert_eq!(m.head.result, "Freq 0 won 5 - 0");
+        assert_eq!((v.matches.len(), m.entrants.len()), (1, 4));
+        assert_eq!(m.entrants[0].name, "Ann");
         let host = l.host.0.borrow();
         let r = host.game.mode.stats().unwrap();
         let table = r.last_match.clone().expect("a match's stats");

@@ -14,7 +14,7 @@ use crate::flaggame::FlagState;
 use crate::map::Brick;
 use crate::settings::ShipKind;
 use crate::ship::ENERGY_UNITS;
-use crate::weapon::{BombWeapon, WeaponKind, Weapons};
+use crate::weapon::{BombWeapon, Class, WeaponKind, Weapons};
 use crate::world::{Event, World};
 use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
@@ -103,6 +103,7 @@ pub enum Sent {
     /// Member: `by`'s weapon did `amount` energy points of damage to us.
     Hurt {
         by: u16,
+        weapon: Class,
         amount: u32,
     },
     /// Host: brick tiles laid.
@@ -358,10 +359,10 @@ impl World {
 
     /// A hit of `damage` energy units on a ship flown here, for the
     /// host's stats.
-    pub(crate) fn tell_hurt(&mut self, player: u16, by: u16, damage: i64) {
+    pub(crate) fn tell_hurt(&mut self, player: u16, by: u16, weapon: Class, damage: i64) {
         if self.role == Role::Member && self.players[player as usize].remote.is_none() {
             let amount = (damage / ENERGY_UNITS as i64) as u32;
-            self.sent.push(Sent::Hurt { by, amount });
+            self.sent.push(Sent::Hurt { by, weapon, amount });
         }
     }
 

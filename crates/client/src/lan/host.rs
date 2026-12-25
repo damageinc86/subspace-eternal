@@ -7,6 +7,7 @@
 //! tells the difference.
 
 use super::orders;
+use super::recorder::Recorder;
 use super::wire::{self, Teller};
 use crate::game::Game;
 use bots::brain::Reply;
@@ -19,6 +20,7 @@ use server::arena::{Arena, Out, To};
 use sim::flaggame::FlagState;
 use sim::player::Score;
 use sim::remote::Sent;
+use sim::weapon::Class;
 use sim::UNITS_PER_PIXEL;
 
 struct Person {
@@ -68,11 +70,13 @@ pub struct Host {
     /// His last order.
     order: u32,
     log: Vec<String>,
+    recorder: Recorder,
 }
 
 impl Host {
     /// A game made for it ([`super::zone::Zone::host`]).
-    pub fn new(game: Game) -> Host {
+    /// `version`: the zone's, for the records.
+    pub fn new(game: Game, version: &str) -> Host {
         Host {
             wait: wire::position_wait(&game.cfg),
             now: 0,
@@ -90,6 +94,7 @@ impl Host {
             lineup: None,
             order: 0,
             log: Vec::new(),
+            recorder: Recorder::new(version),
         }
     }
 
@@ -485,6 +490,7 @@ impl Arena for Host {
             .resize(self.game.world.players.len(), Score::default());
         self.rides[id as usize] = None;
         self.scores[id as usize] = Score::default();
+        self.recorder.enter(id, name);
         if host {
             self.game.bots.owner = name.to_owned();
             // He hasn't seen the bots yet, and counts his orders anew.
@@ -504,6 +510,7 @@ impl Arena for Host {
     }
 
     fn leave(&mut self, id: u16) {
+        self.recorder.leave(id);
         self.people.retain(|p| p.id != id);
         self.game.names.retain(|n| n.0 != id);
         self.game.world.outside(|w| w.remove_player(id));
@@ -522,6 +529,18 @@ impl Arena for Host {
         if let Some(p) = self.game.world.players.get_mut(id as usize) {
             p.set_score(wire::sim_score(&score));
         }
+    }
+
+    fn known(&mut self, id: u16, key: Option<net::player::Id>) {
+        self.recorder.known(id, key);
+    }
+
+    fn take_news(&mut self) -> server::arena::News {
+        self.recorder.take()
+    }
+
+    fn end(&mut self) {
+        self.recorder.end();
     }
 
     fn reset_scores(&mut self) {
@@ -705,15 +724,25 @@ impl Arena for Host {
                 self.lineup = None;
             }
             ToServer::Hurt(list) => {
-                for &(by, amount) in list.iter().take(64) {
+                let duel = self.game.mode.stats().is_some();
+                for h in list.iter().take(64) {
+                    let by = h.by;
+                    let weapon = Class::ALL.get(h.weapon as usize).copied();
                     let real = (w.players.get(by as usize)).is_some_and(|p| !p.left);
-                    if real {
+                    let (Some(weapon), true) = (weapon, real) else {
+                        continue;
+                    };
+                    let amount = h.amount.min(100_000);
+                    (self.recorder).hurt(id, by, weapon, h.hits.min(200).into(), amount.into());
+                    // Base Duel's own stats read it from the arena.
+                    if duel {
                         w.outside(|w| {
                             w.events.push(sim::world::Event::Damaged {
                                 player: id,
                                 bomb: false,
-                                amount: amount.min(100_000),
+                                amount,
                                 by,
+                                weapon,
                             })
                         });
                     }
@@ -729,6 +758,7 @@ impl Arena for Host {
             ToServer::Hello { .. }
             | ToServer::Look { .. }
             | ToServer::Ask { .. }
+            | ToServer::Records(_)
             | ToServer::SyncAsk(_) => {}
         }
         true
@@ -738,6 +768,7 @@ impl Arena for Host {
         self.now = now;
         let people: Vec<u16> = self.people.iter().map(|p| p.id).collect();
         self.game.host_tick(&people);
+        self.recorder.tick(&self.game, &self.game.mode_out);
         self.tell_bots();
         self.tell_sent(now);
         self.tell_rides();

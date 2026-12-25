@@ -53,6 +53,8 @@ pub enum HangarEvent {
     OpenShipsetSelector,
     OpenGraphicsPackSelector,
     OpenSoundPackSelector,
+    /// Data Terminal > Pilot records.
+    OpenRecords,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
     /// Zones > Add Zone.
@@ -649,6 +651,10 @@ impl Hangar {
                 PanelResult::OpenSoundPackSelector => {
                     self.panel = None;
                     Some(HangarEvent::OpenSoundPackSelector)
+                }
+                PanelResult::OpenRecords => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenRecords)
                 }
                 PanelResult::OpenZoneCrateBuilder => {
                     self.panel = None;

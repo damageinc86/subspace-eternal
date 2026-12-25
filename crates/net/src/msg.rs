@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -181,6 +181,17 @@ pub struct Match {
     pub ticks: u32,
 }
 
+/// Hits of one player's weapon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hurt {
+    pub by: u16,
+    /// Index in `sim::weapon::Class::ALL`.
+    pub weapon: u8,
+    pub hits: u16,
+    /// Energy points.
+    pub amount: u32,
+}
+
 /// A player's Base Duel numbers (`modes::stats::Line`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatLine {
@@ -328,8 +339,10 @@ pub enum ToServer {
     DropRider(u16),
     /// `?scorereset`.
     ScoreReset,
-    /// Damage our ship took: from whom, and how many energy points.
-    Hurt(Vec<(u16, u32)>),
+    /// Damage our ship took since the last time.
+    Hurt(Vec<Hurt>),
+    /// Show me the zone's records: all of them, or match number `n`.
+    Records(Option<u32>),
     /// From the host: how he wants the bots. `order` counts these.
     Bots {
         order: u32,
@@ -353,6 +366,13 @@ pub enum ToClient {
     Piece {
         file: u16,
         at: u32,
+        data: Vec<u8>,
+    },
+    /// A part of the records asked for (`of`: match number), as text
+    /// (`server::records`); `last`: the end of it.
+    Records {
+        of: Option<u32>,
+        last: bool,
         data: Vec<u8>,
     },
     /// How many are in each arena.
@@ -912,7 +932,13 @@ impl ToServer {
             ToServer::DropRider(id) => W::new(11).u16(*id),
             ToServer::ScoreReset => W::new(12),
             ToServer::Bots { order, bots } => W::new(13).u32(*order).bots(bots),
-            ToServer::Hurt(h) => W::new(14).list(h, |w, h| w.u16(h.0).u32(h.1)),
+            ToServer::Hurt(h) => {
+                W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
+            }
+            ToServer::Records(n) => {
+                let w = W::new(16).u8(u8::from(n.is_some()));
+                n.iter().fold(w, |w, n| w.u32(*n))
+            }
         }
         .0
     }
@@ -974,7 +1000,15 @@ impl ToServer {
                 order: r.u32()?,
                 bots: r.bots()?,
             },
-            14 => ToServer::Hurt(r.list(|r| Some((r.u16()?, r.u32()?)))?),
+            14 => ToServer::Hurt(r.list(|r| {
+                Some(Hurt {
+                    by: r.u16()?,
+                    weapon: r.u8()?,
+                    hits: r.u16()?,
+                    amount: r.u32()?,
+                })
+            })?),
+            16 => ToServer::Records(if r.flag()? { Some(r.u32()?) } else { None }),
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -1009,6 +1043,11 @@ impl ToClient {
                 w
             }),
             ToClient::Piece { file, at, data } => W::new(26).u16(*file).u32(*at).bytes(data),
+            ToClient::Records { of, last, data } => {
+                let w = W::new(28).u8(u8::from(of.is_some()));
+                let w = of.iter().fold(w, |w, n| w.u32(*n));
+                w.u8(u8::from(*last)).bytes(data)
+            }
             ToClient::Arenas(n) => W::new(27).list(n, |w, n| w.u16(*n)),
             ToClient::Welcome {
                 id,
@@ -1124,6 +1163,11 @@ impl ToClient {
             26 => ToClient::Piece {
                 file: r.u16()?,
                 at: r.u32()?,
+                data: r.bytes(PIECE)?,
+            },
+            28 => ToClient::Records {
+                of: if r.flag()? { Some(r.u32()?) } else { None },
+                last: r.flag()?,
                 data: r.bytes(PIECE)?,
             },
             27 => ToClient::Arenas(r.list(R::u16)?),
@@ -1358,7 +1402,14 @@ mod tests {
                 file: 3,
                 at: 65_536,
             },
-            ToServer::Hurt(vec![(1, 250), (9, 1)]),
+            ToServer::Hurt(vec![Hurt {
+                by: 9,
+                weapon: 2,
+                hits: 3,
+                amount: 700,
+            }]),
+            ToServer::Records(None),
+            ToServer::Records(Some(12)),
             ToServer::Position(position()),
             ToServer::Flying(flying()),
             ToServer::Chat {
@@ -1425,6 +1476,16 @@ mod tests {
                 data: vec![1, 2, 3],
             },
             ToClient::Arenas(vec![4, 0]),
+            ToClient::Records {
+                of: Some(3),
+                last: true,
+                data: vec![1, 2],
+            },
+            ToClient::Records {
+                of: None,
+                last: false,
+                data: Vec::new(),
+            },
             ToClient::Match(Match {
                 phase: 3,
                 score: [2, 1],

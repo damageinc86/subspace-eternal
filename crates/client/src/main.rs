@@ -41,6 +41,7 @@ mod mode_editor;
 mod options;
 mod radar;
 mod raptor_sheet;
+mod records_window;
 mod settings_panel;
 mod settings_screen;
 mod ship_editor;
@@ -638,6 +639,11 @@ async fn main() {
     // The "Game mode details" button and window, and the game mode's
     // countdown number (shown until the time given).
     let mut details = mode_details::ModeDetails::default();
+    let mut records = records_window::RecordsWindow::default();
+    // In the hangar: the zones listed, and the one looked at.
+    let mut record_books: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut record_book: Option<std::path::PathBuf> = None;
+    let mut records_asked = 0.0;
     // Base Duel's "Stats for last round" (SSR_STATS_OPEN=1 opens it,
     // =match on the This match tab; screenshots).
     let stats_open = std::env::var("SSR_STATS_OPEN").ok();
@@ -666,12 +672,16 @@ async fn main() {
 
     // LAN play: deployed beacons, Local VS., and the beacon we're in.
     let mut lan = lan::Lan::new(&bot_files::program_dir());
-    // Developer option SSR_LAN=deploy|beacons|shutdown|local|<dialog>, with
+    // Developer option SSR_LAN=deploy|beacons|shutdown|local|records|<dialog>, with
     // SSR_LAN_NAME, SSR_LAN_DEPLOY=<zone key> and SSR_LAN_JOIN=<address>
     // (screenshots, and two games on one computer).
     let mut lan_next = lan.dev_start(kind);
     if let (Screen::Hangar(h), Ok(v)) = (&mut screen, std::env::var("SSR_LAN")) {
         h.panel = hangar::panels::Panel::dev(&v);
+        if v == "records" {
+            record_books = lan.record_books();
+            records.open_hangar(record_books.iter().map(|b| b.1.clone()).collect());
+        }
     }
     let mut asked_to_keep_window = false;
     // The beacon's answer, kept until the join screen is done.
@@ -851,10 +861,77 @@ async fn main() {
             freeze_log::event("quit, with LAN beacons running");
             break;
         }
+        // The records window in the hangar has the keys and the mouse.
+        if records.open && records.hangar != matches!(screen, Screen::Hangar(_)) {
+            records.open = false;
+        }
+        let records_had_keys = records.open && records.hangar;
+        if records_had_keys {
+            use options::Key::Code;
+            let key = |k| keyboard.pressed(Code(k));
+            let mut ask = None;
+            if is_mouse_button_pressed(MouseButton::Left) {
+                ask = records.click(view::ui_w(), view::ui_mouse()).1;
+            }
+            for (k, by) in [
+                (KeyCode::Up, -1),
+                (KeyCode::Down, 1),
+                (KeyCode::PageUp, -20),
+                (KeyCode::PageDown, 20),
+            ] {
+                if key(k) {
+                    records.scroll(by);
+                }
+            }
+            if key(KeyCode::Escape) {
+                records.back();
+            }
+            match ask {
+                Some(records_window::Ask::Zone(i)) => {
+                    record_book = record_books.get(i).map(|b| b.0.clone());
+                    records.show(record_book.as_ref().and_then(|p| lan.records(p)));
+                }
+                Some(records_window::Ask::Match(n)) => {
+                    let m = record_book.as_ref().and_then(|p| lan.record_match(p, n));
+                    records.show_match(n, m);
+                }
+                None => {}
+            }
+        }
+        // In a beacon the host's computer tells them, anew now and then.
+        if records.open && !records.hangar {
+            let now = lan.now();
+            match &mut lan.session {
+                Some(s) => {
+                    if let Some(n) = records.wants_match() {
+                        s.ask_records(Some(n), now);
+                    } else if get_time() - records_asked > 5.0 || records.waits() {
+                        records_asked = get_time();
+                        s.ask_records(None, now);
+                    }
+                    for (of, text) in std::mem::take(&mut s.records) {
+                        match of {
+                            None => records.show(server::records::View::read(&text)),
+                            Some(n) => {
+                                records.show_match(n, server::records::Match::read(&text));
+                            }
+                        }
+                    }
+                }
+                None => records.open = false,
+            }
+        }
+        if records.open {
+            let wheel = mouse_wheel().1;
+            if wheel != 0.0 && records.under(view::ui_w(), view::ui_mouse()) {
+                records.scroll(if wheel < 0.0 { 3 } else { -3 });
+            }
+        }
         let settings_was_open = settings.open
             || add_zone_was_open
             || lan_dialog_was_open
             || banner_was_open
+            || records_had_keys
             || shipset.open
             || graphics_pack.open
             || sound_pack.open;
@@ -1041,10 +1118,8 @@ async fn main() {
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             if is_mouse_button_pressed(MouseButton::Left) {
-                let used = game
-                    .mode
-                    .stats()
-                    .is_some_and(|r| stats_window.click(view::ui_mouse(), r));
+                let used = game.lan && records.click(view::ui_w(), view::ui_mouse()).0
+                    || (game.mode.stats()).is_some_and(|r| stats_window.click(view::ui_mouse(), r));
                 if !used {
                     details.click(view::ui_mouse());
                 }
@@ -1058,6 +1133,7 @@ async fn main() {
             if actions.pressed(A::Menu) {
                 details.open = false;
                 stats_window.open = false;
+                records.open = false;
             }
         }
         if dev.autopilot {
@@ -1277,6 +1353,12 @@ async fn main() {
                             menu.state.zones = zone_entries(&zones);
                             menu.state.zone_line = menu.state.zone_line.min(zones.len());
                         }
+                        Some(hangar::HangarEvent::OpenRecords) => {
+                            freeze_log::event("Pilot records opened");
+                            record_books = lan.record_books();
+                            let lines = record_books.iter().map(|b| b.1.clone()).collect();
+                            records.open_hangar(lines);
+                        }
                         Some(hangar::HangarEvent::OpenZoneCrateBuilder) => {
                             freeze_log::event("Storage Depot Zone crate builder opened");
                             add_zone =
@@ -1361,6 +1443,7 @@ async fn main() {
                     if let Some(z) = &mut add_zone {
                         z.draw(&menu.font);
                     }
+                    records.draw(&menu.font, false);
                     if let Some(d) = &lan.dialog {
                         d.draw(&menu.font);
                     }
@@ -1742,7 +1825,7 @@ async fn main() {
                 matches!(screen, Screen::Playing),
                 settings_was_open || settings.open,
                 menu.selectable(),
-                stats_window.open || details.open,
+                stats_window.open || details.open || records.open,
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
@@ -1985,6 +2068,10 @@ async fn main() {
             }
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
+            if effect == commands::Effect::Records {
+                records.open_here();
+                continue;
+            }
             apply_command(
                 effect,
                 &command,
@@ -2373,6 +2460,7 @@ async fn main() {
             Some(r) => stats_window.draw(r, &menu.font),
             None => stats_window.open = false,
         }
+        records.draw(&menu.font, game.lan);
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(
@@ -3205,7 +3293,7 @@ fn apply_command(
     use commands::Effect as E;
     let say = |chat: &mut chat::Chat, t: &str| chat.add(chat::Kind::Arena, "", t);
     match effect {
-        E::None | E::MusicVolume(_) => {}
+        E::None | E::Records | E::MusicVolume(_) => {}
         E::Test => test_command(game, chat, sounds, command),
         E::ChatLines(n) => {
             options.chat_lines = n as u32;
