@@ -132,8 +132,7 @@ in `CLAUDE.md`.
   mode's description starts empty. *Recheck.*
 - **F12.** Renaming a mode while a zone crate can't be written leaves the
   rename half done. *Recheck.*
-- **F13.** Behind the scenes, from the arena builder review: no size limit
-  when unpacking a pack, pictures remembered by name only, warp warnings
+- **F13.** Behind the scenes, from the arena builder review: pictures remembered by name only, warp warnings
   not logged, slow folder scans, line endings changed on rename. *Recheck.*
 
 **Bots**
@@ -156,9 +155,6 @@ in `CLAUDE.md`.
 - **F20.** About one in four or five job changes of a Warzone bot comes
   within a second of the last. (2026-12-23)
 
-- **F21.** Picture names in game mode files aren't checked for `../` (from
-  #18's review). Matters once files come from other players' computers.
-  *Recheck.*
 - **F22.** Switching map or mode in the graphics editor drops unsaved
   picture choices without asking (from #18's review). *Recheck.*
 
@@ -205,7 +201,13 @@ that it still happens before fixing it.
   use `?set` and the other admin commands yet, nor save his bots with the zone
   (Ctrl+S). Bots themselves: built 2026-12-24.
 
+- **L18.** When a host takes something out of his zone, the file you once got for
+  it stays in your folders. Nothing removes it. (2026-12-24)
+
 ## Settled
+
+- **F21, and F13's size limit** (2026-12-24): done with LAN downloads. Picture names
+  may only point into their folder; a pack or crate may unpack to 256 MB at most.
 
 - **Q23-Q25. Bombs, explosions and your portal on the radar** (2026-12-24): yes to
   all three. Built; `docs/DESIGN.md`, "Weapons on the radar".

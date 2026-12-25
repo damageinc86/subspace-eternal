@@ -1,8 +1,8 @@
 # Hand-off: LAN play
 
-> **Update 2026-12-24.** The brainstorm is done; stages 1 and 2 are
-> built, with flags, modes and bots (stage 4) for the built-in zones. Next is
-> stage 3 (own crates). Read
+> **Update 2026-12-24.** The brainstorm is done; stages 1 to 4 are
+> built: also the player's own zones. Next is stage 5 (lag limits, bad
+> connections). Read
 > `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved; its
 > "order of building" is the road map) and the end of `docs/PROGRESS.md`
 > before the rest of this file, whose LAN questions are answered there.

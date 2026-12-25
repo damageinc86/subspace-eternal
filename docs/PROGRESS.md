@@ -1835,3 +1835,18 @@ real copies, ten bots came in on both screens (SVS takes six a team).
 Developer option: `SSR_LAN_JOIN` with `SSR_LAN_DEPLOY` joins as the host.
 
 Next: stage 3 (own crates and the exact copy of the host's files).
+
+## 2026-12-24 — LAN play, stage 3: the player's own zones
+
+After long tests on two computers ("working perfectly") the owner asked for this.
+Plan: `docs/superpowers/plans/2026-12-24-lan-stage3-own-crates.md`; what it does:
+`docs/DESIGN.md`, "The player's own zones over LAN". Protocol 5. This also finishes
+stage 4 (Base Duel, several arenas with `?go`, extended graphics).
+
+Tests compare the joiner's folders with the host's file by file, go through each row
+of the design's table, give the player something else under every single name, break
+off and damage downloads, and play a whole Base Duel match over a bad connection.
+Two real copies did the same with a zone of three arenas.
+
+Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 5 (lag limits, bad
+connections, several beacons) with L16 and L17.

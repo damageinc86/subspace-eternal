@@ -2685,3 +2685,35 @@ Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
   Zones or was ever used. **Every arena keeps running** until the beacon is
   shut down, also when empty.
 - **Too much lag moves a player to spectator**, as in the original.
+
+### The player's own zones over LAN (2026-12-24)
+
+Follows the approved design (`docs/superpowers/specs/2026-12-23-lan-play-design.md`).
+
+- **Any crate can be deployed**: those in Storage Depot are listed first, then the
+  built-in zones. Every arena of it runs all the time, each on a thread of its own.
+- **Joining downloads the zone**: the crate, and for each arena its pack, settings,
+  map, mode, picture pack and extended pictures, at the same places as on the host's
+  computer. Files the player has already aren't sent. The crate waits in Storage
+  Depot. The chat says how many files came and which went beside one of his own.
+- **Keep both**: a folder (`conf\pub (Dave)`), or for crates and modes the file. An
+  arena pack gets the name too, inside and out, because the game tells packs apart
+  by name; so do modes. Whatever named the renamed thing names the new one.
+- `lan-downloads\` remembers what each download wrote. Only a file that is still
+  exactly as a download from *the same host* wrote it is ever replaced.
+- **Everybody plays the host's own bytes**, never the placed copies.
+- **Packs say where they came from below the game folder** (`conf/pub/pub.conf`).
+  They used to hold the whole Windows path. Older ones are still read.
+- **`?go`, the Arenas list and region arena warps** work in a beacon; the list
+  counts who is where, bots included. A name is used once in a whole zone.
+- **Base Duel**: the host's computer runs the match; clock, score, pictures and
+  stats are told. When it warps somebody, he counts as there at once, and his older
+  positions no longer count (`Position::warps`). Otherwise the round would end the
+  moment it starts, with everybody seemingly still in the middle. Each computer
+  reports damage taken for the stats.
+- **Limits**: 64 MB a file, 256 MB and 2,000 files a zone. Only a zone's own folders
+  and kinds of file are taken. `.bmp` is allowed in picture packs beside `.png`.
+- Not over LAN yet: L16 and L17 in the leftovers, and lag limits (stage 5).
+
+Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` in
+`client`; `server::door` (files, the way in), `server::Beacon` (threads).

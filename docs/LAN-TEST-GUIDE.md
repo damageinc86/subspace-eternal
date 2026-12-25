@@ -1,66 +1,59 @@
-# LAN test 2: the whole game
+# LAN test 3: your own zones
 
 For the owner: about twenty minutes, two Windows computers on one network.
 
-**New in this build:** everything that happens in SVS and Trench Wars when you
-play alone now happens between computers: hits and deaths, greens, doors,
-bricks, mines, riding on teammates, flags, the Trench Wars rounds, and bots,
-also the host's own bot sets. **Not yet:** your own crates, Base Duel, several
-arenas, Arena settings, and moving players with too much lag to spectator.
+**New in this build:** you can deploy your own zone crates. Whoever joins gets
+your folders and files, exactly as you have them, and can open them in the
+builders. Base Duel, zones with several arenas and your extended graphics work
+between computers. **Not yet:** Arena settings and `?set` in a beacon, and
+moving players with too much lag to spectator.
 
 ## Get ready
 
 1. Download the zip and unpack it on **both** computers. Use the same download
-   for both: different versions refuse each other, last test's too.
+   for both: different versions refuse each other.
+2. On the host, bring your own things into the new folder. From your old game
+   folder copy these folders, as far as you have them: `arenas`, `conf`,
+   `crates`, `extended graphics`, `library`, `maps`.
+   Leave the second computer's folder as it is, empty of zones.
 
-## Get in
+## Deploy your zone
 
-2. On the first computer (the host): **Deployment**, **Deploy LAN beacon**,
-   then **SVS**.
-3. If Windows asks about the network again (the game has a new file name),
-   press **Allow access** (Windows 11: **Allow**), with both boxes ticked if
-   it shows any.
-4. Press Esc, click **Local VS.**, then the **SVS** line.
-5. On the second computer: **Local VS.**, then the **SVS** line.
+3. On the host: **Deployment**, **Deploy LAN beacon**. Your crates are at the
+   top of the list. Click one, best one with a Base Duel arena.
+4. Press Esc, click **Local VS.**, and enter it yourself.
+5. On the second computer: **Local VS.**, then the zone's line. You see
+   "Downloading zone" for a moment, or not at all when it is quick.
 
-## Try this in SVS
+## Check the files
 
-You are on different teams.
+6. The chat on the second computer says how many files came.
+7. Look into the game folder on the second computer. It should have the same
+   `arenas`, `conf`, `crates`, `extended graphics`, `library` and `maps` as the
+   host, for this zone.
+8. On the second computer go to the hangar and open the arena in the **Arena
+   builder**, and look at its settings and game mode. The zone is in **Storage
+   Depot**, not on Local Zones.
 
-- Shoot each other: bullets, bombs, mines, repels, bursts. Does a hit you see
-  on your own ship feel fair? Does a kill show on both screens?
-- Watch the roster: a kill gives the killer the other's bounty in points, the
-  same on both screens.
-- After a death: does the ship blow up, go away, and come back on the other
-  screen?
-- Take a green the other one sees. It should go away on both screens.
-- Watch the doors together: open and closed at the same moment?
-- Riding: type `=0` on both computers to be on one team. Collect greens until
-  your bounty is 12, wait for full energy, choose the other player on the
-  roster with Page Up / Page Down, and press **F7**. F7 again lets go.
-- Press the spectate key and watch the other one play.
+## Play it
 
-## Then Trench Wars
+9. In a Base Duel arena: one player on freq 0, one on freq 1 (`=0`, `=1`), then
+   type `.startbd` on either computer. Countdown, base number, score and clock
+   should be the same on both. Win a round by touching the other's warp-in
+   tile, and one by a kill. After the match compare the stats window.
+10. With several arenas: open **Arenas** in the menu, or type `?go` and an
+    arena's name. The list shows how many are in each.
+11. Bring in your bots: **Options**, **Zone Admin**, as in the last test.
 
-6. On the host: Esc to the hangar, **Deployment**, **Deploy LAN beacon**,
-   **Trench Wars**. Both of you enter it through **Local VS.**
-7. After 40 seconds the first round starts and sends everybody to the start.
-   The clock at the top, the arrows beside it and "Round started!" should be
-   the same on both computers.
-8. Fly into the flag room and take the flag for your team.
-9. Say `!help` to a bot in a private message.
-10. If you can, let the second computer leave and come back in the middle of a
-    round. The clock, flags and scores should be right at once.
-11. Type `?lag` on both computers and note what it says.
+## Your own files stay yours
 
-## Bots, as the host
-
-12. In a beacon you deployed: Esc, **Options**, then **Zone Admin** at
-    the bottom of the list. Under **Bot settings** choose a kind of bot, for
-    example **Zero bot solo**.
-13. Choose a set with `<` and `>`, click **[Load]**, then **[Deploy]**. The bots
-    should come in on both screens. Try **[Recall]**, and renaming a bot.
-14. SVS takes six players and bots on a team; more wait until there is room.
+12. On the second computer, change something in one of the files that came, for
+    example a setting in the zone's `.conf`, and save it.
+13. On the host, shut the beacon down, change the same file differently, save it,
+    and deploy the zone again.
+14. Join again from the second computer. Its own file must be as you left it. The
+    host's new one is beside it, in a folder with the host's name, such as
+    `conf\pub (Dave)`. The chat says so.
 
 ## If the second computer can't get in
 

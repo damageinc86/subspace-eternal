@@ -227,7 +227,8 @@ fn read_pack_folder(dir: &Path) -> Result<PackFiles, String> {
     let mut files = BTreeMap::new();
     for name in pack.pictures() {
         // A missing picture is skipped when drawing (with a notice then).
-        if let Ok(b) = std::fs::read(dir.join(name)) {
+        let inside = !name.contains(['/', '\\', ':']) && name != "..";
+        if let Some(b) = inside.then(|| std::fs::read(dir.join(name)).ok()).flatten() {
             files.insert(name.to_owned(), b);
         }
     }
