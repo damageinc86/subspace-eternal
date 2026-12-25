@@ -1962,4 +1962,8 @@ exactly the same (matches, marks, confirmed kills); otherwise it stays.
 
 Tested: 40 busy games on a bad connection and longer ones, in two zones; two real copies.
 
-Next: the owner's test.
+The owner tried it (2026-12-25): "that worked great". The branch goes into `main` by a
+pull request that he squashes and merges himself.
+
+Next, when he says so: the rest of stage 5 of LAN play (bad connections, several
+beacons), or something from the leftovers.
