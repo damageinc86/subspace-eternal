@@ -1944,3 +1944,15 @@ honest host.
 
 Next: the owner's test. Then, when he says so, stage 5 of LAN play (bad connections,
 several beacons), or L23.
+
+## 2026-12-25 — LAN records shrink to their results
+
+The owner: details are fine while playing, but a player's copy should come down to the
+results when he leaves, and the host's record when the beacon closes; every match keeps
+its final table. Built as signed totals (`server/src/chain/sum.rs`); what it does:
+`docs/DESIGN.md`, "Details only while playing, results afterwards". Protocol 11. Records
+of the builds before go on, and shrink too.
+
+@@REVIEW3@@
+
+Next: the owner's test.

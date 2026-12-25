@@ -23,6 +23,7 @@ pub struct Going {
     pub seconds: u32,
     /// It began after this entry.
     pub begin: u32,
+    pub alone: bool,
     pub sums: BTreeMap<u32, Stats>,
 }
 
@@ -32,6 +33,9 @@ pub struct Won {
     pub begin: u32,
     pub end: u32,
     pub odd: bool,
+    /// Of these pages of it, some can't be confirmed by all: nobody but the
+    /// host was there, or somebody without a record.
+    pub alone: bool,
     pub game: Match,
 }
 
@@ -61,6 +65,8 @@ pub struct Sum {
     pub did: BTreeMap<u32, Record<u32>>,
     pub old: BTreeMap<u32, Record<u32>>,
     pub scores: BTreeMap<u32, Score>,
+    /// Kills on people and on bots while nobody but the host was there.
+    pub unseen: BTreeMap<u32, (u64, u64)>,
     /// Signatures under what is left out, or before it, each with the
     /// fingerprint it is under.
     pub sigs: Vec<(Sig, Hash)>,
@@ -74,6 +80,9 @@ pub fn print(h: &Hash) -> Print {
     p.copy_from_slice(&h[..8]);
     p
 }
+
+/// Totals tried one by one, if not all can go.
+const MOST_TRIES: usize = 40;
 
 fn unhex(t: &str) -> Option<Vec<u8>> {
     let good = t.len().is_multiple_of(2) && t.is_ascii();
@@ -115,6 +124,9 @@ impl Sum {
         for (n, s) in &self.scores {
             t += &score_line(*n, s);
         }
+        for (n, (people, bots)) in &self.unseen {
+            t += &format!("unseen\t{n}\t{people}\t{bots}\n");
+        }
         for (s, hash) in &self.sigs {
             let (sig, hash) = (hex(&s.sig), hex(hash));
             t += &format!("agreed\t{}\t{}\t{}\t{sig}\t{hash}\n", s.page, s.who, s.from);
@@ -124,13 +136,16 @@ impl Sum {
         }
         if let Some(g) = &self.going {
             let kind = plain(&g.kind);
-            t += &format!("going\t{kind}\t{}\t{}\t{}\n", g.start, g.seconds, g.begin);
+            let alone = u8::from(g.alone);
+            let (start, seconds) = (g.start, g.seconds);
+            t += &format!("going\t{kind}\t{start}\t{seconds}\t{}\t{alone}\n", g.begin);
             for (n, s) in &g.sums {
                 t += &format!("part\t{n}\t{}\n", s.write());
             }
         }
         for w in &self.matches {
-            t += &format!("won\t{}\t{}\t{}\n", w.begin, w.end, u8::from(w.odd));
+            let (odd, alone) = (u8::from(w.odd), u8::from(w.alone));
+            t += &format!("won\t{}\t{}\t{odd}\t{alone}\n", w.begin, w.end);
             t += &w.game.write(true);
         }
         t
@@ -199,13 +214,18 @@ impl Sum {
                 },
                 id(hash)?,
             )),
+            ["unseen", n, people, bots] => {
+                let k = (people.parse().ok()?, bots.parse().ok()?);
+                self.unseen.insert(n.parse().ok()?, k);
+            }
             ["odd", what] => self.odd.push(what.into()),
-            ["going", kind, start, seconds, begin] => {
+            ["going", kind, start, seconds, begin, alone] => {
                 self.going = Some(Going {
                     kind: kind.into(),
                     start: start.parse().ok()?,
                     seconds: seconds.parse().ok()?,
                     begin: begin.parse().ok()?,
+                    alone: yes(alone)?,
                     sums: BTreeMap::new(),
                 });
             }
@@ -213,10 +233,11 @@ impl Sum {
                 let g = self.going.as_mut()?;
                 g.sums.insert(n.parse().ok()?, Stats::read(stats)?);
             }
-            ["won", begin, end, odd] => self.matches.push(Won {
+            ["won", begin, end, odd, alone] => self.matches.push(Won {
                 begin: begin.parse().ok()?,
                 end: end.parse().ok()?,
                 odd: yes(odd)?,
+                alone: yes(alone)?,
                 game: Match::default(),
             }),
             _ => return None,
@@ -235,7 +256,7 @@ impl Sum {
     /// say who hasn't got them.
     pub(super) fn stands_for(&self, first: u32, last: u32, hash: &Hash) -> bool {
         self.from.checked_add(1) == Some(first)
-            && self.prints.len() as u64 == u64::from(last) + 1 - u64::from(first)
+            && (u64::from(last) + 1).checked_sub(first.into()) == Some(self.prints.len() as u64)
             && self.prints.last() == Some(&print(hash))
     }
 
@@ -290,21 +311,42 @@ impl Chain {
             }
             for (n, r) in &p.full {
                 s.seen.insert(*n, p.time);
+                let (people, bots) = r.stats.kills();
+                if (people, bots) != (0, 0) && self.others(p).is_empty() {
+                    let k = s.unseen.entry(*n).or_default();
+                    *k = (k.0.saturating_add(people), k.1.saturating_add(bots));
+                }
                 let all = if p.now { &mut s.did } else { &mut s.old };
                 all.entry(*n).or_default().merge(r);
             }
         }
-        // Of each player's signatures the last one that begins there.
-        let mut sigs: BTreeMap<(u32, u32), Sig> = BTreeMap::new();
+        // Signatures under totals, all of them; and under pages the last one
+        // of whoever went without signing these: the others will.
+        let end = pages.last()?.entry;
+        let mut sigs: BTreeMap<(u32, u32, u32), Sig> = BTreeMap::new();
         for g in &self.run.sigs {
-            let had = sigs.entry((g.who, g.from)).or_insert(*g);
+            let total = self.stay.binary_search(&g.page).is_ok();
+            if !total && s.here.get(&g.who).is_some_and(|w| w.last == end) {
+                continue;
+            }
+            let had = sigs.entry((g.who, g.from, if total { g.page } else { 0 }));
+            let had = had.or_insert(*g);
             if had.page < g.page {
                 *had = *g;
             }
         }
         let with_hash = |g: Sig| Some((g, self.hash_at(g.page)?));
         s.sigs = sigs.into_values().filter_map(with_hash).collect();
+        let alone = |begin: u32, end: u32| {
+            let mut its = pages.iter().filter(|p| p.entry > begin && p.entry <= end);
+            its.any(|p| {
+                let nobody = self.others(p).is_empty();
+                let hosts = p.here.len() - self.others(p).len();
+                nobody && (!p.did.is_empty() || p.entry == end) || p.others > 0 || hosts > 1
+            })
+        };
         s.going = self.open.as_ref().map(|o| Going {
+            alone: alone(o.begin, u32::MAX),
             kind: o.kind.clone(),
             start: o.start,
             seconds: o.seconds,
@@ -317,6 +359,7 @@ impl Chain {
                 begin: m.begin,
                 end: m.end,
                 odd: m.odd,
+                alone: alone(m.begin, m.end),
                 game: m.game.clone(),
             })
             .collect();
@@ -332,7 +375,9 @@ impl Chain {
     pub(super) fn total(&mut self, b: &Block, s: &Sum, before: Option<Block>, good: bool) {
         let entry = self.hashes.len() as u32;
         let alone = (self.gaps.last()).is_some_and(|g| g.1 + 1 == entry && g.0 == s.from + 1);
-        if !alone {
+        if s.from != self.kept {
+            self.flaw("its totals stand for more than pages");
+        } else if !alone {
             if before.is_none_or(|x| x.write() != b.write()) {
                 self.flaw("its totals aren't what the pages before it come to");
             }
@@ -398,6 +443,10 @@ impl Chain {
             total: Some(Total {
                 here: s.here.clone(),
                 since: s.times.0,
+                unseen: s.unseen.clone(),
+                alone: (s.matches.iter().filter(|w| w.alone).map(|w| w.begin))
+                    .chain(s.going.iter().filter(|g| g.alone).map(|g| g.begin))
+                    .collect(),
                 agreed: Vec::new(),
             }),
         });
@@ -498,6 +547,16 @@ impl Chain {
     /// `ours` of the same time: in words.
     pub fn falls_short(&self, ours: &Chain) -> Option<String> {
         let both = self.common(ours);
+        // Only pages and signatures can go: what stays in ours must be there.
+        let gone = |n: &&u32| **n <= both && self.in_gap(**n) && !ours.in_gap(**n);
+        if ours.stay.iter().any(|n| gone(&n)) {
+            return Some("something was left out that always stays".into());
+        }
+        let host = ours.hosts.iter().find(|n| !self.hosts.contains(n));
+        if let Some(n) = host {
+            let name = self.souls.get(*n as usize).map_or("?", |s| &s.name[..]);
+            return Some(format!("{name}, who was the host, isn't called the host"));
+        }
         let sums = self.pages.iter().filter(|p| p.total.is_some());
         for p in sums.filter(|p| p.first <= both) {
             let mine = |k: &&PageInfo| {
@@ -507,12 +566,20 @@ impl Chain {
             for (n, r) in ours.pages.iter().filter(mine).flat_map(|k| &k.full) {
                 part.entry(*n).or_default().merge(r);
             }
+            // All of those pages, or only some.
+            let whole =
+                p.entry <= both + 1 && ours.gaps.iter().all(|g| g.1 < p.first || g.0 >= p.entry);
+            let more = |n: &u32| match p.full.get(n) {
+                Some(r) if whole => part.get(n).is_none_or(|m| less(Some(m), r)),
+                _ => false,
+            };
             let short = part.iter().find(|(n, r)| less(p.full.get(n), r));
-            if let Some((n, _)) = short {
+            let wrong = short.map(|s| *s.0);
+            if let Some(n) = &wrong.or_else(|| p.full.keys().copied().find(more)) {
                 let name = self.souls.get(*n as usize).map_or("?", |s| &s.name[..]);
                 return Some(format!(
-                    "the final totals of {name} are less than what your computer wrote down while \
-                     you played"
+                    "the final totals of {name} aren't what your computer wrote down while you \
+                     played"
                 ));
             }
         }
@@ -522,6 +589,20 @@ impl Chain {
         };
         (ended(self) != ended(ours))
             .then(|| "a match isn't what your computer wrote down while you played".to_owned())
+    }
+
+    /// Whether nothing is lost with the pages these totals (entry `n`) stand
+    /// for: everybody besides the host who confirmed any of them signed the
+    /// totals too, or went before and his signature is in them.
+    fn free(&self, n: u32, s: &Sum) -> bool {
+        let first = self.pages.partition_point(|p| p.entry <= s.from);
+        let pages = self.pages[first..].iter().take_while(|p| p.entry < n);
+        let signed: BTreeSet<u32> = pages.flat_map(|p| p.signed.iter().copied()).collect();
+        let mut others = signed.iter().filter(|w| !self.hosts.contains(w)).peekable();
+        let exact = |w: u32| self.sealed.contains(&(n, w));
+        let any = signed.iter().any(|w| !self.hosts.contains(w) && exact(*w));
+        others.peek().is_none()
+            || any && others.all(|w| exact(*w) || s.sigs.iter().any(|g| g.0.who == *w))
     }
 
     /// A chain's file without the pages that totals stand for. `last`: an
@@ -536,7 +617,9 @@ impl Chain {
         for r in &raw {
             let b = Block::read(r.text).unwrap_or_default();
             if let Some(s) = b.sum.filter(|_| r.gap.is_none()) {
-                sums.push((s.from + 1, r.number - 1));
+                if c.free(r.number, &s) {
+                    sums.push((s.from + 1, r.number - 1));
+                }
             }
         }
         let end = sums.last()?.1;
@@ -547,11 +630,27 @@ impl Chain {
         // (Nor does anything go that is a proof against somebody.)
         let sound = c.first_flaw.unwrap_or(u32::MAX);
         sums.retain(|(a, b)| *b + 1 < sound && needed.range(*a..=*b).next().is_none());
-        if sums.is_empty() {
-            return None;
+        // All at once, or if that would lose something, one by one.
+        let whole = &text[whole..];
+        let all = c.without(&raw, &sums, whole);
+        if sums.is_empty() || all.is_some() {
+            return all.filter(|_| !sums.is_empty());
         }
-        let mut out = c.first_line();
-        for r in &raw {
+        let (mut good, mut best) = (Vec::new(), None);
+        for one in sums.into_iter().rev().take(MOST_TRIES) {
+            good.insert(0, one);
+            match c.without(&raw, &good, whole) {
+                Some(t) => best = Some(t),
+                None => drop(good.remove(0)),
+            }
+        }
+        best
+    }
+
+    /// The file without these entries, if it still says the same.
+    fn without(&self, raw: &[Raw], sums: &[(u32, u32)], tail: &str) -> Option<String> {
+        let mut out = self.first_line();
+        for r in raw {
             let i = sums.partition_point(|g| g.1 < r.number);
             if sums.get(i).is_some_and(|g| g.0 <= r.number) {
                 continue;
@@ -559,22 +658,25 @@ impl Chain {
             let left_out = match r.gap {
                 Some(g) => Some(g),
                 None => (sums.iter().find(|g| g.1 + 1 == r.number))
-                    .and_then(|g| Some((g.0, g.1, c.hash_at(g.1)?))),
+                    .and_then(|g| Some((g.0, g.1, self.hash_at(g.1)?))),
             };
             if let Some((a, b, hash)) = left_out {
                 out += &format!("~\t{a}\t{b}\t{}\n", hex(&hash));
             }
             out += &format!("{}=\t{}\t{}\n", r.text, r.number, hex(&r.hash));
         }
-        out += &text[whole..];
-        // It must still say the same.
+        out += tail;
         let (short, _) = Chain::read(&out)?;
-        let same = short.souls == c.souls
-            && short.head() == c.head()
-            && short.flaws == c.flaws
-            && short.season == c.season
-            && short.matches.len() == c.matches.len()
-            && (short.matches.iter().zip(&c.matches)).all(|(a, b)| a.game == b.game);
+        let same = short.souls == self.souls
+            && short.head() == self.head()
+            && short.flaws == self.flaws
+            && short.season == self.season
+            && short.matches.len() == self.matches.len()
+            && (short.matches.iter().zip(&self.matches)).all(|(a, b)| {
+                // (Nor may it be less sure than before, or more.)
+                a.game == b.game && short.mark(a) == self.mark(b)
+            })
+            && short.sure() == self.sure();
         same.then_some(out)
     }
 }

@@ -1685,6 +1685,13 @@ mod tests {
     /// shown of it stays the same, and everybody still knows it.
     #[test]
     fn a_closed_beacons_record_is_small_and_says_the_same() {
+        for gone in [true, false] {
+            closed(gone);
+        }
+    }
+
+    /// `gone`: Ann and Bob leave before it closes.
+    fn closed(gone: bool) {
         let mut l = Lan::new(0, 0, 0);
         l.checks = true;
         let d = l.join_as_host("Dave");
@@ -1698,13 +1705,25 @@ mod tests {
             win(&mut l);
             settle(&mut l);
         }
+        if gone {
+            for i in [a, b] {
+                l.pilots[i].session.send(true, &ToServer::Leaving);
+            }
+            for _ in 0..90 {
+                l.run(1, &[]);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
         let before = l.book.view();
         let size = |f: &std::path::Path| std::fs::metadata(f.join("z.0.chain")).unwrap().len();
         let (was, mut is) = (size(&l.folder), 0);
         let mut l = l.another_day(|f| {
             is = size(f);
             let t = std::fs::read_to_string(f.join("z.0.chain")).unwrap();
-            assert!(!t.contains("\npage\t"), "{t}");
+            // (If they are still there: here they can't sign the end any
+            // more, as all runs in one thread. So a bit of it stays.)
+            let pages = t.matches("\npage\t").count();
+            assert!(pages <= if gone { 0 } else { 4 }, "{t}");
         });
         assert!(is * 2 < was, "{was} bytes, then {is}");
         let after = l.book.view();

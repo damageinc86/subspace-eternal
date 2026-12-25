@@ -8,7 +8,7 @@ use net::player::{Id, Proof};
 use server::book::{read_word, write_word};
 use server::chain::{Chain, Hash, Played};
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// All copies together take no more than this.
@@ -73,8 +73,20 @@ impl About {
     }
 }
 
+static SHRINKING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Until all copies are as they shall be.
+pub fn wait() {
+    let all = std::mem::take(&mut *SHRINKING.lock().unwrap_or_else(|e| e.into_inner()));
+    for t in all {
+        let _ = t.join();
+    }
+}
+
 /// Everything this player has copies of.
 pub fn groups(dir: &Path) -> Vec<Group> {
+    wait();
     let files = std::fs::read_dir(dir.join("copies")).into_iter().flatten();
     let mut all: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
     all.retain(|p| p.extension().is_some_and(|e| e == "chain"));
@@ -119,6 +131,8 @@ pub fn chains(files: &[PathBuf]) -> Vec<Chain> {
 #[derive(Debug)]
 pub struct Copy {
     file: File,
+    /// (Of its own: the copy itself is written anew at times.)
+    _lock: File,
     path: PathBuf,
     size: u64,
     /// Its entries.
@@ -169,12 +183,26 @@ impl Copy {
         Ok(())
     }
 
+    /// [`Copy::shrink`] on a thread of its own: it can take a moment.
+    pub fn finish(self) {
+        let work = || {
+            if let Err(e) = self.shrink() {
+                crate::freeze_log::event(format_args!("ERROR lan: our copy of the record: {e}"));
+            }
+        };
+        let mut all = SHRINKING.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|t| !t.is_finished());
+        all.extend(std::thread::Builder::new().spawn(work));
+    }
+
     /// The details of the session go, now that it is over (owner,
     /// 2026-12-25): its totals and matches stay.
-    pub fn shrink(self) -> std::io::Result<()> {
-        let path = self.path;
+    fn shrink(self) -> std::io::Result<()> {
+        let Copy {
+            file, path, _lock, ..
+        } = self;
         // (Windows gives a file a new content only when nobody has it open.)
-        drop(self.file);
+        drop(file);
         let text = std::fs::read_to_string(&path)?;
         let signed = read_signed(&path).map(|s| s.0);
         if let Some(short) = Chain::shrink(&text, signed) {
@@ -325,21 +353,12 @@ impl Copies {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.file(&c.id);
         let entries = c.head().0;
-        let open = || -> std::io::Result<File> {
-            let f = File::options()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&path)?;
-            f.try_lock().map_err(|_| {
-                std::io::Error::other("another copy of the game is keeping this record")
-            })?;
-            Ok(f)
-        };
-        let mut file = open()?;
-        let mut had = Vec::new();
-        file.read_to_end(&mut had)?;
+        wait();
+        let lock = File::create(path.with_extension("lock"))?;
+        lock.try_lock().map_err(|_| {
+            std::io::Error::other("another copy of the game is keeping this record")
+        })?;
+        let had = std::fs::read(&path).unwrap_or_default();
         if !text.as_bytes().starts_with(&had) {
             let old = std::str::from_utf8(&had).ok().and_then(Chain::read);
             let good = old.is_some_and(|k| {
@@ -349,7 +368,6 @@ impl Copies {
             if good {
                 let time = crate::records_window::now();
                 let aside = path.with_extension(format!("{time}.chain"));
-                // (Written anew: a locked file can't be moved everywhere.)
                 std::fs::write(&aside, &had)?;
                 File::options().append(true).open(&aside)?.sync_all()?;
                 let _ = std::fs::copy(about_path(&path), about_path(&aside));
@@ -361,16 +379,18 @@ impl Copies {
                 }
             }
             let _ = std::fs::remove_file(word_path(&path));
-            file.set_len(0)?;
-            file.rewind()?;
-            had.clear();
         }
-        file.write_all(&text.as_bytes()[had.len()..])?;
+        // (All at once: a copy is never half there.)
+        if text.as_bytes() != had {
+            server::book::write_whole(&path, text)?;
+        }
+        let file = File::options().append(true).open(&path)?;
         let _ = std::fs::write(about_path(&path), self.about.write());
         let other = found.as_ref().map(|f| f.path.clone());
         self.make_room(&[Some(path.clone()), other]);
         Ok(Copy {
             file,
+            _lock: lock,
             path,
             size: text.len() as u64,
             entries,
@@ -396,6 +416,7 @@ impl Copies {
             if !not.contains(&Some(path.clone())) && std::fs::remove_file(&path).is_ok() {
                 let _ = std::fs::remove_file(word_path(&path));
                 let _ = std::fs::remove_file(about_path(&path));
+                let _ = std::fs::remove_file(path.with_extension("lock"));
                 sum -= len;
             }
         }

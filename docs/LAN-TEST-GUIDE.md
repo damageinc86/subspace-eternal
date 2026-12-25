@@ -1,4 +1,4 @@
-# LAN test 8: your own copies, and records that come back
+# LAN test 9: small records, your own copies, and records that come back
 
 For the owner: about twenty minutes. Two Windows computers on one network. The rest of
 the guide is from the last builds, for what you haven't tested yet.
@@ -7,8 +7,10 @@ the guide is from the last builds, for what you haven't tested yet.
 impossible numbers are marked **ODD**; the players' games tell each other how far each
 host's record goes; and every player's game keeps a copy of the record, which he can
 look at in his hangar and from which a lost one can be put back. What happens is written
-down and signed every ten seconds, and at once when somebody leaves. This was the last
-step of the lasting stats.
+down and signed every ten seconds, and at once when somebody leaves.
+
+**New since test 8:** when you leave, and when the beacon closes, the records shrink to
+the results: everybody's totals and the final table of every match. The files stay small.
 
 ## Get ready
 
@@ -37,12 +39,19 @@ step of the lasting stats.
   Dave" (the host's name). Click it: everything up to that last kill is there, for every
   player, also when the host's computer is off.
 
+## The details go, the results stay
+
+- In the beacon, after a match, open **Records**, **[Matches]** and click it. Under the
+  table stands what happened, one by one.
+- Leave, and look at the same match in the hangar (**Pilot records**, your copy). The table
+  is the same; instead of the story it says that this is shown only until the session ends.
+- Shut the beacon down and deploy the zone again. Scores, matches and the "Signed" column
+  are as they were, and nobody sees a line that begins with "Records:".
+
 ## Lose the records and get them back
 
 You need two players inside, and at least one finished match.
 
-- Type `?records`, **[Matches]**, and click a match. Under the table stands what
-  happened, one by one: who killed whom, and with what.
 - Shut the beacon down and close the game on the host. Press the Windows key and R
   together, type `%APPDATA%\Subspace Eternal` and press Enter. Move the folder
   `scores` to your desktop, so it is gone from there.

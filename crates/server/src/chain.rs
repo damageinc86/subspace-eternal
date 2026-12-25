@@ -717,6 +717,9 @@ struct Total {
     since: u64,
     /// Who agreed, from which entry, up to which.
     agreed: Vec<(u32, u32, u32)>,
+    unseen: BTreeMap<u32, (u64, u64)>,
+    /// Matches (by the entry they began after) nobody can confirm all of.
+    alone: BTreeSet<u32>,
 }
 
 impl Total {
@@ -824,8 +827,11 @@ pub struct Chain {
     pub flaws: Vec<String>,
     /// The first entry that is.
     first_flaw: Option<u32>,
-    /// The last entry that stays, and what came after it.
+    /// Entries that stay; the last of them, and what came after it.
+    stay: Vec<u32>,
     kept: u32,
+    /// Totals, and who signed right under them.
+    sealed: BTreeSet<(u32, u32)>,
     run: Run,
     /// Entries that totals stand for: first and last.
     gaps: Vec<(u32, u32)>,
@@ -1044,6 +1050,7 @@ impl Chain {
         self.just_returned = !b.returned.is_empty();
         if b.stays() {
             self.kept = self.hashes.len() as u32;
+            self.stay.push(self.kept);
             self.run = Run::default();
         } else {
             for p in &b.persons {
@@ -1071,13 +1078,20 @@ impl Chain {
 
     /// (Only pages he was there for are his to confirm.)
     fn confirm(&mut self, s: &Sig) {
+        if self.stay.binary_search(&s.page).is_ok() {
+            self.sealed.insert((s.page, s.who));
+        }
         let first = self.pages.partition_point(|p| p.entry < s.from);
         for p in &mut self.pages[first..] {
             if p.first > s.page {
                 break;
             }
             if let Some(t) = &mut p.total {
-                t.agreed.push((s.who, s.from, s.page));
+                // (Only right under them: who signs a page after them may
+                // not have counted them.)
+                if s.page <= p.entry {
+                    t.agreed.push((s.who, s.from, s.page));
+                }
             } else if p.here.iter().any(|h| h.0 == s.who) {
                 p.signed.insert(s.who);
             }
@@ -1198,10 +1212,12 @@ impl Chain {
         }
         // (Older pages were never held to that.)
         let new = p.deeds.is_some();
+        // (That one keeps count: always.)
+        let too_much = self.too_much(p);
         let odd = p
             .impossible()
             .or_else(|| self.long_streak(p))
-            .or_else(|| self.too_much(p))
+            .or(too_much)
             .filter(|_| new);
         if let Some(why) = odd {
             let n = self.hashes.len();
@@ -1449,6 +1465,7 @@ impl Chain {
             if p.total.is_some() && here.is_empty() {
                 continue;
             }
+            all &= !p.total.as_ref().is_some_and(|t| t.alone.contains(&m.begin));
             let others: Vec<u32> = here.iter().map(|h| h.0).collect();
             let others: Vec<u32> = others
                 .into_iter()
@@ -1490,6 +1507,36 @@ impl Chain {
         }
     }
 
+    /// Those on a page besides the host. (Whoever was the host once doesn't
+    /// count, whatever a page says of him.)
+    fn others(&self, p: &PageInfo) -> Vec<u32> {
+        let all = p.here.iter().map(|h| h.0);
+        all.filter(|n| !self.hosts.contains(n)).collect()
+    }
+
+    /// Whether for every time anybody besides the host was there one of them
+    /// agreed.
+    fn covered(&self, t: &Total) -> bool {
+        let others = |n: &u32| !self.hosts.contains(n);
+        let mut good: Vec<(u32, u32)> = (t.agreed.iter().filter(|a| others(&a.0)))
+            .filter_map(|a| {
+                let w = t.here.get(&a.0)?;
+                Some((a.1.max(w.first), a.2.min(w.last)))
+            })
+            .collect();
+        good.sort_unstable();
+        let all = t.here.iter().filter(|h| others(h.0));
+        all.map(|h| h.1).all(|w| {
+            let mut at = w.first;
+            for (a, b) in &good {
+                if *a <= at && *b >= at {
+                    at = b.saturating_add(1);
+                }
+            }
+            at > w.last
+        })
+    }
+
     /// Totals nobody but the host signed are his word only, whatever was
     /// signed before.
     fn vouched(&self, p: &PageInfo, t: &Total) -> bool {
@@ -1504,17 +1551,17 @@ impl Chain {
         for p in self.pages.iter().filter(|p| !p.altered) {
             let sure = match &p.total {
                 None => p.signed.iter().any(|n| !self.hosts.contains(n)),
-                // (By one who saw all of it.)
-                Some(t) => {
-                    let first = t.here.values().map(|w| w.first).min().unwrap_or(p.first);
-                    let mut all = t.agreed.iter();
-                    all.any(|a| a.1 <= first && a.2 >= p.entry && !self.hosts.contains(&a.0))
-                }
+                // (If at every moment somebody was there who did.)
+                Some(t) => self.vouched(p, t) && self.covered(t),
             };
             if sure {
                 for (n, people, bots, _) in &p.did {
+                    // (What the host did alone nobody saw.)
+                    let alone = p.total.as_ref().and_then(|t| t.unseen.get(n));
+                    let (a, b) = alone.copied().unwrap_or_default();
+                    let (people, bots) = (people.saturating_sub(a), bots.saturating_sub(b));
                     if let Some(o) = out.get_mut(*n as usize) {
-                        *o = (o.0.saturating_add(*people), o.1.saturating_add(*bots));
+                        *o = (o.0.saturating_add(people), o.1.saturating_add(bots));
                     }
                 }
             }
@@ -1780,9 +1827,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Three matches of two pages: signed by all, by some, by nobody but
-    /// the host.
-    fn made() -> Made {
+    /// The host, Ann and Bob are there.
+    fn begun() -> Made {
         let id = [9; 32];
         let keys = ["host", "ann", "bob"].map(|n| key(n).for_chain(&id));
         let chain = Chain::new(id);
@@ -1803,6 +1849,13 @@ pub(crate) mod tests {
             ..Default::default()
         };
         m.add(&b);
+        m
+    }
+
+    /// Three matches of two pages: signed by all, by some, by nobody but
+    /// the host.
+    fn made() -> Made {
+        let mut m = begun();
         m.page(0, None, true);
         for who in [&[0, 1, 2][..], &[0, 1], &[0]] {
             for end in [None, Some("won")] {
@@ -2186,9 +2239,10 @@ pub(crate) mod tests {
     /// An evening: Ann and Bob play three matches, all of it signed; Bob
     /// goes in the middle, after totals that both sign. Then the end.
     fn an_evening() -> Made {
-        let mut m = made();
-        // (Without what `made` left open.)
-        let first = m.page(1, Some("won"), true);
+        let mut m = begun();
+        let first = m.chain.head().0 + 1;
+        m.page(1, None, true);
+        m.page(1, Some("won"), true);
         m.page(3, Some("won"), true);
         m.page(2, None, false);
         let sum = |m: &mut Made| {
@@ -2246,9 +2300,9 @@ pub(crate) mod tests {
             "nothing more to leave out"
         );
         // The matches of the evening: Bob wasn't there for all of the last.
-        assert_eq!(marks(&c)[3..], [Everyone, Everyone, Few]);
-        assert_eq!(marks(&full)[3..], [Everyone, Everyone, Few]);
-        let last = c.a_match(6).unwrap();
+        assert_eq!(marks(&c), [Everyone, Everyone, Few]);
+        assert_eq!(marks(&full), [Everyone, Everyone, Few]);
+        let last = c.a_match(3).unwrap();
         assert_eq!(c.signers(last), (vec!["Ann"], vec!["Bob"]));
         assert_eq!(c.host(), Some("Host"));
         // Both know each other's entries, and what is new.
@@ -2295,7 +2349,7 @@ pub(crate) mod tests {
         for t in &texts {
             let (a, _) = Chain::read(&Chain::shrink(t, None).unwrap()).unwrap();
             same(&a, &both[0]);
-            assert_eq!(a.matches.len(), 7);
+            assert_eq!(a.matches.len(), 4);
         }
         // An entry somebody needs stays, with all around it.
         let kept = Chain::shrink(&m.text, Some(n - 3)).unwrap();
@@ -2362,6 +2416,154 @@ pub(crate) mod tests {
         let gap = short.find("~\t").unwrap();
         let odd = short[..gap].to_owned() + &short[gap..].replacen("~\t2\t", "~\t3\t", 1);
         assert!(!Chain::read(&odd).unwrap().0.flaws.is_empty());
+    }
+
+    fn sign_from(m: &mut Made, page: u32, who: &[u32], from: u32) {
+        let hash = m.chain.hash_at(page).unwrap();
+        let one = |w: &u32| Sig {
+            page,
+            who: *w,
+            from,
+            sig: m.keys[*w as usize].sign(&hash, from),
+        };
+        let sigs = who.iter().map(one).collect();
+        m.add(&Block {
+            sigs,
+            ..Default::default()
+        });
+    }
+
+    /// What was confirmed stays confirmed: pages whose totals nobody signed
+    /// stay where they are, until the end of days.
+    #[test]
+    fn nothing_confirmed_is_lost() {
+        let mut m = made();
+        let b = m.chain.sum_up().unwrap();
+        m.add(&b);
+        assert_eq!(Chain::shrink(&m.text, None), None);
+        // The next evening's go all the same.
+        m.page(1, Some("won"), false);
+        let first = m.chain.head().0;
+        let b = m.chain.sum_up().unwrap();
+        let n = m.add(&b);
+        sign_from(&mut m, n, &[1, 2], first);
+        let short = Chain::shrink(&m.text, None).unwrap();
+        let (c, _) = Chain::read(&short).unwrap();
+        same(&c, &m.chain);
+        assert_eq!((marks(&c), c.sure()), (marks(&m.chain), m.chain.sure()));
+        assert_eq!(marks(&c)[..3], [Everyone, Few, Nobody]);
+        // Nobody else was there at all: they go, as the host's word.
+        let mut m = begun();
+        m.add(&Block {
+            page: Some(Page {
+                seconds: 9,
+                here: vec![(0, true)],
+                did: [(0, did(1))].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let b = m.chain.sum_up().unwrap();
+        m.add(&b);
+        assert!(Chain::shrink(&m.text, None).is_some());
+    }
+
+    /// An odd page doesn't keep a record from getting small.
+    #[test]
+    fn odd_numbers_shrink_too() {
+        let mut m = begun();
+        let mut p = Page {
+            seconds: 30,
+            here: vec![(0, true), (1, false)],
+            did: [(1, did(0))].into(),
+            deeds: Some(Vec::new()),
+            ..Default::default()
+        };
+        p.did.get_mut(&1).unwrap().stats.add(Number::Streak, 500);
+        let from = m.add(&Block {
+            page: Some(p),
+            ..Default::default()
+        });
+        assert_eq!(m.chain.odd.len(), 1);
+        let b = m.chain.sum_up().unwrap();
+        let n = m.add(&b);
+        sign_from(&mut m, n, &[1], from);
+        let short = Chain::shrink(&m.text, None).unwrap();
+        assert_eq!(Chain::read(&short).unwrap().0.odd, m.chain.odd);
+    }
+
+    /// The host writes false totals, nobody signs them, and he cuts the
+    /// pages out of his file himself: the signatures after them don't make
+    /// them true.
+    #[test]
+    fn a_later_signature_confirms_no_totals() {
+        let mut m = begun();
+        m.page(0, None, true);
+        m.page(2, Some("won"), false);
+        let mut b = m.chain.sum_up().unwrap();
+        b.sum.as_mut().unwrap().did.insert(0, did(9999));
+        let t = m.add(&b);
+        let p = m.page(0, None, false);
+        sign_from(&mut m, p, &[1, 2], 2);
+        let (_, raw, _) = split(&m.text).unwrap();
+        let mut out = m.chain.first_line();
+        for r in raw.iter().filter(|r| r.number == 1 || r.number >= t) {
+            if r.number == t {
+                let hash = hex(&m.chain.hashes[t as usize - 2]);
+                out += &format!("~\t2\t{}\t{hash}\n", t - 1);
+            }
+            out += &format!("{}=\t{}\t{}\n", r.text, r.number, hex(&r.hash));
+        }
+        let (c, _) = Chain::read(&out).unwrap();
+        // (One kill of his is on the page after them.)
+        assert_eq!((marks(&c), c.sure()[0]), (vec![Nobody], (1, 0)));
+    }
+
+    /// The host puts one gap over the whole past, with prints that are right
+    /// and totals that aren't: whoever was there has something in his copy
+    /// that can't be in a gap.
+    #[test]
+    fn a_gap_over_everything_shows() {
+        let m = an_evening();
+        let copy = Chain::shrink(&m.text, None).unwrap();
+        let (copy, _) = Chain::read(&copy).unwrap();
+        let (n, head) = m.chain.head();
+        let (_, raw, _) = split(&m.text).unwrap();
+        let mut c = Chain::new(m.chain.id);
+        let mut out = c.first_line() + &c.add(&Block::read(raw[0].text).unwrap());
+        let s = Sum {
+            from: 1,
+            hash: c.head().1,
+            prints: m.chain.hashes[1..].iter().map(sum::print).collect(),
+            here: [(
+                0,
+                Was {
+                    host: false,
+                    first: 2,
+                    last: n,
+                },
+            )]
+            .into(),
+            did: [(0, did(9999))].into(),
+            ..Default::default()
+        };
+        let b = Block {
+            sum: Some(s),
+            ..Default::default()
+        };
+        let text = b.write();
+        let hash = link(&head, &net::cert::sha256(text.as_bytes()));
+        out += &format!(
+            "~\t2\t{n}\t{}\n{text}=\t{}\t{}\n",
+            hex(&head),
+            n + 1,
+            hex(&hash)
+        );
+        let (l, _) = Chain::read(&out).unwrap();
+        assert!(l.holds(n, &head));
+        assert!(l.falls_short(&copy).unwrap().contains("always stays"));
+        assert_eq!(copy.falls_short(&copy), None);
+        assert_eq!(copy.falls_short(&m.chain), None);
     }
 
     #[test]

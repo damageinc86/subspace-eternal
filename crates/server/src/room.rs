@@ -168,6 +168,9 @@ pub struct Room {
     last_page: u32,
     /// When the last totals were written.
     summed: u32,
+    /// The totals of this session, and who signed them.
+    totals: std::collections::BTreeSet<u32>,
+    sealed: std::collections::BTreeSet<(u32, u32)>,
     /// Our word how far the record goes, as last told.
     vouched: Option<(u32, Proof)>,
     signed_at: u32,
@@ -226,6 +229,8 @@ impl Room {
             ended: None,
             last_page: 0,
             summed: 0,
+            totals: Default::default(),
+            sealed: Default::default(),
             vouched: None,
             signed_at: 0,
             ran: 0,
@@ -291,10 +296,7 @@ impl Room {
         }
         let all = |page: u32| {
             let mut signs = self.players.iter().filter(|p| p.signs);
-            signs.all(|p| {
-                let his = p.number.and_then(|n| self.newest.get(&n));
-                his.is_some_and(|s| s.page >= page)
-            })
+            signs.all(|p| self.has_signed(p, page))
         };
         let done = |(page, since): (u32, u32)| all(page) || now.wrapping_sub(since) >= SIGNING;
         let over = self.ended.is_some_and(done);
@@ -382,12 +384,24 @@ impl Room {
         self.tell_entries();
     }
 
+    fn has_signed(&self, p: &Player, page: u32) -> bool {
+        let Some(n) = p.number else { return false };
+        let his = self.newest.get(&n).is_some_and(|s| s.page >= page);
+        self.sealed.contains(&(n, page)) || his && !self.totals.contains(&page)
+    }
+
     /// The totals up to now, for all to sign: when somebody comes or goes,
     /// and at the end.
     fn sum_up(&mut self) {
         let found = (self.config.book.as_ref()).and_then(|(b, place)| b.sum(*place));
         if let Some(entry) = found {
             (self.last_page, self.summed) = (entry, self.ran);
+            self.totals.insert(entry);
+            while self.totals.len() > 100 {
+                self.totals.pop_first();
+            }
+            let first = self.totals.first().copied().unwrap_or(0);
+            self.sealed.retain(|s| s.1 >= first);
             self.tell_entries();
         }
     }
@@ -396,6 +410,13 @@ impl Room {
         (self.ended, self.signed_at) = (None, self.ran);
         let mut sigs = std::mem::take(&mut self.sigs);
         sigs.extend(std::mem::take(&mut self.newest).into_values());
+        // (One under an earlier page says no more than a later one, and
+        // would keep that page there for good. Totals need their own.)
+        let all: Vec<_> = sigs.iter().map(|s| (s.who, s.page, s.from)).collect();
+        sigs.retain(|s| {
+            let newer = |a: &(u32, u32, u32)| a.0 == s.who && a.1 > s.page && a.2 <= s.from;
+            self.totals.contains(&s.page) || !all.iter().any(newer)
+        });
         if let Some((book, place)) = self.config.book.as_ref().filter(|_| !sigs.is_empty()) {
             book.sign(*place, sigs);
         }
@@ -460,8 +481,7 @@ impl Room {
             return;
         };
         let p = &self.players[i];
-        let his = p.number.and_then(|n| self.newest.get(&n));
-        let signed = !p.signs || his.is_some_and(|s| s.page >= page);
+        let signed = !p.signs || self.has_signed(p, page);
         match &l.saving {
             None if signed || late(GOING) => {
                 let book = self.config.book.as_ref().map(|b| b.0.clone());
@@ -590,7 +610,14 @@ impl Room {
             ToServer::Signed { page, from, sig } => {
                 let new = page <= self.told && page + NEW > self.told && from <= page;
                 let had = self.newest.get(&number).copied();
-                if !new || !p.signs || had.is_some_and(|h| h.page >= page) {
+                // (Totals he may have to count first: his signature under
+                // them comes when it comes.)
+                let total = self.totals.contains(&page);
+                let had = match total {
+                    true => self.sealed.contains(&(number, page)),
+                    false => had.is_some_and(|h| h.page >= page),
+                };
+                if !new || !p.signs || had {
                     return;
                 }
                 let s = Sig {
@@ -601,6 +628,10 @@ impl Room {
                 };
                 if !book.is_signed(place, &s) {
                     return self.grumble(i, "his signature doesn't fit");
+                }
+                if total {
+                    self.sealed.insert((number, page));
+                    return self.sigs.push(s);
                 }
                 // The new one stands for the one before, if he agreed with
                 // everything between them.
@@ -856,10 +887,7 @@ impl Room {
                 }
             }
             let last = self.last_page;
-            let done = |p: &Player| {
-                let his = p.number.and_then(|n| self.newest.get(&n));
-                !mine(p) || his.is_some_and(|s| s.page >= last)
-            };
+            let done = |p: &Player| !mine(p) || self.has_signed(p, last);
             if self.players.iter().all(done) {
                 break;
             }

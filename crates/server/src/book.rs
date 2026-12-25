@@ -224,9 +224,13 @@ impl Shelf {
 /// A file changes all at once, or not at all.
 pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("shrinking");
-    std::fs::write(&new, text)?;
-    File::options().append(true).open(&new)?.sync_all()?;
-    std::fs::rename(new, path)
+    let done = std::fs::write(&new, text)
+        .and_then(|()| File::options().append(true).open(&new)?.sync_all())
+        .and_then(|()| std::fs::rename(&new, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
 }
 
 /// The file of an arena's chain.
@@ -891,8 +895,13 @@ impl Book {
             let Some(s) = s else { continue };
             s.sum();
             s.save().map_err(fail)?;
-            if let Some((was, is)) = s.shrink().map_err(fail)? {
-                shrunk.push(format!("arena {i}: {was} bytes of records are now {is}"));
+            match s.shrink() {
+                Ok(Some((was, is))) => {
+                    shrunk.push(format!("arena {i}: {was} bytes of records are now {is}"));
+                }
+                Ok(None) => {}
+                // (All is there still; the next time will do.)
+                Err(e) => shrunk.push(format!("ERROR arena {i}: its record can't shrink: {e}")),
             }
         }
         let old = load_matches(path, MOST_MATCHES);

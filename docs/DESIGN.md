@@ -2853,4 +2853,22 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     every second.
   - Limits: a match nobody else was in, everybody working together, or a changed game
     program feeding false events while playing.
-Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`. Protocol 10.
+  - **Details only while playing, results afterwards** (owner, 2026-12-25). An entry of
+    **totals** says what the pages since the last one come to: written when somebody
+    leaves, after each match, at the end, and when somebody comes (once a minute at most).
+    Every player's game counts it again from the pages and signs it. When the beacon has
+    closed (after a crash: when the zone is deployed again) the pages it stands for go from
+    the host's file; when a player leaves, from his copy. What stays: everybody's totals,
+    **every match's final table** (owner), who signed, and an 8-byte print of each entry
+    left out, so that whoever remembers one still finds it. The kill-by-kill story of a
+    match is shown until then only.
+  - The chain holds without the pages: totals name the fingerprint of the entry before
+    their first page. Pages in which something was altered are never left out.
+  - Totals nobody but the host signed count as confirmed by nobody, whatever was signed
+    before. If a player's game was cut off, it still has its own details, and next time
+    compares them with the host's totals and matches.
+  - Size, measured (`an_ordinary_hour`: five people, ten kills a minute, a match every
+    eight minutes): 288 KB an hour while playing, 38 KB left of it: some 14 MB a year at an
+    hour a day.
+Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
+Protocol 11.

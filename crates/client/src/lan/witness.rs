@@ -41,6 +41,8 @@ const MOST_SINCE: usize = 128 << 20;
 const HEADS: usize = 5000;
 /// Bytes that wait for our copy at most.
 const MOST_WAITING: usize = 16 << 20;
+const FALSE_TOTALS: &str = "the totals the host wrote down aren't what the record comes to. Your \
+                            game didn't sign them.";
 /// Notes taken in from one message.
 const MOST_HEARD: usize = 50;
 
@@ -279,7 +281,7 @@ pub struct Witness {
     /// The record itself, to count again what the host says it comes to;
     /// and totals we haven't signed because we hadn't got it yet.
     record: Option<Box<Chain>>,
-    unsigned: Option<(u32, Hash)>,
+    unsigned: Vec<(u32, Hash, Option<u32>)>,
     waiting: Option<Vec<(u32, String)>>,
     /// When our notes go to the others, and when they last did.
     pass_on: Option<u32>,
@@ -361,7 +363,7 @@ impl Witness {
             heads: BTreeMap::new(),
             copy: None,
             record: None,
-            unsigned: None,
+            unsigned: Vec::new(),
             waiting: Some(Vec::new()),
             pass_on: None,
             passed_on: None,
@@ -409,16 +411,22 @@ impl Witness {
         }
         if let (None, Some(mut r), Some(new)) = (&self.record, c.record.take(), &self.waiting) {
             let from = r.head().0;
-            let mut good = true;
+            let mut wrong = Vec::new();
             for (n, text) in new.iter().filter(|e| e.0 > from) {
                 let body = text.trim_end().rfind('\n').map_or("", |i| &text[..=i]);
-                good = r.head().0 + 1 == *n && r.hear(body);
+                if !r.hear(body) {
+                    wrong.push(*n);
+                }
             }
             if r.head() == self.head {
                 self.record = Some(r);
-                if let Some((n, hash)) = self.unsigned.take().filter(|_| good) {
-                    let signed = self.sign(n, hash);
-                    self.say.extend(signed);
+                for (n, hash, agreed) in std::mem::take(&mut self.unsigned) {
+                    if wrong.contains(&n) {
+                        self.fault(FALSE_TOTALS.into());
+                    } else {
+                        let signed = self.sign(n, hash, agreed);
+                        self.say.extend(signed);
+                    }
                 }
             }
         }
@@ -1008,13 +1016,9 @@ impl Witness {
             // Everything we agreed with, in totals: they count only if they
             // come to the same when we count.
             match right {
-                Some(true) => a.extend(self.sign(n, hash)),
-                Some(false) => self.fault(
-                    "the totals the host wrote down aren't what the record comes to. Your game \
-                     didn't sign them."
-                        .into(),
-                ),
-                None => self.unsigned = Some((n, hash)),
+                Some(true) => a.extend(self.sign(n, hash, self.agreed)),
+                Some(false) => self.fault(FALSE_TOTALS.into()),
+                None => self.unsigned.push((n, hash, self.agreed)),
             }
             self.keep();
             return self.write_copy();
@@ -1055,8 +1059,8 @@ impl Witness {
 
     /// Our signature under totals, if we agreed with all pages we were there
     /// for.
-    fn sign(&mut self, n: u32, hash: Hash) -> Option<ToServer> {
-        let from = self.agreed?;
+    fn sign(&mut self, n: u32, hash: Hash, agreed: Option<u32>) -> Option<ToServer> {
+        let from = agreed?;
         let sig = self.signer.as_ref()?.sign(&hash, from);
         self.pages.insert(n, (hash, Some((from, sig))));
         Some(ToServer::Signed { page: n, from, sig })
@@ -1403,8 +1407,8 @@ impl Drop for Witness {
         }
         self.keep();
         // The session is over: its results stay.
-        if let Some(Err(e)) = self.copy.take().map(Copy::shrink) {
-            crate::freeze_log::event(format_args!("ERROR lan: our copy of the record: {e}"));
+        if let Some(c) = self.copy.take() {
+            c.finish();
         }
     }
 }
@@ -1998,5 +2002,45 @@ mod tests {
         let r = checked(&c, &text, a_note(&dave, &c.id, 0, 1000));
         assert!(r.good && r.lines.iter().any(|l| l.contains("had 1000 entries")));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Totals the host made up: she doesn't sign them, and says so; also if
+    /// she can count them only later.
+    #[test]
+    fn false_totals_arent_signed() {
+        for late in [false, true] {
+            for lie in [false, true] {
+                let mut l = Liar::new("totals", |_| {});
+                l.begin();
+                l.since(1);
+                let had = Box::new(l.chain.clone());
+                if !late {
+                    l.w.record = Some(had.clone());
+                }
+                assert!(l.page(|_| {}));
+                let mut b = l.chain.sum_up().unwrap();
+                if lie {
+                    let mut r = Record::default();
+                    r.stats.add(Number::KillsPeople, 9999);
+                    b.sum.as_mut().unwrap().did.insert(2, r);
+                }
+                let data = l.chain.add(&b).into_bytes();
+                let t = l.chain.head().0;
+                let mut said = l.say(ToClient::Entry { last: true, data });
+                assert!(l.page(|_| {}));
+                if late {
+                    let mut c = Checked {
+                        chain: l.chain.id,
+                        record: Some(had),
+                        ..Default::default()
+                    };
+                    l.w.found(&mut c);
+                    said = std::mem::take(&mut l.w.say);
+                }
+                let mut said = said.iter();
+                let signed = said.any(|s| matches!(s, ToServer::Signed { page, .. } if *page == t));
+                assert_eq!((signed, l.faults()), (!lie, usize::from(lie)), "{late}");
+            }
+        }
     }
 }

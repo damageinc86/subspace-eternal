@@ -1513,6 +1513,7 @@ impl Drop for Lan {
         }
         // Files go into the folders all or not at all.
         self.leave();
+        copies::wait();
         for t in self.placing.drain(..) {
             let _ = t.join();
         }
