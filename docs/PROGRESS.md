@@ -1967,3 +1967,13 @@ pull request that he squashes and merges himself.
 
 Next, when he says so: the rest of stage 5 of LAN play (bad connections, several
 beacons), or something from the leftovers.
+
+## 2026-12-25 — Hand-off for internet play
+
+The owner merged LAN play (#28). Next, in a new chat: "Internet multiplayer (directory
+server, and server) in the most de-centralized way possible while still retaining
+integrity of data." `docs/HANDOFF.md` is new, for that; the old one is
+`docs/HANDOFF-lan.md`. Open question number one: a player's own key, a login server, or
+both, because the login server he chose on 2026-12-23 is a centre.
+
+`main` wasn't built after #28: the squash's text held `[skip ci]`. Merging this does it.
