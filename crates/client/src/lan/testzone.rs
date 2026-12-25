@@ -43,11 +43,15 @@ pub fn tree(base: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// SVS's settings, everybody starting in the middle, as Base Duel zones have
+/// it.
 pub fn conf(note: &str) -> String {
-    format!(
-        "; {note}\n{}",
-        include_str!("../../../../assets/ships/svs.conf")
-    )
+    let svs = include_str!("../../../../assets/ships/svs.conf");
+    let middle = svs
+        .replace("Team0-X=0", "Team0-X=512")
+        .replace("Team0-Y=0", "Team0-Y=512")
+        .replace("Team0-Radius=0", "Team0-Radius=5");
+    format!("; {note}\n{middle}")
 }
 
 fn duel_mode() -> String {
