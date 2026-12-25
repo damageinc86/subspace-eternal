@@ -1323,7 +1323,11 @@ mod tests {
         l.run(200, &[]);
         let (w, memory) = whole(&mut l, a);
         let c = witness::check(&w, &memory);
-        assert!(!c.good && c.flaws[0].contains("changed"), "{:?}", c.lines);
+        assert!(
+            !c.good && c.flaws.iter().any(|f| f.contains("it was changed")),
+            "{:?}",
+            c.lines
+        );
         let w = l.pilots[a].session.witness.as_mut().unwrap();
         let had = w.memory.faults.len();
         w.found(&c);

@@ -1,12 +1,10 @@
-# LAN test 6: the records and ?stats
+# LAN test 7: records signed by everybody
 
-For the owner: about fifteen minutes. Two Windows computers on one network. The rest of
+For the owner: about twenty minutes. Two Windows computers on one network. The rest of
 the guide is from the last builds, for what you haven't tested yet.
 
-**New in this build:** full records for everybody, with kills on bots counted apart from
-kills on people, a list of matches, windows for both, and
-the `?stats` command. **Not yet:** the protections
-against changing them.
+**New in this build:** every player's game signs the match results, so a host can't
+change them later without it showing. **Not yet:** the last protections (step 4).
 
 ## Get ready
 
@@ -24,6 +22,28 @@ against changing them.
 4. Press Esc, click **Local VS.**, and enter it yourself.
 5. On the second computer: **Local VS.**, then the zone's line. You see
    "Downloading zone" for a moment, or not at all when it is quick.
+
+## Try to cheat
+
+You need two players inside, and one whole match: a Base Duel, a turf round or a flag
+game. (In other zones both leave once: the visit is the match.)
+
+- Type `?records`, click **[Matches]**. The column **Signed** should say **all**. Click
+  the match: it says who signed it. A match you play alone as the host says **-**.
+- Click **[Check]**: your computer checks the whole record. It should say "Everything is
+  as it was written."
+- Now cheat. Shut the beacon down and close the game on the host. Press the Windows key
+  and R together, type `%APPDATA%\Subspace Eternal\scores` and press Enter. Copy the
+  whole folder somewhere safe first. Open the newest file that ends in `.chain` with
+  Notepad, find `kills=`, change the number behind it, and save.
+- Start the game, deploy the zone, go in with both. The host is told on deploying. The
+  other player is told in the chat within about ten seconds, and the match says
+  **ALTERED**.
+- Shut down, close the game, and put your safe copy back. Then play another match, shut
+  down, and put that older copy back once more: the other player is told that something
+  is missing.
+- In normal play nobody should ever see a line that begins with "Records:". If you do,
+  please send me both logs: that is what I most need to know.
 
 ## The records
 

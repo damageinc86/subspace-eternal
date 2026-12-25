@@ -2726,8 +2726,8 @@ Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` 
 
 ### Lasting scores in LAN games (2026-12-24)
 
-Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Steps 1 and 2
-are built; steps 3 and 4 (signing by everyone, seals) are not.
+Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Steps 1 to 3
+are built; step 4 (moving seal key, security chip, recount, impossible numbers) is not.
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
@@ -2770,6 +2770,28 @@ are built; steps 3 and 4 (signing by everyone, seals) are not.
   ASSS, but leaves his season in the Records window. Bots, who have no record, are
   counted for as long as they are in. Alone, `?stats` says where stats are kept.
 
+- **Signed by everybody** (step 3, 2026-12-24):
+  - Each arena has a **chain** (`scores\<zone>.<n>.chain`): entries that each carry the
+    fingerprint of the one before. All totals are added up from it when the book is
+    opened; the `.scores` file only says who is who. Entries that were altered are
+    marked and don't count.
+  - A **page** of what everybody did is written when a match begins or ends, when
+    somebody comes in, every 30 s, and at the end. **Every player's game compares it**
+    with what it saw itself (deaths, flags, rounds, results, scores, time) and with what
+    only it knows (its own deaths and damage). If it agrees it signs; if not it says so
+    in the chat. Shots and hits given are the host's word.
+  - **Marks** of matches, in the column "Signed": all, some, "-" (nobody but the host),
+    ALTERED. The host's own signature counts for nothing.
+  - **Witnesses:** `seen\` holds, for each arena one was in, the newest fingerprint and
+    what was found wrong; no names, no numbers. On joining, the host must show that the
+    record goes on from there; ten seconds later the game checks the whole record and
+    every signature by itself. **[Check]** does it again and shows what came of it; in
+    the hangar it checks all arenas of the zone.
+  - A match cut off by a crash is kept as "broken off".
+  - Others learn a player's name, a label and a signing key made for that one chain:
+    never his own key, nor anything to know him by elsewhere.
+  - A game that is killed loses at most the last 30 s of numbers (10 s before).
 Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 `follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
-`client/src/records_window.rs`, `arena_builder::manage::give_numbers`. Protocol 8.
+`client/src/records_window.rs`, `arena_builder::manage::give_numbers`, `server::chain`, `client/src/lan/witness.rs`.
+Protocol 9.

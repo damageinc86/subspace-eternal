@@ -1883,3 +1883,16 @@ two real copies, on a book from the last build. Not for local games: L20.
 
 Next: the owner's test, then step 3 (every player's game signs the matches), when he
 says so.
+
+## 2026-12-24 — Lasting LAN stats, step 3: signed by everybody
+
+"Proceed with step 3." Plan: `docs/superpowers/plans/2026-12-24-lan-stats-step3-signing.md`;
+what it does: `docs/DESIGN.md`, "Signed by everybody". Protocol 9, book version 4 (older
+ones are taken over into the first entry of each chain).
+
+Attacks tested: a changed number (also with all fingerprints made anew), an entry taken
+out, old copies put back, everything deleted, a match broken off or left out, false
+signatures and tables, a host whose game writes down more than happened. Against false
+alarms: `an_honest_host_is_never_accused`, 200 games of 20000 ticks with six bots, lag,
+people changing ship and team, leaving and coming back, resets (`SEEDS`, `TICKS` set how
+much; a normal test run plays two). It found three such mistakes in our own check.

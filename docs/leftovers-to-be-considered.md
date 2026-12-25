@@ -22,7 +22,7 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
-**Stats and records** (design approved 2026-12-24, steps 1 and 2 built:
+**Stats and records** (design approved 2026-12-24, steps 1 to 3 built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
 
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
@@ -30,7 +30,7 @@ goes along to an online profile, server or ranking. So no signed copies that tra
 and no linking of LAN records to a login.
 
 **Decided by the owner (2026-12-24):** use every protection we can find against the
-LAN host altering stats, round results and rankings. In the design, steps 3 and 4:
+LAN host altering stats, round results and rankings. In the design; step 3 is built (chain, signatures, witnesses), step 4 not:
 
 - Matches in a chain (each holds the SHA-256 of the one before), as in Crosby and
   Wallach's tamper-evident logs; round by round, so an unfinished match shows too.

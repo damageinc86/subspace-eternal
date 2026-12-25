@@ -886,8 +886,10 @@ pub fn check(data: &[u8], memory: &Memory) -> Checked {
     judge_chain(name, &c, &mut out);
     let (n, hash) = memory.at;
     if c.id == memory.chain && c.hash_at(n) == Some(hash) {
-        out.lines
-            .push("It holds everything your computer remembers of it.".into());
+        if c.flaws.is_empty() {
+            out.lines
+                .push("It holds everything your computer remembers of it.".into());
+        }
     } else {
         out.bad("It isn't the record your computer remembers.".into());
     }
