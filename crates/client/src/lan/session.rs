@@ -618,6 +618,9 @@ impl Session {
             ToClient::Says(s) => game.mode_out.extend(wire::mode_out(s)),
             ToClient::Rights(r) => {
                 let all = r == BotRights::All;
+                if let Some(w) = &mut self.witness {
+                    w.owner(all);
+                }
                 if all != self.welcome.host {
                     // From now on an owner, or no longer; his orders are
                     // counted anew.
@@ -967,6 +970,9 @@ mod tests {
         }
         fn stats(&self, id: u16, period: Period) -> server::records::Stats {
             self.0.borrow().stats(id, period)
+        }
+        fn set_host(&mut self, id: u16, is: bool) {
+            self.0.borrow_mut().set_host(id, is)
         }
         fn known(&mut self, id: u16, key: Option<net::player::Id>) {
             self.0.borrow_mut().known(id, key)
@@ -3474,6 +3480,45 @@ mod tests {
         l.pilots[a].game.bots.lineup.add_set(&sets[0]);
         l.run(30, &[]);
         assert_eq!(listed(&l), sets[0].bots.len() - 1, "his orders are over");
+    }
+
+    /// Who owns a public zone changes while people play, and there may be
+    /// several: the record says so, and no game takes that for a lie.
+    #[test]
+    fn owners_come_and_go_and_nobody_is_accused() {
+        use net::control::Order;
+        let mut l = public(zones::rights::Who::Everyone, 20);
+        let (line, wire) = server::control::wire();
+        l.room.obey(wire);
+        l.checks = true;
+        for (i, n) in ["Ann", "Bob", "Cy"].iter().enumerate() {
+            l.join(n, i as u32);
+        }
+        let mut rng = net::memory::Rng(5);
+        let mut most = 0;
+        for i in 0..60 {
+            let player = l.id(rng.below(3) as usize);
+            let is = i % 20 < 10 || rng.below(2) == 0;
+            let o = Order::Owner {
+                arena: 0,
+                player,
+                is,
+            };
+            line.orders.send((1, o)).unwrap();
+            l.run(100 + rng.below(200), &[]);
+            let (g, by) = (&mut l.pilots[i % 3].game, (i as u16 + 1) % 3);
+            let me = g.me as usize;
+            if g.world.players[me].in_game && !g.world.players[me].is_dead() {
+                g.world.outside(|w| w.kill(me, by));
+            }
+            let owners = l.pilots.iter().filter(|p| p.session.welcome.host);
+            most = most.max(owners.count());
+        }
+        l.run(7000, &[]);
+        assert!(most > 1, "{:?}", line.shown.lock().unwrap().no);
+        for i in 0..3 {
+            assert_eq!(l.faults(i), Vec::<String>::new());
+        }
     }
 
     /// Sixty people at it all the time: the limit holds, and the arena goes

@@ -235,8 +235,11 @@ pub struct Witness {
     head: (u32, Hash),
     /// He was asked for that then.
     proving: Option<u32>,
-    /// Whether we are the host.
-    host: bool,
+    /// Whether we are the host; in a public zone, all we were since we came
+    /// (owners come and go).
+    host: Vec<bool>,
+    /// A public zone: it may have several owners.
+    public: bool,
     /// Every page since this one we agreed with.
     agreed: Option<u32>,
     /// Time (in ticks) written down for each name, and when we came in.
@@ -303,6 +306,14 @@ pub struct Witness {
 }
 
 impl Witness {
+    /// This is a public zone, and here we are an owner of it or not.
+    pub fn owner(&mut self, is: bool) {
+        self.public = true;
+        if !self.host.contains(&is) {
+            self.host.push(is);
+        }
+    }
+
     /// `path`: from [`path`].
     pub fn new(
         key: Key,
@@ -336,7 +347,8 @@ impl Witness {
             since: Vec::new(),
             head: (0, [0; 32]),
             proving: None,
-            host: me.host,
+            host: vec![me.host],
+            public: false,
             agreed: None,
             times: BTreeMap::new(),
             began: now,
@@ -1299,7 +1311,8 @@ impl Witness {
         }
         let hosts = page.here.iter().filter(|h| h.1).count();
         let mine = page.here.iter().find(|h| Some(h.0) == self.number);
-        if hosts > 1 || mine.is_some_and(|m| m.1 != self.host) {
+        let many = hosts > 1 && !self.public;
+        if many || mine.is_some_and(|m| !self.host.contains(&m.1)) {
             return Some("who the host is".into());
         }
         for (_, _, p) in batch {

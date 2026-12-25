@@ -193,7 +193,7 @@ that it still happens before fixing it.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
 - **L4.** Bots inside arena packs, and saving bot line-ups in zones with
-  several arenas.
+  several arenas. (For public zones done 2026-12-25: a beacon file has each arena's bots.)
 - **L5.** A welcome message setting for your own zones, and menu colours.
 - **L6.** Choosing ship settings files from Zone Admin's Arena settings.
 - **L7.** New game modes in the Game mode builder, such as a TF2-style
@@ -204,7 +204,7 @@ that it still happens before fixing it.
   editor, stats, screenshots, saving recent gameplay video,
   Export beacon.
 - **L11.** Letting players other than zone admins use some bot commands. For online zones
-  it is in the internet design (2026-12-25); LAN beacons stay with the host only.
+  it is built (2026-12-25, `?bot` and [Change bots]); LAN beacons stay with the host only.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
   `docs/SNIPER_1996.md`.

@@ -1987,3 +1987,28 @@ Nothing is built yet. `main` was built after the hand-off and passed.
 
 Next: the owner's word on the plan, then its task 1. He has no VPS yet and tests from home; he
 wants a step-by-step guide for a VPS when it comes to that. Open: L19, L25, L26.
+
+## 2026-12-25 — Internet play, step 1: Zone Host
+
+The owner said "proceed". Built, on the same branch; guide: `docs/ZONE-HOST-TEST-GUIDE.md`.
+
+- **Crates:** `zones` (all that runs a zone, no screen), `look` (font, colours, lists,
+  widgets, for both programs), `zonehost` (the program). Moving the code changed nothing: a
+  whole SVS and Trench game comes out bit for bit as before (`the_same_game_as_before`).
+- **Export beacon** in the hangar's Deployment writes `public beacons\<name>.beacon`: files,
+  bot sets, each arena's starting bots and who may change them.
+- **Zone Host** loads it, runs it and shows pages Zone, Bots, Players and Log. It knows a
+  running zone only through the network controls (`net::control`), so step 3 can use the same
+  pages for a zone on a VPS. What it keeps is in the Windows user's folder, `hosted\<number>`.
+- **Public zones** are apart from LAN: another key (`online\player.key`), other folders for
+  records, no copies, a question before the first download. Protocol 12.
+- **Who may change bots** is set per arena: the owner, or everyone within limits.
+- **Distances** (50, 100, 200 ms each way, 5 % of messages lost): another ship is mostly 3, 6
+  or 12 pixels from where its pilot has it, at worst 12, 17 and 39, and moves without jumps.
+  Kills, flags, rounds, bots and Base Duel agree.
+- **Sixty people changing bots all the time**: longest tick 0.2 ms.
+- Tried with the real programs: Zone Host and two games; everyone-arena, bots live, an owner,
+  shutting down, starting again, closing the window. This found one fault the tests hadn't: a
+  player made an owner while inside was told that the record lies about who the host is.
+
+Next: the owner's test, then step 2, Directory Host (list of zones, accounts).

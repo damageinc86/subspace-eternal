@@ -800,12 +800,19 @@ impl App {
                     }
                 }
             }
-            Hit::Who => self.change_rule(|r| {
-                r.who = match r.who {
-                    Who::Staff => Who::Everyone,
-                    Who::Everyone => Who::Staff,
-                }
-            }),
+            Hit::Who => {
+                // "Everyone" with no set to choose from would allow nothing.
+                let all: Vec<String> = self.sets().into_iter().map(|s| s.name).collect();
+                self.change_rule(|r| match r.who {
+                    Who::Staff => {
+                        r.who = Who::Everyone;
+                        if r.sets.is_empty() {
+                            r.sets = all;
+                        }
+                    }
+                    Who::Everyone => r.who = Who::Staff,
+                });
+            }
             Hit::Allow(i) => {
                 if let Some(s) = self.sets().get(i) {
                     self.change_rule(|r| {
@@ -990,7 +997,9 @@ impl App {
             row("Most players:", Field::Most, s.most.to_string(), ""),
             row("Port:", Field::Port, s.port.to_string(), "(usually 7650)"),
         ];
-        let owners = match s.owners.len() {
+        // (Made and unmade while it runs.)
+        let owners = self.zone.as_ref().map(|z| z.settings().owners.len());
+        let owners = match owners.unwrap_or(s.owners.len()) {
             0 => "nobody yet: join your zone, then Players, [Make owner]".to_owned(),
             n => people(n),
         };
@@ -1400,6 +1409,8 @@ mod tests {
         let kept = a.lineup().bots.len();
         assert_eq!(kept, 2 * n - 1);
         press(&mut a, Hit::Who);
+        let sets = a.sets().len();
+        assert_eq!(a.rule().sets.len(), sets, "all may be added at first");
         press(&mut a, Hit::Allow(1));
         press(&mut a, Hit::Most(1));
         until(&mut a, |a| {
@@ -1407,7 +1418,7 @@ mod tests {
             r.kept.iter().any(|k| {
                 k.rule
                     .as_ref()
-                    .is_some_and(|r| r.most == 21 && r.sets.len() == 1)
+                    .is_some_and(|r| r.most == 21 && r.sets.len() == sets - 1)
             })
         });
         press(&mut a, Hit::Go(Page::Log));

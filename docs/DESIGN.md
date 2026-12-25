@@ -2898,3 +2898,19 @@ branch `internet-multiplayer`). Decided:
 - **Who may change bots live** is set per arena: owner and sysops (default), moderators, chosen
   pilots or everyone.
 - The classic network commands come back wherever they make sense.
+
+**Built (step 1, 2026-12-25): Zone Host.** Details that were decided while building:
+
+- A beacon carries each arena's starting bots written out, not the name of a set. What the owner
+  changes in Zone Host is kept beside the zone and wins over a newer beacon; what he didn't
+  change follows the beacon.
+- Until there are accounts, **an owner is made in Zone Host** ([Make owner] beside his name) and
+  known by his online key. A public zone may have several.
+- "Everyone" begins with all sets allowed and 20 bots at most; the owner takes out what he
+  doesn't want. Moderators and chosen pilots come with accounts (step 2) and staff (step 6).
+- Players take bots away one by one or all at once: a bot doesn't know which set it came from.
+- Buttons for a server without a screen, and for connecting to it, come with step 3.
+- A port in use: Zone Host takes the next free one and says so.
+
+Code: `zones::{beacon,hosted,rights}`, `net::control`, `server::control`, `client::lan::{export,
+bots_window}`, `zonehost::{app,screens}`.
