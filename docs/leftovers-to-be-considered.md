@@ -24,6 +24,10 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 **Stats and records** (asked 2026-12-24; the proposal is in the chat of that day)
 
+**Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
+goes along to an online profile, server or ranking. So no signed copies that travel
+and no linking of LAN records to a login.
+
 - **Q27. Scores that come back.** In ASSS a returning player gets his points, wins
   and losses back until the zone's scores are reset. Replicate it?
 - **Q28. When a zone is edited**, does its record go on, with the version noted
