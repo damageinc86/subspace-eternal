@@ -28,6 +28,23 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 goes along to an online profile, server or ranking. So no signed copies that travel
 and no linking of LAN records to a login.
 
+**Decided by the owner (2026-12-24):** use every protection we can find against the
+LAN host altering stats, round results and rankings. Proposed for the design:
+
+- Matches in a chain (each holds the SHA-256 of the one before), as in Crosby and
+  Wallach's tamper-evident logs; round by round, so an unfinished match shows too.
+- Every player's game counts for itself from the events it sees, and signs the
+  result. Results show as confirmed by all, by some, unconfirmed, or altered.
+- Every player's game keeps the newest fingerprint of each host's book, and checks on
+  joining that today's book still contains it (witnesses, as in transparency logs).
+  Used only for checking in LAN games; it is no history that travels.
+- Host seals with a key that moves on and is wiped (forward-secure sealing); keys in
+  the PC's security chip (TPM) where there is one, with its counter once a match.
+- The match's events are kept, so any game can recount; impossible numbers flagged;
+  the zone's fingerprint beside each match; the file scrambled.
+- Limits to tell plainly: a match nobody else was in, everybody working together, or
+  a changed game program feeding false events while playing.
+
 - **Q27. Scores that come back.** In ASSS a returning player gets his points, wins
   and losses back until the zone's scores are reset. Replicate it?
 - **Q28. When a zone is edited**, does its record go on, with the version noted
