@@ -8,6 +8,7 @@ pub mod bot_files;
 pub mod extended;
 pub mod freeze_log;
 pub mod game;
+pub mod hosted;
 pub mod lan;
 pub mod library;
 pub mod lvz;

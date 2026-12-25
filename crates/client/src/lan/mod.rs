@@ -156,24 +156,6 @@ fn put_in_place(base: &Path, from: &From, d: Download) -> Result<(Zone, Vec<Stri
     Ok((zone, said))
 }
 
-/// Where the game keeps what belongs to the player, not to one copy of the
-/// game (owner, 2026-12-24): his key, name and his zones' scores live on when
-/// a new version is unpacked in a new folder. SSR_DATA_DIR (developer option)
-/// names another place, for two games on one computer.
-fn data_dir(base: &Path) -> PathBuf {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    if let Some(d) = var("SSR_DATA_DIR") {
-        return d.into();
-    }
-    if let Some(d) = var("APPDATA") {
-        return Path::new(&d).join("Subspace Eternal");
-    }
-    match var("HOME") {
-        Some(d) => Path::new(&d).join(".local/share/subspace-eternal"),
-        None => base.join("lan"),
-    }
-}
-
 /// The first time, what earlier versions kept beside the game moves in.
 fn move_in(old: &Path, dir: &Path) {
     let files = ["player.txt", "server.cert", "server.key"];
@@ -194,7 +176,7 @@ struct Kept {
 
 pub struct Lan {
     base: PathBuf,
-    /// [`data_dir`].
+    /// [`zones::hosted::data_dir`].
     dir: PathBuf,
     /// Who we are to the hosts' score books.
     key: Option<Key>,
@@ -323,7 +305,7 @@ fn read_address(text: &str) -> Result<Target, String> {
 
 impl Lan {
     pub fn new(base: &Path) -> Lan {
-        let dir = data_dir(base);
+        let dir = zones::hosted::data_dir().unwrap_or_else(|| base.join("lan"));
         move_in(&base.join("lan"), &dir);
         Lan::with_dir(base, dir)
     }
@@ -822,13 +804,7 @@ impl Lan {
     /// The book of the zone with this number: the one open already, if any.
     fn book(&mut self, number: &str, zone: &str) -> Result<Arc<Book>, String> {
         // A crate may come from anywhere: only a plain name becomes a file's.
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        let name = if number.len() <= 64 && !number.is_empty() && number.chars().all(plain) {
-            number.to_lowercase()
-        } else {
-            let sha = net::cert::sha256(number.as_bytes());
-            sha[..16].iter().map(|b| format!("{b:02x}")).collect()
-        };
+        let name = zones::hosted::file_of(number);
         let path = self.dir.join(SCORES).join(format!("{name}.{SCORES}"));
         self.open_book(path, zone)
     }
