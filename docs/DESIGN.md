@@ -2759,7 +2759,17 @@ are built; steps 3 and 4 (signing by everyone, seals) are not.
   Terminal, "Pilot records", for the zones hosted on this computer. Other players are
   told names, never keys.
 - The number of hits and the damage come from the computer of the one who was hit.
+- **`?stats [forever|game|reset]`** (owner, 2026-12-24: yes, as in ASSS, `stats.c`):
+  the host's computer lists your stats in the chat; sent to a player as a private
+  message (`/?stats`, `:name:?stats`), his. `reset` is the default. The names, their
+  order and what counts are ASSS's (`statcodes.c`, `basicstats.c`): a suicide is also a
+  kill and a team kill; times are in seconds. Two lines are ours: kills on bots and
+  deaths by bots stand apart. Only numbers above nothing are listed.
+  `game` begins anew when a flag game, turf round or Base Duel match ends, and isn't
+  kept when the beacon ends. A player's own `?scorereset` begins `reset` anew, as in
+  ASSS, but leaves his season in the Records window. Bots, who have no record, are
+  counted for as long as they are in. Alone, `?stats` says where stats are kept.
 
 Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 `follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
-`client/src/records_window.rs`, `arena_builder::manage::give_numbers`. Protocol 7.
+`client/src/records_window.rs`, `arena_builder::manage::give_numbers`. Protocol 8.

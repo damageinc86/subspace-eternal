@@ -90,6 +90,8 @@ pub struct Chat {
     /// Chat lines typed since the last frame (public, team or private),
     /// for whoever hears them (the arena's bots).
     pub sent: Vec<Sent>,
+    /// `?stats`, to a player: a command about him, not a message to him.
+    pub about: Vec<Sent>,
     /// Settings: lines shown (0 = Auto) and the name column's width
     /// (0 = the classic 10).
     pub lines: usize,
@@ -266,13 +268,21 @@ impl Chat {
             Kind::Team | Kind::Private | Kind::Channel | Kind::Frequency => &line[1..],
             _ => &line[..],
         };
-        self.add(kind, me, text.trim_start());
         let to = match kind {
             Kind::Private if line.starts_with(':') => {
                 line[1..].split_once(':').map(|(n, _)| n.to_string())
             }
             _ => None,
         };
+        if kind == Kind::Private && crate::commands::word(text) == "?stats" {
+            self.about.push(Sent {
+                kind,
+                to,
+                text: text.trim().to_string(),
+            });
+            return;
+        }
+        self.add(kind, me, text.trim_start());
         if matches!(kind, Kind::Public | Kind::Team | Kind::Private) {
             self.sent.push(Sent {
                 kind,
@@ -460,6 +470,17 @@ mod tests {
         assert_eq!(chat.local_commands[1], "?SOUND gun1");
         chat.local_commands.clear();
         assert_eq!(chat.messages.len(), 2);
+        // About somebody: no message to him.
+        let sent = chat.sent.len();
+        for (typed, to) in [
+            ("/?stats", None),
+            (":Bob:?stats game", Some("Bob".to_string())),
+        ] {
+            chat.input = typed.into();
+            chat.send("me");
+            assert_eq!(chat.about.pop().unwrap().to, to);
+        }
+        assert!(chat.messages.len() == 2 && chat.sent.len() == sent);
         chat.input = "?nonsense".into();
         chat.send("me");
         assert_eq!(chat.messages[2].kind, Kind::Arena);

@@ -1874,5 +1874,12 @@ last build's books go on. Tested over a bad connection with a kill on a person, 
 bot and by a bot, a flag game, a whole Base Duel match, a reset; and with two real
 copies of the game.
 
-Next: the owner's test, then step 3 (every player's game signs the matches). Waiting
-for his answer: Q30 (`?stats`).
+## 2026-12-24 — `?stats` in LAN beacons
+
+He said yes (Q30). Built as ASSS answers it, with points, team deaths, flag drops, flag
+kills and the "game" period now counted too. Protocol 8, score books version 3 (older
+ones are read, and their points taken over). Tested over the network code and typed in
+two real copies, on a book from the last build. Not for local games: L20.
+
+Next: the owner's test, then step 3 (every player's game signs the matches), when he
+says so.

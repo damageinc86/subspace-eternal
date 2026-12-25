@@ -2,7 +2,7 @@
 //! passes on their ships and chat; the arena behind this trait knows the
 //! rules (bots, flags, greens, doors, game modes).
 
-use crate::records::{Match, Record};
+use crate::records::{Match, Period, Record, Stats};
 use net::msg::{Flying, Score, ToClient, ToServer};
 use net::player::Id;
 
@@ -129,6 +129,11 @@ pub trait Arena {
         Vec::new()
     }
 
+    /// Bot `id`'s name.
+    fn bot_name(&self, _id: u16) -> Option<String> {
+        None
+    }
+
     /// Player `id`'s line of the scoreboard.
     fn score(&self, _id: u16) -> Score {
         Score::default()
@@ -138,6 +143,12 @@ pub trait Arena {
 
     /// Whose record player `id`'s is, if anybody's.
     fn known(&mut self, _id: u16, _key: Option<Id>) {}
+
+    /// What player `id` did since he came in, for `?stats`: for those who
+    /// have no record of their own, and for the game being played.
+    fn stats(&self, _id: u16, _period: Period) -> Stats {
+        Stats::default()
+    }
 
     /// What people did since the last call, and matches that are over.
     fn take_news(&mut self) -> News {

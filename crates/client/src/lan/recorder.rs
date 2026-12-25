@@ -6,7 +6,7 @@ use crate::game::Game;
 use modes::{ModeKind, Out};
 use net::player::Id;
 use server::arena::News;
-use server::records::{Entrant, Head, Match, Number, Record};
+use server::records::{Entrant, Head, Match, Number, Period, Record, Stats};
 use sim::weapon::Class;
 use sim::world::Event;
 use std::collections::BTreeMap;
@@ -28,6 +28,16 @@ struct Who {
     run: u64,
     /// The last hit he took: from whom, of what.
     hit: Option<(u16, Class)>,
+    /// What he did since he came in, and since the last score reset.
+    all: Stats,
+    reset: Stats,
+    /// And in this game: also before he left and came back.
+    game: Stats,
+    /// As last seen: points, and those of them for kills; flags carried;
+    /// ship and team.
+    points: (i64, i64),
+    flags: u64,
+    flying: (usize, u16, bool),
 }
 
 /// What is being played.
@@ -45,10 +55,14 @@ pub struct Recorder {
     who: Vec<Option<Who>>,
     stays: u32,
     people: BTreeMap<Id, (String, Record<Id>)>,
+    /// Who left while a game was on: his part of it.
+    away: BTreeMap<Id, Stats>,
     open: Option<Open>,
     over: Vec<Match>,
     version: String,
     tick: u32,
+    /// A game ended in this tick.
+    ended: bool,
 }
 
 fn unix_time() -> u64 {
@@ -96,6 +110,12 @@ impl Recorder {
             name: name.to_owned(),
             run: 0,
             hit: None,
+            all: Stats::default(),
+            reset: Stats::default(),
+            game: Stats::default(),
+            points: (0, 0),
+            flags: 0,
+            flying: (0, 0, false),
         }
     }
 
@@ -107,10 +127,58 @@ impl Recorder {
     pub fn known(&mut self, id: u16, key: Option<Id>) {
         if let Some(Some(w)) = self.who.get_mut(id as usize) {
             w.key = key;
+            if let Some(s) = key.and_then(|k| self.away.remove(&k)) {
+                w.game.merge(&s);
+            }
+        }
+    }
+
+    /// His score was set from outside: that is nothing he did now.
+    pub fn scored(&mut self, id: u16, points: i64, kill_points: i64) {
+        if let Some(Some(w)) = self.who.get_mut(id as usize) {
+            w.points = (points, kill_points);
+        }
+    }
+
+    /// `?scorereset`.
+    pub fn reset_own(&mut self, id: u16) {
+        self.scored(id, 0, 0);
+        if let Some(Some(w)) = self.who.get_mut(id as usize) {
+            w.reset = Stats::default();
+        }
+    }
+
+    /// The host reset everybody's scores.
+    pub fn reset(&mut self) {
+        for id in 0..self.who.len() {
+            self.reset_own(id as u16);
+        }
+    }
+
+    pub fn stats(&self, id: u16, period: Period) -> Stats {
+        let of = |w: &Who| match period {
+            Period::Forever => w.all.clone(),
+            Period::Reset => w.reset.clone(),
+            Period::Game => w.game.clone(),
+        };
+        self.get(id).map(of).unwrap_or_default()
+    }
+
+    /// A game is over: `?stats game` begins anew.
+    fn game_over(&mut self) {
+        self.away.clear();
+        for w in self.who.iter_mut().flatten() {
+            w.game = Stats::default();
         }
     }
 
     pub fn leave(&mut self, id: u16) {
+        // (ASSS: flags of one who leaves are neutral drops.)
+        let flags = self.get(id).map_or(0, |w| w.flags);
+        self.add(id, Number::NeutralDrops, flags);
+        if let Some((k, s)) = self.get(id).and_then(|w| Some((w.key?, w.game.clone()))) {
+            self.away.insert(k, s);
+        }
         self.put(id, None);
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
         let goes_on = |o: &Open| matches!(o.kind, "Base Duel" | "Turf round");
@@ -176,6 +244,14 @@ impl Recorder {
     }
 
     fn add(&mut self, id: u16, number: Number, n: u64) {
+        if n == 0 {
+            return;
+        }
+        if let Some(Some(w)) = self.who.get_mut(id as usize) {
+            for s in [&mut w.all, &mut w.reset, &mut w.game] {
+                s.add(number, n);
+            }
+        }
         if let Some(r) = self.record(id) {
             r.stats.add(number, n);
         }
@@ -209,6 +285,10 @@ impl Recorder {
                 w.hit.take()
             });
         self.add(player, Number::DeathsShip1.row(dead.kind.index()), 1);
+        if self.get(player).is_some_and(|w| w.flags > 0) {
+            self.add(killer, Number::FlagKills, 1);
+            self.add(player, Number::FlagDeaths, 1);
+        }
         if player == killer {
             self.add(player, Number::DeathsOwn, 1);
             return;
@@ -225,6 +305,8 @@ impl Recorder {
         );
         if dead.frequency == by.frequency {
             self.add(killer, Number::TeamKills, 1);
+            self.add(player, Number::TeamDeaths, 1);
+            self.add(killer, Number::TeamKillsBots, dead_bot.into());
             return;
         }
         self.add(
@@ -286,17 +368,36 @@ impl Recorder {
             }
             Event::FlagTaken { player, .. } => self.add(player, Number::FlagsTaken, 1),
             Event::FlagsTransferred { to, count, .. } => {
-                self.add(to, Number::FlagsTaken, count.into())
+                self.add(to, Number::FlagsTaken, count.into());
+                self.add(to, Number::FlagsWon, count.into());
             }
             Event::FlagsDropped { player, count } => {
-                self.add(player, Number::FlagsDropped, count.into())
+                self.add(player, Number::FlagsDropped, count.into());
+                // As ASSS (`basicstats.c`): losing them by dying is neither
+                // a drop nor a neutral one.
+                let p = game.world.players.get(player as usize);
+                if let (Some(p), Some(w)) = (p, self.get(player)) {
+                    if !p.is_dead() {
+                        let same = w.flying == (p.kind.index(), p.frequency, p.spectating);
+                        let which = if same {
+                            Number::FlagDrops
+                        } else {
+                            Number::NeutralDrops
+                        };
+                        self.add(player, which, count.into());
+                    }
+                }
             }
             Event::FlagClaimed { player, .. } => self.add(player, Number::FlagsClaimed, 1),
             Event::FlagGameWon { frequency, points } => {
                 self.won(game, frequency, Number::GamesWon, Number::GamesLost);
                 self.close(&format!("Freq {frequency} won {points} points"));
+                self.ended = true;
             }
-            Event::FlagGameReset => self.close("nobody won"),
+            Event::FlagGameReset => {
+                self.close("nobody won");
+                self.ended = true;
+            }
             _ => {}
         }
     }
@@ -329,12 +430,14 @@ impl Recorder {
             (Out::RoundWon { team }, None) => {
                 self.won(game, *team, Number::RoundsWon, Number::RoundsLost);
                 self.close(&format!("Freq {team} won"));
+                self.ended = true;
             }
             (Out::MatchWon { team }, Some(d)) => {
                 self.won(game, *team, Number::MatchesWon, Number::MatchesLost);
                 let t = usize::from(*team == 1);
                 let (a, b) = (d.score[t], d.score[1 - t]);
                 self.close(&format!("Freq {team} won {a} - {b}"));
+                self.ended = true;
             }
             (Out::Tag { player }, _) => self.add(*player, Number::Tags, 1),
             _ => {}
@@ -407,6 +510,23 @@ impl Recorder {
         }
         for o in outs.iter().filter(|o| **o != Out::RoundStarted) {
             self.mode(game, o);
+        }
+        for p in game.world.players.iter().filter(|p| !p.left) {
+            let Some(Some(w)) = self.who.get_mut(p.id as usize) else {
+                continue;
+            };
+            let (was, now) = (w.points, (p.points, p.kill_points));
+            w.points = now;
+            w.flags = p.ship.flags.into();
+            w.flying = (p.kind.index(), p.frequency, p.spectating);
+            // (Points can only be lost by a reset.)
+            let more = |a: i64, b: i64| a.saturating_sub(b).max(0) as u64;
+            let flag = |s: (i64, i64)| s.0.saturating_sub(s.1);
+            self.add(p.id, Number::KillPoints, more(now.1, was.1));
+            self.add(p.id, Number::FlagPoints, more(flag(now), flag(was)));
+        }
+        if std::mem::take(&mut self.ended) {
+            self.game_over();
         }
         let anybody = self.who.iter().flatten().any(|w| !w.bot);
         let (kind, by_itself) = kind_of(game);

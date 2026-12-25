@@ -83,6 +83,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         Offline,
         "in a LAN beacon: everybody's records in this zone",
     ),
+    (
+        "?stats",
+        Offline,
+        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset",
+    ),
     ("?arena", Offline, "lists the Local Zones"),
     (
         "?go",
@@ -304,6 +309,9 @@ pub enum Effect {
     LoadMacros,
 }
 
+/// The answer to `?stats` in a local game.
+pub const NO_STATS: &str = "Stats are kept in LAN beacons (Local VS.).";
+
 fn say(chat: &mut Chat, text: &str) {
     chat.add(ChatKind::Arena, "", text);
 }
@@ -501,6 +509,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             p.set_score(Default::default());
             say(chat, "Your score is reset.");
         }
+        "?stats" => say(chat, NO_STATS),
         "?records" if game.lan => return Effect::Records,
         "?records" => say(chat, "Records are kept in LAN beacons (Local VS.)."),
         "?arena" => return Effect::ListZones,

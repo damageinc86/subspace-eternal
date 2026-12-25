@@ -2058,9 +2058,31 @@ async fn main() {
             }
             bots_hear(&mut game, &mut chat, &statbox, &line);
         }
+        // `?stats` to a player, or alone in a beacon.
+        for line in std::mem::take(&mut chat.about) {
+            let to = line.to.as_deref().unwrap_or("the ticked player");
+            freeze_log::event(format_args!("command {} about {to}", line.text));
+            let ticked = statbox.selected_id(&roster(&game));
+            let e = match &mut lan.session {
+                Some(s) => s.ask_stats(&line, ticked, &game),
+                None => Some(commands::NO_STATS),
+            };
+            if let Some(e) = e {
+                chat.add(chat::Kind::Arena, "", e);
+            }
+        }
         for command in std::mem::take(&mut chat.local_commands) {
             freeze_log::event(format_args!("command {command}"));
-            if let Some(s) = &lan.session {
+            if let Some(s) = &mut lan.session {
+                if commands::word(&command) == "?stats" {
+                    let line = chat::Sent {
+                        kind: chat::Kind::Public,
+                        to: None,
+                        text: command,
+                    };
+                    s.ask_stats(&line, None, &game);
+                    continue;
+                }
                 if let Some(answer) = commands::in_lan(&command, &s.lag_text(), s.welcome.host) {
                     chat.add(chat::Kind::Arena, "", &answer);
                     continue;

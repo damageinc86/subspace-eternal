@@ -1,10 +1,11 @@
-# LAN test 5: the records
+# LAN test 6: the records and ?stats
 
 For the owner: about fifteen minutes. Two Windows computers on one network. The rest of
 the guide is from the last builds, for what you haven't tested yet.
 
 **New in this build:** full records for everybody, with kills on bots counted apart from
-kills on people, a list of matches, and windows for both. **Not yet:** the protections
+kills on people, a list of matches, windows for both, and
+the `?stats` command. **Not yet:** the protections
 against changing them.
 
 ## Get ready
@@ -36,6 +37,10 @@ Do this in any zone with bots, once both of you are inside:
   there when it is over. In other zones one visit stands there when everybody has left.
 - **[This season]** and **[All time]**: after **[Reset scores]** (see below) this season
   is empty, and all time still has everything.
+- Type `?stats`: your stats in the chat. `?stats forever` and `?stats game` for the
+  other periods. For somebody else, tick him in the list of players and type `/?stats`,
+  or type `:his name:?stats`. Esc shows more lines of the chat.
+- Type `?scorereset`, then `?stats`: begun anew. `?stats forever` still has it all.
 - Shut the beacon down. In the hangar: **Data Terminal**, **Pilot records**, then the
   zone. Only zones hosted on that computer are there.
 

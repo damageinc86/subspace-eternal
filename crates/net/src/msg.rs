@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -343,6 +343,12 @@ pub enum ToServer {
     Hurt(Vec<Hurt>),
     /// Show me the zone's records: all of them, or match number `n`.
     Records(Option<u32>),
+    /// `?stats` about player `of` (`None`: me), for a period
+    /// (`server::records::Period`).
+    Stats {
+        of: Option<u16>,
+        period: u8,
+    },
     /// From the host: how he wants the bots. `order` counts these.
     Bots {
         order: u32,
@@ -935,6 +941,7 @@ impl ToServer {
             ToServer::Hurt(h) => {
                 W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
             }
+            ToServer::Stats { of, period } => W::new(17).maybe(*of).u8(*period),
             ToServer::Records(n) => {
                 let w = W::new(16).u8(u8::from(n.is_some()));
                 n.iter().fold(w, |w, n| w.u32(*n))
@@ -1009,6 +1016,10 @@ impl ToServer {
                 })
             })?),
             16 => ToServer::Records(if r.flag()? { Some(r.u32()?) } else { None }),
+            17 => ToServer::Stats {
+                of: r.maybe()?,
+                period: r.u8()?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -1409,6 +1420,14 @@ mod tests {
                 amount: 700,
             }]),
             ToServer::Records(None),
+            ToServer::Stats {
+                of: Some(3),
+                period: 2,
+            },
+            ToServer::Stats {
+                of: None,
+                period: 1,
+            },
             ToServer::Records(Some(12)),
             ToServer::Position(position()),
             ToServer::Flying(flying()),

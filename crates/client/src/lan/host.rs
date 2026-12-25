@@ -17,6 +17,7 @@ use modes::duel::Show;
 use modes::turf::View;
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
 use server::arena::{Arena, Out, To};
+use server::records::{Period, Stats};
 use sim::flaggame::FlagState;
 use sim::player::Score;
 use sim::remote::Sent;
@@ -528,6 +529,7 @@ impl Arena for Host {
     fn set_score(&mut self, id: u16, score: net::msg::Score) {
         if let Some(p) = self.game.world.players.get_mut(id as usize) {
             p.set_score(wire::sim_score(&score));
+            self.recorder.scored(id, score.points, score.kill_points);
         }
     }
 
@@ -547,6 +549,16 @@ impl Arena for Host {
         for p in self.game.world.players.iter_mut().filter(|p| !p.left) {
             p.set_score(Score::default());
         }
+        self.recorder.reset();
+    }
+
+    fn bot_name(&self, id: u16) -> Option<String> {
+        let b = self.bots.iter().find(|b| b.id == id)?;
+        Some(b.name.clone())
+    }
+
+    fn stats(&self, id: u16, period: Period) -> Stats {
+        self.recorder.stats(id, period)
     }
 
     fn names(&self) -> Vec<String> {
@@ -748,7 +760,10 @@ impl Arena for Host {
                     }
                 }
             }
-            ToServer::ScoreReset => w.players[id as usize].set_score(Score::default()),
+            ToServer::ScoreReset => {
+                w.players[id as usize].set_score(Score::default());
+                self.recorder.reset_own(id);
+            }
             ToServer::Chat { kind, to, text } => {
                 // The mode's own commands first (Base Duel's `.startbd`).
                 if *kind != ChatKind::Public || !self.game.mode_command_of(id, text) {
@@ -759,6 +774,7 @@ impl Arena for Host {
             | ToServer::Look { .. }
             | ToServer::Ask { .. }
             | ToServer::Records(_)
+            | ToServer::Stats { .. }
             | ToServer::SyncAsk(_) => {}
         }
         true

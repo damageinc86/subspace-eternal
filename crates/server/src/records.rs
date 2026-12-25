@@ -91,6 +91,15 @@ numbers! {
     Bursts = "bursts",
     Played = "played",
     Watched = "watched",
+    KillPoints = "kill-points",
+    FlagPoints = "flag-points",
+    TeamKillsBots = "team-kills-bots",
+    TeamDeaths = "team-deaths",
+    FlagsWon = "flags-won",
+    FlagDrops = "flag-drops",
+    NeutralDrops = "neutral-drops",
+    FlagKills = "flag-kills",
+    FlagDeaths = "flag-deaths",
 }
 
 const COUNT: usize = ALL.len();
@@ -140,7 +149,7 @@ impl Stats {
         (0..count).fold(0, |s, i| s.saturating_add(self.get(from.row(i))))
     }
 
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         let some = ALL.iter().filter(|n| self.get(**n) != 0);
         let all: Vec<String> = some
             .map(|n| format!("{}={}", NAMES[*n as usize], self.get(*n)))
@@ -149,7 +158,7 @@ impl Stats {
     }
 
     /// Numbers of a later version are passed over.
-    fn read(text: &str) -> Option<Stats> {
+    pub(crate) fn read(text: &str) -> Option<Stats> {
         let mut s = Stats::default();
         for part in text.split_whitespace() {
             let (name, n) = part.split_once('=')?;
@@ -160,6 +169,72 @@ impl Stats {
             }
         }
         Some(s)
+    }
+}
+
+/// What `?stats` tells about: ASSS's intervals (`stats.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Period {
+    Forever,
+    /// Since the scores were last reset.
+    Reset,
+    /// Since the last game ended.
+    Game,
+}
+
+impl Period {
+    /// What was typed behind `?stats`: as ASSS, anything else is `Reset`.
+    pub fn of(typed: &str) -> Period {
+        match typed.trim().to_ascii_lowercase().as_str() {
+            "forever" => Period::Forever,
+            "game" => Period::Game,
+            _ => Period::Reset,
+        }
+    }
+
+    pub fn from_number(n: u8) -> Period {
+        match n {
+            0 => Period::Forever,
+            2 => Period::Game,
+            _ => Period::Reset,
+        }
+    }
+}
+
+impl Stats {
+    /// The answer to `?stats`: what ASSS counts, under its names and in its
+    /// order (`statcodes.c`, `basicstats.c`); times in seconds. Bots stand
+    /// apart (owner, 2026-12-24).
+    pub fn lines(&self) -> Vec<String> {
+        use Number::*;
+        let n = |x| self.get(x);
+        let team = n(TeamKills).saturating_sub(n(TeamKillsBots));
+        // As ASSS: who kills himself has killed a teammate too.
+        let own = n(DeathsOwn);
+        let all = [
+            ("kill points", n(KillPoints)),
+            ("flag points", n(FlagPoints)),
+            ("kills", n(KillsPeople) + team + own),
+            ("kills on bots", n(KillsBots) + n(TeamKillsBots)),
+            ("deaths", n(DeathsPeople) + own),
+            ("deaths by bots", n(DeathsBots)),
+            ("team kills", n(TeamKills) + own),
+            ("team deaths", n(TeamDeaths) + own),
+            ("total time (this arena)", (n(Played) + n(Watched)) / 100),
+            ("flag pickups", n(FlagsTaken).saturating_sub(n(FlagsWon))),
+            ("flag time", n(FlagTime) / 100),
+            ("flag drops", n(FlagDrops)),
+            ("neutral drops", n(NeutralDrops)),
+            ("flag kills", n(FlagKills)),
+            ("flag deaths", n(FlagDeaths)),
+            ("flag games won", n(GamesWon)),
+            ("flag games lost", n(GamesLost)),
+            ("turf flags tagged", n(FlagsClaimed)),
+        ];
+        (all.iter().filter(|(_, n)| *n > 0))
+            .map(|(name, n)| format!("  {name}: {n}"))
+            .collect()
     }
 }
 
@@ -478,6 +553,45 @@ mod tests {
             s.add(*n, *v);
         }
         s
+    }
+
+    /// ASSS's names and order; suicides as ASSS counts them; bots apart.
+    #[test]
+    fn stats_read_as_in_asss() {
+        let mut s = Stats::default();
+        for (n, v) in [
+            (Number::KillsPeople, 5),
+            (Number::KillsBots, 7),
+            (Number::TeamKills, 2),
+            (Number::TeamKillsBots, 1),
+            (Number::DeathsOwn, 1),
+            (Number::FlagsTaken, 6),
+            (Number::FlagsWon, 4),
+            (Number::Played, 12_050),
+            (Number::Watched, 1_000),
+        ] {
+            s.add(n, v);
+        }
+        let want = [
+            "  kills: 7",
+            "  kills on bots: 8",
+            "  deaths: 1",
+            "  team kills: 3",
+            "  team deaths: 1",
+            "  total time (this arena): 130",
+            "  flag pickups: 2",
+        ];
+        assert_eq!(s.lines(), want);
+        for (typed, p) in [
+            ("Forever ", Period::Forever),
+            ("game", Period::Game),
+            ("reset", Period::Reset),
+            ("", Period::Reset),
+            ("x", Period::Reset),
+        ] {
+            assert_eq!(Period::of(typed), p);
+            assert_eq!(Period::from_number(p as u8), p);
+        }
     }
 
     #[test]

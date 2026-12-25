@@ -4,8 +4,8 @@
 //! interval, for each arena.
 
 use crate::records::{
-    hex, id, plain, read_matches, read_record, write_record, Match, Pilot, Record, View,
-    MOST_MATCHES, MOST_PILOTS,
+    hex, id, plain, read_matches, read_record, write_record, Match, Number, Pilot, Record, Stats,
+    View, MOST_MATCHES, MOST_PILOTS,
 };
 use net::msg::Score;
 use net::player::Id;
@@ -14,7 +14,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const FIRST_LINE: &str = "subspace-eternal scores 2";
+const FIRST_LINE: &str = "subspace-eternal scores 3";
+/// Version 2 had no points in the records, and no `reset`.
+const FIRST_LINE_2: &str = "subspace-eternal scores 2";
 /// Version 1 had the scoreboard only.
 const FIRST_LINE_1: &str = "subspace-eternal scores 1";
 
@@ -35,6 +37,8 @@ struct Person {
     /// The records likewise: since the last reset, and of all time.
     season: BTreeMap<usize, Record<Id>>,
     all: BTreeMap<usize, Record<Id>>,
+    /// For `?stats`: as `season`, but his own `?scorereset` clears it too.
+    reset: BTreeMap<usize, Stats>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,6 +98,9 @@ impl Inner {
                     t += &write_record(r, *arena, of, |k| hex(k));
                 }
             }
+            for (arena, s) in &p.reset {
+                t += &format!("reset\t{arena}\t{}\n", s.write());
+            }
         }
         // Shows that it is whole.
         t + "end\n"
@@ -102,7 +109,8 @@ impl Inner {
     /// `None`: not a whole, sound book.
     fn read(text: &str) -> Option<Inner> {
         let mut lines = text.lines();
-        if ![FIRST_LINE, FIRST_LINE_1].contains(&lines.next()?) {
+        let first = lines.next()?;
+        if ![FIRST_LINE, FIRST_LINE_2, FIRST_LINE_1].contains(&first) {
             return None;
         }
         let mut b = Inner::default();
@@ -118,6 +126,14 @@ impl Inner {
                     if read_record(&f, &mut p.season, &mut p.all, id)? >= b.arenas.len() {
                         return None;
                     }
+                }
+                ["reset", arena, stats] => {
+                    let arena: usize = arena.parse().ok()?;
+                    if arena >= b.arenas.len() {
+                        return None;
+                    }
+                    let p = b.people.get_mut(&last?)?;
+                    p.reset.insert(arena, Stats::read(stats)?);
                 }
                 ["arena", number, name] => b.arenas.push(Arena {
                     number: number.to_owned(),
@@ -146,11 +162,39 @@ impl Inner {
                     };
                     b.people.get_mut(&last?)?.scores.insert(arena, s);
                 }
-                ["end"] => return Some(b),
+                ["end"] => {
+                    if first != FIRST_LINE {
+                        b.people.values_mut().for_each(Person::catch_up);
+                    }
+                    return Some(b);
+                }
                 _ => return None,
             }
         }
         None
+    }
+}
+
+impl Person {
+    /// From an older version: his points were on the scoreboard only.
+    fn catch_up(&mut self) {
+        for (arena, r) in &self.season {
+            self.reset.insert(*arena, r.stats.clone());
+        }
+        for (arena, s) in &self.scores {
+            let mut points = Stats::default();
+            for (which, n) in [
+                (Number::KillPoints, s.kill_points),
+                (Number::FlagPoints, s.points.saturating_sub(s.kill_points)),
+            ] {
+                points.add(which, n.max(0) as u64);
+            }
+            if !points.is_empty() {
+                self.reset.entry(*arena).or_default().merge(&points);
+                self.all.entry(*arena).or_default().stats.merge(&points);
+                self.season.entry(*arena).or_default().stats.merge(&points);
+            }
+        }
     }
 }
 
@@ -363,8 +407,31 @@ impl Book {
             p.all.entry(arena).or_default().merge(new);
             if now_season {
                 p.season.entry(arena).or_default().merge(new);
+                p.reset.entry(arena).or_default().merge(&new.stats);
             }
             *changed = true;
+        });
+    }
+
+    /// For `?stats`.
+    pub fn stats(&self, who: &Id, arena: usize, forever: bool) -> Stats {
+        self.with(|(b, _)| {
+            let p = b.people.get(who)?;
+            match forever {
+                true => p.all.get(&arena).map(|r| r.stats.clone()),
+                false => p.reset.get(&arena).cloned(),
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// His own `?scorereset`: as in ASSS, `?stats` begins anew. His records
+    /// stay, those only the host resets.
+    pub fn reset_own(&self, who: &Id, arena: usize) {
+        self.with(|(b, changed)| {
+            if let Some(p) = b.people.get_mut(who) {
+                *changed |= p.reset.remove(&arena).is_some();
+            }
         });
     }
 
@@ -430,6 +497,7 @@ impl Book {
             for p in b.people.values_mut() {
                 p.scores.clear();
                 p.season.clear();
+                p.reset.clear();
             }
             *changed = true;
         });
@@ -574,14 +642,14 @@ mod tests {
 
     fn record(kills: u64, beaten: Id) -> Record<Id> {
         let mut r = Record::default();
-        r.stats.add(crate::records::Number::KillsPeople, kills);
+        r.stats.add(Number::KillsPeople, kills);
         r.beaten.insert(beaten, kills as u32);
         r
     }
 
     #[test]
     fn records_and_matches_are_kept() {
-        use crate::records::{Entrant, Number};
+        use crate::records::Entrant;
         let p = at("records");
         let (ann, bob) = ([1; 32], [2; 32]);
         let (b, _) = Book::open(&p, "Night").unwrap();
@@ -590,9 +658,15 @@ mod tests {
         b.add(0, &ann, "Ann", 0, &record(2, bob));
         b.add(0, &bob, "Bob", 1, &record(1, ann));
         b.reset();
+        assert_eq!(b.stats(&ann, 0, false), Stats::default());
         // From before the reset, told a little late.
         b.add(0, &ann, "Ann", 0, &record(1, bob));
         b.add(1, &ann, "Ann", 1, &record(4, bob));
+        // Her own ?scorereset clears ?stats, not her record.
+        let kills = |b: &Book, forever| b.stats(&ann, 1, forever).get(Number::KillsPeople);
+        assert_eq!((kills(&b, false), kills(&b, true)), (4, 4));
+        b.reset_own(&ann, 1);
+        assert_eq!((kills(&b, false), kills(&b, true)), (0, 4));
         let m = |result: &str| {
             let mut m = Match::default();
             m.head.result = result.into();
@@ -643,6 +717,8 @@ mod tests {
         );
         let b = Inner::read(&old).unwrap();
         assert_eq!(b.people[&[1; 32]].scores[&0].points, 10);
+        let reset = &b.people[&[1; 32]].reset[&0];
+        assert_eq!(reset.lines(), ["  kill points: 5", "  flag points: 5"]);
         assert_eq!(Inner::read(&b.write()), Some(b));
     }
 }

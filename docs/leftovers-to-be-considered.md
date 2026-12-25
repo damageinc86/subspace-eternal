@@ -25,10 +25,6 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 **Stats and records** (design approved 2026-12-24, steps 1 and 2 built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
 
-- **Q30. `?stats`** (asked 2026-12-24). In ASSS it prints a player's stats in the chat:
-  yours, or somebody's by private message, with `forever`, `game` or `reset` (the
-  default) for the period (`stats.c`). Ours has only the Records window. Replicate it?
-
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
 goes along to an online profile, server or ranking. So no signed copies that travel
 and no linking of LAN records to a login.
@@ -231,11 +227,15 @@ that it still happens before fixing it.
 - **L19.** Moving players with too much lag to spectator, as the original does. The
   owner wants to think it over first, more so for online play. **Ask him before
   building it.** (2026-12-24)
+- **L20. `?stats` when playing alone.** It works in LAN beacons only: nothing keeps
+  stats of local games yet. (2026-12-24)
 
 ## Settled
 
+- **Q30. `?stats`** (2026-12-24): **yes**, as in ASSS. Built for LAN beacons;
+  `docs/DESIGN.md`, "Lasting scores in LAN games".
 - **Q28. A zone that was edited** (2026-12-24): **its record goes on**, and returning
-  players keep all their stats. In the stats design; not built yet.
+  players keep all their stats. Built.
 
 - **Q27. Scores that come back** (2026-12-24): **yes**, as in Continuum, until the host
   resets the scores of that crate or beacon. Not built yet: in

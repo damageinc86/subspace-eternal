@@ -7,6 +7,7 @@
 use crate::arena::{Arena, House, To};
 use crate::book::Book;
 use crate::door::{different, Guest, Nobody};
+use crate::records::Period;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
 use net::player::{proven, Id, NOBODY};
@@ -195,6 +196,37 @@ impl Room {
             let data = text[k * PIECE..text.len().min((k + 1) * PIECE)].to_vec();
             let last = k + 1 == n;
             let m = ToClient::Records { of, last, data };
+            self.players[i].link.send(true, m.encode());
+        }
+    }
+
+    /// `?stats`, as ASSS answers it (`stats.c`).
+    fn show_stats(&mut self, i: usize, of: Option<u16>, period: Period) {
+        let id = of.unwrap_or(self.players[i].id);
+        let him = self.players.iter().find(|p| p.id == id);
+        let name = match him {
+            Some(p) => p.name.clone(),
+            None => match self.arena.bot_name(id) {
+                Some(n) => n,
+                None => return,
+            },
+        };
+        let key = him.and_then(|p| p.key);
+        self.write_records();
+        let stats = match (&self.config.book, key, period) {
+            (Some((b, place)), Some(k), Period::Forever | Period::Reset) => {
+                b.stats(&k, *place, period == Period::Forever)
+            }
+            _ => self.arena.stats(id, period),
+        };
+        let who = if of.is_some() { &name } else { "you" };
+        let first = format!("The server is keeping track of the following stats about {who}:");
+        for text in std::iter::once(first).chain(stats.lines()) {
+            let m = ToClient::Chat {
+                kind: ChatKind::Arena,
+                from: u16::MAX,
+                text,
+            };
             self.players[i].link.send(true, m.encode());
         }
     }
@@ -560,11 +592,23 @@ impl Room {
             ToServer::Picked { .. }
             | ToServer::Brick { .. }
             | ToServer::Ride(_)
-            | ToServer::ScoreReset
             | ToServer::Hurt(_)
             | ToServer::Bots { .. }
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
+            }
+            ToServer::ScoreReset => {
+                let key = p.key;
+                self.write_records();
+                if let (Some((book, place)), Some(k)) = (&self.config.book, &key) {
+                    book.reset_own(k, *place);
+                }
+                self.arena.hear(id, &m, now);
+            }
+            ToServer::Stats { of, period } => {
+                if count(&mut p.chatter, now, 1000) <= CHATTER {
+                    self.show_stats(i, of, Period::from_number(period));
+                }
             }
             ToServer::Chat { kind, to, text } => {
                 let text: String = text.chars().filter(|c| !c.is_control()).collect();

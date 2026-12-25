@@ -9,6 +9,7 @@ use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
 use net::msg::{cut, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
+use server::records::Period;
 use sim::greens::Green;
 use sim::player::Score;
 use sim::remote::Sent as Done;
@@ -634,21 +635,45 @@ impl Session {
         };
         let mut to = 0;
         if kind == ChatKind::Private {
-            let here = match &line.to {
-                Some(name) => self
-                    .others
-                    .iter()
-                    .map(|o| o.here)
-                    .find(|&h| game.player_name(h).eq_ignore_ascii_case(name)),
-                None => selected,
-            };
-            match here.and_then(|h| self.others.iter().find(|o| o.here == h)) {
-                Some(o) => to = o.server,
+            let him = self.told(line, selected, game);
+            match him.filter(|h| *h != self.welcome.id) {
+                Some(id) => to = id,
                 None => return Some("That player isn't here: nobody got your message."),
             }
         }
         let text = cut(&line.text, MAX_TEXT).to_owned();
         self.send(true, &ToServer::Chat { kind, to, text });
+        None
+    }
+
+    /// The host's number of the player a private line is meant for.
+    fn told(&self, line: &Sent, selected: Option<u16>, game: &Game) -> Option<u16> {
+        let here = match &line.to {
+            Some(name) => (self.others.iter().map(|o| o.here))
+                .chain([game.me])
+                .find(|&h| game.player_name(h).eq_ignore_ascii_case(name.trim())),
+            None => selected,
+        };
+        self.server_id(here?, game)
+    }
+
+    /// `?stats [forever|game|reset]`, sent to a player to hear about him;
+    /// the host's computer answers in the chat.
+    pub fn ask_stats(
+        &mut self,
+        line: &Sent,
+        selected: Option<u16>,
+        game: &Game,
+    ) -> Option<&'static str> {
+        let of = match line.kind {
+            Kind::Private => match self.told(line, selected, game) {
+                Some(id) => Some(id),
+                None => return Some("That player isn't here."),
+            },
+            _ => None,
+        };
+        let period = Period::of(crate::commands::arg(&line.text).unwrap_or("")) as u8;
+        self.send(true, &ToServer::Stats { of, period });
         None
     }
 
@@ -718,6 +743,12 @@ mod tests {
         }
         fn reset_scores(&mut self) {
             self.0.borrow_mut().reset_scores()
+        }
+        fn bot_name(&self, id: u16) -> Option<String> {
+            self.0.borrow().bot_name(id)
+        }
+        fn stats(&self, id: u16, period: Period) -> server::records::Stats {
+            self.0.borrow().stats(id, period)
         }
         fn known(&mut self, id: u16, key: Option<net::player::Id>) {
             self.0.borrow_mut().known(id, key)
@@ -1013,6 +1044,107 @@ mod tests {
             .values()
             .next()
             .unwrap()
+    }
+
+    /// `?stats` as ASSS answers it: about yourself, another, a bot; for each
+    /// period; after `?scorereset`, leaving and the host's reset.
+    #[test]
+    fn stats_are_told_in_the_chat() {
+        fn ask(l: &mut Lan, i: usize, to: Option<&str>, text: &str) -> Vec<String> {
+            let line = Sent {
+                kind: to.map_or(Kind::Public, |_| Kind::Private),
+                to: to.map(str::to_owned),
+                text: text.into(),
+            };
+            l.run(100, &[]);
+            let p = &mut l.pilots[i];
+            p.chat.messages.clear();
+            assert_eq!(p.session.ask_stats(&line, None, &p.game), None);
+            l.run(100, &[]);
+            let all = &l.pilots[i].chat.messages;
+            (all.iter().filter(|m| m.kind == Kind::Arena))
+                .map(|m| m.text.clone())
+                .collect()
+        }
+        fn has(all: &[String], line: &str) -> bool {
+            all.iter().any(|l| l.trim() == line)
+        }
+        let mut l = Lan::new(8, 5, 4);
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        l.run(100, &[]);
+        let (ann, bob) = (l.id(a), l.id(b));
+        let freq = l.pilots[a].game.player().frequency;
+        let mut bot = 0;
+        l.host.0.borrow_mut().game.world.outside(|w| {
+            bot = w.add_player(ShipKind::Javelin, 1 - freq);
+        });
+        l.run(100, &[]);
+        l.host.0.borrow_mut().game.world.outside(|w| {
+            w.kill(bot as usize, ann);
+            let p = &mut w.players[ann as usize];
+            (p.points, p.kill_points) = (p.points + 40, p.kill_points + 30);
+            w.events.push(Event::FlagTaken {
+                player: ann,
+                flag: 0,
+            });
+        });
+        // Bob dies by Ann, on his own computer.
+        let here = l.pilots[b].session.here(ann).unwrap();
+        let g = &mut l.pilots[b].game;
+        let me = g.me as usize;
+        g.world.outside(|w| w.kill(me, here));
+
+        let own = ask(&mut l, a, None, "?stats");
+        assert_eq!(
+            own[0],
+            "The server is keeping track of the following stats about you:"
+        );
+        assert!(own[1].starts_with("  kill points: "), "{own:?}");
+        for line in ["kills: 1", "kills on bots: 1", "flag pickups: 1"] {
+            assert!(has(&own, line), "{line}: {own:?}");
+        }
+        let p = l.host.0.borrow().game.world.players[ann as usize].score();
+        assert!(has(&own, &format!("kill points: {}", p.kill_points)));
+        assert!(has(
+            &own,
+            &format!("flag points: {}", p.points - p.kill_points)
+        ));
+        // From another, by private message, whatever the letters' size.
+        let told = ask(&mut l, b, Some("ann"), "?stats FOREVER");
+        assert!(told[0].ends_with(" about Ann:"), "{told:?}");
+        assert!(has(&told, "kills: 1"));
+        assert!(has(&ask(&mut l, a, Some("Bob"), "?stats"), "deaths: 1"));
+        let name = server::Arena::bot_name(&*l.host.0.borrow(), bot).unwrap();
+        assert!(has(
+            &ask(&mut l, a, Some(&name), "?stats game"),
+            "deaths: 1"
+        ));
+
+        // The game ends: that period begins anew, alone.
+        l.host
+            .0
+            .borrow_mut()
+            .game
+            .world
+            .outside(|w| w.events.push(Event::FlagGameReset));
+        assert!(!has(&ask(&mut l, a, None, "?stats game"), "kills: 1"));
+        assert!(has(&ask(&mut l, a, None, "?stats reset"), "kills: 1"));
+        // Her own ?scorereset: only since the reset.
+        l.pilots[a].game.player_mut().set_score(Score::default());
+        assert!(!has(&ask(&mut l, a, None, "?stats"), "kills: 1"));
+        assert!(has(&ask(&mut l, a, None, "?stats forever"), "kills: 1"));
+        let v = l.records(a);
+        let p = v.pilots.iter().find(|p| p.name == "Ann").unwrap();
+        let season = p.season.values().next().unwrap();
+        assert_eq!(season.stats.get(Number::KillsPeople), 1, "her record stays");
+        // The host's reset, for everybody.
+        assert!(has(&ask(&mut l, b, None, "?stats"), "deaths: 1"));
+        l.book.reset();
+        l.run(200, &[]);
+        assert!(!has(&ask(&mut l, b, None, "?stats"), "deaths: 1"));
+        assert!(!has(&ask(&mut l, a, Some(&name), "?stats"), "deaths: 1"));
+        assert!(has(&ask(&mut l, b, None, "?stats forever"), "deaths: 1"));
+        assert_ne!(ann, bob);
     }
 
     /// Ann shoots Bob, fights a bot, takes flags and wins a game, over a
