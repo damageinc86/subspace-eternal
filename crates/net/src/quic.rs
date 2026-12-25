@@ -347,8 +347,12 @@ fn listen(port: u16) -> std::io::Result<std::net::UdpSocket> {
     let Ok(wide) = both() else { return Ok(old) };
     drop(old);
     let any: SocketAddr = (Ipv6Addr::UNSPECIFIED, port).into();
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
     match wide.bind(&any.into()) {
         Ok(()) => Ok(wide.into()),
+        // (And the other way round: Windows gives the older kind out though
+        // another server has both. Its players would come to either.)
+        Err(e) if matches!(e.kind(), AddrInUse | PermissionDenied) => Err(e),
         Err(_) => std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)),
     }
 }
