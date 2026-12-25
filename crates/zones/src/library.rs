@@ -146,7 +146,7 @@ pub fn deployed_zones(dir: &Path) -> Result<BTreeSet<String>, String> {
     ZoneDeployment::load(dir).map(|state| state.deployed)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn removed_zones(dir: &Path) -> BTreeSet<String> {
     ZoneDeployment::read(dir).unwrap().0.removed
 }

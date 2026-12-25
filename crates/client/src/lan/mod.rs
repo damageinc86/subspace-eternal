@@ -8,19 +8,15 @@
 mod copies;
 pub mod dialog;
 mod download;
-pub mod files;
-pub mod host;
 mod notes;
-mod orders;
 mod place;
 pub mod profile;
-mod recorder;
 pub mod session;
-#[cfg(test)]
-mod testzone;
-mod wire;
 pub mod witness;
-pub mod zone;
+
+#[cfg(test)]
+use zones::lan::testzone;
+pub use zones::lan::{files, host, orders, wire, zone, BUILT_IN};
 
 use crate::freeze_log::event;
 use crate::hangar::panels::{Lists, Row};
@@ -51,9 +47,6 @@ const GROUP: &str = "copies";
 const SCORES: &str = "scores";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Zones that need no download: (key, name).
-pub const BUILT_IN: [(&str, &str); 2] = [("svs", "SVS"), ("trench", "Trench Wars")];
 
 /// A number nobody else has (the system seeds these for us).
 fn random() -> u64 {
@@ -1670,7 +1663,9 @@ mod tests {
         assert_eq!(why, server::SHUT_DOWN);
         l.leave();
         // The name is remembered.
-        assert_eq!(Lan::new(l.dir.parent().unwrap()).profile.name, "Dave");
+        // (Not `Lan::new`: that reads this computer's own player.)
+        let again = Lan::with_dir(l.dir.parent().unwrap(), l.dir.clone());
+        assert_eq!(again.profile.name, "Dave");
     }
 
     /// The owner's first two-computer test (2026-12-24): somebody flying in

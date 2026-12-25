@@ -964,4 +964,11 @@ mod tests {
         assert_eq!((t.width, t.height), (2, 1));
         assert!(tileset_from_lvl(include_bytes!("../../../assets/maps/svs.lvl")).is_none());
     }
+
+    #[test]
+    fn preview_map_carries_its_tileset() {
+        let map = crate::ship_editor::arena_map::BYTES;
+        let t = tileset_from_lvl(map).expect("the map's own tileset");
+        assert_eq!((t.width, t.height), (304, 160));
+    }
 }

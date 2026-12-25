@@ -82,7 +82,7 @@ pub fn save_set_in(dir: &Path, set: &BotSet) -> Result<(), String> {
 
 /// A saved zone-file lineup (empty lineup and the launcher as admin if
 /// there is no file), with messages for bad lines.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn load_zone_from(path: &Path) -> (Lineup, Permissions, Vec<String>) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return (Lineup::default(), Permissions::launcher("You"), Vec::new());
@@ -142,7 +142,7 @@ pub fn save_zone_text(text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("Can't save {}: {e}", path.display()))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn save_zone_to(path: &Path, lineup: &Lineup, perms: &Permissions) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Can't make the zones folder: {e}"))?;

@@ -6,6 +6,7 @@ members = [
     "crates/modes",
     "crates/net",
     "crates/server",
+    "crates/zones",
     "crates/client",
     "crates/directory",
 ]

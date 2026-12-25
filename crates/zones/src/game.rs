@@ -115,7 +115,7 @@ const NOBODY: u16 = u16::MAX;
 
 impl Game {
     /// Enter in a Warbird at a start position (SVS settings).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(map: TileMap) -> Self {
         Self::with(map, ShipKind::Warbird, None)
     }
@@ -1491,7 +1491,10 @@ mod tests {
     /// (owner, 2026-12-25: playing alone must not change).
     #[test]
     fn the_same_game_as_before() {
-        for (file, as_before) in [("svs", 0x111ad5253a65deeeu64), ("trench", 0xb11ea324d1eefabe)] {
+        for (file, as_before) in [
+            ("svs", 0x111ad5253a65deeeu64),
+            ("trench", 0xb11ea324d1eefabe),
+        ] {
             let mut g = from_builtin(file);
             g.world.greens.set_seed(4711);
             g.world.doors.reseed(815, 0);
@@ -1520,7 +1523,7 @@ mod tests {
                         add(p.ship.x);
                         add(p.ship.y);
                         add(p.ship.energy.into());
-                        add(p.points as i64);
+                        add(p.points);
                     }
                 }
             }

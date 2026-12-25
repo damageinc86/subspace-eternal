@@ -2,7 +2,7 @@
 // from docs/SETTINGS.md; edit names, headings and units by hand.
 // (section, key, friendly name, heading, unit, slider min, slider max, kind);
 // section "*ship" covers every ship section. Heading "" = no sub-heading.
-pub(super) const TABLE: &[Entry] = &[
+pub const TABLE: &[Entry] = &[
     ("PrizeWeight", "QuickCharge", "Quick Charge", "", "", 0, 180, Kind::Unsigned),
     ("PrizeWeight", "Energy", "Energy", "", "", 0, 150, Kind::Unsigned),
     ("PrizeWeight", "Rotation", "Rotation", "", "", 0, 240, Kind::Unsigned),

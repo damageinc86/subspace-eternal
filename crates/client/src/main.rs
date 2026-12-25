@@ -15,7 +15,6 @@ mod banner;
 #[cfg(test)]
 mod baseduel_bots_match;
 mod bot_editor;
-mod bot_files;
 mod chat;
 mod combat;
 mod commands;
@@ -23,18 +22,14 @@ mod controls;
 mod counter_digits;
 mod display;
 mod extended;
-mod freeze_log;
 mod fullscreen;
-mod game;
 mod graphics_pack;
 mod hangar;
 mod help;
 mod hud_graphics;
 mod join;
 mod lan;
-mod library;
 mod lighting;
-mod lvz;
 mod mode_builder;
 mod mode_details;
 mod mode_editor;
@@ -54,7 +49,8 @@ mod stats_window;
 mod ui;
 mod view;
 mod zone_admin;
-mod zonecrate;
+
+pub(crate) use zones::{bot_files, freeze_log, game, library, zonecrate};
 
 use art::{animation_frame, Art, Effect, Object, Source};
 use game::Game;
@@ -356,7 +352,7 @@ impl DevOptions {
 #[macroquad::main(window_conf)]
 async fn main() {
     // The session log, first: a crash while loading is recorded too.
-    let mut freeze_log = freeze_log::Log::new();
+    let mut freeze_log = freeze_log::Log::new("session");
     let dev = DevOptions::from_env();
     let map = TileMap::from_lvl(MAP_BYTES).expect("built-in map is valid");
     let mut art = Art::load(MAP_BYTES);

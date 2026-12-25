@@ -116,7 +116,7 @@ pub struct KeyInfo {
 /// How the game reads a key: a 16-bit number (unsigned or signed, as the
 /// original), a full 32-bit number (`Cfg::number`), or a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub enum Kind {
     Unsigned,
     Signed,
     Wide,

@@ -628,15 +628,5 @@ mod tests {
         let c = zonecrate::read_zone(&read(&base.join("crates/only.crate")).unwrap()).unwrap();
         assert!(c.arenas.is_empty());
         assert!(zonecrate::check(&c, &crate::library::Library::builtin()).is_err());
-        let mut depot = crate::add_zone::AddZone::crate_builder(&base);
-        let i = depot
-            .existing
-            .iter()
-            .position(|e| e.file == "only")
-            .unwrap();
-        depot.click(crate::add_zone::Hit::Existing(i));
-        depot.click(crate::add_zone::Hit::Edit(i));
-        assert_eq!(depot.editing.as_deref(), Some("only"));
-        assert!(depot.main.is_none());
     }
 }

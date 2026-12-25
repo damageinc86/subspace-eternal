@@ -275,7 +275,7 @@ pub fn check_packs(f: &mut PackFolder) {
 
 /// A pack the game can play (the SVS map and settings, the VIE flags
 /// mode), as a `.arena` file's bytes, named `name`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn sample_bytes(name: &str) -> Vec<u8> {
     let p = ArenaPack {
         number: String::new(),

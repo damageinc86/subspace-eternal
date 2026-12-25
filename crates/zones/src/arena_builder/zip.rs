@@ -34,7 +34,7 @@ pub fn write(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// A zip of `files`, stored or deflated.
-pub(crate) fn build(files: &[(String, Vec<u8>)], deflate: bool) -> Vec<u8> {
+pub fn build(files: &[(String, Vec<u8>)], deflate: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in files {

@@ -3,9 +3,9 @@
 //! can't), compatible copies, and a file's flag-game values.
 //! Design: `docs/superpowers/specs/2026-12-09-game-mode-editor-design.md`.
 
-pub mod compat;
 pub mod draw;
-pub mod files;
+
+pub use zones::mode_editor::{compat, files};
 
 use crate::bot_editor::EditorKey;
 use files::ModeEntry;

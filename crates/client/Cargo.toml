@@ -15,11 +15,15 @@ bots = { path = "../bots" }
 modes = { path = "../modes" }
 net = { path = "../net" }
 server = { path = "../server" }
+zones = { path = "../zones" }
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 miniz_oxide = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gilrs = "0.11"
+
+[dev-dependencies]
+zones = { path = "../zones", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -1,0 +1,20 @@
+[package]
+name = "zones"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Zones made up for tests, also for the tests of other crates.
+testing = []
+
+[dependencies]
+sim = { path = "../sim" }
+bots = { path = "../bots" }
+modes = { path = "../modes" }
+net = { path = "../net" }
+server = { path = "../server" }
+miniz_oxide = "0.8"
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }

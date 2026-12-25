@@ -118,14 +118,15 @@ pub struct Log {
 }
 
 impl Log {
-    pub fn new() -> Self {
+    /// Begin this run's log, `logs/<name>-<date>_<time>.log`.
+    pub fn new(name: &str) -> Self {
         START.get_or_init(Instant::now);
         let state = Arc::new(Mutex::new(State {
             stage: "startup",
             tick: 0,
             since: Instant::now(),
         }));
-        if let Some(file) = open_session_file() {
+        if let Some(file) = open_session_file(name) {
             let _ = FILE.set(Mutex::new(file));
             header();
             install_panic_hook();
@@ -153,8 +154,8 @@ impl Drop for Log {
 }
 
 /// A new file in `logs/`, after removing the oldest beyond the limit.
-fn open_session_file() -> Option<std::fs::File> {
-    let dir = crate::options::file_path().with_file_name("logs");
+fn open_session_file(name: &str) -> Option<std::fs::File> {
+    let dir = crate::bot_files::program_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     let mut old: Vec<_> = std::fs::read_dir(&dir)
         .ok()?
@@ -163,7 +164,7 @@ fn open_session_file() -> Option<std::fs::File> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("session-") && n.ends_with(".log"))
+                .is_some_and(|n| n.starts_with(&format!("{name}-")) && n.ends_with(".log"))
         })
         .collect();
     // Names hold the date and time, so name order is age order.
@@ -171,8 +172,8 @@ fn open_session_file() -> Option<std::fs::File> {
     while old.len() >= KEEP_SESSIONS {
         let _ = std::fs::remove_file(old.remove(0));
     }
-    let name = chrono::Local::now().format("session-%Y-%m-%d_%H-%M-%S.log");
-    std::fs::File::create(dir.join(name.to_string())).ok()
+    let time = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    std::fs::File::create(dir.join(format!("{name}-{time}.log"))).ok()
 }
 
 fn header() {

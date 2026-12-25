@@ -1603,4 +1603,33 @@ mod tests {
         assert_eq!(z.visible(1)[0][0].text, "Main arena");
         z.wheel(9, 1);
     }
+
+    #[test]
+    fn a_crate_whose_only_arena_was_deleted_can_still_be_edited() {
+        use crate::arena_builder::{manage, pack};
+        let base = std::env::temp_dir().join(format!("ssr-empty-crate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = pack::path_for(&base, "Old arena");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, pack::sample_bytes("Old arena")).unwrap();
+        std::fs::create_dir_all(base.join("crates")).unwrap();
+        let only = ZoneArena {
+            name: "oldarena".into(),
+            source: ArenaSource::Pack(std::fs::read(&path).unwrap()),
+        };
+        std::fs::write(
+            base.join("crates/only.crate"),
+            crate::zonecrate::write_zone("Only", &[only]),
+        )
+        .unwrap();
+        manage::remove(&base, &path).unwrap();
+        let mut depot = AddZone::crate_builder(&base);
+        let i = (depot.existing.iter())
+            .position(|e| e.file == "only")
+            .unwrap();
+        depot.click(Hit::Existing(i));
+        depot.click(Hit::Edit(i));
+        assert_eq!(depot.editing.as_deref(), Some("only"));
+        assert!(depot.main.is_none());
+    }
 }

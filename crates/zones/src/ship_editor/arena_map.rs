@@ -114,10 +114,4 @@ mod tests {
         let nine = target_spots(9);
         assert_eq!((nine[0].0, nine[8].0), (472, 552));
     }
-
-    #[test]
-    fn preview_map_carries_its_tileset() {
-        let t = crate::art::tileset_from_lvl(BYTES).expect("the map's own tileset");
-        assert_eq!((t.width, t.height), (304, 160));
-    }
 }
