@@ -2678,8 +2678,7 @@ Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
   off-the-shelf OAuth server and library: the game passes a token valid for a
   few minutes when entering a server. This takes the place of the player's own
   key as identity ("Stats: no central billing server"). *Open again since 2026-12-25:*
-  the owner wants internet play as decentralized as possible, and a login server is a
-  centre. The choices are in `docs/HANDOFF.md`; he hasn't chosen.
+  settled the same day, see "Internet play" below.
 - Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
   [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
   through Local VS.
@@ -2879,3 +2878,23 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     an hour a day.
 Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
 Protocol 11.
+
+## Internet play (owner, 2026-12-25)
+
+Design: `docs/superpowers/specs/2026-12-25-internet-play-design.md` (approved 2026-12-25;
+branch `internet-multiplayer`). Decided:
+
+- **The game must outlive everybody involved.** Anybody can put up a new directory or pilot
+  database; zones point to the directory's address, and it names the database.
+- **Three programs:** the game (Export beacon writes a public beacon file), **Zone Host** and
+  **Directory Host**: real programs with the game's look, no hangar. Zone Host can make a
+  headless version for a VPS and control it from the owner's PC.
+- **Directory Host is one program with two switches:** the list of zones, and the pilot database.
+- **Accounts:** name, password and optional email over a key the player needn't know about. Zones
+  never see the password. Recovery codes by email are sent by Directory Host; 12 words are only an
+  extra (the owner: they feel like blockchain).
+- **The name book is copied by every zone,** so names survive the loss of the database.
+- **Stats, last zone and last seen are public** (`?find`, `?usage`), and offered to websites.
+- **Who may change bots live** is set per arena: owner and sysops (default), moderators, chosen
+  pilots or everyone.
+- The classic network commands come back wherever they make sense.

@@ -187,10 +187,8 @@ that it still happens before fixing it.
 
 ## L. Later ideas and planned work
 
-- **L1.** Online play: the server, the directory server, online zones and "Download
-  zones". **The next job** (owner, 2026-12-25), as decentralized as possible while the
-  data stays trustworthy; begins with a brainstorm. See `docs/HANDOFF.md`. It also
-  brings real rosters, and must tell players where the source code is.
+- **L1.** Online play: designed and approved 2026-12-25
+  (`docs/superpowers/specs/2026-12-25-internet-play-design.md`), built in eight steps.
 - **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
@@ -205,7 +203,8 @@ that it still happens before fixing it.
 - **L10.** Hangar stations that still say "Coming soon": map editor, tileset
   editor, stats, screenshots, saving recent gameplay video,
   Export beacon.
-- **L11.** Letting players other than zone admins use some bot commands.
+- **L11.** Letting players other than zone admins use some bot commands. For online zones
+  it is in the internet design (2026-12-25); LAN beacons stay with the host only.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
   `docs/SNIPER_1996.md`.
@@ -242,6 +241,11 @@ that it still happens before fixing it.
 - **L24. The rest of LAN play, stage 5:** long sessions on bad connections and several
   beacons at once. Not started; it would also be a good first step for online play.
   (2026-12-25)
+
+- **L25. Old pilot names** (2026-12-25): do unused names in the pilot database ever become
+  free? Until the owner says so: never. Needed by step 4 of internet play.
+- **L26. Staff powers online** (2026-12-25): who may do what (moderator, super moderator,
+  sysop)? Needed by step 6 of internet play, with L19 (lag).
 
 ## Settled
 

@@ -1977,3 +1977,13 @@ integrity of data." `docs/HANDOFF.md` is new, for that; the old one is
 both, because the login server he chose on 2026-12-23 is a centre.
 
 `main` wasn't built after #28: the squash's text held `[skip ci]`. Merging this does it.
+
+## 2026-12-25 — Internet play designed
+
+Brainstorm with the owner; design approved
+(`docs/superpowers/specs/2026-12-25-internet-play-design.md`), branch `internet-multiplayer`.
+Plan for step 1, Zone Host: `docs/superpowers/plans/2026-12-25-internet-step1-zone-host.md`.
+Nothing is built yet. `main` was built after the hand-off and passed.
+
+Next: the owner's word on the plan, then its task 1. He has no VPS yet and tests from home; he
+wants a step-by-step guide for a VPS when it comes to that. Open: L19, L25, L26.
