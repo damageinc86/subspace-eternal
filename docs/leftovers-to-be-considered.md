@@ -46,9 +46,6 @@ LAN host altering stats, round results and rankings. Proposed for the design:
 - Limits to tell plainly: a match nobody else was in, everybody working together, or
   a changed game program feeding false events while playing.
 
-- **Q28. When a zone is edited**, does its record go on, with the version noted
-  beside each match (proposed), or start anew?
-
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -232,6 +229,9 @@ that it still happens before fixing it.
   building it.** (2026-12-24)
 
 ## Settled
+
+- **Q28. A zone that was edited** (2026-12-24): **its record goes on**, and returning
+  players keep all their stats. In the stats design; not built yet.
 
 - **Q27. Scores that come back** (2026-12-24): **yes**, as in Continuum, until the host
   resets the scores of that crate or beacon. Not built yet: in
