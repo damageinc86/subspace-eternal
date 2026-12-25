@@ -231,10 +231,8 @@ pub mod tests {
         assert_eq!(back.all, all.all);
         assert!(back.about(&[1; 16]).iter().any(|n| n.entries == 8));
         assert_eq!(back.some(5).len(), 5);
-        // The beacon itself can't push out what others said of it, nor what
-        // other beacons said.
+        // Nobody can push out what a beacon said itself.
         let mut all = Notes::load(&d);
-        let had = (all.about(&[1; 16]),);
         for i in 0..600u32 {
             let k = key(&format!("m{}", i % 7));
             all.learn(note(&k, 1, 50 + i), false);
@@ -247,7 +245,6 @@ pub mod tests {
         // Nor can anybody shut out what comes later.
         assert!(all.learn(note(&key("new"), 77, 5), false));
         assert!(all.some(200).iter().any(|n| n.key == dave.id()));
-        assert_eq!(had.0.len(), 1 + MOST_OF_ONE);
         assert_eq!(all.about(&[9; 16]).len(), MOST_OF_ONE);
         let _ = std::fs::remove_dir_all(d);
     }

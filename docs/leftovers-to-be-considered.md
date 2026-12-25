@@ -230,10 +230,10 @@ that it still happens before fixing it.
   building it.** (2026-12-24)
 - **L20. `?stats` when playing alone.** It works in LAN beacons only: nothing keeps
   stats of local games yet. (2026-12-24)
-- **L21. Very long records.** Since each kill has its own entry (about 600 bytes), playing
-  an hour a day makes some 100 to 150 MB a year for one arena. Opening it then takes about a second, and each player who joins
+- **L21. Very long records.** With a page every ten seconds of fighting, playing an
+  hour a day makes some 70 MB a year for one arena. Opening it then takes about a second, and each player who joins
   gets all of it to check; over 96 MB it is no longer checked, and
-  over 90 MB no copy is kept: after half a year or more of playing daily. **Do this
+  over 90 MB no copy is kept: after a year or more of playing daily. **Do this
   before a proper release.** Later: begin a new file
   each year, and send only what is new. (2026-12-24, review)
 - **L22. Scrambling the record file.** In the approved design, not built: every change

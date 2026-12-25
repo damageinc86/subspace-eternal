@@ -1982,8 +1982,12 @@ mod tests {
         assert!(c.good, "{zone}, seed {seed}: {:?}", c.lines);
         let m = marks(&l);
         assert!(
-            !m.is_empty() && !m.contains(&Mark::Altered) && !m.contains(&Mark::Nobody),
-            "{m:?}"
+            // (A turf round can last longer than such a game.)
+            (zone == "trench" || !m.is_empty())
+                && !m.contains(&Mark::Altered)
+                && !m.contains(&Mark::Nobody),
+            "{zone}, seed {seed}: {m:?}\n{}",
+            String::from_utf8_lossy(&w)
         );
     }
 

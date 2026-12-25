@@ -7,7 +7,8 @@ the guide is from the last builds, for what you haven't tested yet.
 impossible numbers are marked **ODD**; the players' games tell each other how far each
 host's record goes; and every player's game keeps a copy of the record, which he can
 look at in his hangar and from which a lost one can be put back. What happens is written
-down and signed in the very moment, not once a minute. This was the last step of the lasting stats.
+down and signed every ten seconds, and at once when somebody leaves. This was the last
+step of the lasting stats.
 
 ## Get ready
 

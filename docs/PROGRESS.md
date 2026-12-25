@@ -1931,7 +1931,16 @@ not every minute; and a host who lost his files can restore them from a trusted 
 Built: pages in the tick of the event, a signed goodbye when leaving, copies in "Pilot
 records", `?givecopy`.
 
-@@REVIEW2@@
+That was more than needed, he found; with ten seconds as the compromise ("10 seconds, fix
+the remaining problems") pages are written every ten seconds while people fight.
+
+A second reviewer found ten more things, all fixed: a player who dies without end could
+spoil a record for good, two saves at once, a damaged record that couldn't be repaired
+from a copy, a second loss that wasn't explained, deaths left out one by one, junk notes,
+seasons of other arenas, matches of two copies mixed up, and too much work on the game's
+own time. The long runs (also of 20 minutes each) found one more: a page written when a
+connection breaks, before the others had been told of a kill in the same tick, accused an
+honest host.
 
 Next: the owner's test. Then, when he says so, stage 5 of LAN play (bad connections,
 several beacons), or L23.

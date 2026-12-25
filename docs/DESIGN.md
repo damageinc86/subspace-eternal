@@ -2778,14 +2778,16 @@ computer: for LAN games only, never online.
     fingerprint of the one before. All totals are added up from it when the book is
     opened; the `.scores` file only says who is who. Entries that were altered are
     marked and don't count.
-  - A **page** of what everybody did is written in the very tick somebody with a record
-    kills, dies, or has to do with a flag or a tile (owner, 2026-12-25: every tick, not
-    every minute); also when a match begins or ends, when somebody comes in or goes, every
-    minute, and at the end. A tick in which nothing happened has no page; shots, damage
-    and time go into the next one.
+  - A **page** of what everybody did is written **every ten seconds** while people fight
+    (owner, 2026-12-25; he first asked for every tick, and took ten seconds as the
+    compromise), and at once when a match begins or ends, when somebody comes in or goes,
+    and at the end; every minute when nothing much happens. Each kill has its own line in
+    it, with its time.
   - **Who leaves** says so first: his last page is written, he signs it, it goes to the
     disk with the beacon's signature, and his copy has it, before the connection closes
-    (0.4 s at most). If his computer or network fails, all up to the last event is there. **Every player's game compares it**
+    (0.4 s at most). Only when a computer or the network fails can the last ten seconds be
+    missing.
+  - **Every player's game compares each page**
     with what it saw itself (deaths, flags, rounds, results, scores, time) and with what
     only it knows (its own deaths and damage). If it agrees it signs; if not it says so
     in the chat. Shots and hits given are the host's word.
@@ -2808,7 +2810,7 @@ computer: for LAN games only, never online.
   - The first time, the old `.scores` file is kept as `.scores-before`.
   - Others learn a player's name, a label and a signing key made for that one chain:
     never his own key, nor anything to know him by elsewhere.
-  - A game that is killed loses at most the last minute of numbers (10 s before).
+  - A game that is killed loses at most the last ten seconds.
 Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 `follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
 `client/src/records_window.rs`, `arena_builder::manage::give_numbers`, `server::chain`, `client/src/lan/witness.rs`.
@@ -2818,7 +2820,9 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     flags, tiles. Every game adds the page up again from that, and compares it kill by
     kill with what it saw. A match in the Records window tells its story. A page that
     doesn't add up doesn't count. Pages of older records have no such list.
-  - **Impossible numbers** are marked **ODD**: more time than passed, more kills by weapon
+  - Deaths that come faster than ships come back (a changed game) are refused by the
+    beacon, so nobody can spoil a record with them.
+  - **Impossible numbers** are marked **ODD** (that is no sign that anybody altered them): more time than passed, more kills by weapon
     or ship than kills, a streak longer than all kills, dying faster than ships come back.
   - **Notes.** The beacon has a key of its own for each chain (`<zone>.<n>.key`, named in
     the chain) and signs how far its record goes, only for what is safely on the disk

@@ -253,7 +253,6 @@ impl Room {
         for i in 0..self.players.len() {
             self.listen(i, now);
         }
-        self.clear_out(now);
         self.arena.tick(now);
         self.send_out();
         // Here everybody has been told just what the arena has counted: only
@@ -268,6 +267,8 @@ impl Room {
         if self.ran.wrapping_sub(self.page_since) >= PAGE {
             self.turn_page(now);
         }
+        // (It turns a page too, so not before everybody was told.)
+        self.clear_out(now);
         for i in 0..self.players.len() {
             self.serve(i, now);
         }
