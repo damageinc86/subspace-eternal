@@ -2716,7 +2716,10 @@ Follows the approved design (`docs/superpowers/specs/2026-12-23-lan-play-design.
   reports damage taken for the stats.
 - **Limits**: 64 MB a file, 256 MB and 2,000 files a zone. Only a zone's own folders
   and kinds of file are taken. `.bmp` is allowed in picture packs beside `.png`.
-- Not over LAN yet: L16 and L17 in the leftovers, and lag limits (stage 5).
+- **A beacon's settings are locked in** (owner, 2026-12-24): the host makes them in
+  his crate, and only the bot sets are used live. No `?set`, Arena settings or
+  saving bots in a beacon.
+- Put off by the owner: moving laggy players to spectator (L19 in the leftovers).
 
 Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` in
 `client`; `server::door` (files, the way in), `server::Beacon` (threads).

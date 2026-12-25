@@ -1852,5 +1852,6 @@ A fresh reviewer found ten things, all fixed: closing the game while files were 
 placed, files with built-in names, picture sizes inside a crate, two host folders
 meeting in one place, dying just as a Base Duel round starts, and smaller ones.
 
-Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 5 (lag limits, bad
-connections, several beacons) with L16 and L17.
+Next: the owner's test (`docs/LAN-TEST-GUIDE.md`). He settled L17 (not wanted) and put
+off the lag limits (L19), and asked for a proposal for lasting stats and records:
+proposed in the chat on 2026-12-24, nothing built or approved yet.

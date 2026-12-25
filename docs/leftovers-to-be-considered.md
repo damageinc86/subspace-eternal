@@ -22,6 +22,14 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
+**Stats and records** (asked 2026-12-24; the proposal is in the chat of that day)
+
+- **Q27. Scores that come back.** In ASSS a returning player gets his points, wins
+  and losses back until the zone's scores are reset. Replicate it?
+- **Q28. When a zone is edited**, does its record go on, with the version noted
+  beside each match (proposed), or start anew?
+- **Q29. Kills on bots:** counted apart from kills on people (proposed)?
+
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -195,16 +203,20 @@ that it still happens before fixing it.
 
 - **L16.** While watching another player in a LAN game, "S2CLatency" always
   reads 0 ms: each computer only knows its own delay. Comes with the lag
-  limits (LAN play's stage 5).
-
-- **L17.** In a LAN beacon the host can't change Arena settings (team spawns) or
-  use `?set` and the other admin commands yet, nor save his bots with the zone
-  (Ctrl+S). Bots themselves: built 2026-12-24.
+  limits (L19).
 
 - **L18.** When a host takes something out of his zone, the file you once got for
   it stays in your folders. Nothing removes it. (2026-12-24)
 
+- **L19.** Moving players with too much lag to spectator, as the original does. The
+  owner wants to think it over first, more so for online play. **Ask him before
+  building it.** (2026-12-24)
+
 ## Settled
+
+- **L17. `?set`, Arena settings and saving bots inside a LAN beacon** (2026-12-24):
+  **not wanted**. The host locks his settings in when he builds the crate, and uses
+  the bot sets live. Don't ask again.
 
 - **F21, and F13's size limit** (2026-12-24): done with LAN downloads. Picture names
   may only point into their folder; a pack or crate may unpack to 256 MB at most.
@@ -225,7 +237,8 @@ that it still happens before fixing it.
 - **Kill points** (2026-12-24): yes, as in Continuum, alone and in LAN games.
   Built; `docs/DESIGN.md`, "Kill points".
 - **Q16. Lag limits online** (2026-12-23): yes, move a player with too much
-  lag to spectator as the original does. In LAN play's stage 5.
+  lag to spectator as the original does. Put off again on
+  2026-12-24: see L19.
 
 Move finished items here: number, date, answer. These looked open in old
 notes but were already settled when this list was made; don't ask again:
