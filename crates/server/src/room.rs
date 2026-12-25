@@ -6,12 +6,13 @@
 
 use crate::arena::{Arena, House, To};
 use crate::book::{Book, PageIn};
+use crate::chain::Sig;
 use crate::door::{different, Guest, Nobody};
 use crate::records::Period;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
-use net::player::{proven, Id, Proof, NOBODY};
-use std::collections::BTreeSet;
+use net::player::{proven, Id, NOBODY};
+use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -26,7 +27,17 @@ const CHATTER: u32 = 20;
 /// Scores go into the book this often, besides when somebody leaves.
 const KEEP: u32 = 1000;
 /// A page of the record at least this often, while anything happens.
-const PAGE: u32 = 3000;
+const PAGE: u32 = 6000;
+/// Signatures go into the chain after a match, when it ends, and at least
+/// this often.
+const SIGN: u32 = 30_000;
+/// A player with our key in use who has said nothing for this long is a
+/// connection that broke: the new one takes his place.
+const GONE: u32 = 700;
+/// Who can come in within ten seconds.
+const RUSH: u32 = 200;
+/// Lines in the log about what one player's game did wrong.
+const GRUMBLES: u32 = 10;
 /// Signatures wait this long for the others'.
 const SIGNING: u32 = 300;
 /// How long the beacon waits for the last signatures when it ends.
@@ -91,9 +102,15 @@ struct Player {
     wants_whole: bool,
     /// The whole record on its way to him, and how much has gone.
     whole: Option<(Vec<u8>, usize)>,
+    reading: Option<std::thread::JoinHandle<Vec<u8>>>,
     /// What he remembers of the chain, and `?stats` he asked for.
     remembers: Option<u32>,
     wants_stats: Vec<(Option<u16>, Period)>,
+    /// When his score was last cleared.
+    cleared: u32,
+    showed: bool,
+    whole_at: Option<u32>,
+    grumbles: u32,
 }
 
 pub struct Room {
@@ -112,11 +129,18 @@ pub struct Room {
     page_since: u32,
     /// Entries of the chain everybody here was told.
     told: u32,
-    /// Signatures (page, whose) that came, and those not in the chain yet.
-    signed: BTreeSet<(u32, u32)>,
-    sigs: Vec<(u32, u32, Proof)>,
-    /// How many are expected, and since when.
-    signing: (usize, u32),
+    /// Everybody's newest signature that isn't in the chain yet, and older
+    /// ones it doesn't stand for.
+    newest: BTreeMap<u32, Sig>,
+    sigs: Vec<Sig>,
+    /// A match ended with this page: its signatures are waited for, since
+    /// when.
+    ended: Option<(u32, u32)>,
+    last_page: u32,
+    signed_at: u32,
+    /// Ticks this arena has run. (The clock jumps when the computer slept.)
+    ran: u32,
+    rush: (u32, u32),
     log: Vec<String>,
     /// The newest tick.
     now: u32,
@@ -164,9 +188,13 @@ impl Room {
             page: PageIn::default(),
             page_since: 0,
             told: config_entries,
-            signed: BTreeSet::new(),
+            newest: BTreeMap::new(),
             sigs: Vec::new(),
-            signing: (0, 0),
+            ended: None,
+            last_page: 0,
+            signed_at: 0,
+            ran: 0,
+            rush: (0, 0),
             now: 0,
             log: Vec::new(),
         }
@@ -184,6 +212,7 @@ impl Room {
     /// One hundredth of a second; `now` is the zone's clock.
     pub fn tick(&mut self, now: u32) {
         self.now = now;
+        self.ran = self.ran.wrapping_add(1);
         while let Some((link, first)) = self.door.accept_met() {
             match first {
                 Some(hello) => self.admit(link, &hello, now),
@@ -200,7 +229,7 @@ impl Room {
         // Here everybody has been told just what the arena has counted: only
         // now a page can be compared.
         self.write_records(now, now.is_multiple_of(100));
-        if now.wrapping_sub(self.page_since) >= PAGE {
+        if self.ran.wrapping_sub(self.page_since) >= PAGE {
             self.turn_page(now);
         }
         for i in 0..self.players.len() {
@@ -215,8 +244,15 @@ impl Room {
                 self.keep(i);
             }
         }
-        let (expected, since) = self.signing;
-        if self.sigs.len() >= expected.max(1) || now.wrapping_sub(since) >= SIGNING {
+        let all = |page: u32| {
+            let mut signs = self.players.iter().filter(|p| p.signs);
+            signs.all(|p| {
+                let his = p.number.and_then(|n| self.newest.get(&n));
+                his.is_some_and(|s| s.page >= page)
+            })
+        };
+        let done = |(page, since): (u32, u32)| all(page) || now.wrapping_sub(since) >= SIGNING;
+        if self.ended.is_some_and(done) || self.ran.wrapping_sub(self.signed_at) >= SIGN {
             self.write_signatures();
         }
         self.answer_records(now);
@@ -264,19 +300,19 @@ impl Room {
         let Some((book, place)) = self.config.book.clone() else {
             return;
         };
-        self.write_signatures();
         for i in 0..self.players.len() {
             self.keep(i);
         }
         let mut p = std::mem::take(&mut self.page);
-        let since = now.wrapping_sub(self.page_since);
+        let since = self.ran.wrapping_sub(self.page_since);
         let empty = p.did.is_empty() && p.end.is_none() && p.begin.is_none();
         if empty && !more && !book.scores_wait(place) {
-            self.page_since = now;
+            self.page_since = self.ran;
             return;
         }
         p.seconds = since / 100;
-        self.page_since = now.wrapping_sub(since % 100);
+        self.page_since = self.ran.wrapping_sub(since % 100);
+        let end = p.end.is_some();
         p.season = self.season;
         p.more = more;
         p.here = (self.players.iter())
@@ -286,13 +322,17 @@ impl Room {
         let Some((entry, _)) = book.page(place, p) else {
             return;
         };
-        self.signing = (self.players.iter().filter(|p| p.signs).count(), now);
-        self.signed.retain(|s| s.0 + NEW > entry);
+        self.last_page = entry;
+        if end {
+            self.ended = Some((entry, now));
+        }
         self.tell_entries();
     }
 
     fn write_signatures(&mut self) {
-        let sigs = std::mem::take(&mut self.sigs);
+        (self.ended, self.signed_at) = (None, self.ran);
+        let mut sigs = std::mem::take(&mut self.sigs);
+        sigs.extend(std::mem::take(&mut self.newest).into_values());
         if let Some((book, place)) = self.config.book.as_ref().filter(|_| !sigs.is_empty()) {
             book.sign(*place, sigs);
         }
@@ -316,6 +356,10 @@ impl Room {
 
     /// To a newcomer: what this arena's record is, up to now.
     fn tell_book(&mut self, i: usize) {
+        // One who plays without a record has nothing to watch over.
+        if self.players[i].key.is_none() {
+            return;
+        }
         let Some((book, place)) = self.config.book.clone() else {
             return;
         };
@@ -358,9 +402,7 @@ impl Room {
             ToServer::Signer { key, proof } => {
                 let connection = p.link.connection().unwrap_or_default();
                 if key == NOBODY || !proven(&key, &connection, &proof) {
-                    return self
-                        .log
-                        .push(format!("player {}: his signing key isn't his", p.id));
+                    return self.grumble(i, "his signing key isn't his");
                 }
                 let had = book.signs_with(place, number);
                 if had.is_some_and(|k| k != key) {
@@ -370,20 +412,38 @@ impl Room {
                 book.person(place, &own, &p.name, Some(key));
                 p.signs = true;
             }
-            ToServer::Signed { page, sig } => {
-                let new = page <= self.told && page + NEW > self.told;
-                if !new || !p.signs || self.signed.contains(&(page, number)) {
+            ToServer::Signed { page, from, sig } => {
+                let new = page <= self.told && page + NEW > self.told && from <= page;
+                let had = self.newest.get(&number).copied();
+                if !new || !p.signs || had.is_some_and(|h| h.page >= page) {
                     return;
                 }
-                if !book.is_signed(place, page, number, &sig) {
-                    return self
-                        .log
-                        .push(format!("player {}: signature of {page} doesn't fit", p.id));
+                let s = Sig {
+                    page,
+                    who: number,
+                    from,
+                    sig,
+                };
+                if !book.is_signed(place, &s) {
+                    return self.grumble(i, "his signature doesn't fit");
                 }
-                self.signed.insert((page, number));
-                self.sigs.push((page, number, sig));
+                // The new one stands for the one before, if he agreed with
+                // everything between them.
+                if let Some(old) = self.newest.insert(number, s).filter(|o| o.from != from) {
+                    self.sigs.push(old);
+                }
             }
             _ => {}
+        }
+    }
+
+    /// A line in the log about what somebody's game did wrong; not without
+    /// end.
+    fn grumble(&mut self, i: usize, what: &str) {
+        let p = &mut self.players[i];
+        p.grumbles += 1;
+        if p.grumbles <= GRUMBLES {
+            self.log.push(format!("ERROR player {}: {what}", p.id));
         }
     }
 
@@ -400,15 +460,23 @@ impl Room {
             }
             return;
         };
-        if std::mem::take(&mut self.players[i].clears) {
+        let p = &mut self.players[i];
+        if p.clears && now.wrapping_sub(p.cleared) >= 100 {
+            (p.clears, p.cleared) = (false, now);
             self.turn_page(now);
             let p = &self.players[i];
             if let Some(k) = &p.key {
-                book.reset_own(k, place);
+                // (Nothing to clear is no news.)
+                if !book.stats(k, place, false).is_empty() || book.score(k, place).is_some() {
+                    book.reset_own(k, place);
+                }
             }
             self.arena.hear(p.id, &ToServer::ScoreReset, now);
         }
-        if let Some(n) = self.players[i].remembers.take() {
+        let p = &mut self.players[i];
+        // (Once is enough for anybody.)
+        if let Some(n) = p.remembers.take().filter(|_| !p.showed) {
+            p.showed = true;
             let all = book.digests_after(place, n);
             // (Only up to what he was told: the rest comes as entries.)
             let all = &all[..all.len().min(self.told.saturating_sub(n) as usize)];
@@ -422,11 +490,27 @@ impl Room {
                 self.players[i].link.send(true, m.encode());
             }
         }
-        if std::mem::take(&mut self.players[i].wants_whole) && self.players[i].whole.is_none() {
+        let p = &mut self.players[i];
+        let ready = p.whole_at.is_none_or(|t| now.wrapping_sub(t) >= 1000);
+        if p.wants_whole && p.whole.is_none() && p.reading.is_none() && ready {
+            (p.wants_whole, p.whole_at) = (false, Some(now));
             self.turn_page(now);
-            let mut all = format!("place\t{place}\n{}", book.view().write()).into_bytes();
-            all.extend(book.whole(place));
-            self.players[i].whole = Some((all, 0));
+            if let Some((view, path, len)) = book.snapshot(place) {
+                // (A long file takes a while: not on the arena's time.)
+                let read = move || {
+                    use std::io::Read;
+                    let mut all = format!("place\t{place}\n{}", view.write()).into_bytes();
+                    let file = std::fs::File::open(path);
+                    let _ = file.and_then(|f| f.take(len).read_to_end(&mut all));
+                    all
+                };
+                self.players[i].reading = std::thread::Builder::new().spawn(read).ok();
+            }
+        }
+        let p = &mut self.players[i];
+        if p.reading.as_ref().is_some_and(|t| t.is_finished()) {
+            let all = p.reading.take().and_then(|t| t.join().ok());
+            p.whole = all.map(|a| (a, 0));
         }
         let p = &mut self.players[i];
         if let Some((all, at)) = &mut p.whole {
@@ -595,7 +679,12 @@ impl Room {
                     }
                 }
             }
-            if self.sigs.len() >= self.signing.0 {
+            let last = self.last_page;
+            let done = |p: &Player| {
+                let his = p.number.and_then(|n| self.newest.get(&n));
+                !mine(p) || his.is_some_and(|s| s.page >= last)
+            };
+            if self.players.iter().all(done) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -662,6 +751,15 @@ impl Room {
         if self.players.len() >= MOST_PLAYERS {
             return refuse("This beacon is full.".into());
         }
+        if count(&mut self.rush, now, 1000) > RUSH {
+            return refuse("Too many are coming in at once. Try again in a moment.".into());
+        }
+        // His own connection from before that broke: he takes his place.
+        let old = |p: &Player| p.key == Some(key) && now.wrapping_sub(p.heard) >= GONE;
+        if let Some(p) = self.players.iter_mut().find(|p| old(p)) {
+            p.heard = now.wrapping_sub(SILENCE);
+            self.clear_out(now);
+        }
         // What was done before he came is on a page he needn't sign.
         self.turn_page(now);
         let c = &self.config;
@@ -698,8 +796,13 @@ impl Room {
             clears: false,
             wants_whole: false,
             whole: None,
+            reading: None,
             remembers: None,
             wants_stats: Vec::new(),
+            cleared: now.wrapping_sub(100),
+            showed: false,
+            whole_at: None,
+            grumbles: 0,
         };
         let welcome = ToClient::Welcome {
             id,
@@ -908,9 +1011,7 @@ impl Room {
             ToServer::Remembers(n) => p.remembers = Some(n),
             ToServer::Differs { page, why } => {
                 let why = why.escape_debug();
-                self.log.push(format!(
-                    "ERROR player {id} saw something else than entry {page}: {why}"
-                ));
+                self.grumble(i, &format!("saw something else than entry {page}: {why}"));
             }
             ToServer::Signer { .. } | ToServer::Signed { .. } => self.hear_signer(i, m),
             ToServer::Stats { of, period } => {

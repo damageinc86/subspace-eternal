@@ -77,9 +77,10 @@ pub struct ChainKey {
     chain: [u8; 32],
 }
 
-fn page_words(chain: &[u8; 32], what: &[u8; 32]) -> Vec<u8> {
+/// `from`: he agrees with every page since that entry.
+fn page_words(chain: &[u8; 32], what: &[u8; 32], from: u32) -> Vec<u8> {
     let head = b"subspace-eternal: my game saw the same\0";
-    [head, &chain[..], &what[..]].concat()
+    [head, &chain[..], &what[..], &from.to_le_bytes()].concat()
 }
 
 impl Key {
@@ -107,8 +108,8 @@ impl ChainKey {
         self.key.prove(connection)
     }
 
-    pub fn sign(&self, what: &[u8; 32]) -> Proof {
-        let s = self.key.0.sign(&page_words(&self.chain, what));
+    pub fn sign(&self, what: &[u8; 32], from: u32) -> Proof {
+        let s = self.key.0.sign(&page_words(&self.chain, what, from));
         s.as_ref().try_into().unwrap_or([0; 64])
     }
 }
@@ -121,10 +122,11 @@ pub fn random() -> Result<[u8; 32], String> {
     r.map(|()| b).map_err(|_| "no random number".into())
 }
 
-/// Whether the owner of `key` signed `what` in this chain.
-pub fn signed(key: &Id, chain: &[u8; 32], what: &[u8; 32], s: &Proof) -> bool {
+/// Whether the owner of `key` signed `what` in this chain, and all pages
+/// since `from`.
+pub fn signed(key: &Id, chain: &[u8; 32], what: &[u8; 32], from: u32, s: &Proof) -> bool {
     UnparsedPublicKey::new(&ED25519, key)
-        .verify(&page_words(chain, what), s)
+        .verify(&page_words(chain, what, from), s)
         .is_ok()
 }
 
@@ -153,10 +155,11 @@ mod tests {
         let c = k.for_chain(&[1; 32]);
         assert_eq!(c.id(), k.for_chain(&[1; 32]).id());
         assert!(c.id() != k.id() && c.id() != k.for_chain(&[2; 32]).id());
-        let s = c.sign(&[5; 32]);
-        assert!(signed(&c.id(), &[1; 32], &[5; 32], &s));
-        assert!(!signed(&c.id(), &[2; 32], &[5; 32], &s), "another chain");
-        assert!(!signed(&c.id(), &[1; 32], &[6; 32], &s), "another page");
+        let s = c.sign(&[5; 32], 3);
+        assert!(signed(&c.id(), &[1; 32], &[5; 32], 3, &s));
+        assert!(!signed(&c.id(), &[1; 32], &[5; 32], 1, &s), "more pages");
+        assert!(!signed(&c.id(), &[2; 32], &[5; 32], 3, &s), "another chain");
+        assert!(!signed(&c.id(), &[1; 32], &[6; 32], 3, &s), "another page");
         std::fs::write(d.join(FILE), b"junk").unwrap();
         assert_ne!(Key::load_or_make(&d).unwrap().id(), k.id());
         assert!(d.join("player.key.damaged").is_file());

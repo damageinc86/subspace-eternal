@@ -2776,7 +2776,7 @@ are built; step 4 (moving seal key, security chip, recount, impossible numbers) 
     opened; the `.scores` file only says who is who. Entries that were altered are
     marked and don't count.
   - A **page** of what everybody did is written when a match begins or ends, when
-    somebody comes in, every 30 s, and at the end. **Every player's game compares it**
+    somebody comes in, every minute, and at the end. **Every player's game compares it**
     with what it saw itself (deaths, flags, rounds, results, scores, time) and with what
     only it knows (its own deaths and damage). If it agrees it signs; if not it says so
     in the chat. Shots and hits given are the host's word.
@@ -2788,9 +2788,17 @@ are built; step 4 (moving seal key, security chip, recount, impossible numbers) 
     every signature by itself. **[Check]** does it again and shows what came of it; in
     the hangar it checks all arenas of the zone.
   - A match cut off by a crash is kept as "broken off".
+  - A signature is on the newest page and says since which page the player's game has
+    agreed with all. They are written after a match, at the end and every five minutes.
+  - "All" needs a signature under every page of the match, the one with the result
+    included, from everybody there but the host. Matches from before there were
+    signatures are "-", whatever their file says.
+  - One pilot's page says how many of his kills somebody besides the host confirmed.
+  - A player whose connection broke takes his own place again after 7 s of silence.
+  - The first time, the old `.scores` file is kept as `.scores-before`.
   - Others learn a player's name, a label and a signing key made for that one chain:
     never his own key, nor anything to know him by elsewhere.
-  - A game that is killed loses at most the last 30 s of numbers (10 s before).
+  - A game that is killed loses at most the last minute of numbers (10 s before).
 Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
 `follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
 `client/src/records_window.rs`, `arena_builder::manage::give_numbers`, `server::chain`, `client/src/lan/witness.rs`.

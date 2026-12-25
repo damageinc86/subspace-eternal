@@ -229,6 +229,10 @@ that it still happens before fixing it.
   building it.** (2026-12-24)
 - **L20. `?stats` when playing alone.** It works in LAN beacons only: nothing keeps
   stats of local games yet. (2026-12-24)
+- **L21. Very long records.** Playing an hour a day with five people makes some 30 MB a
+  year for one arena. Opening it then takes about a second, and each player who joins
+  gets all of it to check; over 96 MB it is no longer checked. Later: begin a new file
+  each year, and send only what is new. (2026-12-24, review)
 
 ## Settled
 

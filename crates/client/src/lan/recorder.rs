@@ -16,6 +16,8 @@ const EVERY: u32 = 10;
 /// A visit or an unfinished flag game shorter than this, with no kill in
 /// it, isn't kept.
 const SHORT: u32 = 6000;
+/// Lines in a match's table, but for people with a record.
+const MOST_LINES: usize = 300;
 
 #[derive(Clone, Debug)]
 struct Who {
@@ -235,6 +237,8 @@ impl Recorder {
             |l: &(Vec<u32>, Entrant)| l.0.contains(&w.stay) || w.key.is_some() && l.1.key == w.key;
         let i = match lines.iter().position(same) {
             Some(i) => i,
+            // (Bots and people without a record can come and go without end.)
+            None if w.key.is_none() && lines.len() >= MOST_LINES => return None,
             None => {
                 lines.push((
                     Vec::new(),

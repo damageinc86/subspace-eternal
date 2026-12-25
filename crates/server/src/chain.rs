@@ -81,6 +81,20 @@ pub struct Carry {
     pub reset: Stats,
 }
 
+/// Somebody's game agreed with every page from entry `from` to `page`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sig {
+    pub page: u32,
+    pub who: u32,
+    pub from: u32,
+    pub sig: Proof,
+}
+
+/// Most players and pages' lines a chain may have: more is no game.
+const MOST_SOULS: usize = 20_000;
+const MOST_DID: usize = 2_000;
+const MOST_ENTRANTS: usize = 200_000;
+
 /// One entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Block {
@@ -90,8 +104,7 @@ pub struct Block {
     pub carry: BTreeMap<u32, Carry>,
     pub carry_scores: BTreeMap<u32, Score>,
     pub page: Option<Page>,
-    /// Of which entry, whose.
-    pub sigs: Vec<(u32, u32, Proof)>,
+    pub sigs: Vec<Sig>,
     /// The host reset the scores: the new season.
     pub reset: Option<u32>,
     /// Somebody's own `?scorereset`.
@@ -188,8 +201,8 @@ impl Block {
                 t += &format!("begin\t{}\t{start}\n", plain(kind));
             }
         }
-        for (page, who, s) in &self.sigs {
-            t += &format!("sig\t{page}\t{who}\t{}\n", hex(s));
+        for s in &self.sigs {
+            t += &format!("sig\t{}\t{}\t{}\t{}\n", s.page, s.who, s.from, hex(&s.sig));
         }
         if let Some(n) = self.reset {
             t += &format!("reset\t{n}\n");
@@ -276,6 +289,9 @@ impl Block {
                 ["did", n, stats] => {
                     let r = b.page.as_mut()?.did.entry(n.parse().ok()?).or_default();
                     r.stats = Stats::read(stats)?;
+                    if b.page.as_ref()?.did.len() > MOST_DID {
+                        return None;
+                    }
                 }
                 ["beat", n, whom, k] => {
                     let r = b.page.as_mut()?.did.entry(n.parse().ok()?).or_default();
@@ -285,10 +301,12 @@ impl Block {
                 ["begin", kind, start] => {
                     b.page.as_mut()?.begin = Some((kind.into(), start.parse().ok()?));
                 }
-                ["sig", page, who, s] => {
-                    b.sigs
-                        .push((page.parse().ok()?, who.parse().ok()?, proof(s)?));
-                }
+                ["sig", page, who, from, s] => b.sigs.push(Sig {
+                    page: page.parse().ok()?,
+                    who: who.parse().ok()?,
+                    from: from.parse().ok()?,
+                    sig: proof(s)?,
+                }),
                 ["reset", n] => b.reset = Some(n.parse().ok()?),
                 ["cleared", n] => b.cleared = Some(n.parse().ok()?),
                 _ => return None,
@@ -304,6 +322,8 @@ pub struct Soul {
     pub label: Id,
     pub key: Option<Id>,
     pub name: String,
+    /// Names he had here before.
+    names: BTreeSet<String>,
     pub seen: u64,
     pub all: Record<u32>,
     pub season: Record<u32>,
@@ -317,8 +337,12 @@ struct PageInfo {
     here: Vec<(u32, bool)>,
     signed: BTreeSet<u32>,
     altered: bool,
-    /// Somebody did something in it.
-    did: bool,
+    /// How many were there without a record.
+    others: u32,
+    /// Who did something in it: his kills on people and bots, his deaths.
+    did: Vec<(u32, u64, u64, u64)>,
+    /// The next page is of the same moment.
+    more: bool,
 }
 
 /// A match that is being played.
@@ -355,6 +379,11 @@ pub struct Chain {
     pages: Vec<PageInfo>,
     open: Option<Open>,
     pub matches: Vec<Played>,
+    /// Entry, whose score was cleared.
+    clears: Vec<(u32, u32)>,
+    /// Everybody who was ever the host.
+    hosts: BTreeSet<u32>,
+    entrants: usize,
     /// What is wrong with it, in words.
     pub flaws: Vec<String>,
 }
@@ -364,6 +393,17 @@ struct Raw<'a> {
     text: &'a str,
     number: u32,
     hash: Hash,
+}
+
+/// Whether a chain's file was cut off in its first entry (or never got
+/// there: a disk without power leaves zeros).
+pub fn hardly_begun(file: &[u8]) -> bool {
+    let first = FIRST.as_bytes();
+    let n = file.len().min(first.len());
+    let starts = file[..n] == first[..n] || file.iter().all(|b| *b == 0);
+    let end = file.windows(3).position(|w| w == b"\n=\t");
+    let whole = end.is_some_and(|i| file[i + 1..].contains(&b'\n'));
+    starts && !whole
 }
 
 fn split(text: &str) -> Option<(Hash, Vec<Raw<'_>>, usize)> {
@@ -440,9 +480,8 @@ impl Chain {
         let digest = net::cert::sha256(text.as_bytes());
         let hash = link(&self.head, &digest);
         self.push(b, digest, hash, true);
-        let sigs: Vec<_> = b.sigs.iter().map(|s| (s.0, s.1)).collect();
-        for (page, who) in sigs {
-            self.confirm(page, who);
+        for s in &b.sigs {
+            self.confirm(s);
         }
         format!("{text}=\t{}\t{}\n", self.hashes.len(), hex(&hash))
     }
@@ -455,14 +494,16 @@ impl Chain {
         self.apply(b, good);
     }
 
-    fn page_at(&mut self, entry: u32) -> Option<&mut PageInfo> {
-        let i = self.pages.binary_search_by_key(&entry, |p| p.entry).ok()?;
-        Some(&mut self.pages[i])
-    }
-
-    fn confirm(&mut self, page: u32, who: u32) {
-        if let Some(p) = self.page_at(page) {
-            p.signed.insert(who);
+    /// (Only pages he was there for are his to confirm.)
+    fn confirm(&mut self, s: &Sig) {
+        let first = self.pages.partition_point(|p| p.entry < s.from);
+        for p in &mut self.pages[first..] {
+            if p.entry > s.page {
+                break;
+            }
+            if p.here.iter().any(|h| h.0 == s.who) {
+                p.signed.insert(s.who);
+            }
         }
     }
 
@@ -482,12 +523,15 @@ impl Chain {
                 Some(s) if s.label == p.label => {
                     let other = s.key.is_some() && p.key.is_some() && s.key != p.key;
                     s.key = s.key.or(p.key);
-                    s.name.clone_from(&p.name);
+                    if s.name != p.name {
+                        s.names
+                            .insert(std::mem::replace(&mut s.name, p.name.clone()));
+                    }
                     if other {
                         self.flaw("a player's signing key was swapped");
                     }
                 }
-                None if p.number as usize == count => self.souls.push(Soul {
+                None if p.number as usize == count && count < MOST_SOULS => self.souls.push(Soul {
                     label: p.label,
                     key: p.key,
                     name: p.name.clone(),
@@ -496,14 +540,22 @@ impl Chain {
                 _ => self.flaw("a player takes another one's place"),
             }
         }
-        for (n, c) in b.carry.iter().filter(|_| good) {
+        // What was there before the chain stands in its first entry only.
+        let first = self.hashes.len() == 1;
+        if !first && (!b.carry.is_empty() || !b.carry_scores.is_empty()) {
+            self.flaw("totals were put in from outside");
+        }
+        if let (true, Some(n)) = (first, b.reset) {
+            self.season = n;
+        }
+        for (n, c) in b.carry.iter().filter(|_| good && first) {
             if let Some(s) = self.soul(*n) {
                 s.season.merge(&c.season);
                 s.all.merge(&c.all);
                 s.reset.merge(&c.reset);
             }
         }
-        for (n, score) in b.carry_scores.iter().filter(|_| good) {
+        for (n, score) in b.carry_scores.iter().filter(|_| good && first) {
             if let Some(s) = self.soul(*n) {
                 s.score = Some(*score);
             }
@@ -511,13 +563,16 @@ impl Chain {
         if let Some(p) = &b.page {
             self.turn(p, good);
         }
-        if let Some(n) = b.reset {
+        if let Some(n) = b.reset.filter(|_| !first) {
             self.season = n;
             for s in &mut self.souls {
                 s.season = Record::default();
                 s.reset = Stats::default();
                 s.score = None;
             }
+        }
+        if let Some(n) = b.cleared {
+            self.clears.push((self.hashes.len() as u32, n));
         }
         if let Some(s) = b.cleared.and_then(|n| self.soul(n)) {
             s.reset = Stats::default();
@@ -537,8 +592,17 @@ impl Chain {
             here: p.here.clone(),
             signed: BTreeSet::new(),
             altered: !good,
-            did: !p.did.is_empty(),
+            others: p.others,
+            did: (p.did.iter())
+                .map(|(n, r)| {
+                    let (people, bots) = r.stats.kills();
+                    (*n, people, bots, r.stats.deaths())
+                })
+                .collect(),
+            more: p.more,
         });
+        let hosts = p.here.iter().filter(|h| h.1);
+        self.hosts.extend(hosts.map(|h| h.0));
         let (now, time) = (p.season == self.season, p.time);
         for (n, r) in p.did.iter().filter(|_| good) {
             let Some(s) = self.soul(*n) else {
@@ -595,6 +659,10 @@ impl Chain {
                 return;
             }
         };
+        self.entrants += m.entrants.len();
+        if self.entrants > MOST_ENTRANTS {
+            return self.flaw("more matches and players than there can be");
+        }
         // Its table must be what its pages say.
         let table: BTreeMap<Id, &Stats> = (m.entrants.iter())
             .filter_map(|e| Some((e.key?, &e.stats)))
@@ -603,7 +671,15 @@ impl Chain {
             .filter(|(_, s)| !s.is_empty())
             .filter_map(|(n, s)| Some((self.souls.get(*n as usize)?.label, s)))
             .collect();
-        let altered = table != of_pages || m.head.kind != o.kind || m.head.start != o.start;
+        // With the names they had here.
+        let named = |e: &crate::records::Entrant| {
+            let Some(k) = e.key else { return true };
+            let s = self.souls.iter().find(|s| s.label == k);
+            s.is_some_and(|s| s.name == e.name || s.names.contains(&e.name))
+        };
+        let named = m.entrants.iter().all(named);
+        let altered =
+            !named || table != of_pages || m.head.kind != o.kind || m.head.start != o.start;
         if altered {
             self.flaw("a match's table isn't what its pages say");
         }
@@ -650,17 +726,77 @@ impl Chain {
             return Mark::Altered;
         }
         let (mut any, mut all) = (false, true);
-        for p in pages {
-            let others: Vec<u32> = p.here.iter().filter(|h| !h.1).map(|h| h.0).collect();
+        for (i, p) in pages.iter().enumerate() {
+            let others = self.others(p);
             let signed = others.iter().filter(|n| p.signed.contains(n)).count();
             any |= signed > 0;
-            all &= signed == others.len() && (signed > 0 || !p.did);
+            // The end says who won: somebody must have seen that.
+            let end = i + 1 == pages.len();
+            all &= signed == others.len()
+                && (signed > 0 || p.did.is_empty() && !end)
+                && p.others == 0
+                && p.here.iter().filter(|h| self.hosts.contains(&h.0)).count() < 2;
         }
         match (any, all) {
             (true, true) => Mark::Everyone,
             (true, false) => Mark::Few,
             _ => Mark::Nobody,
         }
+    }
+
+    /// Those there besides the host. (Whoever was the host once doesn't
+    /// count, whatever a page says of him.)
+    fn others(&self, p: &PageInfo) -> Vec<u32> {
+        let all = p.here.iter().map(|h| h.0);
+        all.filter(|n| !self.hosts.contains(n)).collect()
+    }
+
+    /// Kills on people and on bots that somebody besides the host
+    /// confirmed, by player.
+    pub fn sure(&self) -> Vec<(u64, u64)> {
+        let mut out = vec![(0u64, 0u64); self.souls.len()];
+        for p in self.pages.iter().filter(|p| !p.altered) {
+            if p.signed.iter().any(|n| !self.hosts.contains(n)) {
+                for (n, people, bots, _) in &p.did {
+                    if let Some(o) = out.get_mut(*n as usize) {
+                        *o = (o.0.saturating_add(*people), o.1.saturating_add(*bots));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether more stands there of player `who` between entries `after` and
+    /// `until`, when he was away, than what he had done before he left:
+    /// `rest` at most (kills on people and bots, deaths). If he doesn't know
+    /// that: whether there is anything but on the pages right after.
+    pub fn while_away(
+        &self,
+        who: u32,
+        after: u32,
+        until: u32,
+        rest: Option<(u64, u64, u64)>,
+    ) -> bool {
+        let (mut moments, mut sum) = (0, (0u64, 0u64, 0u64));
+        for p in &self.pages {
+            if p.entry <= after || p.entry > until {
+                continue;
+            }
+            for d in p.did.iter().filter(|d| d.0 == who) {
+                if rest.is_none() && moments >= 3 {
+                    return true;
+                }
+                sum.0 = sum.0.saturating_add(d.1);
+                sum.1 = sum.1.saturating_add(d.2);
+                sum.2 = sum.2.saturating_add(d.3);
+            }
+            moments += u32::from(!p.more);
+        }
+        // (His own reset may have been on its way when he left.)
+        let mut clears = self.clears.iter();
+        rest.is_some_and(|r| sum.0 > r.0 || sum.1 > r.1 || sum.2 > r.2)
+            || clears.any(|c| c.1 == who && c.0 > after + 20 && c.0 <= until)
     }
 
     pub fn marks(&self) -> BTreeMap<u32, Mark> {
@@ -679,8 +815,8 @@ impl Chain {
         let pages = self.pages.get(m.from..=m.to).unwrap_or_default();
         let mut who: BTreeMap<u32, bool> = BTreeMap::new();
         for p in pages {
-            for (n, _) in p.here.iter().filter(|h| !h.1) {
-                *who.entry(*n).or_insert(true) &= p.signed.contains(n);
+            for n in self.others(p) {
+                *who.entry(n).or_insert(true) &= p.signed.contains(&n);
             }
         }
         let name = |n: &u32| self.souls.get(*n as usize).map(|s| &s.name[..]);
@@ -693,16 +829,14 @@ impl Chain {
     }
 
     /// A chain's file, checked and added up; also how much of it is whole.
-    /// `every`: check every single signature. (A player's newest one stands
-    /// for his earlier ones: it is on a fingerprint of all of them, and his
-    /// game knew them.) `None`: not a chain.
-    pub fn read(text: &str, every: bool) -> Option<(Chain, usize)> {
+    /// `None`: not a chain.
+    pub fn read(text: &str) -> Option<(Chain, usize)> {
         let (chain, raw, whole) = split(text)?;
         let mut bad: BTreeMap<u32, &'static str> = BTreeMap::new();
         let mut c = Chain::new(chain);
         let mut blocks = Vec::with_capacity(raw.len());
         // By player and key: what he signed.
-        let mut sigs: BTreeMap<(u32, Id), Vec<(u32, Proof)>> = BTreeMap::new();
+        let mut sigs: BTreeMap<(u32, Id), Vec<Sig>> = BTreeMap::new();
         let mut keys: BTreeMap<u32, Id> = BTreeMap::new();
         for (i, r) in raw.iter().enumerate() {
             let n = i as u32 + 1;
@@ -722,9 +856,13 @@ impl Chain {
                     keys.entry(p.number).or_insert(k);
                 }
             }
-            for (page, who, s) in &block.sigs {
-                match keys.get(who) {
-                    Some(k) => sigs.entry((*who, *k)).or_default().push((*page, *s)),
+            for s in &block.sigs {
+                match keys.get(&s.who) {
+                    // (Nobody signs what isn't written yet.)
+                    Some(_) if s.page >= n || s.from > s.page => {
+                        bad.insert(n, "a signature that can't be");
+                    }
+                    Some(k) => sigs.entry((s.who, *k)).or_default().push(*s),
                     None => {
                         bad.insert(n, "a signature of nobody");
                     }
@@ -736,15 +874,12 @@ impl Chain {
             blocks.push(block);
         }
         for ((_, key), list) in &sigs {
-            let good = |(page, s): &(u32, Proof)| {
-                let hash = page.checked_sub(1).and_then(|i| c.hashes.get(i as usize));
-                hash.is_some_and(|h| signed(key, &c.id, h, s))
+            let good = |s: &Sig| {
+                let hash = s.page.checked_sub(1).and_then(|i| c.hashes.get(i as usize));
+                hash.is_some_and(|h| signed(key, &c.id, h, s.from, &s.sig))
             };
-            if !every && list.last().is_some_and(good) {
-                continue;
-            }
             for one in list.iter().filter(|s| !good(s)) {
-                bad.entry(one.0).or_insert(
+                bad.entry(one.page).or_insert(
                     "a player's signature doesn't fit: it, or one before it, was changed",
                 );
             }
@@ -758,10 +893,9 @@ impl Chain {
                 out.flaw(why);
             }
         }
-        for ((who, _), list) in &sigs {
-            for (page, _) in list {
-                out.confirm(*page, *who);
-            }
+        // (What doesn't fit confirms nothing: its pages are altered.)
+        for s in sigs.values().flatten() {
+            out.confirm(s);
         }
         Some((out, whole))
     }
@@ -838,7 +972,12 @@ pub(crate) mod tests {
             let sigs = who.iter();
             let b = Block {
                 sigs: sigs
-                    .map(|w| (page, *w, self.keys[*w as usize].sign(&hash)))
+                    .map(|w| Sig {
+                        page,
+                        who: *w,
+                        from: page,
+                        sig: self.keys[*w as usize].sign(&hash, page),
+                    })
                     .collect(),
                 ..Default::default()
             };
@@ -889,8 +1028,8 @@ pub(crate) mod tests {
     #[test]
     fn a_chain_is_read_as_it_was_written() {
         let m = made();
-        for every in [false, true] {
-            let (c, whole) = Chain::read(&m.text, every).unwrap();
+        {
+            let (c, whole) = Chain::read(&m.text).unwrap();
             assert_eq!(whole, m.text.len());
             assert_eq!(c.flaws, [""; 0]);
             assert_eq!(c.head(), m.chain.head());
@@ -902,10 +1041,20 @@ pub(crate) mod tests {
             assert_eq!(c.signers(one), (vec!["Ann"], vec!["Bob"]));
         }
         // Cut off in the middle of an entry: that one never was.
-        let (c, whole) = Chain::read(&m.text[..m.text.len() - 9], true).unwrap();
+        let (c, whole) = Chain::read(&m.text[..m.text.len() - 9]).unwrap();
         assert!(c.flaws.is_empty() && whole < m.text.len());
         assert_eq!(c.head().0, m.chain.head().0 - 1);
-        assert!(Chain::read("junk", true).is_none());
+        assert!(Chain::read("junk").is_none());
+    }
+
+    #[test]
+    fn a_file_cut_off_at_its_start() {
+        let text = made().text;
+        for n in [0, 5, 30, 200] {
+            assert!(hardly_begun(&text.as_bytes()[..n]), "{n}");
+        }
+        assert!(hardly_begun(&[0; 4096]) && !hardly_begun(b"junk"));
+        assert!(!hardly_begun(text.as_bytes()));
     }
 
     #[test]
@@ -920,7 +1069,7 @@ pub(crate) mod tests {
             &m.text[at + kills.len()..],
         ]
         .concat();
-        let (c, _) = Chain::read(&edited, false).unwrap();
+        let (c, _) = Chain::read(&edited).unwrap();
         assert_eq!(marks(&c), [Altered, Few, Nobody]);
         assert_eq!(c.souls[1].all.stats.get(Number::KillsPeople), 10);
         assert!(
@@ -932,13 +1081,13 @@ pub(crate) mod tests {
         // By somebody clever, who makes all fingerprints anew: then no
         // signature after it fits any more.
         let again = again(&edited);
-        for every in [false, true] {
-            let (c, _) = Chain::read(&again, every).unwrap();
+        {
+            let (c, _) = Chain::read(&again).unwrap();
             assert_eq!(marks(&c)[..2], [Altered, Altered]);
         }
         // Who saw the real one knows at once.
         let (n, real) = m.chain.head();
-        let (c, _) = Chain::read(&again, false).unwrap();
+        let (c, _) = Chain::read(&again).unwrap();
         assert_ne!(c.hash_at(n), Some(real));
     }
 
@@ -965,10 +1114,10 @@ pub(crate) mod tests {
             let some = raw.iter().enumerate().filter(|(i, _)| *i != gone);
             let text: String = some.map(|(_, r)| line(r)).collect();
             let text = Chain::new(id).first_line() + &text;
-            let (c, _) = Chain::read(&text, false).unwrap();
+            let (c, _) = Chain::read(&text).unwrap();
             assert!(!c.flaws.is_empty(), "entry {gone}");
             // Renumbered and made anew as well.
-            let (c, _) = Chain::read(&again(&text), false).unwrap();
+            let (c, _) = Chain::read(&again(&text)).unwrap();
             let last_signed = raw.iter().rposition(|r| r.text.contains("sig\t")).unwrap();
             if gone < last_signed {
                 assert!(!c.flaws.is_empty(), "entry {gone}, made anew");
@@ -982,14 +1131,19 @@ pub(crate) mod tests {
         // Bob's signature under the match he didn't sign, made up.
         let at = m.text.find("sig\t").unwrap();
         let line = m.text[at..].lines().nth(2).unwrap();
-        let theirs = line.split('\t').nth(3).unwrap();
+        let theirs = line.split('\t').nth(4).unwrap();
         let mut c = m.chain.clone();
         let mut text = m.text.clone();
         text += &c.add(&Block {
-            sigs: vec![(8, 2, proof(theirs).unwrap())],
+            sigs: vec![Sig {
+                page: 8,
+                who: 2,
+                from: 8,
+                sig: proof(theirs).unwrap(),
+            }],
             ..Default::default()
         });
-        let (c, _) = Chain::read(&text, false).unwrap();
+        let (c, _) = Chain::read(&text).unwrap();
         assert!(
             c.flaws.iter().any(|f| f.contains("signature")),
             "{:?}",
@@ -1029,6 +1183,78 @@ pub(crate) mod tests {
         assert!(made.chain.flaws.last().unwrap().contains("left out"));
     }
 
+    /// Added behind the last entry with a text editor and right
+    /// fingerprints: it proves nothing.
+    #[test]
+    fn a_forged_end_isnt_confirmed() {
+        // A match whose end nobody saw.
+        let mut m = made();
+        let p = m.page(2, None, false);
+        m.sign(p, &[0, 1, 2]);
+        let mut game = m.chain.broken_off("v").unwrap();
+        game.head.number = 4;
+        game.head.result = "Freq 0 won".into();
+        let end = |game: Match| Block {
+            page: Some(Page {
+                end: Some(End::Match(game)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut c = m.chain.clone();
+        c.add(&end(game.clone()));
+        assert_eq!(marks(&c)[3], Few);
+        // Other names in its table.
+        game.entrants[0].name = "Zed".into();
+        let mut c = m.chain.clone();
+        c.add(&end(game));
+        assert_eq!(marks(&c)[3], Altered);
+        // Somebody without a record was there; or another one is the host
+        // all of a sudden.
+        for here in [
+            vec![(0, true), (1, false)],
+            vec![(0, false), (1, true), (2, false)],
+        ] {
+            let mut m = made();
+            let mut last = 0;
+            for _ in 0..1 {
+                let stats = m.chain.broken_off("v");
+                assert!(stats.is_none());
+                last = m.add(&Block {
+                    page: Some(Page {
+                        others: u32::from(here.len() == 2),
+                        here: here.clone(),
+                        end: Some(End::Match(Match {
+                            head: crate::records::Head {
+                                kind: "Duel".into(),
+                                start: 7,
+                                number: 4,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            m.sign(last, &[0, 1, 2]);
+            assert_ne!(marks(&m.chain)[3], Everyone, "{here:?}");
+        }
+        // Somebody's deeds while he was away.
+        let n = m.chain.head().0;
+        let none = Some((0, 0, 0));
+        assert!(!m.chain.while_away(1, n, n + 9, none));
+        m.page(3, None, false);
+        assert!(m.chain.while_away(1, n, n + 9, none));
+        assert!(!m.chain.while_away(1, n, n + 9, Some((3, 0, 0))));
+        assert!(!m.chain.while_away(1, n, n + 9, None));
+        for _ in 0..3 {
+            m.page(1, None, false);
+        }
+        assert!(m.chain.while_away(1, n, n + 9, None), "long after");
+    }
+
     #[test]
     fn resets_and_old_totals() {
         let mut m = made();
@@ -1038,18 +1264,39 @@ pub(crate) mod tests {
             wins: 3,
             losses: 1,
         };
-        m.add(&Block {
+        // Totals from outside, later on, count for nothing.
+        let old = Block {
+            persons: vec![PersonLine {
+                number: 0,
+                label: [7; 32],
+                key: None,
+                name: "Old".into(),
+            }],
             carry: [(
-                2,
+                0,
                 Carry {
                     all: did(100),
                     ..Default::default()
                 },
             )]
             .into(),
-            carry_scores: [(2, score)].into(),
+            carry_scores: [(0, score)].into(),
+            reset: Some(4),
             ..Default::default()
-        });
+        };
+        let mut c = Chain::new([1; 32]);
+        c.add(&old);
+        assert_eq!((c.season, c.souls[0].score), (4, Some(score)));
+        assert_eq!(c.souls[0].all.stats.get(Number::KillsPeople), 100);
+        let mut c = m.chain.clone();
+        let late = Block {
+            persons: Vec::new(),
+            reset: None,
+            ..old
+        };
+        c.add(&late);
+        assert_eq!(c.souls, m.chain.souls);
+        assert!(c.flaws[0].contains("from outside"));
         m.add(&Block {
             cleared: Some(1),
             ..Default::default()
@@ -1061,11 +1308,10 @@ pub(crate) mod tests {
         });
         // (Written before the reset was heard of: for all time only.)
         m.page(1, None, false);
-        let (c, _) = Chain::read(&m.text, true).unwrap();
+        let (c, _) = Chain::read(&m.text).unwrap();
         assert_eq!(c.souls, m.chain.souls);
         assert!(c.souls[1].season.is_empty());
         assert_eq!(c.souls[1].all.stats.get(Number::KillsPeople), 13);
-        assert_eq!(c.souls[2].all.stats.get(Number::KillsPeople), 100);
         assert_eq!((c.season, c.souls[2].score), (1, None));
     }
 }

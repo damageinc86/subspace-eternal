@@ -12,7 +12,7 @@ use net::msg::{FlagNews, Said, Score, ToClient, ToServer};
 use net::player::{signed, ChainKey, Key, Proof};
 use server::chain::{label, link, Block, Chain, End, Hash, Page, PersonLine};
 use server::records::{Mark, Number, Record, Stats, View};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const FIRST: &str = "subspace-eternal seen 1";
@@ -24,7 +24,14 @@ const MOST_TOLD: usize = 3;
 const PAGES: u32 = 200;
 /// An own death the host still hasn't written down after this long is
 /// missing.
-const LATE: u32 = 6000;
+const LATE: u32 = 12_000;
+/// The host has this long to show what we ask for.
+const PATIENCE: u32 = 6000;
+/// Times are the host's and ours: they may be this far apart in all.
+const APART: u64 = 3000;
+/// Longest entry, in bytes, and most fingerprints taken.
+const MOST_ENTRY: usize = 8 << 20;
+const MOST_SINCE: usize = 4_000_000;
 
 /// What is kept of an arena's record between visits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +39,9 @@ pub struct Memory {
     pub chain: Hash,
     /// Up to this entry, and its fingerprint.
     pub at: (u32, Hash),
+    /// What we did after that entry, before we left (kills on people and
+    /// bots, deaths); `None`: our game didn't end properly.
+    pub rest: Option<(u64, u64, u64)>,
     /// What was wrong (seconds since 1970, in words).
     pub faults: Vec<(u64, String)>,
 }
@@ -59,6 +69,9 @@ impl Memory {
             hex(&self.chain),
             hex(h)
         );
+        if let Some((people, bots, deaths)) = self.rest {
+            t += &format!("rest\t{people}\t{bots}\t{deaths}\n");
+        }
         for (time, what) in &self.faults {
             t += &format!("fault\t{time}\t{}\n", what.replace(['\n', '\t'], " "));
         }
@@ -76,6 +89,9 @@ impl Memory {
             match f[..] {
                 ["chain", c] => m.chain = bytes(c)?,
                 ["at", n, h] => m.at = (n.parse().ok()?, bytes(h)?),
+                ["rest", a, b, c] => {
+                    m.rest = Some((a.parse().ok()?, b.parse().ok()?, c.parse().ok()?));
+                }
                 ["fault", time, what] => m.faults.push((time.parse().ok()?, what.into())),
                 ["end"] => return Some(m),
                 _ => return None,
@@ -130,6 +146,19 @@ struct Tally {
     loose: bool,
 }
 
+/// What the check of a whole record is held against.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub chain: Hash,
+    /// What we remember from earlier visits, and what we saw in this one.
+    before: Option<Memory>,
+    pub now: (u32, Hash),
+    /// Our label, name, and the entries there were when we came in.
+    label: Hash,
+    name: String,
+    came: u32,
+}
+
 #[derive(Clone, Debug)]
 struct Seen {
     name: String,
@@ -155,12 +184,26 @@ pub struct Witness {
     persons: BTreeMap<u32, PersonLine>,
     /// The record's end when we came in, and what the host showed so far to
     /// prove that it goes on from what we remember.
+    /// Its id.
+    id: Hash,
     book: (u32, Hash),
     since: Vec<Hash>,
+    /// The record as it goes on now. It is remembered for next time once
+    /// the host showed that it goes on from what we remember.
+    head: (u32, Hash),
+    /// He was asked for that then.
+    proving: Option<u32>,
+    /// Whether we are the host.
+    host: bool,
+    /// Every page since this one we agreed with.
+    agreed: Option<u32>,
+    /// Time (in ticks) written down for each name, and when we came in.
+    times: BTreeMap<String, u64>,
+    began: u32,
     entry: Vec<u8>,
     batch: Vec<(u32, Hash, Page)>,
     /// Pages and what we signed.
-    pages: BTreeMap<u32, (Hash, Option<Proof>)>,
+    pages: BTreeMap<u32, (Hash, Option<(u32, Proof)>)>,
     seen: BTreeMap<u16, Seen>,
     tally: BTreeMap<String, Tally>,
     /// The zone plays Base Duel: rounds don't end a match there.
@@ -175,19 +218,10 @@ pub struct Witness {
     deaths: Vec<(String, u32)>,
     hurt: u64,
     reset: bool,
-    last_page: u32,
     now: u32,
     /// For the chat, and the session log.
     pub notices: Vec<String>,
     told: usize,
-}
-
-fn kills(s: &Stats) -> (u64, u64) {
-    let team = s.get(Number::TeamKillsBots);
-    (
-        (s.get(Number::KillsPeople) + s.get(Number::TeamKills)).saturating_sub(team),
-        s.get(Number::KillsBots) + team,
-    )
 }
 
 impl Witness {
@@ -212,8 +246,15 @@ impl Witness {
             signer: None,
             number: None,
             persons: BTreeMap::new(),
+            id: [0; 32],
             book: (0, [0; 32]),
             since: Vec::new(),
+            head: (0, [0; 32]),
+            proving: None,
+            host: me.host,
+            agreed: None,
+            times: BTreeMap::new(),
+            began: now,
             entry: Vec::new(),
             batch: Vec::new(),
             pages: BTreeMap::new(),
@@ -226,7 +267,6 @@ impl Witness {
             deaths: Vec::new(),
             hurt: 0,
             reset: false,
-            last_page: now,
             now,
             notices: Vec::new(),
             told: 0,
@@ -252,10 +292,14 @@ impl Witness {
     /// What checking the whole record came to: what is new is told.
     pub fn found(&mut self, c: &Checked) {
         for f in &c.flaws {
-            let what = format!("checking all of it: {f}");
-            if !self.memory.faults.iter().any(|k| k.1 == what) {
-                self.fault(what);
-            }
+            self.once(&format!("checking all of it: {f}"));
+        }
+    }
+
+    /// A fault that would be told anew each time.
+    pub fn once(&mut self, what: &str) {
+        if !self.memory.faults.iter().any(|k| k.1 == what) {
+            self.fault(what.to_owned());
         }
     }
 
@@ -276,6 +320,8 @@ impl Witness {
     /// What we tell the beacon about ourselves.
     pub fn sent(&mut self, m: &ToServer) {
         match m {
+            // (Without a record of ours there is nothing to compare.)
+            ToServer::Died(_) | ToServer::Hurt(_) if self.signer.is_none() => {}
             ToServer::Died(d) => {
                 let by = match self.seen.get(&d.killer) {
                     Some(k) if d.killer != self.me && !k.left => k.name.clone(),
@@ -302,7 +348,11 @@ impl Witness {
 
     /// What `id` did, if he is a person who is there.
     fn of(&mut self, id: u16) -> Option<&mut Tally> {
-        let s = self.seen.get(&id).filter(|s| !s.bot && !s.left)?;
+        let watching = self.signer.is_some();
+        let s = self
+            .seen
+            .get(&id)
+            .filter(|s| watching && !s.bot && !s.left)?;
         Some(self.tally.entry(s.name.clone()).or_default())
     }
 
@@ -323,6 +373,9 @@ impl Witness {
     pub fn hear(&mut self, m: &ToClient, now: u32) -> Vec<ToServer> {
         self.now = now;
         let mut answers = Vec::new();
+        if self.signer.is_none() {
+            self.results.clear();
+        }
         match m {
             ToClient::Entered {
                 id,
@@ -429,13 +482,19 @@ impl Witness {
                 persons,
             } => self.begin(id, *entries, head, persons, &mut answers),
             ToClient::Since { last, all } => {
-                self.since.extend(all);
-                if *last {
+                if self.proving.is_some() && self.since.len() < MOST_SINCE {
+                    self.since.extend(all);
+                }
+                if *last && self.proving.is_some() {
                     self.goes_on();
                 }
             }
             ToClient::Entry { last, data } => {
                 self.entry.extend(data);
+                if self.entry.len() > MOST_ENTRY {
+                    self.entry.clear();
+                    self.stop("the host sends entries without end".into());
+                }
                 if *last {
                     let e = std::mem::take(&mut self.entry);
                     self.turn(&String::from_utf8_lossy(&e), &mut answers);
@@ -461,34 +520,79 @@ impl Witness {
             proof: signer.prove(&self.connection),
         });
         self.signer = Some(signer);
-        self.book = (entries, *head);
-        let knew = self.memory.at;
-        let same = self.memory.chain == *id;
-        (self.memory.chain, self.memory.at) = (*id, (entries, *head));
+        self.id = *id;
+        (self.book, self.head) = ((entries, *head), (entries, *head));
         for p in Block::read(persons).unwrap_or_default().persons {
             self.person(p);
         }
         // What happened before isn't for us to judge.
         self.tally.clear();
         self.results.clear();
-        self.told_of = [0; 3];
-        self.last_page = self.now;
-        match self.before {
-            None => {}
-            Some(_) if !same => self.fault(
+        let knew = self.before.as_ref().map(|b| (b.chain == *id, b.at));
+        match knew {
+            Some((true, (n, _))) if n < entries => {
+                // Remembered once he showed that it goes on from there.
+                self.proving = Some(self.now);
+                a.push(ToServer::Remembers(n));
+                return;
+            }
+            Some((true, at)) if at != self.head => self.missing(),
+            Some((false, _)) => self.fault(
                 "this beacon began a new record since you last played here. The old one, with \
                  what was in it, is gone."
                     .into(),
             ),
-            Some(_) if knew.0 > entries => self.missing(),
-            Some(_) if knew.0 == entries => {
-                if knew.1 != *head {
-                    self.missing();
-                }
-            }
-            Some(_) => a.push(ToServer::Remembers(knew.0)),
+            _ => {}
         }
+        self.remember(*id);
+    }
+
+    /// From now on this is the record we know.
+    fn remember(&mut self, chain: Hash) {
+        (self.memory.chain, self.memory.at) = (chain, self.head);
+        self.memory.rest = None;
         self.keep();
+    }
+
+    /// Nothing after this can be judged.
+    fn stop(&mut self, what: String) {
+        self.signer = None;
+        self.tally.clear();
+        self.fault(what);
+    }
+
+    /// Every tick.
+    pub fn tick(&mut self, now: u32) {
+        self.now = now;
+        let late = |t: u32| now.wrapping_sub(t) >= PATIENCE;
+        if self.proving.is_some_and(late) {
+            self.proving = None;
+            self.fault(
+                "the host doesn't show that this beacon's record goes on from what your computer \
+                 remembers."
+                    .into(),
+            );
+        }
+    }
+
+    /// The chain we are in.
+    fn chain(&self) -> Hash {
+        self.id
+    }
+
+    /// For checking the whole record as it is now.
+    pub fn known(&self) -> Known {
+        Known {
+            chain: self.id,
+            before: self.before.clone(),
+            now: self.head,
+            label: label(&self.id, &self.key.id()),
+            name: self
+                .seen
+                .get(&self.me)
+                .map_or(String::new(), |s| s.name.clone()),
+            came: self.book.0,
+        }
     }
 
     fn missing(&mut self) {
@@ -502,6 +606,7 @@ impl Witness {
 
     /// The host showed what came after the entry we remember.
     fn goes_on(&mut self) {
+        self.proving = None;
         let Some(b) = &self.before else { return };
         let (n, hash) = b.at;
         let count = self.book.0.saturating_sub(n) as usize;
@@ -516,11 +621,12 @@ impl Witness {
                 self.book.0
             ));
         }
+        self.remember(self.id);
     }
 
     fn person(&mut self, p: PersonLine) {
         let Some(signer) = &self.signer else { return };
-        let mine = p.label == label(&self.memory.chain, &self.key.id());
+        let mine = p.label == label(&self.chain(), &self.key.id());
         let other = |k: &PersonLine| k.label != p.label || k.key.is_some() && k.key != p.key;
         if mine {
             self.number = Some(p.number);
@@ -543,33 +649,36 @@ impl Witness {
             let (n, h) = t[at..].strip_prefix("=\t")?.split_once('\t')?;
             Some((&text[..at], n.parse::<u32>().ok()?, bytes(h)?))
         });
-        let (n, before) = self.memory.at;
+        let (n, before) = self.head;
         let new = end.and_then(|(body, number, hash)| {
             let real = link(&before, &net::cert::sha256(body.as_bytes()));
             (number == n + 1 && hash == real).then_some((body, hash))
         });
         let Some((body, hash)) = new else {
             // (Told once: nothing after it can fit.)
-            self.signer = None;
-            return self.fault("the host's entries don't follow each other".into());
+            return self.stop("the host's entries don't follow each other".into());
         };
         let n = n + 1;
-        self.memory.at = (n, hash);
+        self.head = (n, hash);
+        if self.proving.is_none() && self.memory.chain == self.id {
+            self.memory.at = self.head;
+        }
         let Some(b) = Block::read(body) else {
             return self.fault(format!("entry {n} can't be read"));
         };
         for p in b.persons {
             self.person(p);
         }
-        for (page, who, sig) in &b.sigs {
-            let (Some((h, mine)), Some(p)) = (self.pages.get(page), self.persons.get(who)) else {
+        for g in &b.sigs {
+            let (Some((h, mine)), Some(p)) = (self.pages.get(&g.page), self.persons.get(&g.who))
+            else {
                 continue;
             };
-            let good = match Some(*who) == self.number {
-                true => *mine == Some(*sig),
+            let good = match Some(g.who) == self.number {
+                true => *mine == Some((g.from, g.sig)),
                 false => {
-                    let chain = &self.memory.chain;
-                    p.key.is_some_and(|k| signed(&k, chain, h, sig))
+                    let good = |k: net::player::Id| signed(&k, &self.id, h, g.from, &g.sig);
+                    p.key.is_some_and(good)
                 }
             };
             if !good {
@@ -600,7 +709,6 @@ impl Witness {
         self.tally.clear();
         self.results.clear();
         self.told_of = [0; 3];
-        self.last_page = self.now;
         let last = batch.last().map_or(0, |p| p.0);
         if let Some(why) = &wrong {
             let what = format!(
@@ -617,15 +725,19 @@ impl Witness {
             let here = self
                 .number
                 .is_some_and(|me| p.here.iter().any(|h| h.0 == me));
-            let sig = (self.signer.as_ref())
-                .filter(|_| here && wrong.is_none())
-                .map(|s| s.sign(&hash));
-            if let Some(sig) = sig {
-                a.push(ToServer::Signed { page: n, sig });
+            if !here || wrong.is_some() {
+                self.agreed = None;
+                self.pages.insert(n, (hash, None));
+                continue;
+            }
+            let from = *self.agreed.get_or_insert(n);
+            let sig = self.signer.as_ref().map(|s| (from, s.sign(&hash, from)));
+            if let Some((from, sig)) = sig {
+                a.push(ToServer::Signed { page: n, from, sig });
             }
             self.pages.insert(n, (hash, sig));
-            self.pages.retain(|k, _| k + PAGES > n);
         }
+        self.pages.retain(|k, _| k + PAGES > last);
     }
 
     /// What is different, in words.
@@ -643,10 +755,7 @@ impl Witness {
         let mut wrong = None;
         if let Some(r) = self.number.and_then(|me| did.get(&me)) {
             let s = &r.stats;
-            let deaths: u64 = [Number::DeathsPeople, Number::DeathsBots, Number::DeathsOwn]
-                .iter()
-                .map(|n| s.get(*n))
-                .sum();
+            let deaths = s.deaths();
             let taken = s.get(Number::Taken);
             if deaths > self.deaths.len() as u64 {
                 wrong = Some("deaths of yours".to_owned());
@@ -655,7 +764,9 @@ impl Witness {
             }
             self.hurt = self.hurt.saturating_sub(taken);
         }
-        let elapsed = u64::from(self.now.wrapping_sub(self.last_page));
+        wrong = wrong.or_else(|| self.present(batch));
+        let elapsed = u64::from(self.now.wrapping_sub(self.began));
+        let mut times = Vec::new();
         for (n, r) in &did {
             let Some(p) = self.persons.get(n) else {
                 wrong = wrong.or(Some("somebody nobody knows".into()));
@@ -675,7 +786,7 @@ impl Witness {
                     wrong = Some(format!("{what} of {name}: {says}, not {saw}"));
                 }
             };
-            let (people, bots) = kills(s);
+            let (people, bots) = s.kills();
             // Those of us he killed: the host may not have them all yet.
             let of_us = self.deaths.iter().filter(|d| d.0 == name).count() as u64;
             check("kills of people", people, t.people, t.people + of_us);
@@ -683,9 +794,7 @@ impl Witness {
             check("people he beat", beaten, 0, people);
             check("kills of bots", bots, t.bots, t.bots);
             if !mine {
-                let deaths = s.get(Number::DeathsPeople)
-                    + s.get(Number::DeathsBots)
-                    + s.get(Number::DeathsOwn);
+                let deaths = s.deaths();
                 check("deaths", deaths, t.deaths, t.deaths);
             }
             for (what, number, saw) in [
@@ -743,11 +852,53 @@ impl Witness {
                 }
             }
             // (Told in steps, and it takes a moment to come.)
-            let time = s.get(Number::Played) + s.get(Number::Watched);
-            check("time", time, 0, elapsed + 500);
+            let time = s.get(Number::Played).saturating_add(s.get(Number::Watched));
+            let sum = self
+                .times
+                .get(&name)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(time);
+            check("time", sum, 0, elapsed + APART);
+            times.push((name, sum));
+        }
+        if wrong.is_none() {
+            self.times.extend(times);
         }
         self.deaths_written(&did);
         wrong.or_else(|| self.ends(batch))
+    }
+
+    /// Who was there, who is the host, and the scoreboard: as we see it.
+    fn present(&self, batch: &[(u32, Hash, Page)]) -> Option<String> {
+        let (_, _, page) = batch.last()?;
+        let name = |n: &u32| self.persons.get(n).map(|p| &p.name[..]);
+        let here: BTreeSet<&str> = page.here.iter().filter_map(|h| name(&h.0)).collect();
+        let seen: BTreeSet<&str> = (self.seen.values())
+            .filter(|s| !s.bot && !s.left)
+            .map(|s| &s.name[..])
+            .collect();
+        if here.len() != page.here.len() || !here.is_subset(&seen) {
+            return Some("somebody was there you don't see".into());
+        }
+        if here.len() + page.others as usize != seen.len() {
+            return Some("somebody who is there is left out".into());
+        }
+        let hosts = page.here.iter().filter(|h| h.1).count();
+        let mine = page.here.iter().find(|h| Some(h.0) == self.number);
+        if hosts > 1 || mine.is_some_and(|m| m.1 != self.host) {
+            return Some("who the host is".into());
+        }
+        for (_, _, p) in batch {
+            for (n, says) in &p.scores {
+                let there = |s: &&Seen| Some(&s.name[..]) == name(n) && !s.left && !s.bot;
+                let told = self.seen.values().find(there);
+                if told.is_some_and(|s| s.score.unwrap_or_default() != *says) {
+                    return Some(format!("the score of {}", name(n)?));
+                }
+            }
+        }
+        None
     }
 
     /// Our deaths the host has now are done with.
@@ -757,7 +908,14 @@ impl Witness {
                 continue;
             };
             let seen = self.tally.get(&name).map_or(0, |t| t.people);
-            for _ in seen..kills(&r.stats).0 {
+            // (He can't have killed us more often than we died.)
+            let most = r
+                .stats
+                .kills()
+                .0
+                .saturating_sub(seen)
+                .min(self.deaths.len() as u64);
+            for _ in 0..most {
                 if let Some(i) = self.deaths.iter().position(|d| d.0 == name) {
                     self.deaths.remove(i);
                 }
@@ -818,6 +976,14 @@ impl Witness {
 
 impl Drop for Witness {
     fn drop(&mut self) {
+        if self.signer.is_some() && self.proving.is_none() {
+            let me = self.seen.get(&self.me).map(|s| s.name.clone());
+            let t = me
+                .and_then(|n| self.tally.get(&n).cloned())
+                .unwrap_or_default();
+            // (And what we haven't heard of yet.)
+            self.memory.rest = Some((t.people + 2, t.bots + 2, self.deaths.len() as u64 + 1));
+        }
         self.keep();
     }
 }
@@ -866,7 +1032,7 @@ pub fn judge_chain(name: &str, c: &Chain, out: &mut Checked) {
 
 /// The host sent his whole record of this arena: check all of it, every
 /// signature too (on a thread of its own: it can take seconds).
-pub fn check(data: &[u8], memory: &Memory) -> Checked {
+pub fn check(data: &[u8], known: &Known) -> Checked {
     let mut out = Checked {
         good: true,
         ..Default::default()
@@ -876,7 +1042,7 @@ pub fn check(data: &[u8], memory: &Memory) -> Checked {
         let place: usize = place.strip_prefix("place\t")?.parse().ok()?;
         let at = rest.find("\nend\n")? + 5;
         let view = View::read(&rest[..at])?;
-        Some((place, view, Chain::read(&rest[at..], true)?.0))
+        Some((place, view, Chain::read(&rest[at..])?.0))
     });
     let Some((place, view, c)) = parts else {
         out.bad("What the host sent can't be read.".into());
@@ -884,14 +1050,26 @@ pub fn check(data: &[u8], memory: &Memory) -> Checked {
     };
     let name = view.arenas.get(place).map_or("this arena", |a| a);
     judge_chain(name, &c, &mut out);
-    let (n, hash) = memory.at;
-    if c.id == memory.chain && c.hash_at(n) == Some(hash) {
-        if c.flaws.is_empty() {
-            out.lines
-                .push("It holds everything your computer remembers of it.".into());
-        }
-    } else {
+    let holds = |at: (u32, Hash)| c.hash_at(at.0) == Some(at.1);
+    let before = known.before.as_ref().filter(|b| b.chain == c.id);
+    if c.id != known.chain || !holds(known.now) || before.is_some_and(|b| !holds(b.at)) {
         out.bad("It isn't the record your computer remembers.".into());
+    } else if c.flaws.is_empty() {
+        out.lines
+            .push("It holds everything your computer remembers of it.".into());
+    }
+    let me = c.number_of(&known.label);
+    if let (Some(me), Some(b)) = (me, before) {
+        if c.while_away(me, b.at.0, known.came, b.rest) {
+            out.bad("It says you did something there while you were away.".into());
+        }
+    }
+    let same = c.souls.iter().filter(|s| s.name == known.name).count();
+    if same > 1 {
+        out.lines.push(format!(
+            "{same} different players were called {}: only one of them is you.",
+            known.name
+        ));
     }
     // What the window shows must be what it adds up to.
     let mut real: Vec<&Stats> = c.souls.iter().map(|s| &s.all.stats).collect();
@@ -911,6 +1089,8 @@ pub fn check(data: &[u8], memory: &Memory) -> Checked {
     }
     for h in view.matches.iter().filter(|h| h.arena == place) {
         let ours = c.a_match(h.number).map(|m| &m.game.head);
+        // (From before there were signatures: nobody confirmed that.)
+        out.marks.entry(h.number).or_default();
         let same = ours.is_some_and(|o| {
             let shown = server::records::Head {
                 mark: Mark::Nobody,
@@ -938,12 +1118,262 @@ mod tests {
         let m = Memory {
             chain: [3; 32],
             at: (7, [4; 32]),
+            rest: Some((1, 2, 3)),
             faults: vec![(5, "a\tb".into())],
         };
         m.save(&p).unwrap();
         let back = Memory::load(&p).unwrap();
-        assert_eq!((back.chain, back.at), (m.chain, m.at));
+        assert_eq!((back.chain, back.at, back.rest), (m.chain, m.at, m.rest));
         assert_eq!(back.faults, [(5, "a b".into())]);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A beacon that says whatever the test wants, to Ann (0), who is in with
+    /// Bob (1); Dave (2) is the host.
+    struct Liar {
+        w: Witness,
+        chain: Chain,
+        now: u32,
+        dir: PathBuf,
+    }
+
+    fn flying() -> net::msg::Flying {
+        net::msg::Flying {
+            ship: 0,
+            freq: 0,
+            spectating: false,
+            entries: 0,
+        }
+    }
+
+    impl Liar {
+        fn new(name: &str, before: impl FnOnce(&mut Memory)) -> Liar {
+            let dir = crate::lan::testzone::folder(name);
+            let key = Key::load_or_make(&dir).unwrap();
+            let mut chain = Chain::new([5; 32]);
+            let keys = [key.for_chain(&[5; 32]).id(), [2; 32], [3; 32]];
+            for (i, name) in ["Ann", "Bob", "Dave"].iter().enumerate() {
+                let mut label = [i as u8; 32];
+                if i == 0 {
+                    label = server::chain::label(&[5; 32], &key.id());
+                }
+                chain.add(&Block {
+                    persons: vec![PersonLine {
+                        number: i as u32,
+                        label,
+                        key: Some(keys[i]),
+                        name: (*name).into(),
+                    }],
+                    ..Default::default()
+                });
+            }
+            let mut m = Memory {
+                chain: [5; 32],
+                at: (1, chain.hash_at(1).unwrap()),
+                ..Default::default()
+            };
+            before(&mut m);
+            m.save(&dir.join("seen")).unwrap();
+            let me = Welcome {
+                id: 0,
+                name: "Ann".into(),
+                zone: "z".into(),
+                zone_name: "Z".into(),
+                arena: 0,
+                flying: flying(),
+                host: false,
+            };
+            let net = net::memory::Net::new(1, 0, 0, 0);
+            let w = Witness::new(key, &net.connect(), dir.join("seen"), &me, 0);
+            let mut l = Liar {
+                w,
+                chain,
+                now: 0,
+                dir,
+            };
+            for (id, name) in [(1, "Bob"), (2, "Dave")] {
+                l.say(ToClient::Entered {
+                    id,
+                    name: name.into(),
+                    flying: flying(),
+                    already: true,
+                    bot: false,
+                });
+            }
+            l
+        }
+
+        fn say(&mut self, m: ToClient) -> Vec<ToServer> {
+            self.now += 100;
+            self.w.hear(&m, self.now)
+        }
+
+        fn begin(&mut self) -> Vec<ToServer> {
+            let (entries, head) = self.chain.head();
+            let persons = self.chain.souls.iter().enumerate().map(|(i, s)| {
+                PersonLine {
+                    number: i as u32,
+                    label: s.label,
+                    key: s.key,
+                    name: s.name.clone(),
+                }
+                .write()
+            });
+            let m = ToClient::Book {
+                id: self.chain.id,
+                entries,
+                head,
+                persons: persons.collect(),
+            };
+            self.say(m)
+        }
+
+        fn since(&mut self, n: u32) {
+            let all = self.chain.digests_after(n).to_vec();
+            self.say(ToClient::Since { last: true, all });
+        }
+
+        /// The honest page, changed by the test: whether she signed it.
+        fn page(&mut self, f: impl FnOnce(&mut Page)) -> bool {
+            let mut p = Page {
+                seconds: 60,
+                here: vec![(0, false), (1, false), (2, true)],
+                ..Default::default()
+            };
+            f(&mut p);
+            let data = self.chain.add(&Block {
+                page: Some(p),
+                ..Default::default()
+            });
+            let data = data.into_bytes();
+            let answers = self.say(ToClient::Entry { last: true, data });
+            let signed = |a: &ToServer| matches!(a, ToServer::Signed { .. });
+            answers.iter().any(signed)
+        }
+
+        fn faults(&self) -> usize {
+            self.w.memory.faults.len()
+        }
+    }
+
+    impl Drop for Liar {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn lies_about_who_and_what_arent_signed() {
+        let mut l = Liar::new("liar", |_| {});
+        l.begin();
+        l.since(1);
+        assert!(l.page(|_| {}));
+        assert_eq!(l.faults(), 0);
+        let did = |n: Number, v: u64| {
+            let mut r = Record::default();
+            r.stats.add(n, v);
+            r
+        };
+        type Lie = Box<dyn FnOnce(&mut Page)>;
+        let score = |points| Score {
+            points,
+            ..Default::default()
+        };
+        let lies: Vec<(&str, Lie)> = vec![
+            (
+                "Bob left out",
+                Box::new(|p| p.here = vec![(0, false), (2, true)]),
+            ),
+            ("one too many", Box::new(|p| p.others = 1)),
+            ("she is the host", Box::new(|p| p.here[0].1 = true)),
+            ("two hosts", Box::new(|p| p.here[1].1 = true)),
+            (
+                "a score",
+                Box::new(move |p| {
+                    let _ = p.scores.insert(1, score(999_999));
+                }),
+            ),
+            (
+                "her deaths",
+                Box::new(move |p| {
+                    let _ = p.did.insert(0, did(Number::DeathsBots, 5));
+                }),
+            ),
+            (
+                "a day in a minute",
+                Box::new(move |p| {
+                    let _ = p.did.insert(1, did(Number::Played, 8_640_000));
+                }),
+            ),
+            (
+                "kills without end",
+                Box::new(move |p| {
+                    let _ = p.did.insert(1, did(Number::KillsPeople, 1 << 59));
+                }),
+            ),
+        ];
+        for (i, (what, lie)) in lies.into_iter().enumerate() {
+            assert!(!l.page(lie), "{what}");
+            assert_eq!(l.faults(), i + 1, "{what}");
+            // The next honest one is signed again, but doesn't stand for it.
+            assert!(l.page(|_| {}), "after {what}");
+        }
+        let last = l.chain.head().0;
+        assert_eq!(l.w.pages[&last].1.unwrap().0, last);
+    }
+
+    #[test]
+    fn the_host_must_show_that_it_goes_on() {
+        // He says nothing.
+        let mut l = Liar::new("silent", |_| {});
+        l.begin();
+        l.w.tick(l.now + PATIENCE - 1);
+        assert_eq!(l.faults(), 0);
+        let kept = Memory::load(&l.dir.join("seen")).unwrap();
+        assert_eq!(kept.at.0, 1, "what she knew isn't lost before that");
+        l.w.tick(l.now + PATIENCE);
+        assert_eq!(l.faults(), 1);
+        // He shows something else.
+        let mut l = Liar::new("other", |m| m.at.1 = [9; 32]);
+        l.begin();
+        l.since(1);
+        assert_eq!(l.faults(), 1);
+        // She did something while she was away.
+        let mut l = Liar::new("away", |m| m.rest = Some((0, 0, 0)));
+        let mut r = Record::default();
+        r.stats.add(Number::DeathsBots, 500);
+        let p = Page {
+            did: [(0, r)].into(),
+            ..Default::default()
+        };
+        let mut text = l.chain.first_line();
+        let mut c = Chain::new([5; 32]);
+        for s in l.chain.souls.clone().iter().enumerate() {
+            text += &c.add(&Block {
+                persons: vec![PersonLine {
+                    number: s.0 as u32,
+                    label: s.1.label,
+                    key: s.1.key,
+                    name: s.1.name.clone(),
+                }],
+                ..Default::default()
+            });
+        }
+        let page = Block {
+            page: Some(p),
+            ..Default::default()
+        };
+        text += &c.add(&page);
+        l.chain = c;
+        l.begin();
+        l.since(1);
+        assert_eq!(l.faults(), 0);
+        let data = format!("place\t0\nzone\tz\nseason\t0\narena\ta\nend\n{text}");
+        let c = check(data.as_bytes(), &l.w.known());
+        assert!(
+            !c.good && c.flaws[0].contains("while you were away"),
+            "{:?}",
+            c.lines
+        );
     }
 }

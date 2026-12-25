@@ -174,7 +174,8 @@ fn pilot_row(name: &str, r: &Record<String>) -> String {
 
 const WEAPONS: [&str; 6] = ["Bullets", "Bombs", "Mines", "Thors", "Bursts", "Shrapnel"];
 
-fn pilot_lines(p: &Pilot, r: &Record<String>) -> Vec<Line> {
+/// `sure`: his kills on people and bots of all time, confirmed and all.
+fn pilot_lines(p: &Pilot, r: &Record<String>, sure: [(u64, u64); 2]) -> Vec<Line> {
     let n = |x| r.stats.get(x);
     let mut out = vec![
         line(format!("Last seen {}", date(p.seen))),
@@ -193,6 +194,10 @@ fn pilot_lines(p: &Pilot, r: &Record<String>) -> Vec<Line> {
         let (k, d) = (n(k), n(d));
         out.push(line(format!("{who:<18}{k:>9}{d:>9}{:>7}", ratio(k, d))));
     }
+    let [(people, of_people), (bots, of_bots)] = sure;
+    out.push(line(format!(
+        "Confirmed by others than the host: {people} of {of_people} on people, {bots} of {of_bots} on bots (all time)"
+    )));
     out.push(line(format!(
         "Best streak {}   Team kills {}   Own fault {}",
         n(Number::Streak),
@@ -561,7 +566,7 @@ impl RecordsWindow {
             }
             Page::Pilot(name) => {
                 let p = self.pilots(v).into_iter().find(|(p, _)| p.name == *name);
-                p.map_or_else(nothing, |(p, r)| pilot_lines(p, &r))
+                p.map_or_else(nothing, |(p, r)| pilot_lines(p, &r, self.sure(p)))
             }
             Page::Matches => {
                 let here = |h: &&Head| self.arena.is_none_or(|a| a == h.arena);
@@ -596,6 +601,21 @@ impl RecordsWindow {
     fn mark(&self, h: &Head) -> Mark {
         let ours = self.checked.as_ref().and_then(|c| c.marks.get(&h.number));
         ours.copied().unwrap_or(h.mark)
+    }
+
+    fn sure(&self, p: &Pilot) -> [(u64, u64); 2] {
+        let mut out = [(0, 0); 2];
+        for (a, r) in &p.all {
+            if self.arena.is_none_or(|w| w == *a) {
+                let sure = p.sure.get(a).copied().unwrap_or_default();
+                let all = r.stats.kills();
+                for (o, (s, of)) in out.iter_mut().zip([(sure.0, all.0), (sure.1, all.1)]) {
+                    o.0 += s.min(of);
+                    o.1 += of;
+                }
+            }
+        }
+        out
     }
 
     pub fn show_check(&mut self, c: Checked) {
@@ -823,6 +843,7 @@ mod tests {
             name: name.into(),
             seen: 1_798_162_915,
             season: BTreeMap::from([(0, record(&[(Number::KillsPeople, kills)]))]),
+            sure: BTreeMap::from([(1, (0, 90))]),
             all: BTreeMap::from([
                 (0, record(&[(Number::KillsPeople, kills + 10)])),
                 (
@@ -894,6 +915,12 @@ mod tests {
         assert_eq!(w.act(hit), None);
         assert!(w.title().contains("Bob"));
         assert!(texts(&w).iter().any(|t| t.starts_with("People ")));
+        let sure = "0 of 17 on people, 90 of 99 on bots";
+        assert!(
+            texts(&w).iter().any(|t| t.contains(sure)),
+            "{:?}",
+            texts(&w)
+        );
         w.back();
         // Our own check counts more than what the host says.
         w.act(Hit::Go(Page::Matches));

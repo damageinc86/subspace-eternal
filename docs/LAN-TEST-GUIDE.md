@@ -35,7 +35,7 @@ game. (In other zones both leave once: the visit is the match.)
 - Now cheat. Shut the beacon down and close the game on the host. Press the Windows key
   and R together, type `%APPDATA%\Subspace Eternal\scores` and press Enter. Copy the
   whole folder somewhere safe first. Open the newest file that ends in `.chain` with
-  Notepad, find `kills=`, change the number behind it, and save.
+  Notepad, find `kills=` or `kills-bots=`, change the number behind it, and save.
 - Start the game, deploy the zone, go in with both. The host is told on deploying. The
   other player is told in the chat within about ten seconds, and the match says
   **ALTERED**.

@@ -3,7 +3,7 @@
 
 use super::orders;
 use super::wire::{self, kind, Teller};
-use super::witness::{Memory, Witness};
+use super::witness::{Known, Witness};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
 use bots::lineup::Lineup;
@@ -76,7 +76,7 @@ struct Other {
 /// So long after coming in our game checks the whole record.
 const CHECK: u32 = 1000;
 /// Longest whole record taken from a host.
-const MOST_WHOLE: usize = 200 << 20;
+const MOST_WHOLE: usize = 96 << 20;
 
 /// Records asked for, as far as they have come.
 struct Wanted {
@@ -97,9 +97,9 @@ pub struct Session {
     /// When we ask by ourselves, and that we did.
     check_at: Option<u32>,
     checks: bool,
-    asked_whole: Option<Memory>,
-    /// With what we remembered when we asked.
-    pub whole: Option<(Vec<u8>, Memory)>,
+    asked_whole: Option<(Known, u32)>,
+    /// With what we knew when we asked.
+    pub whole: Option<(Vec<u8>, Known)>,
     link: Box<dyn Link>,
     pub welcome: Welcome,
     clock: Clock,
@@ -175,18 +175,29 @@ impl Session {
 
     /// Our game asks for the whole record by itself, a while after we came.
     pub fn check_soon(&mut self, now: u32) {
+        // Nothing more came for a while: he doesn't want it to be checked.
+        let late = |a: &(Known, u32)| now.wrapping_sub(a.1) >= 6000;
+        if self.asked_whole.as_ref().is_some_and(late) {
+            self.asked_whole = None;
+            if let Some(w) = &mut self.witness {
+                w.once("the host doesn't show his whole record");
+            }
+        }
+        if let Some(w) = &mut self.witness {
+            w.tick(now);
+        }
         let since = *self.check_at.get_or_insert(now.wrapping_add(CHECK));
         if !self.checks && now.wrapping_sub(since) as i32 >= 0 {
             self.checks = true;
-            self.ask_whole();
+            self.ask_whole(now);
         }
     }
 
     /// The arena's whole record, to check it; it comes in `whole`.
-    pub fn ask_whole(&mut self) {
-        let known = self.witness.as_ref().map(|w| w.memory.clone());
+    pub fn ask_whole(&mut self, now: u32) {
+        let known = self.witness.as_ref().map(|w| w.known());
         if let (None, Some(m)) = (&self.asked_whole, known) {
-            self.asked_whole = Some(m);
+            self.asked_whole = Some((m, now));
             self.coming.clear();
             self.send(true, &ToServer::Whole);
         }
@@ -304,12 +315,18 @@ impl Session {
                     return;
                 }
                 self.coming.extend(data);
+                if let Some(a) = &mut self.asked_whole {
+                    a.1 = now;
+                }
                 if self.coming.len() > MOST_WHOLE {
                     self.coming.clear();
                     self.asked_whole = None;
+                    if let Some(w) = &mut self.witness {
+                        w.once("the whole record is too long to check");
+                    }
                 } else if last {
                     let known = self.asked_whole.take();
-                    self.whole = known.map(|m| (std::mem::take(&mut self.coming), m));
+                    self.whole = known.map(|(m, _)| (std::mem::take(&mut self.coming), m));
                 }
             }
             ToClient::Records { of, last, data } => {
@@ -1199,8 +1216,8 @@ mod tests {
         l.book.view().matches.iter().map(|m| m.mark).collect()
     }
 
-    fn whole(l: &mut Lan, i: usize) -> (Vec<u8>, Memory) {
-        l.pilots[i].session.ask_whole();
+    fn whole(l: &mut Lan, i: usize) -> (Vec<u8>, Known) {
+        l.pilots[i].session.ask_whole(0);
         for _ in 0..400 {
             l.tick(&[]);
             if let Some(w) = l.pilots[i].session.whole.take() {
@@ -1255,7 +1272,7 @@ mod tests {
         let bad = text.replacen("stats\t0\tall\tkills=", "stats\t0\tall\tkills=7", 1);
         assert!(!witness::check(bad.as_bytes(), &memory).good);
         let mut other = memory;
-        other.at.1 = [1; 32];
+        other.now.1 = [1; 32];
         assert!(!witness::check(&w, &other).good);
 
         let mut l = l.another_day(|_| {});
@@ -1465,7 +1482,7 @@ mod tests {
                 _ => {}
             }
         }
-        l.run(4000, &[]);
+        l.run(7000, &[]);
         for p in &l.pilots {
             let w = p.session.witness.as_ref().unwrap();
             assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
@@ -1497,6 +1514,118 @@ mod tests {
         }
         // (The match's own table says the truth: they don't fit.)
         assert_eq!(marks(&l), [Mark::Altered]);
+    }
+
+    /// Her connection breaks and she joins again at once: her old self makes
+    /// place, or else she plays without a record; nobody is accused.
+    #[test]
+    fn a_broken_connection_accuses_nobody() {
+        for wait in [50, 1500] {
+            let mut l = Lan::new(2, 0, 0);
+            let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+            die(&mut l, a, b);
+            // (Not a word to the beacon.)
+            let mut old = l.pilots.remove(a);
+            l.run(wait, &[]);
+            let b = 0;
+            let a = l.join("Ann", 9);
+            die(&mut l, b, a);
+            let me = l.pilots[a].game.me;
+            l.pilots[a].game.world.outside(|w| w.kill(me as usize, me));
+            for _ in 0..3 {
+                l.run(6000, &[]);
+            }
+            assert_eq!(l.faults(a), [""; 0], "after {wait}");
+            assert_eq!(l.faults(b), [""; 0], "after {wait}");
+            let n = l.pilots[a].session.welcome.name.clone();
+            assert_eq!(n == "Ann", wait == 1500, "{n}");
+            old.session.witness.as_mut().unwrap().forget();
+        }
+    }
+
+    fn chain_of(l: &Lan) -> server::chain::Chain {
+        let t = std::fs::read_to_string(l.folder.join("z.0.chain")).unwrap();
+        server::chain::Chain::read(&t).unwrap().0
+    }
+
+    /// The host's computer slept for an hour.
+    #[test]
+    fn a_nap_of_the_host_harms_nothing() {
+        let mut l = Lan::new(0, 0, 0);
+        l.cheated = true;
+        l.join_as_host("Dave");
+        l.run(2000, &[]);
+        l.now += 360_000;
+        for _ in 0..300 {
+            l.now += 1;
+            l.net.advance();
+            l.room.tick(l.now);
+        }
+        l.room.shut_down("bye");
+        assert_eq!(chain_of(&l).flaws, [""; 0]);
+    }
+
+    /// Guests who try to fill the beacon's disk, lines or tables.
+    #[test]
+    fn nobody_can_flood_the_record() {
+        let mut l = Lan::new(0, 0, 0);
+        l.cheated = true;
+        let a = l.join("Ann", 77);
+        l.run(200, &[]);
+        let before = l.book.head(0).unwrap().1;
+        for _ in 0..1000 {
+            let s = &mut l.pilots[a].session;
+            s.send(true, &ToServer::ScoreReset);
+            s.send(true, &ToServer::Whole);
+            s.send(true, &ToServer::Remembers(0));
+            l.run(1, &[]);
+        }
+        let after = l.book.head(0).unwrap().1;
+        assert!(after - before < 45, "{before} to {after}");
+        let sinces = l.pilots[a].session.received;
+        assert!(sinces < 2000, "{sinces} messages back");
+        // In and out without end, without a key.
+        for _ in 0..20 {
+            let mut all = Vec::new();
+            for _ in 0..70 {
+                let mut link = l.net.connect();
+                let hello = ToServer::Hello {
+                    protocol: PROTOCOL,
+                    version: "x".into(),
+                    arena: 0,
+                    who: Who::Guest("x".into()),
+                    ship: 0,
+                    host_secret: 0,
+                    key: net::player::NOBODY,
+                    proof: [0; 64],
+                };
+                link.send(true, hello.encode());
+                all.push(link);
+            }
+            l.run(25, &[]);
+            all.iter_mut().for_each(|k| k.close("bye"));
+            l.run(500, &[]);
+        }
+        win(&mut l);
+        l.room.shut_down("bye");
+        let c = chain_of(&l);
+        assert_eq!(c.flaws, [""; 0]);
+        assert!(c.matches[0].game.entrants.len() <= 301);
+    }
+
+    /// Her computer stands still for ten seconds: nobody is accused.
+    #[test]
+    fn a_stall_accuses_nobody() {
+        let mut l = Lan::new(2, 0, 0);
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        for i in 0..4 {
+            l.run(5500 + i * 100, &[]);
+            let ann = l.pilots.remove(a);
+            l.run(1000, &[]);
+            l.pilots.insert(a, ann);
+            die(&mut l, a, b);
+        }
+        assert_eq!(l.faults(a), [""; 0]);
     }
 
     /// `?stats` as ASSS answers it: about yourself, another, a bot; for each

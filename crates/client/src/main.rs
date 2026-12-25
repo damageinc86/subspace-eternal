@@ -1139,12 +1139,13 @@ async fn main() {
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             if is_mouse_button_pressed(MouseButton::Left) {
+                let lan_now = lan.now();
                 let (used, ask) = match game.lan {
                     true => records.click(view::ui_w(), view::ui_mouse()),
                     false => (false, None),
                 };
                 if let (Some(records_window::Ask::Check), Some(s)) = (ask, &mut lan.session) {
-                    s.ask_whole();
+                    s.ask_whole(lan_now);
                 }
                 let used = used
                     || (game.mode.stats()).is_some_and(|r| stats_window.click(view::ui_mouse(), r));

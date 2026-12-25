@@ -361,9 +361,11 @@ pub enum ToServer {
         key: crate::player::Id,
         proof: crate::player::Proof,
     },
-    /// My game saw what entry `page` of the record says.
+    /// My game saw what every page of the record says from entry `from` to
+    /// entry `page`.
     Signed {
         page: u32,
+        from: u32,
         sig: crate::player::Proof,
     },
     /// My game didn't, and why (for the host's session log).
@@ -990,7 +992,7 @@ impl ToServer {
                 W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
             }
             ToServer::Signer { key, proof } => W::new(18).raw(key).raw(proof),
-            ToServer::Signed { page, sig } => W::new(19).u32(*page).raw(sig),
+            ToServer::Signed { page, from, sig } => W::new(19).u32(*page).u32(*from).raw(sig),
             ToServer::Differs { page, why } => W::new(20).u32(*page).text(cut(why, MAX_TEXT)),
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
@@ -1075,6 +1077,7 @@ impl ToServer {
             },
             19 => ToServer::Signed {
                 page: r.u32()?,
+                from: r.u32()?,
                 sig: r.take()?,
             },
             20 => ToServer::Differs {
@@ -1522,6 +1525,7 @@ mod tests {
             },
             ToServer::Signed {
                 page: 7,
+                from: 2,
                 sig: [5; 64],
             },
             ToServer::Differs {

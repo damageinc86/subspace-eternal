@@ -141,6 +141,23 @@ impl Stats {
         }
     }
 
+    pub fn deaths(&self) -> u64 {
+        let all = [Number::DeathsPeople, Number::DeathsBots, Number::DeathsOwn];
+        all.iter().fold(0, |s, n| s.saturating_add(self.get(*n)))
+    }
+
+    /// Kills on people and on bots, teammates too.
+    pub fn kills(&self) -> (u64, u64) {
+        let team = self.get(Number::TeamKillsBots);
+        let people = self
+            .get(Number::KillsPeople)
+            .saturating_add(self.get(Number::TeamKills));
+        (
+            people.saturating_sub(team),
+            self.get(Number::KillsBots).saturating_add(team),
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|n| *n == 0)
     }
@@ -449,7 +466,7 @@ pub fn read_matches(text: &str) -> Vec<Match> {
                 continue;
             }
             let who = match f[..] {
-                ["who", who, name, team, stats] if m.entrants.len() < 1000 => {
+                ["who", who, name, team, stats] if m.entrants.len() < MOST_ENTRANTS => {
                     let parsed = (team.parse().ok()).zip(Stats::read(stats));
                     parsed.map(|(team, stats)| Entrant {
                         key: id(who),
@@ -478,6 +495,9 @@ pub struct Pilot {
     /// By arena; this season's and all time's.
     pub season: BTreeMap<usize, Record<String>>,
     pub all: BTreeMap<usize, Record<String>>,
+    /// Of all time: kills on people and bots that somebody besides the host
+    /// confirmed.
+    pub sure: BTreeMap<usize, (u64, u64)>,
 }
 
 /// A book as it is shown: names, no keys.
@@ -494,6 +514,8 @@ pub struct View {
 /// Most of each that are shown.
 pub const MOST_PILOTS: usize = 300;
 pub const MOST_MATCHES: usize = 500;
+/// Most in one match.
+const MOST_ENTRANTS: usize = 20_000;
 /// Longest text of records taken from a host.
 pub const MOST_TEXT: usize = 8 << 20;
 
@@ -550,6 +572,9 @@ impl View {
                     t += &write_record(r, *arena, of, |n| plain(n));
                 }
             }
+            for (arena, (people, bots)) in &p.sure {
+                t += &format!("sure\t{arena}\t{people}\t{bots}\n");
+            }
         }
         for m in self.matches.iter().take(MOST_MATCHES) {
             t += &m.write();
@@ -577,6 +602,10 @@ impl View {
                     if arena >= v.arenas.len() {
                         return None;
                     }
+                }
+                ["sure", arena, people, bots] => {
+                    let sure = (people.parse().ok()?, bots.parse().ok()?);
+                    v.pilots.last_mut()?.sure.insert(arena.parse().ok()?, sure);
                 }
                 ["match", ..] => v.matches.push(Head::read(line)?),
                 ["end"] => return Some(v),

@@ -1896,3 +1896,12 @@ signatures and tables, a host whose game writes down more than happened. Against
 alarms: `an_honest_host_is_never_accused`, 200 games of 20000 ticks with six bots, lag,
 people changing ship and team, leaving and coming back, resets (`SEEDS`, `TICKS` set how
 much; a normal test run plays two). It found three such mistakes in our own check.
+
+A fresh reviewer attacked it and found twelve things, all fixed and most of them now
+tests: three ways to forge "confirmed by all" with a text editor, totals added between
+two visits, a host who never shows that the record goes on, players left out of a page,
+false accusations after a stall, a broken connection or a sleeping host, guests flooding
+the record, hostile numbers, and an upgrade cut off by a power cut. Put off: L21.
+
+Next: the owner's test, then step 4 (moving seal key, security chip, recount, impossible
+numbers), when he says so.
