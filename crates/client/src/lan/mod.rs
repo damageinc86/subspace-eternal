@@ -35,7 +35,7 @@ use server::{About, Beacon, Book};
 use session::{Session, Welcome};
 use sim::settings::ShipKind;
 use std::hash::{BuildHasher, Hasher};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -280,10 +280,10 @@ fn read_address(text: &str) -> Result<Target, String> {
     if t.is_empty() {
         return Err(bad());
     }
-    if let Ok(a) = t.parse::<SocketAddrV4>() {
-        return Ok(Target::At(a.into()));
+    if let Ok(a) = t.parse::<SocketAddr>() {
+        return Ok(Target::At(a));
     }
-    if let Ok(a) = t.parse::<Ipv4Addr>() {
+    if let Ok(a) = t.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Ok(Target::At((a, server::FIRST_PORT).into()));
     }
     let (name, port) = match t.rsplit_once(':') {
@@ -291,7 +291,7 @@ fn read_address(text: &str) -> Result<Target, String> {
         None => (t, server::FIRST_PORT),
     };
     // An address with something missing or mistyped isn't a name.
-    if !name.contains(|c: char| c.is_ascii_alphabetic()) {
+    if !name.contains(|c: char| c.is_ascii_alphabetic()) || name.contains([':', '[', ']']) {
         return Err(bad());
     }
     Ok(Target::Name(name.to_owned(), port))
@@ -1561,6 +1561,11 @@ mod tests {
         assert_eq!(a("10.0.0.2:7651").unwrap(), "10.0.0.2:7651");
         assert_eq!(a("DAVES-PC").unwrap(), "DAVES-PC:7650");
         assert_eq!(a("daves-pc:7651").unwrap(), "daves-pc:7651");
+        assert_eq!(a("2001:db8::1").unwrap(), "[2001:db8::1]:7650");
+        assert_eq!(a("[2001:db8::1]").unwrap(), "[2001:db8::1]:7650");
+        assert_eq!(a("[2001:db8::1]:7651").unwrap(), "[2001:db8::1]:7651");
+        assert_eq!(a("zone.example.com").unwrap(), "zone.example.com:7650");
+        assert!(a("2001:db8:::1").is_err() && a("[::1]:x").is_err());
         assert!(a("192.168.1").is_err() && a("192.168.1.300").is_err());
         assert!(a("").is_err() && a("1.2.3.4:x").is_err() && a("1.2.3.4:99999").is_err());
     }

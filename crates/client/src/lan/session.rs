@@ -3037,7 +3037,9 @@ mod tests {
         }
         println!("{kills} kills, bots at most {worst} px off, {far} of {looks} looks over 40");
         // Only one who has just appeared somewhere else is far off.
-        assert!(far * 100 < looks, "{far} of {looks}");
+        // (The longer the way, the longer one is still seen where he was.)
+        let most = looks * (delay / 5).max(1);
+        assert!(far * 100 < most, "{far} of {looks}");
         assert_eq!(started, 1);
         assert!(
             l.pilots[a].game.world.players.len() > 10,
@@ -3299,6 +3301,104 @@ mod tests {
     #[test]
     fn also_over_a_bad_connection() {
         fly_together(15, 5, 4);
+    }
+
+    /// Everything over the internet's distances: 50, 100 and 200 ms each
+    /// way, one message in twenty lost, some overtaking others.
+    const FAR: [(u32, u32, u32); 3] = [(5, 5, 3), (10, 5, 3), (20, 5, 3)];
+
+    #[test]
+    fn far_ships_agree() {
+        for (delay, loss, jitter) in FAR {
+            fly_together(delay, loss, jitter);
+        }
+    }
+
+    #[test]
+    fn far_kills_count_once() {
+        for (delay, loss, jitter) in FAR {
+            duel(delay, loss, jitter);
+        }
+    }
+
+    #[test]
+    fn far_bots_come_and_go() {
+        for (delay, loss, jitter) in FAR {
+            deploys_bots(delay, loss, jitter);
+        }
+    }
+
+    #[test]
+    fn a_far_trench_round() {
+        for (delay, loss, jitter) in FAR {
+            trench(delay, loss, jitter);
+        }
+    }
+
+    #[test]
+    fn a_far_base_duel_match() {
+        for (delay, loss, jitter) in FAR {
+            base_duel(delay, loss, jitter);
+        }
+    }
+
+    /// What one sees of another's ship: how far it is from where he has it,
+    /// and that it flies there rather than jumps.
+    #[test]
+    fn far_ships_fly_smoothly() {
+        for (delay, loss, jitter) in FAR {
+            let mut l = Lan::new(delay, loss, jitter);
+            l.join("Ann", 7);
+            l.join("Bob", 4_000_000);
+            let (x, y) = l.open();
+            l.put(1, x, y);
+            l.put(0, x, y + 8);
+            l.run(6 * delay + 200, &[]);
+            let mut rng = net::memory::Rng(11);
+            let mut keys = [Input::NONE; 2];
+            let id = l.id(1);
+            let at = |l: &Lan| {
+                let g = &l.pilots[0].game;
+                let p = &g.world.players[l.pilots[0].session.here(id).unwrap() as usize];
+                (p.ship.x / UNITS_PER_PIXEL, p.ship.y / UNITS_PER_PIXEL)
+            };
+            let (mut errors, mut steps) = (Vec::new(), Vec::new());
+            let mut was = at(&l);
+            for t in 0..6000 {
+                if t % 40 == 0 {
+                    keys[1] = Input {
+                        forward: rng.below(3) > 0,
+                        left: rng.below(3) == 0,
+                        right: rng.below(3) == 0,
+                        ..Input::NONE
+                    };
+                }
+                // Back to the middle before he meets a wall.
+                if t % 400 == 399 {
+                    l.put(1, x, y);
+                    l.run(2 * delay + 60, &[]);
+                    was = at(&l);
+                }
+                l.tick(&keys);
+                let now = at(&l);
+                steps.push((now.0 - was.0).abs().max((now.1 - was.1).abs()));
+                errors.push(l.error(0, 1));
+                was = now;
+            }
+            errors.sort_unstable();
+            steps.sort_unstable();
+            let part = |v: &[i64], p: usize| v[(v.len() - 1) * p / 100];
+            println!(
+                "{} ms: off by {} px mostly, {} at worst in 95 of 100, {} ever; step {} in 99 of 100, {} ever",
+                delay * 10,
+                part(&errors, 50),
+                part(&errors, 95),
+                errors.last().unwrap(),
+                part(&steps, 99),
+                steps.last().unwrap()
+            );
+            assert!(*steps.last().unwrap() < 64, "it jumps");
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::cert::{fingerprint_of, Fingerprint, Identity};
 use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -332,6 +332,27 @@ async fn sending_until(sending: impl std::future::Future<Output = ()>, conn: &qu
     }
 }
 
+/// A socket on `port` for both kinds of internet address, or for the older
+/// kind only where the computer has no other.
+fn listen(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let both = || -> std::io::Result<Socket> {
+        let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        s.set_only_v6(false)?;
+        Ok(s)
+    };
+    // The older kind's port must be free too: on Windows somebody else may
+    // have it and the wider socket be given out all the same.
+    let old = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
+    let Ok(wide) = both() else { return Ok(old) };
+    drop(old);
+    let any: SocketAddr = (Ipv6Addr::UNSPECIFIED, port).into();
+    match wide.bind(&any.into()) {
+        Ok(()) => Ok(wide.into()),
+        Err(_) => std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)),
+    }
+}
+
 /// Listens for players.
 pub struct Server {
     port: u16,
@@ -347,7 +368,7 @@ impl Server {
         let mut last = String::new();
         let mut found = None;
         for port in first..first.saturating_add(PORTS) {
-            match std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            match listen(port) {
                 Ok(s) => {
                     found = Some((s, port));
                     break;
@@ -531,11 +552,19 @@ async fn open(
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|mut l| l.find(SocketAddr::is_ipv4))
+        .and_then(|l| {
+            let all: Vec<SocketAddr> = l.collect();
+            let old = all.iter().find(|a| a.is_ipv4());
+            old.or(all.first()).copied()
+        })
         .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))?,
     };
-    let mut endpoint = quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into())
-        .map_err(|e| format!("The network can't be used: {e}"))?;
+    let any: SocketAddr = match to {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let mut endpoint =
+        quinn::Endpoint::client(any).map_err(|e| format!("The network can't be used: {e}"))?;
     endpoint.set_default_client_config(config);
     let connecting = endpoint
         .connect(to, "subspace-eternal")
@@ -585,6 +614,32 @@ mod tests {
         c.send(true, vec![1]);
         let l = wait("the player", || s.accept());
         (s, l, c)
+    }
+
+    #[test]
+    fn both_kinds_of_address_connect() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 47950).unwrap();
+        let mut kinds = vec![at(s.port())];
+        // (Not every computer has the newer kind.)
+        if std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            kinds.push((Ipv6Addr::LOCALHOST, s.port()).into());
+        }
+        for to in kinds {
+            let mut c = connect(to, Some(id.fingerprint())).unwrap();
+            c.send(true, vec![7]);
+            let mut l = wait("the player", || s.accept());
+            assert_eq!(wait("hello", || l.poll()), LinkEvent::Message(vec![7]));
+        }
+    }
+
+    #[test]
+    fn a_port_in_use_is_left_alone() {
+        // Of the older kind only, as another program may have it.
+        let taken = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 48050)).unwrap();
+        let s = Server::start(&Identity::make().unwrap(), 48050).unwrap();
+        assert_eq!(s.port(), 48051);
+        drop(taken);
     }
 
     #[test]
