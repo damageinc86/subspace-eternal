@@ -164,6 +164,14 @@ impl Duel {
         ])
     }
 
+    /// Player `id` died before he could obey the warp into the base: he goes
+    /// in when he is back, like those who were dead already.
+    pub fn missed_warp(&mut self, id: u16) {
+        if self.state == State::Playing && !self.pending.contains(&id) {
+            self.pending.push(id);
+        }
+    }
+
     /// Run one tick.
     pub fn tick(&mut self, world: &mut World, name: &dyn Fn(u16) -> String) -> Vec<Out> {
         let mut out = Vec::new();

@@ -108,8 +108,11 @@ impl Room {
 
     /// One hundredth of a second; `now` is the zone's clock.
     pub fn tick(&mut self, now: u32) {
-        while let Some(l) = self.door.accept() {
-            self.knocking.push((l, now));
+        while let Some((link, first)) = self.door.accept_met() {
+            match first {
+                Some(hello) => self.admit(link, &hello, now),
+                None => self.knocking.push((link, now)),
+            }
         }
         self.answer_the_door(now);
         for i in 0..self.players.len() {

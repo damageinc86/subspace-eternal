@@ -2699,6 +2699,9 @@ Follows the approved design (`docs/superpowers/specs/2026-12-23-lan-play-design.
 - **Keep both**: a folder (`conf\pub (Dave)`), or for crates and modes the file. An
   arena pack gets the name too, inside and out, because the game tells packs apart
   by name; so do modes. Whatever named the renamed thing names the new one.
+  Arenas keep their names for `?go`. A host's file with the name of something built
+  in (an own `svs.conf`, say) goes beside too, or it would change the player's own
+  SVS zone.
 - `lan-downloads\` remembers what each download wrote. Only a file that is still
   exactly as a download from *the same host* wrote it is ever replaced.
 - **Everybody plays the host's own bytes**, never the placed copies.

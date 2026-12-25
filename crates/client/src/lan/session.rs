@@ -1582,6 +1582,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// Bob dies while the order to go into the base is on its way to him.
+    #[test]
+    fn dying_as_the_round_starts_loses_nothing() {
+        for early in [0, 1, 3, 30] {
+            let d = testzone::folder(&format!("early{early}"));
+            testzone::build(&d);
+            let zone = Zone::own(testzone::shared(&d)).unwrap();
+            let mut l = Lan::arena(zone, 0, 4, 0, 0);
+            l.join("Ann", 1);
+            l.join("Bob", 2);
+            l.run(200, &[]);
+            assert!(l.host.0.borrow_mut().game.mode_command_of(0, ".startbd"));
+            l.run(1000 - early, &[]);
+            let ann = l.pilots[1].session.here(0).unwrap();
+            let g = &mut l.pilots[1].game;
+            let me = g.me as usize;
+            g.world.outside(|w| w.kill(me, ann));
+            // Back, and warped in; nobody has a point.
+            l.run(1500, &[]);
+            let host = l.host.0.borrow();
+            let shown = host.game.mode.duel_shown().unwrap();
+            assert_eq!((shown.phase, shown.score), (3, [0, 0]), "{early} early");
+            let (x, y) = match &host.game.mode_info.kind {
+                modes::ModeKind::BaseDuel(r) => r.bases[shown.base.unwrap() as usize].warp[1],
+                _ => panic!(),
+            };
+            let s = l.pilots[1].game.ship();
+            assert!((s.x / UNITS_PER_TILE - x).abs() < 20 && (s.y / UNITS_PER_TILE - y).abs() < 20);
+            drop(host);
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     fn a_base_duel_match() {
         base_duel(0, 0, 0);

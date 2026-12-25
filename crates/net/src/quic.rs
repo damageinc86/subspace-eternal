@@ -9,6 +9,7 @@ use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -38,11 +39,13 @@ pub struct QuicLink {
     inbox: mpsc::Receiver<LinkEvent>,
     closed: bool,
     server: Arc<OnceLock<Fingerprint>>,
+    queued: Arc<AtomicUsize>,
 }
 
 impl Link for QuicLink {
     fn send(&mut self, reliable: bool, data: Vec<u8>) {
         if data.len() <= MAX_MESSAGE {
+            self.queued.fetch_add(data.len(), Relaxed);
             let _ = self.out.send(Out::Send(reliable, data));
         }
     }
@@ -63,6 +66,10 @@ impl Link for QuicLink {
     fn close(&mut self, reason: &str) {
         let _ = self.out.send(Out::Close(reason.to_owned()));
         self.closed = true;
+    }
+
+    fn queued(&self) -> usize {
+        self.queued.load(Relaxed)
     }
 
     fn server(&self) -> Option<Fingerprint> {
@@ -203,6 +210,7 @@ fn link() -> (
         inbox,
         closed: false,
         server: Arc::default(),
+        queued: Arc::default(),
     };
     (l, out_rx, in_tx)
 }
@@ -243,6 +251,7 @@ async fn carry(
     mut rx: quinn::RecvStream,
     mut out: mpsc::UnboundedReceiver<Out>,
     inbox: mpsc::Sender<LinkEvent>,
+    queued: Arc<AtomicUsize>,
 ) {
     let from_stream = async {
         while let Some(m) = read(&mut rx).await {
@@ -267,6 +276,10 @@ async fn carry(
     };
     let sending = async {
         while let Some(o) = out.recv().await {
+            let size = match &o {
+                Out::Send(_, data) => data.len(),
+                Out::Close(_) => 0,
+            };
             match o {
                 Out::Send(false, data)
                     if conn.max_datagram_size().is_some_and(|m| data.len() <= m) =>
@@ -286,6 +299,7 @@ async fn carry(
                     break;
                 }
             }
+            queued.fetch_sub(size, Relaxed);
         }
         // The game dropped the link without a word.
         conn.close(0u8.into(), b"");
@@ -407,8 +421,9 @@ async fn serve(
                         return;
                     };
                     let (l, out, inbox) = link();
+                    let queued = l.queued.clone();
                     if waiting.send(l).await.is_ok() {
-                        carry(conn, tx, rx, out, inbox).await;
+                        carry(conn, tx, rx, out, inbox, queued).await;
                     }
                 });
             }
@@ -443,7 +458,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
-    let server = l.server.clone();
+    let (server, queued) = (l.server.clone(), l.queued.clone());
     std::thread::Builder::new()
         .name("lan-client".into())
         .spawn(move || {
@@ -455,7 +470,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
                         if let Some(c) = certs.as_ref().and_then(|c| c.first()) {
                             let _ = server.set(fingerprint_of(c));
                         }
-                        carry(conn, tx, rx, out, inbox).await;
+                        carry(conn, tx, rx, out, inbox, queued).await;
                         let _ =
                             tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle())
                                 .await;

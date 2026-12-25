@@ -105,6 +105,12 @@ impl Runner {
         self.duel.as_ref().map(Duel::shown)
     }
 
+    pub fn missed_warp(&mut self, id: u16) {
+        if let Some(d) = &mut self.duel {
+            d.missed_warp(id);
+        }
+    }
+
     pub fn show_duel(&mut self, s: &crate::duel::Show) {
         if let Some(d) = &mut self.duel {
             d.show(s);

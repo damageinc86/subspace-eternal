@@ -162,6 +162,8 @@ pub struct Lan {
     zone: Option<Arc<Zone>>,
     /// For the chat, once inside.
     said: Vec<String>,
+    /// Files still being put in place for a zone we no longer wait for.
+    placing: Vec<JoinHandle<Result<(Zone, Vec<String>), String>>>,
     /// Files were put in the folders: the library must be read again.
     new_files: bool,
     pub session: Option<Session>,
@@ -229,6 +231,7 @@ impl Lan {
             joining: None,
             zone: None,
             said: Vec::new(),
+            placing: Vec::new(),
             new_files: false,
             session: None,
             dialog: None,
@@ -286,6 +289,9 @@ impl Lan {
             self.fresh = true;
         }
         self.closing.retain(|t| !t.is_finished());
+        let placing = self.placing.len();
+        self.placing.retain(|t| !t.is_finished());
+        self.new_files |= self.placing.len() < placing;
         for d in &self.beacons {
             for l in d.beacon.take_log() {
                 event(format_args!("beacon {}: {l}", d.beacon.port()));
@@ -934,6 +940,9 @@ impl Lan {
     pub fn leave(&mut self) {
         if let Some(mut j) = self.joining.take() {
             j.link.close("left");
+            if let Stage::Placing(t) = j.stage {
+                self.placing.push(t);
+            }
             event("lan: gave up joining");
         }
         if let Some(mut s) = self.session.take() {
@@ -952,6 +961,11 @@ impl Drop for Lan {
         }
         self.beacons.clear();
         for t in self.closing.drain(..) {
+            let _ = t.join();
+        }
+        // Files go into the folders all or not at all.
+        self.leave();
+        for t in self.placing.drain(..) {
             let _ = t.join();
         }
     }

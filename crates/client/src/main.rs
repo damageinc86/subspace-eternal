@@ -684,6 +684,10 @@ async fn main() {
         // have; anywhere else means leaving it.
         if let Screen::Joining(j, _) = &screen {
             let (arena, ship) = (j.other_arena(), j.ship());
+            // A region's spot in another arena counts only on the way there.
+            if arena.is_none() && !j.is_lan() {
+                arena_warp_spot = None;
+            }
             if arena.is_some_and(|a| lan.go_to_arena(a, ship)) {
                 screen = Screen::Joining(join::Join::lan(ship), None);
             }
@@ -1398,6 +1402,7 @@ async fn main() {
                         }
                     }
                     if let Some(why) = &lan_over {
+                        arena_warp_spot = None;
                         if let Some(why) = why {
                             lan.dialog = Some(lan::dialog::Dialog::note("Local VS.", why));
                         }

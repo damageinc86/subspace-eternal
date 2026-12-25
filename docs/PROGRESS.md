@@ -1848,5 +1848,9 @@ of the design's table, give the player something else under every single name, b
 off and damage downloads, and play a whole Base Duel match over a bad connection.
 Two real copies did the same with a zone of three arenas.
 
+A fresh reviewer found ten things, all fixed: closing the game while files were being
+placed, files with built-in names, picture sizes inside a crate, two host folders
+meeting in one place, dying just as a Base Duel round starts, and smaller ones.
+
 Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 5 (lag limits, bad
 connections, several beacons) with L16 and L17.

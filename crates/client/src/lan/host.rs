@@ -29,8 +29,9 @@ struct Person {
     rides: Option<u16>,
     /// The arena's tick when he last laid a brick.
     brick: Option<u32>,
-    /// Orders to go to a tile sent to him.
+    /// Orders to go to a tile sent to him, and those he obeyed.
     warps: u8,
+    obeyed: u8,
 }
 
 struct Bot {
@@ -497,6 +498,7 @@ impl Arena for Host {
             rides: None,
             brick: None,
             warps: 0,
+            obeyed: 0,
         });
         (id, flying)
     }
@@ -574,8 +576,11 @@ impl Arena for Host {
         match m {
             ToServer::Position(at) => {
                 // From before the mode sent him elsewhere: it no longer counts.
-                if (self.people.iter()).any(|p| p.id == id && p.warps != at.warps) {
-                    return true;
+                if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
+                    if p.warps != at.warps {
+                        return true;
+                    }
+                    p.obeyed = at.warps;
                 }
                 let age = wire::age(now, at.time);
                 w.outside(|w| w.move_remote(id, &wire::state(at), age));
@@ -613,6 +618,9 @@ impl Arena for Host {
                     death.killer = id;
                 }
                 w.outside(|w| w.died_remote(id, death.killer, &wire::dead_state(&death)));
+                if (self.people.iter()).any(|p| p.id == id && p.obeyed != p.warps) {
+                    self.game.mode.missed_warp(id);
+                }
                 self.say(To::Others(id), true, ToClient::Killed { id, death });
             }
             ToServer::Picked { x, y } => {

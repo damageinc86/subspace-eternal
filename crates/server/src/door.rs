@@ -2,13 +2,18 @@
 //! files, and hands those who say hello to the arena they want.
 
 use crate::arena::SharedFile;
-use net::link::{Acceptor, Link, LinkEvent};
+use net::link::{Acceptor, Link, LinkEvent, Met};
 use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
-/// Time to say something after connecting, and between two messages.
+/// Time to say something after connecting.
 const PATIENCE: u32 = 3000;
+/// The same once he knows the zone: he may be busy with its files. (A lost
+/// connection ends by itself long before.)
+const BUSY: u32 = 60_000;
+/// Bytes waiting to be sent to one visitor before more is made ready.
+const QUEUE: usize = 1 << 20;
 /// Pieces sent to one player in one tick at most: more wait their turn, so
 /// a big zone doesn't pile up in memory.
 const PIECES: u32 = 32;
@@ -50,37 +55,17 @@ pub struct Door {
     log: Vec<String>,
 }
 
-/// A connection whose first message was read already.
-struct Led {
-    first: Option<Vec<u8>>,
-    link: Box<dyn Link>,
-}
-
-impl Link for Led {
-    fn send(&mut self, reliable: bool, data: Vec<u8>) {
-        self.link.send(reliable, data);
-    }
-    fn poll(&mut self) -> Option<LinkEvent> {
-        match self.first.take() {
-            Some(m) => Some(LinkEvent::Message(m)),
-            None => self.link.poll(),
-        }
-    }
-    fn close(&mut self, reason: &str) {
-        self.link.close(reason);
-    }
-}
-
 /// Where an arena's players come from.
 pub struct Corridor(pub Receiver<Guest>);
 
 impl Acceptor for Corridor {
     fn accept(&mut self) -> Option<Box<dyn Link>> {
+        Some(self.accept_met()?.0)
+    }
+
+    fn accept_met(&mut self) -> Option<Met> {
         let (link, hello) = self.0.try_recv().ok()?;
-        Some(Box::new(Led {
-            first: Some(hello),
-            link,
-        }))
+        Some((link, Some(hello)))
     }
 }
 
@@ -160,8 +145,12 @@ impl Door {
     /// Hear one visitor; `false`: he is gone from here.
     fn serve(&mut self, v: &mut Visitor, now: u32) -> bool {
         for _ in 0..PIECES {
+            let patience = if v.looked { BUSY } else { PATIENCE };
+            if v.link.queued() > QUEUE && now.wrapping_sub(v.heard) < patience {
+                return true;
+            }
             let m = match v.link.poll() {
-                None if now.wrapping_sub(v.heard) < PATIENCE => return true,
+                None if now.wrapping_sub(v.heard) < patience => return true,
                 None => {
                     v.link.close("");
                     return false;
@@ -339,8 +328,8 @@ mod tests {
         l.send(true, hello(1));
         d.tick(2);
         let mut inside = Corridor(arenas.into_iter().nth(1).unwrap());
-        let mut there = inside.accept().expect("led to arena b");
-        assert_eq!(there.poll(), Some(LinkEvent::Message(hello(1))));
+        let (mut there, first) = inside.accept_met().expect("led to arena b");
+        assert_eq!(first, Some(hello(1)));
         l.send(true, vec![5]);
         assert_eq!(there.poll(), Some(LinkEvent::Message(vec![5])));
         // On to a third arena, which there isn't.
@@ -359,7 +348,7 @@ mod tests {
                 l.send(true, m.clone());
             }
             d.tick(at);
-            d.tick(at + PATIENCE);
+            d.tick(at + BUSY);
             loop {
                 match l.poll() {
                     Some(LinkEvent::Closed(why)) => return why,

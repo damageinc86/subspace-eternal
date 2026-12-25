@@ -14,17 +14,20 @@ use std::path::Path;
 pub const MOST_FILE: usize = 64 << 20;
 pub const MOST_ALL: usize = zip::MOST_BYTES;
 pub const MOST_FILES: usize = zip::MOST_FILES;
-/// Largest picture, in pixels.
+/// Largest picture, and all of an arena's together, in pixels.
 const MOST_PIXELS: u64 = 64_000_000;
+const MOST_PIXELS_ALL: u64 = 256_000_000;
+/// Most arenas in one zone.
+const MOST_ARENAS: usize = 200;
 
 /// The folder name of the game's own maps and settings.
 const BUILT_IN: &str = "Built-in";
 
 /// Whether Windows can have a file or folder called this.
-fn good_name(name: &str) -> bool {
+fn good_name(name: &str, most: usize) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end();
     !name.is_empty()
-        && name.len() <= 120
+        && name.len() <= most
         && !name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
         && !name.chars().any(char::is_control)
         && name.trim() == name
@@ -35,9 +38,18 @@ fn good_name(name: &str) -> bool {
 /// Whether `path` (below the game folder, with `/`) is a place a zone's file
 /// may go to: only the folders zones are built from.
 pub fn check_path(path: &str) -> Result<(), String> {
+    check_place(path, net::msg::MAX_PATH, 160)
+}
+
+/// The same with room for the host's name behind the file's.
+pub fn check_placed(path: &str) -> Result<(), String> {
+    check_place(path, 2 * net::msg::MAX_PATH, 220)
+}
+
+fn check_place(path: &str, most: usize, most_name: usize) -> Result<(), String> {
     let bad = || format!("the file \"{}\" has no place here", path.escape_debug());
     let parts: Vec<&str> = path.split('/').collect();
-    if path.len() > net::msg::MAX_PATH || !parts.iter().all(|p| good_name(p)) {
+    if path.len() > most || !parts.iter().all(|p| good_name(p, most_name)) {
         return Err(bad());
     }
     let file = parts.last().ok_or_else(bad)?;
@@ -63,16 +75,45 @@ pub fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
-fn check_picture(name: &str, bytes: &[u8]) -> Result<(), String> {
-    let size = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok());
-    match size {
-        Some((w, h)) if u64::from(w) * u64::from(h) <= MOST_PIXELS => Ok(()),
-        Some(_) => Err(format!("the picture {name} is too large")),
-        None => Err(format!("the picture {name} can't be read")),
+/// A picture's pixels. None: it can't be read (and isn't drawn).
+fn pixels(bytes: &[u8]) -> Option<u64> {
+    let r = image::ImageReader::new(std::io::Cursor::new(bytes));
+    let (w, h) = r.with_guessed_format().ok()?.into_dimensions().ok()?;
+    Some(u64::from(w) * u64::from(h))
+}
+
+/// Too large ones would take all the memory.
+fn check_pixels<'a>(all: impl Iterator<Item = (&'a str, &'a [u8])>) -> Result<(), String> {
+    let mut sum = 0u64;
+    for (name, bytes) in all {
+        let n = pixels(bytes).unwrap_or(0);
+        sum = sum.saturating_add(n);
+        if n > MOST_PIXELS || sum > MOST_PIXELS_ALL {
+            return Err(format!("the picture {name} is too large"));
+        }
     }
+    Ok(())
+}
+
+/// A map, and the tileset in it.
+fn check_map(bytes: &[u8]) -> Result<(), String> {
+    sim::map::TileMap::from_lvl(bytes).map_err(|_| "the map can't be read")?;
+    let tileset = Some(("tileset", bytes)).filter(|t| t.1.starts_with(b"BM"));
+    check_pixels(tileset.into_iter())
+}
+
+/// Every arena of a zone, also those only met with `?go`.
+fn check_zone(bytes: &[u8]) -> Result<(), String> {
+    let zone = zonecrate::read_zone(bytes)?;
+    if zone.arenas.len() > MOST_ARENAS {
+        return Err(format!("it has more than {MOST_ARENAS} arenas"));
+    }
+    for a in &zone.arenas {
+        if let zonecrate::ArenaSource::Pack(b) = &a.source {
+            check_pack(b).map_err(|e| format!("arena \"{}\": {e}", a.name))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the game can read this file as what its name says.
@@ -80,16 +121,16 @@ pub fn check_contents(path: &str, bytes: &[u8]) -> Result<(), String> {
     let text = || String::from_utf8_lossy(bytes).into_owned();
     let end = path.rsplit('.').next().unwrap_or("").to_lowercase();
     let r = match end.as_str() {
-        "crate" if zonecrate::is_zip(bytes) => zonecrate::read_zone(bytes).map(|_| ()),
+        "crate" if zonecrate::is_zip(bytes) => check_zone(bytes),
         "crate" => zonecrate::parse(&text()).map(|_| ()),
         "arena" => check_pack(bytes),
-        "lvl" => sim::map::TileMap::from_lvl(bytes)
-            .map(|_| ())
-            .map_err(|_| "the map can't be read".into()),
+        "lvl" => check_map(bytes),
         "mode" => modes::parse(&text()).map(|_| ()),
         "txt" => modes::pack::parse_pack(&text()).map(|_| ()),
-        "lvz" => crate::lvz::import(bytes).map(|_| ()),
-        "png" | "bmp" => check_picture(path, bytes),
+        "lvz" => crate::lvz::import(bytes)
+            .and_then(|i| check_pixels(i.files.iter().map(|(n, b)| (&n[..], &b[..])))),
+        "png" | "bmp" if pixels(bytes).is_none() => Err("the picture can't be read".into()),
+        "png" | "bmp" => check_pixels(std::iter::once((path, bytes))),
         "conf" => Ok(()),
         _ => Err("this kind of file isn't known".into()),
     };
@@ -99,15 +140,8 @@ pub fn check_contents(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn check_pack(bytes: &[u8]) -> Result<(), String> {
     let p = pack::read_bytes(bytes)?;
     let own = p.graphics.iter().flat_map(|(_, files)| files);
-    for (name, bytes) in own.chain(&p.extended) {
-        // One that can't be read isn't drawn; one that is too large would
-        // take all the memory.
-        if let Err(e) = check_picture(name, bytes) {
-            if e.ends_with("too large") {
-                return Err(e);
-            }
-        }
-    }
+    check_pixels(own.chain(&p.extended).map(|(n, b)| (&n[..], &b[..])))?;
+    check_map(&p.map)?;
     crate::arena_builder::start_from_bytes(bytes, None).map(|_| ())
 }
 
@@ -545,7 +579,7 @@ mod tests {
         ] {
             assert!(check_path(bad).is_err(), "{bad:?}");
         }
-        assert!(check_path(&format!("maps/x/{}.lvl", "a".repeat(200))).is_err());
+        assert!(check_path(&format!("maps/x/{}.lvl", "a".repeat(230))).is_err());
         let list = |l: &[(&str, usize)]| check_list(l.iter().copied());
         let c = ("crates/x.crate", 5);
         assert!(list(&[c, ("maps/a/x.lvl", 5)]).is_ok());
@@ -580,5 +614,33 @@ mod tests {
         let zip = zip::build(&files, true);
         assert!(zip.len() < 2 << 20);
         assert!(zip::read(&zip).unwrap_err().contains("too large"));
+    }
+
+    /// What is in a crate is checked as well: that is what gets played.
+    #[test]
+    fn huge_pictures_and_endless_arenas_are_refused() {
+        // Only the header counts: 60000 x 60000.
+        let mut huge = crate::lan::testzone::PICTURE.to_vec();
+        huge[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
+        let crc = zip::crc32(&huge[12..29]).to_be_bytes();
+        huge[29..33].copy_from_slice(&crc);
+        assert_eq!(pixels(&huge), Some(3_600_000_000));
+        let mut p = pack::read_bytes(&pack::sample_bytes("x")).unwrap();
+        p.extended.insert("a/x.png".into(), huge);
+        let zone = |b: Vec<u8>, n: usize| {
+            let arena = zonecrate::ZoneArena {
+                name: "x".into(),
+                source: zonecrate::ArenaSource::Pack(b),
+            };
+            let one = zonecrate::write_zone("Z", &[arena]);
+            let mut files = zip::read(&one).unwrap();
+            files[0].1.extend("subarena = pack:x\n".repeat(n).bytes());
+            zip::write(&files)
+        };
+        let check = |b: &[u8]| check_contents("crates/z.crate", b);
+        let e = check(&zone(pack::encode(&p), 0)).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        assert!(check(&zone(pack::sample_bytes("x"), 1)).is_ok());
+        assert!(check(&zone(pack::sample_bytes("x"), 3000)).is_err());
     }
 }

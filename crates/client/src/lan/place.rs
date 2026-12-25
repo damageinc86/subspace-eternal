@@ -9,7 +9,7 @@
 //! to be the player's.
 
 use super::files::{self, change_packs};
-use crate::arena_builder::{manage, pack};
+use crate::arena_builder::pack;
 use crate::{library, zonecrate};
 use net::cert::sha256;
 use server::SharedFile;
@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const RECORDS: &str = "lan-downloads";
+const INCOMING: &str = "incoming-";
+/// One download at a time goes into the folders.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What is known of a file that came from a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +71,7 @@ fn read_records(text: &str) -> Records {
             let [path, host, placed, written] = f[..] else {
                 return None;
             };
-            files::check_path(placed).ok()?;
+            files::check_placed(placed).ok()?;
             Some((
                 path.to_owned(),
                 Record {
@@ -334,16 +337,12 @@ impl Moved {
                 out.into_bytes()
             });
         }
-        let mut out = change_packs(bytes, |b| self.pack(b, None))?;
-        for (name, folder) in packs {
-            if let Some(a) = self.added("arenas", folder) {
-                let new = format!("{name}{a}");
-                if let Some(b) = manage::crate_change(&out, name, Some(&new))? {
-                    out = b;
-                }
-            }
-        }
-        Ok(out)
+        // (The arenas keep their names, for `?go`; the packs in them don't.)
+        change_packs(bytes, |b| {
+            let name = pack::read_bytes(b)?.name.to_lowercase();
+            let folder = packs.get(&name);
+            self.pack(b, folder.and_then(|f| self.added("arenas", f)))
+        })
     }
 }
 
@@ -379,8 +378,10 @@ struct Placing<'a> {
     /// Untouched files from this host.
     from_host: BTreeSet<(String, [u8; 32])>,
     moved: Moved,
-    /// Pack names -> their folder in `arenas`.
+    /// Pack names (small letters) -> their folder in `arenas`.
     packs: BTreeMap<String, String>,
+    /// Places given to the host's things in this run (small letters).
+    given: BTreeSet<String>,
 }
 
 impl Placing<'_> {
@@ -418,7 +419,36 @@ impl Placing<'_> {
 
     /// Whether something else here has the name this would get.
     fn name_taken(&self, dir: &str, path: &str, bytes: &[u8]) -> bool {
+        let file = path.rsplit('/').next().unwrap_or("");
+        let key = file.rsplit_once('.').map_or(file, |f| f.0).to_lowercase();
+        // A file of a built-in thing's name takes its place everywhere, in
+        // the player's own zones too.
+        let own = library::Library::builtin();
+        let text = String::from_utf8_lossy(bytes);
+        let built_in = match dir {
+            "library/maps" => own.maps.get(&key).is_some_and(|m| m != bytes),
+            "library/ships" => own.ships.get(&key).is_some_and(|s| *s != text),
+            "library/modes" => own.modes.get(&key).is_some_and(|m| *m != text),
+            "crates" => own.crates.contains_key(&key),
+            _ => false,
+        };
+        if built_in {
+            return true;
+        }
         match dir {
+            "library/packs" => {
+                // A folder and a .lvz of one name are the same pack.
+                let parts: Vec<&str> = path.split('/').collect();
+                let (name, other) = match parts[..] {
+                    [_, _, folder, _] => (folder.to_lowercase(), format!("{folder}.lvz")),
+                    _ => (
+                        key.clone(),
+                        file.rsplit_once('.').map_or("", |f| f.0).into(),
+                    ),
+                };
+                own.packs.contains_key(&name)
+                    || self.base.join("library/packs").join(other).exists()
+            }
             "arenas" => {
                 let at = self.base.join(path);
                 let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase());
@@ -427,11 +457,9 @@ impl Placing<'_> {
                     .any(|e| stem(&e.path) == stem(&at) && folder(&e.path) != folder(&at))
             }
             "library/modes" => {
-                let Ok(m) = modes::parse(&String::from_utf8_lossy(bytes)) else {
+                let Ok(m) = modes::parse(&text) else {
                     return false;
                 };
-                let file = path.rsplit('/').next().unwrap_or("");
-                let key = file.rsplit_once('.').map_or(file, |f| f.0).to_lowercase();
                 (crate::mode_editor::files::list(self.base).iter())
                     .any(|o| o.key != key && o.name.eq_ignore_ascii_case(&m.name))
             }
@@ -485,10 +513,15 @@ impl Placing<'_> {
         places.push(format!(" ({host})"));
         places.extend((2..100).map(|n| format!(" ({host} {n})")));
         for added in places {
+            // Another of the host's own may have got that name just now.
+            let place = format!("{dir}/{name}{added}{end}").to_lowercase();
+            if self.given.contains(&place) {
+                continue;
+            }
             let mut fates = Vec::new();
             for f in files {
                 let (path, bytes) = self.wanted(f, &added)?;
-                files::check_path(&path)?;
+                files::check_placed(&path)?;
                 match self.fate(f, &path, bytes) {
                     Some(fate) => fates.push((*f, path, fate)),
                     None => break,
@@ -497,6 +530,7 @@ impl Placing<'_> {
             if fates.len() < files.len() {
                 continue;
             }
+            self.given.insert(place);
             if !added.is_empty() {
                 let key = format!("{dir}/{name}");
                 // Worth telling once.
@@ -567,9 +601,19 @@ impl Placing<'_> {
 /// Write everything or nothing.
 fn apply(base: &Path, changes: &[Change]) -> Result<(), String> {
     let fail = |path: &str, e: std::io::Error| format!("{path} can't be written ({e})");
+    // What an interrupted run left behind.
+    for e in std::fs::read_dir(base.join(RECORDS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if e.file_name().to_string_lossy().starts_with(INCOMING) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     let temp = base
         .join(RECORDS)
-        .join(format!("incoming-{}", std::process::id()));
+        .join(format!("{INCOMING}{}", std::process::id()));
     let mut made: Vec<PathBuf> = Vec::new();
     let mut done = 0;
     let r = (|| {
@@ -625,14 +669,16 @@ const ORDER: [&str; 9] = [
 
 /// Put a zone's files (checked before) in the folders below `base`.
 pub fn place(base: &Path, from: &From, all: &[SharedFile]) -> Result<Placed, String> {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (records, from_host) = from.records(base);
+    let old = write_records(&from.zone, &from.host, &records).into_bytes();
     let packs = (all.iter())
         .filter_map(|f| {
             let [dir, folder, file] = f.path.split('/').collect::<Vec<_>>()[..] else {
                 return None;
             };
             let name = file.rsplit_once('.')?.0;
-            (dir == "arenas").then(|| (name.to_owned(), folder.to_owned()))
+            (dir == "arenas").then(|| (name.to_lowercase(), folder.to_owned()))
         })
         .collect();
     let mut p = Placing {
@@ -641,6 +687,7 @@ pub fn place(base: &Path, from: &From, all: &[SharedFile]) -> Result<Placed, Str
         from_host,
         moved: Moved::default(),
         packs,
+        given: BTreeSet::new(),
     };
     let host = for_file_name(&from.host, "host");
     let mut out = Placed::default();
@@ -665,24 +712,33 @@ pub fn place(base: &Path, from: &From, all: &[SharedFile]) -> Result<Placed, Str
     // With the rest or not at all: what was written, and that the crate
     // waits in Storage Depot, like one just built.
     let text = write_records(&from.zone, &from.host, &p.records).into_bytes();
+    // First, so that after a crash in the middle the files that got here are
+    // known; and what was known before, for those that didn't.
     let path = from.record_path();
-    let before = std::fs::read(base.join(&path)).ok();
-    changes.push(Change {
-        path,
-        before,
-        after: text,
-    });
+    let earlier = path.replace(".txt", ".before.txt");
+    for (path, after) in [(path, text), (earlier.clone(), old)] {
+        let before = std::fs::read(base.join(&path)).ok();
+        changes.insert(
+            0,
+            Change {
+                path,
+                before,
+                after,
+            },
+        );
+    }
     if let Some(key) = &new_crate {
         library::store_zone(base, key)?;
     }
     apply(base, &changes)?;
+    let _ = std::fs::remove_file(base.join(earlier));
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena_builder::start_from_pack;
+    use crate::arena_builder::{manage, start_from_pack};
     use crate::lan::testzone::{build, conf, folder, put, shared, tree, BDEG, PICTURE};
     use crate::lan::zone::Zone;
     use crate::library::Library;
@@ -1032,6 +1088,102 @@ mod tests {
         let (lib, _) = Library::load_from(&b);
         let c = zonecrate::parse(&got).unwrap();
         assert!(lib.maps[&c.map] == BDEG && lib.modes[&c.mode].contains("Turf (Dave)"));
+        for d in [a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The host's things never take the place of the game's own, nor of a
+    /// picture pack the player has in another form.
+    #[test]
+    fn built_in_things_stay() {
+        let (a, b) = (folder("host8"), folder("guest8"));
+        put(
+            &a,
+            "crates/mine.crate",
+            b"name = M\nmap = svs\nships = svs\nmode = turf\n",
+        );
+        put(&a, "library/ships/svs.conf", conf("Dave's").as_bytes());
+        let mode = include_str!("../../../../assets/modes/trench-turf.mode");
+        let mode = mode.replace("graphics = trench", "graphics = night");
+        put(&a, "library/modes/turf.mode", mode.as_bytes());
+        let lvz = include_bytes!("../../../../assets/packs/trench-source/cntrtimer.lvz");
+        put(&a, "library/packs/night.lvz", lvz);
+        put(&b, "library/packs/night/pack.txt", b"");
+        let (files, _) = files::collect(&a, "mine").unwrap();
+        assert_eq!(files.len(), 4);
+        put_all(&b, &files);
+        let after = tree(&b);
+        assert!(after.contains_key("library/ships/svs (Dave).conf"));
+        assert!(!after.contains_key("library/ships/svs.conf"));
+        assert!(after.contains_key("library/packs/night (Dave).lvz"));
+        let text = String::from_utf8_lossy(&after["crates/mine.crate"]).into_owned();
+        assert!(text.contains("ships = svs (dave)"), "{text}");
+        let written = put_all(&b, &files).written;
+        assert_eq!(written, 0);
+        for d in [a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The host has things from another Dave himself.
+    #[test]
+    fn two_folders_never_become_one() {
+        let b = folder("guest9");
+        put(&b, "conf/pub/pub.conf", b"; mine");
+        let file = |p: &str, t: &str| SharedFile::new(p.into(), t.into());
+        let files = [
+            file(
+                "crates/x.crate",
+                "name = X\nmap = svs\nships = svs\nmode = none\n",
+            ),
+            file("conf/pub/pub.conf", "; one"),
+            file("conf/pub (Dave)/pub.conf", "; two"),
+            file(&format!("conf/{}/pub.conf", "n".repeat(155)), "; long"),
+        ];
+        put(&b, &format!("conf/{}/pub.conf", "n".repeat(155)), b"; mine");
+        let p = put_all(&b, &files);
+        assert_eq!(p.beside.len(), 3, "{:?}", p.beside);
+        let after: BTreeSet<Vec<u8>> = tree(&b).into_values().collect();
+        for t in ["; mine", "; one", "; two", "; long"] {
+            assert!(after.contains(t.as_bytes()), "{t}");
+        }
+        assert_eq!(put_all(&b, &files).written, 0);
+        let _ = std::fs::remove_dir_all(b);
+    }
+
+    /// The game was closed or crashed in the middle of placing.
+    #[test]
+    fn after_a_crash_the_files_are_still_known() {
+        let (a, b) = (folder("host10"), folder("guest10"));
+        build(&a);
+        put_all(&b, &shared(&a));
+        let old = std::fs::read(b.join(dave().record_path())).unwrap();
+        let was = tree(&b);
+        put(&a, "conf/pub/pub.conf", conf("two").as_bytes());
+        put(
+            &a,
+            "library/modes/My Duel.mode",
+            b"name = My Duel\nkind = none\n",
+        );
+        put_all(&b, &shared(&a));
+        // As if only the records and one of the files had been written.
+        put(
+            &b,
+            &dave().record_path().replace(".txt", ".before.txt"),
+            &old,
+        );
+        put(&b, "lan-downloads/incoming-1/0", b"left");
+        put(
+            &b,
+            "library/modes/My Duel.mode",
+            &was["library/modes/My Duel.mode"],
+        );
+        let p = put_all(&b, &shared(&a));
+        assert_eq!((p.written, p.beside.len()), (1, 0), "{:?}", p.lines);
+        assert_eq!(tree(&b), sent(&shared(&a)));
+        let left = std::fs::read_dir(b.join(RECORDS)).unwrap().count();
+        assert_eq!(left, 1);
         for d in [a, b] {
             let _ = std::fs::remove_dir_all(d);
         }

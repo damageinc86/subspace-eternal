@@ -95,6 +95,7 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
     let txt = get("zone.txt").ok_or("This zone file has no zone.txt.")?;
     let txt = String::from_utf8_lossy(&txt).into_owned();
     let mut c = ZoneCrate::default();
+    let mut all = 0;
     for line in txt.lines().map(str::trim) {
         if line.is_empty() || line.starts_with(';') {
             continue;
@@ -121,6 +122,10 @@ pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
                 } else if let Some(name) = v.strip_prefix("pack:") {
                     let bytes = get(&format!("arenas/{name}.arena"))
                         .ok_or(format!("The arena {name} is missing from this zone file."))?;
+                    all += bytes.len();
+                    if all > crate::arena_builder::zip::MOST_BYTES {
+                        return Err("The arenas of this zone are too large.".into());
+                    }
                     ZoneArena {
                         name: arena_name(name),
                         source: ArenaSource::Pack(bytes),

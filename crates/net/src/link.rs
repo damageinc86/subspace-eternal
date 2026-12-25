@@ -19,13 +19,24 @@ pub trait Link: Send {
     fn poll(&mut self) -> Option<LinkEvent>;
     /// End the connection; the other side is told `reason`.
     fn close(&mut self, reason: &str);
+    /// Bytes given to [`Link::send`] that haven't left yet.
+    fn queued(&self) -> usize {
+        0
+    }
     /// The server's identity, on a player's side once connected.
     fn server(&self) -> Option<crate::cert::Fingerprint> {
         None
     }
 }
 
+/// Somebody new, and his first message if it was heard already.
+pub type Met = (Box<dyn Link>, Option<Vec<u8>>);
+
 /// Where new connections come from.
 pub trait Acceptor: Send {
     fn accept(&mut self) -> Option<Box<dyn Link>>;
+    /// Also what he said already, if somebody else heard it.
+    fn accept_met(&mut self) -> Option<Met> {
+        Some((self.accept()?, None))
+    }
 }
