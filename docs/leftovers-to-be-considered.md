@@ -22,7 +22,8 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
-**Stats and records** (asked 2026-12-24; the proposal is in the chat of that day)
+**Stats and records** (asked 2026-12-24; design waiting for approval:
+`docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
 
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
 goes along to an online profile, server or ranking. So no signed copies that travel
@@ -45,8 +46,6 @@ LAN host altering stats, round results and rankings. Proposed for the design:
 - Limits to tell plainly: a match nobody else was in, everybody working together, or
   a changed game program feeding false events while playing.
 
-- **Q27. Scores that come back.** In ASSS a returning player gets his points, wins
-  and losses back until the zone's scores are reset. Replicate it?
 - **Q28. When a zone is edited**, does its record go on, with the version noted
   beside each match (proposed), or start anew?
 
@@ -233,6 +232,10 @@ that it still happens before fixing it.
   building it.** (2026-12-24)
 
 ## Settled
+
+- **Q27. Scores that come back** (2026-12-24): **yes**, as in Continuum, until the host
+  resets the scores of that crate or beacon. Not built yet: in
+  `docs/superpowers/specs/2026-12-24-lan-stats-design.md`, which waits for his approval.
 
 - **Q29. Kills on bots in the lasting stats** (2026-12-24): **yes**, counted apart from
   kills on people. Not built yet: waits for the stats design (Q27, Q28).
