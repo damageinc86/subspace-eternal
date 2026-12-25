@@ -16,6 +16,7 @@ modes = { path = "../modes" }
 net = { path = "../net" }
 server = { path = "../server" }
 zones = { path = "../zones" }
+look = { path = "../look" }
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 miniz_oxide = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }

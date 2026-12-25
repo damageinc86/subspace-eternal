@@ -1,0 +1,10 @@
+[package]
+name = "look"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+macroquad = { version = "0.4", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }

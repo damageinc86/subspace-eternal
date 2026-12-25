@@ -10,7 +10,6 @@
 
 mod add_zone;
 mod arena_builder;
-mod art;
 mod banner;
 #[cfg(test)]
 mod baseduel_bots_match;
@@ -43,13 +42,12 @@ mod ship_editor;
 mod shipset;
 mod sound;
 mod sound_pack;
-mod stars;
 mod statbox;
 mod stats_window;
 mod ui;
-mod view;
 mod zone_admin;
 
+pub(crate) use look::{art, stars, view};
 pub(crate) use zones::{bot_files, freeze_log, game, library, zonecrate};
 
 use art::{animation_frame, Art, Effect, Object, Source};

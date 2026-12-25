@@ -225,18 +225,6 @@ pub enum Row {
     Blank,
 }
 
-impl PartialEq for TextColour {
-    fn eq(&self, other: &Self) -> bool {
-        *self as u8 == *other as u8
-    }
-}
-
-impl std::fmt::Debug for TextColour {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "colour {}", *self as u8)
-    }
-}
-
 /// A help page: its title bar and lines.
 pub struct Page {
     pub title: &'static str,

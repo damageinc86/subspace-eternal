@@ -14,26 +14,14 @@
 
 use crate::art::{self, Rgba};
 use crate::view;
+use look::rgb;
 use macroquad::prelude::*;
 use sim::settings::ShipKind;
 
-/// DOS-style text caret, visible for half of each second of UI time.
-pub fn cursor_on() -> bool {
-    ((get_time() * 2.0) as u64).is_multiple_of(2)
-}
-
-/// Show the end of a text field and reserve one cell for its blinking caret.
-pub fn input_tail(text: &str, room: usize, cursor: bool, blink: bool) -> String {
-    let shown = room.saturating_sub(usize::from(cursor));
-    let mut result: String = text
-        .chars()
-        .skip(text.chars().count().saturating_sub(shown))
-        .collect();
-    if cursor && blink && room > 0 {
-        result.push('_');
-    }
-    result
-}
+pub use look::text::{
+    cursor_on, fit_text, input_tail, tallfont, wrap_text, BitmapFont, TextColour,
+};
+pub use look::widgets::{hover_fill, hovered, text_rect, tube_frame, TUBE};
 
 /// Mockup colours.
 /// The bar's buttons and pop-ups (owner, 2026-11-28: darker and see-through,
@@ -51,115 +39,6 @@ const HANGAR_GLOW: Color = Color::new(0.0, 1.0, 0.85, 1.0);
 const POPUP_FILL: Color = Color::new(5.0 / 255.0, 14.0 / 255.0, 5.0 / 255.0, 0.9);
 const BAR_TUBE_DIM: f32 = 0.7;
 const LABEL: Color = rgb(95, 219, 81);
-/// The 3-pixel frame "tube", outside to inside.
-const TUBE: [Color; 3] = [rgb(82, 82, 82), rgb(107, 99, 99), rgb(132, 132, 132)];
-
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
-}
-
-/// Colours of the original `tallfont` (one band each).
-#[derive(Clone, Copy)]
-pub enum TextColour {
-    White = 0,
-    Green = 1,
-    Blue = 2,
-    /// The deep red band (headings in Settings).
-    Crimson = 3,
-    Yellow = 4,
-    Red = 6,
-    /// The pink band (headings in the F1 help pages).
-    Pink = 7,
-}
-
-/// The original Continuum 8 x 12 pixel font (`tallfont.bm2`).
-pub struct BitmapFont {
-    texture: Texture2D,
-}
-
-impl BitmapFont {
-    pub const W: f32 = 8.0;
-    pub const H: f32 = 12.0;
-
-    pub fn width(text: &str) -> f32 {
-        text.chars().count() as f32 * Self::W
-    }
-
-    pub fn columns(width: f32) -> usize {
-        (width / Self::W) as usize
-    }
-
-    pub fn new(image: &Rgba) -> Self {
-        let texture = Texture2D::from_rgba8(image.width as u16, image.height as u16, &image.pixels);
-        texture.set_filter(FilterMode::Nearest);
-        Self { texture }
-    }
-
-    /// Draw `text` with its top-left corner at (x, y).
-    pub fn draw(&self, text: &str, x: f32, y: f32, colour: TextColour) {
-        self.draw_faded(text, x, y, colour, 1.0);
-    }
-
-    /// The same, see-through (`alpha` 0.0-1.0).
-    pub fn draw_faded(&self, text: &str, x: f32, y: f32, colour: TextColour, alpha: f32) {
-        let band = colour as u32 * 2;
-        for (i, ch) in text.chars().enumerate() {
-            let c = ch as u32;
-            if !(33..128).contains(&c) {
-                continue;
-            }
-            let n = c - 32;
-            let (col, row) = (n % 48, band + n / 48);
-            draw_texture_ex(
-                &self.texture,
-                (x + i as f32 * Self::W).round(),
-                y.round(),
-                Color::new(1.0, 1.0, 1.0, alpha),
-                DrawTextureParams {
-                    source: Some(Rect::new(
-                        col as f32 * Self::W,
-                        row as f32 * Self::H,
-                        Self::W,
-                        Self::H,
-                    )),
-                    ..Default::default()
-                },
-            );
-        }
-    }
-}
-
-/// The part of a single-row label that fits in the available pixels.
-pub fn fit_text(text: &str, width: f32) -> &str {
-    let end = text
-        .char_indices()
-        .nth(BitmapFont::columns(width))
-        .map_or(text.len(), |(i, _)| i);
-    &text[..end]
-}
-
-/// Wrap text at word boundaries, splitting long names and paths when needed.
-pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
-    let columns = columns.max(1);
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut rest = paragraph.trim_end();
-        while let Some((limit, next)) = rest.char_indices().nth(columns) {
-            let end = if next.is_whitespace() {
-                limit
-            } else {
-                rest[..limit]
-                    .rfind(char::is_whitespace)
-                    .filter(|&i| !rest[..i].trim().is_empty())
-                    .unwrap_or(limit)
-            };
-            lines.push(rest[..end].trim_end().to_owned());
-            rest = rest[end..].trim_start();
-        }
-        lines.push(rest.to_owned());
-    }
-    lines
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -240,34 +119,6 @@ pub enum Action {
 
 /// Lines of the Ships menu: the nine ships, Spectator, Quit Game.
 /// Arena lines that fit in the Arenas pop-up.
-/// The band behind a line under the mouse or chosen in a menu list.
-pub const HOVER: Color = Color::new(24.0 / 255.0, 57.0 / 255.0, 16.0 / 255.0, 1.0);
-
-/// Whether `mouse` (UI coordinates) is over `r`.
-pub fn hovered(r: Rect, mouse: (f32, f32)) -> bool {
-    r.contains(vec2(mouse.0, mouse.1))
-}
-
-/// The box a clickable `label` drawn at (`x`, `y`) lights up in.
-pub fn text_rect(x: f32, y: f32, label: &str) -> Rect {
-    Rect::new(
-        x - 2.0,
-        y - 1.0,
-        label.chars().count() as f32 * 8.0 + 4.0,
-        14.0,
-    )
-}
-
-/// Light `r` up when the mouse is over it (owner, 2026-12-16: everything
-/// clickable in every menu shows it is ready to be clicked). True if lit.
-pub fn hover_fill(r: Rect) -> bool {
-    let on = hovered(r, crate::view::ui_mouse());
-    if on {
-        draw_rectangle(r.x, r.y, r.w, r.h, HOVER);
-    }
-    on
-}
-
 /// Arenas shown before the list scrolls (owner, 2026-12-16).
 pub const ARENA_ROWS: usize = 15;
 
@@ -1470,21 +1321,6 @@ fn bar_frame_alpha(r: Rect, fill: Color, tube_alpha: f32) {
     }
 }
 
-/// The mockup's 3-pixel rounded frame with `fill` inside.
-pub fn tube_frame(r: Rect, fill: Color) {
-    draw_rectangle(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, fill);
-    for (i, c) in TUBE.iter().enumerate() {
-        let i = i as f32;
-        // Each ring is a rectangle outline with its corner pixel left out,
-        // which gives the rounded look.
-        let (x0, y0, x1, y1) = (r.x + i, r.y + i, r.x + r.w - 1.0 - i, r.y + r.h - 1.0 - i);
-        draw_rectangle(x0 + 1.0, y0, x1 - x0 - 1.0, 1.0, *c);
-        draw_rectangle(x0 + 1.0, y1, x1 - x0 - 1.0, 1.0, *c);
-        draw_rectangle(x0, y0 + 1.0, 1.0, y1 - y0 - 1.0, *c);
-        draw_rectangle(x1, y0 + 1.0, 1.0, y1 - y0 - 1.0, *c);
-    }
-}
-
 /// Decode the built-in menu art.
 pub fn zones_frame() -> Rgba {
     art::decode(include_bytes!("../../../assets/ui/zones-frame.png")).expect("built-in zone frame")
@@ -1494,14 +1330,6 @@ pub fn zones_frame() -> Rgba {
 pub fn ticks() -> Rgba {
     let mut img = art::decode(include_bytes!("../../../assets/graphics/spectate.bm2"))
         .expect("built-in ticks");
-    img.black_to_transparent();
-    img
-}
-
-/// Decode the built-in text font.
-pub fn tallfont() -> Rgba {
-    let mut img = art::decode(include_bytes!("../../../assets/graphics/tallfont.bm2"))
-        .expect("built-in font");
     img.black_to_transparent();
     img
 }

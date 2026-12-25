@@ -144,7 +144,7 @@ impl Object {
     ];
 
     /// File name, built-in bytes, frame grid and ticks per animation loop.
-    pub(crate) fn spec(self) -> (&'static str, &'static [u8], u32, u32, u32) {
+    pub fn spec(self) -> (&'static str, &'static [u8], u32, u32, u32) {
         match self {
             Object::SmallAsteroid => (
                 "over1.bm2",
@@ -303,7 +303,7 @@ impl Effect {
     ];
 
     /// File name, built-in bytes and frame grid.
-    pub(crate) fn spec(self) -> (&'static str, &'static [u8], u32, u32) {
+    pub fn spec(self) -> (&'static str, &'static [u8], u32, u32) {
         match self {
             Effect::EnergyFont => (
                 "engyfont.bm2",
@@ -963,12 +963,5 @@ mod tests {
         let t = tileset_from_lvl(&lvl).unwrap();
         assert_eq!((t.width, t.height), (2, 1));
         assert!(tileset_from_lvl(include_bytes!("../../../assets/maps/svs.lvl")).is_none());
-    }
-
-    #[test]
-    fn preview_map_carries_its_tileset() {
-        let map = crate::ship_editor::arena_map::BYTES;
-        let t = tileset_from_lvl(map).expect("the map's own tileset");
-        assert_eq!((t.width, t.height), (304, 160));
     }
 }

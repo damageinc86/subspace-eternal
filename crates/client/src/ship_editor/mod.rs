@@ -707,4 +707,10 @@ mod tests {
         assert_eq!(ShipEditor::panel_width(1600.0), 672.0);
         assert_eq!(ShipEditor::panel_width(4000.0), 760.0);
     }
+
+    #[test]
+    fn preview_map_carries_its_tileset() {
+        let t = crate::art::tileset_from_lvl(arena_map::BYTES).expect("the map's own tileset");
+        assert_eq!((t.width, t.height), (304, 160));
+    }
 }
