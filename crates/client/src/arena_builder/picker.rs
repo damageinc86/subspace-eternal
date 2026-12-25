@@ -778,6 +778,7 @@ impl Picker {
             None => format!("{}.mode", m.key),
         };
         let mut start = Start {
+            number: String::new(),
             assignments: None,
             mode_name,
             mode_text: m.text.clone(),
@@ -791,11 +792,11 @@ impl Picker {
                 s.file
                     .as_ref()
                     .map_or(format!("{} (built in)", s.name), |f| {
-                        f.display().to_string()
+                        super::told_as(f, &self.base)
                     }),
                 format!("{}/{}", folder.name, map.file),
                 match &m.own {
-                    Some(p) => p.display().to_string(),
+                    Some(p) => super::told_as(p, &self.base),
                     None => format!("{} (built in)", m.name),
                 },
             ],
@@ -1125,6 +1126,7 @@ impl Picker {
         let p = &d.picker;
         let mut start = p.start()?;
         start.pack = original.pack.clone();
+        start.number = original.number.clone();
         // The pack's own graphics go with it (owner, 2026-12-16); events a
         // newly chosen mode lacks aren't drawn.
         start.assignments = original.assignments.clone();
@@ -2396,6 +2398,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Duel"),
             &pack::ArenaPack {
+                number: String::new(),
                 assignments: None,
                 name: "Duel".into(),
                 settings_name: start.settings_name.clone(),
@@ -2447,6 +2450,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                number: String::new(),
                 assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
@@ -2482,6 +2486,7 @@ mod tests {
         pack::write(
             &pack::path_for(&d, "Mine"),
             &pack::ArenaPack {
+                number: String::new(),
                 assignments: None,
                 name: "Mine".into(),
                 settings_name: original.settings_name.clone(),
@@ -2640,6 +2645,7 @@ mod tests {
         let mut extended = BTreeMap::new();
         extended.insert("red/t.png".to_owned(), vec![4]);
         let pack = super::super::pack::ArenaPack {
+            number: String::new(),
             assignments: Some(own.clone()),
             name: "A".into(),
             settings_name: "x.conf".into(),
@@ -2677,6 +2683,7 @@ mod tests {
     fn opening_a_pack_launches_with_its_copies() {
         let (d, _, _) = setup("open");
         let pack = super::super::pack::ArenaPack {
+            number: String::new(),
             assignments: None,
             name: "A".into(),
             settings_name: "x.conf".into(),
@@ -2715,6 +2722,7 @@ mod tests {
         pack::write(
             &path,
             &pack::ArenaPack {
+                number: String::new(),
                 assignments: None,
                 name: "Preview".into(),
                 settings_name: original.settings_name.clone(),

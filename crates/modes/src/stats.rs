@@ -449,12 +449,14 @@ mod tests {
                     bomb: false,
                     amount: 300,
                     by: 0,
+                    weapon: sim::weapon::Class::Bullet,
                 },
                 Event::Damaged {
                     player: 2,
                     bomb: true,
                     amount: 50,
                     by: 2,
+                    weapon: sim::weapon::Class::Bomb,
                 },
                 Event::Attached {
                     player: 0,

@@ -11,7 +11,7 @@ pub mod panels;
 use crate::art::{self, Art, Rgba};
 use crate::ui::{Action, BarState, BitmapFont, Menu, MenuKeys, TextColour};
 use macroquad::prelude::*;
-use panels::{Panel, PanelResult};
+use panels::{ListKind, Lists, Panel, PanelResult};
 use sim::settings::ShipKind;
 use sim::ship::Input;
 use sim::world::World;
@@ -53,12 +53,22 @@ pub enum HangarEvent {
     OpenShipsetSelector,
     OpenGraphicsPackSelector,
     OpenSoundPackSelector,
+    /// Data Terminal > Pilot records.
+    OpenRecords,
     /// Storage Depot > Zone crate builder.
     OpenZoneCrateBuilder,
     /// Zones > Add Zone.
     AddZone,
     /// Zones > Remove Zone, answered Yes (zone list index).
     RemoveZone(usize),
+    /// A line of a LAN list was chosen (Local VS., Deploy LAN beacon).
+    LanPick(ListKind, usize),
+    /// Shut down this LAN beacon (answered Yes).
+    ShutDownBeacon(usize),
+    /// Reset the scores of a zone: a deployed beacon's, or one in the list.
+    ResetScores(ListKind, usize),
+    /// Take a player's copy of a beacon's records (line of the beacons).
+    PutBack(usize),
     Quit,
 }
 
@@ -144,6 +154,8 @@ pub struct Hangar {
     tex: Option<Textures>,
     hover: Option<usize>,
     pub panel: Option<Panel>,
+    /// What the LAN lists show (set every frame by the main loop).
+    pub lists: Lists,
     picked: ShipKind,
     tick: u32,
     /// The deck with the picked ship flying in it (player 0).
@@ -371,6 +383,7 @@ impl Hangar {
             tex: None,
             hover: None,
             panel: None,
+            lists: Lists::default(),
             picked: last_ship,
             tick: 0,
             world,
@@ -410,7 +423,6 @@ impl Hangar {
     }
 
     /// The ship being flown.
-    #[cfg(test)]
     pub fn picked(&self) -> ShipKind {
         self.picked
     }
@@ -503,7 +515,7 @@ impl Hangar {
             }
         }
         // Local VS. stays lit on the bar while its note shows.
-        bar.held = (self.panel == Some(Panel::LocalVs)).then_some(Menu::LocalVs);
+        bar.held = self.local_vs_open().then_some(Menu::LocalVs);
         event
     }
 
@@ -546,7 +558,7 @@ impl Hangar {
         }
         // Local VS. is a stop on the bar: Left/Right carry on along it
         // (owner, 2026-12-01).
-        if self.panel == Some(Panel::LocalVs) && (k.left || k.right) {
+        if self.local_vs_open() && (k.left || k.right) {
             self.panel = None;
             bar.open = Some(Menu::LocalVs);
             let step = MenuKeys {
@@ -560,7 +572,7 @@ impl Hangar {
             });
         }
         let clicked_outside_menu = input.click
-            && matches!(self.panel, Some(Panel::Station { .. } | Panel::LocalVs))
+            && matches!(self.panel, Some(Panel::Station { .. } | Panel::List { .. }))
             && input.ui_mouse.is_some_and(|(x, y)| {
                 let hud_size = (
                     input.screen.0 / input.ui_scale,
@@ -583,12 +595,13 @@ impl Hangar {
         }
         // An open window takes the keys.
         if let Some(panel) = &mut self.panel {
+            panel.settle(&self.lists);
             if input.wheel != 0 {
-                panel.wheel(input.wheel);
+                panel.wheel(input.wheel, &self.lists);
             }
             let result = match input.panel_line {
-                Some(line) => panel.click_line(line),
-                None => panel.update(k),
+                Some(line) => panel.click_line(line, &self.lists),
+                None => panel.update(k, &self.lists),
             };
             return match result {
                 PanelResult::Stay => None,
@@ -596,7 +609,24 @@ impl Hangar {
                     self.panel = None;
                     None
                 }
-                PanelResult::QuitGame => Some(HangarEvent::Quit),
+                PanelResult::QuitGame => {
+                    self.panel = None;
+                    Some(HangarEvent::Quit)
+                }
+                PanelResult::Show(other) => {
+                    self.panel = Some(other);
+                    None
+                }
+                PanelResult::Pick(kind, line) => Some(HangarEvent::LanPick(kind, line)),
+                PanelResult::ResetScores(kind, i) => {
+                    self.panel = Some(Panel::list(kind));
+                    Some(HangarEvent::ResetScores(kind, i))
+                }
+                PanelResult::PutBack(line) => Some(HangarEvent::PutBack(line)),
+                PanelResult::ShutDown(i) => {
+                    self.panel = Some(Panel::list(ListKind::Beacons));
+                    Some(HangarEvent::ShutDownBeacon(i))
+                }
                 PanelResult::OpenBotEditor => {
                     self.panel = None;
                     Some(HangarEvent::OpenBotEditor)
@@ -624,6 +654,10 @@ impl Hangar {
                 PanelResult::OpenSoundPackSelector => {
                     self.panel = None;
                     Some(HangarEvent::OpenSoundPackSelector)
+                }
+                PanelResult::OpenRecords => {
+                    self.panel = None;
+                    Some(HangarEvent::OpenRecords)
                 }
                 PanelResult::OpenZoneCrateBuilder => {
                     self.panel = None;
@@ -678,7 +712,7 @@ impl Hangar {
             Action::RemoveZone(i) => Some(HangarEvent::RemoveZone(i)),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
             Action::OpenLocalVs => {
-                self.panel = Some(Panel::LocalVs);
+                self.panel = Some(Panel::LOCAL_VS);
                 None
             }
             Action::Quit => {
@@ -887,8 +921,13 @@ impl Hangar {
         }
         if let Some(p) = &self.panel {
             let area = self.panel_area();
-            p.draw(font, area, &self.panel_title());
+            p.draw(font, area, &self.panel_title(), &self.lists);
         }
+    }
+
+    /// Whether the Local VS. window is open.
+    pub fn local_vs_open(&self) -> bool {
+        self.panel.is_some_and(|p| p.is_local_vs())
     }
 
     fn panel_title(&self) -> String {
@@ -899,7 +938,15 @@ impl Hangar {
                 .get(index)
                 .map(|s| s.name.clone())
                 .unwrap_or_default(),
-            Some(Panel::LocalVs) => "Local VS.".to_owned(),
+            Some(Panel::List { kind, .. }) => match kind {
+                ListKind::LocalVs => "Local VS.",
+                ListKind::Deploy => "Deploy LAN beacon",
+                ListKind::Beacons => "Currently deployed LAN beacons",
+                ListKind::Scores => "Reset zone scores",
+            }
+            .to_owned(),
+            Some(Panel::Reset { .. }) => crate::lan::dialog::RESET_QUESTION.to_owned(),
+            Some(Panel::Shutdown { .. }) => crate::lan::dialog::SHUTDOWN_QUESTION.to_owned(),
             Some(Panel::Quit { .. }) => "Quit game?".to_owned(),
             None => String::new(),
         }
@@ -914,7 +961,7 @@ impl Hangar {
         let Some(p) = &self.panel else {
             return Rect::default();
         };
-        let (w, h) = p.size(&self.panel_title());
+        let (w, h) = p.size(&self.panel_title(), &self.lists);
         let x = ((hud_size.0 - w) / 2.0).round();
         let y = ((hud_size.1 - h) / 2.0 - 40.0).round();
         Rect::new(x, y, w, h)
@@ -925,12 +972,7 @@ impl Hangar {
     pub fn panel_line_at(&self, p: (f32, f32)) -> Option<usize> {
         let area = self.panel_area();
         let p = vec2(p.0, p.1);
-        match self.panel? {
-            Panel::Station { index, .. } => (0..panels::station_entries(index).len())
-                .find(|&i| Panel::line_rect(area, i).contains(p)),
-            Panel::Quit { .. } => (0..2).find(|&i| Panel::answer_rect(area, i).contains(p)),
-            Panel::LocalVs => None,
-        }
+        self.panel?.line_at(area, p, &self.lists)
     }
 }
 
@@ -1146,7 +1188,7 @@ mod tests {
         let (mut h, mut bar) = hangar();
         for panel in (0..h.layout.stations.len())
             .map(Panel::station)
-            .chain([Panel::LocalVs])
+            .chain([Panel::LOCAL_VS])
         {
             h.panel = Some(panel);
             let area = h.panel_area_in((1280.0, 720.0));
@@ -1290,7 +1332,7 @@ mod tests {
         };
         h.update(&back, &mut bar);
         assert!(
-            matches!(h.panel, Some(Panel::LocalVs)),
+            matches!(h.panel, Some(Panel::LOCAL_VS)),
             "Left from Options reaches Local VS."
         );
     }
@@ -1301,7 +1343,7 @@ mod tests {
         h.update(&keys(|k| k.menu = true), &mut bar); // Ships
         h.update(&keys(|k| k.right = true), &mut bar); // Zones
         h.update(&keys(|k| k.right = true), &mut bar); // Local VS.
-        assert!(matches!(h.panel, Some(Panel::LocalVs)));
+        assert!(matches!(h.panel, Some(Panel::LOCAL_VS)));
         let ev = h.update(&keys(|k| k.right = true), &mut bar);
         assert_eq!(h.panel, None, "Local VS. closes");
         assert!(
@@ -1426,7 +1468,7 @@ mod tests {
         h.update(&keys(|k| k.menu = true), &mut bar);
         h.update(&keys(|k| k.right = true), &mut bar);
         h.update(&keys(|k| k.right = true), &mut bar);
-        assert!(matches!(h.panel, Some(Panel::LocalVs)));
+        assert!(matches!(h.panel, Some(Panel::LOCAL_VS)));
         assert_eq!(bar.held, Some(Menu::LocalVs));
         h.update(&keys(|k| k.left = true), &mut bar);
         assert_eq!(bar.held, None, "moved on: no longer lit");

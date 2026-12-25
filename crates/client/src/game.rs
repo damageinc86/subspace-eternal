@@ -101,7 +101,17 @@ pub struct Game {
     /// name, tile x, tile y; negative keeps that coordinate). The screen
     /// takes it and goes there, as `?go`.
     pub pending_arena_warp: Option<(String, i16, i16)>,
+    /// In somebody's LAN beacon: other players' ships are moved by
+    /// `lan::session`, and commands that change the arena are off.
+    pub lan: bool,
+    /// How many are in each arena there; empty when playing alone.
+    pub arena_counts: Vec<u16>,
+    /// Our name there (else we are "You").
+    pub my_name: Option<String>,
 }
+
+/// [`Game::me`] of a game nobody plays on this screen (a LAN beacon's).
+const NOBODY: u16 = u16::MAX;
 
 impl Game {
     /// Enter in a Warbird at a start position (SVS settings).
@@ -174,6 +184,37 @@ impl Game {
         Ok(g)
     }
 
+    /// From here on a LAN beacon's arena on a player's computer, on team
+    /// `freq`: our ship is ours, everything shared comes from the beacon.
+    pub fn join_beacon(&mut self, freq: u16, name: &str) {
+        self.bot_notices.clear();
+        self.world.role = sim::remote::Role::Member;
+        self.world.seed_source = None;
+        // Appear on the team the server chose.
+        if freq != self.player().frequency {
+            self.world.change_frequency(self.me, freq);
+            self.run_tick(Input::NONE);
+        }
+        // The flags are the beacon's to tell.
+        self.world.set_flags(Vec::new());
+        self.world.sent.clear();
+        // As the server put us in.
+        self.player_mut().entries = 0;
+        self.lan = true;
+        self.my_name = Some(name.to_owned());
+    }
+
+    /// From here on as a beacon runs it, with no player of our own
+    /// ([`Game::host_tick`]).
+    pub fn run_beacon(&mut self, arena: &str) {
+        self.world.remove_player(self.me);
+        self.me = NOBODY;
+        self.world.role = sim::remote::Role::Host;
+        self.lan = true;
+        self.bots.arena_name = arena.to_owned();
+        self.start_greens(None);
+    }
+
     /// Enter arena `i` of zone `c` (a zone of several arenas, file name
     /// `file`): a built-in arena as its built-in zone plays (bots too), a
     /// pack as the arena builder plays it.
@@ -244,6 +285,9 @@ impl Game {
 
     /// Save the bot lineup and admins into the zone's crate file.
     pub fn save_lineup(&mut self) -> Result<(), String> {
+        if self.lan {
+            return Err("A LAN beacon can't keep its bots yet. Use Save as set.".into());
+        }
         if self.zone_arenas.is_some() {
             return Err("Saving bots isn't available for zones of several arenas yet.".into());
         }
@@ -300,6 +344,9 @@ impl Game {
             accumulator: 0.0,
             trace_ticks: std::env::var_os("SSR_PERF_TICKS").is_some(),
             pending_arena_warp: None,
+            lan: false,
+            arena_counts: Vec::new(),
+            my_name: None,
         };
         // The ship appears on the first tick.
         game.run_tick(Input::NONE);
@@ -408,20 +455,52 @@ impl Game {
     /// Run exactly one tick with `input` (plus any waiting key presses).
     pub fn run_tick(&mut self, input: Input) {
         let input = merge_pressed(input, std::mem::replace(&mut self.pressed, Input::NONE));
+        self.play(&[self.me], input);
+        let p = self.player();
+        let ship = &p.ship;
+        if p.in_game && ship.bounced {
+            let speed_sq = ship.vx * ship.vx + ship.vy * ship.vy;
+            if speed_sq >= BOUNCE_SOUND_SPEED * BOUNCE_SOUND_SPEED {
+                self.bounce_sound = true;
+            }
+        }
+    }
+
+    /// One tick of an arena a beacon runs, with these people in it.
+    pub fn host_tick(&mut self, people: &[u16]) {
+        self.play(people, Input::NONE);
+    }
+
+    /// One tick: bots, world, game mode. `people`: whom bots play with;
+    /// `input`: our own keys.
+    fn play(&mut self, people: &[u16], input: Input) {
+        // The freeze watchdog looks at the game on the screen only.
+        let watched = self.me != NOBODY;
+        let tick_stage = |stage, tick| {
+            if watched {
+                crate::freeze_log::tick_stage(stage, tick);
+            }
+        };
         // Bots come and go as the lineup says, then choose their keys.
         let trace = self.trace_ticks;
         let tick = self.tick;
         if trace {
             eprintln!("perf tick={tick} bot_manage_begin");
         }
-        crate::freeze_log::tick_stage(1, tick);
-        self.bots.manage(&mut self.world, &[self.me]);
+        tick_stage(1, tick);
+        // In a beacon we only watch its bots.
+        let member = self.world.role == sim::remote::Role::Member;
+        if !member {
+            self.bots.manage(&mut self.world, people);
+        }
         if trace {
             eprintln!("perf tick={tick} bot_inputs_begin");
         }
-        crate::freeze_log::tick_stage(2, tick);
+        tick_stage(2, tick);
         let mut inputs = vec![Input::NONE; self.world.players.len()];
-        inputs[self.me as usize] = input;
+        if let Some(mine) = inputs.get_mut(self.me as usize) {
+            *mine = input;
+        }
         // Base Duel bots learn the base being played (read-only).
         self.bots
             .set_duel(self.mode.duel_view().map(|(base, tiles, playing)| {
@@ -432,12 +511,12 @@ impl Game {
                 }
             }));
         self.bots
-            .set_warzone(matches!(self.mode_info.kind, modes::ModeKind::Warzone));
+            .set_warzone(!member && matches!(self.mode_info.kind, modes::ModeKind::Warzone));
         for (id, i) in self.bots.inputs(&self.world) {
             inputs[id as usize] = i;
         }
-        for line in self.bots.events.drain(..) {
-            crate::freeze_log::event(format_args!("bots: {line}"));
+        for line in std::mem::take(&mut self.bots.events) {
+            crate::freeze_log::event(format_args!("{}bots: {line}", self.log_name()));
         }
         for &(id, i) in &self.scripted {
             if let Some(slot) = inputs.get_mut(id as usize) {
@@ -447,25 +526,34 @@ impl Game {
         if trace {
             eprintln!("perf tick={tick} world_step_begin");
         }
-        crate::freeze_log::tick_stage(3, tick);
+        tick_stage(3, tick);
         self.world.step(&inputs);
         self.bots.warzone_events(&self.world);
         if trace {
             eprintln!("perf tick={tick} mode_begin");
         }
         // The game mode runs on this tick's events.
-        let bots = &self.bots;
+        let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
         let name = |id: u16| {
             if id == me {
                 "You".to_owned()
             } else {
-                bots.name_of(id).unwrap_or("Someone").to_owned()
+                (bots.name_of(id))
+                    .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
+                    .unwrap_or("Someone")
+                    .to_owned()
             }
         };
-        crate::freeze_log::tick_stage(4, tick);
-        let out = self.mode.tick(&mut self.world, &name);
-        crate::freeze_log::tick_stage(5, tick);
+        tick_stage(4, tick);
+        let out = if self.world.role == sim::remote::Role::Member {
+            // The beacon runs the mode; we only watch it.
+            self.mode.watch();
+            Vec::new()
+        } else {
+            self.mode.tick(&mut self.world, &name)
+        };
+        tick_stage(5, tick);
         self.mode_out.extend(out);
         let mut events = std::mem::take(&mut self.world.events);
         self.region_events(&events);
@@ -473,16 +561,8 @@ impl Game {
         events.append(&mut self.world.events);
         self.world.events = events;
         self.events.extend(self.world.events.iter().cloned());
-        let p = self.player();
-        let ship = &p.ship;
-        if p.in_game && ship.bounced {
-            let speed_sq = ship.vx * ship.vx + ship.vy * ship.vy;
-            if speed_sq >= BOUNCE_SOUND_SPEED * BOUNCE_SOUND_SPEED {
-                self.bounce_sound = true;
-            }
-        }
         self.tick += 1;
-        crate::freeze_log::tick_stage(0, self.tick);
+        tick_stage(0, self.tick);
         if trace {
             eprintln!("perf tick={tick} done");
         }
@@ -560,22 +640,40 @@ impl Game {
     /// `.startbd`). True if the mode took it; what it says goes to
     /// `mode_out`.
     pub fn mode_command(&mut self, text: &str) -> bool {
-        let bots = &self.bots;
+        self.mode_command_of(self.me, text)
+    }
+
+    /// [`Game::mode_command`] for a line player `who` typed.
+    pub fn mode_command_of(&mut self, who: u16, text: &str) -> bool {
+        let (bots, names) = (&self.bots, &self.names);
         let me = self.me;
         let name = |id: u16| {
             if id == me {
                 "You".to_owned()
             } else {
-                bots.name_of(id).unwrap_or("Someone").to_owned()
+                (bots.name_of(id))
+                    .or_else(|| names.iter().find(|n| n.0 == id).map(|n| n.1.as_str()))
+                    .unwrap_or("Someone")
+                    .to_owned()
             }
         };
-        match self.mode.command(&mut self.world, me, text, &name) {
+        match self.mode.command(&mut self.world, who, text, &name) {
             Some(out) => {
-                crate::freeze_log::event(format_args!("mode command {}", text.trim()));
+                let log = self.log_name();
+                crate::freeze_log::event(format_args!("{log}mode command {}", text.trim()));
                 self.mode_out.extend(out);
                 true
             }
             None => false,
+        }
+    }
+
+    /// What tells a beacon's lines in the session log from ours.
+    fn log_name(&self) -> &'static str {
+        if self.me == NOBODY {
+            "beacon: "
+        } else {
+            ""
         }
     }
 
@@ -584,7 +682,7 @@ impl Game {
     pub fn region_events(&mut self, events: &[Event]) {
         for e in events {
             if let Some(line) = self.region_log_line(e) {
-                crate::freeze_log::event(&line);
+                crate::freeze_log::event(format_args!("{}{line}", self.log_name()));
             }
             if let Event::ArenaWarp {
                 player,
@@ -631,7 +729,7 @@ impl Game {
 
     pub fn player_name(&self, id: u16) -> String {
         if id == self.me {
-            return "You".into();
+            return self.my_name.clone().unwrap_or_else(|| "You".into());
         }
         self.bots
             .name_of(id)
@@ -990,7 +1088,7 @@ impl Game {
             let (id, kind) = (p.id, p.kind);
             self.world.change_ship(id, kind);
             let p = &mut self.world.players[i];
-            p.points = 0;
+            p.set_score(Default::default());
         }
     }
 
@@ -1201,6 +1299,7 @@ mod tests {
     /// Run ticks until the player is alive and in game again.
     fn trench_start() -> crate::arena_builder::Start {
         crate::arena_builder::Start {
+            number: String::new(),
             assignments: None,
             mode_name: "trench-turf.mode".into(),
             mode_text: include_str!("../../../assets/modes/trench-turf.mode").into(),
@@ -1979,6 +2078,7 @@ mod region_tests {
             ..Default::default()
         };
         let start = crate::arena_builder::Start {
+            number: String::new(),
             assignments: None,
             mode_name: "bd.mode".into(),
             mode_text: modes::baseduel::mode_text("BD", &rules),
@@ -2010,6 +2110,7 @@ mod region_tests {
             &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
         );
         let pack = crate::arena_builder::pack::ArenaPack {
+            number: String::new(),
             assignments: None,
             name: "Duel".into(),
             settings_name: "svs.conf".into(),

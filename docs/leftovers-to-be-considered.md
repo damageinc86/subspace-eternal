@@ -22,6 +22,30 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 
 ## Q. Questions waiting on the owner's answer
 
+**Stats and records** (design approved 2026-12-24, all four steps built:
+`docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
+
+**Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
+goes along to an online profile, server or ranking. So no signed copies that travel
+and no linking of LAN records to a login.
+
+**Decided by the owner (2026-12-24):** use every protection we can find against the
+LAN host altering stats, round results and rankings. In the design; all built but the scrambled file (L22):
+
+- Matches in a chain (each holds the SHA-256 of the one before), as in Crosby and
+  Wallach's tamper-evident logs; round by round, so an unfinished match shows too.
+- Every player's game counts for itself from the events it sees, and signs the
+  result. Results show as confirmed by all, by some, unconfirmed, or altered.
+- Every player's game keeps the newest fingerprint of each host's book, and checks on
+  joining that today's book still contains it (witnesses, as in transparency logs).
+  Used only for checking in LAN games; it is no history that travels.
+- Host seals with a key that moves on and is wiped (forward-secure sealing); keys in
+  the PC's security chip: **no** (owner, 2026-12-24).
+- The match's events are kept, so any game can recount; impossible numbers flagged;
+  the zone's fingerprint beside each match; the file scrambled.
+- Limits to tell plainly: a match nobody else was in, everybody working together, or
+  a changed game program feeding false events while playing.
+
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -132,8 +156,7 @@ in `CLAUDE.md`.
   mode's description starts empty. *Recheck.*
 - **F12.** Renaming a mode while a zone crate can't be written leaves the
   rename half done. *Recheck.*
-- **F13.** Behind the scenes, from the arena builder review: no size limit
-  when unpacking a pack, pictures remembered by name only, warp warnings
+- **F13.** Behind the scenes, from the arena builder review: pictures remembered by name only, warp warnings
   not logged, slow folder scans, line endings changed on rename. *Recheck.*
 
 **Bots**
@@ -156,9 +179,6 @@ in `CLAUDE.md`.
 - **F20.** About one in four or five job changes of a Warzone bot comes
   within a second of the last. (2026-12-23)
 
-- **F21.** Picture names in game mode files aren't checked for `../` (from
-  #18's review). Matters once files come from other players' computers.
-  *Recheck.*
 - **F22.** Switching map or mode in the graphics editor drops unsaved
   picture choices without asking (from #18's review). *Recheck.*
 
@@ -169,8 +189,8 @@ that it still happens before fixing it.
 
 - **L1.** Online play: the server, online zones and "Download zones"
   (Milestone 3; waits for the owner's go-ahead. LAN play comes first and is
-  the next job, owner, 2026-12-23). It also brings kill
-  points, flaggers on the radar and real rosters, and must tell players
+  the next job, owner, 2026-12-23). It also brings real
+  rosters, and must tell players
   where the source code is.
 - **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
@@ -190,14 +210,79 @@ that it still happens before fixing it.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
   `docs/SNIPER_1996.md`.
-- **L13.** Mac and Linux downloads (paused 2026-12-01).
+- **L13.** Mac and Linux downloads (paused 2026-12-01). The owner plans them (2026-12-24):
+  build nothing that only works on Windows.
 - **L14.** Reading more facts out of the Continuum program, to tie its rules
   to its messages.
 
 - **L15.** Come back to the Warzone Flagging bots (owner, 2026-12-23: "at a
   later date"): weak spots and ideas are in `docs/WARZONE-BOTS.md`.
 
+- **L16.** While watching another player in a LAN game, "S2CLatency" always
+  reads 0 ms: each computer only knows its own delay. Comes with the lag
+  limits (L19).
+
+- **L18.** When a host takes something out of his zone, the file you once got for
+  it stays in your folders. Nothing removes it. (2026-12-24)
+
+- **L19.** Moving players with too much lag to spectator, as the original does. The
+  owner wants to think it over first, more so for online play. **Ask him before
+  building it.** (2026-12-24)
+- **L20. `?stats` when playing alone.** It works in LAN beacons only: nothing keeps
+  stats of local games yet. (2026-12-24)
+- **L21. Very long records.** Mostly solved on 2026-12-25: after a session only signed
+  results stay, some 15 MB a year for an arena played an hour a day. Over 90 MB (six years
+  of that) no copy is kept, over 96 MB it isn't checked. Later, if ever needed: send a
+  newcomer only what is new to him.
+- **L22. Scrambling the record file.** In the approved design, not built: every change
+  already shows, and with an open program anybody can undo a scramble. Advised: leave it
+  out. (2026-12-25)
+- **L23. Each game checks kills on bots for itself** (option 3 of Q31). Now they are the
+  host's word, but for the kills everybody sees. Only if he still wants it. (2026-12-24)
+
 ## Settled
+
+- **Q31. What instead of the security chip?** (2026-12-24) Games compare notes: yes.
+  Copies on friends' computers: yes, never online. No online time stamps, no key locked
+  to a Windows account, no moving seal key. Built 2026-12-25.
+
+- **Q30. `?stats`** (2026-12-24): **yes**, as in ASSS. Built for LAN beacons;
+  `docs/DESIGN.md`, "Lasting scores in LAN games".
+- **Q28. A zone that was edited** (2026-12-24): **its record goes on**, and returning
+  players keep all their stats. Built.
+
+- **Q27. Scores that come back** (2026-12-24): **yes**, as in Continuum, until the host
+  resets the scores of that crate or beacon. Not built yet: in
+  `docs/superpowers/specs/2026-12-24-lan-stats-design.md`, which waits for his approval.
+
+- **Q29. Kills on bots in the lasting stats** (2026-12-24): **yes**, counted apart from
+  kills on people. Built.
+
+- **L17. `?set`, Arena settings and saving bots inside a LAN beacon** (2026-12-24):
+  **not wanted**. The host locks his settings in when he builds the crate, and uses
+  the bot sets live. Don't ask again.
+
+- **F21, and F13's size limit** (2026-12-24): done with LAN downloads. Picture names
+  may only point into their folder; a pack or crate may unpack to 256 MB at most.
+
+- **Q23-Q25. Bombs, explosions and your portal on the radar** (2026-12-24): yes to
+  all three. Built; `docs/DESIGN.md`, "Weapons on the radar".
+- **Q26. Each zone's own radar scale** (2026-12-24): **no**. SVS's zoom everywhere,
+  with the player's Radar zoom on top. Don't ask again.
+- **Q22. Your team's decoys on the radar** (2026-12-24): yes, brown. Built.
+- **Q21. Your team's flags on the radar** (2026-12-24): yes, they flash red and
+  orange. Built.
+- **Q20. Target bounty on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
+  "Target bounty on the radar".
+- **Q19. Flaggers on the radar** (2026-12-24): yes. Built; `docs/DESIGN.md`,
+  "Flaggers on the radar".
+- **Q17. Bounty for kills** and **Q18. wins and losses** (2026-12-24): yes, both
+  as in Continuum. Built; `docs/DESIGN.md`, "Kill points".
+- **Kill points** (2026-12-24): yes, as in Continuum, alone and in LAN games.
+  Built; `docs/DESIGN.md`, "Kill points".
+- **Q16. Lag limits online** (2026-12-23): yes, move a player with too much
+  lag to spectator as the original does. Put off again on
+  2026-12-24: see L19.
 
 Move finished items here: number, date, answer. These looked open in old
 notes but were already settled when this list was made; don't ask again:

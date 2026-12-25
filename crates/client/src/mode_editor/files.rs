@@ -116,7 +116,7 @@ fn read_text(p: &Path) -> String {
 
 /// Names Windows keeps for devices (CON, NUL, COM1...): a file can't have
 /// them, whatever its extension.
-fn windows_device(name: &str) -> bool {
+pub fn windows_device(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     matches!(n.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((n.starts_with("COM") || n.starts_with("LPT"))
@@ -128,6 +128,7 @@ fn windows_device(name: &str) -> bool {
 /// Whether `name` can be a mode's name and file name, with the reason if
 /// not.
 pub fn valid_name(name: &str) -> Result<(), String> {
+    let name = crate::ship_editor::sets::without_host(name);
     let ok = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
     if name.trim().is_empty() {
         Err("Type a name for the mode.".into())

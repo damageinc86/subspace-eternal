@@ -1,6 +1,8 @@
-# Subspace Reborn — Design Document
+# Subspace Eternal — Design Document
 
-Working title: **Subspace Reborn**. A ground-up re-programming of the classic
+Name: **Subspace Eternal** (owner, 2026-12-24: the name for everything in this
+repository, the program `subspace-eternal.exe` included; "Subspace Reborn" was
+the working title). A ground-up re-programming of the classic
 SubSpace / Continuum, with original physics kept identical, modern networking,
 and zero-knowledge setup for players who want to host their own zone.
 
@@ -311,9 +313,11 @@ bombs). Bombs come from greens, as in SVS. `InitialBounty` is 0 for all.
   (same exit for a while) is not used yet (SVS: 0).
 - **Weapons on the radar** (zubspace): bombs and thors only if the ship's
   `SeeBombLevel` is set and the bomb's level is at least that (SVS: no
-  ship), mines only with `SeeMines` (SVS: Lancaster), orange; decoys always,
-  as ships (own team yellow, enemy blue); your portal light blue. Bullets,
-  shrapnel and repels never show.
+  ship), mines only with `SeeMines` (SVS: Lancaster); decoys always. Bullets,
+  shrapnel and repels never show. Since 2026-12-24 (owner), as nullspace and
+  zero: bombs and mines flash grey (`colors.bm2` row 35); any bomb, mine or thor
+  going off leaves a red flash for 1.25 s (row 37); your portal is a white pixel
+  going round a square one and a half times a second.
 - **Death prizes:** when a ship dies the server picks a prize (ASSS
   `game.c`: `Prize:TeamkillPrize` for a teamkill if
   `Prize:UseTeamkillPrize`, otherwise a weighted random prize from
@@ -439,7 +443,7 @@ applied that needs checking before bombs are built.
   speeds, wrapped numbers) were legacy workarounds.
 - **No more "off switches" by strange values.** In the old ecosystem zones
   turned features off with tricks (a zero, negative or wrapped value). In
-  Subspace Reborn the game-mode editor (Milestone 6) has explicit
+  Subspace Eternal the game-mode editor (Milestone 6) has explicit
   parameters, e.g. "bombs allowed" yes/no, and the game itself enforces
   them on ships and behaviour. Legacy files are still read faithfully, but
   new features are never designed around those tricks.
@@ -619,7 +623,9 @@ Mockups in `docs/mockups/` (made by the owner in Photoshop):
   Above it, right-aligned: clock and map square ("3:36pm  G7", A-T across,
   1-20 down). Colours from the references (walls grey, doors light grey,
   safe zone green, enemy goal blue, own goal teal). Chat stops at the
-  radar. MapZoomFactor fixed at SVS's 10 until zone settings load.
+  radar. **MapZoomFactor stays SVS's 10 in every zone**
+  (owner, 2026-12-24), with the player's Radar zoom on top; a zone's own value is
+  ignored on purpose.
 - **Fonts**: menu labels in *Squarish Sans CT* (OFL Bank Gothic revival,
   owner approved after a side-by-side comparison); text in the CP437 8x16
   PC font. See `assets/fonts/README.md`.
@@ -736,10 +742,47 @@ Until the server milestone, the local `World` plays the server's part
   game starts after the win; `FlagResetDelay` resets an unwon game.
 - **Look:** `flag.bm2`, blue row for others' or nobody's flags, yellow row
   for your team's; your team's flags on the radar; "FLAGS n" on the HUD.
-- **Not done yet:** kill points (so `FlaggerKillMultiplier` has no effect
-  yet), turf mode (`FlagMode` 2), and showing other flaggers on the radar
-  (`FlaggerOnRadar`); these need other players, so they come with the
-  server.
+- **Flaggers on the radar** (owner, 2026-12-24; nullspace and zero `Radar.cpp`):
+  with `Flag:FlaggerOnRadar` on, an enemy with flags is red (`colors.bm2` row 31).
+  Teammates keep their yellow. Whatever the setting, a ship with flags has a 3 x 3
+  dot instead of 2 x 2, your own too. An enemy's decoy looks like his ship.
+  Turret riders have no dot of their own; an unstealthed rider gives a stealthed
+  carrier away.
+- **Your team's decoys on the radar** (owner, 2026-12-24; nullspace
+  `Radar::RenderDecoy`), your own too, are brown (row 36); an enemy's looks like
+  his ship.
+- **Your team's flags on the radar** (owner, 2026-12-24; nullspace `Game.cpp`)
+  flash between red and orange (row 26, one round of the sheet in 1.28 s).
+- **Target bounty on the radar** (owner, 2026-12-24; nullspace `Radar.cpp`): an
+  enemy whose bounty is at least your `?target` (20 when the game starts) is a
+  lighter blue (row 33). Red for flags goes first; teammates never change.
+
+## Kill points (owner, 2026-12-24)
+
+Killing somebody scores points in every zone, alone and in LAN games, as ASSS's
+`points_kill.c` counts them (`sim::settings::KillPoints`):
+
+- The points are the bounty of the ship killed, or `Kill:FixedKillReward` when
+  that isn't -1. Teammates give nothing unless `Misc:TeamKillPoints` is on;
+  your own death never does.
+- With at least `Kill:FlagMinimumBounty` bounty, also `PointsPerKilledFlag` for
+  each flag the dead player carried, `PointsPerCarriedFlag` for each the killer
+  carries, and `PointsPerTeamFlag` for each his team has. They are counted
+  before the flags change hands: ASSS's code asks for the points first, though
+  its help text says otherwise. All three are 0 when missing.
+- ASSS's sum leaves out `KillPointsPerFlag`, `KillPointsMinimumBounty`,
+  `BountyRewardPercent`, `NoRewardKillDelay` and `Flag:FlaggerKillMultiplier`, so
+  those still do nothing.
+- **Bounty:** the killer's bounty grows by `Kill:BountyIncreaseForKill` (6 in SVS
+  and Trench Wars) when the ship killed had any bounty. As both of
+  plushmonkey's clients have it, a teammate counts too.
+- **Wins and losses:** every kill is a win for the killer and a loss for the one
+  killed, teammates too (ASSS `basicstats.c`). `?scorereset` clears them.
+- **R and Ave** in the full score table (nullspace `StatBox.cpp`), from kill points
+  only: R = (points + (wins - losses) x 10) x 10 / (wins + 100), at least 0; Ave =
+  points / wins.
+- In a LAN game the host counts points, wins and losses; each computer raises its
+  own ship's bounty. Sniper 1996 keeps its own points and bounty rule (+5).
 
 ## Radar: blinking square around your dot (owner, 2026-12-01; v0.0.24)
 
@@ -2605,3 +2648,232 @@ firing; and edge cases should be thought of. The team behaviour stays.
 - **Start area:** none of these but X-radar within 70 tiles of (512, 512). The
   owner calls it an antiwarp area; his map file has no region saying so, so
   the game itself does not enforce it (question open).
+
+## LAN play (owner, 2026-12-23)
+
+Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
+2026-12-23; branch `LAN-functionality-test`). Decided so far:
+
+- **Each computer decides for its own ship, as in Continuum** (choice A). The
+  host relays and runs flags, greens, doors, bricks, modes, scores and bots.
+  In the code: `sim::remote::Role` (`Alone`, `Member`, `Host`).
+- **The host sends the greens themselves**, not seeds as SubSpace does: seeds
+  give everybody the same greens only while all count the same players and
+  ticks. **The host judges who touched a flag** from the ships it sees. Two
+  players who take one green at the same moment both get it, as in Continuum.
+- **The host runs the beacon's bots from his own Zone Admin** (owner,
+  2026-12-24), and with `?bot`: everything but Arena settings, while all keep
+  playing. Only the host: he who joins his own beacon from Local VS. His game holds
+  a copy of the beacon's line-up and sends it back when he changed it
+  (`lan::orders`); the beacon keeps what each bot is doing. Bots come and go without
+  a chat line, as when playing alone. Saving them with the zone isn't possible in a
+  beacon yet; Save as set is.
+- Mines, bricks and deaths can't get lost on the way; other shots can, as in
+  Continuum.
+- **Joining gives an exact copy** of the folders and files the host built the
+  zone from, usable in every editor. A player's own different file is never
+  touched: **keep both**, the host's beside it with the host's name.
+- **Modern encryption**, not Continuum's; the snrrrub papers serve as facts.
+- **End goal:** player-run servers, a directory server, and login through an
+  off-the-shelf OAuth server and library: the game passes a token valid for a
+  few minutes when entering a server. This takes the place of the player's own
+  key as identity ("Stats: no central billing server").
+- Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
+  [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
+  through Local VS.
+- A beacon runs the crate **as it was made**, whether or not it is on Local
+  Zones or was ever used. **Every arena keeps running** until the beacon is
+  shut down, also when empty.
+- **Too much lag moves a player to spectator**, as in the original.
+
+### The player's own zones over LAN (2026-12-24)
+
+Follows the approved design (`docs/superpowers/specs/2026-12-23-lan-play-design.md`).
+
+- **Any crate can be deployed**: those in Storage Depot are listed first, then the
+  built-in zones. Every arena of it runs all the time, each on a thread of its own.
+- **Joining downloads the zone**: the crate, and for each arena its pack, settings,
+  map, mode, picture pack and extended pictures, at the same places as on the host's
+  computer. Files the player has already aren't sent. The crate waits in Storage
+  Depot. The chat says how many files came and which went beside one of his own.
+- **Keep both**: a folder (`conf\pub (Dave)`), or for crates and modes the file. An
+  arena pack gets the name too, inside and out, because the game tells packs apart
+  by name; so do modes. Whatever named the renamed thing names the new one.
+  Arenas keep their names for `?go`. A host's file with the name of something built
+  in (an own `svs.conf`, say) goes beside too, or it would change the player's own
+  SVS zone.
+- `lan-downloads\` remembers what each download wrote. Only a file that is still
+  exactly as a download from *the same host* wrote it is ever replaced.
+- **Everybody plays the host's own bytes**, never the placed copies.
+- **Packs say where they came from below the game folder** (`conf/pub/pub.conf`).
+  They used to hold the whole Windows path. Older ones are still read.
+- **`?go`, the Arenas list and region arena warps** work in a beacon; the list
+  counts who is where, bots included. A name is used once in a whole zone.
+- **Base Duel**: the host's computer runs the match; clock, score, pictures and
+  stats are told. When it warps somebody, he counts as there at once, and his older
+  positions no longer count (`Position::warps`). Otherwise the round would end the
+  moment it starts, with everybody seemingly still in the middle. Each computer
+  reports damage taken for the stats.
+- **Limits**: 64 MB a file, 256 MB and 2,000 files a zone. Only a zone's own folders
+  and kinds of file are taken. `.bmp` is allowed in picture packs beside `.png`.
+- **A beacon's settings are locked in** (owner, 2026-12-24): the host makes them in
+  his crate, and only the bot sets are used live. No `?set`, Arena settings or
+  saving bots in a beacon.
+- Put off by the owner: moving laggy players to spectator (L19 in the leftovers).
+
+Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` in
+`client`; `server::door` (files, the way in), `server::Beacon` (threads).
+
+### Lasting scores in LAN games (2026-12-24)
+
+Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. All four
+steps are built. **Decided by the owner (2026-12-24):** no security chip, no online time
+stamps, no key locked to a Windows account (Linux and Mac releases will come), no moving
+seal key. Yes to games comparing notes, and to a copy of the record on every player's
+computer: for LAN games only, never online.
+
+- **Points, wins and losses come back** when a player returns, for each arena, until
+  the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
+  leaves and when the beacon ends.
+- **[Reset scores]** beside each deployed beacon, and in Storage Depot, "Reset zone
+  scores" for zones that aren't running. It asks first; everybody inside is told.
+- **Players are known by a secret key** made the first time (`player.key`), proved on
+  each connection. The same key twice in a zone: the second plays without a record.
+- **Zones and arenas are known by a hidden number** (`number =` in the crate and the
+  pack), given when built, or when an older crate is first deployed. An arena built
+  anew goes on by its name. Editing a zone changes nothing for returning players.
+- **Kept in the Windows user's folder**, `%APPDATA%\Subspace Eternal`: key, player
+  name, the server's certificate, and `scores\`. What was in `lan\` beside the game
+  is copied there once. So a new version in a new folder goes on with all of it.
+  `SSR_DATA_DIR` (developer option) names another place.
+- LAN history stays in LAN games (owner): nothing of this goes online.
+
+- **Records** (step 2): for each person and arena, this season and all time. Kills on
+  bots count apart from kills on people (owner). Also deaths, best streak, damage,
+  shots, hits and kills by weapon, time and kills by ship, flags, games won and lost,
+  whom he beat most. Bots have no record. [Reset scores] begins a new season; all time
+  goes on.
+- **Matches**: a Base Duel match, a turf round, a flag game; in other zones a visit,
+  from the first person in to the last one out. Bots stand in its table, marked (b).
+  Without a person nothing is kept; nor are visits and unfinished flag games under a
+  minute without a kill. A match still open when the host's game is killed is lost,
+  the numbers up to the last save are not.
+- **Windows**: in a beacon, the "Records" button or `?records`; in the hangar, Data
+  Terminal, "Pilot records", for the zones hosted on this computer. Other players are
+  told names, never keys.
+- The number of hits and the damage come from the computer of the one who was hit.
+- **`?stats [forever|game|reset]`** (owner, 2026-12-24: yes, as in ASSS, `stats.c`):
+  the host's computer lists your stats in the chat; sent to a player as a private
+  message (`/?stats`, `:name:?stats`), his. `reset` is the default. The names, their
+  order and what counts are ASSS's (`statcodes.c`, `basicstats.c`): a suicide is also a
+  kill and a team kill; times are in seconds. Two lines are ours: kills on bots and
+  deaths by bots stand apart. Only numbers above nothing are listed.
+  `game` begins anew when a flag game, turf round or Base Duel match ends, and isn't
+  kept when the beacon ends. A player's own `?scorereset` begins `reset` anew, as in
+  ASSS, but leaves his season in the Records window. Bots, who have no record, are
+  counted for as long as they are in. Alone, `?stats` says where stats are kept.
+
+- **Signed by everybody** (step 3, 2026-12-24):
+  - Each arena has a **chain** (`scores\<zone>.<n>.chain`): entries that each carry the
+    fingerprint of the one before. All totals are added up from it when the book is
+    opened; the `.scores` file only says who is who. Entries that were altered are
+    marked and don't count.
+  - A **page** of what everybody did is written **every ten seconds** while people fight
+    (owner, 2026-12-25; he first asked for every tick, and took ten seconds as the
+    compromise), and at once when a match begins or ends, when somebody comes in or goes,
+    and at the end; every minute when nothing much happens. Each kill has its own line in
+    it, with its time.
+  - **Who leaves** says so first: his last page is written, he signs it, it goes to the
+    disk with the beacon's signature, and his copy has it, before the connection closes
+    (0.4 s at most). Only when a computer or the network fails can the last ten seconds be
+    missing.
+  - **Every player's game compares each page**
+    with what it saw itself (deaths, flags, rounds, results, scores, time) and with what
+    only it knows (its own deaths and damage). If it agrees it signs; if not it says so
+    in the chat. Shots and hits given are the host's word.
+  - **Marks** of matches, in the column "Signed": all, some, "-" (nobody but the host),
+    ALTERED. The host's own signature counts for nothing.
+  - **Witnesses:** `seen\` holds, for each arena one was in, the newest fingerprint and
+    what was found wrong; no names, no numbers. On joining, the host must show that the
+    record goes on from there; three seconds later the game checks the whole record and
+    every signature by itself. **[Check]** does it again and shows what came of it; in
+    the hangar it checks all arenas of the zone.
+  - A match cut off by a crash is kept as "broken off".
+  - A signature is on the newest page and says since which page the player's game has
+    agreed with all. They are written after a match, when somebody leaves, at the end and
+    every minute.
+  - "All" needs a signature under every page of the match, the one with the result
+    included, from everybody there but the host. Matches from before there were
+    signatures are "-", whatever their file says.
+  - One pilot's page says how many of his kills somebody besides the host confirmed.
+  - A player whose connection broke takes his own place again after 7 s of silence.
+  - The first time, the old `.scores` file is kept as `.scores-before`.
+  - Others learn a player's name, a label and a signing key made for that one chain:
+    never his own key, nor anything to know him by elsewhere.
+  - A game that is killed loses at most the last ten seconds.
+Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
+`follow_reset`, `write_records`), `client/src/lan/recorder.rs`,
+`client/src/records_window.rs`, `arena_builder::manage::give_numbers`, `server::chain`, `client/src/lan/witness.rs`.
+
+- **Recounted, compared and copied** (step 4, 2026-12-25):
+  - A page lists **what happened to people one by one**: who killed whom and with what,
+    flags, tiles. Every game adds the page up again from that, and compares it kill by
+    kill with what it saw. A match in the Records window tells its story. A page that
+    doesn't add up doesn't count. Pages of older records have no such list.
+  - Deaths that come faster than ships come back (a changed game) are refused by the
+    beacon, so nobody can spoil a record with them.
+  - **Impossible numbers** are marked **ODD** (that is no sign that anybody altered them): more time than passed, more kills by weapon
+    or ship than kills, a streak longer than all kills, dying faster than ships come back.
+  - **Notes.** The beacon has a key of its own for each chain (`<zone>.<n>.key`, named in
+    the chain) and signs how far its record goes, only for what is safely on the disk
+    (a power cut must not make a liar of an honest host). Players' games keep the newest
+    such note of each arena (`seen\notes.txt`, 500 at most) and pass them on to everybody
+    in any beacon they are in. A beacon whose record goes less far, or differs, is found
+    out also by one who never was there. Notes hold fingerprints only, no names. (Still,
+    somebody who collected them could tell that two players were in the same beacon.)
+  - **Copies.** Each player's game keeps the whole record of the arenas it was in
+    (`copies\`, 500 MB at most, the oldest go first). [Check] names the matches the host's
+    record lacks. If a copy has more matches than the host would lose, his game offers it
+    to him: a line in his chat, and **[Put back records]** under "Currently deployed LAN
+    beacons" (owner, 2026-12-25: a host who lost his files can restore them from a player
+    he trusts). After his Yes it is sent, checked (chain, signatures, and the beacon's own
+    signature under it) and used **the next time he deploys the zone**; what was there is
+    kept beside it (`.before-<time>`). The record itself says that a copy was put back,
+    and everybody who remembers the other one is told so once, instead of an accusation.
+    It counts how often that was done (`era`): what somebody knew before then is excused,
+    what he learned since is not. If the host's record has more in it by then, it stays.
+  - Without the beacon's old key (lost with the folder) nobody can prove that a copy is
+    real; he is told so and asked whether he trusts the player.
+  - Copies of the same zone hosted by somebody else are never offered. If only the host's
+    name is the same (he has a new computer), the player is asked: `?givecopy`.
+  - **Everybody can look at his copies** (owner, 2026-12-25): Data Terminal, "Pilot
+    records", lists them below the zones hosted here ("your copy from Dave"), with every
+    pilot, match and arena up to when he left. In the beacon itself the Records window
+    shows the living record of every pilot to everybody, by arena or all together, anew
+    every second.
+  - Limits: a match nobody else was in, everybody working together, or a changed game
+    program feeding false events while playing.
+  - **Details only while playing, results afterwards** (owner, 2026-12-25). An entry of
+    **totals** says what the pages since the last one come to: written when somebody
+    leaves, after each match, at the end, and when somebody comes (once a minute at most).
+    Every player's game counts it again from the pages and signs it. When the beacon has
+    closed (after a crash: when the zone is deployed again) the pages it stands for go from
+    the host's file; when a player leaves, from his copy. What stays: everybody's totals,
+    **every match's final table** (owner), who signed, and an 8-byte print of each entry
+    left out, so that whoever remembers one still finds it. The kill-by-kill story of a
+    match is shown until then only.
+  - The chain holds without the pages: totals name the fingerprint of the entry before
+    their first page. Pages in which something was altered are never left out.
+  - Nothing is left out if the file would then say anything else: every match, mark and
+    confirmed kill is compared first. So pages that somebody signed whose signature under
+    the totals is missing (his computer was cut off) stay, and so does what was signed
+    in builds before there were totals.
+  - Only a signature right under the totals confirms them; one under a later page doesn't.
+  - Totals nobody but the host signed count as confirmed by nobody, whatever was signed
+    before. If a player's game was cut off, it still has its own details, and next time
+    compares them with the host's totals and matches.
+  - Size, measured (`an_ordinary_hour`: five people, ten kills a minute, a match every
+    eight minutes): some 300 KB an hour while playing, 42 KB left of it: some 15 MB a year at
+    an hour a day.
+Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`, `server/src/chain/sum.rs`.
+Protocol 11.

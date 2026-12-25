@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPack {
     pub name: String,
+    /// The arena's hidden number, by which its scores are known whatever it
+    /// is called (owner, 2026-12-24); empty: it has none yet.
+    pub number: String,
     /// The settings file's name in the pack ("pub.conf") and its text.
     pub settings_name: String,
     pub settings: String,
@@ -58,6 +61,9 @@ fn files(p: &ArenaPack) -> Vec<(String, Vec<u8>)> {
         "; An arena made by the arena builder.\nname = {}\nsettings = {}\nmap = {}\nmode = {}\n",
         p.name, p.settings_name, p.map_name, p.mode_name
     );
+    if !p.number.is_empty() {
+        txt += &format!("number = {}\n", p.number);
+    }
     if let Some((g, _)) = &p.graphics {
         txt += &format!("graphics = {g}\n");
     }
@@ -161,6 +167,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ArenaPack, String> {
     Ok(ArenaPack {
         assignments,
         name: value("name").unwrap_or_default(),
+        number: value("number").unwrap_or_default(),
         settings_name,
         settings: text(settings),
         map_name,
@@ -271,6 +278,7 @@ pub fn check_packs(f: &mut PackFolder) {
 #[cfg(test)]
 pub fn sample_bytes(name: &str) -> Vec<u8> {
     let p = ArenaPack {
+        number: String::new(),
         assignments: None,
         name: name.into(),
         settings_name: "svs.conf".into(),
@@ -304,6 +312,7 @@ mod tests {
         pics.insert("pack.txt".to_owned(), b"; pictures\n".to_vec());
         pics.insert("0w.png".to_owned(), vec![1, 2, 3]);
         ArenaPack {
+            number: String::new(),
             assignments: None,
             name: name.into(),
             settings_name: "pub.conf".into(),

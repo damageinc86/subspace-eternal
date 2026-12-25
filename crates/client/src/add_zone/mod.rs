@@ -524,6 +524,13 @@ impl AddZone {
             ));
         }
         let bytes = crate::zonecrate::write_zone(self.name.trim(), &self.arenas());
+        // Changed, it is still the same zone: scores are known by its number.
+        let old = (self.existing.iter())
+            .find(|e| own && e.file.to_lowercase() == file.to_lowercase())
+            .and_then(|e| std::fs::read(&e.path).ok())
+            .and_then(|b| crate::zonecrate::number_of(&b));
+        let number = old.unwrap_or_else(crate::zonecrate::new_number);
+        let bytes = crate::zonecrate::with_number(&bytes, &number)?;
         let fail = |e: std::io::Error| format!("Couldn't save {file}.crate: {e}");
         std::fs::create_dir_all(&dir).map_err(fail)?;
         // Changing a loaded zone writes over its own file (any case).
@@ -1256,7 +1263,11 @@ mod tests {
 
     #[test]
     fn a_zone_file_loads_for_editing() {
-        let mut z = AddZone::crate_builder(&with_existing("load"));
+        let d = with_existing("load");
+        let path = d.join("crates/Old one.crate");
+        let numbered = crate::zonecrate::with_number(&std::fs::read(&path).unwrap(), "abc");
+        std::fs::write(&path, numbered.unwrap()).unwrap();
+        let mut z = AddZone::crate_builder(&d);
         z.click(Hit::Existing(0));
         assert!(z.name.is_empty() && z.main.is_none());
         assert_eq!(z.columns()[0][1][0].colour, TextColour::Yellow);
@@ -1290,6 +1301,8 @@ mod tests {
         let bytes = std::fs::read(z.base.join("crates/Old one.crate")).unwrap();
         let c = crate::zonecrate::read_zone(&bytes).unwrap();
         assert_eq!(c.arenas.len(), 3);
+        // Still the same zone to its players' scores.
+        assert_eq!(crate::zonecrate::number_of(&bytes).as_deref(), Some("abc"));
         // Another file's name is still refused.
         z.prompt = Some("text".into());
         assert!(z.export(false).is_err());

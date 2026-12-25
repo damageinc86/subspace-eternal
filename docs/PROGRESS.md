@@ -1699,3 +1699,271 @@ functionality, in a new chat.
 - Nothing in the game itself changed.
 
 Next: a brainstorm with him about LAN play.
+
+## 2026-12-23 — LAN play: brainstorm and design
+
+Branch `LAN-functionality-test` (owner's name). He chose fights the Continuum
+way and "keep both" for downloads, and wants joining to rebuild the host's
+folders 1:1. Read for it: the snrrrub papers, ASSS (`game.c`, `arenaman.c`,
+`net.c`), nullspace's `PlayerManager` and `Connection`. Nothing in the game
+changed yet.
+
+Next: his approval of
+`docs/superpowers/specs/2026-12-23-lan-play-design.md`, then the plan for
+stage 1. Open: leftovers Q16.
+
+## 2026-12-24 — LAN play stage 1: two ships
+
+The owner approved the design, with changes: a beacon runs a crate as it was
+made, every arena keeps running, too much lag means spectator. Built after
+`docs/superpowers/plans/2026-12-23-lan-stage1-two-ships.md`:
+
+- `crates/net`: messages, QUIC connections (`quinn`), discovery (UDP 7649),
+  clock reading, and a network in memory for tests.
+- `crates/server`: `Room` (the zone, ticked by hand) and `Beacon` (one on its
+  own thread, first free UDP port from 7650).
+- `sim::remote`: ships flown on another computer. `tests/unchanged.rs` pins a
+  two-minute fight recorded before the change: playing alone is the same.
+- `client/src/lan`: beacons, Local VS., the session, dialogs. `Game::lan` is a
+  bare arena: no greens, doors open, no flags, mode or bots.
+- Hangar: Deployment has "Deploy LAN beacon" and "Currently deployed LAN
+  beacons [#]"; `Panel::List` is a scrolling list for these and Local VS.
+
+Measured in the tests: the other ship is at most 2 pixels off without delay
+and 20 with 150 ms each way, 5 % loss and jitter; exact when coasting. Two
+copies of the game on one computer saw each other.
+
+Developer options: `SSR_LAN_NAME`, `SSR_LAN_DEPLOY=svs`,
+`SSR_LAN_JOIN=127.0.0.1:7650`, `SSR_LAN_SPOT=x,y`, and `SSR_LAN=station|deploy|
+beacons|shutdown|local|name|address|firewall|quit|note` (a window).
+
+A fresh reviewer checked the branch; everything he found is fixed, except that
+a dead ship isn't hidden on the others' screens yet: nobody can die in this
+stage, stage 2 must do it. Not tested: anything on real Windows networks.
+
+Next: the owner's test on two computers (`docs/LAN-TEST-GUIDE.md`), then the
+plan for stage 2 (fighting).
+
+## 2026-12-24 — First test on two computers
+
+The owner's two Windows computers found each other and saw each other fly.
+One join was refused with "The beacon answered something this game can't
+read.": positions (datagrams) can overtake the welcome (a stream), about one
+join in ten while somebody flies inside. The joiner now passes over them
+(`Lan::poll_joining`; two tests, one joining a busy beacon 100 times). Rule for
+later stages: **a datagram may arrive before any reliable message sent earlier.**
+
+Next: the rest of the owner's test list, then the plan for stage 2.
+
+Renamed (owner, 2026-12-24): the programs are `subspace-eternal`,
+`subspace-eternal-server` and `subspace-eternal-directory`, and the window says
+"Subspace Eternal". Older entries keep the old names.
+
+## 2026-12-24 — LAN play stage 2: the whole game in the built-in zones
+
+The owner's two-computer test of stage 1 worked. He asked for everything next:
+"full gameplay". Built after
+`docs/superpowers/plans/2026-12-24-lan-stage2-full-play.md` (the design's
+stage 2, and stage 4's flags, modes and bots, for SVS and Trench Wars):
+
+- `sim`: `World::role` says who decides; `World::sent` holds what the others
+  must hear; `remote.rs` plays what came from them. Alone nothing changed
+  (`tests/unchanged.rs`).
+- `net`: protocol 2, with shots, deaths, greens, doors, bricks, riding, flags,
+  points, warps and rounds.
+- `server::Arena`: the room asks it about the game. `lan::host::Host` is that
+  arena: a whole `Game` without a screen, on the beacon's thread. After each
+  tick it tells what differs from what everybody was told last, so nothing
+  can be forgotten, and a newcomer gets all of it.
+- `lan::wire` turns world into messages and back for both sides.
+- `modes::turf::View`: a round others can watch.
+
+The tests play whole games over the network in memory: a duel, flags, greens,
+bricks, doors, riding, and Trench rounds with sixteen bots, also with 80 ms
+each way and 5 % loss; `Lan::agree` compares every computer with the beacon.
+Two real copies of the game in one Trench beacon logged the same 82 kills in
+the same order.
+
+A fresh reviewer found four serious things, all fixed with tests: taking the
+same ship again told nobody (`Player::entries` counts now); one bad message
+could stop a beacon; after a stall old shots arrived in a heap; bricks could
+be missing on one computer. Greens and bricks now carry the server's time when
+they end, and what depends on the clock waits until it is read. The beacon
+weakens shots to what the ship can have. Put off: L16 in the leftovers.
+Asked about kill points.
+
+Next: the owner's test (`docs/LAN-TEST-GUIDE.md`), then stage 3 (own crates and
+the exact copy of the host's files).
+
+## 2026-12-24 — Kill points
+
+The owner said yes: killing somebody scores as in Continuum, alone and in LAN
+games. After ASSS's `points_kill.c`; details in `docs/DESIGN.md`, "Kill points".
+`tests/unchanged.rs` leaves points out of its fingerprint now; with that, its old
+number still holds, so nothing else changed. Asked: Q17 (bounty for kills) and
+Q18 (wins and losses).
+
+He said yes to both: the killer's bounty grows, and wins and losses count. The
+full score table's R and Ave were placeholders and follow the original now.
+Protocol 3. `tests/unchanged.rs` runs with the bounty growth off and still gives
+its old number.
+
+Then flaggers on the radar (yes too): red enemies and bigger dots, as nullspace
+and zero draw them. Asked: Q20 (target bounty).
+
+Then the target bounty (yes): `?target` now changes the radar, and starts at 20.
+
+Then your team's flags on the radar (yes): they flash red and orange.
+
+Then your team's decoys on the radar (yes): they are brown.
+
+Then the rest of the radar: bombs and mines flash grey, explosions leave a red
+flash, the portal is a circling white pixel (yes to all). The radar keeps SVS's
+zoom in every zone (his decision).
+
+The owner tested the LAN beacon on two computers: it "worked great"; both could be
+killed and the kill gave points. He couldn't deploy bot sets as the host: L17.
+
+## 2026-12-24 — The host's bots in a LAN beacon
+
+He said yes to building this before own crates. Zone Admin (without Arena settings)
+and `?bot` work for the host of a beacon: `lan/orders.rs`, protocol 4. Tested with a
+host who edits while the bots come in, renames, moves, calls back and deletes them,
+leaves and returns, also over a bad connection; a guest's orders are refused. In two
+real copies, ten bots came in on both screens (SVS takes six a team).
+
+Developer option: `SSR_LAN_JOIN` with `SSR_LAN_DEPLOY` joins as the host.
+
+Next: stage 3 (own crates and the exact copy of the host's files).
+
+## 2026-12-24 — LAN play, stage 3: the player's own zones
+
+After long tests on two computers ("working perfectly") the owner asked for this.
+Plan: `docs/superpowers/plans/2026-12-24-lan-stage3-own-crates.md`; what it does:
+`docs/DESIGN.md`, "The player's own zones over LAN". Protocol 5. This also finishes
+stage 4 (Base Duel, several arenas with `?go`, extended graphics).
+
+Tests compare the joiner's folders with the host's file by file, go through each row
+of the design's table, give the player something else under every single name, break
+off and damage downloads, and play a whole Base Duel match over a bad connection.
+Two real copies did the same with a zone of three arenas.
+
+A fresh reviewer found ten things, all fixed: closing the game while files were being
+placed, files with built-in names, picture sizes inside a crate, two host folders
+meeting in one place, dying just as a Base Duel round starts, and smaller ones.
+
+Next: the owner's test (`docs/LAN-TEST-GUIDE.md`). He settled L17 (not wanted) and put
+off the lag limits (L19), and asked for a proposal for lasting stats and records:
+proposed in the chat on 2026-12-24, nothing built or approved yet.
+
+## 2026-12-24 — Lasting LAN scores, step 1
+
+The owner approved the stats design. Built: player keys, hidden numbers for zones and
+arenas, the score book, scores that come back, [Reset scores]. Protocol 6. Tested over
+the real network code with a restart, a new game folder, an edited zone and a reset,
+and with two real copies that were ended abruptly.
+
+Next: the owner's test, then step 2 (the full records and their windows; kills on bots
+apart from kills on people).
+
+## 2026-12-24 — Lasting LAN stats, step 2: records and their windows
+
+"Proceed to next step." Built: full records for each person (kills on bots apart),
+matches, the Records window in a beacon and in the hangar. Protocol 7. Scores of the
+last build's books go on. Tested over a bad connection with a kill on a person, on a
+bot and by a bot, a flag game, a whole Base Duel match, a reset; and with two real
+copies of the game.
+
+## 2026-12-24 — `?stats` in LAN beacons
+
+He said yes (Q30). Built as ASSS answers it, with points, team deaths, flag drops, flag
+kills and the "game" period now counted too. Protocol 8, score books version 3 (older
+ones are read, and their points taken over). Tested over the network code and typed in
+two real copies, on a book from the last build. Not for local games: L20.
+
+Next: the owner's test, then step 3 (every player's game signs the matches), when he
+says so.
+
+## 2026-12-24 — Lasting LAN stats, step 3: signed by everybody
+
+"Proceed with step 3." Plan: `docs/superpowers/plans/2026-12-24-lan-stats-step3-signing.md`;
+what it does: `docs/DESIGN.md`, "Signed by everybody". Protocol 9, book version 4 (older
+ones are taken over into the first entry of each chain).
+
+Attacks tested: a changed number (also with all fingerprints made anew), an entry taken
+out, old copies put back, everything deleted, a match broken off or left out, false
+signatures and tables, a host whose game writes down more than happened. Against false
+alarms: `an_honest_host_is_never_accused`, 360 games of 20000 ticks with six bots, lag,
+people changing ship and team, leaving and coming back, resets (`SEEDS`, `FIRST`, `TICKS`
+set how much; a normal test run plays two). It found five such mistakes in our own check.
+
+A fresh reviewer attacked it and found twelve things, all fixed and most of them now
+tests: three ways to forge "confirmed by all" with a text editor, totals added between
+two visits, a host who never shows that the record goes on, players left out of a page,
+false accusations after a stall, a broken connection or a sleeping host, guests flooding
+the record, hostile numbers, and an upgrade cut off by a power cut. Put off: L21.
+
+Next: the owner's test, then step 4 (moving seal key, security chip, recount, impossible
+numbers), when he says so.
+
+## 2026-12-25 — Lasting LAN stats, step 4: recount, notes and copies
+
+He chose from Q31: compare notes and copies on friends' computers, yes ("we are just
+focusing on LAN game records"); no online time stamps, no Windows-bound key, no moving
+seal key. Linux and Mac releases are planned. Plan:
+`docs/superpowers/plans/2026-12-24-lan-stats-step4.md`; what it does: `docs/DESIGN.md`,
+"Recounted, compared and copied". Protocol 10. Records of the last build go on.
+
+Tested: a page that doesn't add up, impossible numbers, a lost scores folder put back
+from a friend's copy, an old copy of the files found out by somebody who only had a note
+from another beacon, forged and shortened copies refused, a copy from before a reset.
+Against false alarms: 120 games of 20000 ticks with the checks, copies and notes on. Two
+real copies of the game: a record of the last build went on, was deleted, offered, put
+back by clicking, and shown again.
+
+A fresh reviewer found some twenty things, most of them in putting a copy back: honest
+hosts accused afterwards, an older copy put over a newer record, a crash in between, a
+giver who could frame the host. All fixed but the ones named in the design.
+
+Then the owner decided (2026-12-25): everybody may look at his own copies; everybody in a
+beacon sees every player's history there, by arena; what happens is covered in every tick,
+not every minute; and a host who lost his files can restore them from a trusted player.
+Built: pages in the tick of the event, a signed goodbye when leaving, copies in "Pilot
+records", `?givecopy`.
+
+That was more than needed, he found; with ten seconds as the compromise ("10 seconds, fix
+the remaining problems") pages are written every ten seconds while people fight.
+
+A second reviewer found ten more things, all fixed: a player who dies without end could
+spoil a record for good, two saves at once, a damaged record that couldn't be repaired
+from a copy, a second loss that wasn't explained, deaths left out one by one, junk notes,
+seasons of other arenas, matches of two copies mixed up, and too much work on the game's
+own time. The long runs (also of 20 minutes each) found one more: a page written when a
+connection breaks, before the others had been told of a kill in the same tick, accused an
+honest host.
+
+Next: the owner's test. Then, when he says so, stage 5 of LAN play (bad connections,
+several beacons), or L23.
+
+## 2026-12-25 — LAN records shrink to their results
+
+The owner: details are fine while playing, but a player's copy should come down to the
+results when he leaves, and the host's record when the beacon closes; every match keeps
+its final table. Built as signed totals (`server/src/chain/sum.rs`); what it does:
+`docs/DESIGN.md`, "Details only while playing, results afterwards". Protocol 11. Records
+of the builds before go on; what others signed in them before there were totals keeps
+its details, because otherwise it would no longer count as confirmed.
+
+A review of the first version found ten faults, all put right and tested. The worst: totals
+a player's game had refused, or had not counted yet, could still end up confirmed; and
+shrinking could make confirmed matches unconfirmed. Now only a signature right under the
+totals confirms them, and a stretch of details goes only if the file without it reads
+exactly the same (matches, marks, confirmed kills); otherwise it stays.
+
+Tested: 40 busy games on a bad connection and longer ones, in two zones; two real copies.
+
+The owner tried it (2026-12-25): "that worked great". The branch goes into `main` by a
+pull request that he squashes and merges himself.
+
+Next, when he says so: the rest of stage 5 of LAN play (bad connections, several
+beacons), or something from the leftovers.

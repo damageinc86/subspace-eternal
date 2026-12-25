@@ -6,13 +6,15 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "subspace-reborn"
+name = "subspace-eternal"
 path = "src/main.rs"
 
 [dependencies]
 sim = { path = "../sim" }
 bots = { path = "../bots" }
 modes = { path = "../modes" }
+net = { path = "../net" }
+server = { path = "../server" }
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 miniz_oxide = "0.8"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }

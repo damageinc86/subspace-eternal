@@ -23,7 +23,8 @@ pub const CORNER_INSET: f32 = 6.0;
 /// Space kept free below the radar for the menu bar (as in the owner's
 /// mockup, where the radar sits above the button row).
 pub const MENU_BAR_SPACE: f32 = 30.0;
-/// `Radar:MapZoomFactor` (SVS uses 10; zone settings will set it later).
+/// `Radar:MapZoomFactor`: SVS's in every zone, whatever its settings say;
+/// the player's own Radar zoom works on top (owner, 2026-12-24).
 pub const MAP_ZOOM: u32 = 10;
 
 const BACKGROUND: [u8; 4] = [10, 25, 10, 255];
@@ -176,7 +177,7 @@ impl Radar {
 
     /// Draw the radar (full map while `full`), the ship's dot, and the clock
     /// and map square above it. `clock` is e.g. "3:31pm".
-    /// `marks` are extra dots in world pixels with their colour (greens).
+    /// `own_dot`: the size of the ship's own dot. `marks` are all other dots.
     /// `fade` (0.0-0.9, Settings > Video > Big radar fade) makes the big
     /// radar see-through.
     #[allow(clippy::too_many_arguments)]
@@ -188,7 +189,8 @@ impl Radar {
         fade: f32,
         labels: &Font,
         clock: &str,
-        marks: &[((i64, i64), Color)],
+        own_dot: f32,
+        marks: &[crate::combat::Mark],
     ) {
         let (bx, by) = (
             crate::view::ui_w() - CORNER_INSET,
@@ -242,14 +244,15 @@ impl Radar {
             1.0,
             GRAY,
         );
-        // Marks (greens): 2 x 2 dots, as the reference.
-        for &((px, py), colour) in marks {
+        // Marks: mostly 2 x 2 dots, 3 x 3 for ships with flags, as the
+        // reference.
+        for &((px, py), colour, size) in marks {
             let p = place(px, py);
             if inside(p) {
-                draw_rectangle(p.0.floor() - 1.0, p.1.floor() - 1.0, 2.0, 2.0, colour);
+                draw_rectangle(p.0.floor() - 1.0, p.1.floor() - 1.0, size, size, colour);
             }
         }
-        // Our ship: a 2 x 2 dot, inside a blinking neon-green square
+        // Our ship: a 2 x 2 dot (3 x 3 with flags), inside a blinking neon-green square
         // outline (owner, 2026-12-01).
         let (dx, dy) = (dot.0.floor(), dot.1.floor());
         let a = you_blink_alpha((get_time() * 1000.0) as u64);
@@ -261,7 +264,7 @@ impl Radar {
             draw_rectangle(dx - 4.0, dy - 3.0, 1.0, 6.0, c);
             draw_rectangle(dx + 3.0, dy - 3.0, 1.0, 6.0, c);
         }
-        draw_rectangle(dx - 1.0, dy - 1.0, 2.0, 2.0, YELLOW);
+        draw_rectangle(dx - 1.0, dy - 1.0, own_dot, own_dot, YELLOW);
         // Clock and map square, right-aligned above the radar.
         let label = format!("{clock}  {}", map_square(ship_px.0, ship_px.1));
         let x = crate::view::ui_w() - 5.0 - label.len() as f32 * BitmapFont::W;

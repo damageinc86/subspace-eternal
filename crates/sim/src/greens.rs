@@ -44,6 +44,8 @@ pub struct Green {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Greens {
     pub list: Vec<Green>,
+    /// Where the greens picked up in the last tick were (`px`, `py`).
+    pub picked: Vec<(i64, i64)>,
     /// No greens until a seed is set.
     pub seed: Option<i32>,
     counter: u32,
@@ -76,6 +78,7 @@ impl Greens {
         player_count: u32,
     ) -> Vec<(u16, i32)> {
         let mut taken = Vec::new();
+        self.picked.clear();
         for c in collectors {
             let r = c.radius * UNITS_PER_PIXEL;
             for g in &mut self.list {
@@ -87,6 +90,7 @@ impl Greens {
                 let hit = c.x + r > gx0 && c.x - r < gx1 && c.y + r > gy0 && c.y - r < gy1;
                 if hit {
                     taken.push((c.id, g.prize_id));
+                    self.picked.push((g.px, g.py));
                     g.remaining_ticks = 0;
                 }
             }

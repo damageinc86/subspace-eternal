@@ -143,6 +143,13 @@ impl World {
         if self.flags_off {
             return;
         }
+        if self.role == crate::remote::Role::Member {
+            // The host runs the flag game; the drop timer is only shown.
+            for p in &mut self.players {
+                p.ship.flag_timer = p.ship.flag_timer.saturating_sub(1);
+            }
+            return;
+        }
         self.periodic_reward();
         if fs.flag_mode == 2 {
             self.turf_tick();
@@ -301,6 +308,18 @@ impl World {
         }
     }
 
+    /// Flags team `team` owns on the map or carries (ASSS
+    /// `CountFreqFlags`).
+    pub(crate) fn flags_of_team(&self, team: u16) -> usize {
+        let his = |f: &&FlagState| match **f {
+            FlagState::OnMap { owner, .. } => owner == Some(team),
+            FlagState::Carried { player } => {
+                (self.players.get(player as usize)).is_some_and(|p| p.frequency == team)
+            }
+        };
+        self.flag_game.flags.iter().filter(his).count()
+    }
+
     /// `[Periodic]` rewards (ASSS `periodic.c` / `points_periodic.c`).
     fn periodic_reward(&mut self) {
         let a = self.arena;
@@ -321,17 +340,7 @@ impl World {
         teams.sort_unstable();
         teams.dedup();
         for team in teams {
-            let owned = self
-                .flag_game
-                .flags
-                .iter()
-                .filter(|f| match **f {
-                    FlagState::OnMap { owner, .. } => owner == Some(team),
-                    FlagState::Carried { player } => {
-                        self.players[player as usize].frequency == team
-                    }
-                })
-                .count() as i64;
+            let owned = self.flags_of_team(team) as i64;
             let per = a.reward_points as i64;
             let points = if per > 0 {
                 owned * per
@@ -390,6 +399,9 @@ impl World {
     /// Player `i` drops every flag he carries near himself, owned by his
     /// team or nobody.
     pub(crate) fn drop_flags(&mut self, i: usize, owned: bool) {
+        if self.role == crate::remote::Role::Member {
+            return;
+        }
         let fs = self.arena.flags;
         let p = &self.players[i];
         let (px, py) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);

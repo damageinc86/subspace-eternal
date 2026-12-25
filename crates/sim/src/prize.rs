@@ -2,7 +2,7 @@
 //!
 //! Rules and messages from plushmonkey's nullspace (C++, MIT licence,
 //! `ShipController.cpp` `ApplyPrize`/`GeneratePrize`; see
-//! `THIRD_PARTY_NOTICES.md`), written for Subspace Reborn on 2026-11-28 and
+//! `THIRD_PARTY_NOTICES.md`), written for Subspace Eternal on 2026-11-28 and
 //! cross-checked against nullspace-rs `prize.rs` (no licence: read for the
 //! rules only). Ours: integer-only, deterministic seeds, the caller shows
 //! the messages.

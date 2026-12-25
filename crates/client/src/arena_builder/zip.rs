@@ -2,6 +2,11 @@
 //! files as they are; the reader also takes deflated entries (as Windows'
 //! "Compressed (zipped) folder" makes them).
 
+/// Most a zip may hold: bytes when unpacked, and files (one from another
+/// computer could else fill the memory).
+pub const MOST_BYTES: usize = 256 << 20;
+pub const MOST_FILES: usize = 2000;
+
 /// The standard CRC-32 (as zip files use).
 pub fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
@@ -106,10 +111,18 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         .ok_or(NOT_ZIP)?;
     let count = u16_at(bytes, end + 10)? as usize;
     let mut at = u32_at(bytes, end + 16)? as usize;
+    if count > MOST_FILES {
+        return Err("The file holds too many files.".into());
+    }
+    let mut all = 0;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if u32_at(bytes, at)? != 0x0201_4b50 {
             return Err(NOT_ZIP.into());
+        }
+        all += u32_at(bytes, at + 24)? as usize;
+        if all > MOST_BYTES {
+            return Err("The file is too large when unpacked.".into());
         }
         let method = u16_at(bytes, at + 10)?;
         let crc = u32_at(bytes, at + 16)?;
@@ -134,7 +147,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             .ok_or("The file is cut short.")?;
         let data = match method {
             0 => body.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, size.max(1) * 2 + 1024)
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, size.max(1))
                 .map_err(|_| format!("{name} can't be unpacked."))?,
             _ => return Err(format!("{name} is packed in a way this game can't read.")),
         };

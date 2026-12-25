@@ -29,6 +29,19 @@ pub enum View {
     Hidden,
 }
 
+/// Continuum's rating R and average Ave (nullspace `StatBox.cpp`): from
+/// points for kills only.
+fn rating(p: &RosterPlayer) -> (i64, f32) {
+    let (wins, losses) = (i64::from(p.wins), i64::from(p.losses));
+    let r = (p.kill_points + (wins - losses) * 10) * 10 / (wins + 100);
+    let average = if wins > 0 {
+        p.kill_points as f32 / wins as f32
+    } else {
+        0.0
+    };
+    (r.max(0), average)
+}
+
 /// What the roster knows about a player.
 #[derive(Clone, Debug, Default)]
 pub struct RosterPlayer {
@@ -38,6 +51,8 @@ pub struct RosterPlayer {
     pub squad: String,
     pub freq: u16,
     pub points: i64,
+    /// The part of them from kills.
+    pub kill_points: i64,
     pub wins: u32,
     pub losses: u32,
     pub flags: u32,
@@ -383,7 +398,7 @@ pub fn lines(view: View, players: &[RosterPlayer], my_freq: u16) -> Vec<Line> {
             .into_iter()
             .map(|i| {
                 let p = &players[i];
-                let games = (p.wins + p.losses).max(1) as f32;
+                let (rating, average) = rating(p);
                 row(
                     i,
                     format!(
@@ -392,8 +407,8 @@ pub fn lines(view: View, players: &[RosterPlayer], my_freq: u16) -> Vec<Line> {
                         cut(&p.squad, SQUAD_LEN),
                         p.wins,
                         p.losses,
-                        0,
-                        p.points as f32 / games
+                        rating,
+                        average
                     ),
                 )
             })
@@ -442,6 +457,22 @@ mod tests {
             points,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn rating_and_average_come_from_kills() {
+        let of = |kill_points, wins, losses| {
+            rating(&RosterPlayer {
+                points: 9999,
+                kill_points,
+                wins,
+                losses,
+                ..Default::default()
+            })
+        };
+        assert_eq!(of(0, 0, 0), (0, 0.0));
+        assert_eq!(of(300, 20, 5), (37, 15.0)); // (300 + 150) * 10 / 120
+        assert_eq!(of(0, 0, 30), (0, 0.0), "never below 0");
     }
 
     #[test]

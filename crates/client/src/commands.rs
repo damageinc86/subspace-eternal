@@ -78,6 +78,16 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?score", Offline, "the score of a soccer game"),
     ("?team", Offline, "the teammates of the ticked player"),
     ("?scorereset", Offline, "resets your score"),
+    (
+        "?records",
+        Offline,
+        "in a LAN beacon: everybody's records in this zone",
+    ),
+    (
+        "?stats",
+        Offline,
+        "in a LAN beacon: your stats, or a player's by private message; forever, game or reset",
+    ),
     ("?arena", Offline, "lists the Local Zones"),
     (
         "?go",
@@ -248,7 +258,7 @@ impl Place {
 }
 
 /// Choices made with commands this session.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Session {
     pub kill_messages: bool,
     pub away: Option<String>,
@@ -256,8 +266,25 @@ pub struct Session {
     pub leave: Place,
     pub no_pub_chat: bool,
     pub obscene: bool,
+    /// Enemies with this bounty or more stand out on the radar.
     pub target: u32,
     pub log: Option<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            kill_messages: false,
+            away: None,
+            enter: Place::default(),
+            leave: Place::default(),
+            no_pub_chat: false,
+            obscene: false,
+            // As nullspace.
+            target: 20,
+            log: None,
+        }
+    }
 }
 
 /// What the caller must do after a command.
@@ -274,11 +301,16 @@ pub enum Effect {
     SaveMap(String),
     /// Start (`Some`) or stop logging; `true` = include earlier messages.
     Log(Option<String>, bool),
+    /// Open the records window.
+    Records,
     ListZones,
     GoZone(String),
     SaveMacros,
     LoadMacros,
 }
+
+/// The answer to `?stats` in a local game.
+pub const NO_STATS: &str = "Stats are kept in LAN beacons (Local VS.).";
 
 fn say(chat: &mut Chat, text: &str) {
     chat.add(ChatKind::Arena, "", text);
@@ -286,6 +318,21 @@ fn say(chat: &mut Chat, text: &str) {
 
 fn number(line: &str) -> Option<u32> {
     arg(line).and_then(|a| a.trim().parse().ok())
+}
+
+/// In a LAN game, the answer to a command that works differently there:
+/// `?lag` tells real numbers, and what would change the arena on this
+/// computer only is off; the beacon's host has `?bot`. None: as in a
+/// local game.
+pub fn in_lan(line: &str, lag: &str, host: bool) -> Option<String> {
+    let w = word(line);
+    match (w.as_str(), kind(line)) {
+        ("?ping" | "?lag" | "?packetloss", _) => Some(lag.to_owned()),
+        ("?bot", _) if host => None,
+        ("?bot", _) => Some("Only the host of this beacon can use ?bot.".into()),
+        (_, Some(Admin | Test)) => Some(format!("{w} isn't available in LAN games yet.")),
+        _ => None,
+    }
 }
 
 /// Carry out command `line`. `admin`: the player may use Zone Admin
@@ -459,9 +506,12 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         "?team" => say(chat, "Tick a player in the roster (F2) to see their team."),
         "?scorereset" => {
             let p = game.player_mut();
-            p.points = 0;
+            p.set_score(Default::default());
             say(chat, "Your score is reset.");
         }
+        "?stats" => say(chat, NO_STATS),
+        "?records" if game.lan => return Effect::Records,
+        "?records" => say(chat, "Records are kept in LAN beacons (Local VS.)."),
         "?arena" => return Effect::ListZones,
         // `?go` alone goes back to the main arena (owner, 2026-12-09).
         "?go" => return Effect::GoZone(arg(line).unwrap_or("").to_owned()),
@@ -744,5 +794,18 @@ mod tests {
             run("?sound=4", &mut g, &mut c, &mut s, false),
             Effect::SoundVolume(4)
         );
+    }
+
+    #[test]
+    fn lan_games_show_real_lag_and_keep_the_arena() {
+        assert_eq!(in_lan("?lag", "PING 3", false).as_deref(), Some("PING 3"));
+        assert_eq!(in_lan("?bot add", "", true), None);
+        let no = in_lan("?bot add", "", false).unwrap();
+        assert!(no.contains("Only the host"));
+        for c in ["?set Bomb:BombSpeed:9", "?prize 5"] {
+            let a = in_lan(c, "", true).unwrap();
+            assert!(a.contains("isn't available in LAN games yet."), "{a}");
+        }
+        assert_eq!(in_lan("?lines=5", "", false), None);
     }
 }

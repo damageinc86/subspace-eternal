@@ -84,6 +84,51 @@ impl Runner {
         self.turf.holder()
     }
 
+    /// A turf round for computers that only watch it ([`turf::View`]).
+    pub fn view(&self) -> Option<turf::View> {
+        self.turf.view()
+    }
+
+    pub fn show(&mut self, v: &turf::View) {
+        self.turf.show(v);
+    }
+
+    pub fn watch(&mut self) {
+        match &mut self.duel {
+            Some(d) => d.watch(),
+            None => self.turf.watch(),
+        }
+    }
+
+    /// Base Duel's match for computers that only watch it.
+    pub fn duel_shown(&self) -> Option<crate::duel::Show> {
+        self.duel.as_ref().map(Duel::shown)
+    }
+
+    pub fn missed_warp(&mut self, id: u16) {
+        if let Some(d) = &mut self.duel {
+            d.missed_warp(id);
+        }
+    }
+
+    pub fn show_duel(&mut self, s: &crate::duel::Show) {
+        if let Some(d) = &mut self.duel {
+            d.show(s);
+        }
+    }
+
+    /// The same for its stats: `which` 0: last match, 1: this match,
+    /// 2: last round.
+    pub fn show_stats(&mut self, which: u8, table: Option<crate::stats::Table>) {
+        if let Some(r) = &mut self.stats {
+            match which {
+                0 => r.last_match = table,
+                1 => r.this_match = table,
+                _ => r.last_round = table,
+            }
+        }
+    }
+
     /// One line for `?time` and the screen.
     pub fn status(&self) -> String {
         match &self.duel {

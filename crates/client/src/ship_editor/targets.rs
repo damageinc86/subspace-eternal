@@ -493,12 +493,14 @@ mod tests {
             bomb: false,
             amount: 37,
             by: 0,
+            weapon: sim::weapon::Class::Bullet,
         });
         g.events.push(Event::Damaged {
             player: g.me,
             bomb: false,
             amount: 5,
             by: 0,
+            weapon: sim::weapon::Class::Bullet,
         });
         t.after_frame(&mut g);
         assert_eq!(t.numbers.len(), 1);

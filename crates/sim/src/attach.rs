@@ -92,8 +92,13 @@ impl World {
 
     /// Detach player `id` from its carrier, if attached.
     pub(crate) fn detach(&mut self, id: u16) {
+        let member = self.role == crate::remote::Role::Member;
         let p = &mut self.players[id as usize];
         if p.attached_to.take().is_some() {
+            if member && p.remote.is_some() {
+                self.sent
+                    .push(crate::remote::Sent::DropRider { player: id });
+            }
             self.events.push(Event::Detached { player: id });
         }
     }

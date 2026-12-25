@@ -2,7 +2,7 @@
 //! bursts and thors.
 //!
 //! Rules from plushmonkey's nullspace (C++, MIT licence, `WeaponManager.cpp`;
-//! see `THIRD_PARTY_NOTICES.md`), written for Subspace Reborn on 2026-11-28
+//! see `THIRD_PARTY_NOTICES.md`), written for Subspace Eternal on 2026-11-28
 //! in the original integer units and cross-checked against nullspace-rs
 //! (`weapon.rs`, `simulation/weapon_simulation.rs`; no licence: read for the
 //! rules only). Ours: integer-only (the references rotate multifire
@@ -118,6 +118,41 @@ pub enum WeaponKind {
         level: u8,
         bouncing: bool,
     },
+}
+
+/// What a weapon is called in the records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Bullet,
+    Bomb,
+    Mine,
+    Thor,
+    Burst,
+    Shrapnel,
+}
+
+impl Class {
+    pub const ALL: [Class; 6] = [
+        Class::Bullet,
+        Class::Bomb,
+        Class::Mine,
+        Class::Thor,
+        Class::Burst,
+        Class::Shrapnel,
+    ];
+
+    /// `None`: it hurts nobody.
+    pub fn of(kind: &WeaponKind) -> Option<Class> {
+        Some(match kind {
+            WeaponKind::Bullet(_) | WeaponKind::BouncingBullet(_) => Class::Bullet,
+            WeaponKind::Bomb(b) | WeaponKind::ProximityBomb(b) if b.mine => Class::Mine,
+            WeaponKind::Bomb(_) | WeaponKind::ProximityBomb(_) => Class::Bomb,
+            WeaponKind::Thor(_) => Class::Thor,
+            WeaponKind::Burst { .. } => Class::Burst,
+            WeaponKind::Shrapnel { .. } => Class::Shrapnel,
+            WeaponKind::Repel | WeaponKind::Decoy { .. } => return None,
+        })
+    }
 }
 
 impl WeaponKind {

@@ -41,6 +41,14 @@ pub struct Join {
     mode_workspace: Option<crate::mode_builder::Workspace>,
     /// Which arena of a zone of several arenas (0: the main arena).
     arena_index: usize,
+    /// Into a LAN beacon; true until it has let us in.
+    lan: Option<bool>,
+    /// Said instead of our own line (a LAN zone's download).
+    pub line: Option<String>,
+    /// To another arena of the zone we're in.
+    arena_change: bool,
+    /// Time for the stars, which never wait.
+    sky: u32,
 }
 
 impl Join {
@@ -58,7 +66,29 @@ impl Join {
             arena: None,
             arena_index: 0,
             mode_workspace: None,
+            lan: None,
+            line: None,
+            arena_change: false,
+            sky: 0,
         }
+    }
+
+    /// Joining a LAN beacon: "Connecting to server" until it lets us in.
+    pub fn lan(ship: ShipKind) -> Self {
+        Self {
+            lan: Some(true),
+            ..Self::local(ship, 0)
+        }
+    }
+
+    pub fn is_lan(&self) -> bool {
+        self.lan.is_some()
+    }
+
+    /// The beacon let us in (what there was to download is here).
+    pub fn connected(&mut self) {
+        self.lan = Some(false);
+        self.tick = CONNECTING + DOWNLOADING;
     }
 
     /// Going to a workspace that starts with our ship on an empty map.
@@ -77,8 +107,14 @@ impl Join {
     pub fn local_arena(ship: ShipKind, zone: usize, arena: usize) -> Self {
         Self {
             arena_index: arena,
+            arena_change: true,
             ..Self::local(ship, zone)
         }
+    }
+
+    /// The arena to go to, when it is another one of the zone we're in.
+    pub fn other_arena(&self) -> Option<usize> {
+        self.arena_change.then_some(self.arena_index)
     }
 
     /// Which arena of the zone this joins.
@@ -150,6 +186,10 @@ impl Join {
             }
         }
         self.tick += ticks;
+        self.sky += ticks;
+        if self.lan == Some(true) {
+            self.tick = self.tick.min(CONNECTING - 1);
+        }
         self.tick >= CONNECTING + DOWNLOADING + ENTERING
     }
 
@@ -160,6 +200,9 @@ impl Join {
 
     /// The line of text under the ship.
     pub fn text(&self) -> Option<String> {
+        if self.line.is_some() {
+            return self.line.clone();
+        }
         let t = self.tick;
         Some(if t < CONNECTING {
             "Connecting to server".to_owned()
@@ -190,7 +233,7 @@ impl Join {
             let speed = 1.0 + (hash % 7) as f32 * 0.9;
             let x = (hash % 10_007) as f32 / 10_007.0 * w;
             let y0 = ((hash >> 8) % 10_007) as f32 / 10_007.0 * h;
-            let y = (y0 + speed * self.tick as f32 * 1.6) % (h + 40.0) - 20.0;
+            let y = (y0 + speed * self.sky as f32 * 1.6) % (h + 40.0) - 20.0;
             let b = 0.35 + (hash % 5) as f32 * 0.12;
             let trail = 6.0 + speed * 2.4;
             for k in 0..trail as u32 {
@@ -353,5 +396,16 @@ mod tests {
         assert!(!j.update(0));
         assert!(!j.update(199));
         assert!(j.update(1));
+    }
+
+    #[test]
+    fn a_lan_beacon_is_waited_for() {
+        let mut j = Join::lan(ShipKind::Warbird);
+        assert!(!j.update(5000));
+        assert_eq!(j.text().as_deref(), Some("Connecting to server"));
+        j.connected();
+        assert_eq!(j.text().as_deref(), Some("Entering arena"));
+        assert!(!j.update(1));
+        assert!(j.update(ENTERING));
     }
 }

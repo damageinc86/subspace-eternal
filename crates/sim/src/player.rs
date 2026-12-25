@@ -54,8 +54,13 @@ pub struct Player {
     pub notice_cooldown: u32,
     /// Ticks until this player may touch flags (`EnterGameFlaggingDelay`).
     pub flagging_delay: u32,
-    /// Points (score): flag game wins so far.
+    /// Points (score): kills, flag games and rewards.
     pub points: i64,
+    /// The part of `points` that came from kills.
+    pub kill_points: i64,
+    /// Kills made, and deaths.
+    pub wins: u32,
+    pub losses: u32,
     /// Left the arena: the slot keeps its id (so no other player's id
     /// changes) but the player takes no part in the game until the slot is
     /// reused by [`crate::world::World::add_player`].
@@ -67,6 +72,21 @@ pub struct Player {
     /// Consecutive safe-zone ticks, local Sniper rules only.
     pub sniper_safe_ticks: u32,
     pub sniper_safe_expired: bool,
+    /// Flown on another computer (LAN play), and the rest of his slide to
+    /// where he really is (`crate::remote`). None: flown here.
+    pub remote: Option<crate::remote::Slide>,
+    /// Counts new ships taken (also of the same kind) and team changes, so
+    /// that other computers notice every one.
+    pub entries: u8,
+}
+
+/// What a score reset sets back to nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Score {
+    pub points: i64,
+    pub kill_points: i64,
+    pub wins: u32,
+    pub losses: u32,
 }
 
 impl Player {
@@ -88,12 +108,31 @@ impl Player {
             notice_cooldown: 0,
             flagging_delay: 0,
             points: 0,
+            kill_points: 0,
+            wins: 0,
+            losses: 0,
             left: false,
             attached_to: None,
             spectating: false,
             sniper_safe_ticks: 0,
             sniper_safe_expired: false,
+            remote: None,
+            entries: 0,
         }
+    }
+
+    pub fn score(&self) -> Score {
+        Score {
+            points: self.points,
+            kill_points: self.kill_points,
+            wins: self.wins,
+            losses: self.losses,
+        }
+    }
+
+    pub fn set_score(&mut self, s: Score) {
+        (self.points, self.kill_points) = (s.points, s.kill_points);
+        (self.wins, self.losses) = (s.wins, s.losses);
     }
 
     /// Whether the ship is dead (exploding or waiting to come back).
@@ -104,6 +143,7 @@ impl Player {
     /// Change ship: the new ship appears at a start position on the next
     /// tick, with its starting values.
     pub fn change_ship(&mut self, kind: ShipKind) {
+        self.entries = self.entries.wrapping_add(1);
         self.kind = kind;
         self.in_game = false;
         self.enter_delay = 0;
@@ -176,6 +216,11 @@ impl Player {
         }
         if self.in_game {
             self.ship.integrate(settings, arena, map);
+            if let Some(slide) = &mut self.remote {
+                let (x, y) = slide.step();
+                self.ship.x += x;
+                self.ship.y += y;
+            }
         }
     }
 
@@ -192,7 +237,7 @@ impl Player {
         tick: u32,
         player_count: u32,
     ) -> bool {
-        if self.left {
+        if self.left || self.remote.is_some() {
             return false;
         }
         let delay = arena.enter_delay;

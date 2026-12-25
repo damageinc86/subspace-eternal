@@ -27,7 +27,7 @@ taken from other projects keep their own notices (see
 ## Trying it
 
 Download the zip for your computer from **Releases**, unzip it, and run
-`subspace-reborn`. Continuum's keys: arrows fly, Shift afterburner, Ctrl
+`subspace-eternal`. Continuum's keys: arrows fly, Shift afterburner, Ctrl
 guns, Tab bombs, Shift+Tab mines, Shift+Ctrl repel, Delete multifire,
 Shift+Delete burst, Home stealth, Shift+Home cloak, End X-radar, Shift+End
 antiwarp, Insert warp, Shift+Insert portal, F3 rocket, F4 brick, F5 decoy,
@@ -54,7 +54,7 @@ Continuum (with `tiles.bm2` and `ships.bm2`) next to the program.
 ## For developers
 
     cargo test      # run the physics tests
-    cargo run --bin subspace-reborn
+    cargo run --bin subspace-eternal
 
 The Windows download appears under **Releases** when a release is
 published on GitHub (Mac and Linux downloads are paused for now).

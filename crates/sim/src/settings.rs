@@ -440,6 +440,11 @@ pub struct ArenaSettings {
     pub reward_min_players: i32,
     pub reward_points: i32,
     pub reward_include_safe: bool,
+    /// Points for a kill.
+    pub kill_points: KillPoints,
+    /// `Kill:BountyIncreaseForKill`: what a kill adds to the killer's
+    /// bounty.
+    pub bounty_increase_for_kill: i16,
     /// `Team:SpectatorFrequency` (ASSS `arenaman.c`, 0-9999, default
     /// 8025): spectators' frequency.
     pub spectator_frequency: u16,
@@ -543,6 +548,45 @@ impl ArenaFlags {
             c if c <= 0 => 0,
             1 => u16::MAX,
             c => (c - 1) as u16,
+        }
+    }
+}
+
+/// Points for a kill, given by the server (ASSS `scoring/points_kill.c`,
+/// with its defaults). ASSS leaves the older `KillPointsPerFlag`,
+/// `KillPointsMinimumBounty`, `BountyRewardPercent`, `NoRewardKillDelay` and
+/// `FlaggerKillMultiplier` out of the sum, and so do we.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillPoints {
+    /// `Kill:FixedKillReward`; -1: the bounty of the ship killed.
+    pub fixed: i64,
+    /// `Kill:FlagMinimumBounty`: the bounty the killer needs for the points
+    /// for flags.
+    pub flag_min_bounty: i64,
+    /// `Kill:PointsPerKilledFlag`: for each flag the dead player carried.
+    pub per_killed_flag: i64,
+    /// `Kill:PointsPerCarriedFlag`: for each flag the killer carries.
+    pub per_carried_flag: i64,
+    /// `Kill:PointsPerTeamFlag`: for each flag the killer's team has.
+    pub per_team_flag: i64,
+    /// `Misc:TeamKillPoints`: teammates count too.
+    pub team_kills: bool,
+}
+
+impl KillPoints {
+    fn from_cfg(cfg: &Cfg) -> Self {
+        // An `int` on the server.
+        let n = |section, key, default: i64| {
+            let v = cfg.number(section, key).unwrap_or(default);
+            v.clamp(i32::MIN.into(), i32::MAX.into())
+        };
+        Self {
+            fixed: n("Kill", "FixedKillReward", -1),
+            flag_min_bounty: n("Kill", "FlagMinimumBounty", 0),
+            per_killed_flag: n("Kill", "PointsPerKilledFlag", 0),
+            per_carried_flag: n("Kill", "PointsPerCarriedFlag", 0),
+            per_team_flag: n("Kill", "PointsPerTeamFlag", 0),
+            team_kills: n("Misc", "TeamKillPoints", 0) != 0,
         }
     }
 }
@@ -790,6 +834,8 @@ impl ArenaSettings {
             reward_min_players: cfg.number("Periodic", "RewardMinimumPlayers").unwrap_or(0) as i32,
             reward_points: cfg.number("Periodic", "RewardPoints").unwrap_or(100) as i32,
             reward_include_safe: cfg.number("Periodic", "IncludeSafeZones").unwrap_or(0) != 0,
+            kill_points: KillPoints::from_cfg(cfg),
+            bounty_increase_for_kill: cfg.i16("Kill", "BountyIncreaseForKill"),
             spectator_frequency: cfg
                 .number("Team", "SpectatorFrequency")
                 .filter(|f| (0..=9999).contains(f))

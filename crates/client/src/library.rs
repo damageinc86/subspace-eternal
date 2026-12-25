@@ -227,7 +227,8 @@ fn read_pack_folder(dir: &Path) -> Result<PackFiles, String> {
     let mut files = BTreeMap::new();
     for name in pack.pictures() {
         // A missing picture is skipped when drawing (with a notice then).
-        if let Ok(b) = std::fs::read(dir.join(name)) {
+        let inside = !name.contains(['/', '\\', ':']) && name != "..";
+        if let Some(b) = inside.then(|| std::fs::read(dir.join(name)).ok()).flatten() {
             files.insert(name.to_owned(), b);
         }
     }
@@ -300,6 +301,11 @@ impl Library {
         );
         l.packs.insert("trench".into(), builtin_trench_pack());
         l
+    }
+
+    /// The crates that come with the game.
+    pub fn builtin_crates() -> [&'static str; 3] {
+        ["svs", "trench", "sniper-1996"]
     }
 
     /// Built-ins plus the files next to the program (messages for files
@@ -419,6 +425,60 @@ impl Library {
             }
         }
         (l, msgs)
+    }
+
+    /// The library files among a LAN zone's `files` (below the game folder)
+    /// take the place of built-in ones, as the host's own do for him.
+    /// Messages for what can't be read.
+    pub fn add_files(&mut self, files: &[server::SharedFile]) -> Vec<String> {
+        let mut msgs = Vec::new();
+        let mut folders: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
+        for f in files {
+            let parts: Vec<&str> = f.path.split('/').collect();
+            let last = parts[parts.len() - 1];
+            let name = last.rsplit_once('.').map_or(last, |n| n.0).to_lowercase();
+            let bytes = || f.data.to_vec();
+            let text = || String::from_utf8_lossy(&f.data).into_owned();
+            match parts[..] {
+                ["library", "maps", _] => {
+                    self.maps.insert(name, bytes());
+                }
+                ["library", "ships", _] => {
+                    self.ships.insert(name, text());
+                }
+                ["library", "modes", _] => {
+                    self.modes.insert(name, text());
+                }
+                ["library", "packs", _] => match crate::lvz::import(&f.data) {
+                    Ok(i) => {
+                        let files = i.files.into_iter().collect();
+                        self.packs.insert(
+                            name,
+                            PackFiles {
+                                pack: i.pack,
+                                files,
+                            },
+                        );
+                    }
+                    Err(e) => msgs.push(format!("{}: {e}", f.path)),
+                },
+                ["library", "packs", folder, file] => {
+                    let folder = folders.entry(folder.to_lowercase()).or_default();
+                    folder.insert(file.to_owned(), bytes());
+                }
+                _ => {}
+            }
+        }
+        for (name, mut files) in folders {
+            let txt = files.remove("pack.txt").unwrap_or_default();
+            match modes::pack::parse_pack(&String::from_utf8_lossy(&txt)) {
+                Ok(pack) => {
+                    self.packs.insert(name, PackFiles { pack, files });
+                }
+                Err(e) => msgs.push(format!("picture pack {name}: pack.txt {e}")),
+            }
+        }
+        msgs
     }
 
     /// A picture pack by name.

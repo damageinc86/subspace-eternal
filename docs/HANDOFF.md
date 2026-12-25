@@ -1,5 +1,13 @@
 # Hand-off: LAN play
 
+> **Update 2026-12-24.** The brainstorm is done; stages 1 to 4 are
+> built: also the player's own zones. Lag limits are put off (L19); lasting
+> stats: all 4 steps are built. Stage 5 is what remains (bad
+> connections). Read
+> `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved; its
+> "order of building" is the road map) and the end of `docs/PROGRESS.md`
+> before the rest of this file, whose LAN questions are answered there.
+
 Written 2026-12-23, after the owner squash-merged the Warzone Flagging bots
 (**#25**, d432603) and their match tester (**#26**, f358936). This is the
 current hand-off. The other `HANDOFF-*.md` files describe older projects.
@@ -205,7 +213,7 @@ ever mentioned as a possibility, not asked for.
   Windows and Linux.
 - Version **0.0.1**. The test download is
   `subspace-eternal-v0.0.1-windows-x86_64`; the program inside is
-  `subspace-reborn.exe`.
+  `subspace-eternal.exe`.
 - **Paused, all merged:**
   - Warzone Flagging bots: `docs/WARZONE-BOTS.md` ("When we come back to
     these bots" says where to start), measured with
@@ -219,8 +227,8 @@ ever mentioned as a possibility, not asked for.
 
 ## Building, checking and delivering
 
-- **A branch for LAN:** start from `main` and call it **`lan-play`**. That
-  name is already in both `if:` lines of `.github/workflows/ci.yml`; test
+- **The branch for LAN** is **`LAN-functionality-test`** (owner's name for it,
+  2026-12-23). It is in both `if:` lines of `.github/workflows/ci.yml`; test
   zips are made only for `main` and the branches named there. Any other name
   must be added to both lines first, or he gets no download.
 - **Delivering a test build:** push, wait for CI (about ten minutes), then
@@ -256,7 +264,7 @@ ever mentioned as a possibility, not asked for.
 ## Checking screens yourself
 
 Build with `cargo build -p client`, then run
-`xvfb-run -a ./subspace-reborn` in `target/debug` with
+`xvfb-run -a ./subspace-eternal` in `target/debug` with
 `SSR_SCREENSHOT=/path.png,<frames>` and developer options:
 
 - `SSR_SHIP=1`, `SSR_ZONE=n`, `SSR_MENU=arenas`, `SSR_HANGAR_BAR=1`

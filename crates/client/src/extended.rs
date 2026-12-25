@@ -53,8 +53,13 @@ pub fn pictures_from_disk(
     let mut pictures = BTreeMap::new();
     let mut warnings = Vec::new();
     for (slot, name) in mode.graphics_for(map_key) {
-        let path = base.join(ROOT).join(&name);
-        match std::fs::read(&path) {
+        // Mode files may come from other computers: only pictures of this
+        // folder.
+        let read = match crate::lan::files::check_path(&format!("{ROOT}/{name}")) {
+            Ok(()) => std::fs::read(base.join(ROOT).join(&name)).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        match read {
             Ok(bytes) => {
                 pictures.insert(name, bytes);
             }
@@ -227,6 +232,31 @@ pub fn fill_from_disk(base: &Path, start: &mut Start) {
 mod tests {
     use super::*;
 
+    /// A mode from another computer can't fetch what lies elsewhere here.
+    #[test]
+    fn only_pictures_of_the_folder_are_read() {
+        let d = std::env::temp_dir().join(format!("ssr-extended-out-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("lan")).unwrap();
+        std::fs::create_dir_all(d.join(ROOT).join("a")).unwrap();
+        std::fs::write(d.join("lan/server.png"), b"secret").unwrap();
+        let slot = GraphicSlot::MatchVictory;
+        for bad in [
+            "../lan/server.png",
+            "a/../../lan/server.png",
+            "/etc/hosts.png",
+        ] {
+            let mut mode = modes::Mode::none();
+            mode.extended = vec![modes::ExtendedGraphic {
+                slot,
+                map: Some("m".into()),
+                picture: bad.into(),
+            }];
+            let (got, warnings) = pictures_from_disk(&d, &mode, "m");
+            assert!(got.is_empty() && warnings.len() == 1, "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn each_plan_has_its_own_id() {
         let a = ExtendedPlan::none();
@@ -239,6 +269,7 @@ mod tests {
 
     fn start(mode_text: &str, assignments: Option<Vec<(GraphicSlot, String)>>) -> Start {
         Start {
+            number: String::new(),
             mode_name: "m.mode".into(),
             mode_text: mode_text.into(),
             settings_name: "s.conf".into(),

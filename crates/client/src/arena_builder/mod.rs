@@ -24,6 +24,8 @@ pub(crate) const SAVE_PACK_QUESTION: &str = "Saving new changes to an existing a
 /// and the map (copies), and the pack when one was opened.
 #[derive(Clone, Debug)]
 pub struct Start {
+    /// The arena's hidden number (`pack::ArenaPack::number`).
+    pub number: String,
     /// File names as they go into the pack ("vie-turf.mode", "pub.conf",
     /// "jav.lvl") and their contents.
     pub mode_name: String,
@@ -95,6 +97,7 @@ pub fn start_from_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Start, Stri
         None => None,
     };
     Ok(Start {
+        number: p.number,
         mode_name: p.mode_name,
         mode_text: p.mode,
         settings_name: p.settings_name,
@@ -230,6 +233,7 @@ impl ArenaBuilder {
     fn to_pack(&self, name: &str) -> pack::ArenaPack {
         let graphics = crate::extended::graphics_of(&self.mode, &self.start);
         pack::ArenaPack {
+            number: self.start.number.clone(),
             name: name.to_owned(),
             settings_name: self.start.settings_name.clone(),
             settings: self.panel.doc.text(),
@@ -296,6 +300,10 @@ impl ArenaBuilder {
             None => pack::path_for(&self.base, name),
         };
         self.fits()?;
+        // Saved under another name it is another arena.
+        if self.start.number.is_empty() || self.pack.as_ref() != Some(&path) {
+            self.start.number = crate::zonecrate::new_number();
+        }
         let actual_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
         let p = self.to_pack(actual_name);
         if overwrite && path.is_file() {
@@ -351,7 +359,7 @@ impl ArenaBuilder {
         let old_from = self.start.from[0].clone();
         self.start.settings_name = new_settings;
         self.panel.name = name.to_owned();
-        self.start.from[0] = target.display().to_string();
+        self.start.from[0] = told_as(&target, &self.base);
         let old_mode_text = self.start.mode_text.clone();
         let restore = |b: &mut Self| {
             b.start.settings_name = old_name.clone();
@@ -697,7 +705,20 @@ impl Host for ArenaBuilder {
 fn settings_file_of(from: &str, base: &Path) -> Option<PathBuf> {
     let p = PathBuf::from(from);
     let p = if p.is_absolute() { p } else { base.join(p) };
-    p.is_file().then_some(p)
+    // An older pack tells the whole path, of a game that was moved since or
+    // of another computer: then the part below the game folder counts.
+    let here = || base.join(crate::lan::files::below_game_folder(from));
+    [p, here()].into_iter().find(|p| p.is_file())
+}
+
+/// `file` as a pack names where it came from: below the program folder
+/// `base`, so that it holds wherever the game is (and nobody who gets the
+/// pack learns where that was).
+pub fn told_as(file: &Path, base: &Path) -> String {
+    match file.strip_prefix(base) {
+        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Err(_) => file.display().to_string(),
+    }
 }
 
 /// The same file: the same folder on disk (however the path is spelled,
@@ -756,6 +777,7 @@ mod tests {
 
     fn svs_start() -> Start {
         Start {
+            number: String::new(),
             assignments: None,
             mode_name: "vie-flags.mode".into(),
             mode_text: include_str!("../../../../assets/modes/vie-flags.mode").into(),
@@ -1019,6 +1041,7 @@ mod tests {
         let text = modes::baseduel::mode_text("BD fork", &rules);
         crate::mode_editor::files::create(&d, &text, "BD fork").unwrap();
         let start = Start {
+            number: String::new(),
             assignments: None,
             mode_name: "BD fork.mode".into(),
             mode_text: text,
@@ -1315,6 +1338,7 @@ mod tests {
         start.map = bdeg;
         let bytes = |s: &Start| {
             let p = pack::ArenaPack {
+                number: String::new(),
                 assignments: None,
                 name: "bd".into(),
                 settings_name: s.settings_name.clone(),

@@ -38,6 +38,20 @@ enum State {
 /// tiles, and whether a round is on.
 pub type BotView = (Option<u32>, Option<[(i64, i64); 2]>, bool);
 
+/// A match as others may see it, for computers that only watch it (LAN).
+/// The clock goes on by itself there ([`Duel::watch`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Show {
+    /// 0: waiting for `.startbd`, 1: first countdown, 2: next countdown,
+    /// 3: a round is on, 4: its result shows.
+    pub phase: u8,
+    pub score: [u32; 2],
+    /// The base being played (index into the rules' bases).
+    pub base: Option<u16>,
+    /// Ticks the round has run, or are left of the wait.
+    pub ticks: u32,
+}
+
 /// A Base Duel match in progress, or waiting for `.startbd`.
 #[derive(Clone, Debug)]
 pub struct Duel {
@@ -68,6 +82,45 @@ impl Duel {
             pads: None,
             pending: Vec::new(),
             round_ticks: 0,
+        }
+    }
+
+    pub fn shown(&self) -> Show {
+        let (phase, ticks) = match self.state {
+            State::Idle => (0, 0),
+            State::Countdown(t, GraphicSlot::MatchStartCountdown) => (1, t),
+            State::Countdown(t, _) => (2, t),
+            State::Playing => (3, self.round_ticks),
+            State::Between(t) => (4, t),
+        };
+        Show {
+            phase,
+            score: self.score,
+            base: self.base.map(|b| b as u16),
+            ticks,
+        }
+    }
+
+    /// Take over what the computer that runs the match shows.
+    pub fn show(&mut self, s: &Show) {
+        self.state = match s.phase {
+            1 => State::Countdown(s.ticks, GraphicSlot::MatchStartCountdown),
+            2 => State::Countdown(s.ticks, GraphicSlot::NextRoundCountdown),
+            3 => State::Playing,
+            4 => State::Between(s.ticks),
+            _ => State::Idle,
+        };
+        self.round_ticks = if s.phase == 3 { s.ticks } else { 0 };
+        self.score = s.score;
+        self.base = (s.base.map(usize::from)).filter(|b| *b < self.rules.bases.len());
+    }
+
+    /// One tick of only watching.
+    pub fn watch(&mut self) {
+        match &mut self.state {
+            State::Countdown(t, _) | State::Between(t) => *t = t.saturating_sub(1).max(1),
+            State::Playing => self.round_ticks = self.round_ticks.saturating_add(1),
+            State::Idle => {}
         }
     }
 
@@ -109,6 +162,14 @@ impl Duel {
                 seconds: FIRST_COUNTDOWN / 100,
             },
         ])
+    }
+
+    /// Player `id` died before he could obey the warp into the base: he goes
+    /// in when he is back, like those who were dead already.
+    pub fn missed_warp(&mut self, id: u16) {
+        if self.state == State::Playing && !self.pending.contains(&id) {
+            self.pending.push(id);
+        }
     }
 
     /// Run one tick.

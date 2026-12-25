@@ -3,7 +3,7 @@
 //!
 //! Firing and damage rules from plushmonkey's nullspace (C++, MIT licence,
 //! `ShipController.cpp`; see `THIRD_PARTY_NOTICES.md`), written for
-//! Subspace Reborn on 2026-11-28 and cross-checked against nullspace-rs
+//! Subspace Eternal on 2026-11-28 and cross-checked against nullspace-rs
 //! `ship_controller.rs` (`fire_weapons`, `apply_damage`; no licence: read
 //! for the rules only). Ours: integer-only, every player handled the same
 //! way (the reference clients only control their own ship), no network or
@@ -23,12 +23,15 @@ use crate::greens::{Collector, Greens, SeedSource};
 use crate::map::{Brick, TileMap};
 use crate::player::Player;
 use crate::prize::{apply_prize, generate_prize_id, Prize, PRIZE_COUNT};
+use crate::remote::{Role, Sent, Shot};
 use crate::rng::VieRng;
 use crate::settings::{ArenaSettings, BrickMode, ShipKind, ShipSettings};
 use crate::ship::{flags, Input, ENERGY_UNITS};
 use crate::spawn::spawn_tile;
 use crate::trig::scaled;
-use crate::weapon::{BombWeapon, BulletWeapon, Explosion, Repelled, Target, WeaponKind, Weapons};
+use crate::weapon::{
+    BombWeapon, BulletWeapon, Class, Explosion, Repelled, Target, WeaponKind, Weapons,
+};
 use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 
 /// Ticks a repel blocks the next one.
@@ -56,6 +59,7 @@ pub enum Event {
         amount: u32,
         /// Who fired it (stats: damage given).
         by: u16,
+        weapon: Class,
     },
     Repelled {
         player: u16,
@@ -199,6 +203,14 @@ pub struct World {
     /// (Insert) and the Warp prize (Base Duel: it would take a player out of
     /// the base).
     pub warp_off: bool,
+    /// Who decides what here (LAN play).
+    pub role: crate::remote::Role,
+    /// What players of this computer did that the others must hear about,
+    /// until LAN play takes it (nothing when playing alone).
+    pub sent: Vec<crate::remote::Sent>,
+    /// What came from other computers since the last tick: the next one's
+    /// `events` start with it.
+    pub(crate) arrived: Vec<Event>,
     /// Separate deterministic combat RNG; normal modes never consume it.
     sniper_rng: crate::sniper::SniperRng,
 }
@@ -222,6 +234,9 @@ impl World {
             regions: Vec::new(),
             flags_off: false,
             warp_off: false,
+            role: Default::default(),
+            sent: Vec::new(),
+            arrived: Vec::new(),
             sniper_rng: crate::sniper::SniperRng(1),
         }
     }
@@ -229,9 +244,16 @@ impl World {
     /// Door changes due this tick; a ship on a door that closes is warped
     /// to a start position (zero `Map::SeedDoors`).
     fn update_doors(&mut self) {
-        let Some(closed) = self.doors.tick(&self.arena, self.tick) else {
+        if self.role == Role::Member {
             return;
-        };
+        }
+        if let Some(closed) = self.doors.tick(&self.arena, self.tick) {
+            self.set_doors(closed);
+        }
+    }
+
+    /// These doors are closed from now on (bit n = tile 162 + n).
+    pub fn set_doors(&mut self, closed: u8) {
         let newly = closed & !self.map.doors_closed;
         let changed = closed != self.map.doors_closed;
         self.map.doors_closed = closed;
@@ -244,7 +266,7 @@ impl World {
         let count = self.player_count();
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            if !p.in_game || p.is_dead() || p.left {
+            if !p.in_game || p.is_dead() || p.left || p.remote.is_some() {
                 continue;
             }
             let s = self.settings_of(i);
@@ -404,6 +426,24 @@ impl World {
         if !p.in_game || p.left || p.is_dead() {
             return;
         }
+        if p.remote.is_some() {
+            // His own computer moves him.
+            self.sent.push(Sent::Warp {
+                player: id,
+                x: tx,
+                y: ty,
+                reset,
+            });
+            // Until his word of it comes back, he counts as there: a game
+            // mode looks at him this very tick.
+            self.detach(id);
+            let p = &mut self.players[i];
+            p.remote = Some(Default::default());
+            p.ship.x = tx * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+            p.ship.y = ty * UNITS_PER_TILE + UNITS_PER_TILE / 2;
+            (p.ship.vx, p.ship.vy) = (0, 0);
+            return;
+        }
         let s = self.settings_of(i);
         let arena = self.arena;
         let tick = self.tick;
@@ -427,6 +467,11 @@ impl World {
         let i = id as usize;
         let p = &self.players[i];
         if !p.in_game || p.left || p.is_dead() {
+            return;
+        }
+        if p.remote.is_some() {
+            // His own computer moves him.
+            self.sent.push(Sent::ToStart { player: id, reset });
             return;
         }
         let s = self.settings_of(i);
@@ -529,7 +574,7 @@ impl World {
 
     /// One tick. `inputs[i]` are player `i`'s controls (missing = none).
     pub fn step(&mut self, inputs: &[Input]) {
-        self.events.clear();
+        self.events = std::mem::take(&mut self.arrived);
         self.tick = self.tick.wrapping_add(1);
         self.map.tick_bricks();
         self.update_doors();
@@ -542,7 +587,7 @@ impl World {
             let s = self.settings_of(i);
             self.players[i].move_tick(&s, &self.arena, &self.map);
             let p = &self.players[i];
-            if p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
+            if p.remote.is_none() && p.in_game && !p.is_dead() && p.ship.in_wormhole(&self.map) {
                 let (tx, ty) = spawn_tile(
                     &self.arena,
                     &self.map,
@@ -568,32 +613,10 @@ impl World {
         // Turrets sit on their carriers.
         self.place_turrets();
 
-        // 2. Weapons.
-        let targets = self.targets();
-        let mut explosions = Vec::new();
-        let mut repelled = Vec::new();
-        self.weapons.tick(
-            &self.map,
-            &self.arena,
-            &targets,
-            &mut explosions,
-            &mut repelled,
-        );
-        for Repelled { player, vx, vy } in repelled {
-            let p = &mut self.players[player as usize];
-            p.ship.vx = vx;
-            p.ship.vy = vy;
-            p.ship.repel_effect_ticks = self.arena.weapons.repel_time as u32;
-            self.events.push(Event::Repelled { player });
-        }
-
-        // 3. Damage.
-        for e in explosions {
-            self.events.push(Event::Explosion(e));
-            for i in 0..self.players.len() {
-                self.apply_damage(i, &e);
-            }
-        }
+        // 2. Weapons, 3. Damage.
+        let mut weapons = std::mem::take(&mut self.weapons);
+        self.weapons_tick(&mut weapons);
+        self.weapons = weapons;
 
         // 4. Controls and firing.
         let count = self.player_count();
@@ -682,6 +705,21 @@ impl World {
                     w.harmless = harmless;
                     w.fired_tick = tick;
                 }
+                if self.role != Role::Alone {
+                    let (vx, vy) = (p.ship.vx, p.ship.vy);
+                    let direction = p.ship.direction() as u8;
+                    self.sent.push(Sent::Shot(Shot {
+                        player: id,
+                        kind,
+                        x: x / UNITS_PER_PIXEL,
+                        y: y / UNITS_PER_PIXEL,
+                        vx,
+                        vy,
+                        direction,
+                        harmless,
+                        tick,
+                    }));
+                }
                 self.events.push(Event::Fired { player: id, kind });
             }
         }
@@ -693,7 +731,7 @@ impl World {
         let collectors: Vec<Collector> = self
             .players
             .iter()
-            .filter(|p| p.in_game && !p.is_dead())
+            .filter(|p| p.in_game && !p.is_dead() && p.remote.is_none())
             .map(|p| Collector {
                 id: p.id,
                 x: p.ship.x,
@@ -718,9 +756,46 @@ impl World {
         for (player, id) in taken {
             self.take_prize(player as usize, id);
         }
+        if self.role == Role::Member {
+            for &(px, py) in &self.greens.picked {
+                self.sent.push(Sent::Picked { px, py });
+            }
+        }
 
         // 6. The flag game.
         self.flag_tick();
+    }
+
+    /// Move `weapons` (the arena's, or shots catching up) one tick: what
+    /// they hit, push and damage.
+    pub(crate) fn weapons_tick(&mut self, weapons: &mut Weapons) {
+        let targets = self.targets();
+        let mut explosions = Vec::new();
+        let mut repelled = Vec::new();
+        weapons.tick(
+            &self.map,
+            &self.arena,
+            &targets,
+            &mut explosions,
+            &mut repelled,
+        );
+        for Repelled { player, vx, vy } in repelled {
+            let p = &mut self.players[player as usize];
+            if p.remote.is_some() {
+                continue;
+            }
+            p.ship.vx = vx;
+            p.ship.vy = vy;
+            p.ship.repel_effect_ticks = self.arena.weapons.repel_time as u32;
+            self.events.push(Event::Repelled { player });
+        }
+
+        for e in explosions {
+            self.events.push(Event::Explosion(e));
+            for i in 0..self.players.len() {
+                self.apply_damage(i, &e);
+            }
+        }
     }
 
     /// Original Sniper leaves the session after two uninterrupted hours in
@@ -787,6 +862,10 @@ impl World {
                     player: id,
                     region: r,
                 });
+                // Another computer's ship is warped there.
+                if self.players[i].remote.is_some() {
+                    continue;
+                }
                 let Some(aw) = elvl.regions[r as usize].autowarp.clone() else {
                     continue;
                 };
@@ -983,11 +1062,21 @@ impl World {
         };
         if input.brick && item_cd == 0 && bricks > 0 && !in_safe {
             self.players[i].ship.bricks -= 1;
-            let count = self.drop_bricks(i);
-            self.events.push(Event::BricksDropped {
-                player: i as u16,
-                count,
-            });
+            if self.role == Role::Member {
+                // The host lays them, for everybody alike.
+                self.sent.push(Sent::Brick { player: i as u16 });
+            }
+            let count = if self.role == Role::Member {
+                0
+            } else {
+                self.drop_bricks(i)
+            };
+            if self.role != Role::Member {
+                self.events.push(Event::BricksDropped {
+                    player: i as u16,
+                    count,
+                });
+            }
             cd_bomb = bomb_delay;
             cd_item = bomb_delay;
             cd_bullet = bomb_delay;
@@ -1221,7 +1310,30 @@ impl World {
         let first_death = !self.players[i].is_dead();
         let victim_bounty = self.players[i].ship.bounty;
         let victim_frequency = self.players[i].frequency;
-        self.flags_on_death(i, killer);
+        // The host decides what becomes of the flags, and the death green.
+        let member = self.role == Role::Member;
+        if self.role != Role::Alone && self.players[i].remote.is_none() {
+            self.sent.push(Sent::Died {
+                player: i as u16,
+                killer,
+                tick,
+            });
+        }
+        if !member {
+            // The server counts before the flags change hands (ASSS asks
+            // `points_kill` first, then `flagcore` moves them).
+            if first_death {
+                if !arena.sniper_1996 {
+                    self.give_kill_points(i, killer);
+                }
+                // As ASSS (`basicstats.c`): every kill, teammates too.
+                self.players[i].losses += 1;
+                if let Some(k) = self.players.get_mut(killer as usize).filter(|k| !k.left) {
+                    k.wins += 1;
+                }
+            }
+            self.flags_on_death(i, killer);
+        }
         self.unlink(i as u16);
         self.clear_regions(i as u16);
         let p = &mut self.players[i];
@@ -1234,7 +1346,7 @@ impl World {
             let mut rng = VieRng::new(VieRng::xorshift(tick ^ ((i as u32) << 16) ^ 0x5eed) as i32);
             generate_prize_id(&arena, &mut rng, false)
         };
-        if moving {
+        if moving && !member {
             if arena.sniper_1996 {
                 self.greens
                     .drop_sniper_death_green(x, y, prize, &arena, &self.map);
@@ -1252,13 +1364,48 @@ impl World {
                 // opponents award their pre-death bounty, as in SubSpace.
                 if k.frequency != victim_frequency {
                     k.points = k.points.saturating_add(i64::from(victim_bounty));
+                    k.kill_points = k.kill_points.saturating_add(i64::from(victim_bounty));
                 }
+            }
+        }
+        // The killer's own computer raises his bounty (nullspace and zero,
+        // `OnPlayerDeath`: any other ship that had bounty, teammates too).
+        if !arena.sniper_1996 && first_death && killer as usize != i && victim_bounty > 0 {
+            let k = self.players.get_mut(killer as usize);
+            if let Some(k) = k.filter(|k| !k.left && k.remote.is_none()) {
+                let more = arena.bounty_increase_for_kill;
+                k.ship.bounty = k.ship.bounty.saturating_add_signed(more);
             }
         }
         self.events.push(Event::Killed {
             player: i as u16,
             killer,
         });
+    }
+
+    /// The points `killer` gets for killing player `i` (ASSS
+    /// `points_kill.c`).
+    fn give_kill_points(&mut self, i: usize, killer: u16) {
+        let r = self.arena.kill_points;
+        let k = killer as usize;
+        let Some(by) = self.players.get(k).filter(|p| !p.left && k != i) else {
+            return;
+        };
+        let team = by.frequency;
+        if team == self.players[i].frequency && !r.team_kills {
+            return;
+        }
+        let bounty = i64::from(self.players[i].ship.bounty);
+        let mut points = if r.fixed == -1 { bounty } else { r.fixed };
+        if i64::from(by.ship.bounty) >= r.flag_min_bounty {
+            let g = &self.flag_game;
+            points += g.carried_by(i as u16) as i64 * r.per_killed_flag
+                + g.carried_by(killer) as i64 * r.per_carried_flag
+                + self.flags_of_team(team) as i64 * r.per_team_flag;
+        }
+        let p = &mut self.players[k];
+        p.points = p.points.saturating_add(points);
+        p.kill_points = p.kill_points.saturating_add(points);
     }
 
     /// Player `i` picks up prize `id`: its effect, bounty accounting, and
@@ -1423,7 +1570,7 @@ impl World {
     /// (`bricks.c` `DoBrickModeCallback`, GPL-2.0-or-later, ported) by
     /// `BrickMode`: VIE (the default), ahead, lateral or cage, at most
     /// `BrickSpan` long. Returns how many brick tiles were placed.
-    fn drop_bricks(&mut self, i: usize) -> usize {
+    pub(crate) fn drop_bricks(&mut self, i: usize) -> usize {
         let p = &self.players[i];
         let (dropx, dropy) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
         let (freq, direction) = (p.frequency, p.ship.direction() as i64);
@@ -1533,6 +1680,7 @@ impl World {
         }
         let life = weapons.brick_time.max(0) as u32;
         let mut placed = 0;
+        let mut tiles = Vec::new();
         for ((x1, y1), (x2, y2)) in segments {
             for x in x1.min(x2)..=x1.max(x2) {
                 for y in y1.min(y2)..=y1.max(y2) {
@@ -1544,9 +1692,18 @@ impl World {
                             remaining_ticks: life,
                         });
                         placed += 1;
+                        tiles.push((x, y));
                     }
                 }
             }
+        }
+        if self.role == Role::Host {
+            self.sent.push(Sent::Bricks {
+                player: i as u16,
+                frequency: freq,
+                ticks: life,
+                tiles,
+            });
         }
         placed
     }
@@ -1571,7 +1728,7 @@ impl World {
             return;
         }
         let p = &mut self.players[i];
-        if !p.in_game || p.is_dead() || p.ship.energy == 0 {
+        if p.remote.is_some() || !p.in_game || p.is_dead() || p.ship.energy == 0 {
             return;
         }
         let s = self.ships[p.kind.index()];
@@ -1672,6 +1829,7 @@ impl World {
         }
 
         let is_bomb = e.kind.bomb().is_some();
+        let weapon = Class::of(&e.kind).unwrap_or(Class::Bullet);
         let energy = p.ship.energy as i64;
         // Your own bomb can't kill you: it leaves 1 point.
         if damage > energy && !in_safe && is_bomb && e.owner == me {
@@ -1681,7 +1839,9 @@ impl World {
                 bomb: true,
                 amount: (damage / ENERGY_UNITS as i64) as u32,
                 by: e.owner,
+                weapon,
             });
+            self.tell_hurt(me, e.owner, weapon, damage);
             return;
         }
         if in_safe {
@@ -1693,8 +1853,12 @@ impl World {
             bomb: is_bomb,
             amount: (damage / ENERGY_UNITS as i64) as u32,
             by: e.owner,
+            weapon,
         });
-        if p.ship.energy == 0 {
+        let dead = p.ship.energy == 0;
+        self.tell_hurt(me, e.owner, weapon, damage);
+        let p = &mut self.players[i];
+        if dead {
             self.kill(me as usize, e.owner);
             return;
         }
@@ -1853,7 +2017,91 @@ mod tests {
         let enemy = normal.add_player(ShipKind::Javelin, 1) as usize;
         normal.players[enemy].ship.bounty = 37;
         normal.kill(enemy, 0);
-        assert_eq!(normal.players[0].points, 0);
+        assert_eq!(normal.players[0].points, 37);
+        assert_eq!(normal.players[0].ship.bounty, 6, "SVS");
+    }
+
+    #[test]
+    fn a_kill_raises_the_killers_bounty_and_counts_for_both() {
+        let mut w = world();
+        w.arena.bounty_increase_for_kill = 6;
+        w.add_player(ShipKind::Javelin, 1);
+        w.add_player(ShipKind::Spider, 0);
+        w.step(&[]);
+        let score = |w: &World, i: usize| {
+            let p = &w.players[i];
+            (p.ship.bounty, p.wins, p.losses)
+        };
+        w.players[0].ship.bounty = 10;
+        for p in &mut w.players[1..] {
+            p.ship.bounty = 3;
+        }
+        w.kill(1, 0);
+        w.kill(1, 0);
+        assert_eq!(score(&w, 0), (16, 1, 0));
+        assert_eq!(score(&w, 1), (3, 0, 1));
+        // A teammate counts just the same, but for the points.
+        let points = w.players[0].points;
+        w.kill(2, 0);
+        assert_eq!(score(&w, 0), (22, 2, 0));
+        assert_eq!(w.players[0].points, points);
+        assert_eq!(w.players[0].kill_points, points);
+        // Worth nothing, or himself: no more bounty.
+        let id = w.add_player(ShipKind::Javelin, 1) as usize;
+        w.step(&[]);
+        w.players[id].ship.bounty = 0;
+        w.kill(id, 0);
+        w.kill(0, 0);
+        assert_eq!(score(&w, 0), (22, 4, 1));
+    }
+
+    #[test]
+    fn a_kill_gives_the_victims_bounty_in_points() {
+        use crate::flaggame::FlagState;
+        let scored = |cfg: &str, flags: Vec<FlagState>, victim: usize| {
+            let mut w = World::new(TileMap::empty());
+            w.apply_cfg(&crate::cfg::Cfg::parse(cfg));
+            w.add_player(ShipKind::Warbird, 0);
+            w.add_player(ShipKind::Javelin, 1);
+            w.add_player(ShipKind::Spider, 0);
+            w.step(&[]);
+            w.players[0].ship.bounty = 10;
+            for p in &mut w.players[1..] {
+                p.ship.bounty = 37;
+            }
+            w.set_flags(flags);
+            w.kill(victim, 0);
+            // Dying twice at once counts once.
+            w.kill(victim, 0);
+            w.players[0].points
+        };
+        const SVS: &str = include_str!("../../../assets/ships/svs.conf");
+        const TRENCH: &str = include_str!("../../../assets/ships/trench.conf");
+        let flags = || {
+            let on_map = |owner| FlagState::OnMap { x: 5, y: 5, owner };
+            vec![
+                FlagState::Carried { player: 1 },
+                FlagState::Carried { player: 1 },
+                FlagState::Carried { player: 0 },
+                on_map(Some(0)),
+                on_map(None),
+            ]
+        };
+        for zone in [SVS, TRENCH] {
+            assert_eq!(scored(zone, vec![], 1), 37, "an enemy");
+            assert_eq!(scored(zone, flags(), 1), 37, "flags add nothing there");
+            assert_eq!(scored(zone, vec![], 2), 0, "a teammate");
+            assert_eq!(scored(zone, vec![], 0), 0, "himself");
+        }
+        assert_eq!(scored("[Kill]\nFixedKillReward=100", vec![], 1), 100);
+        assert_eq!(scored("[Misc]\nTeamKillPoints=1", vec![], 2), 37);
+        // Two taken with him, one carried, and two of the team's (the one
+        // carried and the one on the map), before the flags change hands.
+        let all = "[Kill]\nPointsPerKilledFlag=100\nPointsPerCarriedFlag=1000\n\
+                   PointsPerTeamFlag=10000\n";
+        assert_eq!(scored(all, flags(), 1), 37 + 200 + 1000 + 20_000);
+        let rich = format!("{all}FlagMinimumBounty=11");
+        assert_eq!(scored(&rich, flags(), 1), 37, "too little bounty himself");
     }
 
     #[test]
@@ -2192,7 +2440,8 @@ mod tests {
             player: 0,
             bomb: false,
             amount: 300,
-            by: 1
+            by: 1,
+            weapon: Class::Bullet,
         }));
         assert_eq!((full - w.players[0].ship.energy) / ENERGY_UNITS, 300);
     }
