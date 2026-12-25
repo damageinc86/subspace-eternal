@@ -645,6 +645,11 @@ async fn main() {
     let mut record_book: Option<std::path::PathBuf> = None;
     let mut records_asked = 0.0;
     // A whole record being checked.
+    // Records being read, and copies as last read.
+    let mut record_load: Option<std::thread::JoinHandle<lan::Loaded>> = None;
+    let mut record_match: Option<(u32, std::thread::JoinHandle<Option<server::records::Match>>)> =
+        None;
+    let mut record_copies: Option<lan::Copied> = None;
     let mut record_check: Option<std::thread::JoinHandle<lan::witness::Checked>> = None;
     // Base Duel's "Stats for last round" (SSR_STATS_OPEN=1 opens it,
     // =match on the This match tab; screenshots).
@@ -891,16 +896,33 @@ async fn main() {
             match ask {
                 Some(records_window::Ask::Zone(i)) => {
                     record_book = record_books.get(i).map(|b| b.0.clone());
-                    records.show(record_book.as_ref().and_then(|p| lan.records(p)));
+                    record_copies = None;
+                    record_match = None;
+                    record_load = record_book.as_ref().map(|p| lan.read_records(p));
                 }
                 Some(records_window::Ask::Check) => {
-                    record_check = record_book.as_ref().map(|p| lan.check_book(p));
+                    record_check = record_book
+                        .as_ref()
+                        .map(|p| lan.check_book(p, record_copies.clone()));
                 }
                 Some(records_window::Ask::Match(n)) => {
-                    let m = record_book.as_ref().and_then(|p| lan.record_match(p, n));
-                    records.show_match(n, m);
+                    record_match = (record_book.as_ref())
+                        .map(|p| (n, lan.read_match(p, n, record_copies.clone())));
                 }
                 None => {}
+            }
+        }
+        if record_load.as_ref().is_some_and(|t| t.is_finished()) {
+            let l = record_load.take().and_then(|t| t.join().ok());
+            let (view, copies) = l.map_or((None, None), |l| (l.view, l.copies));
+            record_copies = copies;
+            if records.open && records.hangar {
+                records.show(view);
+            }
+        }
+        if record_match.as_ref().is_some_and(|t| t.1.is_finished()) {
+            if let Some((n, t)) = record_match.take() {
+                records.show_match(n, t.join().ok().flatten());
             }
         }
         if record_check.as_ref().is_some_and(|c| c.is_finished()) {

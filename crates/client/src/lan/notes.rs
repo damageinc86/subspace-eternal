@@ -116,22 +116,37 @@ impl Notes {
             return false;
         }
         let own = own || had.is_some_and(|i| self.all[i].own);
-        // Who comes first stays: nobody crowds out what we have. (What
-        // beacons told us themselves only makes room for the same.)
-        let count = |f: &dyn Fn(&Held) -> bool| self.all.iter().filter(|h| f(h)).count();
-        let of_one = count(&|h| h.own == own && h.note.place == note.place);
-        let heard = count(&|h| !h.own);
-        let full = !own && (of_one >= MOST_OF_ONE || heard >= MOST_HEARSAY);
-        if had.is_none() && full || !note.is_real() {
+        if !note.is_real() {
             return false;
         }
         if let Some(i) = had {
             self.all.remove(i);
         }
-        self.all.push(Held { note, own });
-        self.drop_above(MOST_OF_ONE, |h| h.own && h.note.place == note.place);
-        self.drop_above(MOST, |h| h.own);
+        // What beacons told us themselves only makes room for the same. Of
+        // what others say any one goes: so nobody can fill it up for good,
+        // nor push a certain one out.
+        if own {
+            self.all.push(Held { note, own });
+            self.drop_above(MOST_OF_ONE, |h| h.own && h.note.place == note.place);
+            self.drop_above(MOST, |h| h.own);
+        } else {
+            self.make_room(MOST_OF_ONE, |h| !h.own && h.note.place == note.place);
+            self.make_room(MOST_HEARSAY, |h| !h.own);
+            self.all.push(Held { note, own });
+        }
         true
+    }
+
+    /// Any one of these goes if there are so many.
+    fn make_room(&mut self, most: usize, which: impl Fn(&Held) -> bool) {
+        let all: Vec<usize> = (0..self.all.len())
+            .filter(|i| which(&self.all[*i]))
+            .collect();
+        if all.len() >= most {
+            let r = net::player::random().unwrap_or_default();
+            let r = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) as usize;
+            self.all.remove(all[r % all.len()]);
+        }
     }
 
     /// The oldest go.
@@ -145,13 +160,20 @@ impl Notes {
     }
 
     /// For somebody else: any of them, so that they say little about where
-    /// we were.
+    /// we were; half of them at least what beacons told us themselves.
     pub fn some(&self, most: usize) -> Vec<Note> {
-        let mut all: Vec<Note> = self.all.iter().map(|h| h.note).collect();
         let luck = net::player::random().unwrap_or_default();
-        all.sort_by_key(|n| net::cert::sha256(&[&luck[..], &n.sig[..]].concat()));
-        all.truncate(most);
-        all
+        let any = |own: bool| {
+            let these = self.all.iter().filter(|h| h.own == own);
+            let mut all: Vec<Note> = these.map(|h| h.note).collect();
+            all.sort_by_key(|n| net::cert::sha256(&[&luck[..], &n.sig[..]].concat()));
+            all
+        };
+        let (mut own, heard) = (any(true), any(false));
+        own.truncate(most.saturating_sub(heard.len().min(most / 2)));
+        let left = most - own.len();
+        own.extend(heard.into_iter().take(left));
+        own
     }
 
     pub fn about(&self, place: &[u8; 16]) -> Vec<Note> {
@@ -212,7 +234,7 @@ pub mod tests {
         // The beacon itself can't push out what others said of it, nor what
         // other beacons said.
         let mut all = Notes::load(&d);
-        let had = (all.about(&[1; 16]), all.about(&[2; 16]).len());
+        let had = (all.about(&[1; 16]),);
         for i in 0..600u32 {
             let k = key(&format!("m{}", i % 7));
             all.learn(note(&k, 1, 50 + i), false);
@@ -221,9 +243,11 @@ pub mod tests {
             n.sig = eve.vouch(&n.chain, 0, 1, &n.head);
             all.learn(n, true);
         }
-        for n in had.0 {
-            assert!(all.about(&[1; 16]).iter().any(|m| m.key == n.key));
-        }
+        assert!(all.about(&[1; 16]).iter().any(|m| m.key == dave.id()));
+        // Nor can anybody shut out what comes later.
+        assert!(all.learn(note(&key("new"), 77, 5), false));
+        assert!(all.some(200).iter().any(|n| n.key == dave.id()));
+        assert_eq!(had.0.len(), 1 + MOST_OF_ONE);
         assert_eq!(all.about(&[9; 16]).len(), MOST_OF_ONE);
         let _ = std::fs::remove_dir_all(d);
     }

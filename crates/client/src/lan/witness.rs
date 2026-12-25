@@ -41,6 +41,8 @@ const MOST_SINCE: usize = 4_000_000;
 const HEADS: usize = 5000;
 /// Bytes that wait for our copy at most.
 const MOST_WAITING: usize = 16 << 20;
+/// Notes taken in from one message.
+const MOST_HEARD: usize = 50;
 
 /// What is kept of an arena's record between visits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -278,6 +280,10 @@ pub struct Witness {
     /// When our notes go to the others, and when they last did.
     pass_on: Option<u32>,
     passed_on: Option<u32>,
+    new_notes: bool,
+    notes_saved: u32,
+    /// When deaths of ours were found missing.
+    lost: Vec<u32>,
     /// Our copy has more in it than the host's record.
     found: Option<Found>,
     offered: bool,
@@ -353,6 +359,9 @@ impl Witness {
             waiting: Some(Vec::new()),
             pass_on: None,
             passed_on: None,
+            new_notes: false,
+            notes_saved: now,
+            lost: Vec::new(),
             found: None,
             offered: false,
             give: None,
@@ -476,13 +485,15 @@ impl Witness {
         if !n.is_real() {
             return self.once("the beacon's own signature isn't real");
         }
-        if self.keeps.notes.learn(n, true) {
-            self.save_notes();
-        }
+        self.new_notes |= self.keeps.notes.learn(n, true);
         self.sign_copy();
     }
 
-    fn save_notes(&self) {
+    fn save_notes(&mut self) {
+        if !std::mem::take(&mut self.new_notes) {
+            return;
+        }
+        self.notes_saved = self.now;
         if let Err(e) = self.keeps.notes.save() {
             crate::freeze_log::event(format_args!("ERROR lan: notes of records: {e}"));
         }
@@ -707,12 +718,17 @@ impl Witness {
             ToClient::Vouched { entries, sig } => self.vouched(*entries, *sig),
             ToClient::Notes(all) => {
                 let mut new = 0;
-                for n in all {
+                // (Some at a time: they are checked while we play.)
+                let luck = now as usize % all.len().max(1);
+                for n in all
+                    .iter()
+                    .cycle()
+                    .skip(luck)
+                    .take(all.len().min(MOST_HEARD))
+                {
                     new += usize::from(self.keeps.notes.learn(*n, false));
                 }
-                if new > 0 {
-                    self.save_notes();
-                }
+                self.new_notes |= new > 0;
             }
             ToClient::Give => {
                 // (Once, and only what we offered.)
@@ -821,6 +837,9 @@ impl Witness {
                  remembers."
                     .into(),
             );
+        }
+        if now.wrapping_sub(self.notes_saved) >= 3000 {
+            self.save_notes();
         }
         let due = |t: u32| now.wrapping_sub(t) as i32 >= 0;
         let rested = self.passed_on.is_none_or(|t| now.wrapping_sub(t) >= 2000);
@@ -1287,8 +1306,11 @@ impl Witness {
         self.deaths.retain(|d| now.wrapping_sub(d.1) < LATE);
         let late = before - self.deaths.len();
         // (One can be lost when two things happen in one moment.)
-        if late > 2 {
-            self.fault(format!("{late} of your deaths aren't in it"));
+        self.lost.extend(std::iter::repeat_n(now, late));
+        self.lost.retain(|t| now.wrapping_sub(*t) < 60_000);
+        if self.lost.len() > 2 {
+            let n = std::mem::take(&mut self.lost).len();
+            self.fault(format!("{n} of your deaths aren't in it"));
         }
     }
 
@@ -1327,6 +1349,7 @@ impl Witness {
 impl Drop for Witness {
     fn drop(&mut self) {
         self.write_copy();
+        self.save_notes();
         if self.signer.is_some() && self.proving.is_none() {
             let me = self.seen.get(&self.me).map(|s| s.name.clone());
             let t = me
@@ -1385,7 +1408,8 @@ pub fn judge_chain(name: &str, c: &Chain, out: &mut Checked) {
         count(Mark::Nobody),
         count(Mark::Altered)
     ));
-    let altered = count(Mark::Altered) + count(Mark::Odd);
+    let altered = count(Mark::Altered);
+    out.lines.extend(c.odd.iter().cloned());
     out.lines
         .extend(c.returned.iter().filter(|r| r.at != 0).map(|r| {
             let what = put_back(r);

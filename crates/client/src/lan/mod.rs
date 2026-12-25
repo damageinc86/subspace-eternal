@@ -253,6 +253,27 @@ pub enum Next {
     Quit,
 }
 
+/// Records read for the window.
+pub struct Loaded {
+    pub view: Option<server::records::View>,
+    pub copies: Option<Copied>,
+}
+
+/// Chains of our copies.
+pub type Copied = Arc<Vec<server::chain::Chain>>;
+
+/// The copies behind such a line: the zone's name, and the records.
+fn copied(dir: &Path, path: &Path) -> Option<(String, Vec<server::chain::Chain>)> {
+    if path.extension().is_none_or(|e| e != GROUP) {
+        return None;
+    }
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let g = copies::groups(dir);
+    let g = g.into_iter().find(|g| g.about.group == id)?;
+    let title = format!("{} (your copy from {})", g.about.zone, g.about.host);
+    Some((title, copies::chains(&g.files)))
+}
+
 /// "192.168.1.20", "192.168.1.20:7650" or a computer's name.
 fn read_address(text: &str) -> Result<Target, String> {
     let t = text.trim();
@@ -653,41 +674,39 @@ impl Lan {
             .collect()
     }
 
-    /// The copies behind such a line: the zone's name, and the records.
-    fn copied(&self, path: &Path) -> Option<(String, Vec<server::chain::Chain>)> {
-        if path.extension().is_none_or(|e| e != GROUP) {
-            return None;
-        }
-        let id = path.file_stem()?.to_string_lossy().into_owned();
-        let g = copies::groups(&self.dir);
-        let g = g.into_iter().find(|g| g.about.group == id)?;
-        let title = format!("{} (your copy from {})", g.about.zone, g.about.host);
-        Some((title, copies::chains(&g.files)))
-    }
-
     /// The book in `path`, if it is open in this game: newer than its file.
     fn open_already(&self, path: &Path) -> Option<Arc<Book>> {
         let b = self.books.iter().find(|b| b.0 == path)?;
         b.1.upgrade()
     }
 
-    pub fn records(&self, path: &Path) -> Option<server::records::View> {
-        if let Some((zone, all)) = self.copied(path) {
-            return Some(server::book::view_chains(&zone, &all));
-        }
-        match self.open_already(path) {
-            Some(b) => Some(b.view()),
-            None => server::book::view(path),
-        }
+    /// The records in that book, or those copies. Long ones take a while: a
+    /// thread of its own reads them. Copies stay read, for what is clicked next.
+    pub fn read_records(&self, path: &Path) -> JoinHandle<Loaded> {
+        let open = self.open_already(path);
+        let (dir, path) = (self.dir.clone(), path.to_owned());
+        std::thread::spawn(move || {
+            if let Some((zone, all)) = copied(&dir, &path) {
+                let view = Some(server::book::view_chains(&zone, &all));
+                return Loaded {
+                    view,
+                    copies: Some(Arc::new(all)),
+                };
+            }
+            let view = match open {
+                Some(b) => Some(b.view()),
+                None => server::book::view(&path),
+            };
+            Loaded { view, copies: None }
+        })
     }
 
     /// Check every arena's record in that book, each signature too: on a
     /// thread of its own.
-    pub fn check_book(&self, path: &Path) -> JoinHandle<witness::Checked> {
+    pub fn check_book(&self, path: &Path, copied: Option<Copied>) -> JoinHandle<witness::Checked> {
         if let Some(b) = self.open_already(path) {
             let _ = b.save();
         }
-        let copied = self.copied(path);
         let path = path.to_owned();
         std::thread::spawn(move || {
             let mut out = witness::Checked {
@@ -695,10 +714,24 @@ impl Lan {
                 ..Default::default()
             };
             let all = match copied {
-                // (The newest last: its marks are the ones shown.)
-                Some((_, all)) => (all.into_iter().rev())
-                    .map(|c| (c.arena.1.clone(), Some(c)))
-                    .collect(),
+                // (Numbered as they are shown.)
+                Some(all) => {
+                    for (i, c) in all.iter().enumerate() {
+                        let mut one = witness::Checked {
+                            good: true,
+                            ..Default::default()
+                        };
+                        witness::judge_chain(&c.arena.1, c, &mut one);
+                        out.good &= one.good;
+                        out.lines.extend(one.lines);
+                        out.flaws.extend(one.flaws);
+                        let from = server::book::NEXT.saturating_mul(i as u32);
+                        let marks = one.marks.into_iter();
+                        out.marks
+                            .extend(marks.map(|(n, m)| (n.saturating_add(from), m)));
+                    }
+                    return out;
+                }
                 None => server::book::check(&path),
             };
             for (name, chain) in all {
@@ -741,12 +774,22 @@ impl Lan {
         Some(c)
     }
 
-    pub fn record_match(&self, path: &Path, n: u32) -> Option<server::records::Match> {
-        if let Some((_, all)) = self.copied(path) {
-            return server::book::match_of_chains(&all, n);
-        }
-        let open = self.open_already(path).and_then(|b| b.a_match(n));
-        open.or_else(|| server::book::a_match(path, n))
+    /// On a thread of its own too.
+    pub fn read_match(
+        &self,
+        path: &Path,
+        n: u32,
+        copied: Option<Copied>,
+    ) -> JoinHandle<Option<server::records::Match>> {
+        let open = self.open_already(path);
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            if let Some(all) = copied {
+                return server::book::match_of_chains(&all, n);
+            }
+            let found = open.and_then(|b| b.a_match(n));
+            found.or_else(|| server::book::a_match(&path, n))
+        })
     }
 
     /// The book of the zone with this number: the one open already, if any.

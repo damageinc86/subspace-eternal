@@ -383,6 +383,9 @@ pub struct Block {
     pub sigs: Vec<Sig>,
     /// The host reset the scores: the new season.
     pub reset: Option<u32>,
+    /// Only its number, when another arena's record came back with a higher
+    /// one: nobody loses anything.
+    pub season: Option<u32>,
     /// Somebody's own `?scorereset`.
     pub cleared: Option<u32>,
 }
@@ -493,6 +496,9 @@ impl Block {
         }
         if let Some(n) = self.reset {
             t += &format!("reset\t{n}\n");
+        }
+        if let Some(n) = self.season {
+            t += &format!("season\t{n}\n");
         }
         if let Some(n) = self.cleared {
             t += &format!("cleared\t{n}\n");
@@ -616,6 +622,7 @@ impl Block {
                     sig: proof(s)?,
                 }),
                 ["reset", n] => b.reset = Some(n.parse().ok()?),
+                ["season", n] => b.season = Some(n.parse().ok()?),
                 ["cleared", n] => b.cleared = Some(n.parse().ok()?),
                 _ => return None,
             }
@@ -739,6 +746,11 @@ pub struct Chain {
     lists: bool,
     /// What is wrong with it, in words.
     pub flaws: Vec<String>,
+    /// The first entry that is.
+    first_flaw: Option<u32>,
+    /// Numbers that can't be, in words. Nobody changed them afterwards: a
+    /// player's or the host's game said so while they played.
+    pub odd: Vec<String>,
 }
 
 /// An entry as it stands in the file.
@@ -830,13 +842,15 @@ impl Chain {
         Some(i as u32)
     }
 
-    /// How many entries both have in common.
+    /// How many entries both have in common, as they were written.
     pub fn common(&self, other: &Chain) -> u32 {
         if self.id != other.id {
             return 0;
         }
         let both = self.hashes.iter().zip(&other.hashes);
-        both.take_while(|(a, b)| a == b).count() as u32
+        let same = both.take_while(|(a, b)| a == b).count() as u32;
+        let sound = |c: &Chain| c.first_flaw.map_or(u32::MAX, |n| n.saturating_sub(1));
+        same.min(sound(self)).min(sound(other))
     }
 
     /// Matches that ended after entry `n`.
@@ -860,12 +874,14 @@ impl Chain {
     /// How much was done after entry `n`: matches, and pages.
     pub fn after(&self, n: u32) -> (usize, usize) {
         let pages = self.pages.iter().rev().take_while(|p| p.entry > n);
+        let pages = pages.filter(|p| !p.altered);
         // (One broken off weighs no more than its pages.)
         let whole = |m: &&Played| {
             let h = &m.game.head;
             h.kind == "Visit" || !["not finished", "broken off"].contains(&&h.result[..])
         };
         let matches = self.matches_after(n).filter(whole);
+        let matches = matches.filter(|m| self.mark(m) != Mark::Altered);
         (matches.count(), pages.count())
     }
 
@@ -1003,6 +1019,12 @@ impl Chain {
                 s.score = None;
             }
         }
+        if let Some(n) = b.season {
+            if n <= self.season {
+                self.flaw("a season comes again");
+            }
+            self.season = n;
+        }
         if let Some(n) = b.cleared {
             self.clears.push((self.hashes.len() as u32, n));
         }
@@ -1015,6 +1037,7 @@ impl Chain {
     fn flaw(&mut self, what: &str) {
         let n = self.hashes.len();
         self.flaws.push(format!("Entry {n}: {what}."));
+        self.first_flaw.get_or_insert(n as u32);
     }
 
     fn turn(&mut self, p: &Page, good: bool) {
@@ -1035,7 +1058,11 @@ impl Chain {
             .or_else(|| self.too_much(p))
             .filter(|_| new);
         if let Some(why) = odd {
-            self.flaw(&format!("impossible numbers: {why}"));
+            let n = self.hashes.len();
+            if self.odd.len() < 20 {
+                self.odd
+                    .push(format!("Entry {n}: impossible numbers: {why}."));
+            }
         }
         let good = good && counted;
         self.pages.push(PageInfo {
@@ -1917,7 +1944,9 @@ pub(crate) mod tests {
             });
             m.page(1, Some("won"), false);
             assert_eq!(marks(&m.chain)[3], Odd, "{n:?}");
-            assert!(m.chain.flaws[0].contains("impossible"), "{n:?}");
+            assert!(m.chain.odd[0].contains("impossible"), "{n:?}");
+            // (Nobody altered it.)
+            assert!(!m.chain.flaws.iter().any(|f| f.contains("impossible")));
         }
     }
 

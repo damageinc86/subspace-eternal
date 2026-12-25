@@ -28,6 +28,8 @@ const CHATTER: u32 = 20;
 const KEEP: u32 = 1000;
 /// A page of the record at least this often, while anything happens.
 const PAGE: u32 = 6000;
+/// And this often while people fight.
+const SOON: u32 = 1000;
 /// Signatures go into the chain after a match, when it ends, and at least
 /// this often.
 const SIGN: u32 = 6000;
@@ -36,6 +38,8 @@ const SIGN: u32 = 6000;
 const GONE: u32 = 700;
 /// Who can come in within ten seconds.
 const RUSH: u32 = 200;
+/// Deaths in a row, each worth 100 ticks.
+const DYING: u32 = 700;
 /// Lines in the log about what one player's game did wrong.
 const GRUMBLES: u32 = 10;
 /// Messages of notes one player may send in a minute.
@@ -124,6 +128,7 @@ struct Player {
     /// When his score was last cleared.
     cleared: u32,
     showed: bool,
+    dying: (u32, u32),
     leaving: Option<Leaving>,
     /// Messages of notes from him, in the current count.
     notes: (u32, u32),
@@ -254,9 +259,10 @@ impl Room {
         // Here everybody has been told just what the arena has counted: only
         // now a page can be compared.
         self.write_records(now, now.is_multiple_of(100));
-        // (Owner, 2026-12-25: what happens is in the record in the very tick
-        // it happens.)
-        if !self.page.deeds.is_empty() {
+        // (Owner, 2026-12-25: every ten seconds while anything happens; at
+        // once when a match begins or ends and when somebody comes or goes.)
+        let since = self.ran.wrapping_sub(self.page_since);
+        if !self.page.deeds.is_empty() && since >= SOON {
             self.write_page(now, false);
         }
         if self.ran.wrapping_sub(self.page_since) >= PAGE {
@@ -958,6 +964,7 @@ impl Room {
             wants_stats: Vec::new(),
             cleared: now.wrapping_sub(100),
             showed: false,
+            dying: (0, now),
             leaving: None,
             notes: (0, now),
             offered: false,
@@ -1163,6 +1170,14 @@ impl Room {
                 if p.flying.spectating || again || !believable(d.x, d.y, d.time, now) {
                     return;
                 }
+                // Nobody dies faster than ships come back: a changed game
+                // that says so would leave impossible numbers in the record.
+                let (level, at) = p.dying;
+                let level = level.saturating_sub(now.wrapping_sub(at)) + 100;
+                if level > DYING {
+                    return self.grumble(i, "he says he dies again and again");
+                }
+                p.dying = (level, now);
                 // Dead: he shows nowhere until his next position.
                 p.at = None;
                 p.newest = Some(d.time);
@@ -1266,6 +1281,11 @@ impl Room {
 
     /// Players whose connection ended, or who fell silent.
     fn clear_out(&mut self, now: u32) {
+        let goes = |p: &Player| now.wrapping_sub(p.heard) >= SILENCE;
+        if self.players.iter().any(goes) {
+            // All he did is written down while he is still there.
+            self.turn_page(now);
+        }
         while let Some(i) = self
             .players
             .iter()

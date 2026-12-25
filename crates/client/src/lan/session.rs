@@ -1608,10 +1608,10 @@ mod tests {
         assert_eq!(of(&l.book.view(), "Ann").stats.kills().0, 4);
     }
 
-    /// What happens is in the record in that very tick, and who goes has all
+    /// What happens is in the record within ten seconds, and who goes has all
     /// of it in his own copy, signed, whatever becomes of the host then.
     #[test]
-    fn everything_up_to_the_last_tick_is_in_everybodys_copy() {
+    fn everything_up_to_leaving_is_in_everybodys_copy() {
         use crate::lan::copies;
         let mut l = Lan::new(0, 0, 0);
         l.checks = true;
@@ -1632,11 +1632,15 @@ mod tests {
         };
         let had = (entries(&l), kills(&l));
         kill(&mut l, a, b);
-        for _ in 0..5 {
-            l.run(1, &[]);
-        }
+        l.run(1010, &[]);
         assert_eq!((entries(&l) > had.0, kills(&l)), (true, had.1 + 1));
-        l.run(1000, &[]);
+        // Not one entry for each kill in a fight.
+        let before = entries(&l);
+        for _ in 0..6 {
+            kill(&mut l, d, b);
+            l.run(300, &[]);
+        }
+        assert!(entries(&l) - before <= 6, "{}", entries(&l) - before);
         // Again, and Ann goes at once.
         kill(&mut l, a, d);
         l.run(4, &[]);
@@ -1669,6 +1673,86 @@ mod tests {
         let signed = std::fs::read_to_string(groups[0].files[0].with_extension("signed"));
         let n: u32 = signed.unwrap().split('\t').next().unwrap().parse().unwrap();
         assert!(n + 3 >= c.head().0, "{n} of {}", c.head().0);
+    }
+
+    /// A changed game says that its player dies over and over: that spoils
+    /// nobody's record, and the host isn't the one who is suspected.
+    #[test]
+    fn dying_without_end_spoils_nothing() {
+        for wait in [2, 40] {
+            let mut l = Lan::new(0, 0, 0);
+            (l.checks, l.cheated) = (true, true);
+            l.join_as_host("Dave");
+            let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+            settle(&mut l);
+            let (x, y) = l.open();
+            let (x, y) = ((x * 16) as i16, (y * 16) as i16);
+            for _ in 0..60 {
+                let time = l.now;
+                let s = &mut l.pilots[a].session;
+                let killer = s.welcome.id;
+                let at = net::msg::Position {
+                    time,
+                    x,
+                    y,
+                    energy: 100,
+                    flash: true,
+                    ..Default::default()
+                };
+                s.link.send(true, ToServer::Position(at).encode());
+                let d = net::msg::Death {
+                    time: time + 1,
+                    killer,
+                    x,
+                    y,
+                    ..Default::default()
+                };
+                s.send(true, &ToServer::Died(d));
+                l.run(wait, &[]);
+            }
+            settle(&mut l);
+            let c = chain_of(&l);
+            assert_eq!((c.flaws.len(), c.odd.len()), (0, 0), "{:?}", c.odd);
+            assert_eq!(l.faults(b), [""; 0]);
+            let cy = l.join("Cy", 9);
+            settle(&mut l);
+            assert_eq!(l.faults(cy), [""; 0]);
+            let copies = crate::lan::copies::groups(&l.people.join("Cy"));
+            assert_eq!(copies.len(), 1);
+        }
+    }
+
+    /// The host leaves out her deaths: she is told, in a quiet arena as in a
+    /// busy one.
+    #[test]
+    fn deaths_left_out_are_noticed() {
+        for busy in [false, true] {
+            let mut l = Lan::new(0, 0, 0);
+            l.cheated = true;
+            let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+            l.join("Cy", 6);
+            l.run(1000, &[]);
+            for k in 0..60 {
+                if k < 20 {
+                    let killer = l.id(b);
+                    let w = l.pilots[a].session.witness.as_mut().unwrap();
+                    w.sent(&ToServer::Died(net::msg::Death {
+                        killer,
+                        ..Default::default()
+                    }));
+                }
+                if busy {
+                    let here = l.pilots[b].session.here(l.id(2)).unwrap();
+                    let g = &mut l.pilots[b].game;
+                    let me = g.me as usize;
+                    g.world.outside(|w| w.kill(me, here));
+                }
+                l.run(600, &[]);
+            }
+            let f = l.faults(a);
+            let told = f.iter().any(|f| f.contains("of your deaths aren't in it"));
+            assert!(told, "busy {busy}: {f:?}");
+        }
     }
 
     /// The host brings back an old copy of his files, to undo a bad evening:
