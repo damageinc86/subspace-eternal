@@ -49,7 +49,7 @@ jobs:
         run: |
           dir="subspace-eternal-${GITHUB_REF_NAME}-${{ matrix.name }}"
           mkdir "$dir"
-          for b in subspace-eternal subspace-eternal-server subspace-eternal-directory; do
+          for b in subspace-eternal subspace-eternal-zone-host; do
             cp "target/release/$b${{ matrix.exe }}" "$dir/"
           done
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"

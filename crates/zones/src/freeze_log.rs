@@ -138,6 +138,24 @@ impl Log {
         Self { state }
     }
 
+    /// The same for a program without a game: no stalls are looked for (its
+    /// window may well be minimised for days).
+    pub fn plain(name: &str) -> Self {
+        START.get_or_init(Instant::now);
+        if let Some(file) = open_session_file(name) {
+            let _ = FILE.set(Mutex::new(file));
+            header();
+            install_panic_hook();
+        }
+        Self {
+            state: Arc::new(Mutex::new(State {
+                stage: "",
+                tick: 0,
+                since: Instant::now(),
+            })),
+        }
+    }
+
     pub fn stage(&mut self, stage: &'static str, tick: u64) {
         if let Ok(mut s) = self.state.lock() {
             s.stage = stage;

@@ -70,7 +70,7 @@ const MENU_TEXT: Color = Color::new(103.0 / 255.0, 238.0 / 255.0, 88.0 / 255.0, 
 fn window_conf() -> Conf {
     // Window sizes are real screen pixels, whatever Windows' display
     // scaling (Settings > Video > Resolution).
-    fullscreen::dpi_aware();
+    look::window::dpi_aware();
     let saved = options::Options::load();
     // Developer option SSR_WINDOW=1920x1080 (for screenshots).
     let (w, h) = std::env::var("SSR_WINDOW")

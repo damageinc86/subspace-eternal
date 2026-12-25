@@ -9,6 +9,7 @@ members = [
     "crates/zones",
     "crates/look",
     "crates/client",
+    "crates/zonehost",
     "crates/directory",
 ]
 

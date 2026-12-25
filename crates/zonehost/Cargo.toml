@@ -1,0 +1,20 @@
+[package]
+name = "zonehost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "subspace-eternal-zone-host"
+path = "src/main.rs"
+
+[dependencies]
+bots = { path = "../bots" }
+net = { path = "../net" }
+zones = { path = "../zones" }
+look = { path = "../look" }
+macroquad = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+zones = { path = "../zones", features = ["testing"] }

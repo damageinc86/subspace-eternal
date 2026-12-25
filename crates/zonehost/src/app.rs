@@ -1,0 +1,1486 @@
+//! What Zone Host shows and does, without drawing anything: every page is a
+//! list of [`Line`]s with things to press on them, and pressing one is
+//! [`App::press`].
+//!
+//! A running zone is known only through its controls
+//! ([`net::control::Remote`]), so the pages work the same for a zone on
+//! another computer.
+
+use bots::lineup::{BringIn, Lineup, Teams};
+use look::text::TextColour;
+use net::control::{Order, Remote};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use zones::beacon::{self, ArenaBots, BeaconFile, ENDING};
+use zones::freeze_log::event;
+use zones::hosted::{self, Hosted, Kept, Settings};
+use zones::lan::orders;
+use zones::rights::{Rule, Who};
+
+/// Lines of the zone's log kept to look at.
+const LOG: usize = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Which beacon?
+    Start,
+    Zone,
+    Players,
+    Bots,
+    Log,
+}
+
+/// What is typed into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Path,
+    Name,
+    Description,
+    Port,
+    Most,
+    Say,
+}
+
+/// A thing that can be pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Go(Page),
+    /// A beacon file of the list, or a zone hosted before.
+    File(usize),
+    Before(usize),
+    Type(Field),
+    Start,
+    Stop,
+    Router,
+    /// Arena and player: an owner or no longer.
+    Owner(u16, u16, bool),
+    /// Of the page Bots.
+    Arena(usize),
+    AddSet(usize),
+    RemoveBot(usize),
+    RemoveAll,
+    Teams,
+    BringIn,
+    Keep(i8),
+    Deploy,
+    KeepBots,
+    StartingBots,
+    Who,
+    Allow(usize),
+    Most(i8),
+    SaveIntoBeacon,
+    /// Of a question.
+    Yes,
+    No,
+}
+
+/// A piece of a line: a text, or something to press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub hit: Option<Hit>,
+    pub colour: TextColour,
+}
+
+/// Pieces beside each other, and those at the right end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    pub left: Vec<Piece>,
+    pub right: Vec<Piece>,
+}
+
+fn text(t: impl Into<String>) -> Piece {
+    Piece {
+        text: t.into(),
+        hit: None,
+        colour: TextColour::Green,
+    }
+}
+
+fn grey(t: impl Into<String>) -> Piece {
+    Piece {
+        colour: TextColour::White,
+        ..text(t)
+    }
+}
+
+fn head(t: impl Into<String>) -> Line {
+    Line::from(Piece {
+        colour: TextColour::Pink,
+        ..text(t)
+    })
+}
+
+fn button(t: impl Into<String>, hit: Hit) -> Piece {
+    Piece {
+        text: t.into(),
+        hit: Some(hit),
+        colour: TextColour::Yellow,
+    }
+}
+
+impl From<Piece> for Line {
+    fn from(p: Piece) -> Line {
+        Line {
+            left: vec![p],
+            right: Vec::new(),
+        }
+    }
+}
+
+impl Line {
+    fn and(mut self, p: Piece) -> Line {
+        self.left.push(p);
+        self
+    }
+    fn end(mut self, p: Piece) -> Line {
+        self.right.push(p);
+        self
+    }
+}
+
+/// A window in front of everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Note {
+        title: String,
+        text: String,
+    },
+    /// Yes starts the zone.
+    Firewall,
+    Stop,
+    Quit,
+    SaveIntoBeacon(PathBuf),
+}
+
+impl Ask {
+    fn note(title: &str, text: impl Into<String>) -> Ask {
+        Ask::Note {
+            title: title.into(),
+            text: text.into(),
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Ask::Note { title, .. } => title,
+            Ask::Firewall => "Windows may ask you something now",
+            Ask::Stop => "Shut down this zone?",
+            Ask::Quit => "Quit Zone Host?",
+            Ask::SaveIntoBeacon(_) => "Save into beacon file",
+        }
+    }
+
+    pub fn answers(&self) -> &'static [(&'static str, Hit)] {
+        match self {
+            Ask::Note { .. } => &[("[OK]", Hit::No)],
+            Ask::Firewall => &[("[OK]", Hit::Yes), ("[Cancel]", Hit::No)],
+            _ => &[("[Yes]", Hit::Yes), ("[No]", Hit::No)],
+        }
+    }
+}
+
+struct Loaded {
+    /// Where its file is; in the zone's own folder for one hosted before.
+    path: PathBuf,
+    beacon: BeaconFile,
+    bytes: Vec<u8>,
+    dir: PathBuf,
+    settings: Settings,
+}
+
+/// A beacon file somewhere on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub path: PathBuf,
+    /// The folder as it is shown.
+    place: String,
+}
+
+/// What happened on the keyboard and mouse this frame.
+#[derive(Clone, Debug, Default)]
+pub struct Input {
+    pub letters: Vec<char>,
+    pub back: u32,
+    pub enter: bool,
+    pub esc: bool,
+    pub press: Option<Hit>,
+    /// A file was dropped on the window.
+    pub dropped: Option<PathBuf>,
+    /// The window's close button.
+    pub close: bool,
+}
+
+pub struct App {
+    data: PathBuf,
+    /// Folders looked into for beacons, and what they are called.
+    places: Vec<(PathBuf, String)>,
+    pub found: Vec<Found>,
+    pub before: Vec<(PathBuf, String)>,
+    looked: Option<Instant>,
+    pub page: Page,
+    loaded: Option<Loaded>,
+    zone: Option<Hosted>,
+    remote: Option<Remote>,
+    /// Which arena the page Bots shows.
+    arena: usize,
+    pub typing: Option<(Field, look::widgets::TextField)>,
+    pub ask: Option<Ask>,
+    pub log: VecDeque<String>,
+    /// A line under the page, and since when.
+    note: Option<(String, Instant)>,
+    pub done: bool,
+}
+
+impl App {
+    pub fn new(data: PathBuf, places: Vec<(PathBuf, String)>) -> App {
+        let mut a = App {
+            data,
+            places,
+            found: Vec::new(),
+            before: Vec::new(),
+            looked: None,
+            page: Page::Start,
+            loaded: None,
+            zone: None,
+            remote: None,
+            arena: 0,
+            typing: None,
+            ask: None,
+            log: VecDeque::new(),
+            note: None,
+            done: false,
+        };
+        a.look();
+        a
+    }
+
+    /// Beacon files, the newest first.
+    fn look(&mut self) {
+        let mut all = Vec::new();
+        for (dir, place) in &self.places {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(ENDING))
+                    && p.is_file()
+                {
+                    let when = e.metadata().and_then(|m| m.modified()).ok();
+                    all.push((
+                        std::cmp::Reverse(when),
+                        Found {
+                            path: p,
+                            place: place.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        all.sort_by(|a, b| (&a.0, &a.1.path).cmp(&(&b.0, &b.1.path)));
+        self.found = all.into_iter().map(|a| a.1).collect();
+        self.before = hosted::before(&self.data);
+        self.looked = Some(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.zone.is_some()
+    }
+
+    pub fn inside(&self) -> usize {
+        self.zone.as_ref().map_or(0, |z| z.players())
+    }
+
+    fn tell(&mut self, t: impl Into<String>) {
+        self.note = Some((t.into(), Instant::now()));
+    }
+
+    /// The line under the page.
+    pub fn note(&self) -> Option<&str> {
+        let n = self.note.as_ref()?;
+        (n.1.elapsed().as_secs() < 8).then_some(&n.0)
+    }
+
+    pub fn load(&mut self, path: &Path) {
+        if self.zone.is_some() {
+            self.ask = Some(Ask::note(
+                "Load beacon",
+                "A zone is running. Shut it down first, then load another beacon.",
+            ));
+            return;
+        }
+        let read = std::fs::read(path)
+            .map_err(|e| format!("The file can't be read ({e})."))
+            .and_then(|b| Ok((beacon::read(&b)?, b)));
+        match read {
+            Ok((b, bytes)) => {
+                event(format_args!(
+                    "loaded {} ({} arenas)",
+                    b.name,
+                    b.arenas.len()
+                ));
+                let (dir, settings) = hosted::open(&self.data, &b);
+                self.loaded = Some(Loaded {
+                    path: path.to_owned(),
+                    beacon: b,
+                    bytes,
+                    dir,
+                    settings,
+                });
+                self.arena = 0;
+                self.log.clear();
+                self.typing = None;
+                self.page = Page::Zone;
+            }
+            Err(e) => {
+                event(format_args!("ERROR {} not loaded: {e}", path.display()));
+                self.ask = Some(Ask::note("Load beacon", e));
+            }
+        }
+    }
+
+    /// One frame. (The zone runs on by itself however late this comes.)
+    pub fn update(&mut self, i: Input) {
+        if self.page == Page::Start && self.looked.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            self.look();
+        }
+        self.watch();
+        if let Some(p) = i.dropped {
+            self.load(&p);
+        }
+        if i.close {
+            self.quit();
+        }
+        if self.ask.is_some() {
+            // (Enter must not shut down a zone by accident.)
+            let note = matches!(self.ask, Some(Ask::Note { .. }));
+            match i.press {
+                Some(h @ (Hit::Yes | Hit::No)) => self.press(h),
+                _ if i.esc || i.enter && note => self.press(Hit::No),
+                _ if i.enter && self.ask == Some(Ask::Firewall) => self.press(Hit::Yes),
+                _ => {}
+            }
+            return;
+        }
+        if let Some((_, f)) = &mut self.typing {
+            f.typed(&i.letters, i.back);
+            if i.enter {
+                self.typed();
+            } else if i.esc {
+                self.typing = None;
+            }
+        } else if i.esc {
+            match self.page {
+                Page::Start => {}
+                Page::Zone if self.zone.is_none() => self.press(Hit::Go(Page::Start)),
+                _ => self.press(Hit::Go(Page::Zone)),
+            }
+        }
+        if let Some(h) = i.press {
+            // Pressing something else takes what was typed.
+            if self.typing.is_some() {
+                self.typed();
+            }
+            if self.ask.is_none() {
+                self.press(h);
+            }
+        }
+    }
+
+    fn quit(&mut self) {
+        if self.zone.is_some() {
+            self.ask = Some(Ask::Quit);
+        } else {
+            self.done = true;
+        }
+    }
+
+    /// How the running zone is.
+    fn watch(&mut self) {
+        let Some(z) = &self.zone else { return };
+        z.write_log();
+        let lost = match &mut self.remote {
+            Some(r) => {
+                let lost = r.poll().err();
+                self.log.extend(r.log.drain(..));
+                let old = self.log.len().saturating_sub(LOG);
+                self.log.drain(..old);
+                let no = r.refused.pop();
+                r.refused.clear();
+                if let Some(no) = no {
+                    self.tell(no);
+                }
+                lost
+            }
+            None => None,
+        };
+        let Some(z) = &self.zone else { return };
+        if z.running() && !z.stopping() {
+            if let Some(why) = lost {
+                // It runs, only our line to it is gone: a new one.
+                event(format_args!("ERROR lost the zone's controls: {why}"));
+                self.take_controls();
+            }
+            return;
+        }
+        let by_itself = !z.stopping();
+        self.put_down();
+        if by_itself {
+            event("ERROR the zone stopped by itself");
+            self.ask = Some(Ask::note(
+                "The zone stopped",
+                "A part of the zone failed, so it was shut down. Its records are safe. You can \
+                 start it again. Please keep the newest file in the \"logs\" folder: it says \
+                 what happened.",
+            ));
+        }
+    }
+
+    /// The zone is over: wait for its goodbyes, and remember what changed.
+    fn put_down(&mut self) {
+        if let Some(mut r) = self.remote.take() {
+            r.leave();
+        }
+        if let Some(z) = self.zone.take() {
+            z.stop();
+            z.write_log();
+            let s = z.settings();
+            if let Some(l) = &mut self.loaded {
+                l.settings = s;
+            }
+            event("the zone is shut down");
+        }
+    }
+
+    fn take_controls(&mut self) {
+        let Some(z) = &self.zone else { return };
+        let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, z.port()));
+        let made = hosted::control_key(&self.data)
+            .and_then(|k| Remote::connect(to, Some(z.fingerprint), k));
+        match made {
+            Ok(r) => self.remote = Some(r),
+            Err(e) => {
+                self.remote = None;
+                event(format_args!("ERROR no controls: {e}"));
+            }
+        }
+    }
+
+    /// Windows asks once for each program and folder.
+    fn firewall_told(&self) -> bool {
+        let at = std::fs::read_to_string(self.data.join("zone-host.txt")).unwrap_or_default();
+        !cfg!(windows) || at.trim() == here()
+    }
+
+    fn start(&mut self) {
+        let Some(l) = &self.loaded else { return };
+        self.log.clear();
+        let run = hosted::control_key(&self.data)
+            .and_then(|k| hosted::start(&l.dir, &l.beacon, &l.bytes, &l.settings, k.id()));
+        match run {
+            Ok(z) => {
+                if z.port() != l.settings.port {
+                    let (is, was) = (z.port(), l.settings.port);
+                    self.tell(format!("Port {was} is in use: this zone took {is}."));
+                }
+                self.zone = Some(z);
+                self.take_controls();
+            }
+            Err(e) => {
+                event(format_args!("ERROR the zone doesn't start: {e}"));
+                self.ask = Some(Ask::note("The zone can't start", e));
+            }
+        }
+    }
+
+    /// What was typed counts.
+    fn typed(&mut self) {
+        let Some((field, f)) = self.typing.take() else {
+            return;
+        };
+        let t = f.text.trim().to_owned();
+        if field == Field::Path {
+            if !t.is_empty() {
+                // (As Windows' "Copy as path" gives it.)
+                self.load(Path::new(t.trim_matches('"')));
+            }
+            return;
+        }
+        if field == Field::Say {
+            if let Some(r) = self.remote.as_mut().filter(|_| !t.is_empty()) {
+                r.order(&Order::Say(t));
+                self.tell("Said to everybody in the zone.");
+            }
+            return;
+        }
+        let Some(l) = &mut self.loaded else { return };
+        let mut no = None;
+        match field {
+            Field::Name if t.is_empty() => no = Some("A zone needs a name."),
+            Field::Name => l.settings.name = hosted::plain(&t, hosted::MOST_NAME),
+            Field::Description => {
+                l.settings.description = hosted::plain(&t, hosted::MOST_DESCRIPTION);
+            }
+            Field::Port => match t.parse().ok().filter(|p| *p >= 1024) {
+                Some(p) => l.settings.port = p,
+                None => no = Some("A port is a number from 1024 to 65535. Usually 7650."),
+            },
+            Field::Most => match t.parse().ok().filter(|n| (1..=128).contains(n)) {
+                Some(n) => l.settings.most = n,
+                None => no = Some("From 1 to 128 players."),
+            },
+            Field::Path | Field::Say => {}
+        }
+        match no {
+            Some(no) => self.tell(no),
+            None => self.save(),
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(l) = &self.loaded else { return };
+        if let Err(e) = l.settings.save(&l.dir) {
+            event(format_args!("ERROR {e}"));
+            self.tell(e);
+        }
+    }
+
+    // ---- the bots of one arena ----
+
+    pub fn arenas(&self) -> Vec<String> {
+        let l = self.loaded.as_ref();
+        l.map_or(Vec::new(), |l| {
+            l.beacon.arenas.iter().map(|a| a.arena.clone()).collect()
+        })
+    }
+
+    /// The line-up of the arena shown: as it is now, or as it will start.
+    pub fn lineup(&self) -> Lineup {
+        if self.zone.is_some() {
+            let now = self.remote.as_ref().and_then(|r| r.arenas.get(self.arena));
+            return now
+                .and_then(|a| orders::lineup(&a.1.bots, Some))
+                .unwrap_or_default();
+        }
+        let Some(l) = &self.loaded else {
+            return Lineup::default();
+        };
+        match l.settings.arena(&l.beacon, self.arena).0 {
+            Some(t) => zones::bot_files::parse_zone(&t).0,
+            None => Lineup::default(),
+        }
+    }
+
+    pub fn rule(&self) -> Rule {
+        if self.zone.is_some() {
+            let now = self.remote.as_ref().and_then(|r| r.arenas.get(self.arena));
+            return now.map_or(Rule::default(), |a| Rule::parse(&a.1.rule));
+        }
+        let l = self.loaded.as_ref();
+        l.map_or(Rule::default(), |l| {
+            l.settings.arena(&l.beacon, self.arena).1
+        })
+    }
+
+    fn sets(&self) -> Vec<bots::set::BotSet> {
+        (self.loaded.as_ref()).map_or(Vec::new(), |l| l.beacon.all_sets())
+    }
+
+    fn kept(&mut self) -> Option<&mut Kept> {
+        let l = self.loaded.as_mut()?;
+        let arena = l.beacon.arenas.get(self.arena)?.arena.clone();
+        let i = l.settings.kept.iter().position(|k| k.arena == arena);
+        let i = i.unwrap_or_else(|| {
+            l.settings.kept.push(Kept {
+                arena,
+                ..Default::default()
+            });
+            l.settings.kept.len() - 1
+        });
+        l.settings.kept.get_mut(i)
+    }
+
+    fn change_bots(&mut self, f: impl FnOnce(&mut Lineup)) {
+        let mut l = self.lineup();
+        f(&mut l);
+        if l.bots.len() > orders::MOST_BOTS {
+            return self.tell(format!("At most {} bots in an arena.", orders::MOST_BOTS));
+        }
+        if self.zone.is_some() {
+            if let Some(r) = self.remote.as_mut().filter(|r| r.ready()) {
+                r.order_bots(self.arena as u16, orders::message(&l, Some));
+            }
+            return;
+        }
+        let who = bots::admin::Permissions::launcher("You");
+        if let Some(k) = self.kept() {
+            k.start = Some(zones::bot_files::zone_text(&l, &who));
+        }
+        self.save();
+    }
+
+    fn change_rule(&mut self, f: impl FnOnce(&mut Rule)) {
+        let mut r = self.rule();
+        f(&mut r);
+        if self.zone.is_some() {
+            let arena = self.arena as u16;
+            if let Some(c) = self.remote.as_mut().filter(|c| c.ready()) {
+                let rule = r.text();
+                // (Shown at once; the zone tells it again.)
+                c.arenas[arena as usize].1.rule.clone_from(&rule);
+                c.order(&Order::Rule { arena, rule });
+            }
+            return;
+        }
+        if let Some(k) = self.kept() {
+            k.rule = Some(r);
+        }
+        self.save();
+    }
+
+    /// The beacon with the bots and rules this zone starts with.
+    fn with_bots(&self) -> Option<BeaconFile> {
+        let l = self.loaded.as_ref()?;
+        let s = self
+            .zone
+            .as_ref()
+            .map_or(l.settings.clone(), |z| z.settings());
+        let mut b = l.beacon.clone();
+        b.arenas = (0..b.arenas.len())
+            .map(|i| {
+                let (start, rule) = s.arena(&l.beacon, i);
+                ArenaBots {
+                    arena: l.beacon.arenas[i].arena.clone(),
+                    start,
+                    rule,
+                }
+            })
+            .collect();
+        Some(b)
+    }
+
+    /// Where "Save into beacon file" writes: the file that was loaded; for
+    /// a zone hosted before, the game's folder of beacons.
+    fn beacon_path(&self) -> Option<PathBuf> {
+        let l = self.loaded.as_ref()?;
+        if !l.path.starts_with(self.data.join(hosted::FOLDER)) {
+            return Some(l.path.clone());
+        }
+        let (dir, _) = self.places.first()?;
+        Some(dir.join(beacon::file_name(&l.beacon.name)))
+    }
+
+    fn save_into(&mut self, path: &Path) {
+        let Some(b) = self.with_bots() else { return };
+        match hosted::write_whole(path, &beacon::write(&b)) {
+            Ok(()) => {
+                event(format_args!("bots saved into {}", path.display()));
+                self.tell(format!("Saved into {}.", path.display()));
+            }
+            Err(e) => self.ask = Some(Ask::note("Save into beacon file", e)),
+        }
+    }
+
+    // ---- pressing ----
+
+    fn field(&self, f: Field) -> look::widgets::TextField {
+        use look::widgets::TextField as T;
+        let s = self.loaded.as_ref().map(|l| &l.settings);
+        match (f, s) {
+            (Field::Name, Some(s)) => T::new(&s.name, hosted::MOST_NAME),
+            (Field::Description, Some(s)) => T::new(&s.description, hosted::MOST_DESCRIPTION),
+            (Field::Port, Some(s)) => T::new(&s.port.to_string(), 5),
+            (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
+            (Field::Say, _) => T::new("", 200),
+            _ => T::new("", 400),
+        }
+    }
+
+    pub fn press(&mut self, h: Hit) {
+        match h {
+            Hit::Go(p) => {
+                self.page = p;
+                self.looked = None;
+                if p == Page::Start && self.zone.is_none() {
+                    self.loaded = None;
+                }
+            }
+            Hit::File(i) => {
+                if let Some(f) = self.found.get(i).cloned() {
+                    self.load(&f.path);
+                }
+            }
+            Hit::Before(i) => {
+                if let Some((p, _)) = self.before.get(i).cloned() {
+                    self.load(&p);
+                }
+            }
+            Hit::Type(f) => self.typing = Some((f, self.field(f))),
+            Hit::Start if self.firewall_told() => self.start(),
+            Hit::Start => self.ask = Some(Ask::Firewall),
+            Hit::Stop => self.ask = Some(Ask::Stop),
+            Hit::Router => {
+                let port = self.port();
+                self.ask = Some(Ask::note(
+                    "Letting friends in from outside your home",
+                    format!(
+                        "Your router keeps strangers out, so it must be told to let port {port} \
+                         through to this computer:\n\n1. Open your router's page. Its address is \
+                         usually on a sticker on the router, often 192.168.1.1 or 192.168.0.1.\n2. \
+                         Look for \"Port forwarding\" (also \"Virtual server\" or \"NAT\").\n3. Add \
+                         a rule: port {port}, kind UDP, to this computer's address {}.\n4. Tell \
+                         your friends your internet address (search the web for \"what is my \
+                         IP\") and :{port} behind it.\n\nFriends in your own home need none of \
+                         this. Whoever has your internet address can tell roughly where you live, \
+                         so give it only to people you trust.",
+                        own_address()
+                    ),
+                ));
+            }
+            Hit::Owner(arena, player, is) => {
+                if let Some(r) = &mut self.remote {
+                    r.order(&Order::Owner { arena, player, is });
+                }
+            }
+            Hit::Arena(i) => self.arena = i.min(self.arenas().len().saturating_sub(1)),
+            Hit::AddSet(i) => {
+                if let Some(s) = self.sets().get(i) {
+                    self.change_bots(|l| {
+                        if l.bots.is_empty() {
+                            l.deploy_all = true;
+                        }
+                        l.add_set(s);
+                    });
+                }
+            }
+            Hit::RemoveBot(i) => self.change_bots(|l| {
+                if i < l.bots.len() {
+                    l.bots.remove(i);
+                }
+            }),
+            Hit::RemoveAll => self.change_bots(|l| l.bots.clear()),
+            Hit::Teams => self.change_bots(|l| {
+                const ALL: [Teams; 4] = [Teams::Even, Teams::One, Teams::Own, Teams::AsSet];
+                let i = ALL
+                    .iter()
+                    .position(|t| *t == l.dispersal.teams)
+                    .unwrap_or(0);
+                l.dispersal.teams = ALL[(i + 1) % ALL.len()];
+            }),
+            Hit::BringIn => self.change_bots(|l| {
+                l.dispersal.bring_in = match l.dispersal.bring_in {
+                    BringIn::AllAtOnce => BringIn::Every(1),
+                    BringIn::Every(n) if n < 5 => BringIn::Every(n + 1),
+                    BringIn::Every(_) => BringIn::AllAtOnce,
+                };
+            }),
+            Hit::Keep(by) => self.change_bots(|l| {
+                let n = i32::from(l.dispersal.keep.unwrap_or(0)) + i32::from(by);
+                l.dispersal.keep = Some(n.clamp(0, 32) as u8).filter(|n| *n > 0);
+            }),
+            Hit::Deploy => self.change_bots(|l| l.deploy_all = !l.deploy_all),
+            Hit::KeepBots => {
+                let arena = self.arena as u16;
+                if let Some(r) = &mut self.remote {
+                    r.order(&Order::KeepBots { arena });
+                    self.tell("This arena starts with these bots from now on.");
+                }
+            }
+            Hit::StartingBots => {
+                let arena = self.arena as u16;
+                match &mut self.remote {
+                    Some(r) => r.order(&Order::StartingBots { arena }),
+                    // Not running: back to what the beacon has.
+                    None => {
+                        if let Some(k) = self.kept() {
+                            k.start = None;
+                        }
+                        self.save();
+                    }
+                }
+            }
+            Hit::Who => self.change_rule(|r| {
+                r.who = match r.who {
+                    Who::Staff => Who::Everyone,
+                    Who::Everyone => Who::Staff,
+                }
+            }),
+            Hit::Allow(i) => {
+                if let Some(s) = self.sets().get(i) {
+                    self.change_rule(|r| {
+                        if r.allows(&s.name) {
+                            r.sets.retain(|n| !n.eq_ignore_ascii_case(&s.name));
+                        } else {
+                            r.sets.push(s.name.clone());
+                        }
+                    });
+                }
+            }
+            Hit::Most(by) => self.change_rule(|r| {
+                let n = i32::from(r.most) + i32::from(by);
+                r.most = n.clamp(1, i32::from(zones::rights::MOST_EVER)) as u16;
+            }),
+            Hit::SaveIntoBeacon => {
+                if let Some(p) = self.beacon_path() {
+                    self.ask = Some(Ask::SaveIntoBeacon(p));
+                }
+            }
+            Hit::Yes => match self.ask.take() {
+                Some(Ask::Firewall) => {
+                    let at = self.data.join("zone-host.txt");
+                    let _ = hosted::write_whole(&at, here().as_bytes());
+                    self.start();
+                }
+                Some(Ask::Stop) => self.put_down(),
+                Some(Ask::Quit) => {
+                    self.put_down();
+                    self.done = true;
+                }
+                Some(Ask::SaveIntoBeacon(p)) => self.save_into(&p),
+                Some(Ask::Note { .. }) | None => {}
+            },
+            Hit::No => self.ask = None,
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        let l = self.loaded.as_ref();
+        (self.zone.as_ref().map(|z| z.port()))
+            .or(l.map(|l| l.settings.port))
+            .unwrap_or(7650)
+    }
+
+    // ---- what is shown ----
+
+    pub fn question(&self) -> Option<(String, String)> {
+        let a = self.ask.as_ref()?;
+        let t = match a {
+            Ask::Note { text, .. } => text.clone(),
+            Ask::Firewall => "Windows asks once whether this program may use your network. Press \
+                              \"Allow access\" (or \"Allow\"), or nobody can join your zone. If \
+                              it shows boxes for Private and Public networks, tick both."
+                .into(),
+            Ask::Stop => format!(
+                "Do you really want to shut down this zone? {} inside.",
+                people(self.inside())
+            ),
+            Ask::Quit => format!(
+                "This also shuts down your zone ({} inside). Quit?",
+                people(self.inside())
+            ),
+            Ask::SaveIntoBeacon(p) => format!(
+                "The bots each arena starts with, and who may change them, go into this file for \
+                 whoever gets it:\n\n{}\n\nA file of that name is replaced. Go on?",
+                p.display()
+            ),
+        };
+        Some((a.title().to_owned(), t))
+    }
+
+    /// The pages to choose from.
+    pub fn tabs(&self) -> Vec<(&'static str, Page)> {
+        if self.loaded.is_none() {
+            return vec![("Load beacon", Page::Start)];
+        }
+        let mut all = vec![("Zone", Page::Zone), ("Bots", Page::Bots)];
+        if self.zone.is_some() {
+            all.extend([("Players", Page::Players), ("Log", Page::Log)]);
+        }
+        all
+    }
+
+    pub fn lines(&self) -> Vec<Line> {
+        match self.page {
+            Page::Start => self.start_page(),
+            Page::Zone => self.zone_page(),
+            Page::Players if self.zone.is_some() => self.players_page(),
+            Page::Bots => self.bots_page(),
+            Page::Log | Page::Players => (self.log.iter())
+                .map(|l| Line::from(grey(l.clone())))
+                .collect(),
+        }
+    }
+
+    /// Being typed, or as it is.
+    fn value(&self, f: Field, now: String) -> Piece {
+        match &self.typing {
+            Some((t, field)) if *t == f => Piece {
+                text: field.text.clone(),
+                hit: Some(Hit::Type(f)),
+                colour: TextColour::White,
+            },
+            _ => text(now),
+        }
+    }
+
+    fn start_page(&self) -> Vec<Line> {
+        let mut out = vec![
+            Line::from(text(
+                "A zone starts with a public beacon file. The game makes one: hangar,",
+            )),
+            Line::from(text("Deployment, \"Export beacon\".")),
+            Line::default(),
+            head("Beacon files on this computer"),
+        ];
+        for (i, f) in self.found.iter().enumerate() {
+            let name = f.path.file_stem().unwrap_or_default().to_string_lossy();
+            let line = Line::from(button(name.into_owned(), Hit::File(i)));
+            out.push(line.end(grey(f.place.clone())));
+        }
+        if self.found.is_empty() {
+            out.push(Line::from(grey("  None found yet.")));
+        }
+        out.push(Line::default());
+        let typing = matches!(self.typing, Some((Field::Path, _)));
+        let line = Line::from(text("Another place: "));
+        out.push(if typing {
+            line.and(self.value(Field::Path, String::new()))
+        } else {
+            line.and(button("[Type its path...]", Hit::Type(Field::Path)))
+                .and(grey(" or drop the file on this window"))
+        });
+        if !self.before.is_empty() {
+            out.extend([Line::default(), head("Zones you hosted before")]);
+            for (i, (_, name)) in self.before.iter().enumerate() {
+                out.push(Line::from(button(name.clone(), Hit::Before(i))));
+            }
+        }
+        out
+    }
+
+    fn zone_page(&self) -> Vec<Line> {
+        let Some(l) = &self.loaded else {
+            return Vec::new();
+        };
+        let (s, on) = (&l.settings, self.zone.is_some());
+        let row = |label: &str, f: Field, now: String, after: &str| {
+            let empty = now.is_empty();
+            let shown = if empty { "(none)".to_owned() } else { now };
+            let line = Line::from(grey(format!("{label:<14}"))).and(self.value(f, shown));
+            let line = line.and(grey(format!("  {after}")));
+            if on {
+                line
+            } else {
+                line.end(button("[Change]", Hit::Type(f)))
+            }
+        };
+        let file = l.path.file_name().unwrap_or_default().to_string_lossy();
+        let made = format!(
+            "{} (made with version {})",
+            l.beacon.name, l.beacon.made_with
+        );
+        let beacon = Line::from(grey(format!("{:<14}", "Beacon:"))).and(text(made));
+        let mut out = vec![
+            if on {
+                beacon
+            } else {
+                beacon.end(button("[Load another...]", Hit::Go(Page::Start)))
+            },
+            Line::from(grey(format!("{:<14}{file}", ""))),
+            Line::from(grey(format!("{:<14}", "Arenas:"))).and(text(self.arenas().join(", "))),
+            Line::default(),
+            row("Zone name:", Field::Name, s.name.clone(), ""),
+            row(
+                "Description:",
+                Field::Description,
+                s.description.clone(),
+                "",
+            ),
+            row("Most players:", Field::Most, s.most.to_string(), ""),
+            row("Port:", Field::Port, s.port.to_string(), "(usually 7650)"),
+        ];
+        let owners = match s.owners.len() {
+            0 => "nobody yet: join your zone, then Players, [Make owner]".to_owned(),
+            n => people(n),
+        };
+        out.push(Line::from(grey(format!("{:<14}", "Game owners:"))).and(text(owners)));
+        out.push(Line::default());
+        if !on {
+            out.push(Line::from(button(
+                "[Start hosting on this computer]",
+                Hit::Start,
+            )));
+            return out;
+        }
+        out.push(Line::from(button("[Shut down this zone]", Hit::Stop)));
+        out.push(Line::default());
+        let n = self.inside();
+        out.push(Line::from(grey(format!("{:<14}", "Status:"))).and(Piece {
+            colour: TextColour::Yellow,
+            ..text(format!(
+                "ONLINE   {n} player{}",
+                if n == 1 { "" } else { "s" }
+            ))
+        }));
+        let port = self.port();
+        out.extend([
+            Line::default(),
+            head("How to join (in the game: Local VS., \"Enter an address...\")"),
+            Line::from(grey(format!("{:<26}", "On this computer:")))
+                .and(text(format!("127.0.0.1:{port}"))),
+            Line::from(grey(format!("{:<26}", "In your home:")))
+                .and(text(format!("{}:{port}", own_address()))),
+            Line::from(grey(format!("{:<26}", "From anywhere else:")))
+                .and(text(format!("your internet address:{port}")))
+                .end(button("[How?]", Hit::Router)),
+        ]);
+        let slow = (self.remote.iter().flat_map(|r| &r.arenas))
+            .map(|a| a.1.tick_us)
+            .max();
+        if let Some(us) = slow.filter(|us| *us > 0) {
+            let part = us as f32 / 100.0;
+            out.push(Line::default());
+            out.push(
+                Line::from(grey(format!("{:<26}", "The busiest arena uses:")))
+                    .and(text(format!("{part:.1} % of the time it has"))),
+            );
+        }
+        out
+    }
+
+    fn players_page(&self) -> Vec<Line> {
+        let mut out = vec![Line::from(grey(
+            "An owner has Zone Admin in the game: he changes the bots while playing.",
+        ))];
+        let typing = matches!(self.typing, Some((Field::Say, _)));
+        let say = Line::from(text("Say to everybody: "));
+        out.push(if typing {
+            say.and(self.value(Field::Say, String::new()))
+        } else {
+            say.and(button("[Type...]", Hit::Type(Field::Say)))
+        });
+        for (i, (name, a)) in self.remote.iter().flat_map(|r| r.arenas.iter()).enumerate() {
+            out.extend([
+                Line::default(),
+                head(format!("{name}: {}", people(a.people.len()))),
+            ]);
+            for p in &a.people {
+                let where_ = if p.spectating {
+                    "watching".to_owned()
+                } else {
+                    format!("team {}", p.freq)
+                };
+                let line = Line::from(text(format!("  {:<26}{where_}", p.name)));
+                let (label, is) = if p.owner {
+                    ("[No longer owner]", false)
+                } else {
+                    ("[Make owner]", true)
+                };
+                out.push(line.end(button(label, Hit::Owner(i as u16, p.id, is))));
+            }
+        }
+        out
+    }
+
+    fn bots_page(&self) -> Vec<Line> {
+        let (l, rule, on) = (self.lineup(), self.rule(), self.zone.is_some());
+        let names = self.arenas();
+        let mut out = Vec::new();
+        if names.len() > 1 {
+            let mut line = Line::from(grey("Arena: "));
+            let mut wide = 7;
+            for (i, n) in names.iter().enumerate() {
+                let label = if i == self.arena {
+                    Piece {
+                        colour: TextColour::White,
+                        ..button(format!("<{n}> "), Hit::Arena(i))
+                    }
+                } else {
+                    button(format!("[{n}] "), Hit::Arena(i))
+                };
+                // (As many lines as they need.)
+                if wide + label.text.len() > crate::screens::COLUMNS {
+                    out.push(std::mem::replace(&mut line, Line::from(grey("       "))));
+                    wide = 7;
+                }
+                wide += label.text.len();
+                line = line.and(label);
+            }
+            out.extend([line, Line::default()]);
+        }
+        let now = self.remote.as_ref().and_then(|r| r.arenas.get(self.arena));
+        let as_started = now.is_some_and(|a| a.1.as_started);
+        out.push(head(match on {
+            true => format!("Bots now: {} listed, {} in play", l.bots.len(), l.in_play()),
+            false => format!("Bots it starts with: {}", l.bots.len()),
+        }));
+        if let Some(n) = now.map(|a| &a.1.note).filter(|n| !n.is_empty()) {
+            out.push(Line::from(Piece {
+                colour: TextColour::Red,
+                ..text(format!("  {n}"))
+            }));
+        }
+        for (i, b) in l.bots.iter().enumerate() {
+            let team = match b.spec.freq {
+                bots::set::Freq::Auto => "auto".to_owned(),
+                bots::set::Freq::Fixed(f) => format!("team {f}"),
+            };
+            let t = format!(
+                "  {:<14}{:<12}{:<10}{:<8}{}",
+                b.spec.name,
+                b.spec.ship.section_name(),
+                team,
+                b.spec.skill.name(),
+                b.spec.behaviour.name()
+            );
+            out.push(Line::from(text(t)).end(button("[Remove]", Hit::RemoveBot(i))));
+        }
+        let mut under = Line::from(text("  "));
+        if !l.bots.is_empty() {
+            under = under
+                .and(button("[Remove all]", Hit::RemoveAll))
+                .and(text(" "));
+        }
+        if on && !as_started {
+            under = under
+                .and(button("[Keep as starting bots]", Hit::KeepBots))
+                .and(text(" "))
+                .and(button("[Back to starting bots]", Hit::StartingBots))
+                .and(text(" "));
+        } else if !on && self.starts_changed() {
+            under = under
+                .and(button("[Back to the beacon's bots]", Hit::StartingBots))
+                .and(text(" "));
+        }
+        out.push(under.and(button("[Save into beacon file]", Hit::SaveIntoBeacon)));
+        if on && !as_started {
+            out.push(Line::from(grey(
+                "  These bots last until the zone is shut down, unless you keep them.",
+            )));
+        }
+        out.extend([Line::default(), head("How they come in")]);
+        let d = &l.dispersal;
+        let setting = |k: &str, v: String| Line::from(grey(format!("  {k:<22}"))).and(text(v));
+        let deploy = if l.deploy_all { "yes" } else { "no" };
+        let keep = d.keep.map_or("off".into(), |n| n.to_string());
+        out.extend([
+            setting("All listed play", deploy.into()).end(button("[Change]", Hit::Deploy)),
+            setting("Teams", d.teams.name().into()).end(button("[Change]", Hit::Teams)),
+            setting("Pace", d.bring_in.name()).end(button("[Change]", Hit::BringIn)),
+            setting("Fill up to (pilots)", keep)
+                .end(button("[-]", Hit::Keep(-1)))
+                .end(button("[+]", Hit::Keep(1))),
+            Line::default(),
+            head("Who may change the bots while playing"),
+            Line::from(text(format!("  {}", rule.who.label()))).end(button("[Change]", Hit::Who)),
+        ]);
+        let everyone = rule.who == Who::Everyone;
+        if everyone {
+            out.push(
+                setting("At most", format!("{} bots", rule.most))
+                    .end(button("[-]", Hit::Most(-1)))
+                    .end(button("[+]", Hit::Most(1))),
+            );
+            out.push(Line::from(grey(
+                "  They choose from the sets marked x below. You can always change the bots.",
+            )));
+        }
+        out.extend([Line::default(), head("Bot sets")]);
+        for (i, s) in self.sets().iter().enumerate() {
+            let (n, s_) = (s.bots.len(), if s.bots.len() == 1 { "" } else { "s" });
+            let label = format!("  {:<34}{n:>3} bot{s_}", s.name);
+            let mut line = Line::from(text(label));
+            if everyone {
+                let mark = if rule.allows(&s.name) {
+                    "[x] players may add it"
+                } else {
+                    "[ ] players may add it"
+                };
+                line = line.end(button(mark, Hit::Allow(i))).end(text(" "));
+            }
+            out.push(line.end(button("[Add]", Hit::AddSet(i))));
+        }
+        out
+    }
+
+    /// Whether the arena shown starts with other bots than the beacon has.
+    fn starts_changed(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| {
+            let a = l.beacon.arenas.get(self.arena).map(|a| &a.arena);
+            let k = l.settings.kept.iter().find(|k| Some(&k.arena) == a);
+            k.is_some_and(|k| k.start.is_some())
+        })
+    }
+}
+
+fn people(n: usize) -> String {
+    format!("{n} player{}", if n == 1 { "" } else { "s" })
+}
+
+/// This computer in its home.
+fn own_address() -> String {
+    net::discovery::own_address().map_or("no network".into(), |a| a.to_string())
+}
+
+fn here() -> String {
+    let p = std::env::current_exe().unwrap_or_default();
+    p.display().to_string()
+}
+
+/// Folders beacon files are likely in.
+pub fn places() -> Vec<(PathBuf, String)> {
+    let game = zones::bot_files::program_dir().join(beacon::FOLDER);
+    let mut all = vec![(game, format!("the game's \"{}\"", beacon::FOLDER))];
+    let home = std::env::var_os("USERPROFILE").or(std::env::var_os("HOME"));
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        for n in ["Downloads", "Desktop", "Documents"] {
+            all.push((Path::new(&h).join(n), n.to_owned()));
+        }
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use zones::lan::testzone;
+
+    fn app(name: &str) -> (App, PathBuf) {
+        let base = testzone::folder(name);
+        testzone::build(&base);
+        let bytes = beacon::export(&base, "warzone night", &[]).unwrap();
+        let dir = base.join("public beacons");
+        testzone::put(&base, "public beacons/Warzone Night.beacon", &bytes);
+        testzone::put(&base, "public beacons/Broken.beacon", &bytes[..5000]);
+        testzone::put(&base, "public beacons/readme.txt", b"no");
+        let mut a = App::new(base.join("data"), vec![(dir, "here".into())]);
+        a.found.sort_by(|a, b| b.path.cmp(&a.path));
+        (a, base)
+    }
+
+    fn press(a: &mut App, h: Hit) {
+        assert!(
+            a.lines()
+                .iter()
+                .any(|l| { l.left.iter().chain(&l.right).any(|p| p.hit == Some(h)) })
+                || a.ask
+                    .as_ref()
+                    .is_some_and(|q| q.answers().iter().any(|b| b.1 == h))
+                || a.tabs().iter().any(|t| Hit::Go(t.1) == h),
+            "{h:?} isn't on the page: {:#?}",
+            a.lines()
+        );
+        a.update(Input {
+            press: Some(h),
+            ..Default::default()
+        });
+    }
+
+    fn write(a: &mut App, f: Field, t: &str) {
+        a.press(Hit::Type(f));
+        a.update(Input {
+            back: 500,
+            ..Default::default()
+        });
+        a.update(Input {
+            letters: t.chars().collect(),
+            enter: true,
+            ..Default::default()
+        });
+    }
+
+    fn until(a: &mut App, f: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !f(a) {
+            a.update(Input::default());
+            assert!(Instant::now() < end, "never happens");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn all_text(a: &App) -> String {
+        let line = |l: &Line| -> String {
+            let p = l.left.iter().chain(&l.right);
+            p.map(|p| p.text.clone()).collect::<Vec<_>>().join("")
+        };
+        a.lines().iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_bad_beacon_says_why_and_a_good_one_loads() {
+        let (mut a, _) = app("app-load");
+        assert_eq!(a.found.len(), 2, "{:?}", a.found);
+        let i = |a: &App, n: &str| (a.found.iter()).position(|f| f.path.ends_with(n)).unwrap();
+        let bad = i(&a, "Broken.beacon");
+        press(&mut a, Hit::File(bad));
+        assert!(a.question().unwrap().1.contains("Copy it again"));
+        assert_eq!(a.page, Page::Start);
+        press(&mut a, Hit::No);
+        let good = i(&a, "Warzone Night.beacon");
+        press(&mut a, Hit::File(good));
+        assert_eq!((a.page, a.ask.is_none()), (Page::Zone, true));
+        assert!(all_text(&a).contains("myduel, nightturf, svs"));
+        // By its path, quoted as Windows copies it, and one that isn't there.
+        a.press(Hit::Go(Page::Start));
+        let path = a.found[good].path.display().to_string();
+        write(&mut a, Field::Path, &format!("\"{path}\""));
+        assert_eq!(a.page, Page::Zone);
+        a.press(Hit::Go(Page::Start));
+        write(&mut a, Field::Path, "/nowhere/x.beacon");
+        assert!(a.question().unwrap().1.contains("can't be read"));
+    }
+
+    #[test]
+    fn settings_come_back_and_wrong_ones_are_told() {
+        let (mut a, _) = app("app-settings");
+        let good = a.found[0].path.clone();
+        a.load(&good);
+        write(&mut a, Field::Name, "  Friday Night  ");
+        write(&mut a, Field::Description, "All welcome");
+        write(&mut a, Field::Port, "80");
+        assert!(a.note().unwrap().contains("1024"));
+        write(&mut a, Field::Port, "48450");
+        write(&mut a, Field::Most, "500");
+        assert!(a.note().unwrap().contains("128"));
+        write(&mut a, Field::Most, "12");
+        write(&mut a, Field::Name, "");
+        assert!(a.note().unwrap().contains("needs a name"));
+        let mut b = App::new(a.data.clone(), a.places.clone());
+        b.load(&good);
+        let s = &b.loaded.as_ref().unwrap().settings;
+        assert_eq!(
+            (&s.name[..], &s.description[..], s.port, s.most),
+            ("Friday Night", "All welcome", 48450, 12)
+        );
+        // Esc leaves it as it was.
+        b.press(Hit::Type(Field::Name));
+        b.update(Input {
+            letters: vec!['x'],
+            ..Default::default()
+        });
+        b.update(Input {
+            esc: true,
+            ..Default::default()
+        });
+        assert!(all_text(&b).contains("Friday Night") && !all_text(&b).contains("Nightx"));
+    }
+
+    #[test]
+    fn a_zone_starts_changes_its_bots_and_stops() {
+        let (mut a, _) = app("app-run");
+        let good = a.found[0].path.clone();
+        a.load(&good);
+        write(&mut a, Field::Port, "48550");
+        // Before it runs: the bots it starts with.
+        press(&mut a, Hit::Go(Page::Bots));
+        press(&mut a, Hit::Arena(2));
+        assert_eq!(a.lineup().bots.len(), 0);
+        press(&mut a, Hit::AddSet(0));
+        let n = a.lineup().bots.len();
+        assert!(n > 3 && a.lineup().deploy_all);
+        press(&mut a, Hit::RemoveBot(0));
+        press(&mut a, Hit::BringIn);
+        press(&mut a, Hit::Go(Page::Zone));
+        press(&mut a, Hit::Start);
+        if a.ask == Some(Ask::Firewall) {
+            press(&mut a, Hit::Yes);
+        }
+        assert!(a.running(), "{:?}", a.ask);
+        until(&mut a, |a| a.remote.as_ref().is_some_and(|r| r.ready()));
+        press(&mut a, Hit::Go(Page::Bots));
+        until(&mut a, |a| a.lineup().bots.len() == n - 1);
+        // Live: more bots, which last until they are kept.
+        press(&mut a, Hit::RemoveAll);
+        until(&mut a, |a| {
+            let r = &a.remote.as_ref().unwrap().arenas[2].1;
+            r.bots.bots.is_empty() && !r.as_started
+        });
+        press(&mut a, Hit::StartingBots);
+        until(&mut a, |a| a.lineup().bots.len() == n - 1);
+        press(&mut a, Hit::AddSet(0));
+        until(&mut a, |a| {
+            !a.remote.as_ref().unwrap().arenas[2].1.as_started
+        });
+        press(&mut a, Hit::KeepBots);
+        until(&mut a, |a| {
+            a.remote.as_ref().unwrap().arenas[2].1.as_started
+        });
+        let kept = a.lineup().bots.len();
+        assert_eq!(kept, 2 * n - 1);
+        press(&mut a, Hit::Who);
+        press(&mut a, Hit::Allow(1));
+        press(&mut a, Hit::Most(1));
+        until(&mut a, |a| {
+            let r = a.zone.as_ref().unwrap().settings();
+            r.kept.iter().any(|k| {
+                k.rule
+                    .as_ref()
+                    .is_some_and(|r| r.most == 21 && r.sets.len() == 1)
+            })
+        });
+        press(&mut a, Hit::Go(Page::Log));
+        until(&mut a, |a| {
+            all_text(a).contains("an owner is at the controls")
+        });
+        // Another beacon has to wait.
+        a.load(&good);
+        assert!(a.question().unwrap().1.contains("Shut it down first"));
+        press(&mut a, Hit::No);
+        // The window's close button asks; Enter alone does nothing.
+        a.update(Input {
+            close: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            a.question().unwrap().1,
+            "This also shuts down your zone (0 players inside). Quit?"
+        );
+        a.update(Input {
+            enter: true,
+            ..Default::default()
+        });
+        assert!(a.ask.is_some() && !a.done);
+        press(&mut a, Hit::No);
+        assert!(a.running());
+        press(&mut a, Hit::Go(Page::Zone));
+        press(&mut a, Hit::Stop);
+        press(&mut a, Hit::Yes);
+        assert!(!a.running() && !a.done);
+        press(&mut a, Hit::Go(Page::Bots));
+        assert_eq!(a.lineup().bots.len(), kept, "as it was kept");
+        assert_eq!(a.rule().most, 21);
+
+        // Into the beacon file, for whoever gets it.
+        press(&mut a, Hit::SaveIntoBeacon);
+        press(&mut a, Hit::Yes);
+        let b = beacon::read(&std::fs::read(&good).unwrap()).unwrap();
+        assert_eq!(b.arenas[2].rule.most, 21);
+        let start = b.arenas[2].start.clone().unwrap();
+        assert_eq!(start.matches("Bot=").count(), kept);
+        a.update(Input {
+            close: true,
+            ..Default::default()
+        });
+        assert!(a.done, "nothing runs: no question");
+        // Next time it is among those hosted before.
+        let b = App::new(a.data.clone(), Vec::new());
+        assert_eq!(b.before.len(), 1);
+    }
+
+    #[test]
+    fn a_zone_that_cant_start_says_why() {
+        let (mut a, _) = app("app-twice");
+        let good = a.found[0].path.clone();
+        a.load(&good);
+        write(&mut a, Field::Port, "48650");
+        a.start();
+        assert!(a.running());
+        let mut b = App::new(a.data.clone(), a.places.clone());
+        b.load(&good);
+        b.start();
+        assert!(!b.running());
+        assert!(b.question().unwrap().1.contains("already running"));
+        // A port that is in use: the next, and it is said.
+        let taken = std::net::UdpSocket::bind(("0.0.0.0", 48750)).unwrap();
+        drop(a);
+        b.press(Hit::No);
+        write(&mut b, Field::Port, "48750");
+        b.start();
+        assert!(b.running(), "{:?}", b.question());
+        assert_eq!(b.port(), 48751);
+        assert!(b.note().unwrap().contains("in use"));
+        drop(taken);
+    }
+}

@@ -9,6 +9,7 @@ pub mod stars;
 pub mod text;
 pub mod view;
 pub mod widgets;
+pub mod window;
 
 use macroquad::prelude::Color;
 
