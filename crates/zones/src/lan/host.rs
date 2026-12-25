@@ -10,13 +10,15 @@ use super::orders;
 use super::recorder::Recorder;
 use super::wire::{self, Teller};
 use crate::game::Game;
+use crate::rights::{Rule, Who};
 use bots::brain::Reply;
 use bots::lineup::Lineup;
+use bots::set::BotSet;
 use bots::zero::commands::{ChatType, DEFAULT_SECURITY_LEVEL, OPERATOR_LEVEL};
 use modes::duel::Show;
 use modes::turf::View;
-use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, MOST};
-use server::arena::{Arena, Out, To};
+use net::msg::{BotAsk, BotRights, ChatKind, Flying, Position, ToClient, ToServer, MOST};
+use server::arena::{Arena, BotOrder, BotsNow, Out, To};
 use server::records::{Period, Stats};
 use sim::flaggame::FlagState;
 use sim::player::Score;
@@ -35,6 +37,37 @@ struct Person {
     /// Orders to go to a tile sent to him, and those he obeyed.
     warps: u8,
     obeyed: u8,
+    /// An owner's last order for the bots, and whether he saw what came of
+    /// it.
+    order: u32,
+    seen: bool,
+    /// When he last changed the bots, where everybody may.
+    changed: Option<u32>,
+}
+
+/// Between two changes of the bots by one player (three seconds).
+const CHANGE_WAIT: u32 = 300;
+
+/// Keeps how an arena of a public zone starts: its line-up (as in a zone's
+/// bot file) when that changed, and who may change it.
+pub type Keeper = Box<dyn FnMut(Option<String>, &Rule) + Send>;
+
+/// What a public zone's arena has besides.
+struct Public {
+    /// To choose from.
+    sets: Vec<BotSet>,
+    rule: Rule,
+    start: Lineup,
+    keep: Keeper,
+}
+
+/// The line-up with every bot waiting: what is wanted, whatever is so now.
+fn wanted(l: &Lineup) -> Lineup {
+    let mut l = l.clone();
+    for b in &mut l.bots {
+        b.state = bots::lineup::State::Waiting;
+    }
+    l
 }
 
 struct Bot {
@@ -68,10 +101,9 @@ pub struct Host {
     duel: Option<Show>,
     /// To the host: the bots, and a note about them.
     lineup: Option<(Lineup, Option<String>)>,
-    /// His last order.
-    order: u32,
     log: Vec<String>,
     recorder: Recorder,
+    public: Option<Public>,
 }
 
 impl Host {
@@ -93,10 +125,142 @@ impl Host {
             round: None,
             duel: None,
             lineup: None,
-            order: 0,
             log: Vec::new(),
             recorder: Recorder::new(version),
+            public: None,
         }
+    }
+
+    /// In a public zone: with these bot sets to choose from, and this rule
+    /// who may.
+    pub fn public(mut self, sets: Vec<BotSet>, rule: Rule, keep: Keeper) -> Host {
+        self.make_public(sets, rule, keep);
+        self
+    }
+
+    pub fn make_public(&mut self, sets: Vec<BotSet>, rule: Rule, keep: Keeper) {
+        self.public = Some(Public {
+            sets,
+            rule,
+            start: wanted(&self.game.bots.lineup),
+            keep,
+        });
+    }
+
+    fn arena_says(&mut self, to: To, text: String) {
+        let m = ToClient::Chat {
+            kind: ChatKind::Arena,
+            from: u16::MAX,
+            text: net::msg::cut(&text, net::msg::MAX_TEXT).to_owned(),
+        };
+        self.say(to, true, m);
+    }
+
+    /// What player `id` may do with the bots, if this arena has rules.
+    fn rights(&self, host: bool) -> Option<BotRights> {
+        let p = self.public.as_ref()?;
+        Some(match (host, p.rule.who) {
+            (true, _) => BotRights::All,
+            (_, Who::Everyone) => BotRights::Some {
+                sets: (p.rule.sets.iter())
+                    .filter(|n| p.sets.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
+                    .cloned()
+                    .collect(),
+                most: p.rule.most,
+            },
+            _ => BotRights::None,
+        })
+    }
+
+    fn tell_rights(&mut self) {
+        let all: Vec<_> = (self.people.iter())
+            .filter_map(|p| Some((p.id, self.rights(p.host)?)))
+            .collect();
+        for (id, r) in all {
+            self.say(To::One(id), true, ToClient::Rights(r));
+        }
+    }
+
+    /// The bots as an owner wants them, each doing on what it does.
+    fn take_lineup(&mut self, wants: Lineup, who: &str) {
+        let had = &mut self.game.bots.lineup;
+        let new = orders::merge(had, wants);
+        let brief = |l: &Lineup| {
+            let held = l.bots.iter().filter(|b| b.held).count();
+            (l.bots.len(), held, l.deploy_all, l.dispersal)
+        };
+        if brief(had) != brief(&new) {
+            let (n, held, deploy, how) = brief(&new);
+            self.log.push(format!(
+                "{who}'s bots: {n}, {held} called back, deploy {deploy}, {how:?}"
+            ));
+        }
+        *had = new;
+        self.lineup = None;
+        for p in &mut self.people {
+            p.seen = false;
+        }
+    }
+
+    /// Somebody wants other bots, where others than the owners may.
+    fn ask_bots(&mut self, id: u16, ask: &BotAsk) -> Result<String, String> {
+        let now = self.now;
+        let Some(public) = &self.public else {
+            return Err("Only the host of this beacon can change its bots.".into());
+        };
+        let Some(p) = self.people.iter_mut().find(|p| p.id == id) else {
+            return Err(String::new());
+        };
+        let name = p.name.clone();
+        let mut most = orders::MOST_BOTS;
+        if !p.host {
+            if public.rule.who != Who::Everyone {
+                return Err("The owner of this zone sets its bots.".into());
+            }
+            if (self.game.world.players.get(id as usize)).is_none_or(|p| p.spectating) {
+                return Err("Spectators can't change the bots.".into());
+            }
+            if (p.changed).is_some_and(|t| now.wrapping_sub(t) < CHANGE_WAIT) {
+                return Err("One change at a time: wait three seconds.".into());
+            }
+            most = public.rule.most.into();
+        }
+        let host = p.host;
+        let had = &self.game.bots.lineup;
+        let mut wants = had.clone();
+        let done = match ask {
+            BotAsk::AddSet(n) => {
+                let set = (public.sets.iter())
+                    .find(|s| s.name.eq_ignore_ascii_case(n))
+                    .filter(|s| host || public.rule.allows(&s.name))
+                    .ok_or_else(|| format!("There is no bot set \"{n}\" to add here."))?;
+                if had.bots.len() + set.bots.len() > most {
+                    return Err(format!(
+                        "At most {most} bots here: there are {}, and this set has {}.",
+                        had.bots.len(),
+                        set.bots.len()
+                    ));
+                }
+                wants.add_set(set);
+                wants.deploy_all = true;
+                format!("{name} added the bot set \"{}\".", set.name)
+            }
+            BotAsk::Remove(n) => {
+                let i = had.find(n)?;
+                let gone = wants.bots.remove(i);
+                format!("{name} removed the bot {}.", gone.spec.name)
+            }
+            BotAsk::RemoveAll if had.bots.is_empty() => {
+                return Err("There are no bots here.".into());
+            }
+            BotAsk::RemoveAll => {
+                wants.bots.clear();
+                format!("{name} removed all bots.")
+            }
+        };
+        p.changed = Some(now);
+        self.take_lineup(wants, &name);
+        Ok(done)
     }
 
     fn say(&mut self, to: To, reliable: bool, message: ToClient) {
@@ -179,20 +343,28 @@ impl Host {
 
     /// The host sees the bots as they are, for his Zone Admin.
     fn tell_lineup(&mut self) {
-        let Some(host) = self.people.iter().find(|p| p.host).map(|p| p.id) else {
-            return;
-        };
-        let bots = &self.game.bots;
-        if (self.lineup.as_ref()).is_some_and(|(l, n)| *l == bots.lineup && *n == bots.note) {
+        if !self.people.iter().any(|p| p.host) {
             return;
         }
-        let m = ToClient::Bots {
-            order: self.order,
-            bots: orders::message(&bots.lineup, Some),
-            note: bots.note.clone().unwrap_or_default(),
-        };
-        self.lineup = Some((bots.lineup.clone(), bots.note.clone()));
-        self.say(To::One(host), true, m);
+        let bots = &self.game.bots;
+        if !(self.lineup.as_ref()).is_some_and(|(l, n)| *l == bots.lineup && *n == bots.note) {
+            self.lineup = Some((bots.lineup.clone(), bots.note.clone()));
+            for p in &mut self.people {
+                p.seen = false;
+            }
+        }
+        for p in self.people.iter_mut().filter(|p| p.host && !p.seen) {
+            p.seen = true;
+            self.out.push(Out {
+                to: To::One(p.id),
+                reliable: true,
+                message: ToClient::Bots {
+                    order: p.order,
+                    bots: orders::message(&bots.lineup, Some),
+                    note: bots.note.clone().unwrap_or_default(),
+                },
+            });
+        }
     }
 
     /// Shots and deaths of bots, bricks, and where the mode wants people.
@@ -504,9 +676,6 @@ impl Arena for Host {
         self.recorder.enter(id, name);
         if host {
             self.game.bots.owner = name.to_owned();
-            // He hasn't seen the bots yet, and counts his orders anew.
-            self.lineup = None;
-            self.order = 0;
         }
         self.people.push(Person {
             id,
@@ -516,8 +685,65 @@ impl Arena for Host {
             brick: None,
             warps: 0,
             obeyed: 0,
+            order: 0,
+            seen: false,
+            changed: None,
         });
         (id, flying)
+    }
+
+    fn set_host(&mut self, id: u16, is: bool) {
+        let Some(p) = self.people.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        (p.host, p.seen, p.order) = (is, false, 0);
+        if is {
+            self.game.bots.owner.clone_from(&p.name);
+        }
+        if let Some(r) = self.rights(is) {
+            self.say(To::One(id), true, ToClient::Rights(r));
+        }
+    }
+
+    fn order(&mut self, o: &BotOrder) -> Result<(), String> {
+        let Some(p) = &mut self.public else {
+            return Err("Only a public zone takes orders.".into());
+        };
+        match o {
+            BotOrder::Bots(b) => {
+                let wants = orders::lineup(b, Some).ok_or("These bots make no sense here.")?;
+                self.take_lineup(wants, "the owner");
+            }
+            BotOrder::Rule(text) => {
+                p.rule = Rule::parse(text);
+                (p.keep)(None, &p.rule);
+                self.tell_rights();
+            }
+            BotOrder::Keep => {
+                p.start = wanted(&self.game.bots.lineup);
+                let who = bots::admin::Permissions::launcher("You");
+                let text = crate::bot_files::zone_text(&p.start, &who);
+                (p.keep)(Some(text), &p.rule);
+            }
+            BotOrder::Starting => {
+                let wants = p.start.clone();
+                self.take_lineup(wants, "the starting");
+            }
+        }
+        Ok(())
+    }
+
+    fn bots_now(&self) -> BotsNow {
+        let b = &self.game.bots;
+        BotsNow {
+            bots: orders::message(&b.lineup, Some),
+            note: b.note.clone().unwrap_or_default(),
+            rule: self
+                .public
+                .as_ref()
+                .map_or(String::new(), |p| p.rule.text()),
+            as_started: (self.public.as_ref()).is_some_and(|p| wanted(&b.lineup) == p.start),
+        }
     }
 
     fn leave(&mut self, id: u16) {
@@ -580,6 +806,8 @@ impl Arena for Host {
 
     fn show(&mut self, id: u16) -> Vec<ToClient> {
         let mut all = Vec::new();
+        let host = self.people.iter().any(|p| p.id == id && p.host);
+        all.extend(self.rights(host).map(ToClient::Rights));
         for b in &self.bots {
             all.push(ToClient::Entered {
                 id: b.id,
@@ -731,23 +959,22 @@ impl Arena for Host {
                         .push(format!("player {id}: order for bots refused"));
                     return false;
                 };
-                let had = &mut self.game.bots.lineup;
-                let new = orders::merge(had, wants);
-                let brief = |l: &Lineup| {
-                    let held = l.bots.iter().filter(|b| b.held).count();
-                    (l.bots.len(), held, l.deploy_all, l.dispersal)
-                };
-                if brief(had) != brief(&new) {
-                    let (n, held, deploy, how) = brief(&new);
-                    self.log.push(format!(
-                        "the host's bots: {n}, {held} called back, deploy {deploy}, {how:?}"
-                    ));
-                }
-                *had = new;
                 // Always answered, so that he knows it arrived.
-                self.order = *order;
-                self.lineup = None;
+                for p in self.people.iter_mut().filter(|p| p.id == id) {
+                    p.order = *order;
+                }
+                self.take_lineup(wants, "the host");
             }
+            ToServer::AskBots(ask) => match self.ask_bots(id, ask) {
+                Ok(done) => {
+                    self.log.push(done.clone());
+                    self.arena_says(To::All, done);
+                }
+                Err(why) => {
+                    self.arena_says(To::One(id), why);
+                    return false;
+                }
+            },
             ToServer::Hurt(list) => {
                 let duel = self.game.mode.stats().is_some();
                 for h in list.iter().take(64) {
@@ -786,6 +1013,7 @@ impl Arena for Host {
             }
             ToServer::Hello { .. }
             | ToServer::Look { .. }
+            | ToServer::Control { .. }
             | ToServer::Ask { .. }
             | ToServer::Records(_)
             | ToServer::Stats { .. }

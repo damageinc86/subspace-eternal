@@ -4,7 +4,7 @@
 
 use crate::chain::Deed;
 use crate::records::{Match, Period, Record, Stats};
-use net::msg::{Flying, Score, ToClient, ToServer};
+use net::msg::{Bots, Flying, Score, ToClient, ToServer};
 use net::player::Id;
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -88,6 +88,11 @@ impl House {
         }
     }
 
+    /// People in the whole zone.
+    pub fn people(&self) -> usize {
+        self.names.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     pub fn counts(&self) -> Vec<u16> {
         let n = |c: &AtomicUsize| c.load(Relaxed).min(65_535) as u16;
         self.counts.iter().map(n).collect()
@@ -122,6 +127,28 @@ pub struct Out {
     pub to: To,
     pub reliable: bool,
     pub message: ToClient,
+}
+
+/// What an owner wants of the arena's bots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotOrder {
+    /// The line-up as it should be.
+    Bots(Bots),
+    /// Who may change them (`zones::rights::Rule` as text).
+    Rule(String),
+    /// Start with these from now on.
+    Keep,
+    /// Back to those it starts with.
+    Starting,
+}
+
+/// The bots as they are, for the owner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BotsNow {
+    pub bots: Bots,
+    pub note: String,
+    pub rule: String,
+    pub as_started: bool,
 }
 
 pub trait Arena {
@@ -181,6 +208,18 @@ pub trait Arena {
 
     /// One hundredth of a second, after everybody was heard.
     fn tick(&mut self, now: u32);
+
+    /// Player `id` is an owner now, or no longer.
+    fn set_host(&mut self, _id: u16, _is: bool) {}
+
+    /// The owner's order. `Err`: why it can't be carried out.
+    fn order(&mut self, _o: &BotOrder) -> Result<(), String> {
+        Err("There are no bots here.".into())
+    }
+
+    fn bots_now(&self) -> BotsNow {
+        BotsNow::default()
+    }
 
     /// What to send, in order.
     fn take_out(&mut self) -> Vec<Out> {

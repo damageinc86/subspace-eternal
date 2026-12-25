@@ -634,6 +634,7 @@ async fn main() {
     // countdown number (shown until the time given).
     let mut details = mode_details::ModeDetails::default();
     let mut records = records_window::RecordsWindow::default();
+    let mut bots_window = lan::bots_window::BotsWindow::default();
     // In the hangar: the zones listed, and the one looked at.
     let mut record_books: Vec<(std::path::PathBuf, String)> = Vec::new();
     let mut record_book: Option<std::path::PathBuf> = None;
@@ -958,6 +959,13 @@ async fn main() {
                 None => records.open = false,
             }
         }
+        if bots_window.open && matches!(screen, Screen::Playing) {
+            let wheel = mouse_wheel().1;
+            if wheel != 0.0 && bots_window.under(view::ui_w(), view::ui_mouse()) {
+                let (rights, bots) = lan.bots_here(&game);
+                bots_window.wheel(if wheel < 0.0 { 3 } else { -3 }, &rights, &bots);
+            }
+        }
         if records.open {
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && records.under(view::ui_w(), view::ui_mouse()) {
@@ -1163,7 +1171,16 @@ async fn main() {
                 if let (Some(records_window::Ask::Check), Some(s)) = (ask, &mut lan.session) {
                     s.ask_whole(lan_now);
                 }
-                let used = used
+                let (rights, bots) = lan.bots_here(&game);
+                let (his, ask) = if used {
+                    (true, None)
+                } else {
+                    bots_window.click(view::ui_w(), view::ui_mouse(), &rights, &bots)
+                };
+                if let (Some(a), Some(s)) = (ask, &mut lan.session) {
+                    s.ask_bots(a);
+                }
+                let used = his
                     || (game.mode.stats()).is_some_and(|r| stats_window.click(view::ui_mouse(), r));
                 if !used {
                     details.click(view::ui_mouse());
@@ -1179,6 +1196,7 @@ async fn main() {
                 details.open = false;
                 stats_window.open = false;
                 records.open = false;
+                bots_window.open = false;
             }
         }
         if dev.autopilot {
@@ -1522,7 +1540,7 @@ async fn main() {
                                 j.connected();
                                 lan_welcome = Some(w);
                             }
-                            Some(Err(e)) => lan_over = Some(Some(e)),
+                            Some(Err(e)) => lan_over = Some(Some(e).filter(|e| !e.is_empty())),
                             None if menu_keys.menu => {
                                 lan.leave();
                                 lan_over = Some(None);
@@ -1881,7 +1899,7 @@ async fn main() {
                 matches!(screen, Screen::Playing),
                 settings_was_open || settings.open,
                 menu.selectable(),
-                stats_window.open || details.open || records.open,
+                stats_window.open || details.open || records.open || bots_window.open,
             );
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && mouse_ok {
@@ -2127,6 +2145,7 @@ async fn main() {
                 chat.add(chat::Kind::Arena, "", e);
             }
         }
+        let lan_online = lan.is_online();
         for command in std::mem::take(&mut chat.local_commands) {
             freeze_log::event(format_args!("command {command}"));
             if let Some(s) = &mut lan.session {
@@ -2141,6 +2160,18 @@ async fn main() {
                         text: command,
                     };
                     s.ask_stats(&line, None, &game);
+                    continue;
+                }
+                if commands::word(&command) == "?bot" && !s.welcome.host && lan_online {
+                    let names = s.bot_names(&game);
+                    match lan::bots_window::command(&command, &s.rights, &names) {
+                        Ok(ask) => s.ask_bots(ask),
+                        Err(lines) => {
+                            for l in lines {
+                                chat.add(chat::Kind::Arena, "", &l);
+                            }
+                        }
+                    }
                     continue;
                 }
                 if let Some(answer) = commands::in_lan(&command, &s.lag_text(), s.welcome.host) {
@@ -2543,6 +2574,8 @@ async fn main() {
             None => stats_window.open = false,
         }
         records.draw(&menu.font, game.lan);
+        let (rights, bots) = lan.bots_here(&game);
+        bots_window.draw(&menu.font, &rights, &bots);
         // Dead: the red countdown to coming back, in the middle.
         if let Some(t) = game.respawn_countdown() {
             menu.font.draw(

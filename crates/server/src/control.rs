@@ -1,0 +1,281 @@
+//! The zone's side of its owner's controls ([`net::control`]): one [`Desk`]
+//! for the zone, at the door, and a [`Wire`] from it to each arena.
+
+use net::control::{log_messages, ArenaNow, Order, Told};
+use net::link::{Link, LinkEvent};
+use net::player::{proven_owner, Id, Proof};
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+/// Lines of the log an owner who has just come is shown.
+const LATEST: usize = 200;
+/// Owners at the controls at once.
+const SEATS: usize = 8;
+/// Bytes waiting for one of them before he is told nothing new.
+const QUEUE: usize = 1 << 20;
+
+/// Told of all owners when that changes.
+pub type Changed = Box<dyn Fn(&[Id]) + Send + Sync>;
+
+/// Whose key gives him an owner's rights in the game, and what to do when
+/// that changes (it is kept for the next start).
+#[derive(Default)]
+pub struct Owners {
+    keys: Mutex<BTreeSet<Id>>,
+    changed: Option<Changed>,
+}
+
+/// (Keys are nobody's business.)
+impl std::fmt::Debug for Owners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Owners(..)")
+    }
+}
+
+impl Owners {
+    pub fn new(keys: &[Id], changed: Changed) -> Owners {
+        Owners {
+            keys: Mutex::new(keys.iter().copied().collect()),
+            changed: Some(changed),
+        }
+    }
+
+    pub fn has(&self, key: &Id) -> bool {
+        let keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        *key != net::player::NOBODY && keys.contains(key)
+    }
+
+    pub fn set(&self, key: &Id, is: bool) {
+        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        let new = if is {
+            keys.insert(*key)
+        } else {
+            keys.remove(key)
+        };
+        if let Some(f) = self.changed.as_ref().filter(|_| new) {
+            f(&keys.iter().copied().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// An order on its way to an arena: from which seat, and what.
+pub type Given = (u32, Order);
+
+/// An arena as it last said it is, for all desks.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub now: ArenaNow,
+    /// Of each seat, the newest order for bots that was carried out.
+    pub done: Vec<(u32, u32)>,
+    /// Counts changes.
+    pub version: u32,
+    /// Why orders of a seat weren't carried out.
+    pub no: Vec<(u32, String)>,
+}
+
+/// An arena's end of the wire.
+pub struct Wire {
+    pub orders: Receiver<Given>,
+    pub shown: Arc<Mutex<Shown>>,
+}
+
+/// The desk's end.
+pub struct Line {
+    pub orders: Sender<Given>,
+    pub shown: Arc<Mutex<Shown>>,
+}
+
+/// Both ends for one arena.
+pub fn wire() -> (Line, Wire) {
+    let (orders, given) = std::sync::mpsc::channel();
+    let shown = Arc::<Mutex<Shown>>::default();
+    (
+        Line {
+            orders,
+            shown: shown.clone(),
+        },
+        Wire {
+            orders: given,
+            shown,
+        },
+    )
+}
+
+struct Seat {
+    number: u32,
+    link: Box<dyn Link>,
+    /// The version of each arena he saw.
+    saw: Vec<Option<u32>>,
+}
+
+pub struct Desk {
+    /// The only key that is let in.
+    owner: Id,
+    name: String,
+    version: String,
+    arenas: Vec<(String, Line)>,
+    seats: Vec<Seat>,
+    count: u32,
+    latest: VecDeque<String>,
+    /// Set to end the zone.
+    stop: Arc<AtomicBool>,
+}
+
+impl Desk {
+    pub fn new(
+        owner: Id,
+        name: &str,
+        version: &str,
+        arenas: Vec<(String, Line)>,
+        stop: Arc<AtomicBool>,
+    ) -> Desk {
+        Desk {
+            owner,
+            name: name.to_owned(),
+            version: version.to_owned(),
+            arenas,
+            seats: Vec::new(),
+            count: 0,
+            latest: VecDeque::new(),
+            stop,
+        }
+    }
+
+    /// Somebody says he is the owner. `Err`: he isn't let in, and why.
+    pub fn sit_down(
+        &mut self,
+        mut link: Box<dyn Link>,
+        key: &Id,
+        proof: &Proof,
+    ) -> Result<(), &'static str> {
+        let connection = link.connection().unwrap_or_default();
+        let why = if *key != self.owner || !proven_owner(key, &connection, proof) {
+            "This program isn't the owner of that zone."
+        } else if self.seats.len() >= SEATS {
+            "Too many are at the zone's controls already."
+        } else {
+            let hello = Told::Zone {
+                name: self.name.clone(),
+                version: self.version.clone(),
+                arenas: self.arenas.iter().map(|a| a.0.clone()).collect(),
+            };
+            link.send(true, hello.encode());
+            for m in log_messages(self.latest.make_contiguous()) {
+                link.send(true, m);
+            }
+            self.count += 1;
+            self.seats.push(Seat {
+                number: self.count,
+                link,
+                saw: vec![None; self.arenas.len()],
+            });
+            return Ok(());
+        };
+        link.close(why);
+        Err(why)
+    }
+
+    /// New lines of the zone's log.
+    pub fn log(&mut self, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        self.latest.extend(lines.iter().cloned());
+        let old = self.latest.len().saturating_sub(LATEST);
+        self.latest.drain(..old);
+        let all = log_messages(lines);
+        for s in self.seats.iter_mut().filter(|s| s.link.queued() < QUEUE) {
+            for m in &all {
+                s.link.send(true, m.clone());
+            }
+        }
+    }
+
+    /// Hear the owners and tell them what is new; what they ordered comes
+    /// back, for the log.
+    pub fn tick(&mut self) -> Vec<String> {
+        let mut said = Vec::new();
+        let (arenas, stop) = (&self.arenas, &self.stop);
+        self.seats.retain_mut(|s| {
+            // (No more in one tick than anybody could mean.)
+            for _ in 0..50 {
+                let m = match s.link.poll() {
+                    None => return true,
+                    Some(LinkEvent::Closed(_)) => {
+                        said.push("an owner left the controls".into());
+                        return false;
+                    }
+                    Some(LinkEvent::Message(m)) => m,
+                };
+                let Some(o) = Order::decode(&m) else {
+                    s.link.close("That didn't look like an order.");
+                    said.push("an owner's order made no sense".into());
+                    return false;
+                };
+                said.push(match &o {
+                    Order::Bots { arena, bots, .. } => {
+                        format!("order: {} bots for arena {arena}", bots.bots.len())
+                    }
+                    Order::Rule { arena, rule } => {
+                        format!(
+                            "order: rule for arena {arena}: {}",
+                            rule.replace('\n', "; ")
+                        )
+                    }
+                    o => format!("order: {o:?}"),
+                });
+                match o.arena() {
+                    Some(a) => {
+                        let sent = (arenas.get(a as usize))
+                            .is_some_and(|(_, l)| l.orders.send((s.number, o)).is_ok());
+                        if !sent {
+                            let no = Told::No("That arena doesn't run.".into());
+                            s.link.send(true, no.encode());
+                        }
+                    }
+                    None if o == Order::ShutDown => stop.store(true, Relaxed),
+                    None => {
+                        for (_, l) in arenas {
+                            let _ = l.orders.send((s.number, o.clone()));
+                        }
+                    }
+                }
+            }
+            true
+        });
+        for (i, (_, l)) in self.arenas.iter().enumerate() {
+            let Ok(mut shown) = l.shown.lock() else {
+                continue;
+            };
+            for (who, why) in std::mem::take(&mut shown.no) {
+                if let Some(s) = self.seats.iter_mut().find(|s| s.number == who) {
+                    s.link.send(true, Told::No(why).encode());
+                }
+            }
+            for s in &mut self.seats {
+                // (Version 0: it hasn't said anything yet.)
+                let news = shown.version > 0 && s.saw[i] != Some(shown.version);
+                if news && s.link.queued() < QUEUE {
+                    s.saw[i] = Some(shown.version);
+                    let done = shown.done.iter().find(|d| d.0 == s.number);
+                    let now = ArenaNow {
+                        arena: i as u16,
+                        order: done.map_or(0, |d| d.1),
+                        ..shown.now.clone()
+                    };
+                    s.link.send(true, Told::Arena(now).encode());
+                }
+            }
+        }
+        said
+    }
+
+    pub fn shut_down(&mut self, why: &str) {
+        for s in &mut self.seats {
+            s.link.close(why);
+        }
+        self.seats.clear();
+    }
+}

@@ -5,6 +5,7 @@
 //! [`Lan`] holds all of it for the main loop, which only shows windows and
 //! passes on what was chosen.
 
+pub mod bots_window;
 mod copies;
 pub mod dialog;
 mod download;
@@ -87,6 +88,8 @@ enum Stage {
     Looking(Option<(String, String, u16)>, Vec<FileInfo>),
     /// Which of the files are on this computer already?
     Checking(From, Vec<FileInfo>, JoinHandle<Vec<Option<Vec<u8>>>>),
+    /// May they come? (Public zones, before anything is downloaded.)
+    Asking(From, Download),
     Getting(From, Download),
     /// Files go into the folders, and the zone is made ready.
     Placing(PlacingThread),
@@ -103,12 +106,16 @@ struct Joining {
     ship: ShipKind,
     /// Our own beacon.
     own: bool,
+    /// Found on this home's network, so it may know our LAN key.
+    home: bool,
+    /// The answer to whether its files may come.
+    agreed: Option<bool>,
 }
 
 /// So long the beacon has for our last page when we leave.
 const GOODBYE: std::time::Duration = std::time::Duration::from_millis(400);
 
-const UNREADABLE: &str = "The beacon answered something this game can't read.";
+const UNREADABLE: &str = "The zone answered something this game can't read.";
 
 /// A downloaded zone goes into the folders below `base`, and is made ready.
 /// Also lines for the chat.
@@ -221,8 +228,12 @@ pub struct Lan {
     joining: Option<Joining>,
     /// The zone we're in, or on the way to.
     zone: Option<Arc<Zone>>,
+    zone_name: String,
     /// Whose beacon that is.
     host_of: String,
+    /// It is no home LAN game: another key, and records of their own (LAN
+    /// history never goes online; owner, 2026-12-24).
+    online: bool,
     /// For the chat, once inside.
     said: Vec<String>,
     /// Files still being put in place for a zone we no longer wait for.
@@ -270,6 +281,19 @@ fn copied(dir: &Path, path: &Path) -> Option<(String, Vec<server::chain::Chain>)
     let g = g.into_iter().find(|g| g.about.group == id)?;
     let title = format!("{} (your copy from {})", g.about.zone, g.about.host);
     Some((title, copies::chains(&g.files)))
+}
+
+/// Whether an address is of a home's own network (or this computer): a
+/// server there may know who we are in LAN games.
+fn is_home(to: &Target) -> bool {
+    match to {
+        Target::At(a) => match a.ip().to_canonical() {
+            IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+            IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+        },
+        // A computer's name in the house has no dots.
+        Target::Name(n, _) => !n.contains('.') || n.to_ascii_lowercase().ends_with(".local"),
+    }
 }
 
 /// "192.168.1.20", "192.168.1.20:7650" or a computer's name.
@@ -330,6 +354,8 @@ impl Lan {
             joining: None,
             zone: None,
             host_of: String::new(),
+            online: false,
+            zone_name: String::new(),
             said: Vec::new(),
             placing: Vec::new(),
             new_files: false,
@@ -991,6 +1017,12 @@ impl Lan {
     pub fn answered(&mut self, answer: Answer, ship: ShipKind) -> Option<Next> {
         let d = self.dialog.take()?;
         match (d, answer) {
+            (Dialog::Download { .. }, a) => {
+                if let Some(j) = &mut self.joining {
+                    j.agreed = Some(a == Answer::Yes);
+                }
+                None
+            }
             (_, Answer::No) => None,
             (Dialog::Name { text, then }, Answer::Yes) => {
                 let name = server::name::clean(&text);
@@ -1085,6 +1117,7 @@ impl Lan {
             arenas: zone.arenas(),
             files: zone.files.clone(),
             version: VERSION.into(),
+            public: false,
         };
         let arenas = (0..about.arenas.len())
             .map(|i| -> server::Maker {
@@ -1184,6 +1217,8 @@ impl Lan {
             Target::At(a) => a.port(),
             Target::Name(_, p) => *p,
         };
+        // (One that showed itself on this network has a fingerprint.)
+        let home = own || print.is_some() || is_home(&to);
         let mut link: Box<dyn Link> = Box::new(net::quic::connect(to, print)?);
         // We have our own beacon's zone.
         let mine = self.beacons.iter().find(|d| d.beacon.port() == port);
@@ -1200,8 +1235,37 @@ impl Lan {
             Stage::Looking(None, Vec::new())
         };
         self.said.clear();
+        if own {
+            self.set_online(false);
+        }
+        self.joining = Some(Joining {
+            link,
+            stage,
+            ship,
+            own,
+            home,
+            agreed: None,
+        });
+        Ok(())
+    }
+
+    /// Where who we are is kept, and what we remember, for the kind of zone
+    /// we're in.
+    fn folder(&self) -> PathBuf {
+        if self.online {
+            self.dir.join("online")
+        } else {
+            self.dir.clone()
+        }
+    }
+
+    fn set_online(&mut self, online: bool) {
+        if self.online != online {
+            self.online = online;
+            self.key = None;
+        }
         if self.key.is_none() {
-            match Key::load_or_make(&self.dir) {
+            match Key::load_or_make(&self.folder()) {
                 Ok(k) => self.key = Some(k),
                 Err(e) => {
                     event(format_args!("ERROR lan: playing without a record: {e}"));
@@ -1209,13 +1273,6 @@ impl Lan {
                 }
             }
         }
-        self.joining = Some(Joining {
-            link,
-            stage,
-            ship,
-            own,
-        });
-        Ok(())
     }
 
     /// `connection`: this connection's number, which our key proves us on.
@@ -1247,7 +1304,8 @@ impl Lan {
             return false;
         };
         event(format_args!("lan: to arena {arena}"));
-        let own = s.welcome.host;
+        // (An owner of a public zone is no host: our secret stays here.)
+        let own = s.welcome.host && !self.online;
         s.finish(GOODBYE);
         let mut link = s.into_link();
         let hello = self.hello(link.connection(), arena as u16, ship, own);
@@ -1257,8 +1315,23 @@ impl Lan {
             stage: Stage::Waiting,
             ship,
             own,
+            home: !self.online,
+            agreed: None,
         });
         true
+    }
+
+    /// What we may do with the bots here, and which there are.
+    pub fn bots_here(&self, game: &crate::game::Game) -> (net::msg::BotRights, Vec<String>) {
+        match &self.session {
+            Some(s) if game.lan => (s.rights.clone(), s.bot_names(game)),
+            _ => Default::default(),
+        }
+    }
+
+    /// Whether the zone we're in is a public one.
+    pub fn is_online(&self) -> bool {
+        self.online
     }
 
     /// The join screen's line while a zone downloads.
@@ -1268,6 +1341,7 @@ impl Lan {
                 let (got, all) = d.progress();
                 Some(format!("Downloading zone: {}%", got * 100 / all.max(1)))
             }
+            Stage::Asking(..) => Some("Waiting for your answer".into()),
             Stage::Placing(_) => Some("Downloading zone: 100%".into()),
             _ => None,
         }
@@ -1326,9 +1400,25 @@ impl Lan {
             Stage::Checking(from, list, t) if t.is_finished() => {
                 let have = t.join().map_err(|_| "Your files can't be read.")?;
                 let d = Download::new(list, have);
-                event(format_args!("lan: {} bytes to download", d.progress().1));
-                Stage::Getting(from, d)
+                let bytes = d.progress().1;
+                event(format_args!("lan: {bytes} bytes to download"));
+                if self.online && !d.finished() {
+                    self.dialog = Some(Dialog::Download {
+                        zone: self.zone_name.clone(),
+                        files: d.missing(),
+                        bytes,
+                    });
+                    Stage::Asking(from, d)
+                } else {
+                    Stage::Getting(from, d)
+                }
             }
+            Stage::Asking(from, d) => match j.agreed {
+                Some(true) => Stage::Getting(from, d),
+                // (He knows why: nothing to tell.)
+                Some(false) => return Err(String::new()),
+                None => Stage::Asking(from, d),
+            },
             Stage::Placing(t) if t.is_finished() => {
                 let (zone, said) = t.join().map_err(|_| "This zone can't be played.")??;
                 self.zone = Some(Arc::new(zone));
@@ -1388,8 +1478,11 @@ impl Lan {
                     host,
                     arenas,
                     files,
+                    public,
                 },
             ) => {
+                self.set_online(public || !j.home);
+                self.zone_name = server::name::clean(&zone_name);
                 event(format_args!(
                     "lan: zone \"{}\" ({}) of {}: {} arenas, {files} files",
                     zone_name.escape_debug(),
@@ -1463,19 +1556,20 @@ impl Lan {
         let (number, name) = place.unwrap_or_default();
         let arena = if number.is_empty() { name } else { number };
         let place = witness::place(&server, &zone.number(), &arena);
-        let seen = witness::path(&self.dir, &place);
+        let folder = self.folder();
+        let seen = witness::path(&folder, &place);
         let group = witness::place(&server, &zone.number(), "");
         let about = copies::About {
             zone: zone.name().to_owned(),
             host: self.host_of.clone(),
             group: group.iter().map(|b| format!("{b:02x}")).collect(),
-            own: w.host,
+            own: w.host && !self.online,
         };
         let keeps = witness::Keeps {
             place,
-            notes: notes::Notes::load(&self.dir),
+            notes: notes::Notes::load(&folder),
             copies: Some(copies::Copies::new(
-                &self.dir,
+                &folder,
                 &zone.number(),
                 &arena,
                 &place,
@@ -1486,7 +1580,7 @@ impl Lan {
         let mut session = Session::new(j.link, w, self.now());
         // (Without a key we play without a record: nothing to watch.)
         if self.key.is_some() {
-            match Key::load_or_make(&self.dir) {
+            match Key::load_or_make(&folder) {
                 Ok(k) => session.watch(k, seen, keeps, self.now()),
                 Err(e) => event(format_args!("ERROR lan: {e}")),
             }
@@ -1498,6 +1592,9 @@ impl Lan {
     /// Leave the beacon we're in or joining.
     pub fn leave(&mut self) {
         if let Some(mut j) = self.joining.take() {
+            if matches!(self.dialog, Some(Dialog::Download { .. })) {
+                self.dialog = None;
+            }
             j.link.close("left");
             if let Stage::Placing(t) = j.stage {
                 self.placing.push(t);
@@ -1703,6 +1800,8 @@ mod tests {
             stage: Stage::Waiting,
             ship: ShipKind::Warbird,
             own: false,
+            home: true,
+            agreed: None,
         });
         for id in [0, 5] {
             let at = Position::default();
@@ -1729,6 +1828,8 @@ mod tests {
             stage: Stage::Waiting,
             ship: ShipKind::Warbird,
             own: false,
+            home: true,
+            agreed: None,
         });
         beacon.send(true, vec![250, 1]);
         assert!(matches!(l.poll_joining(), Some(Err(e)) if e.contains("can't read")));
@@ -1938,6 +2039,8 @@ mod tests {
                 stage: Stage::Looking(None, Vec::new()),
                 ship: ShipKind::Warbird,
                 own: false,
+                home: true,
+                agreed: None,
             });
             let mut host = net.acceptor().accept().unwrap();
             let zone = ToClient::Zone {
@@ -1946,6 +2049,7 @@ mod tests {
                 host: "Eve".into(),
                 arenas: vec!["x".into()],
                 files: list.len() as u16,
+                public: false,
             };
             host.send(true, zone.encode());
             host.send(true, ToClient::Files(list).encode());
@@ -1960,7 +2064,10 @@ mod tests {
             });
             let e = e.unwrap_err();
             println!("{e}");
-            assert_eq!(testzone::tree(&l.base).len(), 0, "{e}");
+            // (Our own key aside.)
+            let mut left = testzone::tree(&l.base);
+            left.remove("lan/player.key");
+            assert_eq!(left.len(), 0, "{e}");
             assert!(!l.take_new_files());
         }
     }
@@ -2155,5 +2262,172 @@ mod tests {
         move_in(&old, &new);
         assert_eq!(read("player.txt").as_deref(), Some("name = Dave"), "once");
         let _ = std::fs::remove_dir_all(&l.base);
+    }
+
+    #[test]
+    fn what_is_home_and_what_is_the_internet() {
+        let home = |t: &str| is_home(&read_address(t).unwrap());
+        for t in [
+            "192.168.1.20",
+            "10.1.2.3:7651",
+            "172.16.0.1",
+            "169.254.3.4",
+            "127.0.0.1",
+            "[::1]",
+            "fe80::1",
+            "fd00::5",
+            "DAVES-PC",
+            "daves-pc.local",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(home(t), "{t}");
+        }
+        for t in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.64.0.1",
+            "2001:db8::1",
+            "zone.example.com",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!home(t), "{t}");
+        }
+    }
+
+    /// LAN history never goes online (owner, 2026-12-24): a public zone sees
+    /// another key, also when it says it is a LAN beacon, or when it stands
+    /// in the same house.
+    #[test]
+    fn the_lan_key_never_leaves_the_lan() {
+        let mut l = lan("keys");
+        l.profile.name = "Dave".into();
+        let key_shown = |l: &mut Lan, home: bool, public: bool| {
+            let net = net::memory::Net::new(1, 0, 0, 0);
+            let (mut server, mine) = net.pair();
+            l.set_online(!home);
+            l.joining = Some(Joining {
+                link: Box::new(mine),
+                stage: Stage::Looking(None, Vec::new()),
+                ship: ShipKind::Warbird,
+                own: false,
+                home,
+                agreed: None,
+            });
+            let zone = ToClient::Zone {
+                zone: "svs".into(),
+                zone_name: "SVS".into(),
+                host: "Eve".into(),
+                arenas: vec!["svs".into()],
+                files: 0,
+                public,
+            };
+            server.send(true, zone.encode());
+            assert!(l.poll_joining().is_none());
+            let Some(LinkEvent::Message(m)) = server.poll() else {
+                panic!()
+            };
+            match ToServer::decode(&m) {
+                Some(ToServer::Hello {
+                    key, host_secret, ..
+                }) => {
+                    assert_eq!(host_secret, 0);
+                    key
+                }
+                m => panic!("{m:?}"),
+            }
+        };
+        let lan_key = Key::load_or_make(&l.dir).unwrap().id();
+        assert_eq!(key_shown(&mut l, true, false), lan_key);
+        let online = Key::load_or_make(&l.dir.join("online")).unwrap().id();
+        assert_ne!(online, lan_key);
+        for (home, public) in [(true, true), (false, true), (false, false)] {
+            assert_eq!(key_shown(&mut l, home, public), online);
+            assert_eq!(l.folder(), l.dir.join("online"));
+        }
+        assert_eq!(key_shown(&mut l, true, false), lan_key, "home again");
+    }
+
+    /// A zone on the internet, over the real network code: it asks before
+    /// anything is downloaded, and nothing of it gets among the LAN records.
+    #[test]
+    fn a_public_zone_asks_before_the_first_download() {
+        let _alone = alone();
+        let h = lan("publichost");
+        testzone::build(&h.base);
+        let (files, _) = files::collect(&h.base, "warzone night").unwrap();
+        let zone = Arc::new(Zone::own(files).unwrap());
+        let about = About {
+            zone: zone.key.clone(),
+            zone_name: zone.name().into(),
+            arenas: zone.arenas(),
+            files: zone.files.clone(),
+            version: VERSION.into(),
+            ..Default::default()
+        };
+        let arenas = (0..about.arenas.len())
+            .map(|i| -> server::Maker {
+                let zone = zone.clone();
+                Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?, "1"))))
+            })
+            .collect();
+        let public = server::Public {
+            port: 47350,
+            most: 9,
+            owner: [1; 32],
+            owners: Default::default(),
+        };
+        let id = Identity::make().unwrap();
+        let book = Book::open(&h.dir.join("z.scores"), "Z").unwrap().0;
+        let places = book.places(&zone.numbered_arenas());
+        let book = Some((Arc::new(book), places));
+        let b = Beacon::start_public(about, &id, arenas, book, public).unwrap();
+        let to: SocketAddr = (Ipv4Addr::LOCALHOST, b.port()).into();
+
+        let mut g = lan("publicguest");
+        g.profile.name = "Ann".into();
+        let ship = ShipKind::Warbird;
+        let asked = |g: &mut Lan| {
+            g.join(to.into(), None, false, ship).unwrap();
+            wait(|| {
+                assert!(g.poll_joining().is_none());
+                g.dialog.clone()
+            })
+        };
+        let d = asked(&mut g);
+        assert!(
+            matches!(&d, Dialog::Download { zone, files, bytes }
+                if zone == "Warzone Night" && *files > 10 && *bytes > 100_000),
+            "{d:?}"
+        );
+        assert_eq!(g.answered(Answer::No, ship), None);
+        assert_eq!(wait(|| g.poll_joining()).unwrap_err(), "", "he knows why");
+        assert!(!g.base.join("crates").exists());
+        asked(&mut g);
+        g.answered(Answer::Yes, ship);
+        let w = wait(|| g.poll_joining()).unwrap();
+        assert!(g.base.join("crates/Warzone Night.crate").is_file());
+        let mut game = g.enter(w, ship).unwrap();
+        let mut chat = crate::chat::Chat::default();
+        for _ in 0..300 {
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(&mut game, now);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        g.leave();
+        copies::wait();
+        let there: Vec<String> = testzone::tree(&g.dir).into_keys().collect();
+        assert!(there.iter().any(|p| p == "online/player.key"), "{there:?}");
+        assert!(
+            there.iter().any(|p| p.starts_with("online/seen/")),
+            "{there:?}"
+        );
+        assert!(there.iter().all(|p| p.starts_with("online/")), "{there:?}");
+        // The second time there is nothing to ask.
+        g.join(to.into(), None, false, ship).unwrap();
+        assert!(wait(|| g.poll_joining()).is_ok());
+        assert_eq!(g.dialog, None);
     }
 }

@@ -8,6 +8,7 @@
 pub mod arena;
 pub mod book;
 pub mod chain;
+pub mod control;
 pub mod door;
 pub mod name;
 pub mod records;
@@ -16,9 +17,12 @@ pub mod room;
 use arena::House;
 pub use arena::{Arena, SharedFile};
 pub use book::Book;
+use control::Desk;
+pub use control::Owners;
 pub use door::About;
 use door::{Corridor, Door};
 use net::cert::Identity;
+use net::player::Id;
 pub use room::Config;
 use room::Room;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -36,6 +40,21 @@ const CATCH_UP: i32 = 25;
 /// What everybody inside is told when the host shuts it down (owner).
 pub const SHUT_DOWN: &str = "The host shut down this LAN beacon.";
 
+/// The same of a public zone.
+pub const ZONE_SHUT_DOWN: &str = "This zone was shut down.";
+
+/// What makes a zone public.
+pub struct Public {
+    /// First port tried.
+    pub port: u16,
+    /// People in it at most.
+    pub most: usize,
+    /// The key the owner's program proves itself with.
+    pub owner: Id,
+    /// Who has the owner's rights in the game.
+    pub owners: Arc<Owners>,
+}
+
 /// Makes an arena's game, on the thread it will run on.
 pub type Maker = Box<dyn FnOnce() -> Result<Box<dyn Arena>, String> + Send>;
 
@@ -52,10 +71,13 @@ impl Drop for Running {
 /// it shuts it down.
 pub struct Beacon {
     port: u16,
+    public: bool,
     stop: Arc<AtomicBool>,
     players: Vec<Arc<AtomicUsize>>,
     running: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<String>>>,
+    /// Lines of it the owner's desk has heard.
+    latest: Arc<Mutex<usize>>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -115,7 +137,43 @@ impl Beacon {
         arenas: Vec<Maker>,
         book: Option<(Arc<Book>, Vec<usize>)>,
     ) -> Result<Beacon, String> {
-        let outside = net::quic::Server::start(id, FIRST_PORT)?;
+        Beacon::run(about, host_secret, id, arenas, book, None)
+    }
+
+    /// A zone for the internet, controlled over its own connection
+    /// ([`control`]).
+    pub fn start_public(
+        about: About,
+        id: &Identity,
+        arenas: Vec<Maker>,
+        book: Option<(Arc<Book>, Vec<usize>)>,
+        public: Public,
+    ) -> Result<Beacon, String> {
+        Beacon::run(about, 0, id, arenas, book, Some(public))
+    }
+
+    fn run(
+        mut about: About,
+        host_secret: u128,
+        id: &Identity,
+        arenas: Vec<Maker>,
+        book: Option<(Arc<Book>, Vec<usize>)>,
+        public: Option<Public>,
+    ) -> Result<Beacon, String> {
+        about.public = public.is_some();
+        let bye = if about.public {
+            ZONE_SHUT_DOWN
+        } else {
+            SHUT_DOWN
+        };
+        let first = public.as_ref().map_or(FIRST_PORT, |p| p.port);
+        let owners = public
+            .as_ref()
+            .map(|p| p.owners.clone())
+            .unwrap_or_default();
+        let most = public.as_ref().map_or(room::MOST_PLAYERS, |p| p.most);
+        let mut lines = Vec::new();
+        let outside = net::quic::Server::start(id, first)?;
         let port = outside.port();
         let started = Instant::now();
         let house = Arc::new(House::new(arenas.len()));
@@ -124,10 +182,12 @@ impl Beacon {
         let about = Arc::new(about);
         let mut b = Beacon {
             port,
+            public: about.public,
             stop: Arc::default(),
             players: arenas.iter().map(|_| Arc::default()).collect(),
             running: Arc::default(),
             log: Arc::default(),
+            latest: Arc::default(),
             threads: Vec::new(),
         };
         let several = arenas.len() > 1;
@@ -145,12 +205,17 @@ impl Beacon {
                 house: house.clone(),
                 door: Some(back.clone()),
                 book: (book.as_ref()).and_then(|(b, at)| Some((b.clone(), *at.get(i)?))),
+                owners: owners.clone(),
+                most,
             };
+            let (line, wire) = control::wire();
+            let wire = about.public.then_some(wire);
+            lines.push((about.arenas.get(i).cloned().unwrap_or_default(), line));
             let name = match about.arenas.get(i) {
                 Some(n) if several => format!("arena {n}: "),
                 _ => String::new(),
             };
-            let (stop, count, lines) = (b.stop.clone(), b.players[i].clone(), b.log.clone());
+            let (stop, count, log) = (b.stop.clone(), b.players[i].clone(), b.log.clone());
             let ready = ready.clone();
             b.spawn(format!("lan-arena-{port}-{i}"), move || {
                 let game = match make() {
@@ -163,22 +228,26 @@ impl Beacon {
                 let _ = ready.send(Ok(()));
                 drop(ready);
                 let mut room = Room::new(config, Box::new(Corridor(guests)), game);
+                if let Some(w) = wire {
+                    room.obey(w);
+                }
                 let mut timing = Timing::default();
                 every_tick(started, &stop, |tick| {
                     let began = Instant::now();
                     room.tick(tick);
+                    room.took(began.elapsed().as_micros() as f32);
                     count.store(room.players(), Relaxed);
                     let mut new = room.take_log();
                     if room.players() > 0 {
                         new.extend(timing.add(began.elapsed()));
                     }
                     if !new.is_empty() {
-                        if let Ok(mut l) = lines.lock() {
+                        if let Ok(mut l) = log.lock() {
                             l.extend(new.into_iter().map(|l| format!("{name}{l}")));
                         }
                     }
                 });
-                room.shut_down(SHUT_DOWN);
+                room.shut_down(bye);
             })?;
         }
         drop(ready);
@@ -187,8 +256,13 @@ impl Beacon {
             made.recv()
                 .unwrap_or_else(|_| Err("the zone couldn't be started".into()))?;
         }
-        let (stop, lines) = (b.stop.clone(), b.log.clone());
-        let mut door = Door::new(about, Box::new(outside), ways, moving);
+        let (stop, log) = (b.stop.clone(), b.log.clone());
+        let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
+        door.desk = public.map(|p| {
+            let (name, version) = (&about.zone_name, &about.version);
+            Desk::new(p.owner, name, version, lines, b.stop.clone())
+        });
+        let latest = b.latest.clone();
         b.spawn(format!("lan-door-{port}"), move || {
             every_tick(started, &stop, |tick| {
                 door.tick(tick);
@@ -199,13 +273,17 @@ impl Beacon {
                         new.push(format!("ERROR {e}"));
                     }
                 }
-                if !new.is_empty() {
-                    if let Ok(mut l) = lines.lock() {
-                        l.extend(new);
+                if let Ok(mut l) = log.lock() {
+                    l.extend(new);
+                    // What everybody wrote since the last time, for the owner.
+                    if let Some(d) = &mut door.desk {
+                        let mut seen = latest.lock().unwrap_or_else(|e| e.into_inner());
+                        d.log(l.get(*seen..).unwrap_or(&l));
+                        *seen = l.len();
                     }
                 }
             });
-            door.shut_down(SHUT_DOWN);
+            door.shut_down(bye);
         })?;
         Ok(b)
     }
@@ -243,12 +321,25 @@ impl Beacon {
         self.stop.store(true, Relaxed);
     }
 
+    /// Whether it was told to stop.
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+
     /// What happened since the last call, for the session log.
     pub fn take_log(&self) -> Vec<String> {
-        self.log
-            .lock()
-            .map(|mut l| std::mem::take(&mut *l))
-            .unwrap_or_default()
+        let Ok(mut l) = self.log.lock() else {
+            return Vec::new();
+        };
+        let mut seen = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        // (The desk hears the rest of them the next time.)
+        let n = if self.public {
+            (*seen).min(l.len())
+        } else {
+            l.len()
+        };
+        *seen -= n.min(*seen);
+        l.drain(..n).collect()
     }
 }
 
@@ -392,5 +483,319 @@ mod tests {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// An arena that remembers how its bots should be.
+    #[derive(Default)]
+    struct Obedient(room::tests::Bare, arena::BotsNow, Vec<(u16, bool)>);
+
+    impl Arena for Obedient {
+        fn enter(&mut self, n: &str, s: u8, h: bool) -> (u16, net::msg::Flying) {
+            self.0.enter(n, s, h)
+        }
+        fn leave(&mut self, id: u16) {
+            self.0.leave(id)
+        }
+        fn hear(&mut self, id: u16, m: &ToServer, now: u32) -> bool {
+            self.0.hear(id, m, now)
+        }
+        fn tick(&mut self, _: u32) {}
+        fn set_host(&mut self, id: u16, is: bool) {
+            self.2.push((id, is));
+        }
+        fn order(&mut self, o: &arena::BotOrder) -> Result<(), String> {
+            match o {
+                arena::BotOrder::Bots(b) => self.1.bots = b.clone(),
+                arena::BotOrder::Rule(r) if r == "bad" => return Err("No.".into()),
+                arena::BotOrder::Rule(r) => self.1.rule.clone_from(r),
+                arena::BotOrder::Keep => self.1.as_started = true,
+                arena::BotOrder::Starting => self.1.bots = Default::default(),
+            }
+            Ok(())
+        }
+        fn bots_now(&self) -> arena::BotsNow {
+            self.1.clone()
+        }
+    }
+
+    struct Zone {
+        id: Identity,
+        beacon: Beacon,
+        dir: std::path::PathBuf,
+        /// Owners in the game, as last kept.
+        kept: Arc<Mutex<Vec<Id>>>,
+    }
+
+    fn public(name: &str, most: usize) -> Zone {
+        let dir = std::env::temp_dir().join(format!("sse-public-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = Identity::make().unwrap();
+        let kept = Arc::<Mutex<Vec<Id>>>::default();
+        let k = kept.clone();
+        let changed = Box::new(move |all: &[Id]| *k.lock().unwrap() = all.to_vec());
+        let one = || -> Maker { Box::new(|| Ok(Box::<Obedient>::default())) };
+        let about = About {
+            zone_name: "Night".into(),
+            arenas: vec!["a".into(), "b".into()],
+            version: "1".into(),
+            ..Default::default()
+        };
+        let p = Public {
+            port: 48150,
+            most,
+            owner: key(&dir, "owner").id(),
+            owners: Arc::new(Owners::new(&[], changed)),
+        };
+        let beacon = Beacon::start_public(about, &id, vec![one(), one()], None, p).unwrap();
+        Zone {
+            id,
+            beacon,
+            dir,
+            kept,
+        }
+    }
+
+    fn key(dir: &std::path::Path, name: &str) -> net::player::Key {
+        net::player::Key::at(&dir.join(name)).unwrap()
+    }
+
+    impl Zone {
+        fn at(&self) -> std::net::SocketAddr {
+            (std::net::Ipv4Addr::LOCALHOST, self.beacon.port()).into()
+        }
+        fn controls(&self, name: &str) -> net::control::Remote {
+            let print = Some(self.id.fingerprint());
+            net::control::Remote::connect(self.at(), print, key(&self.dir, name)).unwrap()
+        }
+        fn join(&self, name: &str) -> net::quic::QuicLink {
+            let mut c = net::quic::connect(self.at(), Some(self.id.fingerprint())).unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            let number = loop {
+                if let Some(n) = c.connection() {
+                    break n;
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let k = key(&self.dir, name);
+            let hello = ToServer::Hello {
+                protocol: PROTOCOL,
+                version: "1".into(),
+                arena: 0,
+                who: Who::Guest(name.into()),
+                ship: 0,
+                host_secret: 0,
+                key: k.id(),
+                proof: k.prove(&number),
+            };
+            c.send(true, hello.encode());
+            c
+        }
+    }
+
+    fn until(
+        all: &mut [&mut net::control::Remote],
+        f: impl Fn(&[&mut net::control::Remote]) -> bool,
+    ) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            for r in all.iter_mut() {
+                r.poll().unwrap();
+            }
+            if f(all) {
+                return;
+            }
+            assert!(Instant::now() < end, "never happens");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn some_bots() -> net::msg::Bots {
+        net::msg::Bots {
+            teams: "set".into(),
+            deploy: true,
+            bots: vec![net::msg::Bot {
+                name: "Ace".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_owners_key_gets_to_the_controls() {
+        let z = public("key", 9);
+        let mut r = z.controls("somebody");
+        let end = Instant::now() + Duration::from_secs(10);
+        let why = loop {
+            if let Err(e) = r.poll() {
+                break e;
+            }
+            assert!(Instant::now() < end);
+        };
+        assert!(why.contains("isn't the owner"), "{why}");
+        // The owner's key with a player's proof, and with a proof of another
+        // connection.
+        for wrong in [true, false] {
+            let mut c = net::quic::connect(z.at(), None).unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            while c.connection().is_none() {
+                assert!(Instant::now() < end);
+            }
+            let k = key(&z.dir, "owner");
+            let proof = if wrong {
+                k.prove(&c.connection().unwrap())
+            } else {
+                k.prove_owner(&[1; 32])
+            };
+            let m = ToServer::Control {
+                protocol: PROTOCOL,
+                key: k.id(),
+                proof,
+            };
+            c.send(true, m.encode());
+            let why = next(&mut c, |e| match e {
+                LinkEvent::Closed(w) => Some(w),
+                _ => None,
+            });
+            assert!(why.contains("isn't the owner"), "{why}");
+        }
+        // A LAN beacon has no such controls at all.
+        let (id, b) = two();
+        let b = b.unwrap();
+        let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, b.port()));
+        let k = key(&z.dir, "owner");
+        let mut r = net::control::Remote::connect(to, Some(id.fingerprint()), k).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while r.poll().is_ok() {
+            assert!(Instant::now() < end);
+        }
+        assert!(!r.ready());
+    }
+
+    #[test]
+    fn orders_do_what_they_say_and_two_desks_agree() {
+        use net::control::Order;
+        let z = public("orders", 9);
+        let (mut a, mut b) = (z.controls("owner"), z.controls("owner"));
+        until(&mut [&mut a, &mut b], |r| r.iter().all(|r| r.ready()));
+        assert_eq!((&a.name[..], a.arenas.len()), ("Night", 2));
+        a.order_bots(1, some_bots());
+        let rule = |arena, r: &str| Order::Rule {
+            arena,
+            rule: r.into(),
+        };
+        a.order(&rule(1, "who = everyone\n"));
+        until(&mut [&mut a, &mut b], |r| {
+            r.iter()
+                .all(|r| r.arenas[1].1.bots == some_bots() && !r.arenas[1].1.rule.is_empty())
+        });
+        assert!(a.arenas[0].1.bots.bots.is_empty(), "only that arena");
+        b.order(&Order::KeepBots { arena: 1 });
+        b.order(&rule(0, "bad"));
+        b.order(&rule(7, ""));
+        until(&mut [&mut a, &mut b], |r| {
+            r[0].arenas[1].1.as_started && r[1].refused.len() == 2
+        });
+        b.refused.sort();
+        assert_eq!(b.refused, ["No.", "That arena doesn't run."]);
+        assert!(a.refused.is_empty(), "he didn't ask");
+
+        // A player: seen, made an owner, told so, and remembered.
+        let mut ann = z.join("ann");
+        assert_eq!(next(&mut ann, welcome), (0, "ann".into()));
+        until(&mut [&mut a], |r| r[0].arenas[0].1.people.len() == 1);
+        let p = a.arenas[0].1.people[0].clone();
+        assert!(p.name == "ann" && !p.owner);
+        let owner = |is| Order::Owner {
+            arena: 0,
+            player: p.id,
+            is,
+        };
+        a.order(&owner(true));
+        until(&mut [&mut a], |r| r[0].arenas[0].1.people[0].owner);
+        assert_eq!(*z.kept.lock().unwrap(), [key(&z.dir, "ann").id()]);
+        a.order(&Order::Say("Hello there".into()));
+        next(&mut ann, |e| match e {
+            LinkEvent::Message(m) => match ToClient::decode(&m) {
+                Some(ToClient::Chat { text, .. }) => (text == "Hello there").then_some(()),
+                _ => None,
+            },
+            LinkEvent::Closed(why) => panic!("{why}"),
+        });
+        a.order(&owner(false));
+        until(&mut [&mut a], |r| !r[0].arenas[0].1.people[0].owner);
+        assert!(z.kept.lock().unwrap().is_empty());
+        // The log comes along.
+        until(&mut [&mut a], |r| {
+            r[0].log.iter().any(|l| l.contains("\"ann\" entered"))
+        });
+        // A player's own connection gives no orders: they are nonsense there.
+        ann.send(true, Order::ShutDown.encode());
+        let why = next(&mut ann, |e| match e {
+            LinkEvent::Closed(w) => Some(w),
+            _ => None,
+        });
+        assert!(why.contains("can't read"), "{why}");
+        assert!(z.beacon.running());
+
+        a.order(&Order::ShutDown);
+        let end = Instant::now() + Duration::from_secs(10);
+        let why = loop {
+            if let Err(e) = b.poll() {
+                break e;
+            }
+            assert!(Instant::now() < end);
+        };
+        assert_eq!(why, ZONE_SHUT_DOWN);
+        assert!(z.beacon.stopping());
+    }
+
+    #[test]
+    fn most_players_holds_but_not_for_an_owner() {
+        let z = public("full", 2);
+        let mut a = z.controls("owner");
+        until(&mut [&mut a], |r| r[0].ready());
+        let mut ann = z.join("ann");
+        next(&mut ann, welcome);
+        let mut bob = z.join("bob");
+        next(&mut bob, welcome);
+        let mut cy = z.join("cy");
+        let why = next(&mut cy, |e| match e {
+            LinkEvent::Closed(w) => Some(w),
+            _ => None,
+        });
+        assert_eq!(why, "This zone is full.");
+        // Bob is made an owner and goes; another takes the place; he is
+        // let in all the same.
+        until(&mut [&mut a], |r| r[0].arenas[0].1.people.len() == 2);
+        let id = a.arenas[0]
+            .1
+            .people
+            .iter()
+            .find(|p| p.name == "bob")
+            .unwrap()
+            .id;
+        a.order(&net::control::Order::Owner {
+            arena: 0,
+            player: id,
+            is: true,
+        });
+        until(&mut [&mut a], |r| {
+            r[0].arenas[0].1.people.iter().any(|p| p.owner)
+        });
+        bob.close("");
+        until(&mut [&mut a], |r| r[0].arenas[0].1.people.len() == 1);
+        let mut cy = z.join("cy");
+        next(&mut cy, welcome);
+        let mut bob = z.join("bob");
+        let host = next(&mut bob, |e| match e {
+            LinkEvent::Message(m) => match ToClient::decode(&m) {
+                Some(ToClient::Welcome { host, .. }) => Some(host),
+                _ => None,
+            },
+            LinkEvent::Closed(why) => panic!("{why}"),
+        });
+        assert!(host, "and an owner still");
     }
 }

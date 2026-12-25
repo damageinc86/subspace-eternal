@@ -49,6 +49,12 @@ pub enum Dialog {
     Exported {
         path: std::path::PathBuf,
     },
+    /// May a public zone's files come?
+    Download {
+        zone: String,
+        files: usize,
+        bytes: u64,
+    },
     /// Take a player's copy of the records of a running beacon (its port)?
     PutBack {
         port: u16,
@@ -62,6 +68,15 @@ pub enum Dialog {
 pub enum Answer {
     Yes,
     No,
+}
+
+/// "8 MB", "120 KB".
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MB", bytes.div_ceil(1 << 20))
+    } else {
+        format!("{} KB", bytes.div_ceil(1 << 10))
+    }
 }
 
 const COLUMNS: usize = 62;
@@ -99,6 +114,7 @@ impl Dialog {
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
+            Dialog::Download { .. } => "Download this zone?",
             Dialog::OverwriteBeacon | Dialog::Exported { .. } => "Export beacon",
             Dialog::PutBack { .. } => "Put back records",
         }
@@ -127,6 +143,12 @@ impl Dialog {
                  host this zone on the internet. The file is safe to share.",
                 path.display()
             ),
+            Dialog::Download { zone, files, bytes } => format!(
+                "{zone} wants to send you {files} file{} ({}). They are its maps, settings and \
+                 pictures, and never replace files of your own.",
+                if *files == 1 { "" } else { "s" },
+                size(*bytes)
+            ),
             Dialog::Quit { inside } => format!(
                 "This also shuts down your LAN beacons ({inside} player{} inside). Quit?",
                 if *inside == 1 { "" } else { "s" }
@@ -147,6 +169,7 @@ impl Dialog {
     fn buttons(&self) -> &'static [(Answer, &'static str)] {
         match self {
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
+            Dialog::Download { .. } => &[(Answer::Yes, "[Download]"), (Answer::No, "[Cancel]")],
             Dialog::Exported { .. } => &[(Answer::No, "[OK]"), (Answer::Yes, "[Open folder]")],
             Dialog::OverwriteBeacon | Dialog::Quit { .. } | Dialog::PutBack { .. } => {
                 &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")]

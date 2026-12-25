@@ -4,11 +4,14 @@
 //! says where his ship is; the server checks that it makes sense and passes
 //! it on to the others.
 
+use crate::arena::BotOrder;
 use crate::arena::{Arena, House, To};
 use crate::book::{Book, PageIn};
 use crate::chain::Sig;
+use crate::control::{Owners, Wire};
 use crate::door::{different, Guest, Nobody};
 use crate::records::Period;
+use net::control::{ArenaNow, Order, Person};
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
 use net::player::{proven, Id, Proof, NOBODY};
@@ -60,7 +63,7 @@ const COMING: u32 = 6000;
 /// Of the whole record, this much may be on its way to somebody: the game
 /// goes on beside it.
 const QUEUE: usize = 4 * PIECE;
-const MOST_PLAYERS: usize = 128;
+pub const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
 
@@ -88,6 +91,10 @@ pub struct Config {
     pub door: Option<Sender<Guest>>,
     /// Where scores are kept, and this arena's place in it.
     pub book: Option<(Arc<Book>, usize)>,
+    /// Players who have the host's rights because of who they are.
+    pub owners: Arc<Owners>,
+    /// People in the whole zone at most.
+    pub most: usize,
 }
 
 struct Player {
@@ -180,6 +187,10 @@ pub struct Room {
     log: Vec<String>,
     /// The newest tick.
     now: u32,
+    /// To the owner's desk, in a public zone.
+    wire: Option<Wire>,
+    /// How long ticks take, smoothed, in millionths of a second.
+    tick_us: f32,
 }
 
 /// A place and time a ship can be at now. The time may be a little off
@@ -237,6 +248,108 @@ impl Room {
             rush: (0, 0),
             now: 0,
             log: Vec::new(),
+            wire: None,
+            tick_us: 0.0,
+        }
+    }
+
+    /// Whom the owner controls the arena from.
+    pub fn obey(&mut self, wire: Wire) {
+        self.wire = Some(wire);
+    }
+
+    /// A tick took so long.
+    pub fn took(&mut self, us: f32) {
+        self.tick_us += (us - self.tick_us) * 0.02;
+    }
+
+    /// Carry out what the owners ordered, and show them how it is.
+    fn controls(&mut self, now: u32) {
+        let Some(wire) = self.wire.take() else { return };
+        let mut fresh = now.is_multiple_of(50);
+        while let Ok((seat, o)) = wire.orders.try_recv() {
+            fresh = true;
+            let done = self.obeyed(&o);
+            let Ok(mut shown) = wire.shown.lock() else {
+                break;
+            };
+            if let Order::Bots { order, .. } = o {
+                shown.done.retain(|d| d.0 != seat);
+                shown.done.push((seat, order));
+                // (Of seats long left, too.)
+                let old = shown.done.len().saturating_sub(64);
+                shown.done.drain(..old);
+                shown.version += 1;
+            }
+            if let Err(why) = done {
+                self.log.push(format!("order refused: {why}"));
+                shown.no.push((seat, why));
+            }
+        }
+        if fresh {
+            let b = self.arena.bots_now();
+            let mut all = ArenaNow {
+                arena: self.config.arena,
+                people: (self.players.iter())
+                    .map(|p| Person {
+                        id: p.id,
+                        name: p.name.clone(),
+                        ship: p.flying.ship,
+                        freq: p.flying.freq,
+                        spectating: p.flying.spectating,
+                        owner: p.host,
+                    })
+                    .collect(),
+                order: 0,
+                bots: b.bots,
+                note: b.note,
+                rule: b.rule,
+                as_started: b.as_started,
+                tick_us: self.tick_us as u32,
+            };
+            if let Ok(mut shown) = wire.shown.lock() {
+                // (That alone is no news, but now and then.)
+                if !now.is_multiple_of(500) {
+                    all.tick_us = shown.now.tick_us;
+                }
+                if shown.version == 0 || shown.now != all {
+                    shown.now = all;
+                    shown.version += 1;
+                }
+            }
+        }
+        self.wire = Some(wire);
+    }
+
+    fn obeyed(&mut self, o: &Order) -> Result<(), String> {
+        match o {
+            Order::Bots { bots, .. } => self.arena.order(&BotOrder::Bots(bots.clone())),
+            Order::Rule { rule, .. } => self.arena.order(&BotOrder::Rule(rule.clone())),
+            Order::KeepBots { .. } => self.arena.order(&BotOrder::Keep),
+            Order::StartingBots { .. } => self.arena.order(&BotOrder::Starting),
+            Order::Owner { player, is, .. } => {
+                let p = self.players.iter_mut().find(|p| p.id == *player);
+                let p = p.ok_or("He has left the arena.")?;
+                let key = p.key.ok_or_else(|| {
+                    format!(
+                        "{}'s game has no key here, so it can't be told who he is.",
+                        p.name
+                    )
+                })?;
+                self.config.owners.set(&key, *is);
+                p.host = *is;
+                self.log.push(format!(
+                    "player {player} is {} owner",
+                    if *is { "an" } else { "no longer an" }
+                ));
+                self.arena.set_host(*player, *is);
+                Ok(())
+            }
+            Order::Say(t) => {
+                self.say(0, t);
+                Ok(())
+            }
+            Order::ShutDown => Ok(()),
         }
     }
 
@@ -259,6 +372,7 @@ impl Room {
                 None => self.knocking.push((link, now)),
             }
         }
+        self.controls(now);
         self.answer_the_door(now);
         for i in 0..self.players.len() {
             self.listen(i, now);
@@ -959,8 +1073,11 @@ impl Room {
         if key != NOBODY && !proven(&key, &connection, &proof) {
             return refuse("Your game couldn't prove who you are. Join again.".into());
         }
-        if self.players.len() >= MOST_PLAYERS {
-            return refuse("This beacon is full.".into());
+        // (An owner gets in all the same.)
+        let owner = self.config.owners.has(&key);
+        let full = self.config.house.people() >= self.config.most && !owner;
+        if full || self.players.len() >= MOST_PLAYERS {
+            return refuse("This zone is full.".into());
         }
         if count(&mut self.rush, now, 1000) > RUSH {
             return refuse("Too many are coming in at once. Try again in a moment.".into());
@@ -979,7 +1096,7 @@ impl Room {
         let c = &self.config;
         let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let mine = key != NOBODY && c.house.key(c.arena, &key);
-        let host = host_secret != 0 && host_secret == self.config.host_secret;
+        let host = (host_secret != 0 && host_secret == self.config.host_secret) || mine && owner;
         let (id, flying) = self
             .arena
             .enter(&name, if ship < 9 { ship } else { 0 }, host);
@@ -1156,7 +1273,10 @@ impl Room {
         let id = p.id;
         match m {
             // Once is enough; and here are no files.
-            ToServer::Hello { .. } | ToServer::Look { .. } | ToServer::Ask { .. } => {}
+            ToServer::Hello { .. }
+            | ToServer::Look { .. }
+            | ToServer::Ask { .. }
+            | ToServer::Control { .. } => {}
             ToServer::Records(of) => {
                 p.wants = Some(of);
             }
@@ -1240,6 +1360,7 @@ impl Room {
             | ToServer::Ride(_)
             | ToServer::Hurt(_)
             | ToServer::Bots { .. }
+            | ToServer::AskBots(_)
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
             }
@@ -1370,6 +1491,8 @@ pub(crate) mod tests {
             house: Arc::new(House::new(1)),
             door: None,
             book: None,
+            owners: Default::default(),
+            most: MOST_PLAYERS,
         }
     }
 

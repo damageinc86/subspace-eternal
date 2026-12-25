@@ -30,6 +30,21 @@ fn words(connection: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
+fn owner_words(connection: &[u8; 32]) -> Vec<u8> {
+    [
+        b"subspace-eternal: I control this zone on this connection\0",
+        &connection[..],
+    ]
+    .concat()
+}
+
+/// Whether the owner's proof is good.
+pub fn proven_owner(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
+    UnparsedPublicKey::new(&ED25519, id)
+        .verify(&owner_words(connection), proof)
+        .is_ok()
+}
+
 const FILE: &str = "player.key";
 
 impl Key {
@@ -63,6 +78,13 @@ impl Key {
 
     pub fn id(&self) -> Id {
         self.0.public_key().as_ref().try_into().unwrap_or(NOBODY)
+    }
+
+    /// Proof that the owner is at this connection ([`crate::control`]);
+    /// worth nothing as [`Key::prove`]'s, and the other way round.
+    pub fn prove_owner(&self, connection: &[u8; 32]) -> Proof {
+        let s = self.0.sign(&owner_words(connection));
+        s.as_ref().try_into().unwrap_or([0; 64])
     }
 
     /// Proof for one connection ([`crate::link::Link::connection`]).

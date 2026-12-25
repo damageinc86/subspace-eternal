@@ -9,7 +9,7 @@ use crate::game::Game;
 use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
-use net::msg::{cut, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
+use net::msg::{cut, BotAsk, BotRights, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
 use net::player::Key;
 use server::records::Period;
 use sim::greens::Green;
@@ -122,6 +122,8 @@ pub struct Session {
     lineup: Option<Lineup>,
     /// Orders for bots sent so far.
     orders: u32,
+    /// What we may do with the bots of a public zone.
+    pub rights: BotRights,
     /// Came before we could read the server's clock.
     waiting: Vec<ToClient>,
     next_sync: u32,
@@ -156,6 +158,7 @@ impl Session {
             score: Score::default(),
             lineup: None,
             orders: 0,
+            rights: BotRights::None,
             waiting: Vec::new(),
             next_sync: now,
             asked: 0,
@@ -613,6 +616,18 @@ impl Session {
                 game.mode.show_stats(which, stats.map(wire::table));
             }
             ToClient::Says(s) => game.mode_out.extend(wire::mode_out(s)),
+            ToClient::Rights(r) => {
+                let all = r == BotRights::All;
+                if all != self.welcome.host {
+                    // From now on an owner, or no longer; his orders are
+                    // counted anew.
+                    self.welcome.host = all;
+                    (self.orders, self.lineup) = (0, None);
+                    game.bots.lineup = Lineup::default();
+                    game.bots.note = None;
+                }
+                self.rights = r;
+            }
             ToClient::Bots { order, bots, note } => {
                 // Told before our last order arrived, or while we have a
                 // new one: the answer to that comes.
@@ -782,6 +797,19 @@ impl Session {
             });
             self.send(true, &ToServer::Records(of));
         }
+    }
+
+    /// The names of the bots here.
+    pub fn bot_names(&self, game: &Game) -> Vec<String> {
+        (self.others.iter().filter(|o| o.bot))
+            .map(|o| game.player_name(o.here))
+            .collect()
+    }
+
+    /// Change the bots where everybody may.
+    pub fn ask_bots(&mut self, ask: BotAsk) {
+        crate::freeze_log::event(format_args!("lan: asks {ask:?}"));
+        self.send(true, &ToServer::AskBots(ask));
     }
 
     /// The host changed the bots (Zone Admin, `?bot`).
@@ -1038,6 +1066,8 @@ mod tests {
                 house: Default::default(),
                 door: None,
                 book: Some((book.clone(), places[arena as usize])),
+                owners: Default::default(),
+                most: 128,
             };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
@@ -1699,9 +1729,11 @@ mod tests {
         settle(&mut l);
         for _ in 0..3 {
             die(&mut l, a, b);
-            l.run(1500, &[]);
+            // (They come in one every three seconds.)
+            l.run(3000, &[]);
             die(&mut l, d, a);
-            l.run(1500, &[]);
+            // (They come in one every three seconds.)
+            l.run(3000, &[]);
             win(&mut l);
             settle(&mut l);
         }
@@ -2581,7 +2613,8 @@ mod tests {
     fn a_green_is_taken_once_and_death_greens_show() {
         let mut l = Lan::new(1, 0, 0);
         let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
-        l.run(1500, &[]);
+        // (They come in one every three seconds.)
+        l.run(3000, &[]);
         let green = l.pilots[a].game.world.greens.list[0];
         l.agree();
         let bounty = |l: &Lan, i: usize| l.pilots[i].game.player().ship.bounty;
@@ -3229,7 +3262,8 @@ mod tests {
             let me = g.me as usize;
             g.world.outside(|w| w.kill(me, ann));
             // Back, and warped in; nobody has a point.
-            l.run(1500, &[]);
+            // (They come in one every three seconds.)
+            l.run(3000, &[]);
             let host = l.host.0.borrow();
             let shown = host.game.mode.duel_shown().unwrap();
             assert_eq!((shown.phase, shown.score), (3, [0, 0]), "{early} early");
@@ -3301,6 +3335,179 @@ mod tests {
     #[test]
     fn also_over_a_bad_connection() {
         fly_together(15, 5, 4);
+    }
+
+    /// An SVS zone where `who` may change the bots.
+    fn public(who: zones::rights::Who, most: u16) -> Lan {
+        let l = Lan::new(2, 0, 0);
+        let sets = bots::set::builtin_sets();
+        let rule = zones::rights::Rule {
+            who,
+            sets: vec![sets[0].name.clone()],
+            most,
+        };
+        l.host
+            .0
+            .borrow_mut()
+            .make_public(sets, rule, Box::new(|_, _| {}));
+        l
+    }
+
+    fn listed(l: &Lan) -> usize {
+        l.host.0.borrow().game.bots.lineup.bots.len()
+    }
+
+    #[test]
+    fn everybody_may_add_the_sets_the_owner_allows() {
+        use net::msg::{BotAsk, BotRights};
+        use zones::rights::Who;
+        let (good, other) = {
+            let s = bots::set::builtin_sets();
+            (s[0].clone(), s[1].name.clone())
+        };
+        let n = good.bots.len();
+        let add = || BotAsk::AddSet(good.name.to_uppercase());
+
+        // The owner only.
+        let mut l = public(Who::Staff, 20);
+        let a = l.join("Ann", 1);
+        l.run(20, &[]);
+        assert_eq!(l.pilots[a].session.rights, BotRights::None);
+        l.pilots[a].session.ask_bots(add());
+        l.run(20, &[]);
+        assert_eq!(listed(&l), 0);
+
+        // Everybody.
+        let mut l = public(Who::Everyone, (2 * n - 1) as u16);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.run(20, &[]);
+        let some = BotRights::Some {
+            sets: vec![good.name.clone()],
+            most: (2 * n - 1) as u16,
+        };
+        assert_eq!(l.pilots[a].session.rights, some);
+        l.pilots[a].session.ask_bots(BotAsk::AddSet(other));
+        l.run(10, &[]);
+        assert_eq!(listed(&l), 0, "not allowed");
+        l.pilots[a].session.ask_bots(add());
+        l.run(10, &[]);
+        assert_eq!(listed(&l), n);
+        // Too many; too soon; a spectator.
+        l.pilots[b].session.ask_bots(add());
+        l.run(10, &[]);
+        assert_eq!(listed(&l), n, "too many");
+        l.pilots[a].session.ask_bots(BotAsk::RemoveAll);
+        l.run(10, &[]);
+        assert_eq!(listed(&l), n, "too soon after his last");
+        // (They come in one every three seconds.)
+        l.run(3000, &[]);
+        assert_eq!(l.pilots[a].session.bot_names(&l.pilots[a].game).len(), n);
+        l.pilots[b].game.toggle_spectate();
+        l.run(50, &[]);
+        l.pilots[b].session.ask_bots(BotAsk::RemoveAll);
+        l.run(10, &[]);
+        assert_eq!(listed(&l), n, "he only watches");
+        let name = l.pilots[a].session.bot_names(&l.pilots[a].game)[0].clone();
+        l.pilots[a].session.ask_bots(BotAsk::Remove(name));
+        l.run(20, &[]);
+        assert_eq!(listed(&l), n - 1);
+        // A whole line-up isn't his to send.
+        let bots = orders::message(&Default::default(), Some);
+        l.pilots[a]
+            .session
+            .send(true, &ToServer::Bots { order: 1, bots });
+        l.run(20, &[]);
+        assert_eq!(listed(&l), n - 1);
+        // The rule changes under him.
+        use server::arena::{Arena as _, BotOrder};
+        let rule = zones::rights::Rule::default().text();
+        l.host.0.borrow_mut().order(&BotOrder::Rule(rule)).unwrap();
+        l.run(400, &[]);
+        assert_eq!(l.pilots[a].session.rights, BotRights::None);
+        l.pilots[a].session.ask_bots(BotAsk::RemoveAll);
+        l.run(20, &[]);
+        assert_eq!(listed(&l), n - 1);
+        // As it started: no bots.
+        assert!(!l.host.0.borrow().bots_now().as_started);
+        l.host.0.borrow_mut().order(&BotOrder::Starting).unwrap();
+        assert!(l.host.0.borrow().bots_now().as_started);
+        l.run(200, &[]);
+        assert_eq!(l.pilots[a].session.bot_names(&l.pilots[a].game).len(), 0);
+    }
+
+    /// Made an owner while he is inside, he has Zone Admin's bots as a LAN
+    /// host has; two at once see each other's changes; and it can end.
+    #[test]
+    fn owners_change_the_bots_like_a_host() {
+        use server::arena::Arena as _;
+        let mut l = public(zones::rights::Who::Staff, 20);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.run(20, &[]);
+        for i in [a, b] {
+            let id = l.id(i);
+            l.host.0.borrow_mut().set_host(id, true);
+        }
+        l.run(20, &[]);
+        assert!(l.pilots[a].session.welcome.host && l.pilots[b].session.welcome.host);
+        let sets = bots::set::builtin_sets();
+        l.pilots[a].game.bots.lineup.add_set(&sets[0]);
+        l.pilots[a].game.bots.lineup.deploy_all = true;
+        l.run(30, &[]);
+        assert_eq!(listed(&l), sets[0].bots.len());
+        assert_eq!(
+            l.pilots[b].game.bots.lineup.bots.len(),
+            sets[0].bots.len(),
+            "the other owner sees them"
+        );
+        l.pilots[b].game.bots.lineup.bots.pop();
+        l.run(30, &[]);
+        assert_eq!(listed(&l), sets[0].bots.len() - 1);
+        assert_eq!(
+            l.pilots[a].game.bots.lineup.bots.len(),
+            sets[0].bots.len() - 1
+        );
+        let id = l.id(a);
+        l.host.0.borrow_mut().set_host(id, false);
+        l.run(20, &[]);
+        assert!(!l.pilots[a].session.welcome.host);
+        assert!(l.pilots[a].game.bots.lineup.bots.is_empty());
+        l.pilots[a].game.bots.lineup.add_set(&sets[0]);
+        l.run(30, &[]);
+        assert_eq!(listed(&l), sets[0].bots.len() - 1, "his orders are over");
+    }
+
+    /// Sixty people at it all the time: the limit holds, and the arena goes
+    /// on in time.
+    #[test]
+    fn a_crowd_changing_bots_does_no_harm() {
+        use net::msg::BotAsk;
+        use server::arena::Arena as _;
+        let sets = bots::set::builtin_sets();
+        let l = public(zones::rights::Who::Everyone, 20);
+        let mut h = l.host.0.borrow_mut();
+        let ids: Vec<u16> = (0..60)
+            .map(|i| h.enter(&format!("P{i}"), 0, false).0)
+            .collect();
+        let mut worst = std::time::Duration::ZERO;
+        for now in 1..3000u32 {
+            let t = std::time::Instant::now();
+            for id in &ids {
+                let ask = if now / 300 % 2 == 0 {
+                    BotAsk::AddSet(sets[0].name.clone())
+                } else {
+                    BotAsk::RemoveAll
+                };
+                h.hear(*id, &ToServer::AskBots(ask), now);
+            }
+            h.tick(now);
+            h.take_out();
+            h.take_log();
+            worst = worst.max(t.elapsed());
+            assert!(h.game.bots.lineup.bots.len() <= 20);
+        }
+        println!("the longest tick took {worst:?}");
+        #[cfg(not(debug_assertions))]
+        assert!(worst < std::time::Duration::from_millis(100), "{worst:?}");
     }
 
     /// Everything over the internet's distances: 50, 100 and 200 ms each

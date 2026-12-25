@@ -5,7 +5,7 @@
 
 /// Raised whenever the messages change; other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 11;
+pub const PROTOCOL: u16 = 12;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -250,6 +250,27 @@ pub struct Bots {
     pub bots: Vec<Bot>,
 }
 
+/// What a player may do with an arena's bots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BotRights {
+    #[default]
+    None,
+    /// Bring in the bot sets named here, up to `most` bots in the arena,
+    /// and take bots out.
+    Some { sets: Vec<String>, most: u16 },
+    /// Everything: he is an owner of the zone.
+    All,
+}
+
+/// A change of the bots by somebody who has [`BotRights::Some`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotAsk {
+    AddSet(String),
+    /// By name.
+    Remove(String),
+    RemoveAll,
+}
+
 /// What a game mode says to everybody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
@@ -315,6 +336,13 @@ pub enum ToServer {
         key: crate::player::Id,
         proof: crate::player::Proof,
     },
+    /// In place of a hello: I am the zone's owner, at his controls
+    /// ([`crate::control`]), not a player.
+    Control {
+        protocol: u16,
+        key: crate::player::Id,
+        proof: crate::player::Proof,
+    },
     Position(Position),
     Flying(Flying),
     Chat {
@@ -359,6 +387,8 @@ pub enum ToServer {
         order: u32,
         bots: Bots,
     },
+    /// Where others than the owner may change bots, too ([`BotRights`]).
+    AskBots(BotAsk),
     /// What I sign this arena's record with, and the proof that it's mine.
     Signer {
         key: crate::player::Id,
@@ -415,6 +445,8 @@ pub enum ToClient {
         host: String,
         arenas: Vec<String>,
         files: u16,
+        /// On the internet for everybody, not a home's LAN beacon.
+        public: bool,
     },
     /// Some of the files, in order. The first of all is the crate.
     Files(Vec<FileInfo>),
@@ -529,6 +561,8 @@ pub enum ToClient {
         /// Why his wish can't be met right now.
         note: String,
     },
+    /// Whether you may change the bots here.
+    Rights(BotRights),
     /// This arena's record (`server::chain`): its id, how many entries it
     /// has, the fingerprint of the last, and the lines of those present.
     Book {
@@ -569,57 +603,57 @@ pub enum ToClient {
     },
 }
 
-struct W(Vec<u8>);
+pub(crate) struct W(pub(crate) Vec<u8>);
 
 impl W {
-    fn new(kind: u8) -> Self {
+    pub(crate) fn new(kind: u8) -> Self {
         W(vec![kind])
     }
-    fn u8(mut self, v: u8) -> Self {
+    pub(crate) fn u8(mut self, v: u8) -> Self {
         self.0.push(v);
         self
     }
-    fn raw(mut self, v: &[u8]) -> Self {
+    pub(crate) fn raw(mut self, v: &[u8]) -> Self {
         self.0.extend(v);
         self
     }
-    fn u16(mut self, v: u16) -> Self {
+    pub(crate) fn u16(mut self, v: u16) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    fn i16(self, v: i16) -> Self {
+    pub(crate) fn i16(self, v: i16) -> Self {
         self.u16(v as u16)
     }
-    fn u32(mut self, v: u32) -> Self {
+    pub(crate) fn u32(mut self, v: u32) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    fn u128(mut self, v: u128) -> Self {
+    pub(crate) fn u128(mut self, v: u128) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    fn bytes(mut self, b: &[u8]) -> Self {
+    pub(crate) fn bytes(mut self, b: &[u8]) -> Self {
         let n = b.len().min(u16::MAX as usize);
         self = self.u16(n as u16);
         self.0.extend(&b[..n]);
         self
     }
-    fn notes(self, all: &[Note]) -> Self {
+    pub(crate) fn notes(self, all: &[Note]) -> Self {
         self.list(&all[..all.len().min(MOST_NOTES)], |w, n| {
             let w = w.raw(&n.place).raw(&n.chain).raw(&n.key);
             w.u32(n.era).u32(n.entries).raw(&n.head).raw(&n.sig)
         })
     }
-    fn text(self, s: &str) -> Self {
+    pub(crate) fn text(self, s: &str) -> Self {
         self.bytes(s.as_bytes())
     }
-    fn flying(self, f: &Flying) -> Self {
+    pub(crate) fn flying(self, f: &Flying) -> Self {
         self.u8(f.ship)
             .u16(f.freq)
             .u8(u8::from(f.spectating))
             .u8(f.entries)
     }
-    fn position(self, p: &Position) -> Self {
+    pub(crate) fn position(self, p: &Position) -> Self {
         self.u32(p.time)
             .i16(p.x)
             .i16(p.y)
@@ -633,26 +667,26 @@ impl W {
             .u32(p.items)
             .u8(p.warps)
     }
-    fn i32(self, v: i32) -> Self {
+    pub(crate) fn i32(self, v: i32) -> Self {
         self.u32(v as u32)
     }
-    fn i64(mut self, v: i64) -> Self {
+    pub(crate) fn i64(mut self, v: i64) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    fn maybe(self, v: Option<u16>) -> Self {
+    pub(crate) fn maybe(self, v: Option<u16>) -> Self {
         match v {
             Some(v) => self.u8(1).u16(v),
             None => self.u8(0),
         }
     }
     /// How many, then each.
-    fn list<T>(mut self, all: &[T], each: impl Fn(W, &T) -> W) -> Self {
+    pub(crate) fn list<T>(mut self, all: &[T], each: impl Fn(W, &T) -> W) -> Self {
         let n = all.len().min(MOST);
         self = self.u16(n as u16);
         all[..n].iter().fold(self, each)
     }
-    fn shot(self, s: &Shot) -> Self {
+    pub(crate) fn shot(self, s: &Shot) -> Self {
         let w = &s.weapon;
         self.u32(s.time)
             .i16(s.x)
@@ -669,7 +703,7 @@ impl W {
             .u8(w.bounces)
             .i32(w.seed)
     }
-    fn death(self, d: &Death) -> Self {
+    pub(crate) fn death(self, d: &Death) -> Self {
         self.u32(d.time)
             .u16(d.killer)
             .i16(d.x)
@@ -678,13 +712,13 @@ impl W {
             .i16(d.vy)
             .u16(d.bounty)
     }
-    fn flag(self, f: &Flag) -> Self {
+    pub(crate) fn flag(self, f: &Flag) -> Self {
         match *f {
             Flag::OnMap { x, y, owner } => self.u8(0).u16(x).u16(y).maybe(owner),
             Flag::Carried(id) => self.u8(1).u16(id),
         }
     }
-    fn news(self, n: &FlagNews) -> Self {
+    pub(crate) fn news(self, n: &FlagNews) -> Self {
         match *n {
             FlagNews::Appeared { count } => self.u8(0).u16(count),
             FlagNews::Taken { player, flag } => self.u8(1).u16(player).u16(flag),
@@ -696,7 +730,7 @@ impl W {
             FlagNews::Reward { team, points } => self.u8(7).u16(team).i64(points),
         }
     }
-    fn round(self, r: &Round) -> Self {
+    pub(crate) fn round(self, r: &Round) -> Self {
         self.u8(u8::from(r.playing))
             .maybe(r.holder)
             .u32(r.left)
@@ -705,7 +739,7 @@ impl W {
             .maybe(r.countdown)
             .maybe(r.winner)
     }
-    fn stats(self, s: &Stats) -> Self {
+    pub(crate) fn stats(self, s: &Stats) -> Self {
         let w = self.u32(s.ticks).maybe(s.winner);
         w.list(&s.lines[..s.lines.len().min(MOST_LINES)], |w, l| {
             let w = w.u16(l.id).text(cut(&l.name, MAX_NAME)).u16(l.team);
@@ -717,7 +751,7 @@ impl W {
                 .u8(u8::from(l.left_arena))
         })
     }
-    fn bots(self, b: &Bots) -> Self {
+    pub(crate) fn bots(self, b: &Bots) -> Self {
         let w = self.text(cut(&b.teams, MAX_NAME)).u8(b.keep).u8(b.every);
         w.u8(u8::from(b.deploy)).list(&b.bots, |w, b| {
             let w = w.text(cut(&b.name, MAX_NAME)).u8(b.ship).maybe(b.freq);
@@ -727,7 +761,7 @@ impl W {
                 .u16(b.plays.map_or(0, |p| p.1))
         })
     }
-    fn said(self, s: &Said) -> Self {
+    pub(crate) fn said(self, s: &Said) -> Self {
         match s {
             Said::Message { text, sound } => self.u8(0).text(cut(text, MAX_TEXT)).maybe(*sound),
             Said::Countdown(n) => self.u8(1).u32(*n),
@@ -741,37 +775,37 @@ impl W {
     }
 }
 
-struct R<'a>(&'a [u8]);
+pub(crate) struct R<'a>(pub(crate) &'a [u8]);
 
 impl R<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub(crate) fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (a, rest) = self.0.split_first_chunk::<N>()?;
         self.0 = rest;
         Some(*a)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take::<1>().map(|b| b[0])
     }
-    fn flag(&mut self) -> Option<bool> {
+    pub(crate) fn flag(&mut self) -> Option<bool> {
         match self.u8()? {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         }
     }
-    fn u16(&mut self) -> Option<u16> {
+    pub(crate) fn u16(&mut self) -> Option<u16> {
         self.take().map(u16::from_le_bytes)
     }
-    fn i16(&mut self) -> Option<i16> {
+    pub(crate) fn i16(&mut self) -> Option<i16> {
         self.take().map(i16::from_le_bytes)
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         self.take().map(u32::from_le_bytes)
     }
-    fn u128(&mut self) -> Option<u128> {
+    pub(crate) fn u128(&mut self) -> Option<u128> {
         self.take().map(u128::from_le_bytes)
     }
-    fn bytes(&mut self, most: usize) -> Option<Vec<u8>> {
+    pub(crate) fn bytes(&mut self, most: usize) -> Option<Vec<u8>> {
         let n = self.u16()? as usize;
         if n > most || n > self.0.len() {
             return None;
@@ -780,7 +814,7 @@ impl R<'_> {
         self.0 = rest;
         Some(a.to_vec())
     }
-    fn notes(&mut self) -> Option<Vec<Note>> {
+    pub(crate) fn notes(&mut self) -> Option<Vec<Note>> {
         let all = self.list(|r| {
             Some(Note {
                 place: r.take()?,
@@ -794,10 +828,10 @@ impl R<'_> {
         })?;
         (all.len() <= MOST_NOTES).then_some(all)
     }
-    fn text(&mut self, most: usize) -> Option<String> {
+    pub(crate) fn text(&mut self, most: usize) -> Option<String> {
         String::from_utf8(self.bytes(most)?).ok()
     }
-    fn flying(&mut self) -> Option<Flying> {
+    pub(crate) fn flying(&mut self) -> Option<Flying> {
         Some(Flying {
             ship: self.u8()?,
             freq: self.u16()?,
@@ -805,7 +839,7 @@ impl R<'_> {
             entries: self.u8()?,
         })
     }
-    fn position(&mut self) -> Option<Position> {
+    pub(crate) fn position(&mut self) -> Option<Position> {
         Some(Position {
             time: self.u32()?,
             x: self.i16()?,
@@ -821,30 +855,33 @@ impl R<'_> {
             warps: self.u8()?,
         })
     }
-    fn i8(&mut self) -> Option<i8> {
+    pub(crate) fn i8(&mut self) -> Option<i8> {
         self.u8().map(|v| v as i8)
     }
-    fn i32(&mut self) -> Option<i32> {
+    pub(crate) fn i32(&mut self) -> Option<i32> {
         self.take().map(i32::from_le_bytes)
     }
-    fn i64(&mut self) -> Option<i64> {
+    pub(crate) fn i64(&mut self) -> Option<i64> {
         self.take().map(i64::from_le_bytes)
     }
-    fn maybe(&mut self) -> Option<Option<u16>> {
+    pub(crate) fn maybe(&mut self) -> Option<Option<u16>> {
         Some(if self.flag()? {
             Some(self.u16()?)
         } else {
             None
         })
     }
-    fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+    pub(crate) fn list<T>(
+        &mut self,
+        mut each: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
         let n = self.u16()? as usize;
         if n > MOST {
             return None;
         }
         (0..n).map(|_| each(self)).collect()
     }
-    fn shot(&mut self) -> Option<Shot> {
+    pub(crate) fn shot(&mut self) -> Option<Shot> {
         Some(Shot {
             time: self.u32()?,
             x: self.i16()?,
@@ -864,7 +901,7 @@ impl R<'_> {
             },
         })
     }
-    fn death(&mut self) -> Option<Death> {
+    pub(crate) fn death(&mut self) -> Option<Death> {
         Some(Death {
             time: self.u32()?,
             killer: self.u16()?,
@@ -875,7 +912,7 @@ impl R<'_> {
             bounty: self.u16()?,
         })
     }
-    fn a_flag(&mut self) -> Option<Flag> {
+    pub(crate) fn a_flag(&mut self) -> Option<Flag> {
         Some(if self.flag()? {
             Flag::Carried(self.u16()?)
         } else {
@@ -886,7 +923,7 @@ impl R<'_> {
             }
         })
     }
-    fn news(&mut self) -> Option<FlagNews> {
+    pub(crate) fn news(&mut self) -> Option<FlagNews> {
         Some(match self.u8()? {
             0 => FlagNews::Appeared { count: self.u16()? },
             1 => FlagNews::Taken {
@@ -919,7 +956,7 @@ impl R<'_> {
             _ => return None,
         })
     }
-    fn round(&mut self) -> Option<Round> {
+    pub(crate) fn round(&mut self) -> Option<Round> {
         Some(Round {
             playing: self.flag()?,
             holder: self.maybe()?,
@@ -930,7 +967,7 @@ impl R<'_> {
             winner: self.maybe()?,
         })
     }
-    fn stats(&mut self) -> Option<Stats> {
+    pub(crate) fn stats(&mut self) -> Option<Stats> {
         Some(Stats {
             ticks: self.u32()?,
             winner: self.maybe()?,
@@ -953,7 +990,7 @@ impl R<'_> {
             })?,
         })
     }
-    fn bots(&mut self) -> Option<Bots> {
+    pub(crate) fn bots(&mut self) -> Option<Bots> {
         Some(Bots {
             teams: self.text(MAX_NAME)?,
             keep: self.u8()?,
@@ -975,7 +1012,7 @@ impl R<'_> {
             })?,
         })
     }
-    fn said(&mut self) -> Option<Said> {
+    pub(crate) fn said(&mut self) -> Option<Said> {
         Some(match self.u8()? {
             0 => Said::Message {
                 text: self.text(MAX_TEXT)?,
@@ -999,7 +1036,7 @@ impl R<'_> {
             _ => return None,
         })
     }
-    fn chat_kind(&mut self) -> Option<ChatKind> {
+    pub(crate) fn chat_kind(&mut self) -> Option<ChatKind> {
         Some(match self.u8()? {
             0 => ChatKind::Public,
             1 => ChatKind::Team,
@@ -1036,6 +1073,19 @@ impl ToServer {
                 w.0.extend(key);
                 w.0.extend(proof);
                 w
+            }
+            ToServer::Control {
+                protocol,
+                key,
+                proof,
+            } => W::new(1).u16(*protocol).u8(2).raw(key).raw(proof),
+            ToServer::AskBots(a) => {
+                let w = W::new(27);
+                match a {
+                    BotAsk::AddSet(n) => w.u8(0).text(cut(n, MAX_TEXT)),
+                    BotAsk::Remove(n) => w.u8(1).text(cut(n, MAX_TEXT)),
+                    BotAsk::RemoveAll => w.u8(2),
+                }
             }
             ToServer::Position(p) => W::new(2).position(p),
             ToServer::Flying(f) => W::new(3).flying(f),
@@ -1079,8 +1129,8 @@ impl ToServer {
         let m = match r.u8()? {
             1 => {
                 let protocol = r.u16()?;
-                if r.flag()? {
-                    ToServer::Hello {
+                match r.u8()? {
+                    1 => ToServer::Hello {
                         protocol,
                         version: r.text(MAX_NAME)?,
                         arena: r.u16()?,
@@ -1093,18 +1143,29 @@ impl ToServer {
                         host_secret: r.u128()?,
                         key: r.take()?,
                         proof: r.take()?,
-                    }
-                } else {
-                    ToServer::Look {
+                    },
+                    2 => ToServer::Control {
+                        protocol,
+                        key: r.take()?,
+                        proof: r.take()?,
+                    },
+                    0 => ToServer::Look {
                         protocol,
                         version: r.text(MAX_NAME)?,
-                    }
+                    },
+                    _ => return None,
                 }
             }
             15 => ToServer::Ask {
                 file: r.u16()?,
                 at: r.u32()?,
             },
+            27 => ToServer::AskBots(match r.u8()? {
+                0 => BotAsk::AddSet(r.text(MAX_TEXT)?),
+                1 => BotAsk::Remove(r.text(MAX_TEXT)?),
+                2 => BotAsk::RemoveAll,
+                _ => return None,
+            }),
             2 => ToServer::Position(r.position()?),
             3 => ToServer::Flying(r.flying()?),
             4 => ToServer::Chat {
@@ -1193,12 +1254,14 @@ impl ToClient {
                 host,
                 arenas,
                 files,
+                public,
             } => W::new(24)
                 .text(cut(zone, MAX_NAME))
                 .text(cut(zone_name, MAX_NAME))
                 .text(cut(host, MAX_NAME))
                 .list(arenas, |w, a| w.text(cut(a, MAX_NAME)))
-                .u16(*files),
+                .u16(*files)
+                .u8(u8::from(*public)),
             ToClient::Files(f) => W::new(25).list(f, |w, f| {
                 let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
                 w.0.extend(f.sha);
@@ -1303,6 +1366,17 @@ impl ToClient {
             ToClient::Bots { order, bots, note } => {
                 W::new(21).u32(*order).bots(bots).text(cut(note, MAX_TEXT))
             }
+            ToClient::Rights(b) => {
+                let w = W::new(37);
+                match b {
+                    BotRights::None => w.u8(0),
+                    BotRights::Some { sets, most } => {
+                        let w = w.u8(1).u16(*most);
+                        w.list(sets, |w, s| w.text(cut(s, MAX_TEXT)))
+                    }
+                    BotRights::All => w.u8(2),
+                }
+            }
             ToClient::Match(m) => W::new(22)
                 .u8(m.phase)
                 .u32(m.score[0])
@@ -1335,6 +1409,7 @@ impl ToClient {
                 host: r.text(MAX_NAME)?,
                 arenas: r.list(|r| r.text(MAX_NAME))?,
                 files: r.u16()?,
+                public: r.flag()?,
             },
             25 => ToClient::Files(r.list(|r| {
                 Some(FileInfo {
@@ -1467,6 +1542,15 @@ impl ToClient {
                 bots: r.bots()?,
                 note: r.text(MAX_TEXT)?,
             },
+            37 => ToClient::Rights(match r.u8()? {
+                0 => BotRights::None,
+                1 => BotRights::Some {
+                    most: r.u16()?,
+                    sets: r.list(|r| r.text(MAX_TEXT))?,
+                },
+                2 => BotRights::All,
+                _ => return None,
+            }),
             22 => ToClient::Match(Match {
                 phase: r.u8().filter(|p| *p < 5)?,
                 score: [r.u32()?, r.u32()?],
@@ -1620,6 +1704,14 @@ mod tests {
                 protocol: PROTOCOL,
                 version: "0.0.1".into(),
             },
+            ToServer::Control {
+                protocol: PROTOCOL,
+                key: [5; 32],
+                proof: [6; 64],
+            },
+            ToServer::AskBots(BotAsk::AddSet("SVS pub (8)".into())),
+            ToServer::AskBots(BotAsk::Remove("Ace".into())),
+            ToServer::AskBots(BotAsk::RemoveAll),
             ToServer::Ask {
                 file: 3,
                 at: 65_536,
@@ -1699,6 +1791,12 @@ mod tests {
 
     fn to_client() -> Vec<ToClient> {
         vec![
+            ToClient::Rights(BotRights::None),
+            ToClient::Rights(BotRights::All),
+            ToClient::Rights(BotRights::Some {
+                sets: vec!["SVS pub (8)".into(), "Aces".into()],
+                most: 35,
+            }),
             ToClient::Welcome {
                 id: 2,
                 name: "Dave (2)".into(),
@@ -1721,6 +1819,7 @@ mod tests {
                 host: "Dave".into(),
                 arenas: vec!["redstar".into(), "svs".into()],
                 files: 2,
+                public: true,
             },
             ToClient::Files(vec![FileInfo {
                 path: "maps/red/redstar.lvl".into(),
