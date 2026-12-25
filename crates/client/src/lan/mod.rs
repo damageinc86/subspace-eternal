@@ -7,7 +7,7 @@
 
 pub mod dialog;
 mod download;
-mod files;
+pub mod files;
 pub mod host;
 mod orders;
 mod place;

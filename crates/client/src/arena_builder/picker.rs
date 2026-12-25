@@ -791,11 +791,11 @@ impl Picker {
                 s.file
                     .as_ref()
                     .map_or(format!("{} (built in)", s.name), |f| {
-                        f.display().to_string()
+                        super::told_as(f, &self.base)
                     }),
                 format!("{}/{}", folder.name, map.file),
                 match &m.own {
-                    Some(p) => p.display().to_string(),
+                    Some(p) => super::told_as(p, &self.base),
                     None => format!("{} (built in)", m.name),
                 },
             ],
