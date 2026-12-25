@@ -12,7 +12,7 @@ use super::session::Welcome;
 use net::link::Link;
 use net::msg::{FlagNews, Said, Score, ToClient, ToServer};
 use net::player::{signed, ChainKey, Id, Key, Note, Proof};
-use server::chain::replaced;
+use server::chain::{follow, replaced};
 use server::chain::{
     label, link, Block, Chain, End, Hash, Page, Party, PersonLine, Returned, What,
 };
@@ -36,7 +36,7 @@ const PATIENCE: u32 = 6000;
 const APART: u64 = 3000;
 /// Longest entry, in bytes, and most fingerprints taken.
 const MOST_ENTRY: usize = 8 << 20;
-const MOST_SINCE: usize = 4_000_000;
+const MOST_SINCE: usize = 128 << 20;
 /// Of so many entries we know the fingerprints, and wait for the whole.
 const HEADS: usize = 5000;
 /// Bytes that wait for our copy at most.
@@ -227,7 +227,7 @@ pub struct Witness {
     /// Its id.
     id: Hash,
     book: (u32, Hash),
-    since: Vec<Hash>,
+    since: Vec<u8>,
     /// The record as it goes on now. It is remembered for next time once
     /// the host showed that it goes on from what we remember.
     head: (u32, Hash),
@@ -276,6 +276,10 @@ pub struct Witness {
     /// Our copy, and entries that aren't in it yet. (`None`: not kept any
     /// more.)
     copy: Option<Copy>,
+    /// The record itself, to count again what the host says it comes to;
+    /// and totals we haven't signed because we hadn't got it yet.
+    record: Option<Box<Chain>>,
+    unsigned: Option<(u32, Hash)>,
     waiting: Option<Vec<(u32, String)>>,
     /// When our notes go to the others, and when they last did.
     pass_on: Option<u32>,
@@ -356,6 +360,8 @@ impl Witness {
             word: None,
             heads: BTreeMap::new(),
             copy: None,
+            record: None,
+            unsigned: None,
             waiting: Some(Vec::new()),
             pass_on: None,
             passed_on: None,
@@ -399,6 +405,21 @@ impl Witness {
             if n == m {
                 self.heads.insert(n, h);
                 self.vouched(n, sig);
+            }
+        }
+        if let (None, Some(mut r), Some(new)) = (&self.record, c.record.take(), &self.waiting) {
+            let from = r.head().0;
+            let mut good = true;
+            for (n, text) in new.iter().filter(|e| e.0 > from) {
+                let body = text.trim_end().rfind('\n').map_or("", |i| &text[..=i]);
+                good = r.head().0 + 1 == *n && r.hear(body);
+            }
+            if r.head() == self.head {
+                self.record = Some(r);
+                if let Some((n, hash)) = self.unsigned.take().filter(|_| good) {
+                    let signed = self.sign(n, hash);
+                    self.say.extend(signed);
+                }
             }
         }
         if let Some(copy) = c.copy.take() {
@@ -741,9 +762,9 @@ impl Witness {
                     );
                 }
             }
-            ToClient::Since { last, all } => {
+            ToClient::Since { last, data } => {
                 if self.proving.is_some() && self.since.len() < MOST_SINCE {
-                    self.since.extend(all);
+                    self.since.extend(data);
                 }
                 if *last && self.proving.is_some() {
                     self.goes_on();
@@ -913,11 +934,8 @@ impl Witness {
         self.proving = None;
         let Some(b) = &self.before else { return };
         let (n, hash) = b.at;
-        let count = self.book.0.saturating_sub(n) as usize;
         let all = std::mem::take(&mut self.since);
-        let whole = all.len() >= count;
-        let head = all.iter().take(count).fold(hash, |h, d| link(&h, d));
-        if !whole || head != self.book.1 {
+        if follow((n, hash), &all) != Some(self.book) {
             self.missing();
         } else {
             crate::freeze_log::event(format_args!(
@@ -985,6 +1003,22 @@ impl Witness {
         let Some(b) = Block::read(body) else {
             return self.fault(format!("entry {n} can't be read"));
         };
+        let right = self.record.as_mut().map(|r| r.hear(body));
+        if b.sum.is_some() {
+            // Everything we agreed with, in totals: they count only if they
+            // come to the same when we count.
+            match right {
+                Some(true) => a.extend(self.sign(n, hash)),
+                Some(false) => self.fault(
+                    "the totals the host wrote down aren't what the record comes to. Your game \
+                     didn't sign them."
+                        .into(),
+                ),
+                None => self.unsigned = Some((n, hash)),
+            }
+            self.keep();
+            return self.write_copy();
+        }
         for p in b.persons {
             self.person(p);
         }
@@ -1017,6 +1051,15 @@ impl Witness {
                 self.write_copy();
             }
         }
+    }
+
+    /// Our signature under totals, if we agreed with all pages we were there
+    /// for.
+    fn sign(&mut self, n: u32, hash: Hash) -> Option<ToServer> {
+        let from = self.agreed?;
+        let sig = self.signer.as_ref()?.sign(&hash, from);
+        self.pages.insert(n, (hash, Some((from, sig))));
+        Some(ToServer::Signed { page: n, from, sig })
     }
 
     /// Whether the pages of this moment say what we saw. If so we sign them.
@@ -1359,6 +1402,10 @@ impl Drop for Witness {
             self.memory.rest = Some((t.people + 2, t.bots + 2, self.deaths.len() as u64 + 1));
         }
         self.keep();
+        // The session is over: its results stay.
+        if let Some(Err(e)) = self.copy.take().map(Copy::shrink) {
+            crate::freeze_log::event(format_args!("ERROR lan: our copy of the record: {e}"));
+        }
     }
 }
 
@@ -1375,6 +1422,7 @@ pub struct Checked {
     pub chain: Hash,
     /// Its fingerprint where the beacon signed it before we came.
     pub word: Option<(u32, Hash)>,
+    pub record: Option<Box<Chain>>,
     pub copy: Option<Copy>,
     pub found: Option<Found>,
 }
@@ -1446,7 +1494,7 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
     let name = view.arenas.get(place).map_or("this arena", |a| a);
     judge_chain(name, &c, &mut out);
     out.chain = c.id;
-    let holds = |at: (u32, Hash)| c.hash_at(at.0) == Some(at.1);
+    let holds = |at: (u32, Hash)| c.holds(at.0, &at.1);
     let before = known.before.as_ref().filter(|b| b.chain == c.id);
     // (Not if the host put a copy back since.)
     let before = before.filter(|b| holds(b.at) || c.replaced(&c.id, b.at.0, b.era).is_none());
@@ -1472,7 +1520,7 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
             out.word = head.map(|h| (n.entries, h));
             continue;
         }
-        if head == Some(n.head) || !n.is_real() {
+        if c.holds(n.entries, &n.head) || !n.is_real() {
             continue;
         }
         if c.replaced(&c.id, n.entries, n.era).is_some() {
@@ -1499,8 +1547,11 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
         ));
     }
     if let Some(copies) = &known.copies {
-        let (lines, found) = copies.compare(&c, &known.host);
+        let (lines, found, short) = copies.compare(&c, &known.host);
         out.lines.extend(lines);
+        if let Some(what) = short {
+            out.bad(format!("In the host's record {what}."));
+        }
         out.found = found;
         if c.flaws.is_empty() && c.id == known.chain && holds(known.now) && !known.keeping {
             match copies.keep(&c, whole, &mut out.found) {
@@ -1554,6 +1605,9 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
         if ours.is_some() && !same {
             out.bad(format!("Match {} isn't shown as it is written.", h.number));
         }
+    }
+    if c.flaws.is_empty() && c.id == known.chain {
+        out.record = Some(Box::new(c));
     }
     out
 }
@@ -1693,8 +1747,8 @@ mod tests {
         }
 
         fn since(&mut self, n: u32) {
-            let all = self.chain.digests_after(n).to_vec();
-            self.say(ToClient::Since { last: true, all });
+            let data = self.chain.proof_after(n, u32::MAX);
+            self.say(ToClient::Since { last: true, data });
         }
 
         /// The honest page, changed by the test: whether she signed it.

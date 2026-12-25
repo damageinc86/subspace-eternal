@@ -169,6 +169,25 @@ impl Copy {
         Ok(())
     }
 
+    /// The details of the session go, now that it is over (owner,
+    /// 2026-12-25): its totals and matches stay.
+    pub fn shrink(self) -> std::io::Result<()> {
+        let path = self.path;
+        // (Windows gives a file a new content only when nobody has it open.)
+        drop(self.file);
+        let text = std::fs::read_to_string(&path)?;
+        let signed = read_signed(&path).map(|s| s.0);
+        if let Some(short) = Chain::shrink(&text, signed) {
+            server::book::write_whole(&path, &short)?;
+            crate::freeze_log::event(format_args!(
+                "lan: our copy of the record: {} bytes, {} without the session's details",
+                text.len(),
+                short.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// The beacon signed the record up to here.
     pub fn signed(&self, n: u32, key: &Id, sig: &Proof) -> std::io::Result<()> {
         let new = self.path.with_extension("signing");
@@ -229,8 +248,10 @@ impl Copies {
 
     /// What our copies have that this record `c` of host `host` doesn't: in
     /// words, and the best of them for the host to take back.
-    pub fn compare(&self, c: &Chain, host: &str) -> (Vec<String>, Option<Found>) {
+    /// Last, what our own details say against it.
+    pub fn compare(&self, c: &Chain, host: &str) -> (Vec<String>, Option<Found>, Option<String>) {
         let (mut lines, mut best) = (Vec::new(), None::<(u32, Found)>);
+        let mut short = None;
         for (path, ours) in self.all() {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
@@ -239,6 +260,9 @@ impl Copies {
                 continue;
             };
             let same = k.id == c.id;
+            if same {
+                short = short.or_else(|| c.falls_short(&k));
+            }
             // (The same zone is played at other friends' too.)
             let his = same || ours || k.host().is_some_and(|h| h == host);
             // He put another one in its place himself.
@@ -289,7 +313,7 @@ impl Copies {
                 },
             ));
         }
-        (lines, best.map(|b| b.1))
+        (lines, best.map(|b| b.1), short)
     }
 
     /// Keep this record, as the host's file has it. A copy that has

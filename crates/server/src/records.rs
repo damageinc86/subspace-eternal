@@ -141,6 +141,13 @@ impl Stats {
         }
     }
 
+    /// Raised to what `other` says, where that is more.
+    pub fn at_least(&mut self, other: &Stats) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a = (*a).max(*b);
+        }
+    }
+
     pub fn deaths(&self) -> u64 {
         let all = [Number::DeathsPeople, Number::DeathsBots, Number::DeathsOwn];
         all.iter().fold(0, |s, n| s.saturating_add(self.get(*n)))

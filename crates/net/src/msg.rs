@@ -5,7 +5,7 @@
 
 /// Raised whenever the messages change; other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -557,10 +557,10 @@ pub enum ToClient {
         last: bool,
         data: Vec<u8>,
     },
-    /// The fingerprints of the entries after the one remembered.
+    /// Part of what shows that the record goes on from the entry remembered.
     Since {
         last: bool,
-        all: Vec<[u8; 32]>,
+        data: Vec<u8>,
     },
     /// Part of the arena's records and its whole chain.
     Whole {
@@ -1224,9 +1224,7 @@ impl ToClient {
             ToClient::Give => W::new(35),
             ToClient::Goodbye => W::new(36),
             ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
-            ToClient::Since { last, all } => {
-                W::new(31).u8(u8::from(*last)).list(all, |w, h| w.raw(h))
-            }
+            ToClient::Since { last, data } => W::new(31).u8(u8::from(*last)).bytes(data),
             ToClient::Whole { last, data } => W::new(32).u8(u8::from(*last)).bytes(data),
             ToClient::Records { of, last, data } => {
                 let w = W::new(28).u8(u8::from(of.is_some()));
@@ -1371,7 +1369,7 @@ impl ToClient {
             },
             31 => ToClient::Since {
                 last: r.flag()?,
-                all: r.list(|r| r.take())?,
+                data: r.bytes(PIECE)?,
             },
             32 => ToClient::Whole {
                 last: r.flag()?,
@@ -1756,7 +1754,7 @@ mod tests {
             },
             ToClient::Since {
                 last: false,
-                all: vec![[7; 32], [8; 32]],
+                data: vec![7, 8],
             },
             ToClient::Whole {
                 last: true,

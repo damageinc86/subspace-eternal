@@ -55,8 +55,8 @@ const NEW: u32 = 2000;
 /// One who goes waits no longer than this for his signature, and then for
 /// the disk.
 const GOING: u32 = 30;
-/// Fingerprints in one message.
-const LISTED: usize = 500;
+/// Totals because somebody came: no more often than this.
+const COMING: u32 = 6000;
 /// Of the whole record, this much may be on its way to somebody: the game
 /// goes on beside it.
 const QUEUE: usize = 4 * PIECE;
@@ -128,6 +128,8 @@ struct Player {
     /// When his score was last cleared.
     cleared: u32,
     showed: bool,
+    /// Entries of the record when he was told of it.
+    book_at: u32,
     dying: (u32, u32),
     leaving: Option<Leaving>,
     /// Messages of notes from him, in the current count.
@@ -164,6 +166,8 @@ pub struct Room {
     /// when.
     ended: Option<(u32, u32)>,
     last_page: u32,
+    /// When the last totals were written.
+    summed: u32,
     /// Our word how far the record goes, as last told.
     vouched: Option<(u32, Proof)>,
     signed_at: u32,
@@ -221,6 +225,7 @@ impl Room {
             sigs: Vec::new(),
             ended: None,
             last_page: 0,
+            summed: 0,
             vouched: None,
             signed_at: 0,
             ran: 0,
@@ -292,8 +297,14 @@ impl Room {
             })
         };
         let done = |(page, since): (u32, u32)| all(page) || now.wrapping_sub(since) >= SIGNING;
-        if self.ended.is_some_and(done) || self.ran.wrapping_sub(self.signed_at) >= SIGN {
+        let over = self.ended.is_some_and(done);
+        if over || self.ran.wrapping_sub(self.signed_at) >= SIGN {
             self.write_signatures();
+            // (Signed totals after each match: whatever becomes of the
+            // session, its result is confirmed.)
+            if over {
+                self.sum_up();
+            }
         }
         self.answer_records(now);
         self.tell_entries();
@@ -371,6 +382,16 @@ impl Room {
         self.tell_entries();
     }
 
+    /// The totals up to now, for all to sign: when somebody comes or goes,
+    /// and at the end.
+    fn sum_up(&mut self) {
+        let found = (self.config.book.as_ref()).and_then(|(b, place)| b.sum(*place));
+        if let Some(entry) = found {
+            (self.last_page, self.summed) = (entry, self.ran);
+            self.tell_entries();
+        }
+    }
+
     fn write_signatures(&mut self) {
         (self.ended, self.signed_at) = (None, self.ran);
         let mut sigs = std::mem::take(&mut self.sigs);
@@ -431,6 +452,7 @@ impl Room {
         let late = |t: u32| now.wrapping_sub(l.since) >= t;
         let Some(page) = l.page else {
             self.turn_page(now);
+            self.sum_up();
             let last = self.last_page;
             if let Some(l) = &mut self.players[i].leaving {
                 l.page = Some(last);
@@ -512,6 +534,7 @@ impl Room {
             self.tell_entries();
             return self.tell_book(i);
         }
+        self.players[i].book_at = entries;
         let here: Vec<u32> = self.players.iter().filter_map(|p| p.number).collect();
         let persons = book.persons(place, &here);
         // (And whether the host put a copy back: whoever remembers what was
@@ -631,17 +654,12 @@ impl Room {
         // (Once is enough for anybody.)
         if let Some(n) = p.remembers.take().filter(|_| !p.showed) {
             p.showed = true;
-            let all = book.digests_after(place, n);
-            // (Only up to what he was told: the rest comes as entries.)
-            let all = &all[..all.len().min(self.told.saturating_sub(n) as usize)];
-            let count = all.len().div_ceil(LISTED).max(1);
-            for k in 0..count {
-                let part = all[k * LISTED..all.len().min((k + 1) * LISTED)].to_vec();
-                let m = ToClient::Since {
-                    last: k + 1 == count,
-                    all: part,
-                };
-                self.players[i].link.send(true, m.encode());
+            // (Only up to where it was when he came: the rest comes as
+            // entries.)
+            let to = self.players[i].book_at;
+            let all = book.proof_after(place, n, to);
+            for m in pieces(&all, |last, data| ToClient::Since { last, data }) {
+                self.players[i].link.send(true, m);
             }
         }
         let p = &mut self.players[i];
@@ -824,6 +842,7 @@ impl Room {
         let now = self.now;
         self.turn_page(now);
         self.follow_reset(now);
+        self.sum_up();
         // The others may still sign the last page.
         let mine = |p: &Player| p.signs && !p.host;
         let others = self.players.iter().filter(|p| mine(p)).count();
@@ -926,6 +945,9 @@ impl Room {
         }
         // What was done before he came is on a page he needn't sign.
         self.turn_page(now);
+        if self.ran.wrapping_sub(self.summed) >= COMING {
+            self.sum_up();
+        }
         let c = &self.config;
         let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let mine = key != NOBODY && c.house.key(c.arena, &key);
@@ -965,6 +987,7 @@ impl Room {
             wants_stats: Vec::new(),
             cleared: now.wrapping_sub(100),
             showed: false,
+            book_at: 0,
             dying: (0, now),
             leaving: None,
             notes: (0, now),
@@ -1286,6 +1309,7 @@ impl Room {
         if self.players.iter().any(goes) {
             // All he did is written down while he is still there.
             self.turn_page(now);
+            self.sum_up();
         }
         while let Some(i) = self
             .players

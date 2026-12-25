@@ -13,6 +13,10 @@ use net::msg::Score;
 use net::player::{signed, Id, Proof};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod sum;
+use sum::Was;
+pub use sum::{follow, Sum};
+
 pub type Hash = [u8; 32];
 
 const FIRST: &str = "subspace-eternal chain 1";
@@ -388,6 +392,8 @@ pub struct Block {
     pub season: Option<u32>,
     /// Somebody's own `?scorereset`.
     pub cleared: Option<u32>,
+    /// What the pages before it come to.
+    pub sum: Option<Sum>,
 }
 
 fn proof(t: &str) -> Option<Proof> {
@@ -426,6 +432,19 @@ impl PersonLine {
 }
 
 impl Block {
+    /// Whether it stays when details go: anything but pages, signatures and
+    /// who is who.
+    pub fn stays(&self) -> bool {
+        let old = !self.carry.is_empty() || !self.carry_scores.is_empty();
+        old || self.arena.is_some()
+            || self.by.is_some()
+            || !self.returned.is_empty()
+            || self.reset.is_some()
+            || self.season.is_some()
+            || self.cleared.is_some()
+            || self.sum.is_some()
+    }
+
     pub fn write(&self) -> String {
         let mut t = String::new();
         if let Some((number, name)) = &self.arena {
@@ -503,6 +522,9 @@ impl Block {
         if let Some(n) = self.cleared {
             t += &format!("cleared\t{n}\n");
         }
+        if let Some(s) = &self.sum {
+            t += &s.write();
+        }
         t
     }
 
@@ -518,11 +540,19 @@ impl Block {
                 a_match.push('\n');
                 if line == "end" {
                     let m = Match::read(&std::mem::take(&mut a_match))?;
-                    b.page.as_mut()?.end = Some(End::Match(m));
+                    match &mut b.sum {
+                        Some(s) => s.matches.last_mut()?.game = m,
+                        None => b.page.as_mut()?.end = Some(End::Match(m)),
+                    }
                 }
                 continue;
             }
+            if let Some(s) = &mut b.sum {
+                s.line(&f)?;
+                continue;
+            }
             match f[..] {
+                ["sum", ..] if b.page.is_none() => b.sum = Some(Sum::begin(&f)?),
                 ["arena", number, name] => b.arena = Some((number.into(), name.into())),
                 ["by", k] => b.by = Some(id(k)?),
                 ["returned", old, n, time, at, era] => {
@@ -679,9 +709,39 @@ pub struct Soul {
     over_at: u64,
 }
 
+/// What totals that stand for pages say of them.
+#[derive(Clone, Debug)]
+struct Total {
+    here: BTreeMap<u32, Was>,
+    /// When the first of them was written.
+    since: u64,
+    /// Who agreed, from which entry, up to which.
+    agreed: Vec<(u32, u32, u32)>,
+}
+
+impl Total {
+    /// Whether he agreed with all he was there for between two entries.
+    fn agreed(&self, who: u32, from: u32, to: u32) -> bool {
+        let Some(w) = self.here.get(&who) else {
+            return false;
+        };
+        let (from, to) = (from.max(w.first), to.min(w.last));
+        let mut all = self.agreed.iter();
+        all.any(|a| a.0 == who && a.1 <= from && a.2 >= to)
+    }
+}
+
+/// A page, or totals in the place of many.
 #[derive(Clone, Debug)]
 struct PageInfo {
     entry: u32,
+    /// The first entry it stands for: itself, if it is a page.
+    first: u32,
+    seconds: u64,
+    /// Of the season that was on.
+    now: bool,
+    full: BTreeMap<u32, Record<u32>>,
+    total: Option<Total>,
     time: u64,
     here: Vec<(u32, bool)>,
     signed: BTreeSet<u32>,
@@ -703,6 +763,8 @@ struct Open {
     seconds: u32,
     /// Its first page.
     from: usize,
+    /// It goes on after this entry.
+    begin: u32,
     sums: BTreeMap<u32, Stats>,
 }
 
@@ -712,7 +774,21 @@ pub struct Played {
     pub game: Match,
     from: usize,
     to: usize,
+    /// Entries: it went on after the first, up to the second.
+    begin: u32,
+    end: u32,
     altered: bool,
+    /// Some of its numbers can't be.
+    odd: bool,
+}
+
+/// Since the last entry that stays, for the next totals.
+#[derive(Clone, Debug, Default)]
+struct Run {
+    persons: Vec<PersonLine>,
+    scores: BTreeMap<u32, Score>,
+    sigs: Vec<Sig>,
+    odd: Vec<String>,
 }
 
 /// A chain as far as it goes, added up.
@@ -748,6 +824,15 @@ pub struct Chain {
     pub flaws: Vec<String>,
     /// The first entry that is.
     first_flaw: Option<u32>,
+    /// The last entry that stays, and what came after it.
+    kept: u32,
+    run: Run,
+    /// Entries that totals stand for: first and last.
+    gaps: Vec<(u32, u32)>,
+    /// Those totals as written, and the fingerprint before each.
+    totals: BTreeMap<u32, (Hash, String)>,
+    /// The last entry said that a copy was put back.
+    pub just_returned: bool,
     /// Numbers that can't be, in words. Nobody changed them afterwards: a
     /// player's or the host's game said so while they played.
     pub odd: Vec<String>,
@@ -758,6 +843,9 @@ struct Raw<'a> {
     text: &'a str,
     number: u32,
     hash: Hash,
+    /// Left out before it: first and last entry, and the last one's
+    /// fingerprint.
+    gap: Option<(u32, u32, Hash)>,
 }
 
 /// Whether a chain's file was cut off in its first entry (or never got
@@ -777,9 +865,21 @@ fn split(text: &str) -> Option<(Hash, Vec<Raw<'_>>, usize)> {
     let mut out = Vec::new();
     let mut at = first.len() + 1;
     let mut from = at;
+    let mut gap = None;
     for line in text[at..].split_inclusive('\n') {
         let start = at;
         at += line.len();
+        if let Some(l) = line.strip_prefix("~\t").filter(|_| start == from) {
+            let f: Vec<&str> = l.trim_end().split('\t').collect();
+            let read = || {
+                let [a, b, h] = f[..] else { return None };
+                Some((a.parse().ok()?, b.parse().ok()?, id(h)?))
+            };
+            if let Some(g) = read().filter(|_| line.ends_with('\n')) {
+                (gap, from) = (Some(g), at);
+                continue;
+            }
+        }
         if let Some(l) = line.strip_prefix("=\t").and_then(|l| l.strip_suffix('\n')) {
             let ends = l.split_once('\t').and_then(|(n, h)| {
                 let number = n.parse().ok()?;
@@ -791,6 +891,7 @@ fn split(text: &str) -> Option<(Hash, Vec<Raw<'_>>, usize)> {
                 text: &text[from..start],
                 number,
                 hash,
+                gap: gap.take(),
             });
             from = at;
         }
@@ -828,13 +929,10 @@ impl Chain {
     pub fn hash_at(&self, n: u32) -> Option<Hash> {
         match n {
             0 => Some(root(&self.id)),
+            // (Of one that totals stand for only its beginning is known.)
+            n if self.in_gap(n) => None,
             n => self.hashes.get(n as usize - 1).copied(),
         }
-    }
-
-    /// To show that the chain goes on from entry `n`.
-    pub fn digests_after(&self, n: u32) -> &[Hash] {
-        self.digests.get(n as usize..).unwrap_or_default()
     }
 
     pub fn number_of(&self, label: &Id) -> Option<u32> {
@@ -847,16 +945,16 @@ impl Chain {
         if self.id != other.id {
             return 0;
         }
-        let both = self.hashes.iter().zip(&other.hashes);
-        let same = both.take_while(|(a, b)| a == b).count() as u32;
+        let last = self.head().0.min(other.head().0);
+        // (What comes before an entry both have is the same too.)
+        let same = (1..=last).rev().find(|n| self.both_hold(other, *n));
         let sound = |c: &Chain| c.first_flaw.map_or(u32::MAX, |n| n.saturating_sub(1));
-        same.min(sound(self)).min(sound(other))
+        same.unwrap_or(0).min(sound(self)).min(sound(other))
     }
 
     /// Matches that ended after entry `n`.
     pub fn matches_after(&self, n: u32) -> impl Iterator<Item = &Played> {
-        let after = move |m: &&Played| self.pages.get(m.to).is_some_and(|p| p.entry > n);
-        self.matches.iter().filter(after)
+        self.matches.iter().filter(move |m| m.end > n)
     }
 
     /// The last page he was there for, and the last such one he signed.
@@ -868,13 +966,24 @@ impl Chain {
 
     pub fn signed_to(&self, who: u32) -> Option<u32> {
         let mut pages = self.pages.iter().rev();
-        pages.find(|p| p.signed.contains(&who)).map(|p| p.entry)
+        pages.find_map(|p| match &p.total {
+            None => p.signed.contains(&who).then_some(p.entry),
+            Some(t) => (t.agreed.iter().filter(|a| a.0 == who)).map(|a| a.2).max(),
+        })
     }
 
-    /// How much was done after entry `n`: matches, and pages.
-    pub fn after(&self, n: u32) -> (usize, usize) {
+    /// How much was done after entry `n`: matches, and seconds played (and
+    /// one for each entry).
+    pub fn after(&self, n: u32) -> (usize, u64) {
         let pages = self.pages.iter().rev().take_while(|p| p.entry > n);
         let pages = pages.filter(|p| !p.altered);
+        // (Of totals, a part.)
+        let weigh = |p: &PageInfo| {
+            let all = u64::from(p.entry - p.first) + 1;
+            let new = u64::from(p.entry - p.first.max(n + 1)) + 1;
+            (p.seconds.saturating_add(all) as f64 * new as f64 / all as f64) as u64
+        };
+        let seconds = pages.fold(0u64, |s, p| s.saturating_add(weigh(p)));
         // (One broken off weighs no more than its pages.)
         let whole = |m: &&Played| {
             let h = &m.game.head;
@@ -882,7 +991,7 @@ impl Chain {
         };
         let matches = self.matches_after(n).filter(whole);
         let matches = matches.filter(|m| self.mark(m) != Mark::Altered);
-        (matches.count(), pages.count())
+        (matches.count(), seconds)
     }
 
     /// Whether `copy` has more that this one lacks than the other way round.
@@ -926,20 +1035,50 @@ impl Chain {
 
     /// `good`: what it says counts.
     fn push(&mut self, b: &Block, digest: Hash, hash: Hash, good: bool) {
+        // (Before it is there itself.)
+        let before = b.sum.as_ref().and_then(|_| self.sum_up());
         self.digests.push(digest);
         self.hashes.push(hash);
         self.head = hash;
-        self.apply(b, good);
+        self.apply(b, before, good);
+        self.just_returned = !b.returned.is_empty();
+        if b.stays() {
+            self.kept = self.hashes.len() as u32;
+            self.run = Run::default();
+        } else {
+            for p in &b.persons {
+                if self.run.persons.last() != Some(p) {
+                    self.run.persons.push(p.clone());
+                }
+            }
+            self.run.sigs.extend(&b.sigs);
+        }
+    }
+
+    /// One more entry as somebody else wrote it, in the file's words, by one
+    /// who has checked that it follows. False: something is wrong with it.
+    pub fn hear(&mut self, body: &str) -> bool {
+        let had = self.flaws.len();
+        let digest = net::cert::sha256(body.as_bytes());
+        let hash = link(&self.head, &digest);
+        let b = Block::read(body);
+        self.push(&b.clone().unwrap_or_default(), digest, hash, b.is_some());
+        for s in b.iter().flat_map(|b| &b.sigs) {
+            self.confirm(s);
+        }
+        b.is_some() && self.flaws.len() == had
     }
 
     /// (Only pages he was there for are his to confirm.)
     fn confirm(&mut self, s: &Sig) {
         let first = self.pages.partition_point(|p| p.entry < s.from);
         for p in &mut self.pages[first..] {
-            if p.entry > s.page {
+            if p.first > s.page {
                 break;
             }
-            if p.here.iter().any(|h| h.0 == s.who) {
+            if let Some(t) = &mut p.total {
+                t.agreed.push((s.who, s.from, s.page));
+            } else if p.here.iter().any(|h| h.0 == s.who) {
                 p.signed.insert(s.who);
             }
         }
@@ -949,13 +1088,15 @@ impl Chain {
         self.souls.get_mut(n as usize)
     }
 
-    fn apply(&mut self, b: &Block, good: bool) {
+    fn apply(&mut self, b: &Block, before: Option<Block>, good: bool) {
         if let Some(a) = &b.arena {
             self.arena.clone_from(a);
         }
         let n = self.hashes.len() as u32;
         for r in &b.returned {
-            if r.at != 0 && (r.at != n || r.era <= self.era) {
+            // (The totals of what the copy had may stand before it.)
+            let here = r.at == n || r.at + 1 == n && self.kept == r.at;
+            if r.at != 0 && (!here || r.era <= self.era) {
                 self.flaw("it says wrongly when a copy was put back");
                 continue;
             }
@@ -963,7 +1104,9 @@ impl Chain {
             self.returned.push(*r);
         }
         self.keys.extend(b.by.map(|k| (k, self.era)));
-        for p in &b.persons {
+        // (Said already, if the pages before are there.)
+        let again = b.sum.is_some() && !self.in_gap(n - 1);
+        for p in b.persons.iter().filter(|_| !again) {
             let count = self.souls.len();
             match self.souls.get_mut(p.number as usize) {
                 // Only his name can be new, and his key if there was none:
@@ -1010,6 +1153,9 @@ impl Chain {
         }
         if let Some(p) = &b.page {
             self.turn(p, good);
+        }
+        if let Some(s) = &b.sum {
+            self.total(b, s, before, good);
         }
         if let Some(n) = b.reset.filter(|_| !first) {
             self.season = n;
@@ -1060,8 +1206,9 @@ impl Chain {
         if let Some(why) = odd {
             let n = self.hashes.len();
             if self.odd.len() < 20 {
-                self.odd
-                    .push(format!("Entry {n}: impossible numbers: {why}."));
+                let what = format!("Entry {n}: impossible numbers: {why}.");
+                self.run.odd.push(what.clone());
+                self.odd.push(what);
             }
         }
         let good = good && counted;
@@ -1070,6 +1217,11 @@ impl Chain {
             odd: odd.is_some(),
             time: p.time,
             entry: self.hashes.len() as u32,
+            first: self.hashes.len() as u32,
+            seconds: p.seconds.into(),
+            now: p.season == self.season,
+            full: p.did.clone(),
+            total: None,
             here: p.here.clone(),
             signed: BTreeSet::new(),
             altered: !good,
@@ -1099,6 +1251,7 @@ impl Chain {
         for (n, score) in p.scores.iter().filter(|_| good && now) {
             if let Some(s) = self.soul(*n) {
                 s.score = Some(*score);
+                self.run.scores.insert(*n, *score);
             }
         }
         if let Some(o) = &mut self.open {
@@ -1118,6 +1271,7 @@ impl Chain {
                 kind: kind.clone(),
                 start: *start,
                 from: index + 1,
+                begin: self.hashes.len() as u32,
                 ..Default::default()
             });
         }
@@ -1242,8 +1396,11 @@ impl Chain {
         }
         self.matches.push(Played {
             game: m.clone(),
+            odd: self.pages[o.from.min(to)..=to].iter().any(|p| p.odd),
             from: o.from,
             to,
+            begin: o.begin,
+            end: self.hashes.len() as u32,
             altered,
         });
     }
@@ -1282,20 +1439,29 @@ impl Chain {
         if m.altered || pages.iter().any(|p| p.altered) {
             return Mark::Altered;
         }
-        if pages.iter().any(|p| p.odd) {
+        if m.odd {
             return Mark::Odd;
         }
         let (mut any, mut all) = (false, true);
         for (i, p) in pages.iter().enumerate() {
-            let others = self.others(p);
-            let signed = others.iter().filter(|n| p.signed.contains(n)).count();
+            let here = self.there(p, m);
+            // (None of those pages were of this match.)
+            if p.total.is_some() && here.is_empty() {
+                continue;
+            }
+            let others: Vec<u32> = here.iter().map(|h| h.0).collect();
+            let others: Vec<u32> = others
+                .into_iter()
+                .filter(|n| !self.hosts.contains(n))
+                .collect();
+            let signed = others.iter().filter(|n| self.agreed(p, m, **n)).count();
             any |= signed > 0;
             // The end says who won: somebody must have seen that.
             let end = i + 1 == pages.len();
             all &= signed == others.len()
                 && (signed > 0 || p.did.is_empty() && !end)
                 && p.others == 0
-                && p.here.iter().filter(|h| self.hosts.contains(&h.0)).count() < 2;
+                && here.iter().filter(|h| self.hosts.contains(&h.0)).count() < 2;
         }
         match (any, all) {
             (true, true) => Mark::Everyone,
@@ -1304,11 +1470,31 @@ impl Chain {
         }
     }
 
-    /// Those there besides the host. (Whoever was the host once doesn't
-    /// count, whatever a page says of him.)
-    fn others(&self, p: &PageInfo) -> Vec<u32> {
-        let all = p.here.iter().map(|h| h.0);
-        all.filter(|n| !self.hosts.contains(n)).collect()
+    /// Who was there on that page of a match (whoever was the host once
+    /// doesn't count as another one, whatever a page says of him).
+    fn there(&self, p: &PageInfo, m: &Played) -> Vec<(u32, bool)> {
+        match &p.total {
+            None => p.here.clone(),
+            Some(t) => {
+                let during = |w: &&Was| w.last > m.begin && w.first <= m.end;
+                let all = t.here.iter().filter(|(_, w)| during(w));
+                all.map(|(n, w)| (*n, w.host)).collect()
+            }
+        }
+    }
+
+    fn agreed(&self, p: &PageInfo, m: &Played, who: u32) -> bool {
+        match &p.total {
+            None => p.signed.contains(&who),
+            Some(t) => self.vouched(p, t) && t.agreed(who, m.begin + 1, m.end),
+        }
+    }
+
+    /// Totals nobody but the host signed are his word only, whatever was
+    /// signed before.
+    fn vouched(&self, p: &PageInfo, t: &Total) -> bool {
+        let mut all = t.agreed.iter();
+        all.any(|a| a.2 >= p.entry && !self.hosts.contains(&a.0))
     }
 
     /// Kills on people and on bots that somebody besides the host
@@ -1316,7 +1502,16 @@ impl Chain {
     pub fn sure(&self) -> Vec<(u64, u64)> {
         let mut out = vec![(0u64, 0u64); self.souls.len()];
         for p in self.pages.iter().filter(|p| !p.altered) {
-            if p.signed.iter().any(|n| !self.hosts.contains(n)) {
+            let sure = match &p.total {
+                None => p.signed.iter().any(|n| !self.hosts.contains(n)),
+                // (By one who saw all of it.)
+                Some(t) => {
+                    let first = t.here.values().map(|w| w.first).min().unwrap_or(p.first);
+                    let mut all = t.agreed.iter();
+                    all.any(|a| a.1 <= first && a.2 >= p.entry && !self.hosts.contains(&a.0))
+                }
+            };
+            if sure {
                 for (n, people, bots, _) in &p.did {
                     if let Some(o) = out.get_mut(*n as usize) {
                         *o = (o.0.saturating_add(*people), o.1.saturating_add(*bots));
@@ -1340,10 +1535,11 @@ impl Chain {
     ) -> bool {
         let (mut first, mut sum) = (None, (0u64, 0u64, 0u64));
         for p in &self.pages {
-            if p.entry <= after || p.entry > until {
+            // (Totals that he knows a part of say nothing about that.)
+            if p.first <= after || p.entry > until {
                 continue;
             }
-            first.get_or_insert(p.time);
+            first.get_or_insert(p.total.as_ref().map_or(p.time, |t| t.since));
             for d in p.did.iter().filter(|d| d.0 == who) {
                 // (The beacon waits half a minute for one who is silent.)
                 let late = p.time.saturating_sub(first.unwrap_or(p.time)) > 90;
@@ -1377,8 +1573,9 @@ impl Chain {
         let pages = self.pages.get(m.from..=m.to).unwrap_or_default();
         let mut who: BTreeMap<u32, bool> = BTreeMap::new();
         for p in pages {
-            for n in self.others(p) {
-                *who.entry(n).or_insert(true) &= p.signed.contains(&n);
+            let here = self.there(p, m).into_iter().map(|h| h.0);
+            for n in here.filter(|n| !self.hosts.contains(n)) {
+                *who.entry(n).or_insert(true) &= self.agreed(p, m, n);
             }
         }
         let name = |n: &u32| self.souls.get(*n as usize).map(|s| &s.name[..]);
@@ -1400,22 +1597,53 @@ impl Chain {
         // By player and key: what he signed.
         let mut sigs: BTreeMap<(u32, Id), Vec<Sig>> = BTreeMap::new();
         let mut keys: BTreeMap<u32, Id> = BTreeMap::new();
-        for (i, r) in raw.iter().enumerate() {
-            let n = i as u32 + 1;
+        let mut old: Vec<Sig> = Vec::new();
+        let mut skipped: BTreeMap<u32, (u32, u32, Hash)> = BTreeMap::new();
+        for r in &raw {
             let digest = net::cert::sha256(r.text.as_bytes());
-            if r.number != n {
+            let block = Block::read(r.text);
+            let unread = block.is_none();
+            let block = block.unwrap_or_default();
+            // Entries that are left out: the totals after them must stand
+            // for them, and for no others.
+            let mut wrong_gap = false;
+            if let Some((a, b, hash)) = r.gap {
+                let next = c.hashes.len() as u32 + 1;
+                let s = block.sum.as_ref().filter(|s| {
+                    a == next && s.stands_for(a, b, &hash) && c.hash_at(s.from) == Some(s.hash)
+                });
+                match s {
+                    Some(s) => {
+                        c.skip(a, b, hash, s);
+                        skipped.insert(b + 1, (a, b, hash));
+                    }
+                    None => wrong_gap = true,
+                }
+            }
+            let n = c.hashes.len() as u32 + 1;
+            if r.number != n || wrong_gap {
                 bad.insert(n, "entries before it were taken out or put in");
             } else if link(&c.head, &digest) != r.hash {
                 bad.insert(n, "it was changed");
             }
-            let block = Block::read(r.text);
-            if block.is_none() {
+            if unread {
                 bad.entry(n).or_insert("it can't be read");
             }
-            let block = block.unwrap_or_default();
             for p in &block.persons {
                 if let Some(k) = p.key {
                     keys.entry(p.number).or_insert(k);
+                }
+            }
+            // Signatures from what is left out bring what they are under.
+            for (s, hash) in block.sum.iter().flat_map(|s| &s.sigs) {
+                let good = keys.get(&s.who).is_some_and(|k| {
+                    let fits = s.page < n && s.from <= s.page && c.holds(s.page, hash);
+                    fits && signed(k, &c.id, hash, s.from, &s.sig)
+                });
+                if !good {
+                    bad.entry(n).or_insert("a signature that can't be");
+                } else if skipped.contains_key(&n) {
+                    old.push(*s);
                 }
             }
             for s in &block.sigs {
@@ -1433,12 +1661,12 @@ impl Chain {
             c.digests.push(digest);
             c.hashes.push(r.hash);
             c.head = r.hash;
-            blocks.push(block);
+            blocks.push((n, r, block));
         }
         for ((_, key), list) in &sigs {
             let good = |s: &Sig| {
-                let hash = s.page.checked_sub(1).and_then(|i| c.hashes.get(i as usize));
-                hash.is_some_and(|h| signed(key, &c.id, h, s.from, &s.sig))
+                let hash = c.hash_at(s.page);
+                hash.is_some_and(|h| signed(key, &c.id, &h, s.from, &s.sig))
             };
             for one in list.iter().filter(|s| !good(s)) {
                 bad.entry(one.page).or_insert(
@@ -1448,15 +1676,19 @@ impl Chain {
         }
         // Now what it adds up to, without what was altered.
         let mut out = Chain::new(chain);
-        for (i, b) in blocks.iter().enumerate() {
-            let why = bad.get(&(i as u32 + 1));
+        for (n, r, b) in &blocks {
+            let (i, why) = (*n as usize - 1, bad.get(n));
+            if let (Some((first, last, hash)), Some(s)) = (skipped.get(n), &b.sum) {
+                out.skip(*first, *last, *hash, s);
+                out.totals.insert(*n, (*hash, r.text.to_owned()));
+            }
             out.push(b, c.digests[i], c.hashes[i], why.is_none());
             if let Some(why) = why {
                 out.flaw(why);
             }
         }
         // (What doesn't fit confirms nothing: its pages are altered.)
-        for s in sigs.values().flatten() {
+        for s in sigs.values().flatten().chain(&old) {
             out.confirm(s);
         }
         Some((out, whole))
@@ -1512,6 +1744,7 @@ pub(crate) mod tests {
                         Some(e) => e.stats.merge(&r.stats),
                         None => m.entrants.push(crate::records::Entrant {
                             key: Some(label),
+                            name: self.chain.souls[*n as usize].name.clone(),
                             stats: r.stats.clone(),
                             ..Default::default()
                         }),
@@ -1948,6 +2181,187 @@ pub(crate) mod tests {
             // (Nobody altered it.)
             assert!(!m.chain.flaws.iter().any(|f| f.contains("impossible")));
         }
+    }
+
+    /// An evening: Ann and Bob play three matches, all of it signed; Bob
+    /// goes in the middle, after totals that both sign. Then the end.
+    fn an_evening() -> Made {
+        let mut m = made();
+        // (Without what `made` left open.)
+        let first = m.page(1, Some("won"), true);
+        m.page(3, Some("won"), true);
+        m.page(2, None, false);
+        let sum = |m: &mut Made| {
+            let b = m.chain.sum_up().unwrap();
+            m.add(&b)
+        };
+        let n = sum(&mut m);
+        let sign = |m: &mut Made, from: u32, page: u32, who: &[u32]| {
+            let hash = m.chain.hash_at(page).unwrap();
+            let one = |w: &u32| Sig {
+                page,
+                who: *w,
+                from,
+                sig: m.keys[*w as usize].sign(&hash, from),
+            };
+            let sigs = who.iter().map(one).collect();
+            m.add(&Block {
+                sigs,
+                ..Default::default()
+            });
+        };
+        sign(&mut m, first, n, &[0, 1, 2]);
+        m.page(4, None, false);
+        m.page(2, Some("won"), false);
+        let n = sum(&mut m);
+        sign(&mut m, first, n, &[0, 1]);
+        m
+    }
+
+    fn same(a: &Chain, b: &Chain) {
+        assert_eq!((&a.flaws, &b.flaws), (&vec![], &vec![]));
+        assert!(a.souls == b.souls);
+        assert_eq!((a.head(), a.season), (b.head(), b.season));
+        let games =
+            |c: &Chain| -> Vec<Match> { c.matches.iter().map(|m| m.game.clone()).collect() };
+        assert_eq!(games(a), games(b));
+        assert_eq!((&a.keys, a.is_open()), (&b.keys, b.is_open()));
+    }
+
+    /// The details go; everything else stays as it was, and the record goes
+    /// on.
+    #[test]
+    fn totals_take_the_place_of_pages() {
+        let mut m = an_evening();
+        let (full, _) = Chain::read(&m.text).unwrap();
+        same(&full, &m.chain);
+        let short = Chain::shrink(&m.text, None).unwrap();
+        assert!(short.len() < m.text.len() && !short.contains("\npage\t"));
+        let (c, whole) = Chain::read(&short).unwrap();
+        assert_eq!(whole, short.len());
+        same(&c, &m.chain);
+        assert_eq!(
+            Chain::shrink(&short, None),
+            None,
+            "nothing more to leave out"
+        );
+        // The matches of the evening: Bob wasn't there for all of the last.
+        assert_eq!(marks(&c)[3..], [Everyone, Everyone, Few]);
+        assert_eq!(marks(&full)[3..], [Everyone, Everyone, Few]);
+        let last = c.a_match(6).unwrap();
+        assert_eq!(c.signers(last), (vec!["Ann"], vec!["Bob"]));
+        assert_eq!(c.host(), Some("Host"));
+        // Both know each other's entries, and what is new.
+        let n = m.chain.head().0;
+        assert_eq!((c.common(&full), full.common(&c)), (n, n));
+        for k in 1..=n {
+            assert!(c.holds(k, &full.hash_at(k).unwrap()), "{k}");
+            assert!(!c.holds(k, &[3; 32]));
+        }
+        // From any entry one can see that both go on from there.
+        for c in [&c, &full] {
+            for k in 0..=n {
+                let from = (k, full.hash_at(k).unwrap());
+                assert_eq!(follow(from, &c.proof_after(k, n)), Some(full.head()), "{k}");
+                if k > 0 {
+                    assert_ne!(
+                        follow((k, [3; 32]), &c.proof_after(k, n)),
+                        Some(full.head())
+                    );
+                }
+            }
+        }
+        // It goes on after it, open match, signatures and all.
+        let mut both = [m.chain.clone(), c.clone()];
+        let mut texts = [m.text.clone(), short];
+        m.page(0, None, true);
+        for (c, t) in both.iter_mut().zip(&mut texts) {
+            let id = c.id;
+            let mut other = Made {
+                chain: std::mem::take(c),
+                text: std::mem::take(t),
+                keys: ["host", "ann", "bob"].map(|n| key(n).for_chain(&id)),
+            };
+            other.page(0, None, true);
+            other.page(2, None, false);
+            let b = other.chain.sum_up().unwrap();
+            other.add(&b);
+            other.page(2, Some("won"), false);
+            let b = other.chain.sum_up().unwrap();
+            other.add(&b);
+            (*c, *t) = (other.chain, other.text);
+        }
+        assert_eq!(both[0].head(), both[1].head());
+        for t in &texts {
+            let (a, _) = Chain::read(&Chain::shrink(t, None).unwrap()).unwrap();
+            same(&a, &both[0]);
+            assert_eq!(a.matches.len(), 7);
+        }
+        // An entry somebody needs stays, with all around it.
+        let kept = Chain::shrink(&m.text, Some(n - 3)).unwrap();
+        assert!(Chain::up_to(&kept, n - 3).is_some());
+    }
+
+    /// Totals the host makes up, before the details go and after.
+    #[test]
+    fn false_totals_show() {
+        let m = an_evening();
+        // In the entry itself, with the pages there: whoever counts sees it.
+        let mut c = m.chain.clone();
+        let mut chain = made();
+        chain.page(1, Some("won"), false);
+        let mut b = chain.chain.sum_up().unwrap();
+        let ann = |b: &mut Block| {
+            let s = b.sum.as_mut().unwrap().did.get_mut(&1).unwrap();
+            s.stats.add(Number::KillsPeople, 1);
+        };
+        ann(&mut b);
+        assert!(!chain.chain.hear(&b.write()));
+        assert!(chain.chain.flaws[0].contains("totals"));
+        // Afterwards, without them: her signature doesn't fit any more.
+        let short = Chain::shrink(&m.text, None).unwrap();
+        let at = short.rfind("total\t1\t1\t").unwrap();
+        let changed = short[at..].replacen("kills=6", "kills=2", 1);
+        assert_ne!(changed, short[at..]);
+        let lie = short[..at].to_owned() + &changed;
+        let (l, _) = Chain::read(&lie).unwrap();
+        assert!(l.flaws[0].contains("changed"), "{:?}", l.flaws);
+        // With all fingerprints made anew.
+        let (_, raw, _) = split(&lie).unwrap();
+        let mut head = root(&c.id);
+        let mut out = c.first_line();
+        for r in raw {
+            if let Some((a, b, h)) = r.gap {
+                out += &format!("~\t{a}\t{b}\t{}\n", hex(&h));
+                head = h;
+            }
+            head = link(&head, &net::cert::sha256(r.text.as_bytes()));
+            out += &format!("{}=\t{}\t{}\n", r.text, r.number, hex(&head));
+        }
+        let (l, _) = Chain::read(&out).unwrap();
+        assert!(
+            l.flaws.iter().any(|f| f.contains("signature")),
+            "{:?}",
+            l.flaws
+        );
+        // Had nobody signed: her own details know better.
+        let unsigned = Chain::up_to(&out, m.chain.head().0 - 1).unwrap();
+        let (l, _) = Chain::read(unsigned).unwrap();
+        assert_eq!(l.flaws, [""; 0]);
+        c = Chain::read(&m.text).unwrap().0;
+        assert_eq!(Chain::read(&short).unwrap().0.falls_short(&c), None);
+        let last = m.chain.head().0 - 2;
+        let mut half = Made {
+            text: Chain::up_to(&m.text, last).unwrap().into(),
+            chain: Chain::default(),
+            keys: ["host", "ann", "bob"].map(|n| key(n).for_chain(&c.id)),
+        };
+        half.chain = Chain::read(&half.text).unwrap().0;
+        assert!(l.falls_short(&half.chain).unwrap().contains("Ann"));
+        // An entry of totals for others than those left out.
+        let gap = short.find("~\t").unwrap();
+        let odd = short[..gap].to_owned() + &short[gap..].replacen("~\t2\t", "~\t3\t", 1);
+        assert!(!Chain::read(&odd).unwrap().0.flaws.is_empty());
     }
 
     #[test]

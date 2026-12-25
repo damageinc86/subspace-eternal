@@ -1673,6 +1673,63 @@ mod tests {
         let signed = std::fs::read_to_string(groups[0].files[0].with_extension("signed"));
         let n: u32 = signed.unwrap().split('\t').next().unwrap().parse().unwrap();
         assert!(n + 3 >= c.head().0, "{n} of {}", c.head().0);
+        // Only its results are left in her copy.
+        let text = std::fs::read_to_string(&groups[0].files[0]).unwrap();
+        assert!(
+            text.contains("\nsum\t") && !text.contains("\npage\t"),
+            "{text}"
+        );
+    }
+
+    /// When a beacon closes, its record shrinks to the results; what is
+    /// shown of it stays the same, and everybody still knows it.
+    #[test]
+    fn a_closed_beacons_record_is_small_and_says_the_same() {
+        let mut l = Lan::new(0, 0, 0);
+        l.checks = true;
+        let d = l.join_as_host("Dave");
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        settle(&mut l);
+        for _ in 0..3 {
+            die(&mut l, a, b);
+            l.run(1500, &[]);
+            die(&mut l, d, a);
+            l.run(1500, &[]);
+            win(&mut l);
+            settle(&mut l);
+        }
+        let before = l.book.view();
+        let size = |f: &std::path::Path| std::fs::metadata(f.join("z.0.chain")).unwrap().len();
+        let (was, mut is) = (size(&l.folder), 0);
+        let mut l = l.another_day(|f| {
+            is = size(f);
+            let t = std::fs::read_to_string(f.join("z.0.chain")).unwrap();
+            assert!(!t.contains("\npage\t"), "{t}");
+        });
+        assert!(is * 2 < was, "{was} bytes, then {is}");
+        let after = l.book.view();
+        for p in &before.pilots {
+            let q = after.pilots.iter().find(|q| q.name == p.name).unwrap();
+            let (p, q) = (&p.all[&0], &q.all[&0]);
+            assert_eq!((p.stats.kills(), &p.beaten), (q.stats.kills(), &q.beaten));
+        }
+        // (The one that was on when it closed is new.)
+        for h in &before.matches {
+            let g = after.matches.iter().find(|g| g.number == h.number).unwrap();
+            assert_eq!(g, h);
+            assert!(!l.book.a_match(h.number).unwrap().entrants.is_empty());
+        }
+        assert_eq!(before.matches[0].mark, Mark::Everyone);
+        // All of them come again: nobody finds anything wrong, whole check
+        // and all.
+        l.checks = true;
+        l.join_as_host("Dave");
+        l.join("Ann", 77);
+        l.join("Bob", 5);
+        settle(&mut l);
+        for i in 0..3 {
+            assert_eq!(l.faults(i), [""; 0]);
+        }
     }
 
     /// A changed game says that its player dies over and over: that spoils
@@ -1845,6 +1902,43 @@ mod tests {
         }
     }
 
+    /// How big the record of an ordinary hour gets, with its details and
+    /// without: `cargo test --release -- --ignored an_ordinary_hour
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn an_ordinary_hour() {
+        let mut l = Lan::new(2, 0, 1);
+        l.checks = true;
+        l.join_as_host("Dave");
+        for n in ["Ann", "Bob", "Cy", "Eve"] {
+            l.join(n, 77);
+        }
+        settle(&mut l);
+        for minute in 0..60 {
+            for k in 0..10 {
+                let who = (minute + k) % 5;
+                let by = (who + 1 + k % 4) % 5;
+                let here = l.pilots[who].session.here(l.id(by)).unwrap();
+                let g = &mut l.pilots[who].game;
+                let me = g.me as usize;
+                g.world.outside(|w| w.kill(me, here));
+                l.run(600, &[]);
+            }
+            if minute % 8 == 7 {
+                win(&mut l);
+            }
+        }
+        l.book.save().unwrap();
+        let size = |f: &std::path::Path| std::fs::metadata(f.join("z.0.chain")).unwrap().len();
+        println!("with its details {} bytes", size(&l.folder));
+        for i in 0..5 {
+            assert_eq!(l.faults(i), [""; 0]);
+        }
+        let l = l.another_day(|f| println!("without {} bytes", size(f)));
+        assert_eq!(l.book.view().matches.len(), 8);
+    }
+
     /// Hours of everything at once, on a bad connection: an honest host is
     /// never accused. (`SEEDS`: how many such games.)
     #[test]
@@ -1989,6 +2083,31 @@ mod tests {
             "{zone}, seed {seed}: {m:?}\n{}",
             String::from_utf8_lossy(&w)
         );
+        // Without the details it says the same, and is much smaller.
+        l.book.save().unwrap();
+        let full = std::fs::read_to_string(l.folder.join("z.0.chain")).unwrap();
+        let short = server::chain::Chain::shrink(&full, None).unwrap();
+        let (a, _) = server::chain::Chain::read(&full).unwrap();
+        let (b, _) = server::chain::Chain::read(&short).unwrap();
+        assert_eq!(
+            (&b.flaws, a.falls_short(&b), b.falls_short(&a)),
+            (&vec![], None, None)
+        );
+        for (n, mark) in b.marks() {
+            assert!(
+                ![Mark::Altered, Mark::Nobody].contains(&mark),
+                "{zone}, seed {seed}: match {n} is {mark:?}, was {:?}",
+                a.marks()[&n]
+            );
+        }
+        println!(
+            "{zone}, seed {seed}: {} bytes, {} left",
+            full.len(),
+            short.len()
+        );
+        if std::env::var("KEEP").is_ok() {
+            std::fs::write(format!("/tmp/{zone}.short"), &short).unwrap();
+        }
     }
 
     /// The host's game writes down something that never happened.

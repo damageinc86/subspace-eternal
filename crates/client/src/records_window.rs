@@ -379,6 +379,11 @@ fn match_lines(m: &Match) -> Vec<Line> {
         out.push(heading("What happened to people, one by one"));
         let story = m.story.iter();
         out.extend(story.map(|(at, what)| line(format!("{:>8}  {what}", clock((*at).into())))));
+    } else {
+        // (Owner, 2026-12-25: final results only.)
+        out.push(line(
+            "What happened one by one is shown only until the session ends.".into(),
+        ));
     }
     out
 }

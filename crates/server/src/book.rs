@@ -73,6 +73,8 @@ pub struct Book {
     /// Offers the host was told of; and what came of those he wanted.
     told: Mutex<Vec<(usize, Offer)>>,
     came: Mutex<Vec<String>>,
+    /// Records whose details went when it was opened.
+    pub shrunk: Vec<String>,
     /// What was wrong when it was opened, for the session log.
     pub flaws: Vec<String>,
     _lock: File,
@@ -163,6 +165,11 @@ impl Shelf {
             self.failed = true;
             return;
         }
+        // (The totals of the pages before an entry that stays, or they could
+        // never go.)
+        if b.stays() && b.sum.is_none() {
+            self.sum();
+        }
         let text = self.chain.add(b);
         self.unsaved += &text;
         self.recent.push_back(text);
@@ -171,6 +178,29 @@ impl Shelf {
         }
         // (If it fails, the next save tries again and tells.)
         let _ = self.save();
+    }
+
+    /// What the pages since the last totals come to. False: there are none.
+    fn sum(&mut self) -> bool {
+        let sum = self.chain.sum_up();
+        if let Some(b) = &sum {
+            self.add(b);
+        }
+        sum.is_some()
+    }
+
+    /// The pages totals stand for go from the file (owner, 2026-12-25).
+    /// What it was and what it is, in bytes.
+    fn shrink(&mut self) -> std::io::Result<Option<(usize, usize)>> {
+        let text = std::fs::read_to_string(&self.path)?;
+        let Some(short) = Chain::shrink(&text, None) else {
+            return Ok(None);
+        };
+        write_whole(&self.path, &short)?;
+        if let Some((c, _)) = Chain::read(&short) {
+            self.chain = c;
+        }
+        Ok(Some((text.len(), short.len())))
     }
 
     fn save(&mut self) -> std::io::Result<()> {
@@ -189,6 +219,14 @@ impl Shelf {
         self.unsaved.clear();
         Ok(())
     }
+}
+
+/// A file changes all at once, or not at all.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let new = path.with_extension("shrinking");
+    std::fs::write(&new, text)?;
+    File::options().append(true).open(&new)?.sync_all()?;
+    std::fs::rename(new, path)
 }
 
 /// The file of an arena's chain.
@@ -228,7 +266,7 @@ fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
     let was = read_chain(&at).map(|c| c.0);
     let ready = found.as_ref().is_some_and(|(c, ..)| {
         let last = c.returned.last();
-        last.is_some_and(|r| r.at == c.head().0)
+        c.just_returned && last.is_some_and(|r| r.at + 1 >= c.head().0)
     });
     let better = |c: &Chain| was.as_ref().is_none_or(|w| w.wins_by(c));
     let Some((mut copy, whole, _)) = found.filter(|c| ready || better(&c.0)) else {
@@ -238,11 +276,13 @@ fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
     if !ready {
         // First the copy says all there is to say; then the files change.
         let was = was.unwrap_or_default();
+        let at = copy.head().0 + 1;
+        let sum = copy.sum_up().map(|b| copy.add(&b)).unwrap_or_default();
         let mut returned = vec![Returned {
             id: was.id,
             entries: was.head().0,
             time: now(),
-            at: copy.head().0 + 1,
+            at,
             // (Higher than any before it, also one nobody knows of now.)
             era: (was.era.max(copy.era) + 1).max(u32::try_from(now()).unwrap_or(0)),
         }];
@@ -255,10 +295,11 @@ fn put_back(book: &Path, place: usize) -> std::io::Result<Option<bool>> {
         }));
         // The one that counts stands last.
         returned.reverse();
-        let text = copy.add(&Block {
-            returned,
-            ..Default::default()
-        });
+        let text = sum
+            + &copy.add(&Block {
+                returned,
+                ..Default::default()
+            });
         let mut f = File::options().write(true).open(&from)?;
         f.set_len(whole as u64)?;
         use std::io::{Seek, Write};
@@ -843,6 +884,17 @@ impl Book {
                 ..Default::default()
             });
         }
+        // The details of the last session go: after a crash they are still
+        // there.
+        let mut shrunk = Vec::new();
+        for (i, s) in chains.iter_mut().enumerate() {
+            let Some(s) = s else { continue };
+            s.sum();
+            s.save().map_err(fail)?;
+            if let Some((was, is)) = s.shrink().map_err(fail)? {
+                shrunk.push(format!("arena {i}: {was} bytes of records are now {is}"));
+            }
+        }
         let old = load_matches(path, MOST_MATCHES);
         let last = old.last().map_or(0, |m| m.head.number);
         inner.matches = inner.matches.max(last);
@@ -880,6 +932,7 @@ impl Book {
             came: Mutex::default(),
             inner: Mutex::new((inner, true)),
             flaws,
+            shrunk,
             _lock: lock,
         };
         Ok((book, note.map(str::to_owned)))
@@ -1150,6 +1203,12 @@ impl Book {
         self.chain(place, |s| s.add(&b));
     }
 
+    /// The totals since the last ones, for everybody there to sign: which
+    /// entry it is. `None`: nothing was done since.
+    pub fn sum(&self, place: usize) -> Option<u32> {
+        self.chain(place, |s| s.sum().then(|| s.chain.head().0))?
+    }
+
     /// What the beacon signs with in this chain.
     pub fn signs(&self, place: usize) -> Option<Id> {
         self.chain(place, |s| s.key.as_ref().map(Key::id))?
@@ -1338,9 +1397,9 @@ impl Book {
         .unwrap_or_default()
     }
 
-    /// To show that the chain goes on from entry `n`.
-    pub fn digests_after(&self, place: usize, n: u32) -> Vec<Hash> {
-        self.chain(place, |s| s.chain.digests_after(n).to_vec())
+    /// To show that the chain goes on from entry `n`, up to `to`.
+    pub fn proof_after(&self, place: usize, n: u32, to: u32) -> Vec<u8> {
+        self.chain(place, |s| s.chain.proof_after(n, to))
             .unwrap_or_default()
     }
 
@@ -1533,6 +1592,11 @@ impl Book {
 impl Drop for Book {
     fn drop(&mut self) {
         let _ = self.save();
+        // (If it fails, the next time it is opened does it.)
+        let mut all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        for s in all.iter_mut().flatten() {
+            let _ = s.shrink();
+        }
     }
 }
 
@@ -1644,8 +1708,9 @@ mod tests {
         let key = b.signs(0).unwrap();
         drop(b);
         let now = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
-        assert!(now.starts_with(&text));
+        let was = Chain::read(&text).unwrap().0;
         let c = Chain::read(&now).unwrap().0;
+        assert!(c.holds(2, &was.head().1) && !now.contains("\npage\t"));
         assert_eq!((c.flaws.len(), &c.keys[..]), (0, &[(key, 0)][..]));
         let note = Note {
             place: [0; 16],
