@@ -5,12 +5,13 @@
 //! it on to the others.
 
 use crate::arena::{Arena, House, To};
-use crate::book::Book;
+use crate::book::{Book, PageIn};
 use crate::door::{different, Guest, Nobody};
 use crate::records::Period;
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PIECE, PROTOCOL};
-use net::player::{proven, Id, NOBODY};
+use net::player::{proven, Id, Proof, NOBODY};
+use std::collections::BTreeSet;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -24,6 +25,19 @@ const FLOOD: u32 = 500;
 const CHATTER: u32 = 20;
 /// Scores go into the book this often, besides when somebody leaves.
 const KEEP: u32 = 1000;
+/// A page of the record at least this often, while anything happens.
+const PAGE: u32 = 3000;
+/// Signatures wait this long for the others'.
+const SIGNING: u32 = 300;
+/// How long the beacon waits for the last signatures when it ends.
+const LAST_WORD: std::time::Duration = std::time::Duration::from_millis(800);
+/// Only pages this new are signed.
+const NEW: u32 = 100;
+/// Fingerprints in one message.
+const LISTED: usize = 500;
+/// Of the whole record, this much may be on its way to somebody: the game
+/// goes on beside it.
+const QUEUE: usize = 4 * PIECE;
 const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
@@ -67,6 +81,19 @@ struct Player {
     wants: Option<Option<u32>>,
     /// Positions refused, for the log.
     refused: u32,
+    host: bool,
+    /// His number in the arena's chain.
+    number: Option<u32>,
+    /// He showed that he has the key he signs with there.
+    signs: bool,
+    /// He wants his score reset, or the whole record.
+    clears: bool,
+    wants_whole: bool,
+    /// The whole record on its way to him, and how much has gone.
+    whole: Option<(Vec<u8>, usize)>,
+    /// What he remembers of the chain, and `?stats` he asked for.
+    remembers: Option<u32>,
+    wants_stats: Vec<(Option<u16>, Period)>,
 }
 
 pub struct Room {
@@ -80,7 +107,19 @@ pub struct Room {
     counts: Vec<u16>,
     /// The season of the scores here.
     season: u32,
+    /// What isn't in a page yet, and since when.
+    page: PageIn,
+    page_since: u32,
+    /// Entries of the chain everybody here was told.
+    told: u32,
+    /// Signatures (page, whose) that came, and those not in the chain yet.
+    signed: BTreeSet<(u32, u32)>,
+    sigs: Vec<(u32, u32, Proof)>,
+    /// How many are expected, and since when.
+    signing: (usize, u32),
     log: Vec<String>,
+    /// The newest tick.
+    now: u32,
 }
 
 /// A place and time a ship can be at now. The time may be a little off
@@ -99,8 +138,21 @@ fn count((n, since): &mut (u32, u32), now: u32, every: u32) -> u32 {
     *n
 }
 
+/// A long text as messages.
+fn pieces(all: &[u8], message: impl Fn(bool, Vec<u8>) -> ToClient) -> Vec<Vec<u8>> {
+    let n = all.len().div_ceil(PIECE).max(1);
+    (0..n)
+        .map(|k| {
+            let data = all[k * PIECE..all.len().min((k + 1) * PIECE)].to_vec();
+            message(k + 1 == n, data).encode()
+        })
+        .collect()
+}
+
 impl Room {
     pub fn new(config: Config, door: Box<dyn Acceptor>, arena: Box<dyn Arena>) -> Room {
+        let entries = |(b, place): &(Arc<Book>, usize)| b.head(*place).map(|h| h.1);
+        let config_entries = config.book.as_ref().and_then(entries).unwrap_or(0);
         Room {
             season: config.book.as_ref().map_or(0, |b| b.0.season()),
             config,
@@ -109,6 +161,13 @@ impl Room {
             knocking: Vec::new(),
             players: Vec::new(),
             counts: Vec::new(),
+            page: PageIn::default(),
+            page_since: 0,
+            told: config_entries,
+            signed: BTreeSet::new(),
+            sigs: Vec::new(),
+            signing: (0, 0),
+            now: 0,
             log: Vec::new(),
         }
     }
@@ -124,6 +183,7 @@ impl Room {
 
     /// One hundredth of a second; `now` is the zone's clock.
     pub fn tick(&mut self, now: u32) {
+        self.now = now;
         while let Some((link, first)) = self.door.accept_met() {
             match first {
                 Some(hello) => self.admit(link, &hello, now),
@@ -135,36 +195,254 @@ impl Room {
             self.listen(i, now);
         }
         self.clear_out(now);
-        self.answer_records(now);
         self.arena.tick(now);
         self.send_out();
+        // Here everybody has been told just what the arena has counted: only
+        // now a page can be compared.
+        self.write_records(now, now.is_multiple_of(100));
+        if now.wrapping_sub(self.page_since) >= PAGE {
+            self.turn_page(now);
+        }
+        for i in 0..self.players.len() {
+            self.serve(i, now);
+        }
         if now.is_multiple_of(100) {
             self.tell_counts();
-            self.write_records();
-            self.follow_reset();
+            self.follow_reset(now);
         }
         if now.is_multiple_of(KEEP) {
             for i in 0..self.players.len() {
                 self.keep(i);
             }
         }
+        let (expected, since) = self.signing;
+        if self.sigs.len() >= expected.max(1) || now.wrapping_sub(since) >= SIGNING {
+            self.write_signatures();
+        }
+        self.answer_records(now);
+        self.tell_entries();
     }
 
-    /// What people did, and matches that ended, go into the book.
-    fn write_records(&mut self) {
-        let news = self.arena.take_news();
+    /// What people did goes into the book, and into a page of the chain
+    /// when a match began or ended.
+    fn write_records(&mut self, now: u32, all: bool) {
+        let mut news = self.arena.take_news(all).into_iter().peekable();
+        let Some((book, place)) = self.config.book.clone() else {
+            return;
+        };
+        let cut = |n: &crate::arena::News| n.end.is_some() || n.begin.is_some();
+        let mut cuts = false;
+        while let Some(n) = news.next() {
+            for (key, name, r) in n.people {
+                book.add(self.season, &key, &name, place, &r);
+                self.page.did.entry(key).or_default().merge(&r);
+            }
+            if let Some(Some(m)) = &n.end {
+                self.log.push(format!(
+                    "{} over after {} s: {} ({} people)",
+                    m.head.kind, m.head.seconds, m.head.result, m.head.people
+                ));
+            }
+            (self.page.end, self.page.begin) = (n.end, n.begin);
+            let here = self.page.end.is_some() || self.page.begin.is_some();
+            cuts |= here;
+            // What came after it in the same moment has a page too.
+            let more = news.peek().is_some_and(|n| cut(n) || !n.people.is_empty());
+            if here || cuts && !self.page.did.is_empty() {
+                self.write_page(now, more);
+            }
+        }
+    }
+
+    /// All that isn't in a page yet goes into one.
+    fn turn_page(&mut self, now: u32) {
+        self.write_records(now, true);
+        self.write_page(now, false);
+    }
+
+    fn write_page(&mut self, now: u32, more: bool) {
+        let Some((book, place)) = self.config.book.clone() else {
+            return;
+        };
+        self.write_signatures();
+        for i in 0..self.players.len() {
+            self.keep(i);
+        }
+        let mut p = std::mem::take(&mut self.page);
+        let since = now.wrapping_sub(self.page_since);
+        let empty = p.did.is_empty() && p.end.is_none() && p.begin.is_none();
+        if empty && !more && !book.scores_wait(place) {
+            self.page_since = now;
+            return;
+        }
+        p.seconds = since / 100;
+        self.page_since = now.wrapping_sub(since % 100);
+        p.season = self.season;
+        p.more = more;
+        p.here = (self.players.iter())
+            .filter_map(|p| Some((p.key?, p.host)))
+            .collect();
+        p.others = (self.players.len() - p.here.len()) as u32;
+        let Some((entry, _)) = book.page(place, p) else {
+            return;
+        };
+        self.signing = (self.players.iter().filter(|p| p.signs).count(), now);
+        self.signed.retain(|s| s.0 + NEW > entry);
+        self.tell_entries();
+    }
+
+    fn write_signatures(&mut self) {
+        let sigs = std::mem::take(&mut self.sigs);
+        if let Some((book, place)) = self.config.book.as_ref().filter(|_| !sigs.is_empty()) {
+            book.sign(*place, sigs);
+        }
+    }
+
+    /// New entries of the chain go to everybody here.
+    fn tell_entries(&mut self) {
         let Some((book, place)) = &self.config.book else {
             return;
         };
-        for (key, name, r) in &news.people {
-            book.add(self.season, key, name, *place, r);
+        let (new, now) = book.entries_after(*place, self.told);
+        self.told = now;
+        for text in new {
+            for m in pieces(text.as_bytes(), |last, data| ToClient::Entry { last, data }) {
+                for p in &mut self.players {
+                    p.link.send(true, m.clone());
+                }
+            }
         }
-        for m in news.matches {
-            self.log.push(format!(
-                "{} over after {} s: {} ({} people)",
-                m.head.kind, m.head.seconds, m.head.result, m.head.people
-            ));
-            book.add_match(m, *place);
+    }
+
+    /// To a newcomer: what this arena's record is, up to now.
+    fn tell_book(&mut self, i: usize) {
+        let Some((book, place)) = self.config.book.clone() else {
+            return;
+        };
+        self.tell_entries();
+        let Some((id, entries, head)) = book.head(place) else {
+            return;
+        };
+        // (Told to everybody a moment ago; another thread's reset since then
+        // comes to them as an entry.)
+        if entries != self.told {
+            self.tell_entries();
+            return self.tell_book(i);
+        }
+        let here: Vec<u32> = self.players.iter().filter_map(|p| p.number).collect();
+        let persons = book.persons(place, &here);
+        let persons = persons.iter().map(|p| p.write()).collect();
+        let m = ToClient::Book {
+            id,
+            entries,
+            head,
+            persons,
+        };
+        self.players[i].link.send(true, m.encode());
+        let p = &mut self.players[i];
+        if let Some(k) = &p.key {
+            p.number = book.person(place, k, &p.name, None);
+        }
+    }
+
+    /// His key, signature or question about the chain.
+    fn hear_signer(&mut self, i: usize, m: ToServer) {
+        let Some((book, place)) = self.config.book.clone() else {
+            return;
+        };
+        let p = &mut self.players[i];
+        let (Some(own), Some(number)) = (p.key, p.number) else {
+            return;
+        };
+        match m {
+            ToServer::Signer { key, proof } => {
+                let connection = p.link.connection().unwrap_or_default();
+                if key == NOBODY || !proven(&key, &connection, &proof) {
+                    return self
+                        .log
+                        .push(format!("player {}: his signing key isn't his", p.id));
+                }
+                let had = book.signs_with(place, number);
+                if had.is_some_and(|k| k != key) {
+                    let what = "ERROR the record names another signing key for player";
+                    return self.log.push(format!("{what} {}", p.id));
+                }
+                book.person(place, &own, &p.name, Some(key));
+                p.signs = true;
+            }
+            ToServer::Signed { page, sig } => {
+                let new = page <= self.told && page + NEW > self.told;
+                if !new || !p.signs || self.signed.contains(&(page, number)) {
+                    return;
+                }
+                if !book.is_signed(place, page, number, &sig) {
+                    return self
+                        .log
+                        .push(format!("player {}: signature of {page} doesn't fit", p.id));
+                }
+                self.signed.insert((page, number));
+                self.sigs.push((page, number, sig));
+            }
+            _ => {}
+        }
+    }
+
+    /// At the end of a tick: what he asked for that needs a page first.
+    fn serve(&mut self, i: usize, now: u32) {
+        for (of, period) in std::mem::take(&mut self.players[i].wants_stats) {
+            self.write_records(now, true);
+            self.show_stats(i, of, period);
+        }
+        let Some((book, place)) = self.config.book.clone() else {
+            let p = &mut self.players[i];
+            if std::mem::take(&mut p.clears) {
+                self.arena.hear(p.id, &ToServer::ScoreReset, now);
+            }
+            return;
+        };
+        if std::mem::take(&mut self.players[i].clears) {
+            self.turn_page(now);
+            let p = &self.players[i];
+            if let Some(k) = &p.key {
+                book.reset_own(k, place);
+            }
+            self.arena.hear(p.id, &ToServer::ScoreReset, now);
+        }
+        if let Some(n) = self.players[i].remembers.take() {
+            let all = book.digests_after(place, n);
+            // (Only up to what he was told: the rest comes as entries.)
+            let all = &all[..all.len().min(self.told.saturating_sub(n) as usize)];
+            let count = all.len().div_ceil(LISTED).max(1);
+            for k in 0..count {
+                let part = all[k * LISTED..all.len().min((k + 1) * LISTED)].to_vec();
+                let m = ToClient::Since {
+                    last: k + 1 == count,
+                    all: part,
+                };
+                self.players[i].link.send(true, m.encode());
+            }
+        }
+        if std::mem::take(&mut self.players[i].wants_whole) && self.players[i].whole.is_none() {
+            self.turn_page(now);
+            let mut all = format!("place\t{place}\n{}", book.view().write()).into_bytes();
+            all.extend(book.whole(place));
+            self.players[i].whole = Some((all, 0));
+        }
+        let p = &mut self.players[i];
+        if let Some((all, at)) = &mut p.whole {
+            for _ in 0..4 {
+                if p.link.queued() > QUEUE {
+                    break;
+                }
+                let to = all.len().min(*at + PIECE);
+                let (last, data) = (to == all.len(), all[*at..to].to_vec());
+                p.link.send(true, ToClient::Whole { last, data }.encode());
+                *at = to;
+                if last {
+                    p.whole = None;
+                    break;
+                }
+            }
         }
     }
 
@@ -178,25 +456,21 @@ impl Room {
             }
             if let Some(of) = p.wants.take() {
                 p.asked = Some(now);
-                self.show_records(i, of);
+                self.show_records(i, of, now);
             }
         }
     }
 
     /// The records, or one match, for player `i`.
-    fn show_records(&mut self, i: usize, of: Option<u32>) {
-        self.write_records();
+    fn show_records(&mut self, i: usize, of: Option<u32>, now: u32) {
+        self.write_records(now, true);
         let text = self.config.book.as_ref().and_then(|(b, _)| match of {
             None => Some(b.view().write()),
             Some(n) => b.a_match(n).map(|m| m.write(false)),
         });
         let text = text.unwrap_or_default().into_bytes();
-        let n = text.len().div_ceil(PIECE).max(1);
-        for k in 0..n {
-            let data = text[k * PIECE..text.len().min((k + 1) * PIECE)].to_vec();
-            let last = k + 1 == n;
-            let m = ToClient::Records { of, last, data };
-            self.players[i].link.send(true, m.encode());
+        for m in pieces(&text, |last, data| ToClient::Records { of, last, data }) {
+            self.players[i].link.send(true, m);
         }
     }
 
@@ -212,7 +486,6 @@ impl Room {
             },
         };
         let key = him.and_then(|p| p.key);
-        self.write_records();
         let stats = match (&self.config.book, key, period) {
             (Some((b, place)), Some(k), Period::Forever | Period::Reset) => {
                 b.stats(&k, *place, period == Period::Forever)
@@ -261,11 +534,13 @@ impl Room {
     }
 
     /// The host reset the zone's scores.
-    fn follow_reset(&mut self) {
+    fn follow_reset(&mut self, now: u32) {
         let Some(season) = self.config.book.as_ref().map(|b| b.0.season()) else {
             return;
         };
         if season != self.season {
+            // What was done before it counts for all time only.
+            self.turn_page(now);
             self.season = season;
             self.arena.reset_scores();
             self.log.push("the host reset the scores".into());
@@ -305,8 +580,28 @@ impl Room {
     /// Tell everybody why it ends.
     pub fn shut_down(&mut self, why: &str) {
         self.arena.end();
-        self.write_records();
-        self.follow_reset();
+        let now = self.now;
+        self.turn_page(now);
+        self.follow_reset(now);
+        // The others may still sign the last page.
+        let mine = |p: &Player| p.signs && !p.host;
+        let others = self.players.iter().filter(|p| mine(p)).count();
+        let until = std::time::Instant::now() + LAST_WORD;
+        while others > 0 && std::time::Instant::now() < until {
+            for i in 0..self.players.len() {
+                while let Some(LinkEvent::Message(m)) = self.players[i].link.poll() {
+                    if let Some(m @ ToServer::Signed { .. }) = ToServer::decode(&m) {
+                        self.hear_signer(i, m);
+                    }
+                }
+            }
+            if self.sigs.len() >= self.signing.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.write_signatures();
+        self.tell_entries();
         for i in 0..self.players.len() {
             self.part(i);
             self.players[i].link.close(why);
@@ -367,6 +662,8 @@ impl Room {
         if self.players.len() >= MOST_PLAYERS {
             return refuse("This beacon is full.".into());
         }
+        // What was done before he came is on a page he needn't sign.
+        self.turn_page(now);
         let c = &self.config;
         let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let mine = key != NOBODY && c.house.key(c.arena, &key);
@@ -395,6 +692,14 @@ impl Room {
             asked: None,
             wants: None,
             refused: 0,
+            host,
+            number: None,
+            signs: false,
+            clears: false,
+            wants_whole: false,
+            whole: None,
+            remembers: None,
+            wants_stats: Vec::new(),
         };
         let welcome = ToClient::Welcome {
             id,
@@ -447,6 +752,7 @@ impl Room {
                 .push(format!("player {id} has his score back: {s:?}"));
         }
         self.players.push(new);
+        self.tell_book(self.players.len() - 1);
         if key != NOBODY && !mine {
             self.log
                 .push(format!("player {id} plays without a record: key in use"));
@@ -597,17 +903,19 @@ impl Room {
             | ToServer::DropRider(_) => {
                 self.arena.hear(id, &m, now);
             }
-            ToServer::ScoreReset => {
-                let key = p.key;
-                self.write_records();
-                if let (Some((book, place)), Some(k)) = (&self.config.book, &key) {
-                    book.reset_own(k, *place);
-                }
-                self.arena.hear(id, &m, now);
+            ToServer::ScoreReset => p.clears = true,
+            ToServer::Whole => p.wants_whole = true,
+            ToServer::Remembers(n) => p.remembers = Some(n),
+            ToServer::Differs { page, why } => {
+                let why = why.escape_debug();
+                self.log.push(format!(
+                    "ERROR player {id} saw something else than entry {page}: {why}"
+                ));
             }
+            ToServer::Signer { .. } | ToServer::Signed { .. } => self.hear_signer(i, m),
             ToServer::Stats { of, period } => {
                 if count(&mut p.chatter, now, 1000) <= CHATTER {
-                    self.show_stats(i, of, Period::from_number(period));
+                    p.wants_stats.push((of, Period::from_number(period)));
                 }
             }
             ToServer::Chat { kind, to, text } => {

@@ -68,6 +68,66 @@ impl Key {
     }
 }
 
+/// What a player signs one arena's record with. Made from his own key, so
+/// he always has the same one there; but nobody can tell from it who he is
+/// anywhere else.
+#[derive(Debug)]
+pub struct ChainKey {
+    key: Key,
+    chain: [u8; 32],
+}
+
+fn page_words(chain: &[u8; 32], what: &[u8; 32]) -> Vec<u8> {
+    let head = b"subspace-eternal: my game saw the same\0";
+    [head, &chain[..], &what[..]].concat()
+}
+
+impl Key {
+    pub fn for_chain(&self, chain: &[u8; 32]) -> ChainKey {
+        // Nobody but this game can make this signature, and it is never
+        // shown: a secret that is the same every time.
+        let head = b"subspace-eternal: my key for a chain, never told\0";
+        let secret = self.0.sign(&[head, &chain[..]].concat());
+        let seed = crate::cert::sha256(secret.as_ref());
+        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("any 32 bytes are a seed");
+        ChainKey {
+            key: Key(pair),
+            chain: *chain,
+        }
+    }
+}
+
+impl ChainKey {
+    pub fn id(&self) -> Id {
+        self.key.id()
+    }
+
+    /// Proof that the key is his, for one connection.
+    pub fn prove(&self, connection: &[u8; 32]) -> Proof {
+        self.key.prove(connection)
+    }
+
+    pub fn sign(&self, what: &[u8; 32]) -> Proof {
+        let s = self.key.0.sign(&page_words(&self.chain, what));
+        s.as_ref().try_into().unwrap_or([0; 64])
+    }
+}
+
+/// 32 bytes nobody can guess.
+pub fn random() -> Result<[u8; 32], String> {
+    use ring::rand::SecureRandom;
+    let mut b = [0; 32];
+    let r = ring::rand::SystemRandom::new().fill(&mut b);
+    r.map(|()| b).map_err(|_| "no random number".into())
+}
+
+/// Whether the owner of `key` signed `what` in this chain.
+pub fn signed(key: &Id, chain: &[u8; 32], what: &[u8; 32], s: &Proof) -> bool {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(&page_words(chain, what), s)
+        .is_ok()
+}
+
 pub fn proven(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     UnparsedPublicKey::new(&ED25519, id)
         .verify(&words(connection), proof)
@@ -89,6 +149,14 @@ mod tests {
         assert!(!proven(&k.id(), &[8; 32], &proof), "another connection");
         assert!(!proven(&NOBODY, &[7; 32], &proof));
         assert_eq!(format!("{k:?}"), "Key(..)");
+        // One key for each chain, the same every time.
+        let c = k.for_chain(&[1; 32]);
+        assert_eq!(c.id(), k.for_chain(&[1; 32]).id());
+        assert!(c.id() != k.id() && c.id() != k.for_chain(&[2; 32]).id());
+        let s = c.sign(&[5; 32]);
+        assert!(signed(&c.id(), &[1; 32], &[5; 32], &s));
+        assert!(!signed(&c.id(), &[2; 32], &[5; 32], &s), "another chain");
+        assert!(!signed(&c.id(), &[1; 32], &[6; 32], &s), "another page");
         std::fs::write(d.join(FILE), b"junk").unwrap();
         assert_ne!(Key::load_or_make(&d).unwrap().id(), k.id());
         assert!(d.join("player.key.damaged").is_file());

@@ -285,6 +285,35 @@ pub struct Entrant {
 pub struct Match {
     pub head: Head,
     pub entrants: Vec<Entrant>,
+    /// Who was there besides the host, and whether he confirmed it. (Not
+    /// part of what is signed.)
+    pub signers: Vec<(String, bool)>,
+}
+
+/// How sure a match is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    /// Nobody but the host was there, or nobody signed.
+    #[default]
+    Nobody,
+    Few,
+    Everyone,
+    Altered,
+}
+
+impl Mark {
+    const ALL: [(Mark, &'static str); 4] = [
+        (Mark::Nobody, "nobody"),
+        (Mark::Few, "some"),
+        (Mark::Everyone, "everyone"),
+        (Mark::Altered, "altered"),
+    ];
+    fn word(self) -> &'static str {
+        Mark::ALL[self as usize].1
+    }
+    fn read(t: &str) -> Option<Mark> {
+        Mark::ALL.iter().find(|m| m.1 == t).map(|m| m.0)
+    }
 }
 
 /// What a list of matches shows.
@@ -305,6 +334,8 @@ pub struct Head {
     /// "Freq 0 won 5 - 3".
     pub result: String,
     pub people: u32,
+    /// Not part of what is signed: found by checking.
+    pub mark: Mark,
 }
 
 /// On one line, between tabs.
@@ -330,7 +361,7 @@ pub(crate) fn id(t: &str) -> Option<Id> {
 impl Head {
     fn write(&self) -> String {
         format!(
-            "match\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "match\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}\n",
             self.number,
             self.start,
             self.seconds,
@@ -340,13 +371,17 @@ impl Head {
             plain(&self.version),
             plain(&self.kind),
             plain(&self.result),
-            self.people
+            self.people,
+            match self.mark {
+                Mark::Nobody => String::new(),
+                m => format!("\t{}", m.word()),
+            }
         )
     }
 
     fn read(line: &str) -> Option<Head> {
         let f: Vec<&str> = line.split('\t').collect();
-        let ["match", number, start, seconds, season, arena, arena_name, version, kind, result, people] =
+        let ["match", number, start, seconds, season, arena, arena_name, version, kind, result, people, ref mark @ ..] =
             f[..]
         else {
             return None;
@@ -362,6 +397,11 @@ impl Head {
             kind: kind.to_owned(),
             result: result.to_owned(),
             people: people.parse().ok()?,
+            mark: match mark {
+                [] => Mark::Nobody,
+                [m] => Mark::read(m)?,
+                _ => return None,
+            },
         })
     }
 }
@@ -379,6 +419,9 @@ impl Match {
             let stats = e.stats.write();
             t += &format!("who\t{who}\t{}\t{}\t{stats}\n", plain(&e.name), e.team);
         }
+        for (name, did) in &self.signers {
+            t += &format!("signer\t{}\t{}\n", plain(name), u8::from(*did));
+        }
         t + "end\n"
     }
 
@@ -395,12 +438,16 @@ pub fn read_matches(text: &str) -> Vec<Match> {
         if line.starts_with("match\t") {
             now = Head::read(line).map(|head| Match {
                 head,
-                entrants: Vec::new(),
+                ..Default::default()
             });
         } else if line == "end" {
             out.extend(now.take());
         } else if let Some(m) = &mut now {
             let f: Vec<&str> = line.split('\t').collect();
+            if let (["signer", name, did], true) = (&f[..], m.signers.len() < 1000) {
+                m.signers.push(((*name).to_owned(), *did == "1"));
+                continue;
+            }
             let who = match f[..] {
                 ["who", who, name, team, stats] if m.entrants.len() < 1000 => {
                     let parsed = (team.parse().ok()).zip(Stats::read(stats));
@@ -635,12 +682,14 @@ mod tests {
                 kind: "Base Duel".into(),
                 result: "Freq 0 won 5 - 3".into(),
                 people: 2,
+                mark: Mark::Few,
             },
             entrants: vec![
                 who("Ann", Some([1; 32]), false, 0),
                 who("Bob", None, false, 1),
                 who("Anvil", None, true, 1),
             ],
+            signers: vec![("Bob".into(), true)],
         }
     }
 

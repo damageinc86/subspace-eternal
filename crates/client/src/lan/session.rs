@@ -3,18 +3,21 @@
 
 use super::orders;
 use super::wire::{self, kind, Teller};
+use super::witness::{Memory, Witness};
 use crate::chat::{Chat, Kind, Sent};
 use crate::game::Game;
 use bots::lineup::Lineup;
 use net::clock::Clock;
 use net::link::{Link, LinkEvent};
 use net::msg::{cut, ChatKind, Flying, Hurt, ToClient, ToServer, MAX_TEXT};
+use net::player::Key;
 use server::records::Period;
 use sim::greens::Green;
 use sim::player::Score;
 use sim::remote::Sent as Done;
 use sim::world::Event;
 use sim::{UNITS_PER_PIXEL, UNITS_PER_TILE};
+use std::path::PathBuf;
 
 /// Continuum's words.
 pub const LOST: &str = "Connection to server lost";
@@ -70,6 +73,11 @@ struct Other {
     at: Option<u32>,
 }
 
+/// So long after coming in our game checks the whole record.
+const CHECK: u32 = 1000;
+/// Longest whole record taken from a host.
+const MOST_WHOLE: usize = 200 << 20;
+
 /// Records asked for, as far as they have come.
 struct Wanted {
     of: Option<u32>,
@@ -81,6 +89,17 @@ pub struct Session {
     wanted: Option<Wanted>,
     /// Records that came: which, and their text.
     pub records: Vec<(Option<u32>, String)>,
+    /// Our own eye on the arena's record; `None`: we have no key.
+    pub witness: Option<Witness>,
+    /// The whole record we asked for: as far as it has come, and once it is
+    /// all here.
+    coming: Vec<u8>,
+    /// When we ask by ourselves, and that we did.
+    check_at: Option<u32>,
+    checks: bool,
+    asked_whole: Option<Memory>,
+    /// With what we remembered when we asked.
+    pub whole: Option<(Vec<u8>, Memory)>,
     link: Box<dyn Link>,
     pub welcome: Welcome,
     clock: Clock,
@@ -119,6 +138,12 @@ impl Session {
             clock: Clock::default(),
             others: Vec::new(),
             teller: Teller::default(),
+            witness: None,
+            coming: Vec::new(),
+            check_at: None,
+            checks: false,
+            asked_whole: None,
+            whole: None,
             wanted: None,
             records: Vec::new(),
             warps: 0,
@@ -136,7 +161,35 @@ impl Session {
     }
 
     fn send(&mut self, reliable: bool, m: &ToServer) {
+        if let Some(w) = &mut self.witness {
+            w.sent(m);
+        }
         self.link.send(reliable, m.encode());
+    }
+
+    /// Watch over the arena's record with our key; `path`: where what we
+    /// remember of it is kept.
+    pub fn watch(&mut self, key: Key, path: PathBuf, now: u32) {
+        self.witness = Some(Witness::new(key, &*self.link, path, &self.welcome, now));
+    }
+
+    /// Our game asks for the whole record by itself, a while after we came.
+    pub fn check_soon(&mut self, now: u32) {
+        let since = *self.check_at.get_or_insert(now.wrapping_add(CHECK));
+        if !self.checks && now.wrapping_sub(since) as i32 >= 0 {
+            self.checks = true;
+            self.ask_whole();
+        }
+    }
+
+    /// The arena's whole record, to check it; it comes in `whole`.
+    pub fn ask_whole(&mut self) {
+        let known = self.witness.as_ref().map(|w| w.memory.clone());
+        if let (None, Some(m)) = (&self.asked_whole, known) {
+            self.asked_whole = Some(m);
+            self.coming.clear();
+            self.send(true, &ToServer::Whole);
+        }
     }
 
     /// The connection, to go to another arena with.
@@ -194,7 +247,18 @@ impl Session {
                 LinkEvent::Message(m) => {
                     self.received += 1;
                     match ToClient::decode(&m) {
-                        Some(m) => self.hear(m, game, chat, now),
+                        Some(m) => {
+                            if let Some(w) = &mut self.witness {
+                                let answers = w.hear(&m, now);
+                                for n in std::mem::take(&mut w.notices) {
+                                    chat.add(Kind::Arena, "", &n);
+                                }
+                                for a in &answers {
+                                    self.send(true, a);
+                                }
+                            }
+                            self.hear(m, game, chat, now)
+                        }
                         None => crate::freeze_log::event("ERROR lan: unreadable message"),
                     }
                 }
@@ -230,7 +294,24 @@ impl Session {
             ToClient::Welcome { .. }
             | ToClient::Zone { .. }
             | ToClient::Files(_)
+            // The witness has heard these.
+            | ToClient::Book { .. }
+            | ToClient::Entry { .. }
+            | ToClient::Since { .. }
             | ToClient::Piece { .. } => {}
+            ToClient::Whole { last, data } => {
+                if self.asked_whole.is_none() {
+                    return;
+                }
+                self.coming.extend(data);
+                if self.coming.len() > MOST_WHOLE {
+                    self.coming.clear();
+                    self.asked_whole = None;
+                } else if last {
+                    let known = self.asked_whole.take();
+                    self.whole = known.map(|m| (std::mem::take(&mut self.coming), m));
+                }
+            }
             ToClient::Records { of, last, data } => {
                 let Some(w) = self.wanted.as_mut().filter(|w| w.of == of) else {
                     return;
@@ -694,6 +775,7 @@ mod tests {
     use super::*;
     use crate::lan::host::Host;
     use crate::lan::testzone;
+    use crate::lan::witness;
     use crate::lan::zone::Zone;
     use net::memory::Net;
     use net::msg::{Position, Who, PROTOCOL};
@@ -714,7 +796,7 @@ mod tests {
 
     /// The beacon's game, for the tests to look into.
     #[derive(Clone)]
-    struct Shared(Rc<RefCell<Host>>);
+    struct Shared(Rc<RefCell<Host>>, Rc<std::cell::Cell<u64>>);
 
     impl server::Arena for Shared {
         fn enter(&mut self, name: &str, ship: u8, host: bool) -> (u16, Flying) {
@@ -753,8 +835,15 @@ mod tests {
         fn known(&mut self, id: u16, key: Option<net::player::Id>) {
             self.0.borrow_mut().known(id, key)
         }
-        fn take_news(&mut self) -> server::arena::News {
-            self.0.borrow_mut().take_news()
+        fn take_news(&mut self, all: bool) -> Vec<server::arena::News> {
+            // (A host whose game writes down more than happened.)
+            let mut news = self.0.borrow_mut().take_news(all);
+            for n in news.iter_mut().filter(|_| self.1.get() > 0) {
+                if let Some(p) = n.people.first_mut() {
+                    p.2.stats.add(Number::KillsPeople, self.1.take());
+                }
+            }
+            news
         }
         fn end(&mut self) {
             self.0.borrow_mut().end()
@@ -771,6 +860,8 @@ mod tests {
         /// The zone's record book, and where it is.
         book: std::sync::Arc<server::Book>,
         folder: std::path::PathBuf,
+        /// The host does wrong in this test: faults are expected.
+        cheated: bool,
         host: Shared,
         pilots: Vec<Pilot>,
         now: u32,
@@ -788,15 +879,39 @@ mod tests {
         }
 
         fn arena(zone: Zone, arena: u16, delay: u32, loss: u32, jitter: u32) -> Lan {
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let folder = testzone::folder(&format!("session{n}"));
+            Lan::in_folder(zone, arena, folder, (delay, loss, jitter))
+        }
+
+        /// The host ends the beacon, does something to its files, and deploys
+        /// it again another day.
+        fn another_day(mut self, f: impl FnOnce(&std::path::Path)) -> Lan {
+            self.room.shut_down("bye");
+            let folder = std::mem::take(&mut self.folder);
+            drop(self);
+            f(&folder);
+            Lan::in_folder(Zone::built_in("svs").unwrap(), 0, folder, (0, 0, 0))
+        }
+
+        fn faults(&self, i: usize) -> Vec<String> {
+            let w = self.pilots[i].session.witness.as_ref().unwrap();
+            w.memory.faults.iter().map(|f| f.1.clone()).collect()
+        }
+
+        fn in_folder(
+            zone: Zone,
+            arena: u16,
+            folder: std::path::PathBuf,
+            (delay, loss, jitter): (u32, u32, u32),
+        ) -> Lan {
             let mut host = Host::new(zone.host(arena.into()).unwrap(), "test");
             // The same greens every time.
             let every = sim::greens::SeedSource::INTERVAL_TICKS;
             host.game.world.seed_source = Some(sim::greens::SeedSource::new(7, every));
-            let host = Shared(Rc::new(RefCell::new(host)));
+            let host = Shared(Rc::new(RefCell::new(host)), Rc::default());
             let net = Net::new(7, delay, loss, jitter);
-            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let folder = testzone::folder(&format!("session{n}"));
             let (book, _) = server::Book::open(&folder.join("z.scores"), "Z").unwrap();
             let book = std::sync::Arc::new(book);
             let places = book.places(&zone.numbered_arenas());
@@ -817,6 +932,7 @@ mod tests {
                 zone,
                 book,
                 folder,
+                cheated: false,
                 host,
                 pilots: Vec::new(),
                 now: 0,
@@ -861,10 +977,13 @@ mod tests {
             };
             let (i, freq) = (welcome.arena.into(), welcome.flying.freq);
             let game = self.zone.member(i, kind(0), freq, &welcome.name);
+            let now = clock.wrapping_add(self.now);
+            let mut session = Session::new(Box::new(link), welcome, now);
+            session.watch(key, self.folder.join(format!("{name}.seen")), now);
             self.pilots.push(Pilot {
                 game: game.unwrap(),
                 chat: Chat::default(),
-                session: Session::new(Box::new(link), welcome, clock.wrapping_add(self.now)),
+                session,
                 clock,
             });
             self.pilots.len() - 1
@@ -1003,6 +1122,14 @@ mod tests {
 
     impl Drop for Lan {
         fn drop(&mut self) {
+            // In every test: nobody's game saw anything else than what the
+            // record says.
+            if !self.cheated && !std::thread::panicking() {
+                for p in &self.pilots {
+                    let w = p.session.witness.as_ref().unwrap();
+                    assert_eq!(w.memory.faults, [], "{}", p.session.welcome.name);
+                }
+            }
             let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
@@ -1044,6 +1171,328 @@ mod tests {
             .values()
             .next()
             .unwrap()
+    }
+
+    /// Bob dies by Ann, on his own computer.
+    fn die(l: &mut Lan, by: usize, who: usize) {
+        l.run(100, &[]);
+        let here = l.pilots[who].session.here(l.id(by)).unwrap();
+        let g = &mut l.pilots[who].game;
+        let me = g.me as usize;
+        g.world.outside(|w| w.kill(me, here));
+        l.run(1000, &[]);
+    }
+
+    fn win(l: &mut Lan) {
+        l.host.0.borrow_mut().game.world.outside(|w| {
+            w.events.push(Event::FlagGameWon {
+                frequency: 0,
+                points: 500,
+            })
+        });
+        l.run(500, &[]);
+    }
+
+    use server::records::Mark;
+
+    fn marks(l: &Lan) -> Vec<Mark> {
+        l.book.view().matches.iter().map(|m| m.mark).collect()
+    }
+
+    fn whole(l: &mut Lan, i: usize) -> (Vec<u8>, Memory) {
+        l.pilots[i].session.ask_whole();
+        for _ in 0..400 {
+            l.tick(&[]);
+            if let Some(w) = l.pilots[i].session.whole.take() {
+                return w;
+            }
+        }
+        panic!("the record didn't come");
+    }
+
+    /// Every match shows who confirmed it; the whole record can be checked;
+    /// and it goes on another day.
+    #[test]
+    fn matches_are_signed_by_those_who_were_there() {
+        let mut l = Lan::new(3, 5, 4);
+        let h = l.join_as_host("Dave");
+        l.run(3500, &[]);
+        win(&mut l);
+        assert_eq!(marks(&l), [Mark::Nobody], "the host alone proves nothing");
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        // (That game began when Dave was alone; the next one is all of
+        // theirs.)
+        win(&mut l);
+        die(&mut l, a, b);
+        die(&mut l, h, b);
+        win(&mut l);
+        assert_eq!(marks(&l)[0], Mark::Everyone);
+        let m = l.a_match(a, 3);
+        assert_eq!(m.head.mark, Mark::Everyone);
+        assert_eq!(m.signers, [("Ann".into(), true), ("Bob".into(), true)]);
+        // Bob's game doesn't sign: by some.
+        l.pilots[b].session.witness.as_mut().unwrap().forget();
+        die(&mut l, h, a);
+        win(&mut l);
+        assert_eq!(marks(&l)[0], Mark::Few);
+        assert_eq!(
+            l.a_match(a, 4).signers,
+            [("Ann".into(), true), ("Bob".into(), false)]
+        );
+
+        let (w, memory) = whole(&mut l, a);
+        let c = witness::check(&w, &memory);
+        assert!(c.good, "{:?}", c.lines);
+        assert_eq!(c.marks[&3], Mark::Everyone);
+        // No player's own key goes to anybody.
+        let text = String::from_utf8(w.clone()).unwrap();
+        for name in ["Dave", "Ann", "Bob"] {
+            let k = Key::load_or_make(&l.folder.join(name)).unwrap().id();
+            let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+            assert!(!text.contains(&hex), "{name}'s key");
+        }
+        // A host who shows other numbers, or another record.
+        let bad = text.replacen("stats\t0\tall\tkills=", "stats\t0\tall\tkills=7", 1);
+        assert!(!witness::check(bad.as_bytes(), &memory).good);
+        let mut other = memory;
+        other.at.1 = [1; 32];
+        assert!(!witness::check(&w, &other).good);
+
+        let mut l = l.another_day(|_| {});
+        let a = l.join("Ann", 9);
+        l.join("Bob", 4);
+        l.run(200, &[]);
+        win(&mut l);
+        assert_eq!(l.faults(a), [""; 0]);
+        assert!(marks(&l).contains(&Mark::Everyone));
+    }
+
+    /// The host alters his files between two days: whoever was there knows.
+    #[test]
+    fn the_witnesses_find_what_was_altered() {
+        let files = |f: &std::path::Path| {
+            let all = std::fs::read_dir(f).unwrap().flatten().map(|e| e.path());
+            let mine =
+                |p: &std::path::PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("z.");
+            all.filter(mine).collect::<Vec<_>>()
+        };
+        let mut l = Lan::new(0, 0, 0);
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        die(&mut l, a, b);
+        win(&mut l);
+        // An old copy of everything.
+        let mut l = l.another_day(|f| {
+            std::fs::create_dir_all(f.join("old")).unwrap();
+            for p in files(f) {
+                std::fs::copy(&p, f.join("old").join(p.file_name().unwrap())).unwrap();
+            }
+        });
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        die(&mut l, a, b);
+        win(&mut l);
+        assert_eq!(l.faults(a), [""; 0]);
+        let mut l = l.another_day(|f| {
+            for p in files(f) {
+                let old = f.join("old").join(p.file_name().unwrap());
+                std::fs::copy(old, p).unwrap();
+            }
+        });
+        l.cheated = true;
+        let a = l.join("Ann", 77);
+        l.run(200, &[]);
+        assert!(
+            l.faults(a)[0].contains("changed or is missing"),
+            "{:?}",
+            l.faults(a)
+        );
+        assert!(l.pilots[a]
+            .chat
+            .messages
+            .iter()
+            .any(|m| m.text.starts_with("Records: ")));
+
+        // One number edited: the check soon after joining finds it.
+        let mut l = l.another_day(|f| {
+            let p = f.join("z.0.chain");
+            let t = std::fs::read_to_string(&p).unwrap();
+            assert!(t.contains("\tkills=1 "), "{t}");
+            std::fs::write(p, t.replacen("\tkills=1 ", "\tkills=8 ", 1)).unwrap();
+        });
+        l.cheated = true;
+        let a = l.join("Ann", 77);
+        l.run(200, &[]);
+        let (w, memory) = whole(&mut l, a);
+        let c = witness::check(&w, &memory);
+        assert!(!c.good && c.flaws[0].contains("changed"), "{:?}", c.lines);
+        let w = l.pilots[a].session.witness.as_mut().unwrap();
+        let had = w.memory.faults.len();
+        w.found(&c);
+        w.found(&c);
+        assert_eq!(w.memory.faults.len(), had + c.flaws.len(), "told once");
+
+        // Everything thrown away.
+        let mut l = l.another_day(|f| {
+            files(f)
+                .iter()
+                .for_each(|p| std::fs::remove_file(p).unwrap())
+        });
+        l.cheated = true;
+        let a = l.join("Ann", 77);
+        l.run(200, &[]);
+        assert!(
+            l.faults(a).last().unwrap().contains("began a new record"),
+            "{:?}",
+            l.faults(a)
+        );
+    }
+
+    /// Hours of everything at once, on a bad connection: an honest host is
+    /// never accused. (`SEEDS`: how many such games.)
+    #[test]
+    fn an_honest_host_is_never_accused() {
+        let var = |k: &str, or: u64| std::env::var(k).map_or(or, |v| v.parse().unwrap());
+        for seed in 1..=var("SEEDS", 1) {
+            for zone in ["trench", "svs"] {
+                busy(zone, seed, var("TICKS", 12_000) as u32);
+            }
+        }
+    }
+
+    fn busy(zone: &str, seed: u64, ticks: u32) {
+        let mut l = Lan::zone(zone, 6, 6, 5);
+        let mut rng = net::memory::Rng(seed * 7919 + 3);
+        l.join_as_host("Dave");
+        for n in ["Ann", "Bob", "Cy"] {
+            l.join(n, seed as u32);
+        }
+        {
+            let host = &mut l.host.0.borrow_mut().game;
+            for i in 0..6 {
+                host.world.add_player(ShipKind::ALL[i % 8], (i % 2) as u16);
+            }
+        }
+        let mut keys = vec![Input::NONE; 4];
+        for _ in 0..ticks {
+            l.tick(&keys);
+            let i = rng.below(l.pilots.len() as u32) as usize;
+            match rng.below(400) {
+                0..=30 => {
+                    keys[i] = Input {
+                        forward: rng.below(2) == 0,
+                        left: rng.below(3) == 0,
+                        bullet: rng.below(2) == 0,
+                        bomb: rng.below(4) == 0,
+                        ..Input::NONE
+                    }
+                }
+                // Killed by anybody, himself too; or a bot is.
+                31..=33 => {
+                    let g = &mut l.pilots[i].game;
+                    let (me, n) = (g.me as usize, g.world.players.len() as u32);
+                    let by = rng.below(n) as usize;
+                    let can = g.world.players[me].in_game && !g.world.players[me].is_dead();
+                    if can && !g.world.players[by].left {
+                        g.world.outside(|w| w.kill(me, by as u16));
+                    }
+                }
+                34..=36 => {
+                    let w = &mut l.host.0.borrow_mut().game.world;
+                    let n = w.players.len() as u32;
+                    let (a, b) = (rng.below(n) as usize, rng.below(n) as u16);
+                    let bot = w.players[a].remote.is_none() && w.players[a].in_game;
+                    if bot && !w.players[a].left && !w.players[b as usize].left {
+                        w.outside(|w| w.kill(a, b));
+                    }
+                }
+                37 => l.pilots[i]
+                    .game
+                    .change_ship(ShipKind::ALL[rng.below(8) as usize]),
+                38 => {
+                    let g = &mut l.pilots[i].game;
+                    let (me, f) = (g.me, rng.below(2) as u16);
+                    g.world.change_frequency(me, f);
+                }
+                39 => l.pilots[i].game.toggle_spectate(),
+                40 if rng.below(3) == 0 => {
+                    l.pilots[i].game.player_mut().set_score(Score::default())
+                }
+                // Out and in again.
+                41 if i > 0 => {
+                    let mut p = l.pilots.remove(i);
+                    let w = p.session.witness.as_ref().unwrap();
+                    assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
+                    let name = p.session.welcome.name.clone();
+                    p.session.leave();
+                    drop(p);
+                    l.run(20 + rng.below(100), &[]);
+                    l.join(&name, rng.below(9999));
+                }
+                42 => {
+                    // Flags go round, and somebody wins now and then.
+                    let w = &mut l.host.0.borrow_mut().game.world;
+                    let n = w.players.len() as u32;
+                    let (player, to) = (rng.below(n) as u16, rng.below(n) as u16);
+                    let count = 1 + rng.below(3) as u16;
+                    let e = match rng.below(5) {
+                        0 => Event::FlagTaken { player, flag: 0 },
+                        1 => Event::FlagsDropped { player, count },
+                        2 => Event::FlagsTransferred {
+                            from: player,
+                            to,
+                            count,
+                        },
+                        3 => Event::FlagGameWon {
+                            frequency: player % 2,
+                            points: 100,
+                        },
+                        _ => Event::FlagGameReset,
+                    };
+                    w.outside(|w| w.events.push(e));
+                }
+                43 if rng.below(4) == 0 => {
+                    l.book.reset();
+                }
+                44 => {
+                    let w = &mut l.host.0.borrow_mut().game.world;
+                    let i = rng.below(w.players.len() as u32) as usize;
+                    w.players[i].points += 7;
+                    w.players[i].kill_points += 3;
+                }
+                _ => {}
+            }
+        }
+        l.run(4000, &[]);
+        for p in &l.pilots {
+            let w = p.session.witness.as_ref().unwrap();
+            assert_eq!(w.memory.faults, [], "{zone}, seed {seed}");
+        }
+        let (w, memory) = whole(&mut l, 1);
+        let c = witness::check(&w, &memory);
+        assert!(c.good, "{zone}, seed {seed}: {:?}", c.lines);
+        let m = marks(&l);
+        assert!(
+            !m.is_empty() && !m.contains(&Mark::Altered) && !m.contains(&Mark::Nobody),
+            "{m:?}"
+        );
+    }
+
+    /// The host's game writes down something that never happened.
+    #[test]
+    fn a_false_page_isnt_signed() {
+        let mut l = Lan::new(8, 5, 4);
+        l.cheated = true;
+        let (a, b) = (l.join("Ann", 77), l.join("Bob", 5));
+        l.run(100, &[]);
+        l.host.1.set(3);
+        die(&mut l, a, b);
+        win(&mut l);
+        for i in [a, b] {
+            let f = l.faults(i);
+            assert_eq!(f.len(), 1, "{f:?}");
+            assert!(f[0].contains("kills of people"), "{f:?}");
+        }
+        // (The match's own table says the truth: they don't fit.)
+        assert_eq!(marks(&l), [Mark::Altered]);
     }
 
     /// `?stats` as ASSS answers it: about yourself, another, a bot; for each
@@ -1328,6 +1777,15 @@ mod tests {
         assert!(gone, "a dead ship isn't shown");
         assert!(l.pilots[b].game.player().in_game, "Bob is back");
         assert!(l.error(a, b) <= 2 && l.error(c, b) <= 2);
+        // (Not in the moment the doors change.)
+        let doors = |l: &Lan| l.host.0.borrow().game.world.map.doors_closed;
+        while l
+            .pilots
+            .iter()
+            .any(|p| p.game.world.map.doors_closed != doors(&l))
+        {
+            l.tick(&[]);
+        }
         l.agree();
     }
 
@@ -1567,7 +2025,7 @@ mod tests {
         l.run(5, &[]);
         assert_eq!(l.seen(b, a).points, 50);
         l.pilots[a].game.player_mut().set_score(Score::default());
-        l.run(5, &[]);
+        l.run(8, &[]);
         assert_eq!(l.seen(b, a).points, 0);
         l.agree();
     }

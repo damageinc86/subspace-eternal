@@ -3,9 +3,10 @@
 //! (Data Terminal > Pilot records) the zones this player hosted are read
 //! from their books.
 
+use crate::lan::witness::Checked;
 use crate::ui::{self, BitmapFont, TextColour};
 use macroquad::prelude::*;
-use server::records::{Entrant, Head, Match, Number, Pilot, Record, View};
+use server::records::{Entrant, Head, Mark, Match, Number, Pilot, Record, View};
 use sim::settings::ShipKind;
 
 const COLUMNS: usize = 90;
@@ -21,6 +22,8 @@ pub enum Page {
     Pilot(String),
     Matches,
     Match(u32),
+    /// What our own check of it all said.
+    Check,
 }
 
 /// What a click does.
@@ -32,6 +35,8 @@ pub enum Hit {
     /// This season (true) or all time.
     Season(bool),
     NextArena,
+    /// Check the whole record ourselves.
+    Check,
 }
 
 /// What the window needs from outside.
@@ -40,6 +45,7 @@ pub enum Ask {
     /// Hangar: the zone of this line was chosen.
     Zone(usize),
     Match(u32),
+    Check,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +82,10 @@ pub struct RecordsWindow {
     zones: Vec<String>,
     view: Option<View>,
     a_match: Option<Match>,
+    checked: Option<Checked>,
+    /// What our game found wrong with this record, now or earlier (seconds
+    /// since 1970, in words).
+    pub faults: Vec<(u64, String)>,
     /// Said instead when nothing comes.
     problem: Option<String>,
 }
@@ -92,6 +102,8 @@ impl Default for RecordsWindow {
             zones: Vec::new(),
             view: None,
             a_match: None,
+            checked: None,
+            faults: Vec::new(),
             problem: None,
         }
     }
@@ -265,20 +277,41 @@ fn pilot_lines(p: &Pilot, r: &Record<String>) -> Vec<Line> {
     out
 }
 
+/// How sure a match is: in a list, and in words.
+fn sure(m: Mark) -> (&'static str, &'static str) {
+    match m {
+        Mark::Everyone => ("all", "Confirmed by everyone who was there."),
+        Mark::Few => ("some", "Confirmed by some of those who were there."),
+        Mark::Nobody => (
+            "-",
+            "Unconfirmed: nobody but the host was there, or nobody's game signed it.",
+        ),
+        Mark::Altered => ("ALTERED", "ALTERED after it was written. It doesn't count."),
+    }
+}
+
+fn sure_colour(m: Mark) -> TextColour {
+    match m {
+        Mark::Altered => TextColour::Crimson,
+        _ => TextColour::Green,
+    }
+}
+
 fn match_row(h: &Head) -> String {
     format!(
-        "{:<17}{:<17}{:<12}{:<22}{:>7} {:>6}",
+        "{:<17}{:<17}{:<12}{:<22}{:>7} {:>6} {:>7}",
         date(h.start),
         cut(&h.arena_name, 16),
         cut(&h.kind, 11),
         cut(&h.result, 21),
         clock(h.seconds.into()),
-        h.people
+        h.people,
+        sure(h.mark).0
     )
 }
 
 const MATCHES_HEAD: &str =
-    "When             Arena            Match       Result                 Length People";
+    "When             Arena            Match       Result                 Length People  Signed";
 
 fn match_lines(m: &Match) -> Vec<Line> {
     let h = &m.head;
@@ -301,6 +334,17 @@ fn match_lines(m: &Match) -> Vec<Line> {
             colour: TextColour::Yellow,
             ..line(h.result.clone())
         });
+    }
+    out.push(Line {
+        colour: sure_colour(h.mark),
+        ..line(sure(h.mark).1.into())
+    });
+    for (what, did) in [("Signed by", true), ("Not signed by", false)] {
+        let who = m.signers.iter().filter(|s| s.1 == did);
+        let names: Vec<&str> = who.map(|s| &s.0[..]).collect();
+        if !names.is_empty() {
+            out.push(line(format!("{what}: {}", names.join(", "))));
+        }
     }
     let mut team = None;
     for e in &m.entrants {
@@ -440,6 +484,7 @@ impl RecordsWindow {
             Page::Zones => "Pilot records: the zones you hosted".into(),
             Page::Pilot(n) => format!("{zone}: {n}"),
             Page::Match(n) => format!("{zone}: match {n}"),
+            Page::Check => format!("{zone}: checked by your computer"),
             _ => format!("{zone}: records"),
         }
     }
@@ -456,7 +501,7 @@ impl RecordsWindow {
         }
         match &self.page {
             Page::Pilot(_) => add("Back", Hit::Go(Page::Pilots), false),
-            Page::Match(_) => add("Back", Hit::Go(Page::Matches), false),
+            Page::Match(_) | Page::Check => add("Back", Hit::Go(Page::Matches), false),
             _ if lists && self.hangar => add("Zones", Hit::Go(Page::Zones), false),
             _ => {}
         }
@@ -471,6 +516,9 @@ impl RecordsWindow {
                 let label = format!("Arena: {}", name.map_or("all", |n| n));
                 add(&label, Hit::NextArena, self.arena.is_some());
             }
+        }
+        if lists && self.view.is_some() {
+            add("Check", Hit::Check, self.checked.is_some());
         }
         add("Close", Hit::Close, false);
         out
@@ -518,9 +566,13 @@ impl RecordsWindow {
             Page::Matches => {
                 let here = |h: &&Head| self.arena.is_none_or(|a| a == h.arena);
                 let rows: Vec<Line> = (v.matches.iter().filter(here))
-                    .map(|h| Line {
-                        hit: Some(Hit::Go(Page::Match(h.number))),
-                        ..line(match_row(h))
+                    .map(|h| {
+                        let mark = self.mark(h);
+                        Line {
+                            hit: Some(Hit::Go(Page::Match(h.number))),
+                            colour: sure_colour(mark),
+                            text: match_row(&Head { mark, ..h.clone() }),
+                        }
                     })
                     .collect();
                 if rows.is_empty() {
@@ -528,11 +580,54 @@ impl RecordsWindow {
                 }
                 std::iter::once(heading(MATCHES_HEAD)).chain(rows).collect()
             }
+            Page::Check => self.check_lines(),
             Page::Match(_) => match &self.a_match {
-                Some(m) => match_lines(m),
+                Some(m) => {
+                    let mut m = m.clone();
+                    m.head.mark = self.mark(&m.head);
+                    match_lines(&m)
+                }
                 None => vec![line("Waiting for the match...".into())],
             },
         }
+    }
+
+    /// How sure a match is: by our own check, or else as the host says.
+    fn mark(&self, h: &Head) -> Mark {
+        let ours = self.checked.as_ref().and_then(|c| c.marks.get(&h.number));
+        ours.copied().unwrap_or(h.mark)
+    }
+
+    pub fn show_check(&mut self, c: Checked) {
+        self.checked = Some(c);
+    }
+
+    fn check_lines(&self) -> Vec<Line> {
+        let bad = |t: String| Line {
+            colour: TextColour::Crimson,
+            ..line(t)
+        };
+        let mut out = match &self.checked {
+            None => vec![line("Checking every entry and every signature...".into())],
+            Some(c) => {
+                let first = if c.good {
+                    heading("Everything is as it was written.")
+                } else {
+                    bad("Something isn't as it was written:".into())
+                };
+                let lines = c.lines.iter().flat_map(|l| ui::wrap_text(l, COLUMNS));
+                std::iter::once(first).chain(lines.map(line)).collect()
+            }
+        };
+        if !self.faults.is_empty() {
+            out.push(line(String::new()));
+            out.push(heading("What your game noticed while you played here:"));
+            for (when, what) in self.faults.iter().rev() {
+                let all = ui::wrap_text(&format!("{}  {what}", date(*when)), COLUMNS);
+                out.extend(all.into_iter().map(bad));
+            }
+        }
+        out
     }
 
     pub fn act(&mut self, hit: Hit) -> Option<Ask> {
@@ -555,6 +650,11 @@ impl RecordsWindow {
                 self.arena = None;
                 return Some(Ask::Zone(i));
             }
+            Hit::Check => {
+                self.page = Page::Check;
+                self.checked = None;
+                return Some(Ask::Check);
+            }
             Hit::Go(page) => {
                 self.page = page;
                 self.a_match = None;
@@ -568,7 +668,7 @@ impl RecordsWindow {
     pub fn back(&mut self) {
         let to = match self.page {
             Page::Pilot(_) => Some(Page::Pilots),
-            Page::Match(_) => Some(Page::Matches),
+            Page::Match(_) | Page::Check => Some(Page::Matches),
             Page::Pilots | Page::Matches if self.hangar => Some(Page::Zones),
             _ => None,
         };
@@ -795,7 +895,24 @@ mod tests {
         assert!(w.title().contains("Bob"));
         assert!(texts(&w).iter().any(|t| t.starts_with("People ")));
         w.back();
+        // Our own check counts more than what the host says.
         w.act(Hit::Go(Page::Matches));
+        assert!(texts(&w)[1].ends_with("  -"));
+        assert_eq!(w.act(Hit::Check), Some(Ask::Check));
+        assert!(texts(&w)[0].starts_with("Checking"));
+        w.faults = vec![(1_798_162_915, "kills of Ann".into())];
+        w.show_check(Checked {
+            good: false,
+            lines: vec!["Entry 3: it was changed.".into()],
+            marks: BTreeMap::from([(2, Mark::Altered)]),
+            ..Default::default()
+        });
+        let t = texts(&w).join("\n");
+        assert!(
+            t.contains("isn't as it was") && t.contains("Entry 3") && t.contains("kills of Ann")
+        );
+        w.back();
+        assert!(texts(&w)[1].ends_with("ALTERED"));
         let hit = w.lines()[1].hit.clone().unwrap();
         assert_eq!(w.act(hit), Some(Ask::Match(2)));
         assert_eq!(w.wants_match(), Some(2));
@@ -812,12 +929,17 @@ mod tests {
         let m = Match {
             head: view().matches[0].clone(),
             entrants: vec![ann, bot],
+            signers: vec![("Ann".into(), true), ("Bob".into(), false)],
         };
         w.show_match(9, None);
         w.show_match(2, Some(m));
         assert_eq!(w.wants_match(), None);
         let t = texts(&w);
         assert!(t.iter().any(|l| l == "Freq 0 won 5 - 3"));
+        assert!(t.iter().any(|l| l.starts_with("ALTERED")));
+        assert!(
+            t.iter().any(|l| l == "Signed by: Ann") && t.iter().any(|l| l == "Not signed by: Bob")
+        );
         assert!(t.iter().any(|l| l.starts_with("Anvil (b)")));
         w.back();
         assert_eq!(w.page, Page::Matches);
@@ -849,7 +971,12 @@ mod tests {
         for l in [PILOTS_HEAD, MATCHES_HEAD] {
             assert!(l.len() <= COLUMNS, "{} letters", l.len());
         }
-        for page in [Page::Pilots, Page::Matches, Page::Pilot(format!("{long}0"))] {
+        for page in [
+            Page::Pilots,
+            Page::Matches,
+            Page::Pilot(format!("{long}0")),
+            Page::Check,
+        ] {
             w.act(Hit::Go(page));
             for l in w.lines() {
                 assert!(l.text.len() <= COLUMNS, "{}: {}", l.text.len(), l.text);

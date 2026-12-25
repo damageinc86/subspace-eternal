@@ -58,7 +58,8 @@ pub struct Recorder {
     /// Who left while a game was on: his part of it.
     away: BTreeMap<Id, Stats>,
     open: Option<Open>,
-    over: Vec<Match>,
+    /// What was done up to where matches ended or began.
+    cuts: Vec<News>,
     version: String,
     tick: u32,
     /// A game ended in this tick.
@@ -192,14 +193,25 @@ impl Recorder {
         self.close("not finished");
     }
 
-    pub fn take(&mut self) -> News {
-        News {
-            people: std::mem::take(&mut self.people)
-                .into_iter()
+    /// Unless `all`, only when a match began or ended.
+    pub fn take(&mut self, all: bool) -> Vec<News> {
+        if !all && self.cuts.is_empty() {
+            return Vec::new();
+        }
+        self.cut(None, None);
+        std::mem::take(&mut self.cuts)
+    }
+
+    /// What was done until now goes before what comes.
+    fn cut(&mut self, end: Option<Option<Match>>, begin: Option<(String, u64)>) {
+        let people = std::mem::take(&mut self.people);
+        self.cuts.push(News {
+            people: (people.into_iter())
                 .map(|(key, (name, r))| (key, name, r))
                 .collect(),
-            matches: std::mem::take(&mut self.over),
-        }
+            end,
+            begin,
+        });
     }
 
     fn get(&self, id: u16) -> Option<&Who> {
@@ -446,9 +458,11 @@ impl Recorder {
 
     fn begin(&mut self, kind: &'static str) {
         if self.open.is_none() {
+            let start = unix_time();
+            self.cut(None, Some((kind.into(), start)));
             self.open = Some(Open {
                 kind,
-                start: unix_time(),
+                start,
                 ticks: 0,
                 lines: Vec::new(),
             });
@@ -469,11 +483,11 @@ impl Recorder {
         };
         let brief = result == "not finished" && o.ticks < SHORT && !entrants.iter().any(kills);
         if people == 0 || brief {
-            return;
+            return self.cut(Some(None), None);
         }
         entrants.sort_by_key(|e| (e.team, e.bot, std::cmp::Reverse(kills_of(e))));
         let visit = o.kind == "Visit";
-        self.over.push(Match {
+        let over = Match {
             head: Head {
                 start: o.start,
                 seconds: o.ticks / 100,
@@ -484,7 +498,9 @@ impl Recorder {
                 ..Default::default()
             },
             entrants,
-        });
+            ..Default::default()
+        };
+        self.cut(Some(Some(over)), None);
     }
 
     /// After each tick of the arena; `outs`: what its mode said in it.
@@ -493,13 +509,9 @@ impl Recorder {
         for p in &game.world.players {
             let i = p.id;
             let has = self.get(i).map(|w| w.bot);
-            match (p.left, p.remote.is_some(), has) {
-                (false, false, None) => {
-                    let w = self.new_who(&game.player_name(i), true);
-                    self.put(i, Some(w));
-                }
-                (true, _, Some(true)) => self.put(i, None),
-                _ => {}
+            if !p.left && p.remote.is_none() && has.is_none() {
+                let w = self.new_who(&game.player_name(i), true);
+                self.put(i, Some(w));
             }
         }
         for o in outs.iter().filter(|o| **o == Out::RoundStarted) {
@@ -524,6 +536,12 @@ impl Recorder {
             let flag = |s: (i64, i64)| s.0.saturating_sub(s.1);
             self.add(p.id, Number::KillPoints, more(now.1, was.1));
             self.add(p.id, Number::FlagPoints, more(flag(now), flag(was)));
+        }
+        // (Only now: a bot that was killed and taken out was still a bot.)
+        for p in game.world.players.iter().filter(|p| p.left) {
+            if self.get(p.id).is_some_and(|w| w.bot) {
+                self.put(p.id, None);
+            }
         }
         if std::mem::take(&mut self.ended) {
             self.game_over();

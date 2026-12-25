@@ -93,12 +93,16 @@ impl House {
     }
 }
 
-/// For the zone's record book.
+/// For the zone's record book: what people did, up to where a match ended
+/// or began.
 #[derive(Clone, Debug, Default)]
 pub struct News {
     /// Whose, his name, what he did.
     pub people: Vec<(Id, String, Record<Id>)>,
-    pub matches: Vec<Match>,
+    /// Then the match was over (`None`: it isn't kept).
+    pub end: Option<Option<Match>>,
+    /// Or then one began: its kind, and when (seconds since 1970).
+    pub begin: Option<(String, u64)>,
 }
 
 /// Who a message is for.
@@ -150,9 +154,10 @@ pub trait Arena {
         Stats::default()
     }
 
-    /// What people did since the last call, and matches that are over.
-    fn take_news(&mut self) -> News {
-        News::default()
+    /// What people did since the last call, in order; the last is what goes
+    /// on. Unless `all`, only when a match began or ended since.
+    fn take_news(&mut self, _all: bool) -> Vec<News> {
+        Vec::new()
     }
 
     /// The beacon ends: so does what is being played.

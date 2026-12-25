@@ -377,6 +377,16 @@ impl Host {
         }
     }
 
+    /// After a reset, at once: what is gained in the next moment is counted
+    /// from nothing.
+    fn tell_no_score(&mut self, id: u16) {
+        let had = self.scores.get_mut(id as usize).map(std::mem::take);
+        if had.is_some_and(|s| s != Score::default()) {
+            let score = wire::score(&Score::default());
+            self.all(ToClient::Score { id, score });
+        }
+    }
+
     /// Base Duel: the match when it changes, its stats when a round ends
     /// and every second of one.
     fn tell_duel(&mut self) {
@@ -537,8 +547,8 @@ impl Arena for Host {
         self.recorder.known(id, key);
     }
 
-    fn take_news(&mut self) -> server::arena::News {
-        self.recorder.take()
+    fn take_news(&mut self, all: bool) -> Vec<server::arena::News> {
+        self.recorder.take(all)
     }
 
     fn end(&mut self) {
@@ -550,6 +560,9 @@ impl Arena for Host {
             p.set_score(Score::default());
         }
         self.recorder.reset();
+        for id in 0..self.scores.len() {
+            self.tell_no_score(id as u16);
+        }
     }
 
     fn bot_name(&self, id: u16) -> Option<String> {
@@ -763,6 +776,7 @@ impl Arena for Host {
             ToServer::ScoreReset => {
                 w.players[id as usize].set_score(Score::default());
                 self.recorder.reset_own(id);
+                self.tell_no_score(id);
             }
             ToServer::Chat { kind, to, text } => {
                 // The mode's own commands first (Base Duel's `.startbd`).
@@ -775,6 +789,11 @@ impl Arena for Host {
             | ToServer::Ask { .. }
             | ToServer::Records(_)
             | ToServer::Stats { .. }
+            | ToServer::Signer { .. }
+            | ToServer::Signed { .. }
+            | ToServer::Differs { .. }
+            | ToServer::Remembers(_)
+            | ToServer::Whole
             | ToServer::SyncAsk(_) => {}
         }
         true

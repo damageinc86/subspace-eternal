@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -14,6 +14,8 @@ pub const MOST: usize = 2000;
 
 /// Longest path of a zone's file, below the game folder, in bytes.
 pub const MAX_PATH: usize = 240;
+/// Longest list of those present, in bytes.
+const MOST_PERSONS: usize = 40 * 1024;
 /// Bytes of a file in one message.
 pub const PIECE: usize = 32 * 1024;
 /// Files listed in one message.
@@ -354,6 +356,25 @@ pub enum ToServer {
         order: u32,
         bots: Bots,
     },
+    /// What I sign this arena's record with, and the proof that it's mine.
+    Signer {
+        key: crate::player::Id,
+        proof: crate::player::Proof,
+    },
+    /// My game saw what entry `page` of the record says.
+    Signed {
+        page: u32,
+        sig: crate::player::Proof,
+    },
+    /// My game didn't, and why (for the host's session log).
+    Differs {
+        page: u32,
+        why: String,
+    },
+    /// I know the record up to this entry: show me that it goes on from it.
+    Remembers(u32),
+    /// The whole record of this arena, to check it.
+    Whole,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -480,6 +501,29 @@ pub enum ToClient {
         /// Why his wish can't be met right now.
         note: String,
     },
+    /// This arena's record (`server::chain`): its id, how many entries it
+    /// has, the fingerprint of the last, and the lines of those present.
+    Book {
+        id: [u8; 32],
+        entries: u32,
+        head: [u8; 32],
+        persons: String,
+    },
+    /// Part of a new entry of the record; `last`: the end of it.
+    Entry {
+        last: bool,
+        data: Vec<u8>,
+    },
+    /// The fingerprints of the entries after the one remembered.
+    Since {
+        last: bool,
+        all: Vec<[u8; 32]>,
+    },
+    /// Part of the arena's records and its whole chain.
+    Whole {
+        last: bool,
+        data: Vec<u8>,
+    },
 }
 
 struct W(Vec<u8>);
@@ -490,6 +534,10 @@ impl W {
     }
     fn u8(mut self, v: u8) -> Self {
         self.0.push(v);
+        self
+    }
+    fn raw(mut self, v: &[u8]) -> Self {
+        self.0.extend(v);
         self
     }
     fn u16(mut self, v: u16) -> Self {
@@ -941,6 +989,11 @@ impl ToServer {
             ToServer::Hurt(h) => {
                 W::new(14).list(h, |w, h| w.u16(h.by).u8(h.weapon).u16(h.hits).u32(h.amount))
             }
+            ToServer::Signer { key, proof } => W::new(18).raw(key).raw(proof),
+            ToServer::Signed { page, sig } => W::new(19).u32(*page).raw(sig),
+            ToServer::Differs { page, why } => W::new(20).u32(*page).text(cut(why, MAX_TEXT)),
+            ToServer::Remembers(n) => W::new(21).u32(*n),
+            ToServer::Whole => W::new(22),
             ToServer::Stats { of, period } => W::new(17).maybe(*of).u8(*period),
             ToServer::Records(n) => {
                 let w = W::new(16).u8(u8::from(n.is_some()));
@@ -1016,6 +1069,20 @@ impl ToServer {
                 })
             })?),
             16 => ToServer::Records(if r.flag()? { Some(r.u32()?) } else { None }),
+            18 => ToServer::Signer {
+                key: r.take()?,
+                proof: r.take()?,
+            },
+            19 => ToServer::Signed {
+                page: r.u32()?,
+                sig: r.take()?,
+            },
+            20 => ToServer::Differs {
+                page: r.u32()?,
+                why: r.text(MAX_TEXT)?,
+            },
+            21 => ToServer::Remembers(r.u32()?),
+            22 => ToServer::Whole,
             17 => ToServer::Stats {
                 of: r.maybe()?,
                 period: r.u8()?,
@@ -1054,6 +1121,17 @@ impl ToClient {
                 w
             }),
             ToClient::Piece { file, at, data } => W::new(26).u16(*file).u32(*at).bytes(data),
+            ToClient::Book {
+                id,
+                entries,
+                head,
+                persons,
+            } => W::new(29).raw(id).u32(*entries).raw(head).text(persons),
+            ToClient::Entry { last, data } => W::new(30).u8(u8::from(*last)).bytes(data),
+            ToClient::Since { last, all } => {
+                W::new(31).u8(u8::from(*last)).list(all, |w, h| w.raw(h))
+            }
+            ToClient::Whole { last, data } => W::new(32).u8(u8::from(*last)).bytes(data),
             ToClient::Records { of, last, data } => {
                 let w = W::new(28).u8(u8::from(of.is_some()));
                 let w = of.iter().fold(w, |w, n| w.u32(*n));
@@ -1174,6 +1252,24 @@ impl ToClient {
             26 => ToClient::Piece {
                 file: r.u16()?,
                 at: r.u32()?,
+                data: r.bytes(PIECE)?,
+            },
+            29 => ToClient::Book {
+                id: r.take()?,
+                entries: r.u32()?,
+                head: r.take()?,
+                persons: r.text(MOST_PERSONS)?,
+            },
+            30 => ToClient::Entry {
+                last: r.flag()?,
+                data: r.bytes(PIECE)?,
+            },
+            31 => ToClient::Since {
+                last: r.flag()?,
+                all: r.list(|r| r.take())?,
+            },
+            32 => ToClient::Whole {
+                last: r.flag()?,
                 data: r.bytes(PIECE)?,
             },
             28 => ToClient::Records {
@@ -1420,6 +1516,20 @@ mod tests {
                 amount: 700,
             }]),
             ToServer::Records(None),
+            ToServer::Signer {
+                key: [3; 32],
+                proof: [4; 64],
+            },
+            ToServer::Signed {
+                page: 7,
+                sig: [5; 64],
+            },
+            ToServer::Differs {
+                page: 7,
+                why: "kills of Ann".into(),
+            },
+            ToServer::Remembers(70_000),
+            ToServer::Whole,
             ToServer::Stats {
                 of: Some(3),
                 period: 2,
@@ -1495,6 +1605,24 @@ mod tests {
                 data: vec![1, 2, 3],
             },
             ToClient::Arenas(vec![4, 0]),
+            ToClient::Book {
+                id: [1; 32],
+                entries: 9,
+                head: [2; 32],
+                persons: "person\t0".into(),
+            },
+            ToClient::Entry {
+                last: true,
+                data: vec![1, 2],
+            },
+            ToClient::Since {
+                last: false,
+                all: vec![[7; 32], [8; 32]],
+            },
+            ToClient::Whole {
+                last: true,
+                data: vec![3],
+            },
             ToClient::Records {
                 of: Some(3),
                 last: true,

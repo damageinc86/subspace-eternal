@@ -644,6 +644,8 @@ async fn main() {
     let mut record_books: Vec<(std::path::PathBuf, String)> = Vec::new();
     let mut record_book: Option<std::path::PathBuf> = None;
     let mut records_asked = 0.0;
+    // A whole record being checked.
+    let mut record_check: Option<std::thread::JoinHandle<lan::witness::Checked>> = None;
     // Base Duel's "Stats for last round" (SSR_STATS_OPEN=1 opens it,
     // =match on the This match tab; screenshots).
     let stats_open = std::env::var("SSR_STATS_OPEN").ok();
@@ -891,12 +893,28 @@ async fn main() {
                     record_book = record_books.get(i).map(|b| b.0.clone());
                     records.show(record_book.as_ref().and_then(|p| lan.records(p)));
                 }
+                Some(records_window::Ask::Check) => {
+                    record_check = record_book.as_ref().map(|p| lan.check_book(p));
+                }
                 Some(records_window::Ask::Match(n)) => {
                     let m = record_book.as_ref().and_then(|p| lan.record_match(p, n));
                     records.show_match(n, m);
                 }
                 None => {}
             }
+        }
+        if record_check.as_ref().is_some_and(|c| c.is_finished()) {
+            if let Some(Ok(c)) = record_check.take().map(|c| c.join()) {
+                freeze_log::event(format_args!(
+                    "record checked: {}: {}",
+                    if c.good { "good" } else { "ERROR not good" },
+                    c.lines.join(" ")
+                ));
+                records.show_check(c);
+            }
+        }
+        if let Some(c) = lan.check_record() {
+            records.show_check(c);
         }
         // In a beacon the host's computer tells them, anew now and then.
         if records.open && !records.hangar {
@@ -908,6 +926,9 @@ async fn main() {
                     } else if get_time() - records_asked > 5.0 || records.waits() {
                         records_asked = get_time();
                         s.ask_records(None, now);
+                    }
+                    if let Some(w) = &s.witness {
+                        records.faults.clone_from(&w.memory.faults);
                     }
                     for (of, text) in std::mem::take(&mut s.records) {
                         match of {
@@ -1118,7 +1139,14 @@ async fn main() {
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             if is_mouse_button_pressed(MouseButton::Left) {
-                let used = game.lan && records.click(view::ui_w(), view::ui_mouse()).0
+                let (used, ask) = match game.lan {
+                    true => records.click(view::ui_w(), view::ui_mouse()),
+                    false => (false, None),
+                };
+                if let (Some(records_window::Ask::Check), Some(s)) = (ask, &mut lan.session) {
+                    s.ask_whole();
+                }
+                let used = used
                     || (game.mode.stats()).is_some_and(|r| stats_window.click(view::ui_mouse(), r));
                 if !used {
                     details.click(view::ui_mouse());

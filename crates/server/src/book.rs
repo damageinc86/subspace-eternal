@@ -3,18 +3,22 @@
 //! resets the zone's scores. As ASSS's `persist` keeps the "reset"
 //! interval, for each arena.
 
+use crate::chain::{label, Block, Carry, Chain, End, Hash, Page, PersonLine};
 use crate::records::{
-    hex, id, plain, read_matches, read_record, write_record, Match, Number, Pilot, Record, Stats,
-    View, MOST_MATCHES, MOST_PILOTS,
+    hex, id, plain, read_matches, read_record, Head, Match, Number, Pilot, Record, Stats, View,
+    MOST_MATCHES, MOST_PILOTS,
 };
 use net::msg::Score;
-use net::player::Id;
-use std::collections::BTreeMap;
+use net::player::{Id, Proof};
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const FIRST_LINE: &str = "subspace-eternal scores 3";
+const FIRST_LINE: &str = "subspace-eternal scores 4";
+/// Version 3 and before held the totals themselves; now they are added up
+/// from the arenas' chains.
+const FIRST_LINE_3: &str = "subspace-eternal scores 3";
 /// Version 2 had no points in the records, and no `reset`.
 const FIRST_LINE_2: &str = "subspace-eternal scores 2";
 /// Version 1 had the scoreboard only.
@@ -58,9 +62,97 @@ struct Inner {
 pub struct Book {
     path: PathBuf,
     inner: Mutex<(Inner, bool)>,
-    /// The newest matches, and those not in the file yet.
-    matches: Mutex<(Vec<Match>, Vec<Match>)>,
+    /// Matches from before there were chains.
+    old: Vec<Match>,
+    /// By arena. (Taken before `inner` where both are needed.)
+    chains: Mutex<Vec<Option<Shelf>>>,
+    /// What was wrong when it was opened, for the session log.
+    pub flaws: Vec<String>,
     _lock: File,
+}
+
+/// An arena's chain and its file.
+#[derive(Debug)]
+struct Shelf {
+    chain: Chain,
+    path: PathBuf,
+    /// Entries as they are told to players, the newest last.
+    recent: VecDeque<String>,
+    /// Entries that aren't in the file yet.
+    unsaved: String,
+}
+
+/// Entries kept in memory for those present.
+const RECENT: usize = 200;
+
+/// What goes into a page ([`crate::chain::Page`]), with people's own keys.
+#[derive(Clone, Debug, Default)]
+pub struct PageIn {
+    pub season: u32,
+    pub seconds: u32,
+    pub more: bool,
+    pub here: Vec<(Id, bool)>,
+    pub others: u32,
+    pub did: BTreeMap<Id, Record<Id>>,
+    /// `Some(None)`: it isn't kept.
+    pub end: Option<Option<Match>>,
+    pub begin: Option<(String, u64)>,
+}
+
+impl Shelf {
+    fn begin(path: PathBuf, first: &Block) -> Result<Shelf, String> {
+        let chain = Chain::new(net::player::random()?);
+        let mut s = Shelf {
+            unsaved: chain.first_line(),
+            chain,
+            path,
+            recent: VecDeque::new(),
+        };
+        s.add(first);
+        Ok(s)
+    }
+
+    /// One more entry, written down at once: a player who was told of it
+    /// must find it again next time.
+    fn add(&mut self, b: &Block) {
+        let text = self.chain.add(b);
+        self.unsaved += &text;
+        self.recent.push_back(text);
+        if self.recent.len() > RECENT {
+            self.recent.pop_front();
+        }
+        // (If it fails, the next save tries again and tells.)
+        let _ = self.save();
+    }
+
+    fn save(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        if self.unsaved.is_empty() {
+            return Ok(());
+        }
+        let mut f = File::options().create(true).append(true).open(&self.path)?;
+        let before = f.metadata()?.len();
+        f.write_all(self.unsaved.as_bytes()).inspect_err(|_| {
+            // Half an entry would spoil the ones after it.
+            let _ = f.set_len(before);
+        })?;
+        self.unsaved.clear();
+        Ok(())
+    }
+}
+
+/// The file of an arena's chain.
+fn chain_path(book: &Path, place: usize) -> PathBuf {
+    book.with_extension(format!("{place}.chain"))
+}
+
+fn read_chain(path: &Path, every: bool) -> Option<(Chain, usize, usize)> {
+    let b = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&b);
+    let (c, whole) = Chain::read(&text, every)?;
+    // (With junk in it the lengths don't compare: nothing is cut off then.)
+    let sound = matches!(text, std::borrow::Cow::Borrowed(_));
+    Some((c, if sound { whole } else { b.len() }, b.len()))
 }
 
 /// What a list of books shows.
@@ -82,25 +174,18 @@ impl Inner {
     fn write(&self) -> String {
         let mut t = format!("{FIRST_LINE}\nzone\t{}\n", plain(&self.zone));
         t += &format!("season\t{}\nmatches\t{}\n", self.season, self.matches);
+        // (For lists of zones, without adding up the chains.)
+        let some = |f: fn(&&Person) -> bool| self.people.values().filter(f).count();
+        t += &format!(
+            "count\t{}\t{}\n",
+            some(|p| !p.scores.is_empty()),
+            some(|p| !p.all.is_empty())
+        );
         for a in &self.arenas {
             t += &format!("arena\t{}\t{}\n", plain(&a.number), plain(&a.name));
         }
         for (key, p) in &self.people {
             t += &format!("player\t{}\t{}\t{}\n", hex(key), p.seen, plain(&p.name));
-            for (arena, s) in &p.scores {
-                t += &format!(
-                    "score\t{arena}\t{}\t{}\t{}\t{}\n",
-                    s.points, s.kill_points, s.wins, s.losses
-                );
-            }
-            for (of, all) in [("season", &p.season), ("all", &p.all)] {
-                for (arena, r) in all {
-                    t += &write_record(r, *arena, of, |k| hex(k));
-                }
-            }
-            for (arena, s) in &p.reset {
-                t += &format!("reset\t{arena}\t{}\n", s.write());
-            }
         }
         // Shows that it is whole.
         t + "end\n"
@@ -110,7 +195,7 @@ impl Inner {
     fn read(text: &str) -> Option<Inner> {
         let mut lines = text.lines();
         let first = lines.next()?;
-        if ![FIRST_LINE, FIRST_LINE_2, FIRST_LINE_1].contains(&first) {
+        if ![FIRST_LINE, FIRST_LINE_3, FIRST_LINE_2, FIRST_LINE_1].contains(&first) {
             return None;
         }
         let mut b = Inner::default();
@@ -118,6 +203,7 @@ impl Inner {
         for l in lines {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
+                ["count", ..] => {}
                 ["zone", name] => b.zone = name.to_owned(),
                 ["season", n] => b.season = n.parse().ok()?,
                 ["matches", n] => b.matches = n.parse().ok()?,
@@ -163,7 +249,7 @@ impl Inner {
                     b.people.get_mut(&last?)?.scores.insert(arena, s);
                 }
                 ["end"] => {
-                    if first != FIRST_LINE {
+                    if [FIRST_LINE_2, FIRST_LINE_1].contains(&first) {
                         b.people.values_mut().for_each(Person::catch_up);
                     }
                     return Some(b);
@@ -212,7 +298,73 @@ fn load_matches(path: &Path, most: usize) -> Vec<Match> {
 }
 
 impl Inner {
-    fn view(&self, matches: &[Match]) -> View {
+    /// What the arena's chain adds up to is what counts, whatever else the
+    /// book says.
+    fn take(&mut self, place: usize, c: &Chain) {
+        for p in self.people.values_mut() {
+            p.scores.remove(&place);
+            p.season.remove(&place);
+            p.all.remove(&place);
+            p.reset.remove(&place);
+        }
+        let known: BTreeMap<Id, Id> = (self.people.keys())
+            .map(|k| (label(&c.id, k), *k))
+            .collect();
+        // One the book has lost goes by his label until he comes again.
+        let ids: Vec<Id> = (c.souls.iter())
+            .map(|s| known.get(&s.label).copied().unwrap_or(s.label))
+            .collect();
+        let real = |r: &Record<u32>| Record {
+            stats: r.stats.clone(),
+            beaten: (r.beaten.iter())
+                .filter_map(|(n, k)| Some((*ids.get(*n as usize)?, *k)))
+                .collect(),
+        };
+        for (s, who) in c.souls.iter().zip(&ids) {
+            let p = self.people.entry(*who).or_default();
+            if p.name.is_empty() || s.seen > p.seen {
+                p.name.clone_from(&s.name);
+            }
+            p.seen = p.seen.max(s.seen);
+            for (from, to) in [(&s.season, &mut p.season), (&s.all, &mut p.all)] {
+                if !from.is_empty() {
+                    to.insert(place, real(from));
+                }
+            }
+            if !s.reset.is_empty() {
+                p.reset.insert(place, s.reset.clone());
+            }
+            if let Some(score) = s.score.filter(|s| *s != Score::default()) {
+                p.scores.insert(place, score);
+            }
+        }
+        self.season = self.season.max(c.season);
+        let last = c.matches.last().map_or(0, |m| m.game.head.number);
+        self.matches = self.matches.max(last);
+    }
+
+    /// Somebody the book had lost is there again.
+    fn found(&mut self, lost: &Id, who: &Id) {
+        let Some(old) = self.people.remove(lost) else {
+            return;
+        };
+        for p in self.people.values_mut() {
+            for r in p.season.values_mut().chain(p.all.values_mut()) {
+                if let Some(n) = r.beaten.remove(lost) {
+                    r.beaten.insert(*who, n);
+                }
+            }
+        }
+        let p = self.people.entry(*who).or_default();
+        p.seen = p.seen.max(old.seen);
+        // (Each arena has a label of its own: nothing is there twice.)
+        p.scores.extend(old.scores);
+        p.season.extend(old.season);
+        p.all.extend(old.all);
+        p.reset.extend(old.reset);
+    }
+
+    fn view(&self, matches: &[Head]) -> View {
         let name = |k: &Id| (self.people.get(k)).map_or("somebody".into(), |p| p.name.clone());
         let named = |all: &BTreeMap<usize, Record<Id>>| {
             (all.iter())
@@ -231,7 +383,7 @@ impl Inner {
         let mut people: Vec<&Person> = (self.people.values())
             .filter(|p| !p.all.is_empty())
             .collect();
-        people.sort_by_key(|p| std::cmp::Reverse(p.seen));
+        people.sort_by_key(|p| (std::cmp::Reverse(p.seen), &p.name));
         View {
             zone: self.zone.clone(),
             season: self.season,
@@ -244,26 +396,100 @@ impl Inner {
                     all: named(&p.all),
                 })
                 .collect(),
-            matches: matches.iter().rev().map(|m| m.head.clone()).collect(),
+            matches: matches.iter().rev().cloned().collect(),
         }
     }
 }
 
 /// What the book in `path` shows, without opening it.
 pub fn view(path: &Path) -> Option<View> {
-    let b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
-    Some(b.view(&load_matches(path, MOST_MATCHES)))
+    let (b, chains) = look(path)?;
+    let old = load_matches(path, MOST_MATCHES);
+    Some(b.view(&heads(&old, chains.iter().flatten())))
+}
+
+/// The book in `path` and its chains, without opening it.
+fn look(path: &Path) -> Option<(Inner, Vec<Option<Chain>>)> {
+    let mut b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
+    let chains: Vec<Option<Chain>> = (0..b.arenas.len())
+        .map(|i| read_chain(&chain_path(path, i), false).map(|c| c.0))
+        .collect();
+    for (i, c) in chains.iter().enumerate() {
+        if let Some(c) = c {
+            b.take(i, c);
+        }
+    }
+    Some((b, chains))
+}
+
+/// All matches, the oldest first, and how sure they are.
+fn heads<'a>(old: &[Match], chains: impl Iterator<Item = &'a Chain>) -> Vec<Head> {
+    let mut all: Vec<Head> = old.iter().map(|m| m.head.clone()).collect();
+    for c in chains {
+        all.extend(c.matches.iter().map(|m| Head {
+            mark: c.mark(m),
+            ..m.game.head.clone()
+        }));
+    }
+    all.sort_by_key(|h| h.number);
+    all.drain(..all.len().saturating_sub(MOST_MATCHES));
+    all
+}
+
+/// Match `number` as it is shown.
+fn shown(c: &Chain, number: u32) -> Option<Match> {
+    let m = c.a_match(number)?;
+    let mut out = m.game.clone();
+    out.head.mark = c.mark(m);
+    let (did, not) = c.signers(m);
+    let all = did.iter().map(|n| (n, true));
+    out.signers = (all.chain(not.iter().map(|n| (n, false))))
+        .map(|(n, did)| ((*n).to_owned(), did))
+        .collect();
+    Some(out)
+}
+
+/// Every arena's chain of the book in `path`, each with its arena's name,
+/// checked signature for signature.
+pub fn check(path: &Path) -> Vec<(String, Option<Chain>)> {
+    let b = std::fs::read_to_string(path).ok();
+    let names = b.and_then(|t| Inner::read(&t)).unwrap_or_default().arenas;
+    (names.into_iter().enumerate())
+        .map(|(i, a)| (a.name, read_chain(&chain_path(path, i), true).map(|c| c.0)))
+        .collect()
 }
 
 /// One of its matches.
 pub fn a_match(path: &Path, number: u32) -> Option<Match> {
+    let found = look(path)?
+        .1
+        .iter()
+        .flatten()
+        .find_map(|c| shown(c, number));
+    if found.is_some() {
+        return found;
+    }
     let all = load_matches(path, usize::MAX);
     all.into_iter().rev().find(|m| m.head.number == number)
 }
 
 /// The book in `path`, without opening it.
 pub fn about(path: &Path) -> Option<About> {
-    let b = Inner::read(&std::fs::read_to_string(path).ok()?)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = |what: &str| {
+        let l = text.lines().take(10).find_map(|l| l.strip_prefix(what))?;
+        l.strip_prefix('\t')
+    };
+    if let (Some(zone), Some((a, b))) =
+        (line("zone"), line("count").and_then(|l| l.split_once('\t')))
+    {
+        return Some(About {
+            zone: zone.to_owned(),
+            players: a.parse().ok()?,
+            pilots: b.parse().ok()?,
+        });
+    }
+    let (b, _) = look(path)?;
     let with_score = b.people.values().filter(|p| !p.scores.is_empty()).count();
     let pilots = b.people.values().filter(|p| !p.all.is_empty()).count();
     Some(About {
@@ -284,7 +510,7 @@ impl Book {
         if lock.try_lock().is_err() {
             return Err("another copy of the game has this zone's scores open".into());
         }
-        let mut note = None;
+        let mut lost = false;
         let mut inner = match std::fs::read(path) {
             Ok(b) => match Inner::read(&String::from_utf8_lossy(&b)) {
                 Some(b) => b,
@@ -292,11 +518,7 @@ impl Book {
                     // Kept: somebody may want to look at it.
                     let aside = path.with_extension(format!("damaged-{}", now()));
                     std::fs::rename(path, aside).map_err(fail)?;
-                    note = Some(
-                        "The file with this zone's scores was damaged. It was put aside, and \
-                         everybody starts at nothing."
-                            .to_owned(),
-                    );
+                    lost = true;
                     Inner::default()
                 }
             },
@@ -304,16 +526,97 @@ impl Book {
             Err(e) => return Err(fail(e)),
         };
         inner.zone = zone.to_owned();
-        // (The matches are written first: after a crash the count is behind.)
-        let last = load_matches(path, 1).last().map_or(0, |m| m.head.number);
+        let (mut chains, mut flaws, mut altered) = (Vec::new(), Vec::new(), false);
+        // (More chains than arenas: the book itself was lost.)
+        while chains.len() < inner.arenas.len() || chain_path(path, chains.len()).exists() {
+            let (i, at) = (chains.len(), chain_path(path, chains.len()));
+            let found = read_chain(&at, false);
+            if found.is_none() && at.exists() {
+                let aside = at.with_extension(format!("damaged-{}", now()));
+                std::fs::rename(&at, aside).map_err(fail)?;
+                flaws.push(format!("arena {i}: its record can't be read"));
+                altered = true;
+            }
+            if i == inner.arenas.len() {
+                let (number, name) =
+                    (found.as_ref()).map_or_else(Default::default, |c| c.0.arena.clone());
+                inner.arenas.push(Arena { number, name });
+            }
+            let Some((chain, whole, all)) = found else {
+                chains.push(None);
+                continue;
+            };
+            if whole < all {
+                let f = File::options().write(true).open(&at).map_err(fail)?;
+                f.set_len(whole as u64).map_err(fail)?;
+            }
+            altered |= !chain.flaws.is_empty();
+            let name = &inner.arenas[i].name;
+            flaws.extend(chain.flaws.iter().map(|f| format!("{name}: {f}")));
+            inner.take(i, &chain);
+            chains.push(Some(Shelf {
+                chain,
+                path: at,
+                recent: VecDeque::new(),
+                unsaved: String::new(),
+            }));
+        }
+        // A match that was on when the computer went off ends here.
+        for (i, s) in chains.iter_mut().enumerate() {
+            let Some(s) = s.as_mut().filter(|s| s.chain.is_open()) else {
+                continue;
+            };
+            let end = match s.chain.broken_off("") {
+                Some(mut m) => {
+                    inner.matches += 1;
+                    m.head.number = inner.matches;
+                    m.head.season = inner.season;
+                    m.head.arena = i;
+                    m.head.arena_name.clone_from(&inner.arenas[i].name);
+                    End::Match(m)
+                }
+                None => End::Dropped,
+            };
+            s.add(&Block {
+                page: Some(Page {
+                    time: now(),
+                    season: inner.season,
+                    end: Some(end),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+        let old = load_matches(path, MOST_MATCHES);
+        let last = old.last().map_or(0, |m| m.head.number);
         inner.matches = inner.matches.max(last);
+        let note = if altered {
+            Some(
+                "Somebody or something changed this zone's records outside the game. What was \
+                 changed is marked as altered and doesn't count any more.",
+            )
+        } else if lost && inner.people.is_empty() {
+            Some(
+                "The file with this zone's scores was damaged. It was put aside, and everybody \
+                 starts at nothing.",
+            )
+        } else {
+            None
+        };
         let book = Book {
             path: path.to_owned(),
-            matches: Mutex::new((load_matches(path, MOST_MATCHES), Vec::new())),
+            old,
+            chains: Mutex::new(chains),
             inner: Mutex::new((inner, true)),
+            flaws,
             _lock: lock,
         };
-        Ok((book, note))
+        Ok((book, note.map(str::to_owned)))
+    }
+
+    fn chain<T>(&self, place: usize, f: impl FnOnce(&mut Shelf) -> T) -> Option<T> {
+        let mut all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        Some(f(all.get_mut(place)?.as_mut()?))
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut (Inner, bool)) -> T) -> T {
@@ -323,6 +626,12 @@ impl Book {
     /// The zone's arenas now, (number, name): each one's place in the book.
     /// Known by number, else by name: also one built anew keeps its scores.
     pub fn places(&self, arenas: &[(String, String)]) -> Vec<usize> {
+        let places = self.find_places(arenas);
+        self.begin_chains();
+        places
+    }
+
+    fn find_places(&self, arenas: &[(String, String)]) -> Vec<usize> {
         self.with(|(b, changed)| {
             *changed = true;
             let mut out: Vec<Option<usize>> = vec![None; arenas.len()];
@@ -362,6 +671,261 @@ impl Book {
                 })
                 .collect()
         })
+    }
+
+    /// Each arena without a chain gets one, with what the book knew of it
+    /// before.
+    fn begin_chains(&self) {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        self.with(|(b, _)| {
+            chains.resize_with(b.arenas.len(), || None);
+            for (place, slot) in chains.iter_mut().enumerate().filter(|c| c.1.is_none()) {
+                let a = &b.arenas[place];
+                let first = Block {
+                    arena: Some((a.number.clone(), a.name.clone())),
+                    ..Default::default()
+                };
+                let shelf = Shelf::begin(chain_path(&self.path, place), &first);
+                let Ok(mut shelf) = shelf else { continue };
+                let id = shelf.chain.id;
+                let known = |p: &Person| {
+                    p.scores.contains_key(&place)
+                        || p.season.contains_key(&place)
+                        || p.all.contains_key(&place)
+                        || p.reset.contains_key(&place)
+                };
+                let old: Vec<(&Id, &Person)> = b.people.iter().filter(|p| known(p.1)).collect();
+                let numbers: BTreeMap<&Id, u32> = old.iter().map(|p| p.0).zip(0..).collect();
+                let of = |r: Option<&Record<Id>>| -> Record<u32> {
+                    r.map_or_else(Default::default, |r| Record {
+                        stats: r.stats.clone(),
+                        beaten: (r.beaten.iter())
+                            .filter_map(|(k, n)| Some((*numbers.get(k)?, *n)))
+                            .collect(),
+                    })
+                };
+                let mut carry = Block::default();
+                for (k, p) in &old {
+                    let n = numbers[k];
+                    carry.persons.push(PersonLine {
+                        number: n,
+                        label: label(&id, k),
+                        key: None,
+                        name: plain(&p.name),
+                    });
+                    let c = Carry {
+                        season: of(p.season.get(&place)),
+                        all: of(p.all.get(&place)),
+                        reset: p.reset.get(&place).cloned().unwrap_or_default(),
+                    };
+                    if c != Carry::default() {
+                        carry.carry.insert(n, c);
+                    }
+                    if let Some(s) = p.scores.get(&place) {
+                        carry.carry_scores.insert(n, *s);
+                    }
+                }
+                if b.season != 0 {
+                    shelf.add(&Block {
+                        reset: Some(b.season),
+                        ..Default::default()
+                    });
+                }
+                if carry != Block::default() {
+                    shelf.add(&carry);
+                }
+                *slot = Some(shelf);
+            }
+        });
+    }
+
+    /// Somebody is in the arena: his number in its chain. `key`: what he
+    /// signs with, once his game said. An entry says who he is each time: so
+    /// everybody there knows him.
+    pub fn person(&self, place: usize, who: &Id, name: &str, key: Option<Id>) -> Option<u32> {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        self.with(|(b, _)| {
+            if !b.people.contains_key(who) {
+                for s in chains.iter().flatten() {
+                    b.found(&label(&s.chain.id, who), who);
+                }
+            }
+        });
+        let s = chains.get_mut(place)?.as_mut()?;
+        let label = label(&s.chain.id, who);
+        let name = plain(name);
+        let number = s.chain.number_of(&label);
+        let n = number.unwrap_or(s.chain.souls.len() as u32);
+        let known = s.chain.souls.get(n as usize);
+        if key.is_none() || known.is_none_or(|k| k.key.is_none()) {
+            s.add(&Block {
+                persons: vec![PersonLine {
+                    number: n,
+                    label,
+                    key: known.and_then(|k| k.key).or(key),
+                    name,
+                }],
+                ..Default::default()
+            });
+        }
+        Some(n)
+    }
+
+    /// The key somebody signs with here, as the chain has it.
+    pub fn signs_with(&self, place: usize, number: u32) -> Option<Id> {
+        self.chain(place, |s| s.chain.souls.get(number as usize)?.key)?
+    }
+
+    /// Those with these numbers, as in the chain.
+    pub fn persons(&self, place: usize, numbers: &[u32]) -> Vec<PersonLine> {
+        let line = |s: &Shelf, n: u32| {
+            let p = s.chain.souls.get(n as usize)?;
+            Some(PersonLine {
+                number: n,
+                label: p.label,
+                key: p.key,
+                name: p.name.clone(),
+            })
+        };
+        self.chain(place, |s| {
+            numbers.iter().filter_map(|n| line(s, *n)).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether a scoreboard line changed that isn't in the chain.
+    pub fn scores_wait(&self, place: usize) -> bool {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(Some(s)) = chains.get_mut(place) else {
+            return false;
+        };
+        let c = &s.chain;
+        self.with(|(b, _)| {
+            b.season == c.season
+                && b.people.iter().any(|(k, p)| {
+                    let score = p.scores.get(&place).copied().unwrap_or_default();
+                    let n = c.number_of(&label(&c.id, k));
+                    n.is_some_and(|n| c.souls[n as usize].score.unwrap_or_default() != score)
+                })
+        })
+    }
+
+    /// A page for the arena's chain ([`Book::add`] has counted what is in
+    /// it). Its entry's number and fingerprint.
+    pub fn page(&self, place: usize, p: PageIn) -> Option<(u32, Hash)> {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let s = chains.get_mut(place)?.as_mut()?;
+        let c = &s.chain;
+        let number = |k: &Id| c.number_of(&label(&c.id, k));
+        let mut page = Page {
+            time: now(),
+            seconds: p.seconds,
+            season: p.season,
+            more: p.more,
+            here: (p.here.iter())
+                .filter_map(|(k, host)| Some((number(k)?, *host)))
+                .collect(),
+            others: p.others,
+            begin: p.begin,
+            ..Default::default()
+        };
+        for (k, r) in &p.did {
+            if let Some(n) = number(k).filter(|_| !r.is_empty()) {
+                let beaten = r.beaten.iter();
+                let r = Record {
+                    stats: r.stats.clone(),
+                    beaten: beaten.filter_map(|(k, t)| Some((number(k)?, *t))).collect(),
+                };
+                page.did.insert(n, r);
+            }
+        }
+        self.with(|(b, _)| {
+            if p.season == b.season && p.season == c.season {
+                for (k, person) in &b.people {
+                    let score = person.scores.get(&place).copied().unwrap_or_default();
+                    let Some(n) = number(k) else { continue };
+                    if c.souls[n as usize].score.unwrap_or_default() != score {
+                        page.scores.insert(n, score);
+                    }
+                }
+            }
+            page.end = p.end.map(|m| match m {
+                None => End::Dropped,
+                Some(mut m) => {
+                    b.matches += 1;
+                    m.head.number = b.matches;
+                    m.head.season = p.season;
+                    m.head.arena = place;
+                    m.head.arena_name = plain(&b.arenas[place].name);
+                    for e in &mut m.entrants {
+                        e.key = e
+                            .key
+                            .filter(|k| number(k).is_some())
+                            .map(|k| label(&c.id, &k));
+                    }
+                    End::Match(m)
+                }
+            });
+        });
+        s.add(&Block {
+            page: Some(page),
+            ..Default::default()
+        });
+        Some(s.chain.head())
+    }
+
+    /// Signatures (page, whose, signature); they were checked.
+    pub fn sign(&self, place: usize, sigs: Vec<(u32, u32, Proof)>) {
+        let b = Block {
+            sigs,
+            ..Default::default()
+        };
+        self.chain(place, |s| s.add(&b));
+    }
+
+    /// Whether `number`'s signature under entry `page` is his.
+    pub fn is_signed(&self, place: usize, page: u32, number: u32, sig: &Proof) -> bool {
+        let good = |s: &mut Shelf| {
+            let key = s.chain.souls.get(number as usize)?.key?;
+            let hash = s.chain.hash_at(page)?;
+            Some(net::player::signed(&key, &s.chain.id, &hash, sig))
+        };
+        self.chain(place, good).flatten().unwrap_or(false)
+    }
+
+    /// The chain's id, how many entries it has, and the last fingerprint.
+    pub fn head(&self, place: usize) -> Option<(Hash, u32, Hash)> {
+        self.chain(place, |s| {
+            let (n, hash) = s.chain.head();
+            (s.chain.id, n, hash)
+        })
+    }
+
+    /// The entries after number `n`, as far as they are new, and how many
+    /// there are now.
+    pub fn entries_after(&self, place: usize, n: u32) -> (Vec<String>, u32) {
+        self.chain(place, |s| {
+            let last = s.chain.head().0;
+            let new = (last.saturating_sub(n) as usize).min(s.recent.len());
+            let all = s.recent.iter().skip(s.recent.len() - new);
+            (all.cloned().collect(), last)
+        })
+        .unwrap_or_default()
+    }
+
+    /// To show that the chain goes on from entry `n`.
+    pub fn digests_after(&self, place: usize, n: u32) -> Vec<Hash> {
+        self.chain(place, |s| s.chain.digests_after(n).to_vec())
+            .unwrap_or_default()
+    }
+
+    /// The whole chain, as in its file.
+    pub fn whole(&self, place: usize) -> Vec<u8> {
+        let read = |s: &mut Shelf| {
+            let _ = s.save();
+            std::fs::read(&s.path).unwrap_or_default()
+        };
+        self.chain(place, read).unwrap_or_default()
     }
 
     pub fn season(&self) -> u32 {
@@ -431,68 +995,42 @@ impl Book {
         self.with(|(b, changed)| {
             if let Some(p) = b.people.get_mut(who) {
                 *changed |= p.reset.remove(&arena).is_some();
+                p.scores.remove(&arena);
+            }
+        });
+        self.chain(arena, |s| {
+            if let Some(n) = s.chain.number_of(&label(&s.chain.id, who)) {
+                s.add(&Block {
+                    cleared: Some(n),
+                    ..Default::default()
+                });
             }
         });
     }
 
-    /// A match is over: it gets its number.
-    pub fn add_match(&self, mut m: Match, arena: usize) {
-        self.with(|(b, changed)| {
-            b.matches += 1;
-            m.head.number = b.matches;
-            m.head.season = b.season;
-            m.head.arena = arena;
-            m.head.arena_name = b
-                .arenas
-                .get(arena)
-                .map_or(String::new(), |a| a.name.clone());
-            *changed = true;
-        });
-        let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        all.1.push(m.clone());
-        all.0.push(m);
-        let more = all.0.len().saturating_sub(MOST_MATCHES);
-        all.0.drain(..more);
-    }
-
     pub fn view(&self) -> View {
-        let all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(|(b, _)| b.view(&all.0))
+        let all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let heads = heads(&self.old, all.iter().flatten().map(|s| &s.chain));
+        self.with(|(b, _)| b.view(&heads))
     }
 
     pub fn a_match(&self, number: u32) -> Option<Match> {
-        let all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        all.0.iter().find(|m| m.head.number == number).cloned()
+        let all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let mut chains = all.iter().flatten();
+        let found = chains.find_map(|s| shown(&s.chain, number));
+        found.or_else(|| self.old.iter().find(|m| m.head.number == number).cloned())
     }
 
-    /// New matches go to the end of their file.
-    fn save_matches(&self) -> std::io::Result<()> {
-        use std::io::Write;
-        let new = {
-            let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut all.1)
-        };
-        if new.is_empty() {
-            return Ok(());
-        }
-        let text: String = new.iter().map(|m| m.write(true)).collect();
-        let r = File::options()
-            .create(true)
-            .append(true)
-            .open(matches_path(&self.path))
-            // (One that was cut off by a crash ends here.)
-            .and_then(|mut f| f.write_all(format!("\n{text}").as_bytes()).map(|()| f))
-            .and_then(|f| f.sync_all());
-        if r.is_err() {
-            let mut all = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-            all.1.splice(0..0, new);
-        }
-        r
+    /// Entries that couldn't be written before.
+    fn save_chains(&self) -> std::io::Result<()> {
+        let mut all = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter_mut().flatten().try_for_each(Shelf::save)
     }
 
     /// The host's reset: everybody's scoreboard line, in every arena.
     pub fn reset(&self) {
-        self.with(|(b, changed)| {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        let season = self.with(|(b, changed)| {
             b.season = b.season.wrapping_add(1);
             for p in b.people.values_mut() {
                 p.scores.clear();
@@ -500,14 +1038,21 @@ impl Book {
                 p.reset.clear();
             }
             *changed = true;
+            b.season
         });
+        for s in chains.iter_mut().flatten() {
+            s.add(&Block {
+                reset: Some(season),
+                ..Default::default()
+            });
+        }
     }
 
     /// Write it down if anything changed: beside the old one first, so that
     /// there is always a whole one.
     pub fn save(&self) -> Result<(), String> {
-        self.save_matches()
-            .map_err(|e| format!("the zone's matches can't be saved ({e})"))?;
+        self.save_chains()
+            .map_err(|e| format!("the zone's records can't be saved ({e})"))?;
         let text = self.with(|(b, changed)| std::mem::take(changed).then(|| b.write()));
         let Some(text) = text else { return Ok(()) };
         let new = self.path.with_extension("new");
@@ -554,6 +1099,26 @@ mod tests {
         }
     }
 
+    /// What the room does when something was done: into the chain.
+    fn page(b: &Book, place: usize, season: u32, did: &[(Id, Record<Id>)]) {
+        let did: BTreeMap<Id, Record<Id>> = did.iter().cloned().collect();
+        for (k, r) in &did {
+            b.add(season, k, &name(k), place, r);
+        }
+        b.page(
+            place,
+            PageIn {
+                season,
+                did,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn name(k: &Id) -> String {
+        ["", "Ann", "Bob"][k[0] as usize].into()
+    }
+
     #[test]
     fn scores_come_back_until_the_reset() {
         let p = at("back");
@@ -562,10 +1127,17 @@ mod tests {
             let (b, note) = Book::open(&p, "Night").unwrap();
             assert_eq!(note, None);
             assert_eq!(b.places(&arenas(&[("n1", "a"), ("", "b")])), [0, 1]);
+            for (k, place) in [(ann, 0), (ann, 1), (bob, 0)] {
+                b.person(place, &k, &name(&k), None);
+            }
             b.put(0, &ann, "Ann\tx", 0, score(100));
             b.put(0, &ann, "Ann", 1, score(7));
             b.put(0, &bob, "Bob", 0, score(-5));
             b.put(9, &bob, "Bob", 0, score(50));
+            assert!(b.scores_wait(0));
+            page(&b, 0, 0, &[]);
+            page(&b, 1, 0, &[]);
+            assert!(!b.scores_wait(0));
             assert!(Book::open(&p, "Night").is_err(), "open once only");
         }
         let (b, _) = Book::open(&p, "Night").unwrap();
@@ -584,6 +1156,7 @@ mod tests {
         b.put(0, &ann, "Ann", 0, score(100));
         assert_eq!((b.season(), b.score(&ann, 0)), (1, None));
         b.put(1, &ann, "Ann", 0, score(2));
+        page(&b, 0, 1, &[]);
         drop(b);
         let (b, _) = Book::open(&p, "Night").unwrap();
         assert_eq!((b.season(), b.score(&ann, 0)), (1, Some(score(2))));
@@ -619,18 +1192,34 @@ mod tests {
         b.put(0, &[1; 32], "Ann", 0, score(1));
         drop(b);
         let whole = std::fs::read_to_string(&p).unwrap();
-        for bad in [
-            &whole[..whole.len() - 5],
-            "",
-            &whole.replace("score\t0", "score\t9"),
-            &whole.replace("\t3\t1", "\tx\t1"),
-        ] {
+        for bad in [&whole[..whole.len() - 5], "", "junk"] {
             assert_eq!(Inner::read(bad), None);
         }
+        // The chain holds all there was: nothing is lost with the book.
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        let (ann, bob) = ([1; 32], [2; 32]);
+        for k in [ann, bob] {
+            b.person(0, &k, &name(&k), None);
+        }
+        page(&b, 0, 0, &[(ann, record(3, bob)), (bob, record(1, ann))]);
+        let before = b.view();
+        drop(b);
         std::fs::write(&p, "junk").unwrap();
         let (b, note) = Book::open(&p, "Night").unwrap();
-        assert!(note.unwrap().contains("damaged"));
-        assert_eq!(b.score(&[1; 32], 0), None);
+        assert_eq!(note, None);
+        assert_eq!(b.view(), before);
+        b.places(&arenas(&[("", "a")]));
+        // She is known again when she comes.
+        b.person(0, &ann, "Ann", None);
+        assert_eq!(b.stats(&ann, 0, true).get(Number::KillsPeople), 3);
+        assert_eq!(b.view().pilots.len(), 2);
+        drop(b);
+        // Both gone: that is told.
+        std::fs::write(&p, "junk").unwrap();
+        std::fs::write(chain_path(&p, 0), "junk").unwrap();
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert!(note.unwrap().contains("changed"));
+        assert_eq!(b.score(&ann, 0), None);
         drop(b);
         let names: Vec<String> = std::fs::read_dir(p.parent().unwrap())
             .unwrap()
@@ -649,19 +1238,33 @@ mod tests {
 
     #[test]
     fn records_and_matches_are_kept() {
+        let over = |b: &Book, m: Match, place, season| {
+            let page = |begin, end| PageIn {
+                season,
+                begin,
+                end,
+                ..Default::default()
+            };
+            b.page(place, page(Some((String::new(), 0)), None));
+            b.page(place, page(None, Some(Some(m))));
+        };
         use crate::records::Entrant;
         let p = at("records");
         let (ann, bob) = ([1; 32], [2; 32]);
         let (b, _) = Book::open(&p, "Night").unwrap();
         b.places(&arenas(&[("n1", "a"), ("", "b")]));
-        b.add(0, &ann, "Ann", 0, &record(3, bob));
-        b.add(0, &ann, "Ann", 0, &record(2, bob));
-        b.add(0, &bob, "Bob", 1, &record(1, ann));
+        for place in [0, 1] {
+            b.person(place, &ann, "Ann", None);
+            b.person(place, &bob, "Bob", None);
+        }
+        page(&b, 0, 0, &[(ann, record(3, bob))]);
+        page(&b, 0, 0, &[(ann, record(2, bob))]);
+        page(&b, 1, 0, &[(bob, record(1, ann))]);
         b.reset();
         assert_eq!(b.stats(&ann, 0, false), Stats::default());
         // From before the reset, told a little late.
-        b.add(0, &ann, "Ann", 0, &record(1, bob));
-        b.add(1, &ann, "Ann", 1, &record(4, bob));
+        page(&b, 0, 0, &[(ann, record(1, bob))]);
+        page(&b, 1, 1, &[(ann, record(4, bob))]);
         // Her own ?scorereset clears ?stats, not her record.
         let kills = |b: &Book, forever| b.stats(&ann, 1, forever).get(Number::KillsPeople);
         assert_eq!((kills(&b, false), kills(&b, true)), (4, 4));
@@ -671,15 +1274,16 @@ mod tests {
             let mut m = Match::default();
             m.head.result = result.into();
             m.entrants.push(Entrant {
-                key: Some(ann),
+                key: None,
                 name: "Ann".into(),
                 ..Default::default()
             });
             m
         };
-        b.add_match(m("one"), 0);
+        // (An entrant did something, or his match's table is false.)
+        over(&b, m("one"), 0, 1);
         b.save().unwrap();
-        b.add_match(m("two"), 1);
+        over(&b, m("two"), 1, 1);
         let shown = b.view();
         let kills = |r: &BTreeMap<usize, Record<String>>, arena| {
             r.get(&arena)
@@ -698,10 +1302,10 @@ mod tests {
         drop(b);
         // Read again, with and without opening it; numbers go on.
         assert_eq!(view(&p), Some(shown.clone()));
-        assert_eq!(super::a_match(&p, 2).unwrap().entrants[0].key, Some(ann));
+        assert_eq!(super::a_match(&p, 2).unwrap().entrants[0].name, "Ann");
         let (b, _) = Book::open(&p, "Night").unwrap();
         assert_eq!(b.view(), shown);
-        b.add_match(m("three"), 0);
+        over(&b, m("three"), 0, 1);
         assert_eq!(b.view().matches[0].number, 3);
         drop(b);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
@@ -715,10 +1319,69 @@ mod tests {
              score\t0\t10\t5\t1\t0\nend\n",
             hex(&[1; 32])
         );
-        let b = Inner::read(&old).unwrap();
-        assert_eq!(b.people[&[1; 32]].scores[&0].points, 10);
-        let reset = &b.people[&[1; 32]].reset[&0];
-        assert_eq!(reset.lines(), ["  kill points: 5", "  flag points: 5"]);
-        assert_eq!(Inner::read(&b.write()), Some(b));
+        let p = at("old");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, old).unwrap();
+        for _ in 0..2 {
+            let (b, note) = Book::open(&p, "Z").unwrap();
+            assert_eq!(note, None);
+            assert_eq!(b.places(&arenas(&[("", "a")])), [0]);
+            assert_eq!(b.score(&[1; 32], 0).unwrap().points, 10);
+            let reset = b.stats(&[1; 32], 0, false);
+            assert_eq!(reset.lines(), ["  kill points: 5", "  flag points: 5"]);
+            assert_eq!(b.season(), 2);
+        }
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// The host at his files: each shows, and counts no more.
+    #[test]
+    fn what_is_changed_outside_the_game_shows() {
+        let p = at("attack");
+        let (ann, bob) = ([1; 32], [2; 32]);
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        b.places(&arenas(&[("n1", "a")]));
+        for k in [ann, bob] {
+            b.person(0, &k, &name(&k), None);
+        }
+        for _ in 0..3 {
+            page(&b, 0, 0, &[(ann, record(2, bob))]);
+        }
+        // A match that is on when the computer goes off.
+        let begin = PageIn {
+            begin: Some(("Visit".into(), 1)),
+            ..Default::default()
+        };
+        b.page(0, begin);
+        let mut r = record(1, bob);
+        r.stats.add(Number::Played, 500);
+        page(&b, 0, 0, &[(ann, r)]);
+        let kept = std::fs::read_to_string(chain_path(&p, 0)).unwrap();
+        drop(b);
+        let kills = |b: &Book| b.stats(&ann, 0, true).get(Number::KillsPeople);
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert_eq!((note, kills(&b)), (None, 7));
+        let last = b.view().matches[0].clone();
+        assert_eq!((&last.result[..], last.people), ("broken off", 1));
+        drop(b);
+
+        // The book itself: it isn't where the numbers are.
+        let book = std::fs::read_to_string(&p).unwrap();
+        let line = "stats\t0\tall\tkills=99\nend\n";
+        std::fs::write(&p, book.replace("end\n", line)).unwrap();
+        let (b, _) = Book::open(&p, "Night").unwrap();
+        assert_eq!(kills(&b), 7);
+        drop(b);
+        // A number in the chain.
+        std::fs::write(chain_path(&p, 0), kept.replacen("kills=2", "kills=9", 1)).unwrap();
+        let (b, note) = Book::open(&p, "Night").unwrap();
+        assert!(note.unwrap().contains("altered"));
+        assert_eq!(kills(&b), 5);
+        assert!(!b.flaws.is_empty());
+        drop(b);
+        // Checked in the hangar as well.
+        let found = check(&p);
+        assert!(!found[0].1.as_ref().unwrap().flaws.is_empty());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

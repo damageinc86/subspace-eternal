@@ -7,6 +7,7 @@
 
 pub mod arena;
 pub mod book;
+pub mod chain;
 pub mod door;
 pub mod name;
 pub mod records;

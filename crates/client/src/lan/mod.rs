@@ -17,6 +17,7 @@ pub mod session;
 #[cfg(test)]
 mod testzone;
 mod wire;
+pub mod witness;
 pub mod zone;
 
 use crate::freeze_log::event;
@@ -224,6 +225,8 @@ pub struct Lan {
     /// Files were put in the folders: the library must be read again.
     new_files: bool,
     pub session: Option<Session>,
+    /// The whole record of the arena we're in, being checked.
+    checking: Option<JoinHandle<witness::Checked>>,
     pub dialog: Option<Dialog>,
     /// What Local VS.'s lines do, as last shown.
     picks: Vec<Pick>,
@@ -301,6 +304,7 @@ impl Lan {
             placing: Vec::new(),
             new_files: false,
             session: None,
+            checking: None,
             dialog: None,
             picks: Vec::new(),
             own_crates: Vec::new(),
@@ -605,6 +609,58 @@ impl Lan {
         }
     }
 
+    /// Check every arena's record in that book, each signature too: on a
+    /// thread of its own.
+    pub fn check_book(&self, path: &Path) -> JoinHandle<witness::Checked> {
+        if let Some(b) = self.open_already(path) {
+            let _ = b.save();
+        }
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            let mut out = witness::Checked {
+                good: true,
+                ..Default::default()
+            };
+            for (name, chain) in server::book::check(&path) {
+                match chain {
+                    Some(c) => witness::judge_chain(&name, &c, &mut out),
+                    None => {
+                        out.good = false;
+                        out.lines.push(format!("{name}: its record is missing."));
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Every frame: our game checks the whole record of the arena we're in,
+    /// once soon after we came and whenever the player asks. What came of
+    /// it, when it is done.
+    pub fn check_record(&mut self) -> Option<witness::Checked> {
+        let now = self.now();
+        if let Some(s) = &mut self.session {
+            s.check_soon(now);
+            if let Some((data, memory)) = s.whole.take() {
+                let check = move || witness::check(&data, &memory);
+                self.checking = Some(std::thread::spawn(check));
+            }
+        }
+        if !self.checking.as_ref()?.is_finished() {
+            return None;
+        }
+        let c = self.checking.take()?.join().ok()?;
+        event(format_args!(
+            "{}lan: whole record checked: {}",
+            if c.good { "" } else { "ERROR " },
+            c.lines.join(" ")
+        ));
+        if let Some(w) = self.session.as_mut().and_then(|s| s.witness.as_mut()) {
+            w.found(&c);
+        }
+        Some(c)
+    }
+
     pub fn record_match(&self, path: &Path, n: u32) -> Option<server::records::Match> {
         let open = self.open_already(path).and_then(|b| b.a_match(n));
         open.or_else(|| server::book::a_match(path, n))
@@ -631,6 +687,9 @@ impl Lan {
             return Ok(b);
         }
         let (book, note) = Book::open(&path, zone)?;
+        for f in &book.flaws {
+            event(format_args!("ERROR lan: records of \"{zone}\": {f}"));
+        }
         if let Some(n) = note {
             event(format_args!("ERROR lan: {n}"));
             self.dialog = Some(Dialog::note("Scores", &n));
@@ -1187,7 +1246,20 @@ impl Lan {
             w.arena,
             w.name
         ));
-        self.session = Some(Session::new(j.link, w, self.now()));
+        let server = j.link.server().unwrap_or_default();
+        let place = zone.numbered_arenas().into_iter().nth(w.arena.into());
+        let (number, name) = place.unwrap_or_default();
+        let arena = if number.is_empty() { name } else { number };
+        let seen = witness::path(&self.dir, &server, &zone.number(), &arena);
+        let mut session = Session::new(j.link, w, self.now());
+        // (Without a key we play without a record: nothing to watch.)
+        if self.key.is_some() {
+            match Key::load_or_make(&self.dir) {
+                Ok(k) => session.watch(k, seen, self.now()),
+                Err(e) => event(format_args!("ERROR lan: {e}")),
+            }
+        }
+        self.session = Some(session);
         Ok(game)
     }
 
