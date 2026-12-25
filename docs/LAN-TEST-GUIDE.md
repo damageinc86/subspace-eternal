@@ -1,12 +1,12 @@
-# LAN test 3: your own zones
+# LAN test 4: scores that come back, and your own zones
 
-For the owner: about twenty minutes, two Windows computers on one network.
+For the owner: about ten minutes for the scores, twenty more for your own zones if
+you haven't tested those yet. Two Windows computers on one network.
 
-**New in this build:** you can deploy your own zone crates. Whoever joins gets
-your folders and files, exactly as you have them, and can open them in the
-builders. Base Duel, zones with several arenas and your extended graphics work
-between computers. **Not yet:** Arena settings and `?set` in a beacon, and
-moving players with too much lag to spectator.
+**New in this build:** points, wins and losses come back when a player returns, until
+the host resets them. **From the last build:** your own zone crates, with your folders
+and files, Base Duel and several arenas. **Not yet:** the full stats and records, and
+the protections against changing them.
 
 ## Get ready
 
@@ -24,6 +24,20 @@ moving players with too much lag to spectator.
 4. Press Esc, click **Local VS.**, and enter it yourself.
 5. On the second computer: **Local VS.**, then the zone's line. You see
    "Downloading zone" for a moment, or not at all when it is quick.
+
+## Scores come back
+
+Do this in any zone, once both of you are inside:
+
+- Kill each other a few times. Note both players' points (F2 shows wins and losses).
+- The second computer leaves to the hangar and comes back: same score.
+- On the host: shut the beacon down, close the game, start it again, deploy the same
+  zone, and both go in: same scores.
+- Change something in the zone (a setting, the map, a picture), save, deploy again:
+  same scores.
+- On the host: **Deployment**, **Currently deployed LAN beacons**, **[Reset scores]**,
+  **Yes**. Both should be told, and everybody starts at nothing.
+- Without a beacon: **Storage Depot**, **Reset zone scores**.
 
 ## Check the files
 

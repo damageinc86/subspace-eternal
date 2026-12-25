@@ -2723,3 +2723,27 @@ Follows the approved design (`docs/superpowers/specs/2026-12-23-lan-play-design.
 
 Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` in
 `client`; `server::door` (files, the way in), `server::Beacon` (threads).
+
+### Lasting scores in LAN games (2026-12-24)
+
+Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Step 1 is
+built; steps 2 to 4 (records and windows, signing by everyone, seals) are not.
+
+- **Points, wins and losses come back** when a player returns, for each arena, until
+  the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
+  leaves and when the beacon ends.
+- **[Reset scores]** beside each deployed beacon, and in Storage Depot, "Reset zone
+  scores" for zones that aren't running. It asks first; everybody inside is told.
+- **Players are known by a secret key** made the first time (`player.key`), proved on
+  each connection. The same key twice in a zone: the second plays without a record.
+- **Zones and arenas are known by a hidden number** (`number =` in the crate and the
+  pack), given when built, or when an older crate is first deployed. An arena built
+  anew goes on by its name. Editing a zone changes nothing for returning players.
+- **Kept in the Windows user's folder**, `%APPDATA%\Subspace Eternal`: key, player
+  name, the server's certificate, and `scores\`. What was in `lan\` beside the game
+  is copied there once. So a new version in a new folder goes on with all of it.
+  `SSR_DATA_DIR` (developer option) names another place.
+- LAN history stays in LAN games (owner): nothing of this goes online.
+
+Code: `net::player`, `server::book`, `server::room` (`keep`, `follow_reset`),
+`arena_builder::manage::give_numbers`.

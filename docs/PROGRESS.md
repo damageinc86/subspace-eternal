@@ -1855,3 +1855,13 @@ meeting in one place, dying just as a Base Duel round starts, and smaller ones.
 Next: the owner's test (`docs/LAN-TEST-GUIDE.md`). He settled L17 (not wanted) and put
 off the lag limits (L19), and asked for a proposal for lasting stats and records:
 proposed in the chat on 2026-12-24, nothing built or approved yet.
+
+## 2026-12-24 — Lasting LAN scores, step 1
+
+The owner approved the stats design. Built: player keys, hidden numbers for zones and
+arenas, the score book, scores that come back, [Reset scores]. Protocol 6. Tested over
+the real network code with a restart, a new game folder, an edited zone and a reset,
+and with two real copies that were ended abruptly.
+
+Next: the owner's test, then step 2 (the full records and their windows; kills on bots
+apart from kills on people).
