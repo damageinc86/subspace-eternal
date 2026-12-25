@@ -172,7 +172,8 @@ impl Copies {
             let signed = read_signed(&path).map_or(0, |s| s.0);
             let gain = missing.len() - k.matches_after(signed.max(both)).count();
             let lose = c.matches_after(both).count();
-            if gain <= lose || best.as_ref().is_some_and(|b| b.0 >= gain as u32) {
+            let better = |b: &(u32, Found)| (b.0, b.1.offer.entries) >= (gain as u32, signed);
+            if gain <= lose || best.as_ref().is_some_and(better) {
                 continue;
             }
             let offer = Offer {
