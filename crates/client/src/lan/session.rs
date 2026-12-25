@@ -1218,8 +1218,11 @@ mod tests {
 
     fn whole(l: &mut Lan, i: usize) -> (Vec<u8>, Known) {
         l.pilots[i].session.ask_whole(0);
-        for _ in 0..400 {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < end {
             l.tick(&[]);
+            // (The file is read on a thread, in real time.)
+            std::thread::sleep(std::time::Duration::from_micros(200));
             if let Some(w) = l.pilots[i].session.whole.take() {
                 return w;
             }
