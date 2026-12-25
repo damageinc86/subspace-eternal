@@ -1748,7 +1748,10 @@ pub(crate) mod tests {
     use net::player::{ChainKey, Key};
 
     pub fn key(name: &str) -> Key {
-        let d = std::env::temp_dir().join(format!("sse-chain-{name}-{}", std::process::id()));
+        // (A folder for each: tests run side by side.)
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("sse-chain-{name}-{}-{n}", std::process::id()));
         let k = Key::load_or_make(&d).unwrap();
         let _ = std::fs::remove_dir_all(d);
         k
