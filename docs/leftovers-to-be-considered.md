@@ -236,6 +236,11 @@ that it still happens before fixing it.
   over 90 MB no copy is kept: after a year or more of playing daily. **Do this
   before a proper release.** Later: begin a new file
   each year, and send only what is new. (2026-12-24, review)
+  **Owner's idea (2026-12-25):** keep the details while playing only. When a player leaves,
+  his copy shrinks to the final results of that session; when the beacon closes, so does
+  the host's record. Advised: yes, once everybody has checked and signed the totals. Asked
+  him: keep the final table of every match too (advised), or only the session's totals?
+  The kill-by-kill story of a match would go either way. Not built yet.
 - **L22. Scrambling the record file.** In the approved design, not built: every change
   already shows, and with an open program anybody can undo a scramble. Advised: leave it
   out. (2026-12-25)
