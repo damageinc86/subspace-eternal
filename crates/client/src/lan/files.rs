@@ -411,6 +411,13 @@ impl Collect<'_> {
     }
 }
 
+/// Own crate `key` and its arenas get their hidden numbers, if they have
+/// none yet.
+pub fn number(base: &Path, key: &str) -> Result<(), String> {
+    let path = find(base, "crates", key, "crate").ok_or("its crate file isn't there any more")?;
+    crate::arena_builder::manage::give_numbers(base, &base.join(path))
+}
+
 /// All files of own crate `key` (its file name, any case), the crate first;
 /// and notes for the session log.
 pub fn collect(base: &Path, key: &str) -> Result<(Vec<SharedFile>, Vec<String>), String> {
@@ -642,5 +649,46 @@ mod tests {
         assert!(e.contains("too large"), "{e}");
         assert!(check(&zone(pack::sample_bytes("x"), 1)).is_ok());
         assert!(check(&zone(pack::sample_bytes("x"), 3000)).is_err());
+    }
+
+    #[test]
+    fn numbers_are_given_once_and_kept() {
+        let d = folder("numbers");
+        build(&d);
+        number(&d, "warzone night").unwrap();
+        let once = tree(&d);
+        number(&d, "warzone night").unwrap();
+        assert_eq!(tree(&d), once, "never again");
+        let zone = &once["crates/Warzone Night.crate"];
+        let n = zonecrate::number_of(zone).unwrap();
+        let c = zonecrate::read_zone(zone).unwrap();
+        let mut seen = BTreeSet::from([n.clone()]);
+        for (a, name) in c.arenas.iter().zip(["My Duel", "Night Turf"]) {
+            let zonecrate::ArenaSource::Pack(b) = &a.source else {
+                panic!()
+            };
+            let inside = pack::read_bytes(b).unwrap().number;
+            let own = pack::read_bytes(&once[&format!("arenas/{name}/{name}.arena")]);
+            assert_eq!(own.unwrap().number, inside);
+            assert!(seen.insert(inside), "all different");
+        }
+        // Renaming an arena changes no number.
+        let at = d.join("arenas/My Duel/My Duel.arena");
+        crate::arena_builder::manage::rename(&d, &at, "Other").unwrap();
+        let after = tree(&d);
+        let zone = &after["crates/Warzone Night.crate"];
+        assert_eq!(zonecrate::number_of(zone), Some(n));
+        let p = pack::read_bytes(&after["arenas/Other/Other.arena"]).unwrap();
+        assert!(seen.contains(&p.number));
+        // An older one-arena crate.
+        let text = "name = T\nmap = svs\nships = svs\nmode = none\n\n[Lineup]\nnumber = 5\n";
+        put(&d, "crates/t.crate", text.as_bytes());
+        number(&d, "t").unwrap();
+        let t = std::fs::read(d.join("crates/t.crate")).unwrap();
+        assert_eq!(zonecrate::number_of(&t).unwrap().len(), 32);
+        assert!(String::from_utf8(t)
+            .unwrap()
+            .ends_with("[Lineup]\nnumber = 5\n"));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

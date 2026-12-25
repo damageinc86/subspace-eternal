@@ -512,6 +512,24 @@ impl Arena for Host {
         }
     }
 
+    fn score(&self, id: u16) -> net::msg::Score {
+        let p = self.game.world.players.get(id as usize);
+        p.map(|p| wire::score(&p.score())).unwrap_or_default()
+    }
+
+    /// (What differs is told to everybody after the next tick.)
+    fn set_score(&mut self, id: u16, score: net::msg::Score) {
+        if let Some(p) = self.game.world.players.get_mut(id as usize) {
+            p.set_score(wire::sim_score(&score));
+        }
+    }
+
+    fn reset_scores(&mut self) {
+        for p in self.game.world.players.iter_mut().filter(|p| !p.left) {
+            p.set_score(Score::default());
+        }
+    }
+
     fn names(&self) -> Vec<String> {
         self.bots.iter().map(|b| b.name.clone()).collect()
     }

@@ -21,6 +21,12 @@ fn place() -> String {
     format!("{computer} {}", program.display())
 }
 
+/// Whether `place` is on this computer.
+fn same_computer(place: &str) -> bool {
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    !computer.is_empty() && place.starts_with(&format!("{computer} "))
+}
+
 const FILE: &str = "player.txt";
 
 impl Profile {
@@ -33,10 +39,18 @@ impl Profile {
                 .map(|(_, v)| v.trim().to_owned())
         };
         let name = server::name::clean(&value("name").unwrap_or_default());
-        if value("place").as_deref() != Some(place().trim()) {
+        let was = value("place").unwrap_or_default();
+        if was != place().trim() {
+            // A new version in another folder: the same player, but Windows
+            // asks about its network again.
             return Profile {
+                name: if same_computer(&was) {
+                    name.clone()
+                } else {
+                    String::new()
+                },
                 suggested: name,
-                ..Default::default()
+                firewall_told: false,
             };
         }
         Profile {

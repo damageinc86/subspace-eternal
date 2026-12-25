@@ -29,7 +29,7 @@ pub fn station_entries(station: usize) -> &'static [&'static str] {
             "Screenshots",
             "Save recent gameplay video archive",
         ],
-        &["Zone crate builder"],
+        &["Zone crate builder", "Reset zone scores"],
         &[
             "Deploy LAN beacon",
             "Currently deployed LAN beacons",
@@ -52,11 +52,20 @@ pub enum Panel {
     List {
         kind: ListKind,
         line: usize,
+        /// The line's second button is chosen (Left/Right).
+        second: bool,
     },
     /// "Do you really want to shut down this LAN beacon?" (`beacon`: its
     /// place in the list).
     Shutdown {
         beacon: usize,
+        yes: bool,
+    },
+    /// "Do you really want to reset all scores of this zone?" (`kind` and
+    /// `line`: where it was asked).
+    Reset {
+        kind: ListKind,
+        line: usize,
         yes: bool,
     },
     Quit {
@@ -71,15 +80,18 @@ pub enum ListKind {
     Deploy,
     /// Deployment > Currently deployed LAN beacons.
     Beacons,
+    /// Storage Depot > Reset zone scores.
+    Scores,
 }
 
-/// A line of a list; `button`: the only part of it that is clicked.
+/// A line of a list; `buttons` (two at most): the only parts of it that are
+/// clicked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     pub text: String,
     /// Can be chosen.
     pub on: bool,
-    pub button: Option<&'static str>,
+    pub buttons: Vec<&'static str>,
 }
 
 impl Row {
@@ -87,14 +99,14 @@ impl Row {
         Row {
             text,
             on: true,
-            button: None,
+            buttons: Vec::new(),
         }
     }
     pub fn off(text: String) -> Row {
         Row {
             text,
             on: false,
-            button: None,
+            buttons: Vec::new(),
         }
     }
 }
@@ -105,6 +117,7 @@ pub struct Lists {
     pub local: Vec<Row>,
     pub deploy: Vec<Row>,
     pub beacons: Vec<Row>,
+    pub scores: Vec<Row>,
     /// Lines under the deployed beacons.
     pub beacons_note: Vec<String>,
 }
@@ -115,6 +128,7 @@ impl Lists {
             ListKind::LocalVs => &self.local,
             ListKind::Deploy => &self.deploy,
             ListKind::Beacons => &self.beacons,
+            ListKind::Scores => &self.scores,
         }
     }
 }
@@ -154,6 +168,8 @@ pub enum PanelResult {
     Pick(ListKind, usize),
     /// Yes to shutting down this beacon.
     ShutDown(usize),
+    /// Yes to resetting this zone's scores.
+    ResetScores(ListKind, usize),
 }
 
 /// The tool opened by a station entry. Unfinished entries show Coming soon.
@@ -171,6 +187,7 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
         (0, 9) => Some(PanelResult::OpenGraphicsPackSelector),
         (0, 10) => Some(PanelResult::OpenSoundPackSelector),
         (2, 0) => Some(PanelResult::OpenZoneCrateBuilder),
+        (2, 1) => Some(PanelResult::Show(Panel::list(ListKind::Scores))),
         (3, 0) => Some(PanelResult::Show(Panel::list(ListKind::Deploy))),
         (3, 1) => Some(PanelResult::Show(Panel::list(ListKind::Beacons))),
         _ => None,
@@ -180,6 +197,7 @@ fn station_tool(station: usize, line: usize) -> Option<PanelResult> {
 /// The entry that shows how many beacons run.
 const DEPLOYED_ENTRY: (usize, usize) = (3, 1);
 const NO_BEACONS: &str = "None. Choose \"Deploy LAN beacon\" to start one.";
+const NO_SCORES: &str = "No zone you hosted has scores yet.";
 const SOON: &str = "Coming soon.";
 
 /// An entry as shown: the deployed beacons are counted (owner,
@@ -198,7 +216,11 @@ impl Panel {
     pub const LOCAL_VS: Panel = Panel::list(ListKind::LocalVs);
 
     pub const fn list(kind: ListKind) -> Self {
-        Panel::List { kind, line: 0 }
+        Panel::List {
+            kind,
+            line: 0,
+            second: false,
+        }
     }
 
     /// Developer option SSR_LAN: a LAN window by name (screenshots).
@@ -209,6 +231,12 @@ impl Panel {
             "beacons" => Panel::list(ListKind::Beacons),
             "shutdown" => Panel::Shutdown {
                 beacon: 0,
+                yes: false,
+            },
+            "scores" => Panel::list(ListKind::Scores),
+            "reset" => Panel::Reset {
+                kind: ListKind::Beacons,
+                line: 0,
                 yes: false,
             },
             "local" => Panel::LOCAL_VS,
@@ -229,13 +257,18 @@ impl Panel {
     /// Keep the chosen line on the list as it comes and goes, and off lines
     /// that can't be chosen.
     pub fn settle(&mut self, lists: &Lists) {
-        if let Panel::List { kind, line } = self {
+        if let Panel::List { kind, line, .. } = self {
             let rows = lists.rows(*kind);
             *line = (*line).min(rows.len().saturating_sub(1));
             if rows.get(*line).is_some_and(|r| !r.on) {
                 if let Some(i) = (*line..rows.len()).find(|&i| rows[i].on) {
                     *line = i;
                 }
+            }
+        }
+        if let Panel::Reset { kind, line, .. } = *self {
+            if line >= lists.rows(kind).len() {
+                *self = Panel::list(kind);
             }
         }
         if let Panel::Shutdown { beacon, .. } = *self {
@@ -256,7 +289,7 @@ impl Panel {
     /// The mouse wheel moves a station's chosen line `rows` down
     /// (negative: up), as the arrow keys do (owner, 2026-12-09).
     pub fn wheel(&mut self, rows: i32, lists: &Lists) {
-        if let Panel::List { kind, line } = self {
+        if let Panel::List { kind, line, .. } = self {
             let n = lists.rows(*kind).len() as i64;
             *line = (*line as i64 + i64::from(rows)).clamp(0, (n - 1).max(0)) as usize;
         }
@@ -276,10 +309,15 @@ impl Panel {
             // The lists of a station lead back to it.
             return match self {
                 Panel::Shutdown { .. } => PanelResult::Show(Panel::list(ListKind::Beacons)),
+                Panel::Reset { kind, .. } => PanelResult::Show(Panel::list(*kind)),
                 Panel::List {
                     kind: ListKind::Deploy | ListKind::Beacons,
                     ..
                 } if k.back => PanelResult::Show(Panel::station(3)),
+                Panel::List {
+                    kind: ListKind::Scores,
+                    ..
+                } if k.back => PanelResult::Show(Panel::station(2)),
                 _ => PanelResult::Close,
             };
         }
@@ -302,8 +340,11 @@ impl Panel {
                 }
                 PanelResult::Stay
             }
-            Panel::List { kind, line } => {
+            Panel::List { kind, line, second } => {
                 let rows = lists.rows(*kind);
+                if k.left || k.right {
+                    *second = !*second && rows.get(*line).is_some_and(|r| r.buttons.len() > 1);
+                }
                 if k.up {
                     if let Some(i) = (0..*line).rev().find(|&i| rows[i].on) {
                         *line = i;
@@ -315,8 +356,8 @@ impl Panel {
                     }
                 }
                 if k.enter {
-                    let (kind, line) = (*kind, *line);
-                    return self.pick(kind, line, lists);
+                    let button = usize::from(*second);
+                    return Self::pick(*kind, *line, button, lists);
                 }
                 PanelResult::Stay
             }
@@ -327,6 +368,16 @@ impl Panel {
                 match (k.enter, *yes) {
                     (true, true) => PanelResult::ShutDown(*beacon),
                     (true, false) => PanelResult::Show(Panel::list(ListKind::Beacons)),
+                    _ => PanelResult::Stay,
+                }
+            }
+            Panel::Reset { kind, line, yes } => {
+                if k.left || k.right {
+                    *yes = !*yes;
+                }
+                match (k.enter, *yes) {
+                    (true, true) => PanelResult::ResetScores(*kind, *line),
+                    (true, false) => PanelResult::Show(Panel::list(*kind)),
                     _ => PanelResult::Stay,
                 }
             }
@@ -343,20 +394,28 @@ impl Panel {
         }
     }
 
-    /// Line `line` of a list was chosen.
-    fn pick(&self, kind: ListKind, line: usize, lists: &Lists) -> PanelResult {
-        match lists.rows(kind).get(line) {
-            Some(r) if r.on && kind == ListKind::Beacons => PanelResult::Show(Panel::Shutdown {
+    /// Line `line` of a list was chosen, or its button number `button`.
+    fn pick(kind: ListKind, line: usize, button: usize, lists: &Lists) -> PanelResult {
+        let Some(r) = lists.rows(kind).get(line).filter(|r| r.on) else {
+            return PanelResult::Stay;
+        };
+        match r.buttons.get(button).or(r.buttons.first()) {
+            Some(&crate::lan::dialog::RESET_BUTTON) => PanelResult::Show(Panel::Reset {
+                kind,
+                line,
+                yes: false,
+            }),
+            Some(_) => PanelResult::Show(Panel::Shutdown {
                 beacon: line,
                 yes: false,
             }),
-            Some(r) if r.on => PanelResult::Pick(kind, line),
-            _ => PanelResult::Stay,
+            None => PanelResult::Pick(kind, line),
         }
     }
 
     /// A click on line `clicked` (as Enter on it would): a station's
-    /// entry, or "Quit game?"'s Yes (0) / No (1).
+    /// entry, or "Quit game?"'s Yes (0) / No (1). A list's second buttons
+    /// count on after its lines.
     pub fn click_line(&mut self, clicked: usize, lists: &Lists) -> PanelResult {
         match self {
             Panel::Station { index, line, soon } => {
@@ -371,13 +430,20 @@ impl Panel {
             }
             Panel::Quit { .. } if clicked == 0 => PanelResult::QuitGame,
             Panel::Quit { .. } => PanelResult::Close,
-            Panel::List { kind, line } => {
-                let kind = *kind;
-                if clicked < lists.rows(kind).len() {
-                    *line = clicked;
+            Panel::List { kind, line, .. } => {
+                let n = lists.rows(*kind).len().max(1);
+                let (at, button) = (clicked % n, clicked / n);
+                let has = lists.rows(*kind).get(at).map_or(0, |r| r.buttons.len());
+                if button > 0 && button >= has {
+                    return PanelResult::Stay;
                 }
-                self.pick(kind, clicked, lists)
+                *line = at;
+                Self::pick(*kind, at, button, lists)
             }
+            Panel::Reset { kind, line, .. } if clicked == 0 => {
+                PanelResult::ResetScores(*kind, *line)
+            }
+            Panel::Reset { kind, .. } => PanelResult::Show(Panel::list(*kind)),
             Panel::Shutdown { beacon, .. } if clicked == 0 => PanelResult::ShutDown(*beacon),
             Panel::Shutdown { .. } => PanelResult::Show(Panel::list(ListKind::Beacons)),
         }
@@ -400,16 +466,17 @@ impl Panel {
                 let mut l: Vec<String> = lists
                     .rows(*kind)
                     .iter()
-                    .map(|r| match r.button {
-                        Some(b) => format!("{}  {b}", r.text),
-                        None => r.text.clone(),
-                    })
+                    .map(|r| format!("{}  {}", r.text, r.buttons.join("  ")))
+                    .map(|l| l.trim_end().to_owned())
                     .collect();
                 // As wide as its widest line, on the page or not.
                 let widest = l.iter().map(String::len).max().unwrap_or(0);
                 l.truncate(LIST_ROWS);
                 if let Some(first) = l.first_mut() {
                     *first = " ".repeat(widest);
+                }
+                if *kind == ListKind::Scores && l.is_empty() {
+                    l.push(NO_SCORES.into());
                 }
                 if *kind == ListKind::Beacons {
                     if l.is_empty() {
@@ -422,7 +489,9 @@ impl Panel {
                 }
                 l
             }
-            Panel::Shutdown { .. } | Panel::Quit { .. } => vec!["Yes   No".into()],
+            Panel::Shutdown { .. } | Panel::Reset { .. } | Panel::Quit { .. } => {
+                vec!["Yes   No".into()]
+            }
         };
         let widest = lines
             .iter()
@@ -447,32 +516,46 @@ impl Panel {
         )
     }
 
-    /// Where the button of the list's `at`th shown line sits: at its right
-    /// end.
-    fn button_rect(area: Rect, at: usize, label: &str) -> Rect {
+    /// Where the buttons of the list's `at`th shown line sit: at its right
+    /// end, in their order.
+    fn button_rects(area: Rect, at: usize, labels: &[&str]) -> Vec<Rect> {
         let r = Self::line_rect(area, at);
-        let w = label.len() as f32 * BitmapFont::W + 4.0;
-        Rect::new(r.x + r.w - w - 4.0, r.y, w, r.h)
+        let mut right = r.x + r.w - 4.0;
+        let mut out: Vec<Rect> = (labels.iter().rev())
+            .map(|l| {
+                let w = l.len() as f32 * BitmapFont::W + 4.0;
+                right -= w;
+                let b = Rect::new(right, r.y, w, r.h);
+                right -= 2.0 * BitmapFont::W - 4.0;
+                b
+            })
+            .collect();
+        out.reverse();
+        out
     }
 
     /// The line a HUD point clicks on, if any (the questions: 0 = Yes,
-    /// 1 = No).
+    /// 1 = No; a list's second buttons count on after its lines).
     pub fn line_at(&self, area: Rect, p: Vec2, lists: &Lists) -> Option<usize> {
         match self {
             Panel::Station { index, .. } => {
                 (0..station_entries(*index).len()).find(|&i| Self::line_rect(area, i).contains(p))
             }
-            Panel::List { kind, line } => {
+            Panel::List { kind, line, .. } => {
                 let rows = lists.rows(*kind);
                 let first = first_shown(*line, rows.len());
-                (0..rows.len().min(LIST_ROWS))
-                    .find(|&at| match rows[first + at].button {
-                        Some(b) => Self::button_rect(area, at, b).contains(p),
-                        None => Self::line_rect(area, at).contains(p),
-                    })
-                    .map(|at| first + at)
+                (0..rows.len().min(LIST_ROWS)).find_map(|at| {
+                    let i = first + at;
+                    if rows[i].buttons.is_empty() {
+                        return Self::line_rect(area, at).contains(p).then_some(i);
+                    }
+                    Self::button_rects(area, at, &rows[i].buttons)
+                        .iter()
+                        .position(|b| b.contains(p))
+                        .map(|b| i + b * rows.len())
+                })
             }
-            Panel::Shutdown { .. } | Panel::Quit { .. } => {
+            Panel::Shutdown { .. } | Panel::Reset { .. } | Panel::Quit { .. } => {
                 (0..2).find(|&i| Self::answer_rect(area, i).contains(p))
             }
         }
@@ -503,7 +586,7 @@ impl Panel {
                     font.draw(SOON, x + 16.0, row(n + 2), TextColour::Yellow);
                 }
             }
-            Panel::List { kind, line } => {
+            Panel::List { kind, line, second } => {
                 let rows = lists.rows(*kind);
                 let first = first_shown(*line, rows.len());
                 for (at, r) in rows.iter().skip(first).take(LIST_ROWS).enumerate() {
@@ -513,12 +596,9 @@ impl Panel {
                         let r = Self::line_rect(area, at);
                         draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.2, 0.9, 0.3, 0.12));
                     }
-                    let clicked = match r.button {
-                        Some(b) => Self::button_rect(area, at, b),
-                        None => Self::line_rect(area, at),
-                    };
-                    if r.on {
-                        ui::hover_fill(clicked);
+                    let buttons = Self::button_rects(area, at, &r.buttons);
+                    if r.on && buttons.is_empty() {
+                        ui::hover_fill(Self::line_rect(area, at));
                     }
                     let alpha = match (r.on, lit) {
                         (_, true) => 1.0,
@@ -526,8 +606,13 @@ impl Panel {
                         (false, _) => 0.45,
                     };
                     font.draw_faded(&r.text, x, y, TextColour::Green, alpha);
-                    if let Some(b) = r.button {
-                        font.draw(b, clicked.x + 2.0, y, TextColour::Red);
+                    for (i, (b, at)) in r.buttons.iter().zip(buttons).enumerate() {
+                        ui::hover_fill(at);
+                        // Of two, the one Enter presses is lit.
+                        let chosen = lit && i == usize::from(*second);
+                        let one = r.buttons.len() == 1;
+                        let alpha = if one || chosen { 1.0 } else { 0.7 };
+                        font.draw_faded(b, at.x + 2.0, y, TextColour::Red, alpha);
                     }
                 }
                 let shown = rows.len().min(LIST_ROWS);
@@ -535,6 +620,9 @@ impl Panel {
                     let more = format!("{}-{} of {}", first + 1, first + shown, rows.len());
                     let right = area.x + area.w - 20.0 - more.len() as f32 * BitmapFont::W;
                     font.draw_faded(&more, right, row(0), TextColour::Green, 0.6);
+                }
+                if *kind == ListKind::Scores && rows.is_empty() {
+                    font.draw_faded(NO_SCORES, x, row(2), TextColour::Green, 0.6);
                 }
                 if *kind == ListKind::Beacons {
                     let mut at = shown;
@@ -547,7 +635,7 @@ impl Panel {
                     }
                 }
             }
-            Panel::Shutdown { yes, .. } | Panel::Quit { yes } => {
+            Panel::Shutdown { yes, .. } | Panel::Reset { yes, .. } | Panel::Quit { yes } => {
                 for i in 0..2 {
                     ui::hover_fill(Self::answer_rect(area, i));
                 }
@@ -580,7 +668,7 @@ mod tests {
 
     fn lists() -> Lists {
         let mut beacon = Row::on("SVS".into());
-        beacon.button = Some("[Shutdown LAN beacon]");
+        beacon.buttons = vec!["[Shutdown LAN beacon]", "[Reset scores]"];
         Lists {
             local: vec![
                 Row::off("Looking".into()),
@@ -590,6 +678,7 @@ mod tests {
             ],
             deploy: (0..40).map(|i| Row::on(format!("zone {i}"))).collect(),
             beacons: vec![beacon.clone(), beacon],
+            scores: Vec::new(),
             beacons_note: Vec::new(),
         }
     }
@@ -637,6 +726,7 @@ mod tests {
         let mut p = Panel::List {
             kind: ListKind::Deploy,
             line: 39,
+            second: false,
         };
         p.settle(&none());
         assert_eq!(p, Panel::list(ListKind::Deploy));
@@ -674,7 +764,7 @@ mod tests {
         let line = Panel::line_rect(area, 1);
         let y = line.center().y;
         assert_eq!(p.line_at(area, vec2(line.x + 5.0, y), &l), None);
-        let button = Panel::button_rect(area, 1, "[Shutdown LAN beacon]").center();
+        let button = Panel::button_rects(area, 1, &l.beacons[1].buttons)[0].center();
         assert_eq!(p.line_at(area, button, &l), Some(1));
         let ask = Panel::Shutdown {
             beacon: 1,
@@ -695,6 +785,56 @@ mod tests {
         // It went by itself meanwhile.
         p.settle(&none());
         assert_eq!(p, Panel::list(ListKind::Beacons));
+    }
+
+    #[test]
+    fn resetting_scores_asks_first() {
+        let mut l = lists();
+        let mut row = Row::on("Night   3 players".into());
+        row.buttons = vec!["[Reset scores]"];
+        l.scores = vec![row.clone(), row];
+        let ask = |kind, line| {
+            PanelResult::Show(Panel::Reset {
+                kind,
+                line,
+                yes: false,
+            })
+        };
+        // Beside a beacon, with the mouse and with the keys.
+        let mut p = Panel::list(ListKind::Beacons);
+        let (w, h) = p.size("x", &l);
+        let area = Rect::new(0.0, 0.0, w, h);
+        let two = Panel::button_rects(area, 1, &l.beacons[1].buttons);
+        assert!(two[0].x + two[0].w <= two[1].x && two[0].x > area.x);
+        let hit = p.line_at(area, two[1].center(), &l).unwrap();
+        assert_eq!(p.click_line(hit, &l), ask(ListKind::Beacons, 1));
+        p.update(&keys(|k| k.right = true), &l);
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &l),
+            ask(ListKind::Beacons, 1)
+        );
+        // From Storage Depot.
+        let mut p = Panel::station(2);
+        let list = Panel::list(ListKind::Scores);
+        assert_eq!(p.click_line(1, &l), PanelResult::Show(list));
+        let mut p = list;
+        assert_eq!(p.click_line(0, &l), ask(ListKind::Scores, 0));
+        let mut p = Panel::Reset {
+            kind: ListKind::Scores,
+            line: 0,
+            yes: false,
+        };
+        assert_eq!(
+            p.update(&keys(|k| k.enter = true), &l),
+            PanelResult::Show(list)
+        );
+        assert_eq!(p.click_line(1, &l), PanelResult::Show(list));
+        assert_eq!(
+            p.click_line(0, &l),
+            PanelResult::ResetScores(ListKind::Scores, 0)
+        );
+        p.settle(&none());
+        assert_eq!(p, list);
     }
 
     #[test]
@@ -796,7 +936,10 @@ mod tests {
         assert_eq!(station_entries(0)[7], "Tileset editor");
         assert_eq!(station_entries(1)[0], "Pilot records");
         assert_eq!(station_entries(1)[3], "Save recent gameplay video archive");
-        assert_eq!(station_entries(2), ["Zone crate builder"]);
+        assert_eq!(
+            station_entries(2),
+            ["Zone crate builder", "Reset zone scores"]
+        );
         assert_eq!(
             station_entries(3),
             [

@@ -19,6 +19,11 @@ pub trait Link: Send {
     fn poll(&mut self) -> Option<LinkEvent>;
     /// End the connection; the other side is told `reason`.
     fn close(&mut self, reason: &str);
+    /// A number of this very connection's own, the same on both sides and
+    /// on no other; once connected.
+    fn connection(&self) -> Option<[u8; 32]> {
+        None
+    }
     /// Bytes given to [`Link::send`] that haven't left yet.
     fn queued(&self) -> usize {
         0

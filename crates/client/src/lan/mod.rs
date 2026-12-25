@@ -26,10 +26,11 @@ use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
 use net::msg::{FileInfo, ToClient, ToServer, Who, PROTOCOL};
+use net::player::Key;
 use net::quic::Target;
 use place::From;
 use profile::Profile;
-use server::{About, Beacon};
+use server::{About, Beacon, Book};
 use session::{Session, Welcome};
 use sim::settings::ShipKind;
 use std::hash::{BuildHasher, Hasher};
@@ -39,6 +40,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 use zone::Zone;
+
+/// The folder of the score books, and their files' ending.
+const SCORES: &str = "scores";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,6 +61,8 @@ struct Deployed {
     beacon: Beacon,
     zone_name: String,
     zone: Arc<Zone>,
+    /// Its scores; `None`: they can't be kept.
+    book: Option<Arc<Book>>,
 }
 
 /// What a line of the Local VS. window does.
@@ -74,6 +80,8 @@ type PlacingThread = JoinHandle<Result<(Zone, Vec<String>), String>>;
 
 /// How far we are on the way in.
 enum Stage {
+    /// To our own beacon, whose zone we have: until the connection stands.
+    Connecting,
     /// Asked what zone it is: its name, host and how many files, and the
     /// files listed so far.
     Looking(Option<(String, String, u16)>, Vec<FileInfo>),
@@ -138,9 +146,54 @@ fn put_in_place(base: &Path, from: &From, d: Download) -> Result<(Zone, Vec<Stri
     Ok((zone, said))
 }
 
+/// Where the game keeps what belongs to the player, not to one copy of the
+/// game (owner, 2026-12-24): his key, name and his zones' scores live on when
+/// a new version is unpacked in a new folder. SSR_DATA_DIR (developer option)
+/// names another place, for two games on one computer.
+fn data_dir(base: &Path) -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    if let Some(d) = var("SSR_DATA_DIR") {
+        return d.into();
+    }
+    if let Some(d) = var("APPDATA") {
+        return Path::new(&d).join("Subspace Eternal");
+    }
+    match var("HOME") {
+        Some(d) => Path::new(&d).join(".local/share/subspace-eternal"),
+        None => base.join("lan"),
+    }
+}
+
+/// The first time, what earlier versions kept beside the game moves in.
+fn move_in(old: &Path, dir: &Path) {
+    let files = ["player.txt", "server.cert", "server.key"];
+    if old == dir || files.iter().any(|f| dir.join(f).exists()) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    for f in files {
+        let _ = std::fs::copy(old.join(f), dir.join(f));
+    }
+}
+
+/// A line of the "Reset zone scores" window.
+struct Kept {
+    path: PathBuf,
+    zone: String,
+}
+
 pub struct Lan {
     base: PathBuf,
+    /// [`data_dir`].
     dir: PathBuf,
+    /// Who we are to the hosts' score books.
+    key: Option<Key>,
+    /// Books open in this game, also those of beacons still closing.
+    books: Vec<(PathBuf, std::sync::Weak<Book>)>,
+    /// The books there are, as last looked up and shown.
+    kept: Vec<Kept>,
+    kept_rows: Vec<Row>,
+    kept_at: Option<Instant>,
     profile: Profile,
     identity: Option<Identity>,
     /// This run of the game, to tell its own beacons from a copied game's.
@@ -214,8 +267,18 @@ fn read_address(text: &str) -> Result<Target, String> {
 
 impl Lan {
     pub fn new(base: &Path) -> Lan {
-        let dir = base.join("lan");
+        let dir = data_dir(base);
+        move_in(&base.join("lan"), &dir);
+        Lan::with_dir(base, dir)
+    }
+
+    fn with_dir(base: &Path, dir: PathBuf) -> Lan {
         Lan {
+            key: None,
+            books: Vec::new(),
+            kept: Vec::new(),
+            kept_rows: Vec::new(),
+            kept_at: None,
             base: base.to_owned(),
             profile: Profile::load(&dir),
             dir,
@@ -430,6 +493,7 @@ impl Lan {
                 a
             }
         };
+        self.look_up_scores();
         let note: &[&str] = if self.beacons.is_empty() {
             &[]
         } else if self.hidden {
@@ -456,14 +520,111 @@ impl Lan {
                     address.map_or("no network".into(), |a| format!("{a}:{}", d.beacon.port())),
                 ),
                 on: true,
-                button: Some(dialog::SHUTDOWN_BUTTON),
+                buttons: match d.book {
+                    Some(_) => vec![dialog::SHUTDOWN_BUTTON, dialog::RESET_BUTTON],
+                    None => vec![dialog::SHUTDOWN_BUTTON],
+                },
             })
             .collect();
         Lists {
             local,
             deploy,
             beacons,
+            scores: self.kept_rows.clone(),
             beacons_note: note.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    /// The books there are, looked up now and then.
+    fn look_up_scores(&mut self) {
+        if (self.kept_at).is_some_and(|at| at.elapsed().as_secs() < 3) {
+            return;
+        }
+        self.kept_at = Some(Instant::now());
+        let mut all: Vec<(Kept, usize)> = std::fs::read_dir(self.dir.join(SCORES))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == SCORES))
+            .filter_map(|path| {
+                let a = server::book::about(&path)?;
+                Some((Kept { path, zone: a.zone }, a.players))
+            })
+            .collect();
+        all.sort_by_key(|k| (k.0.zone.to_lowercase(), k.0.path.clone()));
+        self.kept_rows = (all.iter())
+            .map(|(k, players)| Row {
+                text: format!(
+                    "{:<24} {players:>3} player{} with a score",
+                    k.zone,
+                    if *players == 1 { " " } else { "s" }
+                ),
+                on: true,
+                buttons: vec![dialog::RESET_BUTTON],
+            })
+            .collect();
+        self.kept = all.into_iter().map(|k| k.0).collect();
+    }
+
+    /// The book of the zone with this number: the one open already, if any.
+    fn book(&mut self, number: &str, zone: &str) -> Result<Arc<Book>, String> {
+        // A crate may come from anywhere: only a plain name becomes a file's.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let name = if number.len() <= 64 && !number.is_empty() && number.chars().all(plain) {
+            number.to_lowercase()
+        } else {
+            let sha = net::cert::sha256(number.as_bytes());
+            sha[..16].iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let path = self.dir.join(SCORES).join(format!("{name}.{SCORES}"));
+        self.open_book(path, zone)
+    }
+
+    fn open_book(&mut self, path: PathBuf, zone: &str) -> Result<Arc<Book>, String> {
+        self.books.retain(|b| b.1.strong_count() > 0);
+        let open = self.books.iter().find(|b| b.0 == path);
+        if let Some(b) = open.and_then(|b| b.1.upgrade()) {
+            return Ok(b);
+        }
+        let (book, note) = Book::open(&path, zone)?;
+        if let Some(n) = note {
+            event(format_args!("ERROR lan: {n}"));
+            self.dialog = Some(Dialog::note("Scores", &n));
+        }
+        let book = Arc::new(book);
+        self.books.push((path, Arc::downgrade(&book)));
+        Ok(book)
+    }
+
+    /// Yes to "Do you really want to reset all scores of this zone?":
+    /// line `i` of the deployed beacons, or of the zones with scores.
+    pub fn reset_scores(&mut self, beacon: bool, i: usize) {
+        let (book, zone) = if beacon {
+            let Some(d) = self.beacons.get(i) else { return };
+            let Some(b) = d.book.clone() else { return };
+            (Ok(b), d.zone_name.clone())
+        } else {
+            let Some(k) = self.kept.get(i) else { return };
+            let (path, zone) = (k.path.clone(), k.zone.clone());
+            (self.open_book(path, &zone), zone)
+        };
+        let done = book.and_then(|b| {
+            b.reset();
+            b.save()
+        });
+        self.kept_at = None;
+        match done {
+            Ok(()) => event(format_args!("lan: scores of \"{zone}\" reset")),
+            Err(e) => {
+                event(format_args!(
+                    "ERROR lan: scores of \"{zone}\" not reset: {e}"
+                ));
+                self.dialog = Some(Dialog::note(
+                    "Scores",
+                    &format!("The scores couldn't be reset: {e}."),
+                ));
+            }
         }
     }
 
@@ -580,6 +741,11 @@ impl Lan {
         let zone = if BUILT_IN.iter().any(|(k, _)| *k == key) {
             Zone::built_in(key)?
         } else {
+            if let Err(e) = files::number(&self.base, key) {
+                // It plays all the same; its scores go by its file's name.
+                event(format_args!("ERROR lan: no number for {key}: {e}"));
+            }
+            self.new_files = true;
             let (files, notes) = files::collect(&self.base, key)?;
             for n in notes {
                 event(format_args!("lan: {n}"));
@@ -614,7 +780,23 @@ impl Lan {
                 Box::new(move || Ok(Box::new(host::Host::new(zone.host(i)?))))
             })
             .collect();
-        let beacon = Beacon::start(about, self.secret, &identity, arenas)?;
+        let book = match self.book(&zone.number(), &zone_name) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                event(format_args!("ERROR lan: scores aren't kept: {e}"));
+                self.dialog = Some(Dialog::note(
+                    "Scores",
+                    &format!("The beacon runs, but its scores won't be kept: {e}."),
+                ));
+                None
+            }
+        };
+        let kept = (book.clone()).map(|b| {
+            let places = b.places(&zone.numbered_arenas());
+            (b, places)
+        });
+        let beacon = Beacon::start(about, self.secret, &identity, arenas, kept)?;
+        self.kept_at = None;
         event(format_args!(
             "lan: beacon \"{zone_name}\" ({key}) deployed on port {}, address {}, server {}",
             beacon.port(),
@@ -626,6 +808,7 @@ impl Lan {
             beacon,
             zone_name,
             zone,
+            book,
         });
         self.publish();
         if self.responder.is_none() {
@@ -695,8 +878,7 @@ impl Lan {
         self.zone = mine.filter(|_| own).map(|d| d.zone.clone());
         let own = self.zone.is_some();
         let stage = if own {
-            link.send(true, self.hello(0, ship, own).encode());
-            Stage::Waiting
+            Stage::Connecting
         } else {
             let look = ToServer::Look {
                 protocol: PROTOCOL,
@@ -706,6 +888,15 @@ impl Lan {
             Stage::Looking(None, Vec::new())
         };
         self.said.clear();
+        if self.key.is_none() {
+            match Key::load_or_make(&self.dir) {
+                Ok(k) => self.key = Some(k),
+                Err(e) => {
+                    event(format_args!("ERROR lan: playing without a record: {e}"));
+                    self.said.push(format!("Your scores can't be kept: {e}."));
+                }
+            }
+        }
         self.joining = Some(Joining {
             link,
             stage,
@@ -715,7 +906,15 @@ impl Lan {
         Ok(())
     }
 
-    fn hello(&self, arena: u16, ship: ShipKind, own: bool) -> ToServer {
+    /// `connection`: this connection's number, which our key proves us on.
+    fn hello(
+        &self,
+        connection: Option<[u8; 32]>,
+        arena: u16,
+        ship: ShipKind,
+        own: bool,
+    ) -> ToServer {
+        let me = self.key.as_ref().zip(connection);
         ToServer::Hello {
             protocol: PROTOCOL,
             version: VERSION.into(),
@@ -724,6 +923,8 @@ impl Lan {
             ship: ship.index() as u8,
             // Only our own beacon learns our secret.
             host_secret: if own { self.secret } else { 0 },
+            key: me.as_ref().map_or(net::player::NOBODY, |(k, _)| k.id()),
+            proof: me.map_or([0; 64], |(k, c)| k.prove(&c)),
         }
     }
 
@@ -736,7 +937,8 @@ impl Lan {
         event(format_args!("lan: to arena {arena}"));
         let own = s.welcome.host;
         let mut link = s.into_link();
-        link.send(true, self.hello(arena as u16, ship, own).encode());
+        let hello = self.hello(link.connection(), arena as u16, ship, own);
+        link.send(true, hello.encode());
         self.joining = Some(Joining {
             link,
             stage: Stage::Waiting,
@@ -803,6 +1005,11 @@ impl Lan {
         }
         // Work done elsewhere goes on whether or not something arrives.
         j.stage = match std::mem::replace(&mut j.stage, Stage::LetIn) {
+            Stage::Connecting if j.link.connection().is_some() => {
+                let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
+                j.link.send(true, hello.encode());
+                Stage::Waiting
+            }
             Stage::Checking(from, list, t) if t.is_finished() => {
                 let have = t.join().map_err(|_| "Your files can't be read.")?;
                 let d = Download::new(list, have);
@@ -812,9 +1019,10 @@ impl Lan {
             Stage::Placing(t) if t.is_finished() => {
                 let (zone, said) = t.join().map_err(|_| "This zone can't be played.")??;
                 self.zone = Some(Arc::new(zone));
-                self.said = said;
+                self.said.extend(said);
                 self.new_files = true;
-                j.link.send(true, self.hello(0, j.ship, j.own).encode());
+                let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
+                j.link.send(true, hello.encode());
                 Stage::Waiting
             }
             Stage::Getting(from, mut d) => {
@@ -878,7 +1086,8 @@ impl Lan {
                 ));
                 if files == 0 {
                     self.zone = Some(Arc::new(Zone::built_in(&zone)?));
-                    j.link.send(true, self.hello(0, j.ship, j.own).encode());
+                    let hello = self.hello(j.link.connection(), 0, j.ship, j.own);
+                    j.link.send(true, hello.encode());
                     j.stage = Stage::Waiting;
                 } else {
                     *about = Some((zone, host, files));
@@ -988,7 +1197,7 @@ mod tests {
     fn lan(name: &str) -> Lan {
         let d = std::env::temp_dir().join(format!("sse-lan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        Lan::new(&d)
+        Lan::with_dir(&d, d.join("lan"))
     }
 
     #[test]
@@ -1260,6 +1469,7 @@ mod tests {
         assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
         let port = h.beacons[0].beacon.port();
         assert_eq!(h.beacons[0].zone_name, "Warzone Night");
+        assert!(h.take_new_files(), "it got its numbers");
 
         let mut g = lan("ownguest");
         g.profile.name = "Ann".into();
@@ -1397,5 +1607,197 @@ mod tests {
             assert_eq!(testzone::tree(&l.base).len(), 0, "{e}");
             assert!(!l.take_new_files());
         }
+    }
+
+    /// Scores come back: the host's too, after a restart, a new version of
+    /// the game in a new folder and an edited zone, until he resets them.
+    #[test]
+    fn scores_come_back() {
+        use crate::arena_builder::pack;
+        use crate::game::Game;
+        use sim::player::Score;
+        let _alone = alone();
+        let ship = ShipKind::Warbird;
+        let first = lan("scorehost");
+        testzone::build(&first.base);
+        let (mut base, dir) = (first.base.clone(), first.dir.clone());
+        drop(first);
+        let guest = lan("scoreguest");
+        let guest_base = guest.base.clone();
+        let guest_dir = guest.dir.clone();
+        drop(guest);
+
+        let start = |base: &Path| {
+            let mut h = Lan::with_dir(base, dir.clone());
+            h.profile.name = "Dave".into();
+            h.profile.firewall_told = true;
+            h.lists(vec!["warzone night".into()]);
+            assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
+            assert!(h.dialog.is_none(), "{:?}", h.dialog);
+            h
+        };
+        let join = |h: &Lan, l: &mut Lan, own: bool| {
+            let port = h.beacons[0].beacon.port();
+            let to = Target::At(([127, 0, 0, 1], port).into());
+            l.join(to, None, own, ship).unwrap();
+        };
+        let enter = |l: &mut Lan| {
+            let w = wait(|| l.poll_joining().map(Result::unwrap));
+            l.enter(w, ship).unwrap()
+        };
+        let mut chat = crate::chat::Chat::default();
+        let mut turn = |l: &mut Lan, game: &mut Game| {
+            let now = l.now();
+            let s = l.session.as_mut().unwrap();
+            assert_eq!(s.poll(game, &mut chat, now), None);
+            game.run_tick(sim::ship::Input::NONE);
+            s.after_ticks(game, now);
+        };
+        let mine = |g: &Game| g.player().score();
+        let ann = || {
+            let mut g = Lan::with_dir(&guest_base, guest_dir.clone());
+            g.profile.name = "Ann".into();
+            g
+        };
+
+        // Ann is killed once by Dave.
+        let mut h = start(&base);
+        let port = h.beacons[0].beacon.port();
+        let to = Target::At(([127, 0, 0, 1], port).into());
+        h.join(to, None, true, ship).unwrap();
+        let mut his = enter(&mut h);
+        let mut g = ann();
+        join(&h, &mut g, false);
+        let mut hers = enter(&mut g);
+        assert_eq!(mine(&hers), Score::default());
+        wait(|| {
+            turn(&mut h, &mut his);
+            turn(&mut g, &mut hers);
+            let up = |g: &Game| g.world.players.iter().filter(|p| p.in_game).count() == 2;
+            (up(&his) && up(&hers)).then_some(())
+        });
+        let me = hers.me;
+        hers.world.outside(|w| w.kill(me as usize, 1 - me));
+        wait(|| {
+            turn(&mut h, &mut his);
+            turn(&mut g, &mut hers);
+            (mine(&his).wins == 1 && mine(&hers).losses == 1).then_some(())
+        });
+        let (dave_had, ann_had) = (mine(&his), mine(&hers));
+        assert!(dave_had.points > 0 || dave_had.wins == 1);
+
+        // She leaves and comes back.
+        g.leave();
+        drop(g);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut g = ann();
+        join(&h, &mut g, false);
+        let mut hers = enter(&mut g);
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while mine(&hers) != ann_had {
+            assert!(Instant::now() < end, "Ann's score: {:?}", mine(&hers));
+            turn(&mut g, &mut hers);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Another arena has its own scores.
+        assert!(g.go_to_arena(2, ship));
+        let mut elsewhere = enter(&mut g);
+        for _ in 0..50 {
+            turn(&mut g, &mut elsewhere);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(mine(&elsewhere), Score::default());
+        g.leave();
+        h.leave();
+        drop((g, h));
+
+        // A new version in a new folder, the zone edited: other settings,
+        // the first arena built anew under its name.
+        let new = base.with_extension("new");
+        let _ = std::fs::remove_dir_all(&new);
+        for (path, bytes) in testzone::tree(&base) {
+            testzone::put(&new, &path, &bytes);
+        }
+        let old_base = std::mem::replace(&mut base, new);
+        let at = base.join("arenas/My Duel/My Duel.arena");
+        let mut p = pack::read(&at).unwrap();
+        assert_eq!(p.number.len(), 32, "numbered when it was deployed");
+        p.number = crate::zonecrate::new_number();
+        p.settings = testzone::conf("another");
+        crate::arena_builder::manage::save(&base, &at, &p).unwrap();
+        let mut h = start(&base);
+        for own in [true, false] {
+            let want = if own { dave_had } else { ann_had };
+            let mut other = ann();
+            let l = if own { &mut h } else { &mut other };
+            let to = Target::At(
+                (
+                    [127, 0, 0, 1],
+                    l.beacons.first().map_or(0, |d| d.beacon.port()),
+                )
+                    .into(),
+            );
+            if own {
+                l.join(to, None, true, ship).unwrap();
+            } else {
+                join(&h, &mut other, false);
+            }
+            let l = if own { &mut h } else { &mut other };
+            let mut game = enter(l);
+            let end = Instant::now() + std::time::Duration::from_secs(10);
+            while mine(&game) != want {
+                assert!(Instant::now() < end, "{own}: {:?}", mine(&game));
+                turn(l, &mut game);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            if own {
+                l.leave();
+            } else {
+                // The reset, while she plays.
+                h.reset_scores(true, 0);
+                let end = Instant::now() + std::time::Duration::from_secs(10);
+                while mine(&game) != Score::default() {
+                    assert!(Instant::now() < end, "not reset");
+                    turn(&mut other, &mut game);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                other.leave();
+            }
+        }
+        // The list in Storage Depot shows the zone; nobody has a score now.
+        h.kept_at = None;
+        let rows = h.lists(Vec::new()).scores;
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].text.starts_with("Warzone Night"),
+            "{}",
+            rows[0].text
+        );
+        h.shut_down(0);
+        // Deployed again at once: the same book, though the old beacon may
+        // still be saying goodbye.
+        h.lists(vec!["warzone night".into()]);
+        assert_eq!(h.choose_deploy(0), Some(Next::Beacons));
+        assert!(h.beacons[0].book.is_some());
+        drop(h);
+        for d in [old_base, base, guest_base] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn earlier_versions_files_move_in() {
+        let l = lan("movein");
+        let (old, new) = (l.base.join("lan"), l.base.join("user"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("player.txt"), "name = Dave").unwrap();
+        std::fs::write(old.join("server.key"), "k").unwrap();
+        move_in(&old, &new);
+        let read = |f: &str| std::fs::read_to_string(new.join(f)).ok();
+        assert_eq!(read("player.txt").as_deref(), Some("name = Dave"));
+        std::fs::write(old.join("player.txt"), "name = Old").unwrap();
+        move_in(&old, &new);
+        assert_eq!(read("player.txt").as_deref(), Some("name = Dave"), "once");
+        let _ = std::fs::remove_dir_all(&l.base);
     }
 }

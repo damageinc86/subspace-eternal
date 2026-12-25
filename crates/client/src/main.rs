@@ -1251,10 +1251,13 @@ async fn main() {
                             lan_next = match kind {
                                 ListKind::LocalVs => lan.choose_local(line, h.picked()),
                                 ListKind::Deploy => lan.choose_deploy(line),
-                                ListKind::Beacons => None,
+                                ListKind::Beacons | ListKind::Scores => None,
                             };
                         }
                         Some(hangar::HangarEvent::ShutDownBeacon(i)) => lan.shut_down(i),
+                        Some(hangar::HangarEvent::ResetScores(kind, i)) => {
+                            lan.reset_scores(kind == hangar::panels::ListKind::Beacons, i);
+                        }
                         Some(hangar::HangarEvent::Depart(kind, zone)) => {
                             depart = Some((kind, zone))
                         }

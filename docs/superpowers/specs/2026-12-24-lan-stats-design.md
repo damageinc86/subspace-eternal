@@ -1,6 +1,6 @@
 # Lasting stats for LAN games: design
 
-Status: **waiting for the owner's approval** (written 2026-12-24). Nothing is built.
+Status: **approved by the owner, 2026-12-24.** Built step by step; see `docs/PROGRESS.md`.
 
 ## What it is for
 

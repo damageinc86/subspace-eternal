@@ -723,6 +723,7 @@ impl ModeBuilder {
         let name = self.default_name();
         let mode_text = self.mode_text(&name)?;
         let mut start = Start {
+            number: String::new(),
             assignments: None,
             mode_name: format!("{name}.mode"),
             mode_text,
@@ -1075,6 +1076,7 @@ mod tests {
         pack::write(
             &path,
             &pack::ArenaPack {
+                number: String::new(),
                 name: name.into(),
                 settings_name: "pub.conf".into(),
                 settings: include_str!("../../../../assets/ships/svs.conf").into(),

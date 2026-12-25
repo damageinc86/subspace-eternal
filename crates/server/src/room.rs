@@ -5,9 +5,11 @@
 //! it on to the others.
 
 use crate::arena::{Arena, House, To};
+use crate::book::Book;
 use crate::door::{different, Guest, Nobody};
 use net::link::{Acceptor, Link, LinkEvent};
 use net::msg::{ChatKind, Flying, Position, ToClient, ToServer, Who, PROTOCOL};
+use net::player::{proven, Id, NOBODY};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -19,6 +21,8 @@ const HELLO: u32 = 1000;
 const FLOOD: u32 = 500;
 /// Chat lines in ten seconds before the rest is dropped.
 const CHATTER: u32 = 20;
+/// Scores go into the book this often, besides when somebody leaves.
+const KEEP: u32 = 1000;
 const MOST_PLAYERS: usize = 128;
 /// The map in pixels.
 const MAP: i16 = 1024 * 16;
@@ -37,10 +41,14 @@ pub struct Config {
     pub house: Arc<House>,
     /// The way back to the door, for those who go to another arena.
     pub door: Option<Sender<Guest>>,
+    /// Where scores are kept, and this arena's place in it.
+    pub book: Option<(Arc<Book>, usize)>,
 }
 
 struct Player {
     id: u16,
+    /// Whose record this is; `None`: nobody's.
+    key: Option<Id>,
     name: String,
     flying: Flying,
     link: Box<dyn Link>,
@@ -65,6 +73,8 @@ pub struct Room {
     players: Vec<Player>,
     /// How many are in each arena, as everybody here was told.
     counts: Vec<u16>,
+    /// The season of the scores here.
+    season: u32,
     log: Vec<String>,
 }
 
@@ -87,6 +97,7 @@ fn count((n, since): &mut (u32, u32), now: u32, every: u32) -> u32 {
 impl Room {
     pub fn new(config: Config, door: Box<dyn Acceptor>, arena: Box<dyn Arena>) -> Room {
         Room {
+            season: config.book.as_ref().map_or(0, |b| b.0.season()),
             config,
             door,
             arena,
@@ -123,6 +134,54 @@ impl Room {
         self.send_out();
         if now.is_multiple_of(100) {
             self.tell_counts();
+            self.follow_reset();
+        }
+        if now.is_multiple_of(KEEP) {
+            for i in 0..self.players.len() {
+                self.keep(i);
+            }
+        }
+    }
+
+    /// Player `i`'s score goes into the book.
+    fn keep(&self, i: usize) {
+        let p = &self.players[i];
+        if let (Some((book, place)), Some(key)) = (&self.config.book, &p.key) {
+            book.put(self.season, key, &p.name, *place, self.arena.score(p.id));
+        }
+    }
+
+    /// He is about to go: his score is kept, and his name and key are free.
+    fn part(&self, i: usize) {
+        self.keep(i);
+        let (c, p) = (&self.config, &self.players[i]);
+        c.house.left(c.arena, &p.name);
+        if let Some(k) = &p.key {
+            c.house.key_left(c.arena, k);
+        }
+    }
+
+    fn say(&mut self, to: usize, text: &str) {
+        let m = ToClient::Chat {
+            kind: ChatKind::Arena,
+            from: u16::MAX,
+            text: text.into(),
+        };
+        for p in self.players.iter_mut().skip(to) {
+            p.link.send(true, m.encode());
+        }
+    }
+
+    /// The host reset the zone's scores.
+    fn follow_reset(&mut self) {
+        let Some(season) = self.config.book.as_ref().map(|b| b.0.season()) else {
+            return;
+        };
+        if season != self.season {
+            self.season = season;
+            self.arena.reset_scores();
+            self.log.push("the host reset the scores".into());
+            self.say(0, "The host reset the scores of this zone.");
         }
     }
 
@@ -157,9 +216,10 @@ impl Room {
 
     /// Tell everybody why it ends.
     pub fn shut_down(&mut self, why: &str) {
-        for p in &mut self.players {
-            p.link.close(why);
-            self.config.house.left(self.config.arena, &p.name);
+        self.follow_reset();
+        for i in 0..self.players.len() {
+            self.part(i);
+            self.players[i].link.close(why);
         }
         for (l, _) in &mut self.knocking {
             l.close(why);
@@ -182,6 +242,7 @@ impl Room {
     }
 
     fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32) {
+        let connection = link.connection().unwrap_or_default();
         let mut refuse = |why: String| {
             self.log.push(format!("refused somebody: {why}"));
             link.close(&why);
@@ -199,6 +260,8 @@ impl Room {
             who,
             ship,
             host_secret,
+            key,
+            proof,
             ..
         }) = ToServer::decode(hello)
         else {
@@ -208,17 +271,28 @@ impl Room {
             Who::Guest(n) => n,
             Who::Pass(_) => return refuse("This server doesn't take logins.".into()),
         };
+        if key != NOBODY && !proven(&key, &connection, &proof) {
+            return refuse("Your game couldn't prove who you are. Join again.".into());
+        }
         if self.players.len() >= MOST_PLAYERS {
             return refuse("This beacon is full.".into());
         }
         let c = &self.config;
         let name = c.house.name(c.arena, &wanted, &self.arena.names());
+        let mine = key != NOBODY && c.house.key(c.arena, &key);
         let host = host_secret != 0 && host_secret == self.config.host_secret;
         let (id, flying) = self
             .arena
             .enter(&name, if ship < 9 { ship } else { 0 }, host);
+        let kept = (c.book.as_ref())
+            .filter(|_| mine)
+            .and_then(|(b, place)| b.score(&key, *place));
+        if let Some(s) = kept {
+            self.arena.set_score(id, s);
+        }
         let mut new = Player {
             id,
+            key: mine.then_some(key),
             name: name.clone(),
             flying,
             link,
@@ -275,7 +349,20 @@ impl Room {
             flying.freq,
             if host { ", the host" } else { "" }
         ));
+        if let Some(s) = kept {
+            self.log
+                .push(format!("player {id} has his score back: {s:?}"));
+        }
         self.players.push(new);
+        if key != NOBODY && !mine {
+            self.log
+                .push(format!("player {id} plays without a record: key in use"));
+            self.say(
+                self.players.len() - 1,
+                "Somebody in this zone plays with the same player key as you, so your score \
+                 isn't kept this time.",
+            );
+        }
     }
 
     fn tell_others(&mut self, i: usize, reliable: bool, m: &ToClient) {
@@ -317,10 +404,11 @@ impl Room {
             };
             if let (ToServer::Hello { .. }, Some(door)) = (&m, &self.config.door) {
                 // On to another arena, with the connection he has.
-                let p = &mut self.players[i];
-                let link = std::mem::replace(&mut p.link, Box::new(Nobody));
                 // His name is his there too.
-                self.config.house.left(self.config.arena, &p.name);
+                self.part(i);
+                let p = &mut self.players[i];
+                p.key = None;
+                let link = std::mem::replace(&mut p.link, Box::new(Nobody));
                 let _ = door.send((link, m.encode()));
                 p.heard = now.wrapping_sub(SILENCE);
                 self.log
@@ -454,10 +542,10 @@ impl Room {
             .iter()
             .position(|p| now.wrapping_sub(p.heard) >= SILENCE)
         {
+            self.part(i);
             let mut p = self.players.remove(i);
             p.link.close("");
             self.arena.leave(p.id);
-            self.config.house.left(self.config.arena, &p.name);
             self.log
                 .push(format!("player {} \"{}\" left", p.id, p.name));
             self.tell_others(usize::MAX, true, &ToClient::Left { id: p.id });
@@ -479,12 +567,17 @@ pub(crate) mod tests {
             arena: 0,
             house: Arc::new(House::new(1)),
             door: None,
+            book: None,
         }
     }
 
     /// Two teams, ids from 0, nobody but people.
     #[derive(Default)]
-    pub struct Bare(Vec<(u16, u16)>, Vec<ToServer>);
+    pub struct Bare(
+        Vec<(u16, u16)>,
+        Vec<ToServer>,
+        std::collections::BTreeMap<u16, net::msg::Score>,
+    );
 
     impl Arena for Bare {
         fn enter(&mut self, _: &str, ship: u8, _: bool) -> (u16, Flying) {
@@ -505,6 +598,16 @@ pub(crate) mod tests {
         }
         fn leave(&mut self, id: u16) {
             self.0.retain(|p| p.0 != id);
+            self.2.remove(&id);
+        }
+        fn score(&self, id: u16) -> net::msg::Score {
+            self.2.get(&id).copied().unwrap_or_default()
+        }
+        fn set_score(&mut self, id: u16, score: net::msg::Score) {
+            self.2.insert(id, score);
+        }
+        fn reset_scores(&mut self) {
+            self.2.clear();
         }
         fn hear(&mut self, id: u16, m: &ToServer, _: u32) -> bool {
             self.1.push(m.clone());
@@ -559,6 +662,8 @@ pub(crate) mod tests {
                 who,
                 ship: 1,
                 host_secret: secret,
+                key: NOBODY,
+                proof: [0; 64],
             };
             l.send(true, m.encode());
             self.run(1);
@@ -841,5 +946,88 @@ pub(crate) mod tests {
         let mut a = t.join("a");
         t.room.shut_down("over");
         assert_eq!(end(&mut a), "over");
+    }
+
+    /// Somebody with a key comes back, moves, meets his own copy, and lives
+    /// through a reset.
+    #[test]
+    fn scores_come_back_to_their_owner() {
+        use crate::book::Book;
+        use net::msg::Score;
+        use net::player::Key;
+        let d = std::env::temp_dir().join(format!("sse-room-scores-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (book, _) = Book::open(&d.join("z.scores"), "Z").unwrap();
+        let book = Arc::new(book);
+        let place = book.places(&[(String::new(), "a".into())])[0];
+        let mut t = Test::new();
+        t.room.config.book = Some((book.clone(), place));
+        let (ann, bob) = (
+            Key::load_or_make(&d.join("ann")).unwrap(),
+            Key::load_or_make(&d.join("bob")).unwrap(),
+        );
+        let join = |t: &mut Test, name: &str, key: Id, by: &Key| {
+            let mut l = t.net.connect();
+            let hello = ToServer::Hello {
+                protocol: PROTOCOL,
+                version: "1.2.3".into(),
+                arena: 0,
+                who: Who::Guest(name.into()),
+                ship: 0,
+                host_secret: 0,
+                key,
+                proof: by.prove(&l.connection().unwrap()),
+            };
+            l.send(true, hello.encode());
+            t.run(1);
+            l
+        };
+        let score = Score {
+            points: 70,
+            kill_points: 50,
+            wins: 2,
+            losses: 1,
+        };
+        let has = |t: &Test, i: usize| t.room.arena.score(t.room.players[i].id);
+        let mut a = join(&mut t, "Ann", ann.id(), &ann);
+        assert_eq!(has(&t, 0), Score::default());
+        let id = t.room.players[0].id;
+        t.room.arena.set_score(id, score);
+        a.close("left");
+        t.run(2);
+        assert_eq!(t.room.players(), 0);
+        // Back under another name; Bob has nothing.
+        let mut a = join(&mut t, "Annie", ann.id(), &ann);
+        let mut b = join(&mut t, "Bob", bob.id(), &bob);
+        assert_eq!((has(&t, 0), has(&t, 1)), (score, Score::default()));
+        // Somebody who only claims to be Ann.
+        let mut c = join(&mut t, "Ann", ann.id(), &bob);
+        assert!(end(&mut c).contains("prove"));
+        // Ann's key a second time: he plays, but writes nothing of hers.
+        let mut twin = join(&mut t, "Ann", ann.id(), &ann);
+        assert_eq!(has(&t, 2), Score::default());
+        assert!(all(&mut twin).iter().any(|m| matches!(m,
+            ToClient::Chat { text, .. } if text.contains("same player key"))));
+        twin.close("left");
+        t.run(KEEP);
+        assert_eq!(book.score(&ann.id(), place), Some(score));
+        // The host's reset: at once, and for good.
+        all(&mut a);
+        all(&mut b);
+        book.reset();
+        t.run(100);
+        assert_eq!(
+            (has(&t, 0), has(&t, 1)),
+            (Score::default(), Score::default())
+        );
+        for l in [&mut a, &mut b] {
+            assert!(all(l).iter().any(|m| matches!(m,
+                ToClient::Chat { text, .. } if text.contains("reset the scores"))));
+        }
+        // Shutting down keeps them too.
+        t.room.arena.set_score(id, score);
+        t.room.shut_down("bye");
+        assert_eq!(book.score(&ann.id(), place), Some(score));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

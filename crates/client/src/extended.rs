@@ -269,6 +269,7 @@ mod tests {
 
     fn start(mode_text: &str, assignments: Option<Vec<(GraphicSlot, String)>>) -> Start {
         Start {
+            number: String::new(),
             mode_name: "m.mode".into(),
             mode_text: mode_text.into(),
             settings_name: "s.conf".into(),

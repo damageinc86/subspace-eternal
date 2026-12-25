@@ -701,6 +701,7 @@ mod tests {
                 arena,
                 house: Default::default(),
                 door: None,
+                book: None,
             };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
@@ -730,6 +731,8 @@ mod tests {
                 who: Who::Guest(name.into()),
                 ship: 0,
                 host_secret,
+                key: net::player::NOBODY,
+                proof: [0; 64],
             };
             link.send(true, hello.encode());
             let welcome = loop {

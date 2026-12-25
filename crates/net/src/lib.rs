@@ -11,4 +11,5 @@ pub mod discovery;
 pub mod link;
 pub mod memory;
 pub mod msg;
+pub mod player;
 pub mod quic;

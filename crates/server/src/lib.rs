@@ -6,12 +6,14 @@
 //! window holds up the others.
 
 pub mod arena;
+pub mod book;
 pub mod door;
 pub mod name;
 pub mod room;
 
 use arena::House;
 pub use arena::{Arena, SharedFile};
+pub use book::Book;
 pub use door::About;
 use door::{Corridor, Door};
 use net::cert::Identity;
@@ -24,6 +26,9 @@ use std::time::{Duration, Instant};
 
 /// First port tried for a beacon.
 pub const FIRST_PORT: u16 = 7650;
+/// The scores are saved this often (ASSS `Persist:SyncSeconds`: 180 s), and
+/// when the beacon ends.
+const SAVE: u32 = 1000;
 /// Most ticks run in a row to catch up.
 const CATCH_UP: i32 = 25;
 /// What everybody inside is told when the host shuts it down (owner).
@@ -106,6 +111,7 @@ impl Beacon {
         host_secret: u128,
         id: &Identity,
         arenas: Vec<Maker>,
+        book: Option<(Arc<Book>, Vec<usize>)>,
     ) -> Result<Beacon, String> {
         let outside = net::quic::Server::start(id, FIRST_PORT)?;
         let port = outside.port();
@@ -136,6 +142,7 @@ impl Beacon {
                 arena: i as u16,
                 house: house.clone(),
                 door: Some(back.clone()),
+                book: (book.as_ref()).and_then(|(b, at)| Some((b.clone(), *at.get(i)?))),
             };
             let name = match about.arenas.get(i) {
                 Some(n) if several => format!("arena {n}: "),
@@ -183,7 +190,13 @@ impl Beacon {
         b.spawn(format!("lan-door-{port}"), move || {
             every_tick(started, &stop, |tick| {
                 door.tick(tick);
-                let new = door.take_log();
+                let mut new = door.take_log();
+                // Not on an arena's time: a disk can be slow.
+                if tick.is_multiple_of(SAVE) {
+                    if let Some(Err(e)) = book.as_ref().map(|b| b.0.save()) {
+                        new.push(format!("ERROR {e}"));
+                    }
+                }
                 if !new.is_empty() {
                     if let Ok(mut l) = lines.lock() {
                         l.extend(new);
@@ -260,6 +273,8 @@ mod tests {
             who: Who::Guest("Dave".into()),
             ship: 0,
             host_secret: 0,
+            key: [0; 32],
+            proof: [0; 64],
         }
         .encode()
     }
@@ -272,7 +287,7 @@ mod tests {
         };
         let bare = || -> Maker { Box::new(|| Ok(Box::<room::tests::Bare>::default())) };
         let id = Identity::make().unwrap();
-        let b = Beacon::start(about, 5, &id, vec![bare(), bare()]);
+        let b = Beacon::start(about, 5, &id, vec![bare(), bare()], None);
         (id, b)
     }
 
@@ -344,6 +359,7 @@ mod tests {
             5,
             &id,
             vec![good, Box::new(|| Err("the map is missing".into()))],
+            None,
         );
         assert_eq!(e.err().as_deref(), Some("the map is missing"));
     }
@@ -368,7 +384,7 @@ mod tests {
             arenas: vec!["a".into()],
             ..Default::default()
         };
-        let b = Beacon::start(about, 5, &id, vec![Box::new(|| Ok(Box::new(Bad)))]).unwrap();
+        let b = Beacon::start(about, 5, &id, vec![Box::new(|| Ok(Box::new(Bad)))], None).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         while b.running() {
             assert!(Instant::now() < end);

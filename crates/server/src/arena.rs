@@ -2,7 +2,8 @@
 //! passes on their ships and chat; the arena behind this trait knows the
 //! rules (bots, flags, greens, doors, game modes).
 
-use net::msg::{Flying, ToClient, ToServer};
+use net::msg::{Flying, Score, ToClient, ToServer};
+use net::player::Id;
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,8 @@ impl SharedFile {
 pub struct House {
     /// Who is in which arena: nobody's name is used twice in a zone.
     names: Mutex<Vec<(u16, String)>>,
+    /// And by key: nobody's record is written by two.
+    keys: Mutex<Vec<(u16, Id)>>,
     /// People and bots in each.
     counts: Vec<AtomicUsize>,
 }
@@ -39,6 +42,7 @@ impl House {
     pub fn new(arenas: usize) -> House {
         House {
             names: Mutex::default(),
+            keys: Mutex::default(),
             counts: (0..arenas).map(|_| AtomicUsize::new(0)).collect(),
         }
     }
@@ -58,6 +62,22 @@ impl House {
     pub fn left(&self, arena: u16, name: &str) {
         let mut all = self.names.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|n| (n.0, &n.1[..]) != (arena, name));
+    }
+
+    /// Whether nobody else in the zone plays with this key; from now on he
+    /// does.
+    pub fn key(&self, arena: u16, key: &Id) -> bool {
+        let mut all = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        let free = !all.iter().any(|k| k.1 == *key);
+        if free {
+            all.push((arena, *key));
+        }
+        free
+    }
+
+    pub fn key_left(&self, arena: u16, key: &Id) {
+        let mut all = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|k| *k != (arena, *key));
     }
 
     pub fn count(&self, arena: u16, n: usize) {
@@ -99,6 +119,16 @@ pub trait Arena {
     fn names(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// Player `id`'s line of the scoreboard.
+    fn score(&self, _id: u16) -> Score {
+        Score::default()
+    }
+
+    fn set_score(&mut self, _id: u16, _score: Score) {}
+
+    /// The host reset the zone's scores: everybody's, bots too.
+    fn reset_scores(&mut self) {}
 
     /// All that newcomer `id` must be told to see the arena as it is, after
     /// who the other people are.

@@ -33,6 +33,11 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    pack_line(bytes, "name", name)
+}
+
+/// The pack with the line `key = value` in its `arena.txt`; all else stays.
+fn pack_line(bytes: &[u8], key: &str, value: &str) -> Result<Vec<u8>, String> {
     let mut files = zip::read(bytes)?;
     let (_, manifest) = files
         .iter_mut()
@@ -44,9 +49,9 @@ fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
     for line in text.lines() {
         if line
             .split_once('=')
-            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("name"))
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
         {
-            out += &format!("name = {name}\n");
+            out += &format!("{key} = {value}\n");
             found = true;
         } else {
             out += line;
@@ -54,7 +59,7 @@ fn named_pack(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
         }
     }
     if !found {
-        out += &format!("name = {name}\n");
+        out += &format!("{key} = {value}\n");
     }
     *manifest = out.into_bytes();
     Ok(zip::write(&files))
@@ -209,6 +214,77 @@ fn apply(changes: &[Change]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The zone in `crates\` file `path` and the arenas in it get their hidden
+/// numbers, as far as they have none (built before there were any): scores
+/// are known by them, so they must never change again. An arena's own pack
+/// in `arenas\` gets the same one.
+pub fn give_numbers(base: &Path, path: &Path) -> Result<(), String> {
+    let before = read(path)?;
+    let mut after = before.clone();
+    let mut changes = Vec::new();
+    if zonecrate::is_zip(&before) {
+        let mut sources: Vec<PathBuf> = (pack::folders(base).into_iter())
+            .flat_map(|f| f.packs)
+            .map(|p| p.path)
+            .collect();
+        let mut given: Vec<(String, String)> = Vec::new();
+        let mut files = zip::read(&before)?;
+        let mut changed = false;
+        for (name, data) in &mut files {
+            if !name.to_lowercase().starts_with("arenas/") {
+                continue;
+            }
+            let p = pack::read_bytes(data)?;
+            if !p.number.is_empty() {
+                continue;
+            }
+            let known = given.iter().find(|g| g.0.eq_ignore_ascii_case(&p.name));
+            let number = match known {
+                Some((_, n)) => n.clone(),
+                None => {
+                    let mut number = zonecrate::new_number();
+                    let own = (sources.iter())
+                        .position(|s| old_name(s).is_ok_and(|n| n.eq_ignore_ascii_case(&p.name)));
+                    if let Some(source) = own.map(|i| sources.swap_remove(i)) {
+                        // One that can't be read stays as it is.
+                        if let Ok(Ok((bytes, own))) =
+                            read(&source).map(|b| pack::read_bytes(&b).map(|p| (b, p)))
+                        {
+                            if own.number.is_empty() {
+                                changes.push(Change {
+                                    after: pack_line(&bytes, "number", &number)?,
+                                    path: source,
+                                    before: bytes,
+                                });
+                            } else {
+                                number = own.number;
+                            }
+                        }
+                    }
+                    given.push((p.name.clone(), number.clone()));
+                    number
+                }
+            };
+            *data = pack_line(data, "number", &number)?;
+            changed = true;
+        }
+        if changed {
+            after = zip::write(&files);
+        }
+    }
+    if zonecrate::number_of(&after).is_none() {
+        after = zonecrate::with_number(&after, &zonecrate::new_number())?;
+    }
+    if after != before {
+        changes.push(Change {
+            path: path.to_owned(),
+            before,
+            after,
+        });
+    }
+    apply(&changes)
 }
 
 fn old_name(path: &Path) -> Result<&str, String> {

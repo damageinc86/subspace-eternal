@@ -1299,6 +1299,7 @@ mod tests {
     /// Run ticks until the player is alive and in game again.
     fn trench_start() -> crate::arena_builder::Start {
         crate::arena_builder::Start {
+            number: String::new(),
             assignments: None,
             mode_name: "trench-turf.mode".into(),
             mode_text: include_str!("../../../assets/modes/trench-turf.mode").into(),
@@ -2077,6 +2078,7 @@ mod region_tests {
             ..Default::default()
         };
         let start = crate::arena_builder::Start {
+            number: String::new(),
             assignments: None,
             mode_name: "bd.mode".into(),
             mode_text: modes::baseduel::mode_text("BD", &rules),
@@ -2108,6 +2110,7 @@ mod region_tests {
             &[(modes::baseduel::GraphicSlot::WarpIn, "deva/warp.png".into())],
         );
         let pack = crate::arena_builder::pack::ArenaPack {
+            number: String::new(),
             assignments: None,
             name: "Duel".into(),
             settings_name: "svs.conf".into(),

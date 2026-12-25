@@ -4,7 +4,7 @@
 //! trusts the sender: anything malformed is `None`.
 
 /// Raised whenever the messages change; other versions are refused.
-pub const PROTOCOL: u16 = 5;
+pub const PROTOCOL: u16 = 6;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -295,6 +295,9 @@ pub enum ToServer {
         ship: u8,
         /// Proves this is the host's own player (0: it isn't).
         host_secret: u128,
+        /// Who he is ([`crate::player`]), and the proof for this connection.
+        key: crate::player::Id,
+        proof: crate::player::Proof,
     },
     Position(Position),
     Flying(Flying),
@@ -884,13 +887,18 @@ impl ToServer {
                 who,
                 ship,
                 host_secret,
+                key,
+                proof,
             } => {
                 let w = W::new(1).u16(*protocol).u8(1).text(version).u16(*arena);
                 let w = match who {
                     Who::Guest(n) => w.u8(0).text(n),
                     Who::Pass(b) => w.u8(1).bytes(b),
                 };
-                w.u8(*ship).u128(*host_secret)
+                let mut w = w.u8(*ship).u128(*host_secret);
+                w.0.extend(key);
+                w.0.extend(proof);
+                w
             }
             ToServer::Position(p) => W::new(2).position(p),
             ToServer::Flying(f) => W::new(3).flying(f),
@@ -926,6 +934,8 @@ impl ToServer {
                         },
                         ship: r.u8()?,
                         host_secret: r.u128()?,
+                        key: r.take()?,
+                        proof: r.take()?,
                     }
                 } else {
                     ToServer::Look {
@@ -1327,6 +1337,8 @@ mod tests {
                 who: Who::Guest("Dave".into()),
                 ship: 3,
                 host_secret: u128::MAX - 5,
+                key: [7; 32],
+                proof: [8; 64],
             },
             ToServer::Hello {
                 protocol: 9,
@@ -1335,6 +1347,8 @@ mod tests {
                 who: Who::Pass(vec![0, 255, 7]),
                 ship: 0,
                 host_secret: 0,
+                key: [0; 32],
+                proof: [0; 64],
             },
             ToServer::Look {
                 protocol: PROTOCOL,

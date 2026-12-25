@@ -76,6 +76,26 @@ impl Zone {
         self.c.arenas.iter().map(|a| a.name.clone()).collect()
     }
 
+    /// The zone's hidden number, by which its scores are known; a built-in
+    /// zone's is its name.
+    pub fn number(&self) -> String {
+        let number = (self.files.first()).and_then(|f| zonecrate::number_of(&f.data));
+        number.unwrap_or_else(|| self.key.clone())
+    }
+
+    /// The arenas' numbers (empty: none) and names.
+    pub fn numbered_arenas(&self) -> Vec<(String, String)> {
+        let number = |i: usize| match self.c.arenas.get(i).map(|a| &a.source) {
+            Some(zonecrate::ArenaSource::Pack(b)) => {
+                crate::arena_builder::pack::read_bytes(b).map_or(String::new(), |p| p.number)
+            }
+            _ => String::new(),
+        };
+        (self.arenas().into_iter().enumerate())
+            .map(|(i, name)| (number(i), name))
+            .collect()
+    }
+
     /// What the zone's game modes may need besides its own arenas.
     pub fn library(&self) -> &Library {
         &self.lib

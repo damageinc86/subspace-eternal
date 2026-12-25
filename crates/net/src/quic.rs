@@ -39,6 +39,7 @@ pub struct QuicLink {
     inbox: mpsc::Receiver<LinkEvent>,
     closed: bool,
     server: Arc<OnceLock<Fingerprint>>,
+    connection: Arc<OnceLock<[u8; 32]>>,
     queued: Arc<AtomicUsize>,
 }
 
@@ -66,6 +67,10 @@ impl Link for QuicLink {
     fn close(&mut self, reason: &str) {
         let _ = self.out.send(Out::Close(reason.to_owned()));
         self.closed = true;
+    }
+
+    fn connection(&self) -> Option<[u8; 32]> {
+        self.connection.get().copied()
     }
 
     fn queued(&self) -> usize {
@@ -210,6 +215,7 @@ fn link() -> (
         inbox,
         closed: false,
         server: Arc::default(),
+        connection: Arc::default(),
         queued: Arc::default(),
     };
     (l, out_rx, in_tx)
@@ -241,6 +247,15 @@ async fn read(s: &mut quinn::RecvStream) -> Option<Vec<u8>> {
     let mut data = vec![0; n];
     s.read_exact(&mut data).await.ok()?;
     Some(data)
+}
+
+/// Made from the connection's own secret keys (TLS exporter), so two
+/// connections never have the same.
+fn number_of(conn: &quinn::Connection) -> Option<[u8; 32]> {
+    let mut out = [0; 32];
+    conn.export_keying_material(&mut out, b"EXPORTER-subspace-eternal-join", b"")
+        .ok()?;
+    Some(out)
 }
 
 /// Carry messages between one connection and its [`QuicLink`] until either
@@ -422,6 +437,9 @@ async fn serve(
                     };
                     let (l, out, inbox) = link();
                     let queued = l.queued.clone();
+                    if let Some(n) = number_of(&conn) {
+                        let _ = l.connection.set(n);
+                    }
                     if waiting.send(l).await.is_ok() {
                         carry(conn, tx, rx, out, inbox, queued).await;
                     }
@@ -459,12 +477,16 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
     let (server, queued) = (l.server.clone(), l.queued.clone());
+    let number = l.connection.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
         .spawn(move || {
             rt.block_on(async {
                 match open(to, config).await {
                     Ok((endpoint, conn, tx, rx)) => {
+                        if let Some(n) = number_of(&conn) {
+                            let _ = number.set(n);
+                        }
                         let certs = (conn.peer_identity())
                             .and_then(|c| c.downcast::<Vec<CertificateDer<'static>>>().ok());
                         if let Some(c) = certs.as_ref().and_then(|c| c.first()) {

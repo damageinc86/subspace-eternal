@@ -63,6 +63,8 @@ pub enum HangarEvent {
     LanPick(ListKind, usize),
     /// Shut down this LAN beacon (answered Yes).
     ShutDownBeacon(usize),
+    /// Reset the scores of a zone: a deployed beacon's, or one in the list.
+    ResetScores(ListKind, usize),
     Quit,
 }
 
@@ -612,6 +614,10 @@ impl Hangar {
                     None
                 }
                 PanelResult::Pick(kind, line) => Some(HangarEvent::LanPick(kind, line)),
+                PanelResult::ResetScores(kind, i) => {
+                    self.panel = Some(Panel::list(kind));
+                    Some(HangarEvent::ResetScores(kind, i))
+                }
                 PanelResult::ShutDown(i) => {
                     self.panel = Some(Panel::list(ListKind::Beacons));
                     Some(HangarEvent::ShutDownBeacon(i))
@@ -927,8 +933,10 @@ impl Hangar {
                 ListKind::LocalVs => "Local VS.",
                 ListKind::Deploy => "Deploy LAN beacon",
                 ListKind::Beacons => "Currently deployed LAN beacons",
+                ListKind::Scores => "Reset zone scores",
             }
             .to_owned(),
+            Some(Panel::Reset { .. }) => crate::lan::dialog::RESET_QUESTION.to_owned(),
             Some(Panel::Shutdown { .. }) => crate::lan::dialog::SHUTDOWN_QUESTION.to_owned(),
             Some(Panel::Quit { .. }) => "Quit game?".to_owned(),
             None => String::new(),

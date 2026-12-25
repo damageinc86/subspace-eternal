@@ -83,6 +83,60 @@ pub fn write_zone(name: &str, arenas: &[ZoneArena]) -> Vec<u8> {
     crate::arena_builder::zip::write(&files)
 }
 
+/// A new hidden number for a zone or an arena, unlike any other.
+pub fn new_number() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // (The system seeds these.)
+    let n = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    format!("{:016x}{:016x}", n(), n())
+}
+
+/// The hidden number of the zone in a crate file.
+pub fn number_of(bytes: &[u8]) -> Option<String> {
+    let c = if is_zip(bytes) {
+        read_zone(bytes)
+    } else {
+        parse(&String::from_utf8_lossy(bytes))
+    };
+    let (_, v) = c.ok()?.extra.into_iter().find(|(k, _)| k == "number")?;
+    Some(v).filter(|v| !v.is_empty())
+}
+
+/// The crate file with this number; every other line stays.
+pub fn with_number(bytes: &[u8], number: &str) -> Result<Vec<u8>, String> {
+    let put = |text: &str| {
+        let mut lines: Vec<&str> = text.lines().collect();
+        let key = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_lowercase());
+        let head = lines
+            .iter()
+            .position(|l| l.trim().eq_ignore_ascii_case("[lineup]"))
+            .unwrap_or(lines.len());
+        let new = format!("number = {number}");
+        match (0..head).find(|&i| key(lines[i]).as_deref() == Some("number")) {
+            Some(i) => lines[i] = &new,
+            None => {
+                let after_name = (0..head).find(|&i| key(lines[i]).as_deref() == Some("name"));
+                lines.insert(after_name.map_or(0, |i| i + 1), &new);
+            }
+        }
+        (lines.join("\n") + "\n").into_bytes()
+    };
+    if !is_zip(bytes) {
+        return Ok(put(&String::from_utf8_lossy(bytes)));
+    }
+    let mut files = crate::arena_builder::zip::read(bytes)?;
+    let zone = files
+        .iter_mut()
+        .find(|(n, _)| n.eq_ignore_ascii_case("zone.txt"))
+        .ok_or("This zone file has no zone.txt.")?;
+    zone.1 = put(&String::from_utf8_lossy(&zone.1));
+    Ok(crate::arena_builder::zip::write(&files))
+}
+
 /// Read a zone of several arenas (see [`write_zone`]).
 pub fn read_zone(bytes: &[u8]) -> Result<ZoneCrate, String> {
     let entries = crate::arena_builder::zip::read(bytes)?;

@@ -154,6 +154,10 @@ impl Link for MemLink {
         e
     }
 
+    fn connection(&self) -> Option<[u8; 32]> {
+        Some([(self.out.min(self.into) / 2) as u8; 32])
+    }
+
     fn close(&mut self, reason: &str) {
         if !self.done {
             self.put(true, LinkEvent::Closed(reason.to_owned()));

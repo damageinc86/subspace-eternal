@@ -10,6 +10,9 @@ use sim::settings::ShipKind;
 pub const SHUTDOWN_BUTTON: &str = "[Shutdown LAN beacon]";
 pub const SHUTDOWN_QUESTION: &str = "Do you really want to shut down this LAN beacon?";
 
+pub const RESET_BUTTON: &str = "[Reset scores]";
+pub const RESET_QUESTION: &str = "Do you really want to reset all scores of this zone?";
+
 /// What was wanted when the dialog came between.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {

@@ -105,6 +105,7 @@ pub fn build(base: &Path) {
     };
     let picture = |n: &str| BTreeMap::from([(n.to_owned(), PICTURE.to_vec())]);
     let duel = ArenaPack {
+        number: String::new(),
         name: "My Duel".into(),
         settings_name: "pub.conf".into(),
         settings: conf("Dave's"),

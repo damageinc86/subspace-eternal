@@ -285,6 +285,8 @@ mod tests {
             who: Who::Guest("Ann".into()),
             ship: 0,
             host_secret: 0,
+            key: [0; 32],
+            proof: [0; 64],
         }
         .encode()
     }
