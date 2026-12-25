@@ -78,8 +78,7 @@ it is a visit: from the first person entering until the last one leaves.
 5. **Round by round.** Entries are written and signed as the match goes, so a match
    broken off on purpose shows.
 6. **A seal whose key moves on**, the old one wiped. An extra layer only.
-7. **The security chip** holds the keys, and counts matches, where the PC has one.
-   Without one everything else still works.
+7. (The PC's security chip: **not wanted**, owner, 2026-12-24.)
 8. **Recount.** The events of recent matches are kept; any game can add them up again.
    Impossible numbers are marked.
 9. **The zone's fingerprint** beside each match, and a scrambled file.
@@ -113,7 +112,7 @@ the game says so and starts a new one; it never stops anybody from playing.
 1. Keys, zone numbers, the book, scores that come back, [Reset scores].
 2. The full records and their windows.
 3. Signing by everyone, the chain, witnesses, marks.
-4. Seal, security chip, recount, impossible numbers.
+4. Recount, impossible numbers; the rest is being decided (leftovers, Q31).
 
 A test build after each. **Tests that decide it:** leave and return, restart the host,
 a new game version in a new folder, reset, an edited zone; then a set of attacks:

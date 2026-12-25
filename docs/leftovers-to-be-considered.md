@@ -25,6 +25,15 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 **Stats and records** (design approved 2026-12-24, steps 1 to 3 built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
 
+- **Q31. What instead of the security chip?** (asked 2026-12-24) Looked into:
+  (A) players' games tell each other the newest fingerprint they know of a host's record
+  (as ROTE's helpers and transparency logs' gossip); (B) each keeps a whole copy of the
+  signed record, to show what was cut off and to give a lost one back, used with that
+  host only: needs his yes, as LAN history stays home; (C) each game checks the bots'
+  kills for itself, a light form of replaying the match. Not advised: online time
+  stamps (leaves the LAN), a key locked to the Windows account (lost with a new
+  Windows), the moving seal key (the host holds it himself). Advised: A and B.
+
 **Decided by the owner (2026-12-24):** LAN history stays in home LAN games. It never
 goes along to an online profile, server or ranking. So no signed copies that travel
 and no linking of LAN records to a login.
@@ -40,7 +49,7 @@ LAN host altering stats, round results and rankings. In the design; step 3 is bu
   joining that today's book still contains it (witnesses, as in transparency logs).
   Used only for checking in LAN games; it is no history that travels.
 - Host seals with a key that moves on and is wiped (forward-secure sealing); keys in
-  the PC's security chip (TPM) where there is one, with its counter once a match.
+  the PC's security chip: **no** (owner, 2026-12-24).
 - The match's events are kept, so any game can recount; impossible numbers flagged;
   the zone's fingerprint beside each match; the file scrambled.
 - Limits to tell plainly: a match nobody else was in, everybody working together, or

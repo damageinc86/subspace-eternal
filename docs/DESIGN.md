@@ -2727,7 +2727,8 @@ Code: `lan::files` (collect, check), `lan::download`, `lan::place`, `lan::zone` 
 ### Lasting scores in LAN games (2026-12-24)
 
 Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. Steps 1 to 3
-are built; step 4 (moving seal key, security chip, recount, impossible numbers) is not.
+are built; step 4 (recount, impossible numbers, and what he picks from Q31) is not.
+**No security chip** (owner, 2026-12-24).
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody
