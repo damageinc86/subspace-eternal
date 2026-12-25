@@ -187,11 +187,10 @@ that it still happens before fixing it.
 
 ## L. Later ideas and planned work
 
-- **L1.** Online play: the server, online zones and "Download zones"
-  (Milestone 3; waits for the owner's go-ahead. LAN play comes first and is
-  the next job, owner, 2026-12-23). It also brings real
-  rosters, and must tell players
-  where the source code is.
+- **L1.** Online play: the server, the directory server, online zones and "Download
+  zones". **The next job** (owner, 2026-12-25), as decentralized as possible while the
+  data stays trustworthy; begins with a brainstorm. See `docs/HANDOFF.md`. It also
+  brings real rosters, and must tell players where the source code is.
 - **L2.** King of the Hill (crowns), as an add-on module or its own mode.
 - **L3.** ASSS-style add-on modules for finished arenas (kill streak
   notices, extra announcements, flair).
@@ -204,8 +203,8 @@ that it still happens before fixing it.
 - **L8.** Movable countdown timers.
 - **L9.** Engine trails for other ships (only yours has one).
 - **L10.** Hangar stations that still say "Coming soon": map editor, tileset
-  editor, pilot records, stats, screenshots, saving recent gameplay video,
-  Live deployment, Export beacon; and Local VS. (LAN play: the next job).
+  editor, stats, screenshots, saving recent gameplay video,
+  Export beacon.
 - **L11.** Letting players other than zone admins use some bot commands.
 - **L12.** Sniper 1996: parts that are still approximate (prize
   distribution, some mine and shrapnel rules, special tiles). See
@@ -239,6 +238,10 @@ that it still happens before fixing it.
   out. (2026-12-25)
 - **L23. Each game checks kills on bots for itself** (option 3 of Q31). Now they are the
   host's word, but for the kills everybody sees. Only if he still wants it. (2026-12-24)
+
+- **L24. The rest of LAN play, stage 5:** long sessions on bad connections and several
+  beacons at once. Not started; it would also be a good first step for online play.
+  (2026-12-25)
 
 ## Settled
 

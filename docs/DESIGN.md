@@ -2677,7 +2677,9 @@ Design: `docs/superpowers/specs/2026-12-23-lan-play-design.md` (approved
 - **End goal:** player-run servers, a directory server, and login through an
   off-the-shelf OAuth server and library: the game passes a token valid for a
   few minutes when entering a server. This takes the place of the player's own
-  key as identity ("Stats: no central billing server").
+  key as identity ("Stats: no central billing server"). *Open again since 2026-12-25:*
+  the owner wants internet play as decentralized as possible, and a login server is a
+  centre. The choices are in `docs/HANDOFF.md`; he hasn't chosen.
 - Deployment station: "Deploy LAN beacon" and "Currently deployed LAN beacons
   [#]" with "[Shutdown LAN beacon]" and a Yes/No question; beacons are entered
   through Local VS.
