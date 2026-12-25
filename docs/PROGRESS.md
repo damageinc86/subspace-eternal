@@ -1921,7 +1921,17 @@ Against false alarms: 120 games of 20000 ticks with the checks, copies and notes
 real copies of the game: a record of the last build went on, was deleted, offered, put
 back by clicking, and shown again.
 
-@@REVIEW@@
+A fresh reviewer found some twenty things, most of them in putting a copy back: honest
+hosts accused afterwards, an older copy put over a newer record, a crash in between, a
+giver who could frame the host. All fixed but the ones named in the design.
+
+Then the owner decided (2026-12-25): everybody may look at his own copies; everybody in a
+beacon sees every player's history there, by arena; what happens is covered in every tick,
+not every minute; and a host who lost his files can restore them from a trusted player.
+Built: pages in the tick of the event, a signed goodbye when leaving, copies in "Pilot
+records", `?givecopy`.
+
+@@REVIEW2@@
 
 Next: the owner's test. Then, when he says so, stage 5 of LAN play (bad connections,
 several beacons), or L23.

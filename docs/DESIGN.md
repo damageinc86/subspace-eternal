@@ -2778,8 +2778,14 @@ computer: for LAN games only, never online.
     fingerprint of the one before. All totals are added up from it when the book is
     opened; the `.scores` file only says who is who. Entries that were altered are
     marked and don't count.
-  - A **page** of what everybody did is written when a match begins or ends, when
-    somebody comes in, every minute, and at the end. **Every player's game compares it**
+  - A **page** of what everybody did is written in the very tick somebody with a record
+    kills, dies, or has to do with a flag or a tile (owner, 2026-12-25: every tick, not
+    every minute); also when a match begins or ends, when somebody comes in or goes, every
+    minute, and at the end. A tick in which nothing happened has no page; shots, damage
+    and time go into the next one.
+  - **Who leaves** says so first: his last page is written, he signs it, it goes to the
+    disk with the beacon's signature, and his copy has it, before the connection closes
+    (0.4 s at most). If his computer or network fails, all up to the last event is there. **Every player's game compares it**
     with what it saw itself (deaths, flags, rounds, results, scores, time) and with what
     only it knows (its own deaths and damage). If it agrees it signs; if not it says so
     in the chat. Shots and hits given are the host's word.
@@ -2787,12 +2793,13 @@ computer: for LAN games only, never online.
     ALTERED. The host's own signature counts for nothing.
   - **Witnesses:** `seen\` holds, for each arena one was in, the newest fingerprint and
     what was found wrong; no names, no numbers. On joining, the host must show that the
-    record goes on from there; ten seconds later the game checks the whole record and
+    record goes on from there; three seconds later the game checks the whole record and
     every signature by itself. **[Check]** does it again and shows what came of it; in
     the hangar it checks all arenas of the zone.
   - A match cut off by a crash is kept as "broken off".
   - A signature is on the newest page and says since which page the player's game has
-    agreed with all. They are written after a match, at the end and every five minutes.
+    agreed with all. They are written after a match, when somebody leaves, at the end and
+    every minute.
   - "All" needs a signature under every page of the match, the one with the result
     included, from everybody there but the host. Matches from before there were
     signatures are "-", whatever their file says.
@@ -2818,19 +2825,28 @@ Code: `net::player`, `server::book`, `server::records`, `server::room` (`keep`,
     (a power cut must not make a liar of an honest host). Players' games keep the newest
     such note of each arena (`seen\notes.txt`, 500 at most) and pass them on to everybody
     in any beacon they are in. A beacon whose record goes less far, or differs, is found
-    out also by one who never was there. Notes hold fingerprints only, no names.
+    out also by one who never was there. Notes hold fingerprints only, no names. (Still,
+    somebody who collected them could tell that two players were in the same beacon.)
   - **Copies.** Each player's game keeps the whole record of the arenas it was in
     (`copies\`, 500 MB at most, the oldest go first). [Check] names the matches the host's
     record lacks. If a copy has more matches than the host would lose, his game offers it
     to him: a line in his chat, and **[Put back records]** under "Currently deployed LAN
-    beacons". After his Yes it is sent, checked (chain, signatures, and the beacon's own
+    beacons" (owner, 2026-12-25: a host who lost his files can restore them from a player
+    he trusts). After his Yes it is sent, checked (chain, signatures, and the beacon's own
     signature under it) and used **the next time he deploys the zone**; what was there is
     kept beside it (`.before-<time>`). The record itself says that a copy was put back,
     and everybody who remembers the other one is told so once, instead of an accusation.
+    It counts how often that was done (`era`): what somebody knew before then is excused,
+    what he learned since is not. If the host's record has more in it by then, it stays.
   - Without the beacon's old key (lost with the folder) nobody can prove that a copy is
     real; he is told so and asked whether he trusts the player.
-  - Copies of the same zone hosted by somebody else are never offered: it must be the same
-    beacon, the same chain, or a host of the same name.
+  - Copies of the same zone hosted by somebody else are never offered. If only the host's
+    name is the same (he has a new computer), the player is asked: `?givecopy`.
+  - **Everybody can look at his copies** (owner, 2026-12-25): Data Terminal, "Pilot
+    records", lists them below the zones hosted here ("your copy from Dave"), with every
+    pilot, match and arena up to when he left. In the beacon itself the Records window
+    shows the living record of every pilot to everybody, by arena or all together, anew
+    every second.
   - Limits: a match nobody else was in, everybody working together, or a changed game
     program feeding false events while playing.
 Code also: `client/src/lan/notes.rs`, `client/src/lan/copies.rs`. Protocol 10.

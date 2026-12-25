@@ -1468,8 +1468,8 @@ impl Book {
                 .map(|s| (s.path.clone(), s.chain.head().0));
             grown.collect::<Vec<_>>()
         };
-        // (An arena may want to know meanwhile: no lock while the disk works.)
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        // (An arena may want to know meanwhile: not locked while the disk
+        // works.)
         let synced = |b: &Self| b.synced.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let had = synced(self);
         for p in paths.iter().filter(|p| !had.contains(p)) {
@@ -1503,6 +1503,8 @@ impl Book {
     /// Write it down if anything changed: beside the old one first, so that
     /// there is always a whole one.
     pub fn save(&self) -> Result<(), String> {
+        // (One at a time: they write the same files.)
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.save_chains()
             .map_err(|e| format!("the zone's records can't be saved ({e})"))?;
         let text = self.with(|(b, changed)| std::mem::take(changed).then(|| b.write()));
@@ -1780,9 +1782,21 @@ mod tests {
         b.offered(0, "Eve", o(u32::MAX));
         assert!(b.offers().iter().any(|o| o.from == "Ann"));
         b.save().unwrap();
-        let _disk = b.saving.lock().unwrap();
+        let disk = b.saving.lock().unwrap();
         assert!(b.vouch(0).is_some());
-        drop(_disk);
+        drop(disk);
+        let all: Vec<_> = (0..8)
+            .map(|i| {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    for k in 0..40 {
+                        b.put(0, &[1; 32], "Ann", 0, score(i * 100 + k));
+                        b.save().unwrap();
+                    }
+                })
+            })
+            .collect();
+        all.into_iter().for_each(|t| t.join().unwrap());
         drop(b);
         lose(&p);
     }

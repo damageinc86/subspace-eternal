@@ -1,12 +1,13 @@
-# LAN test 8: notes, copies, and records that come back
+# LAN test 8: your own copies, and records that come back
 
 For the owner: about twenty minutes. Two Windows computers on one network. The rest of
 the guide is from the last builds, for what you haven't tested yet.
 
 **New in this build:** every match can be counted again from what happened in it;
 impossible numbers are marked **ODD**; the players' games tell each other how far each
-host's record goes; and every player's game keeps a copy of the record, from which a
-lost one can be put back. This was the last step of the lasting stats.
+host's record goes; and every player's game keeps a copy of the record, which he can
+look at in his hangar and from which a lost one can be put back. What happens is written
+down and signed in the very moment, not once a minute. This was the last step of the lasting stats.
 
 ## Get ready
 
@@ -25,6 +26,16 @@ lost one can be put back. This was the last step of the lasting stats.
 5. On the second computer: **Local VS.**, then the zone's line. You see
    "Downloading zone" for a moment, or not at all when it is quick.
 
+## Look at your own copy
+
+- With both players inside, open **Records** on the second computer. Click any pilot: you
+  see his history in this beacon. With several arenas, **[Arena: all]** steps through them.
+  Kill somebody: the numbers change within about a second.
+- Kill the host once more and leave to the hangar at once. On the second computer open
+  **Data Terminal**, **Pilot records**. There is a line with the zone and "your copy from
+  Dave" (the host's name). Click it: everything up to that last kill is there, for every
+  player, also when the host's computer is off.
+
 ## Lose the records and get them back
 
 You need two players inside, and at least one finished match.
@@ -35,7 +46,7 @@ You need two players inside, and at least one finished match.
   together, type `%APPDATA%\Subspace Eternal` and press Enter. Move the folder
   `scores` to your desktop, so it is gone from there.
 - Start the game, deploy the same zone, and let the **second computer** join. He is told
-  that the old record is gone. After about ten seconds the host sees a new line under
+  that the old record is gone. After about five seconds the host sees a new line under
   **Deployment**, **Currently deployed LAN beacons**: "... has 1 lost match", with
   **[Put back records]**. Click it, read the question, click **[Yes]**.
 - A window says that the copy is here. Shut the beacon down and deploy the zone again.
@@ -56,7 +67,7 @@ game. (In other zones both leave once: the visit is the match.)
   whole folder somewhere safe first. Open the newest file that ends in `.chain` with
   Notepad, find `kills=` or `kills-bots=`, change the number behind it, and save.
 - Start the game, deploy the zone, go in with both. The host is told on deploying. The
-  other player is told in the chat within about ten seconds, and the match says
+  other player is told in the chat within about five seconds, and the match says
   **ALTERED**.
 - Shut down, close the game, and put your safe copy back. Then play another match, shut
   down, and put that older copy back once more: the other player is told that something
