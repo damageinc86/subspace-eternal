@@ -32,7 +32,6 @@ and no linking of LAN records to a login.
   and losses back until the zone's scores are reset. Replicate it?
 - **Q28. When a zone is edited**, does its record go on, with the version noted
   beside each match (proposed), or start anew?
-- **Q29. Kills on bots:** counted apart from kills on people (proposed)?
 
 **Arenas and packs**
 
@@ -217,6 +216,9 @@ that it still happens before fixing it.
   building it.** (2026-12-24)
 
 ## Settled
+
+- **Q29. Kills on bots in the lasting stats** (2026-12-24): **yes**, counted apart from
+  kills on people. Not built yet: waits for the stats design (Q27, Q28).
 
 - **L17. `?set`, Arena settings and saving bots inside a LAN beacon** (2026-12-24):
   **not wanted**. The host locks his settings in when he builds the crate, and uses
