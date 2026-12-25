@@ -223,6 +223,11 @@ pub struct App {
     loaded: Option<Loaded>,
     zone: Option<Hosted>,
     remote: Option<Remote>,
+    /// When to try again to reach the zone's controls.
+    again: Option<Instant>,
+    /// Asked to be the starting bots of this arena; not yet known whether
+    /// they are.
+    keeping: Option<usize>,
     /// Which arena the page Bots shows.
     arena: usize,
     pub typing: Option<(Field, look::widgets::TextField)>,
@@ -245,6 +250,8 @@ impl App {
             loaded: None,
             zone: None,
             remote: None,
+            again: None,
+            keeping: None,
             arena: 0,
             typing: None,
             ask: None,
@@ -400,6 +407,9 @@ impl App {
     fn watch(&mut self) {
         let Some(z) = &self.zone else { return };
         z.write_log();
+        if self.again.is_some_and(|t| Instant::now() >= t) {
+            self.take_controls();
+        }
         let lost = match &mut self.remote {
             Some(r) => {
                 let lost = r.poll().err();
@@ -408,8 +418,16 @@ impl App {
                 self.log.drain(..old);
                 let no = r.refused.pop();
                 r.refused.clear();
+                let kept = self.keeping.is_some_and(|i| {
+                    let now = self.remote.as_ref().and_then(|r| r.arenas.get(i));
+                    now.is_some_and(|a| a.1.as_started)
+                });
                 if let Some(no) = no {
+                    self.keeping = None;
                     self.tell(no);
+                } else if kept {
+                    self.keeping = None;
+                    self.tell("This arena starts with these bots from now on.");
                 }
                 lost
             }
@@ -418,9 +436,9 @@ impl App {
         let Some(z) = &self.zone else { return };
         if z.running() && !z.stopping() {
             if let Some(why) = lost {
-                // It runs, only our line to it is gone: a new one.
+                // It runs, only our line to it is gone: a new one soon.
                 event(format_args!("ERROR lost the zone's controls: {why}"));
-                self.take_controls();
+                self.no_controls();
             }
             return;
         }
@@ -453,7 +471,14 @@ impl App {
         }
     }
 
+    fn no_controls(&mut self) {
+        self.remote = None;
+        self.keeping = None;
+        self.again = Some(Instant::now() + std::time::Duration::from_secs(2));
+    }
+
     fn take_controls(&mut self) {
+        self.again = None;
         let Some(z) = &self.zone else { return };
         let to = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, z.port()));
         let made = hosted::control_key(&self.data)
@@ -461,8 +486,30 @@ impl App {
         match made {
             Ok(r) => self.remote = Some(r),
             Err(e) => {
-                self.remote = None;
+                self.no_controls();
                 event(format_args!("ERROR no controls: {e}"));
+            }
+        }
+    }
+
+    /// The zone's controls, if we are at them; else that is said.
+    fn controls(&mut self) -> Option<&mut Remote> {
+        if !self.connected() {
+            self.tell("Not connected to the zone yet. Try again in a moment.");
+        }
+        self.remote.as_mut().filter(|r| r.ready())
+    }
+
+    fn connected(&self) -> bool {
+        self.remote.as_ref().is_some_and(|r| r.ready())
+    }
+
+    /// The settings as they are kept now: another window of Zone Host may
+    /// have run this zone meanwhile.
+    fn refresh(&mut self) {
+        if self.zone.is_none() {
+            if let Some(l) = &mut self.loaded {
+                l.settings = hosted::open(&self.data, &l.beacon).1;
             }
         }
     }
@@ -474,6 +521,7 @@ impl App {
     }
 
     fn start(&mut self) {
+        self.refresh();
         let Some(l) = &self.loaded else { return };
         self.log.clear();
         let run = hosted::control_key(&self.data)
@@ -508,12 +556,16 @@ impl App {
             return;
         }
         if field == Field::Say {
-            if let Some(r) = self.remote.as_mut().filter(|_| !t.is_empty()) {
+            if t.is_empty() {
+                return;
+            }
+            if let Some(r) = self.controls() {
                 r.order(&Order::Say(t));
                 self.tell("Said to everybody in the zone.");
             }
             return;
         }
+        self.refresh();
         let Some(l) = &mut self.loaded else { return };
         let mut no = None;
         match field {
@@ -540,9 +592,10 @@ impl App {
 
     fn save(&mut self) {
         let Some(l) = &self.loaded else { return };
-        if let Err(e) = l.settings.save(&l.dir) {
+        if let Err(e) = hosted::save(&l.dir, &l.settings) {
             event(format_args!("ERROR {e}"));
-            self.tell(e);
+            self.tell(format!("Not changed: {e}"));
+            self.refresh();
         }
     }
 
@@ -602,14 +655,19 @@ impl App {
     }
 
     fn change_bots(&mut self, f: impl FnOnce(&mut Lineup)) {
+        if self.zone.is_some() && self.controls().is_none() {
+            return;
+        }
+        self.refresh();
         let mut l = self.lineup();
         f(&mut l);
         if l.bots.len() > orders::MOST_BOTS {
             return self.tell(format!("At most {} bots in an arena.", orders::MOST_BOTS));
         }
         if self.zone.is_some() {
-            if let Some(r) = self.remote.as_mut().filter(|r| r.ready()) {
-                r.order_bots(self.arena as u16, orders::message(&l, Some));
+            let arena = self.arena as u16;
+            if let Some(r) = self.controls() {
+                r.order_bots(arena, orders::message(&l, Some));
             }
             return;
         }
@@ -621,11 +679,15 @@ impl App {
     }
 
     fn change_rule(&mut self, f: impl FnOnce(&mut Rule)) {
+        if self.zone.is_some() && self.controls().is_none() {
+            return;
+        }
+        self.refresh();
         let mut r = self.rule();
         f(&mut r);
         if self.zone.is_some() {
             let arena = self.arena as u16;
-            if let Some(c) = self.remote.as_mut().filter(|c| c.ready()) {
+            if let Some(c) = self.controls() {
                 let rule = r.text();
                 // (Shown at once; the zone tells it again.)
                 c.arenas[arena as usize].1.rule.clone_from(&rule);
@@ -739,7 +801,7 @@ impl App {
                 ));
             }
             Hit::Owner(arena, player, is) => {
-                if let Some(r) = &mut self.remote {
+                if let Some(r) = self.controls() {
                     r.order(&Order::Owner { arena, player, is });
                 }
             }
@@ -782,22 +844,25 @@ impl App {
             Hit::Deploy => self.change_bots(|l| l.deploy_all = !l.deploy_all),
             Hit::KeepBots => {
                 let arena = self.arena as u16;
-                if let Some(r) = &mut self.remote {
+                if let Some(r) = self.controls() {
                     r.order(&Order::KeepBots { arena });
-                    self.tell("This arena starts with these bots from now on.");
+                    // (Said once the zone has kept them.)
+                    self.keeping = Some(self.arena);
                 }
             }
             Hit::StartingBots => {
                 let arena = self.arena as u16;
-                match &mut self.remote {
-                    Some(r) => r.order(&Order::StartingBots { arena }),
-                    // Not running: back to what the beacon has.
-                    None => {
-                        if let Some(k) = self.kept() {
-                            k.start = None;
-                        }
-                        self.save();
+                if self.zone.is_some() {
+                    if let Some(r) = self.controls() {
+                        r.order(&Order::StartingBots { arena });
                     }
+                } else {
+                    // Not running: back to what the beacon has.
+                    self.refresh();
+                    if let Some(k) = self.kept() {
+                        k.start = None;
+                    }
+                    self.save();
                 }
             }
             Hit::Who => {
@@ -898,6 +963,10 @@ impl App {
     }
 
     pub fn lines(&self) -> Vec<Line> {
+        let busy = matches!(self.page, Page::Players | Page::Bots);
+        if busy && self.zone.is_some() && !self.connected() {
+            return vec![Line::from(text("Connecting to the zone..."))];
+        }
         match self.page {
             Page::Start => self.start_page(),
             Page::Zone => self.zone_page(),
@@ -972,6 +1041,8 @@ impl App {
                 line.end(button("[Change]", Hit::Type(f)))
             }
         };
+        // (Running, it may have had to take another one.)
+        let port = if on { self.port() } else { s.port };
         let file = l.path.file_name().unwrap_or_default().to_string_lossy();
         let made = format!(
             "{} (made with version {})",
@@ -995,7 +1066,7 @@ impl App {
                 "",
             ),
             row("Most players:", Field::Most, s.most.to_string(), ""),
-            row("Port:", Field::Port, s.port.to_string(), "(usually 7650)"),
+            row("Port:", Field::Port, port.to_string(), "(usually 7650)"),
         ];
         // (Made and unmade while it runs.)
         let owners = self.zone.as_ref().map(|z| z.settings().owners.len());
@@ -1470,6 +1541,67 @@ mod tests {
         assert_eq!(b.before.len(), 1);
     }
 
+    /// Two windows of Zone Host with one zone: what the running one keeps
+    /// isn't undone by the other.
+    #[test]
+    fn another_window_harms_nothing() {
+        let (mut a, _) = app("app-windows");
+        let good = a.found[0].path.clone();
+        a.load(&good);
+        write(&mut a, Field::Port, "48850");
+        let mut b = App::new(a.data.clone(), a.places.clone());
+        b.load(&good);
+        a.start();
+        a.press(Hit::Go(Page::Bots));
+        // At once, before anything is known of the zone: nothing is lost,
+        // and nothing untrue is said.
+        a.press(Hit::KeepBots);
+        a.press(Hit::AddSet(0));
+        assert!(a.note().unwrap().contains("Not connected"));
+        assert!(all_text(&a).contains("Connecting"));
+        until(&mut a, |a| a.connected());
+        a.press(Hit::AddSet(0));
+        until(&mut a, |a| {
+            !a.remote.as_ref().unwrap().arenas[0].1.as_started
+        });
+        a.press(Hit::KeepBots);
+        assert!(!a.note().is_some_and(|n| n.contains("from now on")));
+        until(&mut a, |a| {
+            a.note().is_some_and(|n| n.contains("from now on"))
+        });
+        write(&mut b, Field::Description, "Mine");
+        assert!(b.note().unwrap().contains("already running"));
+        assert!(!all_text(&b).contains("Mine"));
+        a.press(Hit::Yes);
+        a.put_down();
+        write(&mut b, Field::Description, "Mine");
+        let s = hosted::open(&b.data, &b.loaded.as_ref().unwrap().beacon).1;
+        assert_eq!((&s.description[..], s.kept.len()), ("Mine", 1));
+        assert!(s.kept[0].start.as_ref().unwrap().contains("Bot="));
+    }
+
+    /// What couldn't be kept isn't said to be.
+    #[test]
+    fn a_full_disk_is_told() {
+        let (mut a, _) = app("app-disk");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "48950");
+        a.start();
+        until(&mut a, |a| a.connected());
+        // (Nothing can be written over a folder.)
+        let dir = a.loaded.as_ref().unwrap().dir.clone();
+        std::fs::create_dir(dir.join("zone.part")).unwrap();
+        a.press(Hit::AddSet(0));
+        until(&mut a, |a| {
+            !a.remote.as_ref().unwrap().arenas[0].1.as_started
+        });
+        a.press(Hit::KeepBots);
+        until(&mut a, |a| {
+            a.note().is_some_and(|n| n.contains("can't be saved"))
+        });
+        assert!(!a.remote.as_ref().unwrap().arenas[0].1.as_started);
+    }
+
     #[test]
     fn a_zone_that_cant_start_says_why() {
         let (mut a, _) = app("app-twice");
@@ -1491,6 +1623,7 @@ mod tests {
         b.start();
         assert!(b.running(), "{:?}", b.question());
         assert_eq!(b.port(), 48751);
+        assert!(all_text(&b).contains("48751  (usually"));
         assert!(b.note().unwrap().contains("in use"));
         drop(taken);
     }

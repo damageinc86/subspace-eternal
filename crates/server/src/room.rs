@@ -45,6 +45,11 @@ const RUSH: u32 = 200;
 const DYING: u32 = 700;
 /// Lines in the log about what one player's game did wrong.
 const GRUMBLES: u32 = 10;
+/// Lines in the log about one player's changes of ship and team.
+const CHANGES: u32 = 100;
+/// So many bytes waiting for one player: his game doesn't take them, and
+/// they must not pile up without end.
+const STUCK: usize = 4 << 20;
 /// Messages of notes one player may send in a minute.
 const NOTES: u32 = 6;
 /// Longest copy of a record taken from a player.
@@ -147,6 +152,7 @@ struct Player {
     checking: Option<std::thread::JoinHandle<Result<&'static str, String>>>,
     whole_at: Option<u32>,
     grumbles: u32,
+    changes: u32,
 }
 
 pub struct Room {
@@ -1141,6 +1147,7 @@ impl Room {
             checking: None,
             whole_at: None,
             grumbles: 0,
+            changes: 0,
         };
         let welcome = ToClient::Welcome {
             id,
@@ -1215,6 +1222,10 @@ impl Room {
     }
 
     fn listen(&mut self, i: usize, now: u32) {
+        if self.players[i].link.queued() > STUCK {
+            self.let_go(i, now, "Your connection is too slow for this zone.");
+            return;
+        }
         while let Some(e) = self.players[i].link.poll() {
             let m = match e {
                 LinkEvent::Closed(why) => {
@@ -1327,7 +1338,10 @@ impl Room {
                     p.at = None;
                 }
                 p.flying = f;
-                self.log.push(format!("player {id} flies {f:?}"));
+                p.changes += 1;
+                if p.changes <= CHANGES {
+                    self.log.push(format!("player {id} flies {f:?}"));
+                }
                 self.tell_others(i, true, &ToClient::Flying { id, flying: f });
             }
             ToServer::Shot(s) => {
@@ -1629,6 +1643,56 @@ pub(crate) mod tests {
             y: 8000,
             ..Default::default()
         }
+    }
+
+    /// A link to somebody whose game doesn't take what it is sent.
+    struct Stuck(Box<dyn Link>);
+
+    impl Link for Stuck {
+        fn send(&mut self, reliable: bool, data: Vec<u8>) {
+            self.0.send(reliable, data);
+        }
+        fn poll(&mut self) -> Option<LinkEvent> {
+            self.0.poll()
+        }
+        fn close(&mut self, reason: &str) {
+            self.0.close(reason);
+        }
+        fn queued(&self) -> usize {
+            STUCK + 1
+        }
+    }
+
+    #[test]
+    fn who_takes_nothing_is_let_go() {
+        let mut t = Test::new();
+        let (mut a, _b) = (t.join("Dave"), t.join("Erin"));
+        let link = t.room.players.remove(0);
+        let link = Player {
+            link: Box::new(Stuck(link.link)),
+            ..link
+        };
+        t.room.players.insert(0, link);
+        t.run(2);
+        assert_eq!(t.room.players.len(), 1);
+        assert!(end(&mut a).contains("too slow"));
+    }
+
+    #[test]
+    fn changing_ships_doesnt_fill_the_log() {
+        let mut t = Test::new();
+        let mut a = t.join("Dave");
+        for i in 0..1000u32 {
+            let f = Flying {
+                ship: (i % 8) as u8,
+                freq: 0,
+                spectating: false,
+                entries: 0,
+            };
+            t.say(&mut a, ToServer::Flying(f));
+        }
+        let lines = t.room.log.iter().filter(|l| l.contains("flies"));
+        assert_eq!(lines.count(), CHANGES as usize);
     }
 
     #[test]

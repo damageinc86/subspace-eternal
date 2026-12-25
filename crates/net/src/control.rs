@@ -231,6 +231,8 @@ pub struct Remote {
     pub log: Vec<String>,
     /// Why orders were refused, not shown yet.
     pub refused: Vec<String>,
+    /// Arenas we weren't told of yet.
+    unknown: std::collections::BTreeSet<u16>,
     /// Bot orders given in all.
     orders: u32,
 }
@@ -258,13 +260,14 @@ impl Remote {
             arenas: Vec::new(),
             log: Vec::new(),
             refused: Vec::new(),
+            unknown: Default::default(),
             orders: 0,
         }
     }
 
-    /// Whether we are at the controls (let in, and told of the zone).
+    /// Whether we are at the controls: let in, and told how every arena is.
     pub fn ready(&self) -> bool {
-        !self.arenas.is_empty()
+        !self.arenas.is_empty() && self.unknown.is_empty()
     }
 
     /// Hear what arrived. `Err`: the connection is over, and why.
@@ -295,11 +298,13 @@ impl Remote {
                     arenas,
                 }) => {
                     (self.name, self.version) = (name, version);
+                    self.unknown = (0..arenas.len() as u16).collect();
                     self.arenas = (arenas.into_iter())
                         .map(|a| (a, ArenaNow::default()))
                         .collect();
                 }
                 Some(Told::Arena(now)) => {
+                    self.unknown.remove(&now.arena);
                     let Some(a) = self.arenas.get_mut(now.arena as usize) else {
                         continue;
                     };

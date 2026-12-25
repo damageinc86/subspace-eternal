@@ -3,7 +3,7 @@
 //! the game's folder, and the bots. It holds no keys, so it is safe to share.
 
 use crate::arena_builder::zip;
-use crate::lan::{files, zone::Zone, BUILT_IN};
+use crate::lan::{files, orders::MOST_BOTS, zone::Zone, BUILT_IN};
 use crate::rights::Rule;
 use bots::set::BotSet;
 use server::SharedFile;
@@ -12,6 +12,7 @@ use std::path::Path;
 /// The file's ending, and the folder beside the game they go to.
 pub const ENDING: &str = "beacon";
 pub const FOLDER: &str = "public beacons";
+const TOO_MANY: &str = "This beacon has too many bots in one arena or bot set.";
 const FORMAT: u32 = 1;
 const ABOUT: &str = "beacon.txt";
 pub const MOST_SETS: usize = 100;
@@ -199,6 +200,9 @@ pub fn read(bytes: &[u8]) -> Result<BeaconFile, String> {
             raw.push((path.to_owned(), data));
         } else if name.starts_with("bots/") {
             let (set, _) = bots::set::parse_set(&text(data)?);
+            if set.bots.len() > MOST_BOTS {
+                return Err(TOO_MANY.into());
+            }
             let known = |s: &BotSet| s.name.eq_ignore_ascii_case(&set.name);
             if b.sets.len() < MOST_SETS && !set.name.is_empty() && !b.sets.iter().any(known) {
                 b.sets.push(set);
@@ -206,6 +210,9 @@ pub fn read(bytes: &[u8]) -> Result<BeaconFile, String> {
         } else if let Some(i) = name.strip_prefix("arena bots/") {
             let i: Option<usize> = i.strip_suffix(".txt").and_then(|i| i.parse().ok());
             let text = text(data)?;
+            if bots::set::parse_set(&text).0.bots.len() > MOST_BOTS {
+                return Err(TOO_MANY.into());
+            }
             if let Some(a) = i.and_then(|i| b.arenas.get_mut(i)) {
                 a.start = Some(text);
             }
@@ -309,6 +316,25 @@ mod tests {
         let c = read(&write(&b)).unwrap();
         assert_eq!(c.arenas, b.arenas);
         assert_eq!(list(&c.files), list(&b.files));
+    }
+
+    /// So many of one name would keep whoever opens it busy for minutes.
+    #[test]
+    fn a_crowd_of_bots_is_refused() {
+        let (_, bytes) = exported("beacon-crowd");
+        let good = read(&bytes).unwrap();
+        for (n, fine) in [(MOST_BOTS, true), (13_000, false)] {
+            let text = "Bot=Ace, Spider, 0, Easy, Pub\n".repeat(n);
+            let mut b = good.clone();
+            b.arenas[0].start = Some(text.clone());
+            assert_eq!(read(&write(&b)).is_ok(), fine, "{n}");
+            let mut b = good.clone();
+            b.sets[0] = bots::set::parse_set(&format!("Name=Many\n{text}")).0;
+            if b.sets[0].name.is_empty() {
+                b.sets[0].name = "Many".into();
+            }
+            assert_eq!(read(&write(&b)).is_ok(), fine, "{n} in a set");
+        }
     }
 
     #[test]

@@ -3355,7 +3355,7 @@ mod tests {
         l.host
             .0
             .borrow_mut()
-            .make_public(sets, rule, Box::new(|_, _| {}));
+            .make_public(sets, rule, Box::new(|_, _| Ok(())));
         l
     }
 

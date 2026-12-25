@@ -8,7 +8,7 @@ use crate::cert::{fingerprint_of, Fingerprint, Identity};
 use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -23,9 +23,20 @@ const PORTS: u16 = 50;
 /// Messages waiting for the game before datagrams are dropped (and the
 /// stream is made to wait).
 const INBOX: usize = 1024;
-/// Players connected to one server at most (Continuum's own limit is far
-/// above what a LAN holds).
-const MOST_CONNECTIONS: usize = 128;
+/// Connections to one server at most: more than a zone has places, as some
+/// only look at it.
+const MOST_CONNECTIONS: usize = 176;
+/// Kept free besides for this computer itself: whoever hosts can always
+/// reach his zone's controls.
+const OWN: usize = 8;
+/// From one address elsewhere at most (a household, or a LAN party that
+/// comes in from outside), so that nobody takes every place alone.
+const FROM_ONE: usize = 24;
+/// With so much waiting to be sent to somebody, more that may get lost is.
+const LOOSE: usize = 1 << 21;
+/// A connection is closed after this long even if what was sent before
+/// doesn't arrive.
+const GOODBYE: Duration = Duration::from_secs(3);
 
 const ALPN: &[u8] = b"subspace-eternal";
 
@@ -41,11 +52,26 @@ pub struct QuicLink {
     server: Arc<OnceLock<Fingerprint>>,
     connection: Arc<OnceLock<[u8; 32]>>,
     queued: Arc<AtomicUsize>,
+    end: Arc<End>,
+}
+
+/// The game is done with the connection.
+#[derive(Default)]
+struct End {
+    why: OnceLock<String>,
+    now: tokio::sync::Notify,
+}
+
+impl Drop for QuicLink {
+    fn drop(&mut self) {
+        self.end.now.notify_one();
+    }
 }
 
 impl Link for QuicLink {
     fn send(&mut self, reliable: bool, data: Vec<u8>) {
-        if data.len() <= MAX_MESSAGE {
+        let room = reliable || self.queued() < LOOSE;
+        if data.len() <= MAX_MESSAGE && room {
             self.queued.fetch_add(data.len(), Relaxed);
             let _ = self.out.send(Out::Send(reliable, data));
         }
@@ -66,6 +92,8 @@ impl Link for QuicLink {
 
     fn close(&mut self, reason: &str) {
         let _ = self.out.send(Out::Close(reason.to_owned()));
+        let _ = self.end.why.set(reason.to_owned());
+        self.end.now.notify_one();
         self.closed = true;
     }
 
@@ -217,6 +245,7 @@ fn link() -> (
         server: Arc::default(),
         connection: Arc::default(),
         queued: Arc::default(),
+        end: Arc::default(),
     };
     (l, out_rx, in_tx)
 }
@@ -266,8 +295,15 @@ async fn carry(
     mut rx: quinn::RecvStream,
     mut out: mpsc::UnboundedReceiver<Out>,
     inbox: mpsc::Sender<LinkEvent>,
-    queued: Arc<AtomicUsize>,
+    (queued, end): (Arc<AtomicUsize>, Arc<End>),
 ) {
+    // Somebody who doesn't read can't keep us from closing.
+    let overdue = async {
+        end.now.notified().await;
+        tokio::time::sleep(GOODBYE).await;
+        let why = end.why.get().map_or("", |w| w);
+        conn.close(0u8.into(), why.as_bytes());
+    };
     let from_stream = async {
         while let Some(m) = read(&mut rx).await {
             if inbox.send(LinkEvent::Message(m)).await.is_err() {
@@ -319,7 +355,12 @@ async fn carry(
         // The game dropped the link without a word.
         conn.close(0u8.into(), b"");
     };
-    tokio::join!(from_stream, from_datagrams, sending_until(sending, &conn));
+    tokio::join!(
+        from_stream,
+        from_datagrams,
+        sending_until(sending, &conn),
+        sending_until(overdue, &conn)
+    );
     let reason = conn.close_reason().as_ref().map_or_else(String::new, why);
     let _ = inbox.send(LinkEvent::Closed(reason)).await;
 }
@@ -371,7 +412,7 @@ impl Server {
         let config = server_config(id)?;
         let mut last = String::new();
         let mut found = None;
-        for port in first..first.saturating_add(PORTS) {
+        for port in first..=first.saturating_add(PORTS - 1) {
             match listen(port) {
                 Ok(s) => {
                     found = Some((s, port));
@@ -431,24 +472,67 @@ impl Drop for Server {
     }
 }
 
+/// Who is connected, by address.
+#[derive(Default)]
+struct Places(std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>);
+
+/// One connection's place, until it is dropped.
+struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn take(all: &Arc<Places>, from: IpAddr) -> Option<Place> {
+        // A home has a whole range of the newer kind of address.
+        let from = match from.to_canonical() {
+            IpAddr::V6(a) if !a.is_loopback() => {
+                let s = a.segments();
+                Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0).into()
+            }
+            a => a,
+        };
+        let mut m = all.0.lock().unwrap_or_else(|e| e.into_inner());
+        let own = from.is_loopback();
+        let most = MOST_CONNECTIONS + if own { OWN } else { 0 };
+        let full = m.values().sum::<usize>() >= most;
+        if full || !own && m.get(&from).is_some_and(|n| *n >= FROM_ONE) {
+            return None;
+        }
+        *m.entry(from).or_default() += 1;
+        Some(Place(all.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut m = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
+    }
+}
+
 async fn serve(
     endpoint: quinn::Endpoint,
     waiting: mpsc::Sender<QuicLink>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
 ) {
     let mut carrying = tokio::task::JoinSet::new();
+    let places = Arc::new(Places::default());
     loop {
         tokio::select! {
             _ = &mut stopped => break,
             Some(_) = carrying.join_next() => {}
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
-                if carrying.len() >= MOST_CONNECTIONS {
+                let Some(place) = Places::take(&places, incoming.remote_address().ip()) else {
                     incoming.refuse();
                     continue;
-                }
+                };
                 let waiting = waiting.clone();
                 carrying.spawn(async move {
+                    let _place = place;
                     let hello = async {
                         let conn = incoming.await.ok()?;
                         let (tx, rx) = conn.accept_bi().await.ok()?;
@@ -461,7 +545,7 @@ async fn serve(
                         return;
                     };
                     let (l, out, inbox) = link();
-                    let queued = l.queued.clone();
+                    let queued = (l.queued.clone(), l.end.clone());
                     if let Some(n) = number_of(&conn) {
                         let _ = l.connection.set(n);
                     }
@@ -501,7 +585,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
-    let (server, queued) = (l.server.clone(), l.queued.clone());
+    let (server, queued) = (l.server.clone(), (l.queued.clone(), l.end.clone()));
     let number = l.connection.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
@@ -579,6 +663,11 @@ async fn open(
         .map_err(|e| match &e {
             quinn::ConnectionError::TimedOut => NO_ANSWER.to_owned(),
             quinn::ConnectionError::ApplicationClosed(_) => why(&e),
+            quinn::ConnectionError::ConnectionClosed(c)
+                if c.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED =>
+            {
+                "Too many are connected to this zone right now. Try again later.".to_owned()
+            }
             quinn::ConnectionError::TransportError(t) if t.to_string().contains("certificate") => {
                 "Another server answered than the one in the list. Try again.".to_owned()
             }
@@ -696,6 +785,69 @@ mod tests {
             panic!("connected to the wrong server");
         };
         assert!(e.contains("Another server"), "{e}");
+    }
+
+    /// Nobody alone takes every place, and this computer always gets in.
+    #[test]
+    fn places_are_shared() {
+        let all = Arc::new(Places::default());
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let (a, own) = (ip("203.0.113.7"), ip("127.0.0.1"));
+        let mut his: Vec<_> = (0..40).filter_map(|_| Places::take(&all, a)).collect();
+        assert_eq!(his.len(), FROM_ONE);
+        // (The same one, as a listener for both kinds sees him.)
+        assert!(Places::take(&all, ip("::ffff:203.0.113.7")).is_none());
+        his.pop();
+        assert!(Places::take(&all, a).is_some());
+        // One home's many addresses of the newer kind.
+        let many: Vec<_> = (0..40)
+            .filter_map(|i| Places::take(&all, ip(&format!("2001:db8:1:2::{i:x}"))))
+            .collect();
+        assert_eq!(many.len(), FROM_ONE);
+        let others: Vec<_> = (1..250)
+            .filter_map(|i| Places::take(&all, ip(&format!("198.51.100.{i}"))))
+            .collect();
+        assert_eq!(his.len() + many.len() + others.len(), MOST_CONNECTIONS);
+        let ours: Vec<_> = (0..20).filter_map(|_| Places::take(&all, own)).collect();
+        assert_eq!(ours.len(), OWN);
+        drop((his, many, others, ours));
+        assert!(all.0.lock().unwrap().is_empty());
+    }
+
+    /// Somebody who doesn't read is let go all the same, and what may get
+    /// lost doesn't pile up for him.
+    #[test]
+    fn who_doesnt_read_cant_hold_us() {
+        let (_s, mut l, mut c) = joined(48150);
+        for _ in 0..3000 {
+            l.send(true, vec![7; 4000]);
+        }
+        let before = l.queued();
+        assert!(before > LOOSE);
+        for _ in 0..1000 {
+            l.send(false, vec![7; 1000]);
+        }
+        assert!(l.queued() <= before);
+        l.close("Too slow.");
+        std::thread::sleep(GOODBYE + Duration::from_secs(1));
+        let mut got = 0;
+        let end = wait("the end", || loop {
+            match c.poll()? {
+                LinkEvent::Message(_) => got += 1,
+                e => return Some(e),
+            }
+        });
+        assert_eq!(end, LinkEvent::Closed("Too slow.".into()));
+        assert!(got < 3000, "{got}");
+    }
+
+    #[test]
+    fn the_last_port_can_be_used() {
+        // (Unless some other program has it just now.)
+        let Ok(s) = listen(65535) else { return };
+        drop(s);
+        let id = Identity::make().unwrap();
+        assert_eq!(Server::start(&id, 65535).unwrap().port(), 65535);
     }
 
     #[test]

@@ -2011,4 +2011,11 @@ The owner said "proceed". Built, on the same branch; guide: `docs/ZONE-HOST-TEST
   shutting down, starting again, closing the window. This found one fault the tests hadn't: a
   player made an owner while inside was told that the record lies about who the host is.
 
+An independent reviewer found nothing critical and six important things, all fixed with tests:
+a small hostile beacon file could freeze Zone Host; a player could fill the disk through the
+log; one who doesn't read what he is sent used up memory without end; one address could take
+every connection, the owner's too; a second Zone Host window could undo what the first had
+kept; "starts with these bots from now on" was said even when it couldn't be saved. The small
+ones are L27 and L28. The builds for Windows showed one more: two servers on one port there.
+
 Next: the owner's test, then step 2, Directory Host (list of zones, accounts).

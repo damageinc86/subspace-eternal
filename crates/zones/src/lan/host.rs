@@ -50,7 +50,7 @@ const CHANGE_WAIT: u32 = 300;
 
 /// Keeps how an arena of a public zone starts: its line-up (as in a zone's
 /// bot file) when that changed, and who may change it.
-pub type Keeper = Box<dyn FnMut(Option<String>, &Rule) + Send>;
+pub type Keeper = Box<dyn FnMut(Option<String>, &Rule) -> Result<(), String> + Send>;
 
 /// What a public zone's arena has besides.
 struct Public {
@@ -104,6 +104,8 @@ pub struct Host {
     log: Vec<String>,
     recorder: Recorder,
     public: Option<Public>,
+    /// Orders refused so far.
+    refused: u32,
 }
 
 impl Host {
@@ -128,6 +130,7 @@ impl Host {
             log: Vec::new(),
             recorder: Recorder::new(version),
             public: None,
+            refused: 0,
         }
     }
 
@@ -716,14 +719,16 @@ impl Arena for Host {
             }
             BotOrder::Rule(text) => {
                 p.rule = Rule::parse(text);
-                (p.keep)(None, &p.rule);
+                let kept = (p.keep)(None, &p.rule);
                 self.tell_rights();
+                return kept.map_err(|e| format!("That holds until the zone ends: {e}"));
             }
             BotOrder::Keep => {
-                p.start = wanted(&self.game.bots.lineup);
+                let start = wanted(&self.game.bots.lineup);
                 let who = bots::admin::Permissions::launcher("You");
-                let text = crate::bot_files::zone_text(&p.start, &who);
-                (p.keep)(Some(text), &p.rule);
+                let text = crate::bot_files::zone_text(&start, &who);
+                (p.keep)(Some(text), &p.rule)?;
+                p.start = start;
             }
             BotOrder::Starting => {
                 let wants = p.start.clone();
@@ -955,8 +960,12 @@ impl Arena for Host {
                 let host = self.people.iter().any(|p| p.id == id && p.host);
                 let wants = orders::lineup(bots, Some);
                 let (Some(wants), true) = (wants, host) else {
-                    self.log
-                        .push(format!("player {id}: order for bots refused"));
+                    // (A changed game could fill the log with these.)
+                    self.refused += 1;
+                    if self.refused <= 20 {
+                        self.log
+                            .push(format!("player {id}: order for bots refused"));
+                    }
                     return false;
                 };
                 // Always answered, so that he knows it arrived.

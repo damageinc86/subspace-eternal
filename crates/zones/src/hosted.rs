@@ -181,7 +181,11 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(fail)?;
     }
     let part = path.with_extension("part");
-    std::fs::write(&part, bytes).map_err(fail)?;
+    let mut f = std::fs::File::create(&part).map_err(fail)?;
+    std::io::Write::write_all(&mut f, bytes).map_err(fail)?;
+    // (Or the new name could come before what is in it.)
+    f.sync_all().map_err(fail)?;
+    drop(f);
     std::fs::rename(&part, path).map_err(fail)
 }
 
@@ -244,6 +248,25 @@ pub struct Hosted {
     _lock: std::fs::File,
 }
 
+/// Nobody else runs the zone in this folder, or changes it, as long as the
+/// file is kept.
+fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    let fail = |e: std::io::Error| format!("The zone's folder can't be used ({e}).");
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let f = std::fs::File::create(dir.join("lock")).map_err(fail)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(_) => Err("This zone is already running on this computer.".into()),
+    }
+}
+
+/// Save the settings of a zone that isn't running (in another window of
+/// Zone Host, say).
+pub fn save(dir: &Path, s: &Settings) -> Result<(), String> {
+    let _lock = lock(dir)?;
+    s.save(dir)
+}
+
 /// Run the zone. `bytes`: the beacon file as it is, to keep.
 pub fn start(
     dir: &Path,
@@ -252,12 +275,7 @@ pub fn start(
     settings: &Settings,
     control: Id,
 ) -> Result<Hosted, String> {
-    let fail = |e: std::io::Error| format!("The zone's folder can't be used ({e}).");
-    std::fs::create_dir_all(dir).map_err(fail)?;
-    let lock = std::fs::File::create(dir.join("lock")).map_err(fail)?;
-    if lock.try_lock().is_err() {
-        return Err("This zone is already running on this computer.".into());
-    }
+    let lock = lock(dir)?;
     let zone = Arc::new(beacon.zone()?);
     // (A new identity that can't be kept would be a new zone every time.)
     let identity = Identity::load_or_make(dir)?;
@@ -272,14 +290,18 @@ pub fn start(
         move |f: &mut dyn FnMut(&mut Settings)| {
             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
             f(&mut s);
-            if let Err(e) = s.save(&dir) {
+            let saved = s.save(&dir);
+            if let Err(e) = &saved {
                 event(format_args!("ERROR zone: {e}"));
             }
+            saved
         }
     };
     let owners = {
         let change = change.clone();
-        let changed = Box::new(move |all: &[Id]| change(&mut |s| s.owners = all.to_vec()));
+        let changed = Box::new(move |all: &[Id]| {
+            let _ = change(&mut |s| s.owners = all.to_vec());
+        });
         Arc::new(Owners::new(&settings.owners, changed))
     };
     let sets = Arc::new(beacon.all_sets());
@@ -298,7 +320,7 @@ pub fn start(
                             Some(t) => k.start = Some(t.clone()),
                             None => k.rule = Some(rule.clone()),
                         }
-                    });
+                    })
                 });
                 let host = Host::new(game, &zone.version());
                 Ok(Box::new(host.public(sets.to_vec(), rule, keep)))

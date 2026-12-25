@@ -246,6 +246,22 @@ that it still happens before fixing it.
   free? Until the owner says so: never. Needed by step 4 of internet play.
 - **L26. Staff powers online** (2026-12-25): who may do what (moderator, super moderator,
   sysop)? Needed by step 6 of internet play, with L19 (lag).
+- **L27. Zone Host, small things** from the review of step 1 (2026-12-25). None loses anything:
+  1. An owner can only be taken off the list while he is in the zone; a list of owners by name
+     with [Remove] would be better. (Best with accounts, step 2.)
+  2. [Make owner] goes by the player's number in the arena: if he leaves and somebody else comes
+     in within the same half second, that one is made owner. Send the name along.
+  3. "Another place" takes plain letters only and no pasting; a path with "ü" can't be typed.
+     Dropping the file on the window works.
+  4. A very long list of arenas is cut off on the Zone page.
+  5. A newer beacon that can't start has already replaced the older one under "Zones you hosted
+     before".
+  6. If a zone's identity file can't be read for a moment, the zone gets a new identity.
+  7. An owner may read about putting records back, which only LAN beacons can do.
+- **L28. Troublemakers in a public zone** (2026-12-25), before zones are open to strangers
+  (step 6): leaving and coming back gets round the three seconds between two changes of the
+  bots, and floods the chat; one player going in and out all the time makes others wait at the
+  door ("Too many are coming in at once"). Count both by connection.
 
 ## Settled
 

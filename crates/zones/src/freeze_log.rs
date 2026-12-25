@@ -29,7 +29,17 @@ const SCHEMA: u32 = 4;
 const SAMPLE: Duration = Duration::from_millis(100);
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
-static FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+/// A log this long goes on in a new file (and the oldest is removed): a zone
+/// may run for months.
+const LONGEST: u64 = 32 << 20;
+
+struct Written {
+    file: std::fs::File,
+    name: String,
+    bytes: u64,
+}
+
+static FILE: OnceLock<Mutex<Written>> = OnceLock::new();
 static START: OnceLock<Instant> = OnceLock::new();
 static SETTINGS: Mutex<Option<String>> = Mutex::new(None);
 
@@ -51,8 +61,15 @@ fn line(text: impl Display) {
     let elapsed = START.get().map_or(0, |s| s.elapsed().as_millis());
     let clock = chrono::Local::now().format("%H:%M:%S%.3f");
     if let Ok(mut f) = file.lock() {
-        let _ = writeln!(f, "[{elapsed:>9} ms {clock}] {text}");
-        let _ = f.flush();
+        let l = format!("[{elapsed:>9} ms {clock}] {text}\n");
+        if f.bytes > LONGEST {
+            if let Some(new) = open_session_file(&f.name) {
+                (f.file, f.bytes) = (new, 0);
+            }
+        }
+        f.bytes += l.len() as u64;
+        let _ = f.file.write_all(l.as_bytes());
+        let _ = f.file.flush();
     }
 }
 
@@ -127,7 +144,11 @@ impl Log {
             since: Instant::now(),
         }));
         if let Some(file) = open_session_file(name) {
-            let _ = FILE.set(Mutex::new(file));
+            let _ = FILE.set(Mutex::new(Written {
+                file,
+                name: name.to_owned(),
+                bytes: 0,
+            }));
             header();
             install_panic_hook();
             let shared = Arc::clone(&state);
@@ -143,7 +164,11 @@ impl Log {
     pub fn plain(name: &str) -> Self {
         START.get_or_init(Instant::now);
         if let Some(file) = open_session_file(name) {
-            let _ = FILE.set(Mutex::new(file));
+            let _ = FILE.set(Mutex::new(Written {
+                file,
+                name: name.to_owned(),
+                bytes: 0,
+            }));
             header();
             install_panic_hook();
         }
