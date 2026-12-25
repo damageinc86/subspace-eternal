@@ -25,7 +25,7 @@ to you. Answer by number, in any order ("Q3 yes, F1 do it, L4 drop").
 **Stats and records** (design approved 2026-12-24, steps 1 and 2 built:
 `docs/superpowers/specs/2026-12-24-lan-stats-design.md`)
 
-- **Q27. `?stats`** (asked 2026-12-24). In ASSS it prints a player's stats in the chat:
+- **Q30. `?stats`** (asked 2026-12-24). In ASSS it prints a player's stats in the chat:
   yours, or somebody's by private message, with `forever`, `game` or `reset` (the
   default) for the period (`stats.c`). Ours has only the Records window. Replicate it?
 
@@ -242,7 +242,7 @@ that it still happens before fixing it.
   `docs/superpowers/specs/2026-12-24-lan-stats-design.md`, which waits for his approval.
 
 - **Q29. Kills on bots in the lasting stats** (2026-12-24): **yes**, counted apart from
-  kills on people. Not built yet: waits for the stats design (Q27, Q28).
+  kills on people. Built.
 
 - **L17. `?set`, Arena settings and saving bots inside a LAN beacon** (2026-12-24):
   **not wanted**. The host locks his settings in when he builds the crate, and uses

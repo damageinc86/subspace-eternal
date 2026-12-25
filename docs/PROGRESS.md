@@ -1875,4 +1875,4 @@ bot and by a bot, a flag game, a whole Base Duel match, a reset; and with two re
 copies of the game.
 
 Next: the owner's test, then step 3 (every player's game signs the matches). Waiting
-for his answer: Q27 (`?stats`).
+for his answer: Q30 (`?stats`).
