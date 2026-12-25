@@ -69,6 +69,9 @@ enum Pick {
     Nothing,
 }
 
+/// Makes a downloaded zone ready: the zone, and lines for the chat.
+type PlacingThread = JoinHandle<Result<(Zone, Vec<String>), String>>;
+
 /// How far we are on the way in.
 enum Stage {
     /// Asked what zone it is: its name, host and how many files, and the
@@ -78,7 +81,7 @@ enum Stage {
     Checking(From, Vec<FileInfo>, JoinHandle<Vec<Option<Vec<u8>>>>),
     Getting(From, Download),
     /// Files go into the folders, and the zone is made ready.
-    Placing(JoinHandle<Result<(Zone, Vec<String>), String>>),
+    Placing(PlacingThread),
     /// Said hello.
     Waiting,
     /// Let in: what comes after waits for [`Lan::enter`].
@@ -163,7 +166,7 @@ pub struct Lan {
     /// For the chat, once inside.
     said: Vec<String>,
     /// Files still being put in place for a zone we no longer wait for.
-    placing: Vec<JoinHandle<Result<(Zone, Vec<String>), String>>>,
+    placing: Vec<PlacingThread>,
     /// Files were put in the folders: the library must be read again.
     new_files: bool,
     pub session: Option<Session>,
