@@ -1232,6 +1232,13 @@ mod tests {
             let id = self.pilots[b].session.welcome.id;
             let here = self.pilots[a].session.here(id).unwrap();
             let seen = &self.pilots[a].game.world.players[here as usize];
+            if seen.unheard {
+                let me = self.pilots[a].game.ship();
+                let (dx, dy) = (real.x - me.x, real.y - me.y);
+                let far = (dx as f64).hypot(dy as f64) / UNITS_PER_PIXEL as f64;
+                assert!(far > 4000.0, "unheard of, {far} away");
+                return 0;
+            }
             assert!(seen.in_game, "his ship shows");
             (real.x - seen.ship.x)
                 .abs()
