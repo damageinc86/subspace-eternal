@@ -4,7 +4,9 @@
 
 pub mod list;
 
-use list::{Info, List};
+use accounts::desk::Desk;
+use accounts::mail::Sender;
+use list::{Info, Keeper, List};
 use net::cert::{Fingerprint, Identity};
 use net::directory::{plain, MAX_NAME, PORT};
 use net::quic::Server;
@@ -15,8 +17,22 @@ use std::time::{Duration, Instant};
 use zones::hosted::{lock, write_whole};
 
 const SETTINGS: &str = "directory.txt";
+/// The account recovery codes are sent from.
+const MAIL: &str = "mail.txt";
 /// Games and zones connected at most.
 const MOST: usize = 1500;
+
+/// Where the pilots of its zones are known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Pilots {
+    /// Nowhere: names belong to nobody.
+    #[default]
+    Off,
+    /// In a database of its own.
+    Here,
+    /// In that of another directory.
+    At(String),
+}
 
 /// What its owner chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +43,7 @@ pub struct Settings {
     pub hidden: Vec<Fingerprint>,
     /// Others reach it through a relay.
     pub relay: bool,
+    pub pilots: Pilots,
 }
 
 impl Default for Settings {
@@ -36,6 +53,7 @@ impl Default for Settings {
             port: PORT,
             hidden: Vec::new(),
             relay: false,
+            pilots: Pilots::Off,
         }
     }
 }
@@ -65,6 +83,11 @@ impl Settings {
         if self.relay {
             out += "relay = yes\n";
         }
+        match &self.pilots {
+            Pilots::Off => {}
+            Pilots::Here => out += "pilots = here\n",
+            Pilots::At(a) => out += &format!("pilots = {a}\n"),
+        }
         for h in &self.hidden {
             out += &format!("hidden = {}\n", hex(h));
         }
@@ -80,6 +103,11 @@ impl Settings {
                 "name" if !v.is_empty() => s.name = plain(v, MAX_NAME),
                 "port" => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 "relay" => s.relay = v == "yes",
+                "pilots" if v == "here" => s.pilots = Pilots::Here,
+                "pilots" => {
+                    let a = net::quic::Target::read(v, PORT);
+                    s.pilots = a.map_or(Pilots::Off, |a| Pilots::At(a.text()));
+                }
                 "hidden" => s.hidden.extend(unhex(v)),
                 _ => {}
             }
@@ -103,6 +131,57 @@ impl Settings {
     }
 }
 
+/// The account codes are sent from, as kept in `dir`.
+pub fn mail_account(dir: &Path) -> Sender {
+    let b = std::fs::read(dir.join(MAIL)).unwrap_or_default();
+    let mut s = Sender::default();
+    for (k, v) in String::from_utf8_lossy(&b)
+        .lines()
+        .filter_map(|l| l.split_once('='))
+    {
+        let v = v.trim().to_owned();
+        match k.trim() {
+            "server" => s.server = v,
+            "port" => s.port = v.parse().unwrap_or(465),
+            "address" => s.address = v,
+            "password" => s.password = v,
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Nobody but this user may read it.
+fn keep_mail(dir: &Path, s: &Sender) -> Result<(), String> {
+    let at = dir.join(MAIL);
+    if !s.is_set() {
+        let _ = std::fs::remove_file(&at);
+        return Ok(());
+    }
+    // (Made first and closed to others, then filled.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut o = std::fs::OpenOptions::new();
+        let _ = std::fs::remove_file(at.with_extension("part"));
+        let f = o.create(true).write(true).truncate(true).mode(0o600);
+        f.open(at.with_extension("part"))
+            .map_err(|e| e.to_string())?;
+    }
+    let text = format!(
+        "; Recovery emails. Keep this file to yourself.\nserver = {}\nport = {}\naddress = \
+         {}\npassword = {}\n",
+        s.server, s.port, s.address, s.password
+    );
+    write_whole(&at, text.as_bytes())
+}
+
+/// Of a directory that isn't running.
+pub fn save_mail(dir: &Path, s: &Sender) -> Result<(), String> {
+    let _lock = lock(dir).map_err(ours)?;
+    keep_mail(dir, s)
+}
+
 fn ours(e: String) -> String {
     if e.contains("already running") {
         return "This directory is already running on this computer.".into();
@@ -116,6 +195,10 @@ pub struct Shown {
     pub zones: Vec<Info>,
     /// Games that look at the list now.
     pub games: usize,
+    /// The database, if it has one of its own.
+    pub pilots: Option<accounts::desk::Shown>,
+    /// Pilots whose name begins as [`Running::look`] was told.
+    pub names: Vec<String>,
 }
 
 /// A directory that runs in this program.
@@ -124,6 +207,8 @@ pub struct Running {
     pub fingerprint: Fingerprint,
     dir: std::path::PathBuf,
     settings: Arc<Mutex<Settings>>,
+    mail: Arc<Mutex<Sender>>,
+    look: Arc<Mutex<String>>,
     shown: Arc<Mutex<Shown>>,
     log: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -133,6 +218,22 @@ pub struct Running {
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, String> {
+    Ok(match p {
+        Pilots::Off => Keeper::Off,
+        Pilots::At(a) => Keeper::At(a.clone()),
+        Pilots::Here => {
+            let mail = mail.clone();
+            let post = move |to: &str, subject: &str, text: &str| {
+                let s = held(&mail).clone();
+                s.send(to, subject, text)
+            };
+            let desk = Desk::open(&dir.join("pilots"), Box::new(post))?;
+            Keeper::Here(Box::new(desk))
+        }
+    })
 }
 
 pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
@@ -147,17 +248,36 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let mut list = List::new(Box::new(server), id.fingerprint(), &settings.name);
     list.hidden.clone_from(&settings.hidden);
     list.relay = settings.relay;
+    let mail = Arc::new(Mutex::new(mail_account(dir)));
+    list.pilots = keeper(dir, &settings.pilots, &mail)?;
+    let was = settings.pilots.clone();
     let settings = Arc::new(Mutex::new(settings.clone()));
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
     let stop = Arc::<AtomicBool>::default();
+    let look = Arc::<Mutex<String>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
+        let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
+        let look = look.clone();
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         std::thread::Builder::new()
             .name(format!("directory-{port}"))
             .spawn(move || {
                 let began = Instant::now();
                 while !stop.load(Relaxed) {
+                    let wanted = held(&settings).pilots.clone();
+                    if wanted != was {
+                        match keeper(&dir, &wanted, &mail) {
+                            Ok(k) => {
+                                list.pilots.shut_down();
+                                list.pilots = k;
+                            }
+                            Err(e) => list.log.push(format!("ERROR {e}")),
+                        }
+                        was = wanted;
+                    }
+                    let mails = held(&mail).is_set();
+                    list.pilots.tick(mails);
                     {
                         let s = held(&settings);
                         if list.hidden != s.hidden {
@@ -172,7 +292,10 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     *held(&shown) = Shown {
                         zones: list.infos(),
                         games: list.games(),
+                        pilots: list.pilots.shown(),
+                        names: list.pilots.names(&held(&look)),
                     };
+                    list.pilots.take_log(&mut list.log);
                     held(&log).append(&mut list.log);
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -185,6 +308,8 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         fingerprint: id.fingerprint(),
         dir: dir.to_owned(),
         settings,
+        mail,
+        look,
         shown,
         log,
         stop,
@@ -217,6 +342,21 @@ impl Running {
         f(&mut new);
         new.write(&self.dir)?;
         *s = new;
+        Ok(())
+    }
+
+    pub fn look(&self, start: &str) {
+        start.clone_into(&mut held(&self.look));
+    }
+
+    pub fn mail(&self) -> Sender {
+        held(&self.mail).clone()
+    }
+
+    /// Codes are sent from this account from now on.
+    pub fn set_mail(&self, s: Sender) -> Result<(), String> {
+        keep_mail(&self.dir, &s)?;
+        *held(&self.mail) = s;
         Ok(())
     }
 

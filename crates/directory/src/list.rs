@@ -1,10 +1,12 @@
 //! The list itself: who is on it, who may see what, and who isn't believed.
 
+use accounts::desk::Desk;
+use accounts::say::{is_ours, Tell};
 use net::cert::Fingerprint;
 use net::directory::{
     held, question, speaks, Answer, Ask, Card, Listed, State, Token, PAGE, SPEAKS,
 };
-use net::link::{Acceptor, Link, LinkEvent};
+use net::link::{Acceptor, Link, LinkEvent, Nobody};
 use net::quic::{connect_to, is_outside, one_home, Reach, Target};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -36,6 +38,9 @@ const MOST_MESSAGES: u32 = 40;
 
 const CLOSED: &str = "Players can't reach your zone from the internet. Its port is probably \
                       closed on your router: press [How?] on the Zone page.";
+
+/// To who asks a directory that knows none.
+pub const NO_PILOTS: &str = "This directory has no pilot database.";
 
 struct Check {
     link: Box<dyn Link>,
@@ -99,7 +104,59 @@ pub struct Info {
 
 type Connect = Box<dyn Fn(Target, Fingerprint, Reach) -> Result<Box<dyn Link>, String> + Send>;
 
+/// Who answers for pilots here.
+pub enum Keeper {
+    Off,
+    Here(Box<Desk>),
+    /// Another directory's database.
+    At(String),
+}
+
+impl Keeper {
+    pub fn tick(&mut self, mails: bool) {
+        if let Keeper::Here(d) = self {
+            d.mails = mails;
+            d.tick(accounts::pilot::unix());
+        }
+    }
+
+    pub fn shown(&self) -> Option<accounts::desk::Shown> {
+        match self {
+            Keeper::Here(d) => Some(d.shown()),
+            _ => None,
+        }
+    }
+
+    /// Pilots whose name begins so.
+    pub fn names(&self, start: &str) -> Vec<String> {
+        let Keeper::Here(d) = self else {
+            return Vec::new();
+        };
+        let now = accounts::pilot::unix();
+        let all = d.book.names_like(start, 50).into_iter();
+        all.filter_map(|id| Some(d.book.pilot(&id, now)?.name))
+            .collect()
+    }
+
+    pub fn take_log(&mut self, log: &mut Vec<String>) {
+        if let Keeper::Here(d) = self {
+            let new = d.log.drain(..).map(|l| match l.strip_prefix("ERROR ") {
+                Some(l) => format!("ERROR pilots: {l}"),
+                None => format!("pilots: {l}"),
+            });
+            log.extend(new);
+        }
+    }
+
+    pub fn shut_down(&mut self) {
+        if let Keeper::Here(d) = self {
+            d.shut_down("This directory was shut down.");
+        }
+    }
+}
+
 pub struct List {
+    pub pilots: Keeper,
     outside: Box<dyn Acceptor>,
     fingerprint: Fingerprint,
     pub name: String,
@@ -109,6 +166,8 @@ pub struct List {
     /// Everybody comes to us by way of a relay: nobody's address is known.
     pub relay: bool,
     homes: HashMap<IpAddr, Home>,
+    /// Told something, and so many ticks until we forget them.
+    leaving: Vec<(Box<dyn Link>, u32)>,
     pub log: Vec<String>,
 }
 
@@ -143,6 +202,7 @@ impl Zone {
 impl List {
     pub fn new(outside: Box<dyn Acceptor>, fingerprint: Fingerprint, name: &str) -> List {
         List {
+            pilots: Keeper::Off,
             outside,
             fingerprint,
             name: name.to_owned(),
@@ -151,6 +211,7 @@ impl List {
             connect: Box::new(|to, f, reach| Ok(Box::new(connect_to(to, Some(f), reach)?))),
             relay: false,
             homes: HashMap::new(),
+            leaving: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -203,6 +264,10 @@ impl List {
     }
 
     pub fn tick(&mut self, now: u64) {
+        self.leaving.retain_mut(|(l, left)| {
+            *left -= 1;
+            *left > 0 && !matches!(l.poll(), Some(LinkEvent::Closed(_)))
+        });
         while let Some(link) = self.outside.accept() {
             // (Only the network's own links know it; else nobody's address.)
             let from = link.from().unwrap_or(([0, 0, 0, 0], 0).into());
@@ -268,6 +333,11 @@ impl List {
             if v.count.1 > MOST_MESSAGES {
                 return Err("Too many messages.".into());
             }
+            if is_ours(&m) && matches!(v.kind, Kind::New) {
+                let link = std::mem::replace(&mut v.link, Box::new(Nobody));
+                self.about_pilots(link, self.visitors[i].from, &m);
+                return Err(String::new());
+            }
             if speaks(&m).is_some_and(|n| n != SPEAKS) {
                 return Err(
                     "This directory has another version than you: one of you needs a newer \
@@ -302,6 +372,20 @@ impl List {
                 _ => return Err("That didn't look like this game.".into()),
             }
         }
+    }
+
+    /// He is here for the pilots, not for the list.
+    fn about_pilots(&mut self, mut link: Box<dyn Link>, from: SocketAddr, m: &[u8]) {
+        match &mut self.pilots {
+            Keeper::Off => link.close(NO_PILOTS),
+            Keeper::At(a) => link.send(true, Tell::Elsewhere(a.clone()).encode()),
+            Keeper::Here(d) => {
+                d.relay = self.relay;
+                return d.meet(link, from, m, accounts::pilot::unix());
+            }
+        }
+        // (He closes it once he has read that.)
+        self.leaving.push((link, 500));
     }
 
     fn announced(
@@ -525,6 +609,7 @@ impl List {
     }
 
     pub fn shut_down(&mut self) {
+        self.pilots.shut_down();
         for v in &mut self.visitors {
             v.link.close("This directory was shut down.");
         }

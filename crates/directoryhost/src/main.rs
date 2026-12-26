@@ -16,7 +16,7 @@ fn window_conf() -> Conf {
 }
 
 /// Developer options for screenshots: SSR_HOST_START=1 starts it,
-/// SSR_HOST_SCREEN=zones|log|router|quit.
+/// SSR_HOST_SCREEN=zones|pilots|emails|log|router|quit.
 fn dev(app: &mut App) {
     if std::env::var("SSR_HOST_START").is_ok() {
         app.press(Hit::Start);
@@ -26,6 +26,8 @@ fn dev(app: &mut App) {
     }
     match std::env::var("SSR_HOST_SCREEN").as_deref() {
         Ok("zones") => app.press(Hit::Go(Page::Zones)),
+        Ok("pilots") => app.press(Hit::Go(Page::Pilots)),
+        Ok("emails") => app.press(Hit::Go(Page::Emails)),
         Ok("log") => app.press(Hit::Go(Page::Log)),
         Ok("router") => app.press(Hit::Router),
         Ok("quit") => app.update(Input {

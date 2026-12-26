@@ -57,6 +57,17 @@ pub trait Link: Send {
     }
 }
 
+/// No connection at all.
+pub struct Nobody;
+
+impl Link for Nobody {
+    fn send(&mut self, _: bool, _: Vec<u8>) {}
+    fn poll(&mut self) -> Option<LinkEvent> {
+        None
+    }
+    fn close(&mut self, _: &str) {}
+}
+
 /// Somebody new, and his first message if it was heard already.
 pub type Met = (Box<dyn Link>, Option<Vec<u8>>);
 

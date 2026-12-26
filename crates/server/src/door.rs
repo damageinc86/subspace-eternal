@@ -5,7 +5,7 @@ use crate::arena::SharedFile;
 use crate::control::Desk;
 use crate::listing::Listing;
 use net::directory::read_question;
-use net::link::{Acceptor, Link, LinkEvent, Met};
+use net::link::{Acceptor, Link, LinkEvent, Met, Nobody};
 use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
 use net::player::{Id, Proof};
 use std::sync::mpsc::{Receiver, Sender};
@@ -288,17 +288,6 @@ pub fn different(version: &str) -> String {
         "This zone runs version {version} of the game, yours is different. Both need the same \
          version."
     )
-}
-
-/// No connection at all.
-pub struct Nobody;
-
-impl Link for Nobody {
-    fn send(&mut self, _: bool, _: Vec<u8>) {}
-    fn poll(&mut self) -> Option<LinkEvent> {
-        None
-    }
-    fn close(&mut self, _: &str) {}
 }
 
 #[cfg(test)]

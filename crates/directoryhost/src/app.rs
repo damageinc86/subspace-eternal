@@ -1,11 +1,12 @@
 //! What Directory Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
-use directory::{Running, Settings, Shown};
+use accounts::mail::{Sender, GMAIL};
+use directory::{Pilots, Running, Settings, Shown};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::TextField;
 use net::cert::Fingerprint;
-use net::directory::{State, MAX_NAME, PORT};
+use net::directory::{State, MAX_ADDRESS, MAX_NAME, PORT};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -22,6 +23,8 @@ const LOG: usize = 2000;
 pub enum Page {
     Directory,
     Zones,
+    Pilots,
+    Emails,
     Log,
 }
 
@@ -29,6 +32,14 @@ pub enum Page {
 pub enum Field {
     Name,
     Port,
+    /// Another directory, whose pilots are ours.
+    Database,
+    /// Names that begin so.
+    Look,
+    MailServer,
+    MailPort,
+    MailAddress,
+    MailPassword,
 }
 
 /// A thing that can be pressed.
@@ -42,6 +53,12 @@ pub enum Hit {
     Relay,
     /// Not on the list, or on it again.
     Hide(Fingerprint, bool),
+    /// A pilot database of its own, or none.
+    Database(bool),
+    Gmail,
+    MailHelp,
+    MailTest,
+    NoMail,
     /// Of a question.
     Yes,
     No,
@@ -58,6 +75,7 @@ pub enum Ask {
     Firewall,
     Stop,
     Quit,
+    NoPilots,
 }
 
 pub struct App {
@@ -66,6 +84,12 @@ pub struct App {
     settings: Settings,
     running: Option<Running>,
     shown: Shown,
+    mail: Sender,
+    /// The words looked up now.
+    look: String,
+    /// A test email on its way.
+    testing: Option<std::thread::JoinHandle<Result<(), String>>>,
+    tested: Option<Result<(), String>>,
     typing: Option<(Field, TextField)>,
     pub ask: Option<Ask>,
     log: VecDeque<String>,
@@ -92,6 +116,10 @@ impl App {
     pub fn new(data: PathBuf) -> App {
         let settings = Settings::open(&data.join("directory"));
         App {
+            mail: directory::mail_account(&data.join("directory")),
+            look: String::new(),
+            testing: None,
+            tested: None,
             data,
             page: Page::Directory,
             settings,
@@ -163,6 +191,18 @@ impl App {
     }
 
     fn watch(&mut self) {
+        if self.testing.as_ref().is_some_and(|t| t.is_finished()) {
+            let r = self.testing.take().map(|t| t.join());
+            let failed = Err("It failed.".to_owned());
+            let r = r.map(|r| r.unwrap_or(failed));
+            if let Some(r) = &r {
+                event(format_args!(
+                    "test email: {}",
+                    if r.is_ok() { "sent" } else { "failed" }
+                ));
+            }
+            self.tested = r;
+        }
         let Some(r) = &self.running else { return };
         self.shown = r.shown();
         for l in r.take_log() {
@@ -196,6 +236,7 @@ impl App {
         // (Another window may have changed it meanwhile.)
         self.settings = Settings::open(&self.dir());
         self.log.clear();
+        self.look.clear();
         match directory::start(&self.dir(), &self.settings) {
             Ok(r) => {
                 event(format_args!("directory runs on port {}", r.port()));
@@ -242,6 +283,28 @@ impl App {
         };
         let t = net::directory::plain(&f.text, MAX_NAME);
         match field {
+            Field::Database => match net::quic::Target::read(f.text.trim(), PORT) {
+                Ok(a) => self.change(|s| s.pilots = Pilots::At(a.text())),
+                Err(e) => self.tell(e),
+            },
+            Field::Look => {
+                self.look = f.text.trim().to_owned();
+                if let Some(r) = &self.running {
+                    r.look(&self.look);
+                }
+            }
+            Field::MailServer => self.change_mail(|m| f.text.trim().clone_into(&mut m.server)),
+            Field::MailPort => match t.parse() {
+                Ok(p) => self.change_mail(|m| m.port = p),
+                Err(_) => self.tell("That is a number, usually 465 or 587."),
+            },
+            Field::MailAddress => match accounts::mail::clean_address(&f.text) {
+                Some(a) => self.change_mail(|m| m.address = a),
+                None => self.tell("That isn't an email address."),
+            },
+            Field::MailPassword => {
+                self.change_mail(|m| f.text.trim().clone_into(&mut m.password));
+            }
             Field::Name if t.is_empty() => self.tell("A directory needs a name."),
             Field::Name => self.change(|s| s.name = t),
             Field::Port => match t.parse::<u16>().ok().filter(|p| *p >= 1024) {
@@ -250,6 +313,18 @@ impl App {
                     "A port is a number from 1024 to 65535. Usually {PORT}."
                 )),
             },
+        }
+    }
+
+    fn change_mail(&mut self, f: impl FnOnce(&mut Sender)) {
+        f(&mut self.mail);
+        self.tested = None;
+        let done = match &self.running {
+            Some(r) => r.set_mail(self.mail.clone()),
+            None => directory::save_mail(&self.dir(), &self.mail),
+        };
+        if let Err(e) = done {
+            self.tell(format!("Not kept: {e}"));
         }
     }
 
@@ -266,6 +341,16 @@ impl App {
                 let field = match f {
                     Field::Name => TextField::new(&s.name, MAX_NAME),
                     Field::Port => TextField::new(&s.port.to_string(), 5),
+                    Field::Database => match &s.pilots {
+                        Pilots::At(a) => TextField::new(a, MAX_ADDRESS),
+                        _ => TextField::new("", MAX_ADDRESS),
+                    },
+                    Field::Look => TextField::new("", 23),
+                    Field::MailServer => TextField::new(&self.mail.server, 80),
+                    Field::MailPort => TextField::new(&self.mail.port.to_string(), 5),
+                    Field::MailAddress => TextField::new(&self.mail.address, 120),
+                    // (What is there isn't shown.)
+                    Field::MailPassword => TextField::new("", 80),
                 };
                 self.typing = Some((f, field));
             }
@@ -315,7 +400,54 @@ impl App {
                     s.hidden.push(z);
                 }
             }),
+            Hit::Database(true) => {
+                self.change(|s| s.pilots = Pilots::Here);
+                self.ask = Some(Ask::Note {
+                    title: "Your pilot database".into(),
+                    text: format!(
+                        "Players can now make pilots here, and their names belong to them in every \
+                         zone of your directory. Copy this folder to another disk now and then, \
+                         and never give it to anybody: {}",
+                        self.dir().join("pilots").display()
+                    ),
+                });
+            }
+            Hit::Database(false) => self.ask = Some(Ask::NoPilots),
+            Hit::Gmail => self.change_mail(|m| {
+                m.server = GMAIL.0.into();
+                m.port = GMAIL.1;
+            }),
+            Hit::NoMail => {
+                self.change_mail(|m| *m = Sender::default());
+            }
+            Hit::MailHelp => {
+                self.ask = Some(Ask::Note {
+                    title: "The password for sending emails".into(),
+                    text: "Make a new Google account only for this (accounts.google.com). Its usual \
+                           password doesn't work here; Google gives you another one:\n\n1. Sign in \
+                           to the new account and open myaccount.google.com/security\n2. Turn on \
+                           \"2-Step Verification\".\n3. Open \
+                           myaccount.google.com/apppasswords\n4. Type a name, such as \"Directory\", \
+                           and press Create.\n5. Google shows 16 letters. Type them here as the \
+                           password.\n\nGmail sends up to 500 emails a day. Outlook.com and Hotmail \
+                           don't work: Microsoft doesn't allow it any more."
+                        .into(),
+                });
+            }
+            Hit::MailTest if self.testing.is_some() => {}
+            Hit::MailTest => {
+                let m = self.mail.clone();
+                self.tested = None;
+                self.testing = Some(std::thread::spawn(move || {
+                    m.send(
+                        &m.address,
+                        "Subspace Eternal: it works",
+                        "Your Directory Host can send recovery codes.\n",
+                    )
+                }));
+            }
             Hit::Yes => match self.ask.take() {
+                Some(Ask::NoPilots) => self.change(|s| s.pilots = Pilots::Off),
                 Some(Ask::Firewall) => {
                     let _ = zones::hosted::write_whole(&self.told_file(), here().as_bytes());
                     self.start();
@@ -339,7 +471,10 @@ impl App {
         match &self.typing {
             Some((t, field)) if *t == f => Piece {
                 hit: Some(Hit::Type(f)),
-                ..grey(field.text.clone())
+                ..grey(match f {
+                    Field::MailPassword => "*".repeat(field.text.len()),
+                    _ => field.text.clone(),
+                })
             },
             _ => text(now),
         }
@@ -413,6 +548,128 @@ impl App {
         out
     }
 
+    fn pilots_page(&self) -> Vec<Line> {
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let mut out = vec![
+            Line::from(grey(
+                "A pilot database gives names to their owners: with a pilot, a player has the same \
+                 name and record in every zone of this directory, and nobody else can take it.",
+            )),
+            Line::default(),
+        ];
+        let other = "[Use another directory's...]";
+        match &self.settings.pilots {
+            Pilots::Off => out.extend([
+                label("Pilot database:").and(text("off")),
+                Line::default(),
+                Line::from(button("[Keep pilots here]", Hit::Database(true))),
+                Line::from(button(other, Hit::Type(Field::Database))),
+            ]),
+            Pilots::Here => out.push(
+                label("Pilot database:")
+                    .and(bright("here"))
+                    .end(button("[Turn off]", Hit::Database(false))),
+            ),
+            Pilots::At(a) => out.push(
+                label("Pilot database:")
+                    .and(text(format!("of the directory at {a}")))
+                    .end(button("[Change]", Hit::Type(Field::Database)))
+                    .end(button("[Turn off]", Hit::Database(false))),
+            ),
+        }
+        if self.typing.as_ref().is_some_and(|t| t.0 == Field::Database) {
+            out.push(label("Its address:").and(self.value(Field::Database, String::new())));
+        }
+        if self.settings.pilots != Pilots::Here {
+            return out;
+        }
+        let mail = if self.mail.is_set() {
+            text("on")
+        } else {
+            grey("off: who loses password and computers loses his pilot")
+        };
+        out.push(
+            label("Recovery emails:")
+                .and(mail)
+                .end(button("[Change]", Hit::Go(Page::Emails))),
+        );
+        let Some(p) = &self.shown.pilots else {
+            out.push(Line::default());
+            out.push(Line::from(grey("Start the directory to use it.")));
+            return out;
+        };
+        out.push(label("Pilots:").and(text(p.pilots.to_string())));
+        out.push(Line::default());
+        out.push(
+            label("Look up a name:")
+                .and(self.value(Field::Look, self.look.clone()))
+                .end(button("[Type...]", Hit::Type(Field::Look))),
+        );
+        if self.shown.names.is_empty() {
+            out.push(Line::from(grey("  Nobody's name begins so.")));
+        }
+        let names = self.shown.names.iter();
+        out.extend(names.map(|n| Line::from(text(format!("  {n}")))));
+        if self.shown.names.len() >= 50 {
+            out.push(Line::from(grey(
+                "  ... and more. Type how the name begins.",
+            )));
+        }
+        out
+    }
+
+    fn emails_page(&self) -> Vec<Line> {
+        let m = &self.mail;
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let change = |f| button("[Change]", Hit::Type(f));
+        let port = if m.port == 0 {
+            String::new()
+        } else {
+            m.port.to_string()
+        };
+        let stars = "*".repeat(m.password.len().min(16));
+        let mut out = vec![
+            Line::from(grey(
+                "Who forgets his password and has lost his computers can get a code by email. This \
+                 is the account it is sent from. Take one made only for this.",
+            )),
+            Line::default(),
+            label("Send with:")
+                .and(self.value(Field::MailServer, m.server.clone()))
+                .end(button("[Gmail]", Hit::Gmail))
+                .end(button("[Other...]", Hit::Type(Field::MailServer))),
+            label("Port:")
+                .and(self.value(Field::MailPort, port))
+                .end(change(Field::MailPort)),
+            label("Address:")
+                .and(self.value(Field::MailAddress, m.address.clone()))
+                .end(change(Field::MailAddress)),
+            label("Password:")
+                .and(self.value(Field::MailPassword, stars))
+                .end(change(Field::MailPassword))
+                .end(button("[How do I get this?]", Hit::MailHelp)),
+            Line::default(),
+        ];
+        if !m.is_set() {
+            out.push(label("Status:").and(grey("off: fill in all of it")));
+            return out;
+        }
+        let trouble = self.shown.pilots.as_ref();
+        let trouble = trouble.and_then(|p| p.mail_trouble.clone());
+        let state = match (&self.tested, trouble) {
+            _ if self.testing.is_some() => grey("sending a test..."),
+            (Some(Err(e)), _) => bad(e.clone()),
+            (Some(Ok(())), _) => bright("working: look into that mailbox"),
+            (None, Some(e)) => bad(e),
+            (None, None) => text("on (not tested)"),
+        };
+        out.push(label("Status:").and(state));
+        out.push(Line::default());
+        out.push(Line::from(button("[Send me a test email]", Hit::MailTest)));
+        out.push(Line::from(button("[Turn off]", Hit::NoMail)));
+        out
+    }
+
     fn zones_page(&self) -> Vec<Line> {
         if self.shown.zones.is_empty() {
             return vec![Line::from(grey(
@@ -467,7 +724,14 @@ impl Pages for App {
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
         let mut all = vec![("Directory", Page::Directory)];
         if self.running.is_some() {
-            all.extend([("Zones", Page::Zones), ("Log", Page::Log)]);
+            all.push(("Zones", Page::Zones));
+        }
+        all.push(("Pilots", Page::Pilots));
+        if self.settings.pilots == Pilots::Here {
+            all.push(("Emails", Page::Emails));
+        }
+        if self.running.is_some() {
+            all.push(("Log", Page::Log));
         }
         let all = all.into_iter();
         all.map(|(t, p)| (t, Hit::Go(p), p == self.page)).collect()
@@ -475,6 +739,8 @@ impl Pages for App {
     fn lines(&self) -> Vec<Line> {
         match self.page {
             Page::Zones if self.running.is_some() => self.zones_page(),
+            Page::Pilots => self.pilots_page(),
+            Page::Emails if self.settings.pilots == Pilots::Here => self.emails_page(),
             Page::Log if self.running.is_some() => (self.log.iter())
                 .map(|l| Line::from(grey(l.clone())))
                 .collect(),
@@ -508,6 +774,14 @@ impl Pages for App {
                     "Nobody finds its zones in the list any more ({zones} now). The zones \
                      themselves run on. Shut it down?"
                 ),
+                yes_no(),
+            ),
+            Ask::NoPilots => (
+                "Turn off the pilot database?",
+                "New pilots can't be made, and nobody can enter from another computer. Zones that \
+                 know your pilots still let them in. Everything is kept, and you can turn it on \
+                 again. Turn it off?"
+                    .into(),
                 yes_no(),
             ),
             Ask::Quit => (
@@ -666,6 +940,86 @@ mod tests {
         assert_eq!((b.settings.hidden.len(), b.settings.port), (1, 49150));
     }
 
+    fn talk(port: u16) -> Result<accounts::pilot::Found, String> {
+        let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+        let l = net::quic::connect(to, None).unwrap();
+        accounts::pilot::Talk::begin(Box::new(l), None)
+    }
+
+    #[test]
+    fn it_keeps_pilots() {
+        use accounts::pilot::{enter, make, Found};
+        let mut a = app("pilots");
+        write(&mut a, Field::Port, "49170");
+        press(&mut a, Hit::Start);
+        if a.ask == Some(Ask::Firewall) {
+            press(&mut a, Hit::Yes);
+        }
+        let port = a.port();
+        let e = talk(port).err().unwrap();
+        assert_eq!(e, directory::list::NO_PILOTS);
+        press(&mut a, Hit::Go(Page::Pilots));
+        press(&mut a, Hit::Database(true));
+        assert!(a.question().unwrap().text.contains("Copy this folder"));
+        press(&mut a, Hit::No);
+        let mut t = loop {
+            match talk(port) {
+                Ok(Found::Here(t)) => break t,
+                Ok(_) => panic!(),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        assert!(!t.mail);
+        let who = ("Dave", "seven red tigers");
+        let (home, other) = (a.data.join("home"), a.data.join("other"));
+        make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        enter(&other, &mut t, who, "Laptop").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        a.update(Input::default());
+        write(&mut a, Field::Look, "da");
+        let began = Instant::now();
+        while !all_text(&a).contains("  Dave") {
+            assert!(began.elapsed() < Duration::from_secs(5), "{}", all_text(&a));
+            a.update(Input::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // An account for emails: never shown, never in the log.
+        press(&mut a, Hit::Go(Page::Emails));
+        press(&mut a, Hit::Gmail);
+        write(&mut a, Field::MailAddress, "me@gmail.com");
+        write(&mut a, Field::MailPassword, "abcd efgh");
+        assert!(all_text(&a).contains("*********") && !all_text(&a).contains("abcd"));
+        assert!(App::new(a.data.clone()).mail.is_set());
+        press(&mut a, Hit::MailHelp);
+        assert!(a.question().unwrap().text.contains("apppasswords"));
+        press(&mut a, Hit::No);
+        press(&mut a, Hit::NoMail);
+        assert!(!App::new(a.data.clone()).mail.is_set());
+        // Off asks first; then another directory's.
+        press(&mut a, Hit::Go(Page::Pilots));
+        press(&mut a, Hit::Database(false));
+        press(&mut a, Hit::Yes);
+        assert_eq!(a.settings.pilots, Pilots::Off);
+        write(&mut a, Field::Database, "dir.example.com");
+        let began = Instant::now();
+        loop {
+            match talk(port) {
+                Ok(Found::Elsewhere(at)) => {
+                    assert_eq!(at, "dir.example.com:7700");
+                    break;
+                }
+                _ => assert!(began.elapsed() < Duration::from_secs(5)),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        a.update(Input::default());
+        let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(log.contains("new pilot \"Dave\""), "{log}");
+        assert!(!log.contains("abcd") && !log.contains("gmail"));
+        let s = Settings::open(&a.dir());
+        assert_eq!(s.pilots, Pilots::At("dir.example.com:7700".into()));
+    }
+
     #[test]
     fn everything_fits_and_can_be_pressed() {
         use look::panel::{count, frame, page, rows, under};
@@ -688,7 +1042,11 @@ mod tests {
             })
             .collect();
         for size in [(800.0, 600.0), (1920.0, 1080.0)] {
-            for p in [Page::Directory, Page::Zones] {
+            a.settings.pilots = Pilots::Here;
+            a.mail.server = "s".repeat(80);
+            a.shown.names = vec!["W".repeat(23); 50];
+            a.shown.pilots = Some(accounts::desk::Shown::default());
+            for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {
                 a.page = p;
                 let mut list = List::default();
                 let mut hides = std::collections::BTreeSet::new();
