@@ -10,7 +10,7 @@ use super::orders;
 use super::recorder::Recorder;
 use super::wire::{self, Teller};
 use crate::game::Game;
-use crate::rights::{Rule, Who};
+use crate::rights::Rule;
 use bots::brain::Reply;
 use bots::lineup::Lineup;
 use bots::set::BotSet;
@@ -43,6 +43,8 @@ struct Person {
     seen: bool,
     /// When he last changed the bots, where everybody may.
     changed: Option<u32>,
+    /// Who he is in the zone's pilot database.
+    pilot: Option<net::player::Id>,
 }
 
 /// Between two changes of the bots by one player (three seconds).
@@ -160,11 +162,11 @@ impl Host {
     }
 
     /// What player `id` may do with the bots, if this arena has rules.
-    fn rights(&self, host: bool) -> Option<BotRights> {
+    fn rights(&self, host: bool, pilot: Option<net::player::Id>) -> Option<BotRights> {
         let p = self.public.as_ref()?;
-        Some(match (host, p.rule.who) {
+        Some(match (host, p.rule.may(pilot)) {
             (true, _) => BotRights::All,
-            (_, Who::Everyone) => BotRights::Some {
+            (_, true) => BotRights::Some {
                 sets: (p.rule.sets.iter())
                     .filter(|n| p.sets.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
                     .cloned()
@@ -177,7 +179,7 @@ impl Host {
 
     fn tell_rights(&mut self) {
         let all: Vec<_> = (self.people.iter())
-            .filter_map(|p| Some((p.id, self.rights(p.host)?)))
+            .filter_map(|p| Some((p.id, self.rights(p.host, p.pilot)?)))
             .collect();
         for (id, r) in all {
             self.say(To::One(id), true, ToClient::Rights(r));
@@ -217,7 +219,7 @@ impl Host {
         let name = p.name.clone();
         let mut most = orders::MOST_BOTS;
         if !p.host {
-            if public.rule.who != Who::Everyone {
+            if !public.rule.may(p.pilot) {
                 return Err("The owner of this zone sets its bots.".into());
             }
             if (self.game.world.players.get(id as usize)).is_none_or(|p| p.spectating) {
@@ -691,6 +693,7 @@ impl Arena for Host {
             order: 0,
             seen: false,
             changed: None,
+            pilot: None,
         });
         (id, flying)
     }
@@ -700,10 +703,11 @@ impl Arena for Host {
             return;
         };
         (p.host, p.seen, p.order) = (is, false, 0);
+        let pilot = p.pilot;
         if is {
             self.game.bots.owner.clone_from(&p.name);
         }
-        if let Some(r) = self.rights(is) {
+        if let Some(r) = self.rights(is, pilot) {
             self.say(To::One(id), true, ToClient::Rights(r));
         }
     }
@@ -789,6 +793,12 @@ impl Arena for Host {
         }
     }
 
+    fn pilot(&mut self, id: u16, pilot: net::player::Id) {
+        if let Some(p) = self.people.iter_mut().find(|p| p.id == id) {
+            p.pilot = Some(pilot);
+        }
+    }
+
     fn known(&mut self, id: u16, key: Option<net::player::Id>) {
         self.recorder.known(id, key);
     }
@@ -826,8 +836,9 @@ impl Arena for Host {
 
     fn show(&mut self, id: u16) -> Vec<ToClient> {
         let mut all = Vec::new();
-        let host = self.people.iter().any(|p| p.id == id && p.host);
-        all.extend(self.rights(host).map(ToClient::Rights));
+        let p = self.people.iter().find(|p| p.id == id);
+        let (host, pilot) = p.map_or((false, None), |p| (p.host, p.pilot));
+        all.extend(self.rights(host, pilot).map(ToClient::Rights));
         for b in &self.bots {
             all.push(ToClient::Entered {
                 id: b.id,

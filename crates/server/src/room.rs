@@ -324,10 +324,21 @@ impl Room {
             if let Err(why) = done {
                 self.log.push(format!("order refused: {why}"));
                 shown.no.push((seat, why));
+                // (He may show it as if it were done.)
+                shown.version += 1;
             }
         }
         if fresh {
-            let b = self.arena.bots_now();
+            let mut b = self.arena.bots_now();
+            // (Names chosen while the zone wasn't running.)
+            let roll = self.config.roll.as_ref();
+            if let Some(r) = roll.filter(|_| b.rule.contains("\npilot = - ")) {
+                let (rule, _) = r.who_is_who(&b.rule);
+                if rule != b.rule {
+                    let _ = self.arena.order(&BotOrder::Rule(rule));
+                    b = self.arena.bots_now();
+                }
+            }
             let mut all = ArenaNow {
                 arena: self.config.arena,
                 people: (self.players.iter())
@@ -371,7 +382,17 @@ impl Room {
     fn obeyed(&mut self, o: &Order) -> Result<(), String> {
         match o {
             Order::Bots { bots, .. } => self.arena.order(&BotOrder::Bots(bots.clone())),
-            Order::Rule { rule, .. } => self.arena.order(&BotOrder::Rule(rule.clone())),
+            Order::Rule { rule, .. } => {
+                let roll = self.config.roll.as_ref();
+                let (rule, unknown) = match roll {
+                    Some(r) => r.who_is_who(rule),
+                    None => (rule.clone(), None),
+                };
+                if let Some(n) = unknown {
+                    return Err(format!("No pilot of this zone's database is called {n}."));
+                }
+                self.arena.order(&BotOrder::Rule(rule))
+            }
             Order::KeepBots { .. } => self.arena.order(&BotOrder::Keep),
             Order::StartingBots { .. } => self.arena.order(&BotOrder::Starting),
             Order::Owner {
@@ -1276,6 +1297,9 @@ impl Room {
             .and_then(|(b, place)| b.score(&key, *place));
         if let Some(s) = kept {
             self.arena.set_score(id, s);
+        }
+        if pilot {
+            self.arena.pilot(id, key);
         }
         self.arena.known(id, mine.then_some(key));
         let mut new = Player {

@@ -2081,3 +2081,9 @@ The owner approved the design and the `^`. Built as planned
 - Left open: L36.
 
 Next: the owner's test. Then step 3 (headless and VPS), or L36.1 first.
+
+He said to go on as recommended: L36.1, then step 3.
+
+- "Chosen pilots" (Zone Host, Bots): the owner types names, the zone looks up who that is in its pilot
+  database, and only those pilots, not whoever has the name, may change the bots. A beacon never
+  carries them.

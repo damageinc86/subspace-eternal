@@ -45,6 +45,8 @@ pub enum Field {
     /// One more directory, and where players go.
     Directory,
     Address,
+    /// One more pilot who may change the bots.
+    Pilot,
 }
 
 /// A thing that can be pressed.
@@ -80,6 +82,8 @@ pub enum Hit {
     StartingBots,
     Who,
     Allow(usize),
+    /// No longer a chosen pilot.
+    Unchoose(usize),
     Most(i8),
     SaveIntoBeacon,
     /// Of a question.
@@ -502,6 +506,14 @@ impl App {
             }
             return;
         }
+        if field == Field::Pilot {
+            match accounts::book::good_name(&t) {
+                _ if t.is_empty() => {}
+                Ok(()) => self.change_rule(|r| r.choose(&t, None)),
+                Err(e) => self.tell(e),
+            }
+            return;
+        }
         if field == Field::Say {
             if t.is_empty() {
                 return;
@@ -529,7 +541,7 @@ impl App {
                 Some(n) => l.settings.most = n,
                 None => no = Some("From 1 to 128 players."),
             },
-            Field::Path | Field::Say | Field::Directory | Field::Address => {}
+            Field::Path | Field::Say | Field::Directory | Field::Address | Field::Pilot => {}
         }
         match no {
             Some(no) => self.tell(no),
@@ -708,7 +720,9 @@ impl App {
         let mut b = l.beacon.clone();
         b.arenas = (0..b.arenas.len())
             .map(|i| {
-                let (start, rule) = s.arena(&l.beacon, i);
+                let (start, mut rule) = s.arena(&l.beacon, i);
+                // (Pilots belong to this zone's database, not to the beacon.)
+                rule.pilots.clear();
                 ArenaBots {
                     arena: l.beacon.arenas[i].arena.clone(),
                     start,
@@ -752,6 +766,7 @@ impl App {
             (Field::Port, Some(s)) => T::new(&s.port.to_string(), 5),
             (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
             (Field::Say, _) => T::new("", 200),
+            (Field::Pilot, _) => T::new("", 24),
             (Field::Directory, _) => T::new("", net::directory::MAX_ADDRESS),
             (Field::Address, _) => T::new(&self.listing().1, net::directory::MAX_ADDRESS),
             _ => T::new("", 400),
@@ -903,14 +918,20 @@ impl App {
                 let all: Vec<String> = self.sets().into_iter().map(|s| s.name).collect();
                 self.change_rule(|r| match r.who {
                     Who::Staff => {
-                        r.who = Who::Everyone;
+                        r.who = Who::Pilots;
                         if r.sets.is_empty() {
                             r.sets = all;
                         }
                     }
+                    Who::Pilots => r.who = Who::Everyone,
                     Who::Everyone => r.who = Who::Staff,
                 });
             }
+            Hit::Unchoose(i) => self.change_rule(|r| {
+                if i < r.pilots.len() {
+                    r.pilots.remove(i);
+                }
+            }),
             Hit::Allow(i) => {
                 if let Some(s) = self.sets().get(i) {
                     self.change_rule(|r| {
@@ -1386,8 +1407,25 @@ impl App {
             head("Who may change the bots while playing"),
             Line::from(text(format!("  {}", rule.who.label()))).end(button("[Change]", Hit::Who)),
         ]);
-        let everyone = rule.who == Who::Everyone;
-        if everyone {
+        let others = rule.who != Who::Staff;
+        if rule.who == Who::Pilots {
+            for (i, (name, id)) in rule.pilots.iter().enumerate() {
+                let line = Line::from(text(format!("    {name}")));
+                let line = match id {
+                    Some(_) => line,
+                    None => line.and(grey("   (looked up when the zone runs)")),
+                };
+                out.push(line.end(button("[Remove]", Hit::Unchoose(i))));
+            }
+            if self.typing.as_ref().is_some_and(|t| t.0 == Field::Pilot) {
+                out.push(Line::from(grey("    ")).and(self.value(Field::Pilot, String::new())));
+            }
+            out.push(Line::from(button(
+                "    [Choose a pilot...]",
+                Hit::Type(Field::Pilot),
+            )));
+        }
+        if others {
             out.push(
                 setting("At most", format!("{} bots", rule.most))
                     .end(button("[-]", Hit::Most(-1)))
@@ -1402,7 +1440,7 @@ impl App {
             let (n, s_) = (s.bots.len(), if s.bots.len() == 1 { "" } else { "s" });
             let label = format!("  {:<34}{n:>3} bot{s_}", s.name);
             let mut line = Line::from(text(label));
-            if everyone {
+            if others {
                 let mark = if rule.allows(&s.name) {
                     "[x] players may add it"
                 } else {
@@ -1875,6 +1913,7 @@ mod tests {
                         text,
                         ..
                     }) => told += &text,
+                    Some(ToClient::Rights(net::msg::BotRights::Some { .. })) => told += "BOTS!",
                     Some(ToClient::Book { .. }) if name.is_some() => {}
                     _ => {}
                 },
@@ -1935,6 +1974,29 @@ mod tests {
             said.contains("WARNING") && said.contains("[Stop this]"),
             "{said}"
         );
+        // He may change the bots, if he is chosen; whoever only has his name
+        // may not, nor may anybody be chosen who isn't known.
+        until(&mut a, |a| all_text(a).contains("1 known"));
+        press(&mut a, Hit::Go(Page::Bots));
+        press(&mut a, Hit::Who);
+        write(&mut a, Field::Pilot, "Nobody Known");
+        until(&mut a, |a| {
+            a.note().is_some_and(|n| n.contains("No pilot"))
+                && !all_text(a).contains("Nobody Known")
+        });
+        write(&mut a, Field::Pilot, "dave");
+        until(&mut a, |a| a.rule().pilots.iter().any(|p| p.1.is_some()));
+        let may = |k, w| knock(port, k, w).unwrap().1.contains("BOTS!");
+        assert!(may(&dave.key, Who::Pass(dave.pass().encode())));
+        assert!(!may(&guest, g("dave")));
+        press(&mut a, Hit::Unchoose(0));
+        until(&mut a, |a| {
+            let z = a.zone.as_ref().unwrap().settings();
+            z.kept
+                .iter()
+                .any(|k| k.rule.as_ref().is_some_and(|r| r.pilots.is_empty()))
+        });
+        assert!(!may(&dave.key, Who::Pass(dave.pass().encode())));
         // Without an account nobody is an owner, whatever his key says.
         let r = a.controls().unwrap();
         r.order(&Order::Owner {
@@ -1944,6 +2006,7 @@ mod tests {
             is: true,
         });
         until(&mut a, |a| a.note().is_some_and(|n| n.contains("left")));
+        press(&mut a, Hit::Go(Page::Zone));
         // Only pilots, if the owner wants it so.
         press(&mut a, Hit::Guests(false));
         until(&mut a, |a| !a.zone.as_ref().unwrap().settings().guests);

@@ -241,6 +241,32 @@ impl Roll {
         taken
     }
 
+    /// The pilot of that name.
+    pub fn named(&self, name: &str) -> Option<Id> {
+        self.inner().copy.as_ref()?.book.named(name)
+    }
+
+    /// A rule with names of pilots (`zones::rights`: "pilot = - Dave"): who
+    /// they are is put in. Also the first name nobody has.
+    pub fn who_is_who(&self, rule: &str) -> (String, Option<String>) {
+        let mut unknown = None;
+        let line = |l: &str| {
+            let Some(name) = l.strip_prefix("pilot = - ") else {
+                return format!("{l}\n");
+            };
+            match self.named(name) {
+                Some(id) => format!("pilot = {} {name}\n", hex(&id)),
+                None => {
+                    unknown.get_or_insert(name.to_owned());
+                    format!("{l}\n")
+                }
+            }
+        };
+        let all = rule.lines().map(line).collect();
+        // (Before the first copy came nobody can say.)
+        (all, unknown.filter(|_| self.inner().copy.is_some()))
+    }
+
     /// What it knows beside the book, on the disk.
     pub fn save(&self) -> Result<(), String> {
         let mut i = self.inner();

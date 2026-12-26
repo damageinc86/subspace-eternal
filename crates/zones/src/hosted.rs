@@ -56,11 +56,11 @@ pub struct Settings {
     pub guests: bool,
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn id_of(s: &str) -> Option<Id> {
+pub(crate) fn id_of(s: &str) -> Option<Id> {
     let mut id = [0; 32];
     if s.len() != 64 || !s.is_ascii() {
         return None;
@@ -503,6 +503,7 @@ mod tests {
                 rule: Some(Rule {
                     who: Who::Everyone,
                     sets: vec!["A".into()],
+                    pilots: vec![("Dave".into(), Some([9; 32]))],
                     most: 7,
                 }),
             },
@@ -538,6 +539,7 @@ mod tests {
         let everyone = Rule {
             who: Who::Everyone,
             sets: vec!["Aces".into()],
+            pilots: Vec::new(),
             most: 11,
         };
         r.order(&Order::Rule {

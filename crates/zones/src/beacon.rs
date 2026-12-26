@@ -172,7 +172,11 @@ pub fn read(bytes: &[u8]) -> Result<BeaconFile, String> {
                 ..Default::default()
             }),
             (_, Some(a)) => {
-                a.rule.line(k, &v);
+                // (Pilots belong to a zone's own database: whoever made the
+                // file could name anybody.)
+                if k != "pilot" {
+                    a.rule.line(k, &v);
+                }
             }
             ("format", _) => format = v.parse().unwrap_or(0),
             ("name", _) => b.name = v,
@@ -310,12 +314,16 @@ mod tests {
         b.arenas[1].rule = Rule {
             who: Who::Everyone,
             sets: vec!["My own pilots".into()],
+            pilots: Vec::new(),
             most: 12,
         };
         b.arenas[2].start = Some("Deploy=on\nBot=Ace, Spider, 0, Normal, Pub\n".into());
         let c = read(&write(&b)).unwrap();
         assert_eq!(c.arenas, b.arenas);
         assert_eq!(list(&c.files), list(&b.files));
+        let mut named = b.clone();
+        named.arenas[1].rule.choose("Dave", Some([5; 32]));
+        assert_eq!(read(&write(&named)).unwrap().arenas, b.arenas);
     }
 
     /// So many of one name would keep whoever opens it busy for minutes.

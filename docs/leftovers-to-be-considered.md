@@ -272,8 +272,7 @@ that it still happens before fixing it.
   of 2026-12-25. That tells whether packets get lost or come unevenly.
 
 - **L36. Accounts, small things** (2026-12-25, from building step 2b):
-  1. "Chosen pilots" for who may change an arena's bots (approved design) isn't there yet: only
-     "Owner only" and "Everyone".
+  1. (Done: "Chosen pilots" for who may change an arena's bots.)
   2. A pilot signs records only with his first computer: with others his results have one
      confirmation less.
   3. A zone without a database: the first Dave there doesn't keep the name yet (approved design).

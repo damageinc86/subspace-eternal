@@ -176,6 +176,8 @@ pub trait Arena {
     fn set_score(&mut self, _id: u16, _score: Score) {}
 
     /// Whose record player `id`'s is, if anybody's.
+    /// The player is this pilot of the zone's pilot database.
+    fn pilot(&mut self, _id: u16, _pilot: Id) {}
     fn known(&mut self, _id: u16, _key: Option<Id>) {}
 
     /// What player `id` did since he came in, for `?stats`: for those who
