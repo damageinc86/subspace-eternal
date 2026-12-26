@@ -58,6 +58,14 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   can turn a zone away; keepers can't, as zones only read the book. Costs: people must run
   them; new names wait while most are gone; each keeper could guess at weak passwords.
   Not chosen: names per directory ("Dave@daves"), a blockchain. Built before 4b if he agrees.
+  **His answer (2026-12-26):** he can't count on three people; perhaps one or two would run a backup, and for a
+  long time all of it will be his. He wants something automatic, blockchain-like without its weight.
+  **Proposed instead:** one keeper at a time (Q32's spares), and nobody needed for it to go on: zones
+  and every pilot's game hold the book, compare it and countersign its newest page by
+  themselves; a spare can be his own second computer; with main and spares silent for 30 days
+  anybody carries on from a copy, and zones and games follow the book most known zones hold; new players may
+  play under a name not yet confirmed while no keeper answers. Equal keepers stay possible later with the
+  same book. Step 5 would come before 4b. Waiting for his yes.
 
 **Arenas and packs**
 
