@@ -61,6 +61,8 @@ pub struct Public {
     /// Who has the owner's rights in the game.
     pub owners: Arc<Owners>,
     pub description: String,
+    /// What `?getnews` tells.
+    pub news: String,
     /// In which directories.
     pub listed: Listed,
     /// The pilots it knows, and what keeps the owner's word about guests.
@@ -197,6 +199,7 @@ impl Beacon {
         let port = outside.port();
         let started = Instant::now();
         let house = Arc::new(House::new(arenas.len()));
+        house.set_news(public.as_ref().map_or("", |p| &p.news[..]));
         let (back, moving) = channel();
         let (ready, made) = channel::<Result<(), String>>();
         let about = Arc::new(about);
@@ -592,6 +595,7 @@ mod tests {
             owner: key(&dir, "owner").id(),
             owners: Arc::new(Owners::new(&[], changed)),
             description: String::new(),
+            news: String::new(),
             listed: Default::default(),
             roll: None,
             grounds: None,

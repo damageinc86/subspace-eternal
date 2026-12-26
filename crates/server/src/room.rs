@@ -201,6 +201,8 @@ pub struct Room {
     /// What isn't in a page yet, and since when.
     page: PageIn,
     page_since: u32,
+    /// Calls (`?cheater`) told to the owners here.
+    calls: usize,
     /// Entries of the chain everybody here was told.
     told: u32,
     /// Everybody's newest signature that isn't in the chain yet, and older
@@ -273,6 +275,7 @@ impl Room {
             counts: Vec::new(),
             page: PageIn::default(),
             page_since: 0,
+            calls: 0,
             told: config_entries,
             newest: BTreeMap::new(),
             sigs: Vec::new(),
@@ -461,6 +464,10 @@ impl Room {
         self.answer_the_door(now);
         for i in 0..self.players.len() {
             self.listen(i, now);
+        }
+        for t in self.config.house.calls(self.calls) {
+            self.calls += 1;
+            self.tell_host(&t);
         }
         self.arena.tick(now);
         self.send_out();
@@ -705,6 +712,49 @@ impl Room {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Commands to the zone itself.
+    fn command(&mut self, i: usize, text: &str) {
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let rest = net::directory::plain(rest, 200);
+        let answers = match word {
+            "?getnews" => {
+                let news = self.config.house.news();
+                if news.is_empty() {
+                    vec!["This zone has no news.".into()]
+                } else {
+                    let words: Vec<char> = news.chars().collect();
+                    // (One message holds so much.)
+                    let all = words.chunks(net::msg::MAX_TEXT);
+                    all.map(|c| c.iter().collect()).collect()
+                }
+            }
+            "?cheater" if rest.is_empty() => {
+                vec!["Type ?cheater and what is wrong. It goes to the zone's owners.".into()]
+            }
+            "?cheater" => {
+                let (p, c) = (&self.players[i], &self.config);
+                let t = format!("?cheater from {} in arena {}: {rest}", p.name, c.arena + 1);
+                self.log.push(t.clone());
+                c.house.call(t);
+                let here = (c.house.keys().iter()).any(|k| c.owners.has(k));
+                vec![if here {
+                    "The zone's owners were told.".into()
+                } else {
+                    "No owner is here just now. It was written down for them.".into()
+                }]
+            }
+            _ => return,
+        };
+        for text in answers {
+            let m = ToClient::Chat {
+                kind: ChatKind::Arena,
+                from: u16::MAX,
+                text,
+            };
+            self.players[i].link.send(true, m.encode());
         }
     }
 
@@ -1668,6 +1718,9 @@ impl Room {
                 if text.trim().is_empty() || lines > CHATTER {
                     return;
                 }
+                if kind == ChatKind::Public && text.starts_with('?') {
+                    return self.command(i, &text);
+                }
                 let freq = p.flying.freq;
                 let m = ToClient::Chat {
                     kind,
@@ -2230,6 +2283,46 @@ pub(crate) mod tests {
             t.say(&mut l[0], chat(ChatKind::Public, 0, &i.to_string()));
         }
         assert!(heard(&mut l[1]).len() < 25, "chatterboxes are cut short");
+    }
+
+    #[test]
+    fn news_and_calls_for_the_owners() {
+        let mut t = Test::new();
+        let mut l = [t.join("a"), t.join("b")];
+        l.iter_mut().for_each(|l| drop(all(l)));
+        let chat = |text: &str| ToServer::Chat {
+            kind: ChatKind::Public,
+            to: 0,
+            text: text.into(),
+        };
+        let heard = |l: &mut MemLink| -> Vec<String> {
+            let text = |m| match m {
+                ToClient::Chat {
+                    kind: ChatKind::Arena,
+                    text,
+                    ..
+                } => text,
+                m => panic!("{m:?}"),
+            };
+            all(l).into_iter().map(text).collect()
+        };
+        t.say(&mut l[0], chat("?getnews"));
+        assert_eq!(heard(&mut l[0]), ["This zone has no news."]);
+        t.room.config.house.set_news(&"n".repeat(1000));
+        t.say(&mut l[0], chat("?getnews"));
+        let n: usize = heard(&mut l[0]).iter().map(String::len).sum();
+        assert_eq!(n, 1000);
+        t.say(&mut l[0], chat("?cheater he flies through walls"));
+        assert!(heard(&mut l[0])[0].contains("No owner is here"));
+        // An owner in any arena hears of it, others don't.
+        t.room.players[1].host = true;
+        t.room
+            .config
+            .house
+            .call("?cheater from c in arena 2: hm".into());
+        t.run(3);
+        assert_eq!(heard(&mut l[1]), ["?cheater from c in arena 2: hm"]);
+        assert!(heard(&mut l[0]).is_empty());
     }
 
     #[test]

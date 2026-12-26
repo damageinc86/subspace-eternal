@@ -2733,7 +2733,8 @@ Approved design: `docs/superpowers/specs/2026-12-24-lan-stats-design.md`. All fo
 steps are built. **Decided by the owner (2026-12-24):** no security chip, no online time
 stamps, no key locked to a Windows account (Linux and Mac releases will come), no moving
 seal key. Yes to games comparing notes, and to a copy of the record on every player's
-computer: for LAN games only, never online.
+computer: for LAN games only, never online. (Exception, owner, 2026-12-26: pilots'
+games may confirm the match results of online zones. LAN records and keys stay at home.)
 
 - **Points, wins and losses come back** when a player returns, for each arena, until
   the host resets them (as ASSS's "reset" interval). Kept every 10 s, when somebody

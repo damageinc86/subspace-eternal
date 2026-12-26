@@ -29,6 +29,8 @@ pub const MOST_PLAYERS: u16 = 60;
 /// Longest name (as the original's zone lists take) and description.
 pub const MOST_NAME: usize = 32;
 pub const MOST_DESCRIPTION: usize = 200;
+/// What `?getnews` tells.
+pub const MOST_NEWS: usize = 1000;
 
 /// What the owner changed about an arena while it ran.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub struct Kept {
 pub struct Settings {
     pub name: String,
     pub description: String,
+    pub news: String,
     pub port: u16,
     pub most: u16,
     /// Players with the owner's rights in the game.
@@ -82,6 +85,7 @@ impl Settings {
         Settings {
             name: plain(&b.name, MOST_NAME),
             description: String::new(),
+            news: String::new(),
             port: server::FIRST_PORT,
             most: MOST_PLAYERS,
             owners: Vec::new(),
@@ -110,6 +114,7 @@ impl Settings {
             "name" if plain(v, MOST_NAME).is_empty() => return Err("A zone needs a name."),
             "name" => self.name = plain(v, MOST_NAME),
             "description" => self.description = plain(v, MOST_DESCRIPTION),
+            "news" => self.news = plain(v, MOST_NEWS),
             "port" => match v.parse().ok().filter(|p| *p >= 1024) {
                 Some(p) => self.port = p,
                 None => return Err("A port is a number from 1024 to 65535. Usually 7650."),
@@ -131,6 +136,9 @@ impl Settings {
             self.port,
             self.most
         );
+        if !self.news.is_empty() {
+            out += &format!("news = {}\n", plain(&self.news, MOST_NEWS));
+        }
         for o in &self.owners {
             out += &format!("owner = {}\n", hex(o));
         }
@@ -188,6 +196,7 @@ impl Settings {
                 }
                 ("name", _) if !v.is_empty() => s.name = plain(v, MOST_NAME),
                 ("description", _) => s.description = plain(v, MOST_DESCRIPTION),
+                ("news", _) => s.news = plain(v, MOST_NEWS),
                 ("port", _) => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 ("players", _) => s.most = v.parse().map_or(s.most, |n: u16| n.clamp(1, 128)),
                 ("directory", _) => {
@@ -492,6 +501,7 @@ fn run(
         owner: control,
         owners,
         description: settings.description.clone(),
+        news: settings.news.clone(),
         listed: Listed {
             directories: settings.directories.clone(),
             address: settings.address.clone(),
@@ -613,6 +623,7 @@ mod tests {
         let mut s = Settings::new(&b);
         assert_eq!((&s.name[..], s.port, s.most), ("Warzone Night", 7650, 60));
         s.description = "Flag war = fun; all welcome".into();
+        s.news = "Cup on Friday = 8 pm; come early".into();
         s.owners = vec![[7; 32], [0xab; 32]];
         s.directories = vec!["dir.example.com:7700".into(), "192.0.2.7:9000".into()];
         s.address = "a.ply.gg:41000".into();

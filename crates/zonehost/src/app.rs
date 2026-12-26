@@ -43,6 +43,7 @@ pub enum Field {
     Path,
     Name,
     Description,
+    News,
     Port,
     Most,
     Say,
@@ -647,11 +648,12 @@ impl App {
         let key = match field {
             Field::Name => "name",
             Field::Description => "description",
+            Field::News => "news",
             Field::Port => "port",
             Field::Most => "players",
             _ => return,
         };
-        let line = format!("{key} = {}", hosted::plain(&t, 400));
+        let line = format!("{key} = {}", hosted::plain(&t, hosted::MOST_NEWS));
         match l.settings.clone().set(key, &t) {
             Err(no) => self.tell(no),
             Ok(()) if there => {
@@ -880,6 +882,7 @@ impl App {
         match (f, s) {
             (Field::Name, Some(s)) => T::new(&s.name, hosted::MOST_NAME),
             (Field::Description, Some(s)) => T::new(&s.description, hosted::MOST_DESCRIPTION),
+            (Field::News, Some(s)) => T::new(&s.news, hosted::MOST_NEWS),
             (Field::Port, Some(s)) => T::new(&s.port.to_string(), 5),
             (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
             (Field::Say, _) => T::new("", 200),
@@ -1416,6 +1419,11 @@ impl App {
             l.beacon.name, l.beacon.made_with
         );
         let beacon = Line::from(grey(format!("{:<14}", "Beacon:"))).and(text(made));
+        // (All of it shows while it is changed.)
+        let mut news: String = s.news.chars().take(40).collect();
+        if news.len() < s.news.len() {
+            news += "...";
+        }
         let mut out = Vec::new();
         if let Some(a) = l.away.as_ref().filter(|_| !on) {
             self.away_lines(a, &mut out);
@@ -1436,6 +1444,7 @@ impl App {
                 s.description.clone(),
                 "",
             ),
+            row("News:", Field::News, news, "(for ?getnews)"),
             row("Most players:", Field::Most, s.most.to_string(), ""),
             row("Port:", Field::Port, port.to_string(), "(usually 7650)"),
         ]);

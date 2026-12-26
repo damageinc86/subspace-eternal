@@ -2755,6 +2755,7 @@ mod tests {
             owner: [1; 32],
             owners: Default::default(),
             description: String::new(),
+            news: String::new(),
             listed: Default::default(),
         };
         let id = Identity::make().unwrap();
@@ -2889,6 +2890,7 @@ mod tests {
             owner: [1; 32],
             owners: Default::default(),
             description: String::new(),
+            news: String::new(),
             listed: server::listing::Listed {
                 directories: vec![at.clone()],
                 ..Default::default()
@@ -2966,6 +2968,26 @@ mod tests {
         let lines: Vec<_> = chat.messages.iter().map(|m| m.text.clone()).collect();
         let lines = lines.join("\n");
         assert!(!lines.contains("WARNING"), "{lines}");
+        // The zone tells the database who is in it, his game does too.
+        let mut chats = crate::chats::Chats::default();
+        wait(|| {
+            chats.frame(g.flown(), &mut chat);
+            chats.is_up().then_some(())
+        });
+        let mut n = 0;
+        wait(|| {
+            if n % 100 == 0 {
+                chats.command("?find ann");
+            }
+            n += 1;
+            chats.frame(g.flown(), &mut chat);
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            let mut all = chat.messages.iter();
+            all.any(|m| m.text == "Ann is in Night.").then_some(())
+        });
+        chats.close();
         g.leave();
         // A brother plays without: nobody takes him for Ann.
         for (hit, name) in [

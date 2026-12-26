@@ -1077,3 +1077,6 @@ impl Person {
         new
     }
 }
+
+#[cfg(test)]
+mod tests;

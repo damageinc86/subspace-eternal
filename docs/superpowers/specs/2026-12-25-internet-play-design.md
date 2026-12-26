@@ -193,6 +193,31 @@ it comes from, and people can choose which zones they trust.
 Directory Host can also run as a **spare** that copies another one all the time.
 What can be lost: names registered just before a crash, and results nobody still has.
 
+### Spares, and books that grew apart (owner, 2026-12-26; step 5)
+
+- The main database names its spares, in order, in the signed book. So every zone and
+  every pilot's game has the list. A spare copies the main one all the time.
+- When the first spare and most of the zones it knows have lost the main one for a while,
+  the spare goes on with the book and everybody follows. Only a named spare can: zones'
+  votes only keep it from doing so too early. A main one that comes back finds the newer
+  book and becomes a spare.
+- Two books that share a beginning can be merged, also when no spare was left and two
+  people each started one. What both have counts once. New pilots of both go in. Of two
+  with one name, the one in the book most zones follow keeps it (not the "earlier" one: a
+  time can be made up). The other keeps his key, chats, squad and records, and picks a new
+  name when he next comes in.
+
+### Results a zone can't make up alone (owner, 2026-12-26; part 4c)
+
+- The game of every pilot who was in a match compares the result with what it saw, by
+  itself, and signs it if it agrees. Records say "confirmed by 9 of 10 pilots".
+- A zone whose results its players' games often deny is marked.
+- Stats stay apart for each zone. A ranking over several zones counts only those a
+  directory marks as trusted.
+- This is an exception from "comparing notes is for LAN only" (2026-12-24): only results and
+  yes or no. LAN records and keys never go online.
+- Limit: an owner with pilots of his own in the match can still confirm himself.
+
 ## Commands
 
 As in the original wherever it still makes sense (owner). These are recognized by the

@@ -20,7 +20,7 @@ const SETTINGS: &str = "directory.txt";
 /// The account recovery codes are sent from.
 const MAIL: &str = "mail.txt";
 /// Games and zones connected at most.
-const MOST: usize = 1500;
+const MOST: usize = 5000;
 
 /// Where the pilots of its zones are known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

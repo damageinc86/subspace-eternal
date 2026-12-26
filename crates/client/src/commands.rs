@@ -14,6 +14,8 @@ use crate::game::Game;
 pub enum Kind {
     Offline,
     NeedsOnline,
+    /// In online zones; answered elsewhere there.
+    Online,
     Admin,
     Test,
 }
@@ -127,16 +129,32 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         Offline,
         "your pilot: password, computers, email",
     ),
-    ("?find", NeedsOnline, "finds a player in other zones"),
-    ("?zone", NeedsOnline, "goes to another zone"),
-    ("?chat", NeedsOnline, "sets chat channels"),
-    ("?cheater", NeedsOnline, "calls a moderator"),
-    ("?usage", NeedsOnline, "your usage"),
-    ("?getnews", NeedsOnline, "downloads the news"),
+    (
+        "?find",
+        Online,
+        "?find NAME: which zone a player is in, or when he was last on",
+    ),
+    (
+        "?zone",
+        Online,
+        "?zone NAME: goes to another online zone; alone: lists them",
+    ),
+    (
+        "?chat",
+        Online,
+        "?chat=NAME,NAME: your channels; alone: who is in them. Talk with ;text or ;2;text",
+    ),
+    ("?cheater", Online, "?cheater TEXT: tells the zone's owners"),
+    ("?usage", Online, "your time in all zones, or ?usage NAME"),
+    ("?getnews", Online, "the zone's news"),
     ("?getfile", NeedsOnline, "downloads a file"),
     ("?putfile", NeedsOnline, "uploads a file"),
-    ("?message", NeedsOnline, "leaves a message for a player"),
-    ("?messages", NeedsOnline, "reads your messages"),
+    (
+        "?message",
+        Online,
+        "?message NAME:text: a message that waits if he is away",
+    ),
+    ("?messages", Online, "opens your chats"),
     ("?login", Offline, "your pilot on this computer"),
     ("?adduser", NeedsOnline, "adds a user to billing"),
     ("?changepassword", Offline, "the same as ?password"),
@@ -352,6 +370,10 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
             );
             return Effect::None;
         }
+        Some(Online) => {
+            say(chat, &format!("{w} works in online zones."));
+            return Effect::None;
+        }
         Some(Admin) if !admin => {
             say(chat, &format!("{w} is for zone admins."));
             return Effect::None;
@@ -368,6 +390,7 @@ pub fn run(line: &str, game: &mut Game, chat: &mut Chat, s: &mut Session, admin:
         "?help" => {
             for (title, k) in [
                 ("Commands", Offline),
+                ("In online zones", Online),
                 ("Zone admin", Admin),
                 ("Tests", Test),
                 ("Need online play", NeedsOnline),
@@ -684,19 +707,23 @@ mod tests {
         for c in [
             "?squadjoin=a:b",
             "?squad",
+            "?getfile x",
+            "?putfile x",
+            "?adduser a:b",
+        ] {
+            assert_eq!(kind(c), Some(NeedsOnline), "{c}");
+        }
+        for c in [
             "?find bob",
             "?zone",
             "?chat=x",
             "?cheater x",
             "?usage",
             "?getnews",
-            "?getfile x",
-            "?putfile x",
             "?message a:b",
             "?messages",
-            "?adduser a:b",
         ] {
-            assert_eq!(kind(c), Some(NeedsOnline), "{c}");
+            assert_eq!(kind(c), Some(Online), "{c}");
         }
         for c in [
             "?get a:b",

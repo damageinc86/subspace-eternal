@@ -2266,6 +2266,10 @@ async fn main() {
                 }
             }
             if let Some(s) = &mut lan.session {
+                if lan_online && matches!(&word[..], "?cheater" | "?getnews") {
+                    s.command(&command);
+                    continue;
+                }
                 if commands::word(&command) == "?givecopy" {
                     chat.add(chat::Kind::Arena, "", s.offer_copy());
                     continue;

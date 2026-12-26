@@ -910,6 +910,13 @@ impl Session {
         None
     }
 
+    /// A command the zone itself answers.
+    pub fn command(&mut self, line: &str) {
+        let (kind, to) = (ChatKind::Public, 0);
+        let text = cut(line, MAX_TEXT).to_owned();
+        self.send(true, &ToServer::Chat { kind, to, text });
+    }
+
     /// The pilot a private line is for, if it is one between pilots. Not
     /// for bots and guests, nor commands to the zone.
     pub fn pilot_for(&self, line: &Sent, selected: Option<u16>, game: &Game) -> Option<String> {

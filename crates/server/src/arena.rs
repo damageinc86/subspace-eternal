@@ -38,6 +38,10 @@ pub struct House {
     keys: Mutex<Vec<(u16, Id)>>,
     /// People and bots in each.
     counts: Vec<AtomicUsize>,
+    /// What `?getnews` tells.
+    news: Mutex<String>,
+    /// `?cheater`, for the owners in all arenas.
+    calls: Mutex<Vec<String>>,
 }
 
 impl House {
@@ -46,6 +50,8 @@ impl House {
             names: Mutex::default(),
             keys: Mutex::default(),
             counts: (0..arenas).map(|_| AtomicUsize::new(0)).collect(),
+            news: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -75,6 +81,24 @@ impl House {
             all.push((arena, *key));
         }
         free
+    }
+
+    pub fn set_news(&self, t: &str) {
+        t.clone_into(&mut self.news.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    pub fn news(&self) -> String {
+        self.news.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn call(&self, t: String) {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+    }
+
+    /// Calls after the first `told`.
+    pub fn calls(&self, told: usize) -> Vec<String> {
+        let all = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(told..).unwrap_or_default().to_vec()
     }
 
     /// Everybody's, once.

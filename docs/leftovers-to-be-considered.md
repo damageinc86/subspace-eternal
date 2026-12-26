@@ -46,20 +46,6 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - Limits to tell plainly: a match nobody else was in, everybody working together, or
   a changed game program feeding false events while playing.
 
-**Internet play** (asked 2026-12-26; he said both problems must be tackled)
-
-- **Q32. Databases that split.** Proposed: the main pilot database names spares, in
-  order, in the signed book that every zone has; the first takes over by itself when it
-  and most zones have lost the main one. If two grew apart all the same they merge: of
-  two new pilots with one name, the one in the database most zones follow keeps it, the
-  other keeps everything else and picks a new name. For step 5. Approved?
-- **Q33. A zone owner who signs false results.** Proposed: every pilot's game confirms
-  the result of a match it was in, by itself, and records show "confirmed by 9 of 10".
-  Stats stay apart per zone; a common ranking counts only zones a directory trusts. An
-  exception from "comparing notes is for LAN only, never online" (2026-12-24): only
-  match results and yes or no, no LAN records or keys. For 4c. Not to be built without
-  his yes. Limit: an owner with pilots of his own can still confirm himself.
-
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -317,6 +303,12 @@ that it still happens before fixing it.
   use" in Zone Host, any address or name, not one service's only. Built with step 2;
   `docs/DESIGN.md`, "Internet play".
 
+- **Q32. Databases that split** (2026-12-26): **yes** ("I will trust you to implement all
+  appropriate strategies"). Named spares take over by themselves; books that grew apart
+  merge. Step 5; design in `docs/superpowers/specs/2026-12-25-internet-play-design.md`.
+- **Q33. A zone owner who signs false results** (2026-12-26): **yes**, players' games
+  confirm match results online, an exception from "comparing notes is for LAN only". LAN
+  records and keys still never go online. Part 4c; same design.
 - **Q31. What instead of the security chip?** (2026-12-24) Games compare notes: yes.
   Copies on friends' computers: yes, never online. No online time stamps, no key locked
   to a Windows account, no moving seal key. Built 2026-12-25.
