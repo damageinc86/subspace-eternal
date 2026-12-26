@@ -267,6 +267,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "directoryhost"
+version = "0.0.1"
+dependencies = [
+ "directory",
+ "look",
+ "macroquad",
+ "net",
+ "server",
+ "zones",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

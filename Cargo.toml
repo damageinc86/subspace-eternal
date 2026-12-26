@@ -11,6 +11,7 @@ members = [
     "crates/client",
     "crates/zonehost",
     "crates/directory",
+    "crates/directoryhost",
 ]
 
 [workspace.package]
