@@ -18,4 +18,4 @@ own chat unchanged for guests, bots and LAN games.
 - [x] 1,000 lines measured; real programs together.
 - [x] Independent review: 1 critical, 15 important, all fixed; most minor ones too.
 - [x] Guide.
-- [ ] CI; download.
+- [x] CI on Windows and Linux; download (run 52011217965).
