@@ -11,10 +11,10 @@ use accounts::shelf::Shelf;
 use accounts::talk::{Down, Up};
 use net::cert::Identity;
 use net::directory::PORT;
-use net::files::write_whole;
 use net::link::{Link, LinkEvent};
 use net::player::Id;
 use net::quic::{connect_to, is_home, Reach, Target};
+use net::veil::{self, Lock};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -137,7 +137,7 @@ impl std::fmt::Debug for Roll {
 impl Roll {
     pub fn open(dir: &Path, guests: bool) -> (Roll, Vec<String>) {
         let mut log = Vec::new();
-        let id = std::fs::read_to_string(dir.join("database.txt"));
+        let id = veil::read_text(&dir.join("database.txt"), Lock::default());
         let (mut mended, mut file) = (false, None);
         let copy = id.ok().and_then(|t| read_id(&t)).and_then(|id| {
             let (shelf, book, all, wrong) = match Shelf::open(&dir.join("pilots.bin"), id, None) {
@@ -148,7 +148,7 @@ impl Roll {
                 }
             };
             log.extend(wrong);
-            let memory = std::fs::read(dir.join("requests.bin")).unwrap_or_default();
+            let memory = veil::read(&dir.join("requests.bin"), Lock::default()).unwrap_or_default();
             let (c, m) = Copy::load(book, &all, &memory, unix());
             if m && !all.is_empty() {
                 log.push("pilots: it wasn't kept when some requests were seen: from now".into());
@@ -289,7 +289,7 @@ impl Roll {
         };
         let m = c.memory();
         drop(i);
-        write_whole(&self.dir.join("requests.bin"), &m).inspect_err(|_| {
+        veil::write(&self.dir.join("requests.bin"), Lock::default(), &m).inspect_err(|_| {
             self.inner().changed = true;
         })
     }
@@ -308,12 +308,16 @@ impl Roll {
             let f = self.dir.join(f);
             let _ = std::fs::rename(&f, f.with_extension("old"));
         }
-        write_whole(&self.dir.join("database.txt"), hex(&id).as_bytes())?;
+        veil::write(
+            &self.dir.join("database.txt"),
+            Lock::default(),
+            hex(&id).as_bytes(),
+        )?;
         let (shelf, _, _, _) = Shelf::open(&self.dir.join("pilots.bin"), id, None)?;
         *self.shelf() = Some(shelf);
         let c = Copy::new(id);
         // (So that a crash before we have it all is told from later ones.)
-        write_whole(&self.dir.join("requests.bin"), &c.memory())?;
+        veil::write(&self.dir.join("requests.bin"), Lock::default(), &c.memory())?;
         i.copy = Some(c);
         i.other = None;
         i.now.changed = false;

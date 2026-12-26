@@ -121,6 +121,9 @@ pub struct Window {
     name: String,
     list: List,
     done: bool,
+    /// Whom we are in the zone we are in: its book, the pilot (none), and
+    /// the name.
+    pub playing: Option<(Id, Option<Id>, String)>,
 }
 
 /// (Passwords are in it.)
@@ -308,6 +311,7 @@ impl Window {
             name: server::name::clean(name.trim_start_matches('^')),
             list: List::default(),
             done: false,
+            playing: None,
         };
         w.go(view);
         w.press(Hit::Look);
@@ -677,6 +681,22 @@ impl Window {
         self.dbs.iter().any(|d| d.book == *book && d.mail)
     }
 
+    /// Another pilot was chosen than the one we are here.
+    fn not_yet(&self) -> Option<Line> {
+        let (book, id, name) = self.playing.as_ref()?;
+        let next = (self.accounts.iter().zip(&self.known))
+            .find(|(a, k)| a.book == *book && k.flown)
+            .map(|(a, _)| a);
+        if next.map(|a| a.id) == *id {
+            return None;
+        }
+        let as_whom = next.map_or("without a pilot".into(), |a| format!("as {}", a.name));
+        Some(Line::from(bad(format!(
+            "In the zone you are in you are still {name}. Leave it and join again to come in \
+             {as_whom}."
+        ))))
+    }
+
     fn all_lines(&self) -> Vec<Line> {
         let mut out = vec![
             Line::from(grey(
@@ -1037,11 +1057,16 @@ impl Pages for Window {
         all
     }
     fn lines(&self) -> Vec<Line> {
-        match self.view {
+        let all = match self.view {
             View::All => self.all_lines(),
             View::One(w) => self.one_lines(w),
-            _ => self.form(),
-        }
+            _ => return self.form(),
+        };
+        let not_yet = self.not_yet().into_iter();
+        not_yet
+            .flat_map(|l| [l, Line::default()])
+            .chain(all)
+            .collect()
     }
     fn typing(&self) -> Option<Hit> {
         self.typing.map(Hit::Type)

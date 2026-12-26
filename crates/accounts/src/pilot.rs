@@ -9,10 +9,10 @@ use crate::desk::effort_for;
 use crate::lock::{key_of_words, new_seed, stretch, weak, work, Seed, Stretched};
 use crate::login::{Proving, Setting};
 use crate::say::{prove_computer, proven_book, Computer, Mark, Say, Secret, Tell};
-use net::files::write_whole;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
 use net::player::{Id, Key};
+use net::veil::{self, Lock};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -343,11 +343,11 @@ impl Account {
         }
         let old = self.locked.len().saturating_sub(MOST_LOCKED);
         self.locked.drain(..old);
-        write_whole(&at, &self.bytes())
+        veil::write(&at, Lock::default(), &self.bytes())
     }
 
     fn open(file: &Path) -> Option<Account> {
-        let b = std::fs::read(file).ok()?;
+        let b = veil::read(file, Lock::default()).ok()?;
         let mut r = R(&b);
         if r.u8()? != 2 {
             return None;
@@ -401,7 +401,7 @@ impl Account {
     pub fn letter_key(&self) -> Result<x25519_dalek::StaticSecret, String> {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("box");
-        match std::fs::read(&at) {
+        match veil::read(&at, Lock::default()) {
             Ok(b) => {
                 if let Ok(b) = <[u8; 32]>::try_from(&b[..]) {
                     return Ok(b.into());
@@ -412,8 +412,16 @@ impl Account {
             Err(e) => return Err(format!("{} can't be read ({e})", at.display())),
         }
         let new = net::player::random()?;
-        net::files::write_private(&at, &new)?;
+        veil::write(&at, Lock::default(), &new)?;
         Ok(new.into())
+    }
+
+    /// What his files on this computer are locked with.
+    pub fn file_lock(&self) -> Result<[u8; 32], String> {
+        let k = self.letter_key()?;
+        Ok(net::cert::sha256(
+            &[&b"subspace-eternal: my chats\0"[..], k.as_bytes()].concat(),
+        ))
     }
 
     /// The folder his chats are kept in on this computer.

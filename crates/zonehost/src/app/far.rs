@@ -128,7 +128,8 @@ impl App {
         let all = hosted::before(&self.data).into_iter();
         let mut others = all.filter(|(p, _)| {
             let dir = p.parent().unwrap_or(p);
-            let text = std::fs::read_to_string(dir.join("zone.txt")).unwrap_or_default();
+            let text =
+                net::veil::read_text(&dir.join("zone.txt"), Default::default()).unwrap_or_default();
             let same = |l: &str| {
                 l.split_once('=')
                     .is_some_and(|(k, v)| k.trim() == "port" && v.trim() == port.to_string())

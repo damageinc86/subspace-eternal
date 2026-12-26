@@ -5,8 +5,8 @@ use accounts::talk::Session;
 use net::cert::Identity;
 use net::msg::{R, W};
 use net::player::Id;
+use net::veil::{Growing, Lock, Pieces};
 use std::collections::HashMap;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// Whoever stays longer gets another line, so that a crash loses little.
@@ -24,7 +24,9 @@ struct Open {
 }
 
 pub struct Played {
-    file: PathBuf,
+    path: PathBuf,
+    /// Opened when there is something to write.
+    file: Option<Growing>,
     id: Identity,
     /// Who is in the zone.
     open: HashMap<Id, Open>,
@@ -33,51 +35,42 @@ pub struct Played {
     /// Number of the newest line.
     last: u64,
     /// Where in the file the lines after this number begin.
-    place: (u64, u64),
+    place: (u64, (u64, u64)),
 }
 
-fn read_one(r: &mut impl Read) -> Option<(Session, u64)> {
-    let mut n = [0; 2];
-    r.read_exact(&mut n).ok()?;
-    let n = usize::from(u16::from_le_bytes(n));
-    let mut b = vec![0; n];
-    r.read_exact(&mut b).ok()?;
-    let mut all = R(&b);
-    let s = Session::read(&mut all)?;
-    all.0.is_empty().then_some((s, n as u64 + 2))
+/// The stays in a piece of the file: written together.
+fn read_all(b: &[u8]) -> Vec<Session> {
+    let mut r = R(b);
+    let mut all = Vec::new();
+    while let Some(s) = r.bytes(1000).and_then(|b| Session::read(&mut R(&b))) {
+        all.push(s);
+    }
+    all
 }
 
 impl Played {
     pub fn open(dir: &Path, id: Identity) -> Result<Played, String> {
-        let file = dir.join("played.bin");
+        let path = dir.join("played.bin");
         let mut p = Played {
-            file,
+            path,
+            file: None,
             id,
             open: HashMap::new(),
             left: Vec::new(),
             last: 0,
-            place: (0, 0),
+            place: (0, (0, 0)),
         };
-        let f = match std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&p.file)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(p),
-            Err(e) => return Err(format!("{} can't be read ({e})", p.file.display())),
-        };
-        let mut r = BufReader::new(&f);
-        let mut good = 0;
-        while let Some((s, n)) = read_one(&mut r) {
-            good += n;
-            p.last = p.last.max(s.number);
+        if !p.path.exists() {
+            return Ok(p);
         }
-        // (The power went while the last line was written.)
-        if f.metadata().is_ok_and(|m| m.len() > good) {
-            let _ = f.set_len(good);
+        let say = |e: std::io::Error| format!("{} can't be read ({e})", p.path.display());
+        let aside = p.path.with_extension("damaged");
+        let (file, found) = Growing::open(&p.path, Lock::default(), Some(&aside)).map_err(say)?;
+        for piece in &found.pieces {
+            let last = read_all(piece).last().map(|s| s.number);
+            p.last = p.last.max(last.unwrap_or(0));
         }
-        p.place = (p.last, good);
+        p.file = Some(file);
         Ok(p)
     }
 
@@ -135,33 +128,23 @@ impl Played {
     }
 
     fn write(&mut self, all: &[(Id, u64, u64)]) -> Result<(), String> {
-        let mut out = Vec::new();
+        let mut out = W(Vec::new());
         let mut last = self.last;
         for (id, from, to) in all.iter().filter(|s| s.2 >= s.1 + LEAST) {
             last += 1;
             let s = Session::new(&self.id, last, *id, (*from, *to))?;
-            let b = s.write(W(Vec::new())).0;
-            out.extend((b.len() as u16).to_le_bytes());
-            out.extend(b);
+            out = out.bytes(&s.write(W(Vec::new())).0);
         }
-        if out.is_empty() {
+        if out.0.is_empty() {
             return Ok(());
         }
-        let say = |e: std::io::Error| format!("{} can't be written ({e})", self.file.display());
-        if let Some(d) = self.file.parent() {
-            std::fs::create_dir_all(d).map_err(say)?;
+        let say = |e: std::io::Error| format!("{} can't be written ({e})", self.path.display());
+        if self.file.is_none() {
+            let f = Growing::open(&self.path, Lock::default(), None).map_err(say)?;
+            self.file = Some(f.0);
         }
-        // (Not "append": Windows couldn't take a half line back then.)
-        let f = std::fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.file);
-        let mut f = f.map_err(say)?;
-        let before = f.seek(SeekFrom::End(0)).map_err(say)?;
-        if let Err(e) = f.write_all(&out).and_then(|()| f.sync_data()) {
-            let _ = f.set_len(before);
-            return Err(say(e));
+        if let Some(f) = &mut self.file {
+            f.add(&out.0, true).map_err(say)?;
         }
         self.last = last;
         Ok(())
@@ -175,30 +158,28 @@ impl Played {
             self.last = number.min(1 << 60);
             return Vec::new();
         }
-        let Ok(f) = std::fs::File::open(&self.file) else {
-            return Vec::new();
-        };
-        let mut at = if number >= self.place.0 {
+        let from = if number >= self.place.0 {
             self.place.1
         } else {
-            0
+            (0, 0)
         };
-        let mut r = BufReader::new(f);
-        if r.seek(SeekFrom::Start(at)).is_err() {
+        let Ok(mut pieces) = Pieces::open(&self.path, Lock::default(), from) else {
             return Vec::new();
-        }
+        };
         let mut out = Vec::new();
+        let mut begin = pieces.place;
         while out.len() < most {
-            let Some((s, n)) = read_one(&mut r) else {
+            let Some(p) = pieces.next() else {
                 break;
             };
-            if s.number <= number {
-                at += n;
-            } else {
-                out.push(s);
+            let new = read_all(&p).into_iter().filter(|s| s.number > number);
+            out.extend(new);
+            if out.is_empty() {
+                begin = pieces.place;
             }
         }
-        self.place = (number, at);
+        out.truncate(most);
+        self.place = (number, begin);
         out
     }
 }

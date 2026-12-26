@@ -6,9 +6,9 @@ use crate::book::{Book, Entry};
 use crate::say::{proven_computer, PAGE};
 use crate::talk::{channel_name, BoxKey, Down, Fate, LetterId, Session, Up};
 use net::cert::{fingerprint_of, signed_by, Fingerprint};
-use net::files::write_private;
 use net::msg::{R, W};
 use net::player::Id;
+use net::veil::{self, Lock};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -283,7 +283,7 @@ impl Board {
             unsaved: Vec::new(),
             log: Vec::new(),
         };
-        let bytes = std::fs::read(b.dir.join("zones.bin")).unwrap_or_default();
+        let bytes = veil::read(&b.dir.join("zones.bin"), Lock::default()).unwrap_or_default();
         let mut r = R(&bytes);
         while let (Some(z), Some(n)) = (r.take(), r.u64()) {
             b.counted.insert(z, n);
@@ -303,7 +303,7 @@ impl Board {
                 self.people
                     .retain(|i, p| p.changed || games.contains_key(i));
             }
-            let p = match std::fs::read(self.file(id)) {
+            let p = match veil::read(&self.file(id), Lock::default()) {
                 Ok(b) => Person::read(&b),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Person::default()),
                 Err(_) => None,
@@ -323,7 +323,7 @@ impl Board {
     fn save(&mut self, id: &Id) -> Result<(), String> {
         let at = self.file(id);
         let p = self.person(id)?;
-        write_private(&at, &p.bytes())?;
+        veil::write(&at, Lock::default(), &p.bytes())?;
         p.changed = false;
         Ok(())
     }
@@ -360,7 +360,7 @@ impl Board {
         }
         let all = self.counted.iter();
         let w = all.fold(W(Vec::new()), |w, (z, n)| w.raw(z).u64(*n));
-        write_private(&self.dir.join("zones.bin"), &w.0)
+        veil::write(&self.dir.join("zones.bin"), Lock::default(), &w.0)
     }
 
     /// Too often within 10 seconds?

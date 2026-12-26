@@ -214,6 +214,8 @@ pub struct Lan {
     news_wait: std::time::Duration,
     /// The pilot we are in the zone we're in.
     flown: Option<(net::player::Id, net::player::Id)>,
+    /// The book of pilots the zone we're in uses.
+    zone_book: Option<net::player::Id>,
     /// Those he was told of.
     told: HashSet<[u8; 32]>,
     /// Books open in this game, also those of beacons still closing.
@@ -345,6 +347,7 @@ impl Lan {
             news_at: None,
             news_wait: PILOT_NEWS,
             flown: None,
+            zone_book: None,
             told: HashSet::new(),
             key: None,
             books: Vec::new(),
@@ -1157,7 +1160,12 @@ impl Lan {
     /// The window about our pilots.
     pub fn open_pilots(&mut self, view: pilots::View) {
         let dirs = self.directories.addresses();
-        let w = pilots::Window::new(&self.dir.join(ONLINE), dirs, &self.profile.name, view);
+        let mut w = pilots::Window::new(&self.dir.join(ONLINE), dirs, &self.profile.name, view);
+        if let Some(s) = self.session.as_ref().filter(|_| self.online) {
+            let id = self.flown.filter(|_| s.welcome.pilot);
+            let book = id.map(|w| w.0).or(self.zone_book);
+            w.playing = book.map(|b| (b, id.map(|w| w.1), s.welcome.name.clone()));
+        }
         self.dialog = Some(Dialog::Pilot(dialog::PilotWindow(Rc::new(RefCell::new(w)))));
     }
 
@@ -1781,6 +1789,7 @@ impl Lan {
                 },
             ) => {
                 self.set_online(public || !j.home);
+                self.zone_book = pilots;
                 if let Some(book) = pilots.filter(|_| self.online) {
                     self.account = pilots::account(&self.dir.join(ONLINE), &book);
                     let without = pilots::without(&self.dir.join(ONLINE), &book);
@@ -2998,6 +3007,19 @@ mod tests {
             all.any(|m| m.text == "Ann is in Night.").then_some(())
         });
         chats.close();
+        // Another choice counts from the next time he joins, and says so.
+        g.open_pilots(View::One((known, a.id)));
+        let Some(Dialog::Pilot(w)) = g.dialog.take() else {
+            panic!()
+        };
+        settle(&mut w.0.borrow_mut());
+        assert!(!text_of(&w.0.borrow()).contains("you are still"));
+        w.0.borrow_mut().press(Hit::Without(known));
+        let t = text_of(&w.0.borrow());
+        assert!(t.contains("you are still Ann."), "{t}");
+        w.0.borrow_mut().press(Hit::Fly((known, a.id)));
+        assert!(!text_of(&w.0.borrow()).contains("you are still"));
+        settle(&mut w.0.borrow_mut());
         g.leave();
         // A brother plays without: nobody takes him for Ann.
         for (hit, name) in [

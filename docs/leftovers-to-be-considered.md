@@ -48,6 +48,9 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 
 **Internet play**
 
+- **Q36. Renaming a pilot** (asked 2026-12-26 after he wondered why a new name didn't count). Now a name is
+  for good and a new name is a new pilot, as in the original. Should a pilot be able to take a new name and
+  keep record, squad and chats, with the old one reserved for him?
 - **Q35. No main pilot database at all: several equal keepers** (2026-12-26; his main concern, to be settled
   before squads). Proposed instead of "one main and spares" (Q32): 3 to 5 pilot databases run by
   different people hold the same book. A new name, a password change and later a squad count
@@ -65,7 +68,7 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   themselves; a spare can be his own second computer; with main and spares silent for 30 days
   anybody carries on from a copy, and zones and games follow the book most known zones hold; new players may
   play under a name not yet confirmed while no keeper answers. Equal keepers stay possible later with the
-  same book. Step 5 would come before 4b. Waiting for his yes.
+  same book. Step 5 would come before 4b. **Yes (2026-12-26).** Being built as step 5, before 4b.
 
 **Arenas and packs**
 
@@ -253,9 +256,8 @@ that it still happens before fixing it.
   results stay, some 15 MB a year for an arena played an hour a day. Over 90 MB (six years
   of that) no copy is kept, over 96 MB it isn't checked. Later, if ever needed: send a
   newcomer only what is new to him.
-- **L22. Scrambling the record file.** In the approved design, not built: every change
-  already shows, and with an open program anybody can undo a scramble. Advised: leave it
-  out. (2026-12-25)
+- **L22. Scrambling the record file.** Done 2026-12-26: he wants every file of game, zone and directory
+  hidden as well as possible. `net::veil`; logs stay plain, and what players edit (maps, settings, packs, bots).
 - **L23. Each game checks kills on bots for itself** (option 3 of Q31). Now they are the
   host's word, but for the kills everybody sees. Only if he still wants it. (2026-12-24)
 

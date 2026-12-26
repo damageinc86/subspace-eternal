@@ -13,6 +13,7 @@ use crate::lan::host::Host;
 use crate::rights::Rule;
 use net::cert::{Fingerprint, Identity};
 use net::player::{Id, Key};
+use net::veil::{self, Lock};
 use server::listing::{directory_address, players_address, Listed};
 use server::pilots::Roll;
 use server::{About, Beacon, Book, End, Grounds, Owners, Public};
@@ -228,7 +229,7 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        write_whole(&dir.join(SETTINGS), self.text().as_bytes())
+        veil::write(&dir.join(SETTINGS), Lock::default(), self.text().as_bytes())
     }
 }
 
@@ -262,7 +263,7 @@ pub fn file_of(number: &str) -> String {
 /// ones for a zone never hosted here).
 pub fn open(data: &Path, b: &BeaconFile) -> (PathBuf, Settings) {
     let dir = data.join(FOLDER).join(file_of(&b.number));
-    let text = std::fs::read(dir.join(SETTINGS)).unwrap_or_default();
+    let text = veil::read(&dir.join(SETTINGS), Lock::default()).unwrap_or_default();
     (dir, Settings::parse(&String::from_utf8_lossy(&text), b))
 }
 
@@ -273,7 +274,7 @@ pub fn before(data: &Path) -> Vec<(PathBuf, String)> {
     let mut all: Vec<_> = (dirs.flatten())
         .filter_map(|e| {
             let b = e.path().join("zone").with_extension(ENDING);
-            let text = std::fs::read_to_string(e.path().join(SETTINGS)).ok()?;
+            let text = veil::read_text(&e.path().join(SETTINGS), Lock::default()).ok()?;
             let name = (text.lines().filter_map(|l| l.split_once('=')))
                 .find(|(k, _)| k.trim() == "name")
                 .map(|(_, v)| plain(v, MOST_NAME))?;

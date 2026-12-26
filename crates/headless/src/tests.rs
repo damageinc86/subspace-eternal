@@ -377,7 +377,8 @@ fn the_owner_says_whose_records_count() {
     assert_eq!(old.count(), 1, "put aside");
     // Settings changed at home count if he says so; who was made an owner on
     // the server stays one, and so do the records.
-    let zone_txt = |d: &Path| std::fs::read_to_string(d.join("zone.txt")).unwrap();
+    let zone_txt =
+        |d: &Path| net::veil::read_text(&d.join("zone.txt"), Default::default()).unwrap();
     let (_, mut s) = hosted::open(&pc.data, &pc.beacon);
     s.owners = vec![[7; 32]];
     hosted::save(&dir, &s).unwrap();

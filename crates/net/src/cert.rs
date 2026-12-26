@@ -2,6 +2,7 @@
 //! Its fingerprint is what discovery (and later the directory and a login
 //! pass) names it by.
 
+use crate::veil::{self, Lock};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -41,7 +42,7 @@ impl Identity {
     /// it still works for this run.
     pub fn load_or_make(dir: &Path) -> Result<Identity, String> {
         let (cert, key) = (dir.join("server.cert"), dir.join("server.key"));
-        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert), std::fs::read(&key)) {
+        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert), veil::read(&key, Lock::default())) {
             let id = Identity { cert, key };
             if crate::quic::usable(&id) {
                 return Ok(id);
@@ -49,7 +50,7 @@ impl Identity {
         }
         let id = Identity::make()?;
         let _ = std::fs::create_dir_all(dir);
-        if crate::files::write_private(&key, &id.key).is_ok() {
+        if veil::write(&key, Lock::default(), &id.key).is_ok() {
             let _ = std::fs::write(&cert, &id.cert);
         }
         Ok(id)

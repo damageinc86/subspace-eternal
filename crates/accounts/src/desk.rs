@@ -13,11 +13,11 @@ use crate::say::{
 use crate::shelf::Shelf;
 use crate::talk::Up;
 use net::directory::plain;
-use net::files::write_whole;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
 use net::player::{random, Id, Key};
 use net::quic::one_home;
+use net::veil::{self, Lock};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -290,11 +290,11 @@ impl Desk {
         } else {
             Key::at(&dir.join("book.key"))?
         };
-        let lodge = match std::fs::read(&at) {
+        let lodge = match veil::read(&at, Lock::default()) {
             Ok(b) => Lodge::from_bytes(&b).ok_or_else(|| gone("passwords.key"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !old => {
                 let new = Lodge::default();
-                net::files::write_private(&at, &new.bytes())?;
+                veil::write(&at, Lock::default(), &new.bytes())?;
                 new
             }
             Err(_) => return Err(gone("passwords.key")),
@@ -355,7 +355,7 @@ impl Desk {
             if self.private.len() > 2000 {
                 self.private.clear();
             }
-            let p = match std::fs::read(self.file(id)) {
+            let p = match veil::read(&self.file(id), Lock::default()) {
                 Ok(b) => Private::read(&b),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Private::default()),
                 Err(_) => None,
@@ -373,7 +373,7 @@ impl Desk {
 
     fn save(&mut self, id: &Id) -> Result<(), String> {
         let b = self.private(id)?.bytes();
-        write_whole(&self.file(id), &b).inspect_err(|_| {
+        veil::write(&self.file(id), Lock::default(), &b).inspect_err(|_| {
             self.private.remove(id);
         })
     }

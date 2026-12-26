@@ -118,7 +118,7 @@ impl Memory {
     }
 
     pub fn load(path: &Path) -> Option<Memory> {
-        Memory::read(&std::fs::read_to_string(path).ok()?)
+        Memory::read(&net::veil::read_text(path, Default::default()).ok()?)
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -127,7 +127,10 @@ impl Memory {
         }
         // (Two games on one computer may both write it.)
         let new = path.with_extension(format!("{}.new", std::process::id()));
-        std::fs::write(&new, self.write())?;
+        std::fs::write(
+            &new,
+            net::veil::hide(Default::default(), self.write().as_bytes())?,
+        )?;
         std::fs::rename(&new, path)
     }
 }

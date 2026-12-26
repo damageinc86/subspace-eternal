@@ -164,7 +164,7 @@ impl Online {
     /// `dir`: where what belongs to online play is kept.
     pub fn new(dir: &Path) -> Online {
         let file = dir.join(FILE);
-        let text = std::fs::read(&file).unwrap_or_default();
+        let text = net::veil::read(&file, Default::default()).unwrap_or_default();
         let known = read(&String::from_utf8_lossy(&text)).into_iter();
         Online {
             file,
@@ -184,7 +184,7 @@ impl Online {
             let f = k.fingerprint.as_ref().map_or(String::new(), hex);
             t += &format!("{} | {f} | {}\n", k.address, k.name);
         }
-        zones::hosted::write_whole(&self.file, t.as_bytes())
+        net::veil::write(&self.file, Default::default(), t.as_bytes())
     }
 
     fn keep(&mut self) {

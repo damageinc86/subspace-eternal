@@ -18,6 +18,7 @@ use accounts::talk::{
 use net::cert::Fingerprint;
 use net::msg::{R, W};
 use net::player::Id;
+use net::veil::{self, Lock};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -69,7 +70,7 @@ enum Wire {
 pub struct Chats {
     flown: Option<Flown>,
     /// Where his chats are.
-    dir: Option<PathBuf>,
+    dir: Option<(PathBuf, store::Secret)>,
     /// Letters to be acknowledged that were here already.
     again_here: Vec<LetterId>,
     /// Pilots just ignored or no longer, for the zone's chat.
@@ -146,10 +147,25 @@ impl Default for Chats {
 }
 
 impl Chats {
-    fn folder(&self) -> Option<PathBuf> {
+    /// Where his chats are, and what they are locked with.
+    fn folder(&self) -> Option<(PathBuf, store::Secret)> {
         let f = self.flown.as_ref()?;
         let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1)?;
-        Some(a.chats())
+        let lock = a
+            .file_lock()
+            .map_err(|e| event(format_args!("ERROR chats: {e}")));
+        Some((a.chats(), lock.ok()?))
+    }
+
+    fn read_own(&self, name: &str) -> Option<Vec<u8>> {
+        let (d, lock) = self.dir.as_ref()?;
+        veil::read(&d.join(name), Lock(lock)).ok()
+    }
+
+    fn write_own(&self, name: &str, b: &[u8]) {
+        if let Some((d, lock)) = &self.dir {
+            let _ = veil::write(&d.join(name), Lock(lock), b);
+        }
     }
 
     /// The line stands.
@@ -165,8 +181,7 @@ impl Chats {
     }
 
     fn been(&self) -> Vec<Fingerprint> {
-        let b = self.dir.as_ref().map(|d| std::fs::read(d.join("been")));
-        let b = b.and_then(Result::ok).unwrap_or_default();
+        let b = self.read_own("been").unwrap_or_default();
         R(&b).list(|r| r.take()).unwrap_or_default()
     }
 
@@ -179,16 +194,12 @@ impl Chats {
         all.push(z);
         let from = all.len().saturating_sub(BEEN);
         let w = W(Vec::new()).list(&all[from..], |w, z| w.raw(z));
-        if let Some(d) = self.dir.as_ref() {
-            let _ = net::files::write_private(&d.join("been"), &w.0);
-        }
+        self.write_own("been", &w.0);
     }
 
     fn save_channels(&self) {
         let w = W(Vec::new()).list(&self.channels, |w, c| w.text(&c.name));
-        if let Some(d) = self.dir.as_ref() {
-            let _ = net::files::write_private(&d.join("channels"), &w.0);
-        }
+        self.write_own("channels", &w.0);
     }
 
     fn hang_up(&mut self) {
@@ -218,14 +229,14 @@ impl Chats {
                 let who = self.flown.as_ref().map(|f| f.who.1).unwrap_or_default();
                 self.dir = self.folder();
                 let dir = self.dir.clone();
-                self.store = dir.as_ref().map(|d| Store::open(d, who));
+                self.store = dir.as_ref().map(|d| Store::open(&d.0, who, d.1));
                 let chats = self.store.iter().flat_map(|s| &s.chats);
                 let theirs = chats.filter(|c| c.said.iter().any(|l| !l.mine));
                 self.wrote = theirs.map(|c| c.name.clone()).collect();
                 self.wrote.reverse();
                 let ignored = self.store.iter().flat_map(|s| &s.ignored);
                 self.ignore_news = ignored.map(|i| (i.1.clone(), true)).collect();
-                let b = dir.and_then(|d| std::fs::read(d.join("channels")).ok());
+                let b = self.read_own("channels");
                 let names = b.and_then(|b| R(&b).list(|r| r.text(64)));
                 self.channels.clear();
                 self.set_channels(names.unwrap_or_default());

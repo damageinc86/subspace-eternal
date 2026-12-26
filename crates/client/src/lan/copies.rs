@@ -8,7 +8,6 @@ use net::player::{Id, Proof};
 use server::book::{read_word, write_word};
 use server::chain::{Chain, Hash, Played};
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// All copies together take no more than this.
@@ -47,6 +46,10 @@ pub struct Group {
     pub files: Vec<PathBuf>,
 }
 
+fn veil_text(p: impl AsRef<Path>) -> std::io::Result<String> {
+    net::veil::read_text(p.as_ref(), Default::default())
+}
+
 fn about_path(copy: &Path) -> PathBuf {
     copy.with_extension("about")
 }
@@ -59,7 +62,7 @@ impl About {
     }
 
     fn read(copy: &Path) -> Option<About> {
-        let t = std::fs::read_to_string(about_path(copy)).ok()?;
+        let t = veil_text(about_path(copy)).ok()?;
         let f: Vec<&str> = t.trim_end().split('\t').collect();
         let [zone, host, group, own] = f[..] else {
             return None;
@@ -112,7 +115,7 @@ pub fn groups(dir: &Path) -> Vec<Group> {
 pub fn chains(files: &[PathBuf]) -> Vec<Chain> {
     let mut out: Vec<Chain> = Vec::new();
     for p in files {
-        let text = std::fs::read(p).unwrap_or_default();
+        let text = net::veil::salvage(Default::default(), &std::fs::read(p).unwrap_or_default()).0;
         let Some((c, _)) = Chain::read(&String::from_utf8_lossy(&text)) else {
             continue;
         };
@@ -130,7 +133,7 @@ pub fn chains(files: &[PathBuf]) -> Vec<Chain> {
 /// writes in it meanwhile, not another game on this computer either.
 #[derive(Debug)]
 pub struct Copy {
-    file: File,
+    file: net::veil::Growing,
     /// (Of its own: the copy itself is written anew at times.)
     _lock: File,
     path: PathBuf,
@@ -159,7 +162,7 @@ fn word_path(copy: &Path) -> PathBuf {
 }
 
 fn read_signed(copy: &Path) -> Option<(u32, Id, Proof)> {
-    let t = std::fs::read_to_string(word_path(copy)).ok()?;
+    let t = veil_text(word_path(copy)).ok()?;
     let (n, word) = t.trim_end().split_once('\t')?;
     let (key, sig) = read_word(word)?;
     Some((n.parse().ok()?, key, sig))
@@ -177,7 +180,7 @@ impl Copy {
             if self.size > MOST_ONE {
                 return Err(std::io::Error::other("it is too long"));
             }
-            self.file.write_all(text.as_bytes())?;
+            self.file.add(text.as_bytes(), false)?;
             self.entries = *n;
         }
         Ok(())
@@ -203,7 +206,7 @@ impl Copy {
         } = self;
         // (Windows gives a file a new content only when nobody has it open.)
         drop(file);
-        let text = std::fs::read_to_string(&path)?;
+        let text = veil_text(&path)?;
         let signed = read_signed(&path).map(|s| s.0);
         if let Some(short) = Chain::shrink(&text, signed) {
             server::book::write_whole(&path, &short)?;
@@ -219,7 +222,8 @@ impl Copy {
     /// The beacon signed the record up to here.
     pub fn signed(&self, n: u32, key: &Id, sig: &Proof) -> std::io::Result<()> {
         let new = self.path.with_extension("signing");
-        std::fs::write(&new, format!("{n}\t{}", write_word(key, sig)))?;
+        let t = format!("{n}\t{}", write_word(key, sig));
+        net::veil::write(&new, Default::default(), t.as_bytes()).map_err(std::io::Error::other)?;
         std::fs::rename(new, word_path(&self.path))
     }
 }
@@ -229,7 +233,7 @@ impl Found {
     /// there.
     pub fn read(&self) -> Option<Vec<u8>> {
         let (n, key, sig) = read_signed(&self.path)?;
-        let text = std::fs::read_to_string(&self.path).ok()?;
+        let text = veil_text(&self.path).ok()?;
         let part = Chain::up_to(&text, n)?;
         let all = (write_word(&key, &sig) + part).into_bytes();
         (all.len() as u64 <= MOST_ONE + 1000).then_some(all)
@@ -281,7 +285,7 @@ impl Copies {
         let (mut lines, mut best) = (Vec::new(), None::<(u32, Found)>);
         let mut short = None;
         for (path, ours) in self.all() {
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = veil_text(&path) else {
                 continue;
             };
             let Some((k, _)) = Chain::read(&text).filter(|k| k.0.flaws.is_empty()) else {
@@ -358,7 +362,11 @@ impl Copies {
         lock.try_lock().map_err(|_| {
             std::io::Error::other("another copy of the game is keeping this record")
         })?;
-        let had = std::fs::read(&path).unwrap_or_default();
+        let had = net::veil::salvage(
+            Default::default(),
+            &std::fs::read(&path).unwrap_or_default(),
+        )
+        .0;
         if !text.as_bytes().starts_with(&had) {
             let old = std::str::from_utf8(&had).ok().and_then(Chain::read);
             let good = old.is_some_and(|k| {
@@ -368,8 +376,7 @@ impl Copies {
             if good {
                 let time = crate::records_window::now();
                 let aside = path.with_extension(format!("{time}.chain"));
-                std::fs::write(&aside, &had)?;
-                File::options().append(true).open(&aside)?.sync_all()?;
+                net::veil::write_growing(&aside, Default::default(), &had)?;
                 let _ = std::fs::copy(about_path(&path), about_path(&aside));
                 if word_path(&path).exists() {
                     std::fs::copy(word_path(&path), word_path(&aside))?;
@@ -384,8 +391,12 @@ impl Copies {
         if text.as_bytes() != had {
             server::book::write_whole(&path, text)?;
         }
-        let file = File::options().append(true).open(&path)?;
-        let _ = std::fs::write(about_path(&path), self.about.write());
+        let file = net::veil::Growing::open(&path, Default::default(), None)?.0;
+        let _ = net::veil::write(
+            &about_path(&path),
+            Default::default(),
+            self.about.write().as_bytes(),
+        );
         let other = found.as_ref().map(|f| f.path.clone());
         self.make_room(&[Some(path.clone()), other]);
         Ok(Copy {

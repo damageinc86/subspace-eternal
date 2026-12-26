@@ -2,14 +2,16 @@
 //! he deletes the chat.
 
 use accounts::talk::{plain, Fate, Letter, LetterId};
-use net::files::write_private;
 use net::msg::{R, W};
 use net::player::Id;
+use net::veil::{self, Lock};
 use std::collections::HashSet;
-use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
+
+/// What only this computer's pilot has: his files are locked with it.
+pub type Secret = [u8; 32];
 
 const END: &str = "chat";
 /// Lines of a chat that are kept in memory and shown.
@@ -129,25 +131,18 @@ struct Disk {
 }
 
 /// To the end of the file, on the disk when this returns.
-fn append(file: &Path, with: &Id, bytes: &[u8]) -> Result<(), String> {
+fn append(file: &Path, lock: &Secret, with: &Id, bytes: &[u8]) -> Result<(), String> {
     let say = |e: std::io::Error| format!("your chats can't be written ({e})");
+    let mut all = Vec::new();
     if !file.exists() {
-        write_private(file, &framed(with))?;
+        all.extend(framed(with));
     }
-    // (Not "append": Windows couldn't take a half line back then.)
-    let f = std::fs::File::options().write(true).open(file);
-    let mut f = f.map_err(say)?;
-    let before = f.seek(SeekFrom::End(0)).map_err(say)?;
-    f.write_all(bytes)
-        .and_then(|()| f.sync_data())
-        .map_err(|e| {
-            let _ = f.set_len(before);
-            say(e)
-        })
+    all.extend(bytes);
+    veil::append(file, Lock(lock), &all, true).map_err(say)
 }
 
 impl Disk {
-    fn new() -> Disk {
+    fn new(lock: Secret) -> Disk {
         let (jobs, todo) = channel::<Job>();
         let (tell, done) = channel();
         let work = move || {
@@ -173,7 +168,7 @@ impl Disk {
                                 ids.extend(*letter);
                                 i += 1;
                             }
-                            append(file, with, &out).map(|()| ids)
+                            append(file, &lock, with, &out).map(|()| ids)
                         }
                         Job::Delete(f) => {
                             i += 1;
@@ -186,7 +181,7 @@ impl Disk {
                         }
                         Job::Ignored(f, b) => {
                             i += 1;
-                            write_private(f, b).map(|()| Vec::new())
+                            veil::write(f, Lock(&lock), b).map(|()| Vec::new())
                         }
                     };
                     let _ = tell.send(r);
@@ -255,10 +250,10 @@ fn framed(b: &[u8]) -> Vec<u8> {
 }
 
 impl Store {
-    pub fn open(dir: &Path, me: Id) -> Store {
+    pub fn open(dir: &Path, me: Id, lock: Secret) -> Store {
         let mut s = Store {
             dir: dir.to_owned(),
-            disk: Disk::new(),
+            disk: Disk::new(lock),
             closed: false,
             failed: false,
             me,
@@ -270,16 +265,15 @@ impl Store {
             let Ok(b) = std::fs::read(&f) else {
                 continue;
             };
+            let (b, whole) = veil::salvage(Lock(&lock), &b);
+            if !whole {
+                crate::freeze_log::event("ERROR chats: a file is damaged or was changed");
+                // (What can still be read is; the file stays as it was.)
+                let _ = std::fs::copy(&f, f.with_extension("damaged"));
+            }
             let all = entries(&b);
-            let good: usize = all.iter().map(|e| e.len() + 2).sum();
             if f.extension().is_none_or(|e| e != END) {
                 continue;
-            }
-            // (The power went in the middle of the last line.)
-            if good < b.len() {
-                if let Ok(f) = std::fs::File::options().write(true).open(&f) {
-                    let _ = f.set_len(good as u64);
-                }
             }
             // The first says with whom.
             let Some(with) = all.first().and_then(|e| <Id>::try_from(*e).ok()) else {
@@ -298,7 +292,7 @@ impl Store {
             c.trim();
             s.chats.push(c);
         }
-        match std::fs::read(dir.join("ignored")) {
+        match veil::read(&dir.join("ignored"), Lock(&lock)) {
             Ok(b) => {
                 let all = R(&b).list(|r| Some((r.take()?, r.text(64)?)));
                 s.ignored = all.unwrap_or_default();
@@ -522,7 +516,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sse-chats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let me = [1; 32];
-        let mut s = Store::open(&dir, me);
+        let mut s = Store::open(&dir, me, [9; 32]);
         assert!(s.keep(&letter(1, 2, 1, 100), "Dave", 1000));
         // The same once more (it came again because we were cut off).
         assert!(!s.keep(&letter(1, 2, 1, 100), "Dave", 1000));
@@ -540,8 +534,9 @@ mod tests {
         let f = s.file(&[2; 32]);
         drop(s);
         let b = std::fs::read(&f).unwrap();
-        std::fs::write(&f, [&b[..], &[200, 0, 2, 9]].concat()).unwrap();
-        let mut s = Store::open(&dir, me);
+        assert!(!b.windows(4).any(|w| w == b"line" || w == b"Dave"));
+        std::fs::write(&f, [&b[..], &[200, 0, 0, 0, 9]].concat()).unwrap();
+        let mut s = Store::open(&dir, me, [9; 32]);
         let c = s.chat(&[2; 32]).unwrap();
         let t: Vec<_> = c.said.iter().map(|s| (&s.text[..], s.mine)).collect();
         assert_eq!(t, [("line 1", false), ("line 2", true), ("line 4", false)]);
@@ -557,7 +552,7 @@ mod tests {
         s.delete(&[2; 32]);
         s.ignore([4; 32], "Pest", true);
         drop(s);
-        let mut s = Store::open(&dir, me);
+        let mut s = Store::open(&dir, me, [9; 32]);
         assert_eq!((s.chats.len(), &s.chats[0].name[..]), (1, "Zedd"));
         assert!(!s.keep(&letter(6, 4, 1, 1001), "Pest", 2000));
         s.ignore([4; 32], "Pest", false);

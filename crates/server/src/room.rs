@@ -954,8 +954,10 @@ impl Room {
                 let read = move || {
                     use std::io::Read;
                     let mut all = format!("place\t{place}\n{}", view.write()).into_bytes();
-                    let file = std::fs::File::open(path);
-                    let _ = file.and_then(|f| f.take(len).read_to_end(&mut all));
+                    let mut file = Vec::new();
+                    let r = std::fs::File::open(path);
+                    let _ = r.and_then(|f| f.take(len).read_to_end(&mut file));
+                    all.extend(net::veil::salvage(Default::default(), &file).0);
                     all
                 };
                 self.players[i].reading = std::thread::Builder::new().spawn(read).ok();

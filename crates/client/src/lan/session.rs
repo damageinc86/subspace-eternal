@@ -1588,7 +1588,7 @@ mod tests {
         // One number edited: the check soon after joining finds it.
         let mut l = l.another_day(|f| {
             let p = f.join("z.0.chain");
-            let t = std::fs::read_to_string(&p).unwrap();
+            let t = net::veil::read_text(&p, Default::default()).unwrap();
             assert!(t.contains("\tkills=1 "), "{t}");
             std::fs::write(p, t.replacen("\tkills=1 ", "\tkills=8 ", 1)).unwrap();
         });
@@ -1790,11 +1790,14 @@ mod tests {
         let me = c.souls.iter().position(|s| s.name == "Ann").unwrap();
         assert_eq!(c.signed_to(me as u32), c.last_page_of(me as u32));
         // The beacon signed it as well: it can be put back.
-        let signed = std::fs::read_to_string(groups[0].files[0].with_extension("signed"));
+        let signed = net::veil::read_text(
+            &groups[0].files[0].with_extension("signed"),
+            Default::default(),
+        );
         let n: u32 = signed.unwrap().split('\t').next().unwrap().parse().unwrap();
         assert!(n + 3 >= c.head().0, "{n} of {}", c.head().0);
         // Only its results are left in her copy.
-        let text = std::fs::read_to_string(&groups[0].files[0]).unwrap();
+        let text = net::veil::read_text(&groups[0].files[0], Default::default()).unwrap();
         assert!(
             text.contains("\nsum\t") && !text.contains("\npage\t"),
             "{text}"
@@ -1841,7 +1844,7 @@ mod tests {
         let (was, mut is) = (size(&l.folder), 0);
         let mut l = l.another_day(|f| {
             is = size(f);
-            let t = std::fs::read_to_string(f.join("z.0.chain")).unwrap();
+            let t = net::veil::read_text(&f.join("z.0.chain"), Default::default()).unwrap();
             // (If they are still there: here they can't sign the end any
             // more, as all runs in one thread. So a bit of it stays.)
             let pages = t.matches("\npage\t").count();
@@ -2239,7 +2242,7 @@ mod tests {
         );
         // Without the details it says the same, and is much smaller.
         l.book.save().unwrap();
-        let full = std::fs::read_to_string(l.folder.join("z.0.chain")).unwrap();
+        let full = net::veil::read_text(&l.folder.join("z.0.chain"), Default::default()).unwrap();
         let short = server::chain::Chain::shrink(&full, None).unwrap();
         let (a, _) = server::chain::Chain::read(&full).unwrap();
         let (b, _) = server::chain::Chain::read(&short).unwrap();
@@ -2311,7 +2314,7 @@ mod tests {
     }
 
     fn chain_of(l: &Lan) -> server::chain::Chain {
-        let t = std::fs::read_to_string(l.folder.join("z.0.chain")).unwrap();
+        let t = net::veil::read_text(&l.folder.join("z.0.chain"), Default::default()).unwrap();
         server::chain::Chain::read(&t).unwrap().0
     }
 

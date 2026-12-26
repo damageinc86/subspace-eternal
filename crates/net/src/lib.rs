@@ -16,3 +16,4 @@ pub mod memory;
 pub mod msg;
 pub mod player;
 pub mod quic;
+pub mod veil;

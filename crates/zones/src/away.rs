@@ -442,10 +442,12 @@ pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), Strin
             }
         }
         if m.kind == Kind::Zone {
-            let new = std::fs::read_to_string(from.join("zone.txt")).unwrap_or_default();
-            let old = std::fs::read_to_string(dir.join("zone.txt")).unwrap_or_default();
+            let new = net::veil::read_text(&from.join("zone.txt"), Default::default())
+                .unwrap_or_default();
+            let old =
+                net::veil::read_text(&dir.join("zone.txt"), Default::default()).unwrap_or_default();
             let now = settings_now(&old, &new, m.settings);
-            write_whole(&dir.join("zone.txt"), now.as_bytes())?;
+            net::veil::write(&dir.join("zone.txt"), Default::default(), now.as_bytes())?;
         }
         if m.kind == Kind::Directory && !files.iter().any(|f| f == "mail.txt") {
             let _ = std::fs::remove_file(dir.join("mail.txt"));

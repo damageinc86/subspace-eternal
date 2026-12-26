@@ -2,6 +2,7 @@
 //! first time. He proves he has it when he joins; the key itself never
 //! leaves his computer. For home LAN games only (owner, 2026-12-24).
 
+use crate::veil::Lock;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use std::path::Path;
 
@@ -63,7 +64,7 @@ impl Key {
 
     /// The key in this file, made on first use.
     pub fn at(path: &Path) -> Result<Key, String> {
-        match std::fs::read(path) {
+        match crate::veil::read(path, Lock::default()) {
             Ok(b) => {
                 if let Ok(k) = Ed25519KeyPair::from_pkcs8(&b) {
                     return Ok(Key(k.into()));
@@ -71,19 +72,23 @@ impl Key {
                 let _ = std::fs::rename(path, path.with_extension("key.damaged"));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // (Changed by somebody: as one that makes no sense.)
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let _ = std::fs::rename(path, path.with_extension("key.damaged"));
+            }
             // There is one: making another would lose his record.
             Err(e) => return Err(format!("{} can't be read ({e})", path.display())),
         }
         let new = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
             .map_err(|_| "no key could be made")?;
-        crate::files::write_private(path, new.as_ref())?;
+        crate::veil::write(path, Lock::default(), new.as_ref())?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
         Ok(Key(k.into()))
     }
 
     /// The key in this file, if there is a good one.
     pub fn read(path: &Path) -> Option<Key> {
-        let b = std::fs::read(path).ok()?;
+        let b = crate::veil::read(path, Lock::default()).ok()?;
         Ed25519KeyPair::from_pkcs8(&b).ok().map(|k| Key(k.into()))
     }
 

@@ -10,11 +10,12 @@ use list::{Info, Keeper, List};
 use net::cert::{Fingerprint, Identity};
 use net::directory::{plain, MAX_NAME, PORT};
 use net::quic::Server;
+use net::veil::{self, Lock};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use zones::hosted::{lock, write_whole};
+use zones::hosted::lock;
 
 const SETTINGS: &str = "directory.txt";
 /// The account recovery codes are sent from.
@@ -116,12 +117,12 @@ impl Settings {
     }
 
     pub fn open(dir: &Path) -> Settings {
-        let b = std::fs::read(dir.join(SETTINGS)).unwrap_or_default();
+        let b = veil::read(&dir.join(SETTINGS), Lock::default()).unwrap_or_default();
         Settings::parse(&String::from_utf8_lossy(&b))
     }
 
     fn write(&self, dir: &Path) -> Result<(), String> {
-        write_whole(&dir.join(SETTINGS), self.text().as_bytes())
+        veil::write(&dir.join(SETTINGS), Lock::default(), self.text().as_bytes())
     }
 
     /// Of a directory that isn't running (in another window, say).
@@ -133,7 +134,7 @@ impl Settings {
 
 /// The account codes are sent from, as kept in `dir`.
 pub fn mail_account(dir: &Path) -> Sender {
-    let b = std::fs::read(dir.join(MAIL)).unwrap_or_default();
+    let b = veil::read(&dir.join(MAIL), Lock::default()).unwrap_or_default();
     let mut s = Sender::default();
     for (k, v) in String::from_utf8_lossy(&b)
         .lines()
@@ -163,7 +164,7 @@ fn keep_mail(dir: &Path, s: &Sender) -> Result<(), String> {
          {}\npassword = {}\n",
         s.server, s.port, s.address, s.password
     );
-    net::files::write_private(&at, text.as_bytes())
+    veil::write(&at, Lock::default(), text.as_bytes())
 }
 
 /// Of a directory that isn't running.
