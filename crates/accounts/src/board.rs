@@ -578,7 +578,7 @@ impl Board {
         news |= before.1 != p.waiting.len();
         (p.seen, p.changed) = (now, true);
         for z in been.into_iter().take(ZONES) {
-            p.knows(z);
+            news |= p.knows(z);
         }
         let mail: Vec<Down> = (p.waiting.iter())
             .filter(|w| w.device == device)
@@ -696,7 +696,9 @@ impl Board {
                     g.at = z;
                 }
                 if let Some(z) = z {
-                    self.person(&me)?.knows(z);
+                    if self.person(&me)?.knows(z) {
+                        self.save(&me)?;
+                    }
                 }
                 self.moved.insert(me);
             }
@@ -986,10 +988,12 @@ impl Board {
 
 impl Person {
     /// He says himself that he is or was in this zone.
-    fn knows(&mut self, z: Fingerprint) {
+    /// Whether that is news.
+    fn knows(&mut self, z: Fingerprint) -> bool {
         if self.zones.last() == Some(&z) {
-            return;
+            return false;
         }
+        let new = !self.zones.contains(&z);
         self.zones.retain(|x| *x != z);
         self.zones.push(z);
         if self.zones.len() > ZONES {
@@ -1004,5 +1008,6 @@ impl Person {
         for (_, a, b) in now {
             self.played(a, b);
         }
+        new
     }
 }
