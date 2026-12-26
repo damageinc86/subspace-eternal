@@ -15,6 +15,7 @@ mod banner;
 mod baseduel_bots_match;
 mod bot_editor;
 mod chat;
+mod chats;
 mod combat;
 mod commands;
 mod controls;
@@ -635,6 +636,10 @@ async fn main() {
     let mut details = mode_details::ModeDetails::default();
     let mut records = records_window::RecordsWindow::default();
     let mut bots_window = lan::bots_window::BotsWindow::default();
+    let mut chats = chats::Chats::default();
+    // `?zone NAME`: where to, once back in the hangar.
+    let mut zone_wish: Option<String> = None;
+    let mut zone_asked: Option<(String, std::time::Instant)> = None;
     // In the hangar: the zones listed, and the one looked at.
     let mut record_books: Vec<(std::path::PathBuf, String)> = Vec::new();
     let mut record_book: Option<std::path::PathBuf> = None;
@@ -715,8 +720,12 @@ async fn main() {
             chat.me = None;
         }
         lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
-        lan.look_online(matches!(&screen, Screen::Hangar(h) if h.online_open()
-            || menu.open == Some(ui::Menu::Zones)));
+        chats.frame(lan.flown(), &mut chat);
+        lan.look_online(
+            zone_asked.is_some()
+                || matches!(&screen, Screen::Hangar(h) if h.online_open()
+            || menu.open == Some(ui::Menu::Zones)),
+        );
         // While others depend on this game, closing its window asks first
         // and says goodbye properly.
         if lan.busy() && !asked_to_keep_window {
@@ -1164,7 +1173,17 @@ async fn main() {
         }
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
-            if is_mouse_button_pressed(MouseButton::Left) {
+            let chats_at = chats::Chats::area(view::ui_w(), radar.top());
+            let wheel = mouse_wheel().1;
+            let over_chats = wheel != 0.0 && chats.wheel(view::ui_mouse(), chats_at, wheel > 0.0);
+            if is_mouse_button_pressed(MouseButton::Left)
+                && !chats.click(
+                    view::ui_mouse(),
+                    view::ui_w(),
+                    chats_at,
+                    accounts::pilot::unix(),
+                )
+            {
                 let lan_now = lan.now();
                 let (used, ask) = match game.lan {
                     true => records.click(view::ui_w(), view::ui_mouse()),
@@ -1189,8 +1208,7 @@ async fn main() {
                 }
             }
             if let Some(r) = game.mode.stats() {
-                let wheel = mouse_wheel().1;
-                if wheel != 0.0 {
+                if wheel != 0.0 && !over_chats {
                     stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
                 }
             }
@@ -1199,6 +1217,9 @@ async fn main() {
                 stats_window.open = false;
                 records.open = false;
                 bots_window.open = false;
+                if !chats.window.is_typing() {
+                    chats.window.open = false;
+                }
             }
         }
         if dev.autopilot {
@@ -1485,6 +1506,10 @@ async fn main() {
                         // It asks about the running beacons first.
                         Some(hangar::HangarEvent::Quit) => {}
                         None => {}
+                    }
+                    if let Some(to) = zone_wish.take() {
+                        let i = lan.online_names().iter().position(|n| *n == to);
+                        lan_next = i.and_then(|i| lan.enter_online(i, h.picked()));
                     }
                     match lan_next.take() {
                         Some(lan::Next::Fly) => {
@@ -2059,6 +2084,37 @@ async fn main() {
                 freeze_log::event(format_args!("{} closed", builder.workspace.title()));
             }
         }
+        // `?zone`: the directories are asked first.
+        if let Some((to, since)) = &zone_asked {
+            let all = lan.online_names();
+            let found = (all.iter())
+                .find(|n| n.eq_ignore_ascii_case(to))
+                .or_else(|| {
+                    let to = to.to_lowercase();
+                    let mut some = all.iter().filter(|n| n.to_lowercase().contains(&to));
+                    some.next().filter(|_| some.next().is_none())
+                });
+            let late = since.elapsed().as_secs() >= 4;
+            match found.filter(|_| !to.is_empty()) {
+                Some(n) => {
+                    zone_wish = Some(n.clone());
+                    zone_asked = None;
+                    chosen = Some(ui::Action::ReturnToHangar);
+                }
+                None if late => {
+                    let t = match (all.is_empty(), to.is_empty()) {
+                        (true, _) => "No online zones were found.".to_owned(),
+                        (_, true) => {
+                            format!("Zones: {}. Type ?zone NAME to go there.", all.join(", "))
+                        }
+                        _ => format!("There is no zone {to}. Zones: {}", all.join(", ")),
+                    };
+                    chat.add(chat::Kind::Arena, "", &t);
+                    zone_asked = None;
+                }
+                None => {}
+            }
+        }
         match chosen {
             Some(ui::Action::OpenSettings) => settings.show(),
             Some(ui::Action::PeekSettings) => settings.show_from_bar(),
@@ -2117,8 +2173,15 @@ async fn main() {
             }
             None => {}
         }
+        let ours = !menu_had_keyboard
+            && !menu.selectable()
+            && !settings_was_open
+            && !settings.open
+            && matches!(screen, Screen::Playing)
+            && chats.keys(&keyboard);
         chat.update(
-            !menu_had_keyboard
+            !ours
+                && !menu_had_keyboard
                 && !menu.selectable()
                 && !settings_was_open
                 && !settings.open
@@ -2130,7 +2193,22 @@ async fn main() {
             &keyboard,
         );
         for line in std::mem::take(&mut chat.sent) {
+            if line.kind == chat::Kind::Channel {
+                if let Err(e) = chats.speak(&line.text) {
+                    chat.add(chat::Kind::Notice, "", &e);
+                }
+                continue;
+            }
             if let Some(s) = &mut lan.session {
+                // Between pilots it goes over the database, whatever zone
+                // they are in, and is kept in Chats.
+                let ticked = statbox.selected_id(&roster(&game));
+                if let Some(name) = s.pilot_for(&line, ticked, &game).filter(|_| chats.is_up()) {
+                    if let Err(e) = chats.tell(&name, &line.text) {
+                        chat.add(chat::Kind::Notice, "", &e);
+                    }
+                    continue;
+                }
                 if let Some(e) = s.say(&line, statbox.selected_id(&roster(&game)), &game) {
                     chat.add(chat::Kind::Notice, "", e);
                 }
@@ -2164,7 +2242,29 @@ async fn main() {
                 lan.open_pilots(lan::pilots::View::All);
                 continue;
             }
-            freeze_log::event(format_args!("command {command}"));
+            // (Or something meant for one person.)
+            let word = commands::word(&command);
+            if matches!(&word[..], "?message" | "?chat" | "?cheater") {
+                freeze_log::event(format_args!("command {word}"));
+            } else {
+                freeze_log::event(format_args!("command {command}"));
+            }
+            if let Some(say) = chats.command(&command) {
+                for t in say {
+                    chat.add(chat::Kind::Arena, "", &t);
+                }
+                continue;
+            }
+            if word == "?zone" {
+                let to = commands::arg(&command).unwrap_or_default();
+                zone_asked = Some((to.trim().to_owned(), std::time::Instant::now()));
+                continue;
+            }
+            if word == "?ignore" {
+                if let Some(name) = commands::arg(&command) {
+                    chats.ignore(name.trim());
+                }
+            }
             if let Some(s) = &mut lan.session {
                 if commands::word(&command) == "?givecopy" {
                     chat.add(chat::Kind::Arena, "", s.offer_copy());
@@ -2532,6 +2632,9 @@ async fn main() {
         if std::env::var("SSR_DEBUG_HUD").is_ok() {
             draw_hud(&game, &art, &font);
         }
+        // (The items at the edge and the numbers stay on top of it.)
+        let chats_at = chats::Chats::area(view::ui_w(), radar.top());
+        chats.draw(&menu.font, chats_at, accounts::pilot::unix());
         draw_energy(&game, &art, &effect_tex);
         display::draw(&game, &art, &effect_tex);
         hud_pictures.draw(game.tick);
@@ -2586,6 +2689,7 @@ async fn main() {
             );
             mode_builder::draw::draw(b, &menu.font);
         }
+        chats.draw_button(&menu.font);
         details.draw(&game, &menu.font);
         stats_window.update(get_time());
         match game.mode.stats() {
@@ -2751,6 +2855,7 @@ async fn main() {
     }
     // Tell the beacon we're in that we go; our own beacons say goodbye as
     // `lan` ends.
+    chats.close();
     if lan.session.is_some() {
         lan.leave();
         std::thread::sleep(std::time::Duration::from_millis(150));

@@ -20,6 +20,8 @@ pub const MOST_CHANNELS: usize = 20;
 pub const LONGEST_CHANNEL: usize = 23;
 /// Chats whose people's whereabouts one game is told.
 pub const MOST_WATCHED: usize = 200;
+/// Letters asked about at once.
+pub const MOST_ASKED: usize = 100;
 /// Longest locked letter.
 const MOST_SEALED: usize = 700;
 /// Locked copies of one letter: all computers of two pilots.
@@ -334,6 +336,10 @@ pub enum Up {
         gone: Vec<Id>,
     },
     Sessions(Vec<Session>),
+    /// What became of these letters, and to whom they were?
+    Fates(Vec<(LetterId, Id)>),
+    /// Who is in my channels?
+    Members,
 }
 
 /// How a letter fared.
@@ -342,7 +348,8 @@ pub enum Fate {
     Arrived,
     /// He is away: it waits for him.
     Waits,
-    /// He has other computers than it was locked for.
+    /// He has other computers than it was locked for, or the database
+    /// doesn't know it: send it again.
     Again,
     No(String),
 }
@@ -437,6 +444,8 @@ impl Up {
             }
             Up::People { all, here, gone } => ids(ids(W::new(14).u8(u8::from(*all)), here), gone),
             Up::Sessions(all) => W::new(15).list(all, |w, s| s.write(w)),
+            Up::Members => W::new(17),
+            Up::Fates(all) => W::new(16).list(all, |w, (l, to)| w.raw(l).raw(to)),
         }
         .0
     }
@@ -497,6 +506,11 @@ impl Up {
                 gone: read_ids(&mut r)?,
             },
             15 => Up::Sessions(r.list(Session::read)?),
+            16 => Up::Fates(
+                r.list(|r| Some((r.take()?, r.take()?)))
+                    .filter(|a| a.len() <= MOST_ASKED)?,
+            ),
+            17 => Up::Members,
             _ => return None,
         };
         r.0.is_empty().then_some(u)
@@ -684,6 +698,8 @@ mod tests {
                 here: vec![[1; 32]],
                 gone: vec![],
             },
+            Up::Members,
+            Up::Fates(vec![([1; 16], [2; 32])]),
             Up::Sessions(vec![Session::new(
                 &Identity::make().unwrap(),
                 1,

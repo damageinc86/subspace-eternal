@@ -309,6 +309,11 @@ impl Session {
     }
 
     /// The connection, to go to another arena with.
+    /// The zone's identity.
+    pub fn zone_id(&self) -> Option<net::cert::Fingerprint> {
+        self.link.server()
+    }
+
     pub fn into_link(self) -> Box<dyn Link> {
         self.link
     }
@@ -903,6 +908,27 @@ impl Session {
         let text = cut(&line.text, MAX_TEXT).to_owned();
         self.send(true, &ToServer::Chat { kind, to, text });
         None
+    }
+
+    /// The pilot a private line is for, if it is one between pilots. Not
+    /// for bots and guests, nor commands to the zone.
+    pub fn pilot_for(&self, line: &Sent, selected: Option<u16>, game: &Game) -> Option<String> {
+        let command = line.text.starts_with(['?', '*', '!', '.']);
+        if line.kind != Kind::Private || !self.welcome.pilot || command {
+            return None;
+        }
+        let here = match &line.to {
+            Some(name) => (self.others.iter().map(|o| o.here))
+                .chain([game.me])
+                .find(|&h| game.player_name(h).eq_ignore_ascii_case(name.trim())),
+            None => Some(selected?),
+        };
+        let name = match (here, &line.to) {
+            (Some(h), _) if self.others.iter().any(|o| o.here == h && o.bot) => return None,
+            (Some(h), _) => game.player_name(h),
+            (None, to) => to.as_deref()?.trim().to_owned(),
+        };
+        (!name.starts_with('^') && !name.is_empty()).then_some(name)
     }
 
     /// The host's number of the player a private line is meant for.

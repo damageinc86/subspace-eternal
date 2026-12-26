@@ -1127,6 +1127,23 @@ impl Lan {
         }
     }
 
+    /// Which pilot we play as online, and where.
+    pub fn flown(&self) -> Option<crate::chats::Flown> {
+        let s = self.session.as_ref().filter(|s| s.welcome.pilot)?;
+        let who = self.flown.filter(|_| self.online)?;
+        Some(crate::chats::Flown {
+            folder: self.dir.join(ONLINE),
+            directories: self.directories.addresses(),
+            who,
+            zone: s.zone_id(),
+        })
+    }
+
+    /// The zones online now, as [`Lan::enter_online`] counts them.
+    pub fn online_names(&mut self) -> Vec<String> {
+        self.list_online().into_iter().map(|z| z.name).collect()
+    }
+
     /// The window about our pilots.
     pub fn open_pilots(&mut self, view: pilots::View) {
         let dirs = self.directories.addresses();

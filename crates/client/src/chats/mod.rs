@@ -1,0 +1,821 @@
+//! Chats between pilots (owner, 2026-12-26): private ones across zones,
+//! kept on this computer until deleted, and channels. The window is opened
+//! by the button right of "Game mode details". What is typed in the zone's
+//! own chat stays as it was; private lines between pilots and channels go
+//! over the line to the pilot database.
+
+pub mod store;
+pub mod window;
+
+use crate::chat::{Chat, Kind};
+use crate::freeze_log::event;
+use crate::lan::pilots;
+use accounts::line::{Event, Line};
+use accounts::pilot::unix;
+use accounts::talk::{channel_name, plain, Fate, Letter, MOST_CHANNELS, MOST_TEXT, MOST_WATCHED};
+use net::cert::Fingerprint;
+use net::msg::{R, W};
+use net::player::Id;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use store::Store;
+
+/// Lines of a channel that are kept, while the game runs.
+const CHANNEL_LINES: usize = 500;
+/// Zones we were in lately, for the database.
+const BEEN: usize = 50;
+/// A private message is shown in the zone's chat too, if it is no older.
+const FRESH: u64 = 120;
+/// Lines waiting until we know who somebody is.
+const ASKED: usize = 20;
+const NO_LINE: &str = "The pilot database can't be reached just now. Try again in a moment.";
+
+/// The pilot we play as online.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flown {
+    /// The folder of online play.
+    pub folder: PathBuf,
+    pub directories: Vec<String>,
+    /// His book, and he.
+    pub who: (Id, Id),
+    pub zone: Option<Fingerprint>,
+}
+
+pub struct Heard {
+    pub time: u64,
+    pub from: String,
+    pub text: String,
+}
+
+pub struct Channel {
+    pub name: String,
+    pub people: u16,
+    pub said: Vec<Heard>,
+    pub new: usize,
+}
+
+enum Wire {
+    No,
+    Making(JoinHandle<Result<Line, String>>),
+    Up(Box<Line>),
+}
+
+pub struct Chats {
+    flown: Option<Flown>,
+    pub store: Option<Store>,
+    pub channels: Vec<Channel>,
+    /// Where the others are. Not in it: we don't know.
+    pub places: HashMap<Id, Option<String>>,
+    wire: Wire,
+    /// When it is tried again, and how long after that.
+    again: Instant,
+    wait: u64,
+    /// Lines for people we know by name only.
+    asked: Vec<(String, Ask)>,
+    /// Old letters that came just now, for one notice.
+    late: usize,
+    late_at: Instant,
+    /// Whom the database watches for us.
+    watched: Vec<Id>,
+    pub window: window::Window,
+}
+
+/// What is to be done once we know who a name is.
+#[derive(Clone, PartialEq, Eq)]
+enum Ask {
+    Tell(String),
+    /// The same, with a word that it was sent (`?message`).
+    Message(String),
+    Open,
+}
+
+fn random_id() -> [u8; 16] {
+    let r = net::player::random().unwrap_or_default();
+    r[..16].try_into().expect("16 of 32")
+}
+
+fn connect(f: &Flown, been: Vec<Fingerprint>) -> JoinHandle<Result<Line, String>> {
+    let f = f.clone();
+    std::thread::spawn(move || {
+        let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1);
+        let a = a.ok_or("This pilot isn't on this computer any more.")?;
+        Line::begin(pilots::talk(&f.directories, &f.who.0)?, &a, been)
+    })
+}
+
+impl Default for Chats {
+    fn default() -> Chats {
+        Chats {
+            flown: None,
+            store: None,
+            channels: Vec::new(),
+            places: HashMap::new(),
+            wire: Wire::No,
+            again: Instant::now(),
+            wait: 0,
+            asked: Vec::new(),
+            late: 0,
+            late_at: Instant::now(),
+            watched: Vec::new(),
+            window: Default::default(),
+        }
+    }
+}
+
+impl Chats {
+    fn folder(&self) -> Option<PathBuf> {
+        let f = self.flown.as_ref()?;
+        let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1)?;
+        Some(a.chats())
+    }
+
+    /// The line stands.
+    pub fn is_up(&self) -> bool {
+        matches!(&self.wire, Wire::Up(l) if l.is_ready())
+    }
+
+    fn line(&mut self) -> Option<&mut Line> {
+        match &mut self.wire {
+            Wire::Up(l) if l.is_ready() => Some(l),
+            _ => None,
+        }
+    }
+
+    fn been(&self) -> Vec<Fingerprint> {
+        let b = self.folder().map(|d| std::fs::read(d.join("been")));
+        let b = b.and_then(Result::ok).unwrap_or_default();
+        R(&b).list(|r| r.take()).unwrap_or_default()
+    }
+
+    fn was_in(&self, z: Fingerprint) {
+        let mut all = self.been();
+        if all.last() == Some(&z) {
+            return;
+        }
+        all.retain(|x| *x != z);
+        all.push(z);
+        let from = all.len().saturating_sub(BEEN);
+        let w = W(Vec::new()).list(&all[from..], |w, z| w.raw(z));
+        if let Some(d) = self.folder() {
+            let _ = net::files::write_private(&d.join("been"), &w.0);
+        }
+    }
+
+    fn save_channels(&self) {
+        let w = W(Vec::new()).list(&self.channels, |w, c| w.text(&c.name));
+        if let Some(d) = self.folder() {
+            let _ = net::files::write_private(&d.join("channels"), &w.0);
+        }
+    }
+
+    fn hang_up(&mut self) {
+        if let Wire::Up(l) = &mut self.wire {
+            l.close();
+        }
+        self.wire = Wire::No;
+        self.places.clear();
+        self.watched.clear();
+        for c in &mut self.channels {
+            c.people = 0;
+        }
+    }
+
+    /// Every frame. `now`: the pilot we are in the zone we are in. (The
+    /// line stays when we leave it.)
+    pub fn frame(&mut self, now: Option<Flown>, chat: &mut Chat) {
+        let zone = now.as_ref().and_then(|f| f.zone);
+        if let Some(f) = now {
+            if self.flown.as_ref().is_none_or(|o| o.who != f.who) {
+                self.hang_up();
+                self.asked.clear();
+                self.window = Default::default();
+                self.flown = Some(f);
+                (self.again, self.wait) = (Instant::now(), 0);
+                let who = self.flown.as_ref().map(|f| f.who.1).unwrap_or_default();
+                let dir = self.folder();
+                self.store = dir.as_ref().map(|d| Store::open(d, who));
+                let b = dir.and_then(|d| std::fs::read(d.join("channels")).ok());
+                let names = b.and_then(|b| R(&b).list(|r| r.text(64)));
+                self.channels.clear();
+                self.set_channels(names.unwrap_or_default());
+                if let Some(z) = zone {
+                    self.was_in(z);
+                }
+            } else {
+                self.flown = Some(f);
+            }
+        }
+        let Some(f) = &mut self.flown else {
+            return;
+        };
+        let moved = f.zone != zone;
+        f.zone = zone;
+        // (Another pilot's folder is looked up each time: rarely.)
+        if moved || self.window.zone != zone {
+            self.window.zone = zone;
+            if let Some(z) = zone {
+                self.was_in(z);
+            }
+            if let Some(l) = self.line() {
+                l.at(zone);
+            }
+        }
+        match std::mem::replace(&mut self.wire, Wire::No) {
+            Wire::No if Instant::now() >= self.again => {
+                if let Some(f) = &self.flown {
+                    self.wire = Wire::Making(connect(f, self.been()));
+                }
+            }
+            Wire::No => {}
+            Wire::Making(j) if j.is_finished() => match j.join() {
+                Ok(Ok(l)) => self.wire = Wire::Up(Box::new(l)),
+                Ok(Err(e)) => self.lost(&e),
+                Err(_) => self.lost("ERROR it crashed"),
+            },
+            Wire::Making(j) => self.wire = Wire::Making(j),
+            Wire::Up(mut l) => {
+                let gone = l.poll(unix());
+                let events = std::mem::take(&mut l.events);
+                self.wire = Wire::Up(l);
+                for e in events {
+                    self.happened(e, chat);
+                }
+                if let Some(why) = gone {
+                    self.hang_up();
+                    self.lost(&why);
+                }
+            }
+        }
+        if self.late > 0 && self.late_at.elapsed() > Duration::from_millis(700) {
+            let s = if self.late == 1 { "" } else { "s" };
+            let t = format!(
+                "{} private message{s} came while you were away. Click Chats.",
+                self.late
+            );
+            chat.add(Kind::Arena, "", &t);
+            self.late = 0;
+        }
+        self.watch();
+        // What is on the screen is read.
+        if let window::View::With(id) = self.window.view {
+            if self.window.open {
+                if let Some(until) = self.store.as_mut().and_then(|s| s.read(&id)) {
+                    if let Some(l) = self.line() {
+                        l.read(id, until);
+                    }
+                }
+            }
+        }
+        if let window::View::Channel(n) = &self.window.view {
+            if self.window.open {
+                if let Some(c) = self.channels.iter_mut().find(|c| c.name == *n) {
+                    c.new = 0;
+                }
+            }
+        }
+    }
+
+    fn lost(&mut self, why: &str) {
+        self.wait = (self.wait * 2).clamp(5, 60);
+        self.again = Instant::now() + Duration::from_secs(self.wait);
+        event(format_args!(
+            "chats: no line to the pilot database ({}); again in {} s",
+            net::directory::plain(why, 200),
+            self.wait
+        ));
+    }
+
+    /// Those in the list, and whoever is looked at.
+    fn watch(&mut self) {
+        let Some(s) = &self.store else {
+            return;
+        };
+        let mut all: Vec<Id> = s.chats.iter().map(|c| c.with).take(MOST_WATCHED).collect();
+        all.sort_unstable();
+        if all != self.watched && self.is_up() {
+            self.watched.clone_from(&all);
+            if let Some(l) = self.line() {
+                l.watch(all);
+            }
+        }
+    }
+
+    fn happened(&mut self, e: Event, chat: &mut Chat) {
+        match e {
+            Event::Ready => {
+                event("chats: the line to the pilot database stands");
+                self.wait = 0;
+                let zone = self.flown.as_ref().and_then(|f| f.zone);
+                let names: Vec<_> = self.channels.iter().map(|c| c.name.clone()).collect();
+                let open = self.store.as_ref().map(Store::open_letters);
+                let (here, there) = open.unwrap_or_default();
+                let asked: Vec<_> = self.asked.iter().map(|a| a.0.clone()).collect();
+                if let Some(l) = self.line() {
+                    l.at(zone);
+                    if !names.is_empty() {
+                        l.channels(names);
+                    }
+                    l.fates(&there);
+                    for letter in here {
+                        l.send(letter);
+                    }
+                    for n in asked {
+                        l.who(&n);
+                    }
+                }
+            }
+            Event::Letter { letter, name } => {
+                let Some(s) = &mut self.store else {
+                    return;
+                };
+                let now = unix();
+                match s.keep(&letter, &name, now) {
+                    Ok(new) => {
+                        let id = letter.id;
+                        if new && letter.from != s.me {
+                            if now.saturating_sub(letter.time) < FRESH {
+                                chat.add(Kind::Private, &name, &letter.text);
+                            } else {
+                                self.late += 1;
+                                self.late_at = Instant::now();
+                            }
+                        }
+                        if let Some(l) = self.line() {
+                            l.got(vec![id]);
+                        }
+                    }
+                    // (Not said to be here: it comes again.)
+                    Err(e) => event(format_args!("ERROR chats: {e}")),
+                }
+            }
+            Event::Fate { id, fate } => {
+                let Some(s) = &mut self.store else {
+                    return;
+                };
+                let with = s.fate(&id, &fate);
+                match fate {
+                    // The database lost it, or is another one.
+                    Fate::Again => {
+                        let all = s.chats.iter().map(|c| c.with);
+                        let l = all.filter_map(|w| s.letter(&w, &id)).next();
+                        if let (Some(letter), Some(l)) = (l, self.line()) {
+                            l.send(letter);
+                        }
+                    }
+                    Fate::No(why) => {
+                        let name = with.and_then(|w| s.chat(&w)).map(|c| c.name.clone());
+                        let to = name.map_or(String::new(), |n| {
+                            format!("Your message to {n} wasn't sent: ")
+                        });
+                        chat.add(Kind::Notice, "", &format!("{to}{why}"));
+                    }
+                    _ => {}
+                }
+            }
+            Event::Is { asked, id, name } => {
+                let (now, later) = std::mem::take(&mut self.asked)
+                    .into_iter()
+                    .partition(|a: &(String, Ask)| a.0.eq_ignore_ascii_case(&asked));
+                self.asked = later;
+                let now: Vec<(String, Ask)> = now;
+                for (_, a) in now {
+                    match a {
+                        Ask::Message(t) => {
+                            let t = match self.tell_him(id, &name, &t) {
+                                Ok(()) => format!("Message to {name} sent."),
+                                Err(e) => e,
+                            };
+                            chat.add(Kind::Notice, "", &t);
+                        }
+                        Ask::Tell(t) => {
+                            if let Err(e) = self.tell_him(id, &name, &t) {
+                                chat.add(Kind::Notice, "", &e);
+                            }
+                        }
+                        Ask::Open => self.open(id, &name),
+                    }
+                }
+            }
+            Event::NoPilot(n) => {
+                self.asked.retain(|a| !a.0.eq_ignore_ascii_case(&n));
+                let t = format!("There is no pilot called {n}.");
+                if self.window.view == window::View::New {
+                    self.window.note = Some(t);
+                } else {
+                    chat.add(Kind::Notice, "", &t);
+                }
+            }
+            Event::Read { with, until } => {
+                if let Some(s) = &mut self.store {
+                    s.read_until(&with, until);
+                }
+            }
+            Event::Channels(all) => {
+                for (name, n) in all {
+                    if let Some(c) = self.channels.iter_mut().find(|c| c.name == name) {
+                        c.people = n;
+                    }
+                }
+            }
+            Event::Heard {
+                channel,
+                from,
+                text,
+            } => {
+                let at = self.channels.iter().position(|c| c.name == channel);
+                let ignored = (self.store.iter()).any(|s| {
+                    let mut all = s.ignored.iter();
+                    all.any(|i| i.1.eq_ignore_ascii_case(&from))
+                });
+                if let Some(i) = at.filter(|_| !ignored) {
+                    // As the original shows it: the channel's number first.
+                    chat.add(Kind::Channel, "", &format!("{}:{from}> {text}", i + 1));
+                    self.hear(i, &from, &text, true);
+                }
+            }
+            Event::Say(all) => {
+                for t in all {
+                    chat.add(Kind::Arena, "", &t);
+                }
+            }
+            Event::Places(all) => self.places.extend(all),
+        }
+    }
+
+    fn hear(&mut self, i: usize, from: &str, text: &str, new: bool) {
+        let c = &mut self.channels[i];
+        c.said.push(Heard {
+            time: unix(),
+            from: from.to_owned(),
+            text: text.to_owned(),
+        });
+        if c.said.len() > CHANNEL_LINES {
+            c.said.remove(0);
+        }
+        c.new += usize::from(new);
+    }
+
+    pub fn open(&mut self, id: Id, name: &str) {
+        if let Some(s) = &mut self.store {
+            s.begin(id, name);
+        }
+        self.window.go(window::View::With(id));
+    }
+
+    /// To a pilot we know. It is kept, and leaves when the line stands.
+    pub fn tell_him(&mut self, to: Id, name: &str, text: &str) -> Result<(), String> {
+        let text = plain(text);
+        let s = self.store.as_mut().ok_or(NO_LINE)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        if to == s.me {
+            return Err("That is you.".into());
+        }
+        let l = Letter {
+            id: random_id(),
+            from: s.me,
+            to,
+            time: unix(),
+            text,
+        };
+        s.keep(&l, name, unix())?;
+        if let Some(line) = self.line() {
+            line.send(l);
+        }
+        Ok(())
+    }
+
+    fn ask(&mut self, name: &str, what: Ask) -> Result<(), String> {
+        if self.asked.len() >= ASKED {
+            return Err(NO_LINE.into());
+        }
+        let name = name.trim().to_owned();
+        let Some(l) = self.line() else {
+            return Err(NO_LINE.into());
+        };
+        l.who(&name);
+        self.asked.push((name, what));
+        Ok(())
+    }
+
+    /// To the pilot of that name.
+    pub fn tell(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let s = self.store.as_ref().ok_or(NO_LINE)?;
+        let known = s.chats.iter().find(|c| c.name.eq_ignore_ascii_case(name));
+        match known.map(|c| (c.with, c.name.clone())) {
+            Some((id, name)) => self.tell_him(id, &name, text),
+            None => self.ask(name, Ask::Tell(text.to_owned())),
+        }
+    }
+
+    pub fn begin(&mut self, name: &str) -> Result<(), String> {
+        self.ask(name, Ask::Open)
+    }
+
+    /// `;text` goes to the first channel, `;2;text` to the second.
+    pub fn speak(&mut self, typed: &str) -> Result<(), String> {
+        let (n, text) = match typed.split_once(';') {
+            Some((n, t)) if !n.is_empty() && n.len() < 3 => match n.parse::<usize>() {
+                Ok(n) => (n, t),
+                Err(_) => (1, typed),
+            },
+            _ => (1, typed),
+        };
+        let name = n.checked_sub(1).and_then(|n| self.channels.get(n));
+        let name = name.map(|c| c.name.clone()).ok_or_else(|| {
+            if self.channels.is_empty() {
+                "You are in no channel. Type ?chat=NAME to join one.".to_owned()
+            } else {
+                format!("You have no channel {n}.")
+            }
+        })?;
+        self.speak_in(&name, text)
+    }
+
+    pub fn speak_in(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let text = plain(text);
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.line().ok_or(NO_LINE)?.speak(name, &text);
+        if let Some(i) = self.channels.iter().position(|c| c.name == name) {
+            self.hear(i, "", &text, false);
+        }
+        Ok(())
+    }
+
+    /// `?chat=a,b`: these and no others.
+    fn set_channels(&mut self, names: Vec<String>) {
+        let mut old = std::mem::take(&mut self.channels);
+        for n in names.iter().filter_map(|n| channel_name(n)) {
+            if self.channels.len() >= MOST_CHANNELS || self.channels.iter().any(|c| c.name == n) {
+                continue;
+            }
+            let was = old.iter().position(|c| c.name == n);
+            self.channels.push(match was {
+                Some(i) => old.remove(i),
+                None => Channel {
+                    name: n,
+                    people: 0,
+                    said: Vec::new(),
+                    new: 0,
+                },
+            });
+        }
+    }
+
+    pub fn join(&mut self, names: Vec<String>) {
+        self.set_channels(names);
+        self.save_channels();
+        let all = self.channels.iter().map(|c| c.name.clone()).collect();
+        if let Some(l) = self.line() {
+            l.channels(all);
+        }
+    }
+
+    /// A pilot of this name is ignored, or no longer. `None`: we don't know
+    /// him, or play without a pilot.
+    pub fn ignore(&mut self, name: &str) -> Option<bool> {
+        let s = self.store.as_mut()?;
+        let known = (s.ignored.iter())
+            .find(|i| i.1.eq_ignore_ascii_case(name))
+            .cloned();
+        let chat = s.chats.iter().find(|c| c.name.eq_ignore_ascii_case(name));
+        let (id, name) = known.or(chat.map(|c| (c.with, c.name.clone())))?;
+        Some(s.ignore(id, &name))
+    }
+
+    pub fn new_lines(&self) -> usize {
+        self.store.as_ref().map_or(0, Store::new_lines)
+            + self.channels.iter().map(|c| c.new).sum::<usize>()
+    }
+
+    /// Commands that are ours; `Some`: what to say to them, if anything.
+    pub fn command(&mut self, line: &str) -> Option<Vec<String>> {
+        let word = crate::commands::word(line);
+        let arg = crate::commands::arg(line).unwrap_or_default().trim();
+        if !matches!(
+            &word[..],
+            "?find" | "?usage" | "?chat" | "?message" | "?messages"
+        ) {
+            return None;
+        }
+        if self.store.is_none() {
+            return Some(vec![format!(
+                "{word} is for pilots in online zones. In the hangar open Zones, \"Directories...\", \"Your pilot\"."
+            )]);
+        }
+        let mut say = Vec::new();
+        match &word[..] {
+            "?messages" => {
+                let n = self.store.as_ref().map_or(0, Store::new_lines);
+                self.window.go(window::View::List);
+                say.push(match n {
+                    0 => "You have no new messages.".into(),
+                    1 => "You have 1 new message.".into(),
+                    n => format!("You have {n} new messages."),
+                });
+            }
+            "?message" => match arg.split_once(':') {
+                Some((name, text)) if !name.trim().is_empty() && !text.trim().is_empty() => {
+                    // (Asked for by name each time: names may be mistyped.)
+                    let done = self.ask(name, Ask::Message(text.to_owned()));
+                    say.extend(done.err());
+                }
+                _ => say.push("Type ?message NAME:text.".into()),
+            },
+            "?chat" if !arg.is_empty() => {
+                let names: Vec<String> = arg.split(',').map(str::to_owned).collect();
+                self.join(names);
+                let all: Vec<_> = self.channels.iter().map(|c| &c.name[..]).collect();
+                say.push(if all.is_empty() {
+                    "You are in no channel now.".into()
+                } else {
+                    format!("Your channels: {}", all.join(","))
+                });
+            }
+            "?chat" if self.channels.is_empty() => {
+                say.push("You are in no channel. Type ?chat=NAME,NAME to join some.".into());
+            }
+            _ => match (self.line(), &word[..]) {
+                (None, _) => say.push(NO_LINE.into()),
+                (Some(l), "?chat") => l.members(),
+                (Some(l), "?find") if !arg.is_empty() => l.find(arg),
+                (_, "?find") => say.push("Type ?find NAME.".into()),
+                (Some(l), _) => l.usage(arg),
+            },
+        }
+        Some(say)
+    }
+
+    /// The game ends.
+    pub fn close(&mut self) {
+        self.hang_up();
+    }
+}
+
+/// Longest line typed in the window.
+pub const LONGEST: usize = MOST_TEXT;
+
+#[cfg(test)]
+mod tests {
+    use super::window::{Hit, View};
+    use super::*;
+    use macroquad::prelude::Rect;
+
+    struct Seat {
+        chats: Chats,
+        chat: Chat,
+        flown: Flown,
+    }
+
+    impl Seat {
+        fn new(base: &std::path::Path, at: &str, book: Id, name: &str) -> Seat {
+            let folder = base.join(name);
+            let mut t = pilots::talk(&[at.to_owned()], &book).unwrap();
+            let who = (name, "seven red tigers", "");
+            let a = accounts::pilot::make(&folder, &mut t, who, "PC", None).unwrap();
+            Seat {
+                chats: Chats::default(),
+                chat: Chat::default(),
+                flown: Flown {
+                    folder,
+                    directories: vec![at.to_owned()],
+                    who: (book, a.id),
+                    zone: Some([7; 32]),
+                },
+            }
+        }
+
+        fn frame(&mut self) {
+            self.chats.frame(Some(self.flown.clone()), &mut self.chat);
+        }
+
+        fn heard(&self, text: &str) -> bool {
+            self.chat.messages.iter().any(|m| m.text.contains(text))
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            let f = Rect::new(500.0, 133.0, 424.0, 500.0);
+            let cells = self.chats.cells(f, unix(), false);
+            cells.iter().any(|c| c.text.contains(text))
+        }
+    }
+
+    fn until(all: &mut [&mut Seat], mut f: impl FnMut(&mut [&mut Seat]) -> bool) {
+        for _ in 0..4000 {
+            for s in all.iter_mut() {
+                s.frame();
+            }
+            if f(all) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("that never came");
+    }
+
+    #[test]
+    fn two_pilots_chat_across_zones() {
+        let base = std::env::temp_dir().join(format!("sse-chatting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let set = directory::Settings {
+            port: 47420,
+            pilots: directory::Pilots::Here,
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        let link = net::quic::connect_to(
+            net::quic::Target::read(&at, 1).unwrap(),
+            None,
+            net::quic::Reach::Anywhere,
+        );
+        let t = accounts::pilot::Talk::begin(Box::new(link.unwrap()), None).unwrap();
+        let accounts::pilot::Found::Here(t) = t else {
+            panic!()
+        };
+        let book = t.book;
+        let (mut a, mut b) = (
+            Seat::new(&base, &at, book, "Dave"),
+            Seat::new(&base, &at, book, "Zed"),
+        );
+        until(&mut [&mut a, &mut b], |s| s.iter().all(|s| s.chats.is_up()));
+        // By name, as `:zed:hello` does; it shows in his zone's chat too.
+        a.chats.tell("zed", "hello").unwrap();
+        until(&mut [&mut a, &mut b], |s| s[1].heard("hello"));
+        assert_eq!(b.chats.new_lines(), 1);
+        b.chats.window.go(View::List);
+        assert!(b.shows("Dave") && b.shows("1 new"));
+        b.chats.press(Hit::Go(View::With(a.flown.who.1)));
+        b.frame();
+        assert!(b.shows("hello") && b.shows("Dave>") && b.chats.new_lines() == 0);
+        // Zed goes offline; Dave writes on. It waits.
+        b.chats.close();
+        let him = b.flown.who.1;
+        a.chats.press(Hit::Go(View::With(him)));
+        until(&mut [&mut a], |s| s[0].shows("offline"));
+        a.chats.tell_him(him, "Zed", "are you there?").unwrap();
+        until(&mut [&mut a], |s| s[0].shows("(waits for him)"));
+        let mut b2 = Seat {
+            chats: Chats::default(),
+            chat: Chat::default(),
+            flown: b.flown.clone(),
+        };
+        until(&mut [&mut a, &mut b2], |s| {
+            s[1].chats.new_lines() == 1 && !s[0].shows("(waits")
+        });
+        b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
+        assert!(b2.shows("hello") && b2.shows("are you there?"));
+        // Somebody nobody knows; a channel; commands.
+        a.chats.command("?message Nobody:hi").unwrap();
+        until(&mut [&mut a], |s| s[0].heard("no pilot called Nobody"));
+        a.chats.command("?chat=Mates,aces").unwrap();
+        b2.chats.command("?chat=mates").unwrap();
+        a.chats.press(Hit::Go(View::Channel("mates".into())));
+        until(&mut [&mut a, &mut b2], |s| s[0].shows("2 here"));
+        a.chats.speak("1;hi mates").unwrap();
+        until(&mut [&mut a, &mut b2], |s| s[1].heard("1:Dave> hi mates"));
+        assert!(a.chats.speak("3;x").is_err());
+        a.chats.command("?find zed").unwrap();
+        until(&mut [&mut a, &mut b2], |s| s[0].heard("Zed is online"));
+        // Ignored, then deleted; both last.
+        b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
+        b2.chats.press(Hit::Ignore);
+        a.chats.tell("Zed", "pest").unwrap();
+        a.chats.tell("Zed", "pest again").unwrap();
+        for _ in 0..100 {
+            a.frame();
+            b2.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!b2.shows("pest") && !b2.heard("pest"));
+        b2.chats.press(Hit::Delete);
+        b2.chats.press(Hit::Sure);
+        assert!(b2.chats.store.as_ref().unwrap().chats.is_empty());
+        // The database is gone for a while: what is written then leaves later.
+        drop(d);
+        until(&mut [&mut a], |s| !s[0].chats.is_up());
+        a.chats.press(Hit::Go(View::With(him)));
+        a.chats.tell_him(him, "Zed", "later").unwrap();
+        assert!(a.shows("(not sent yet)"));
+        b2.chats.ignore("Dave");
+        let _d = directory::start(&base.join("dir"), &set).unwrap();
+        a.chats.again = Instant::now();
+        b2.chats.again = Instant::now();
+        until(&mut [&mut a, &mut b2], |s| s[1].heard("later"));
+        a.chats.close();
+        b2.chats.close();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_button_and_the_window_fit() {
+        // The owner's screenshot: 1541 wide, from 133 to 688.
+        let f = Chats::area(1541.0, 688.0);
+        assert_eq!((f.x, f.y, f.w, f.y + f.h), (1113.0, 133.0, 424.0, 688.0));
+    }
+}

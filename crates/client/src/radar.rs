@@ -146,6 +146,11 @@ impl Radar {
         self.small.as_ref().map_or(0.0, |s| s.1 as f32)
     }
 
+    /// Where what is above the small radar ends (its clock begins).
+    pub fn top(&self) -> f32 {
+        crate::view::ui_h() - CORNER_INSET - MENU_BAR_SPACE - self.small_box() - 20.0
+    }
+
     /// Rebuild the pictures when the window size or the radar settings
     /// change. `size_pct` scales the small radar's box, `zoom_pct` how
     /// close it shows the map (Settings > HUD; 100 = the original).

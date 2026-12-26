@@ -3,7 +3,7 @@
 
 use crate::pilot::{Account, Talk};
 use crate::say::{prove_computer, Say, Tell};
-use crate::talk::{open, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, Up};
+use crate::talk::{open, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, Up, MOST_ASKED};
 use net::cert::Fingerprint;
 use net::link::{Link, LinkEvent};
 use net::player::{Id, Key};
@@ -151,6 +151,11 @@ impl Line {
         });
     }
 
+    /// Who is in our channels? ([`Event::Say`])
+    pub fn members(&mut self) {
+        self.say(&Up::Members);
+    }
+
     pub fn find(&mut self, name: &str) {
         self.say(&Up::Find(name.to_owned()));
     }
@@ -170,6 +175,14 @@ impl Line {
     /// These are kept here now.
     pub fn got(&mut self, all: Vec<LetterId>) {
         self.say(&Up::Got(all));
+    }
+
+    /// What became of these, and to whom they were? [`Fate::Again`]: the
+    /// database doesn't know. (It may be another one than before.)
+    pub fn fates(&mut self, all: &[(LetterId, Id)]) {
+        for some in all.chunks(MOST_ASKED) {
+            self.say(&Up::Fates(some.to_vec()));
+        }
     }
 
     /// Its fate is told ([`Event::Fate`]).
@@ -302,7 +315,9 @@ impl Line {
                     self.out.remove(i);
                 }
                 let fate = match fate {
-                    Fate::Again => Fate::No("It couldn't be sent. Try again.".into()),
+                    Fate::Again if at.is_some() => {
+                        Fate::No("It couldn't be sent. Try again.".into())
+                    }
                     f => f,
                 };
                 self.events.push(Event::Fate { id, fate });

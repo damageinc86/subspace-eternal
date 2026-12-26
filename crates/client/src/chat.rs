@@ -195,7 +195,12 @@ impl Chat {
         if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && !self.is_me(sender) {
             return;
         }
-        crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
+        // (What people write to each other alone is nobody's business.)
+        if self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel) {
+            crate::freeze_log::event(format_args!("chat {kind:?}"));
+        } else {
+            crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
+        }
         if let Some(f) = &mut self.log {
             use std::io::Write;
             let _ = writeln!(f, "{}", log_line(sender, text));
@@ -283,7 +288,10 @@ impl Chat {
             return;
         }
         self.add(kind, me, text.trim_start());
-        if matches!(kind, Kind::Public | Kind::Team | Kind::Private) {
+        if matches!(
+            kind,
+            Kind::Public | Kind::Team | Kind::Private | Kind::Channel
+        ) {
             self.sent.push(Sent {
                 kind,
                 to,

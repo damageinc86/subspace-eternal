@@ -21,7 +21,9 @@ const DAY: u64 = 24 * 3600;
 /// Zones remembered in which a pilot was, by his own word.
 const ZONES: usize = 50;
 /// Times in zones kept apart, to count what overlaps once.
-const SPANS: usize = 4000;
+const SPANS: usize = 1900;
+/// Letters of one writer it remembers to have arrived.
+const ARRIVED: usize = 1000;
 /// People kept in memory.
 const IN_MEMORY: usize = 3000;
 /// A zone holds no more.
@@ -60,6 +62,8 @@ struct Person {
     spans: Vec<(u64, u64)>,
     /// Told by zones he didn't name (yet).
     maybe: Vec<(Fingerprint, u64, u64)>,
+    /// Letters of his that arrived.
+    arrived: Vec<LetterId>,
     changed: bool,
 }
 
@@ -73,7 +77,8 @@ impl Person {
         let w = w.u64(self.seen).text(&self.place);
         let w = w.list(&self.zones, |w, z| w.raw(z)).u64(self.folded);
         let w = w.list(&self.spans, |w, s| w.u64(s.0).u64(s.1));
-        (w.list(&self.maybe, |w, m| w.raw(&m.0).u64(m.1).u64(m.2))).0
+        let w = w.list(&self.maybe, |w, m| w.raw(&m.0).u64(m.1).u64(m.2));
+        w.list(&self.arrived, |w, l| w.raw(l)).0
     }
 
     fn read(b: &[u8]) -> Option<Person> {
@@ -104,6 +109,7 @@ impl Person {
             folded: r.u64()?,
             spans: r.list(|r| Some((r.u64()?, r.u64()?)))?,
             maybe: r.list(|r| Some((r.take()?, r.u64()?, r.u64()?)))?,
+            arrived: r.list(|r| r.take())?,
             changed: false,
         })
     }
@@ -737,11 +743,36 @@ impl Board {
                     self.save(&me)?;
                 }
                 for (writer, id) in from.into_iter().filter(|f| f.0 != me) {
+                    let w = self.person(&writer)?;
+                    if w.arrived.contains(&id) {
+                        continue;
+                    }
+                    w.arrived.push(id);
+                    if w.arrived.len() > ARRIVED {
+                        w.arrived.remove(0);
+                    }
+                    self.save(&writer)?;
                     let d = Down::Fate {
                         id,
                         fate: Fate::Arrived,
                     };
                     self.send_all(&writer, None, &d);
+                }
+            }
+            Up::Fates(all) => {
+                if self.over(me, 5, 20, now) {
+                    return Ok(());
+                }
+                for (id, to) in all {
+                    let fate = if self.person(&me)?.arrived.contains(&id) {
+                        Fate::Arrived
+                    } else if (self.person(&to)?.waiting.iter()).any(|w| w.id == id && w.from == me)
+                    {
+                        Fate::Waits
+                    } else {
+                        Fate::Again
+                    };
+                    self.out.push((l, Down::Fate { id, fate }));
                 }
             }
             Up::Read { with, until } => {
@@ -766,6 +797,41 @@ impl Board {
                 }
                 let d = self.his_channels(l);
                 self.out.push((l, d));
+            }
+            Up::Members => {
+                if self.over(me, 4, 20, now) {
+                    say(self, SLOWLY.into());
+                    return Ok(());
+                }
+                let Some(Line::Game(g)) = self.lines.get(&l) else {
+                    return Ok(());
+                };
+                let mut out = Vec::new();
+                for c in &g.channels {
+                    let all = self.channels.get(c).into_iter().flatten();
+                    let names: BTreeSet<&str> = all
+                        .filter_map(|l| match self.lines.get(l) {
+                            Some(Line::Game(g)) => Some(&g.name[..]),
+                            _ => None,
+                        })
+                        .collect();
+                    // (As the original's billing server told it.)
+                    let mut t = format!("{c}: ");
+                    for n in names {
+                        if t.len() + n.len() + 1 > 240 {
+                            out.push(std::mem::replace(&mut t, format!("{c}: ")));
+                        }
+                        if !t.ends_with(' ') {
+                            t.push(',');
+                        }
+                        t += n;
+                    }
+                    out.push(t);
+                    if out.len() > 40 {
+                        break;
+                    }
+                }
+                self.out.push((l, Down::Say(out)));
             }
             Up::Speak { channel, text } => {
                 if self.over(me, 3, 15, now) {

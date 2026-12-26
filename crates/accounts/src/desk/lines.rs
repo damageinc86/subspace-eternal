@@ -156,6 +156,13 @@ fn a_letter_arrives_or_waits_until_it_does() {
     zed.close();
     let mut zed = line(&w, &b);
     silent(&mut zed, |e| matches!(e, Event::Letter { .. }));
+    // It isn't lost with the database's files: what a database doesn't
+    // know is sent again.
+    da.close();
+    let mut da = line(&w, &a);
+    da.fates(&[([3; 16], b.id), ([2; 16], b.id), ([9; 16], b.id)]);
+    let all = [fate(&mut da), fate(&mut da), fate(&mut da)];
+    assert_eq!(all, [Fate::Arrived, Fate::Arrived, Fate::Again]);
     // Nothing of it can be read in the database's files.
     let text = b"are you there?";
     for f in std::fs::read_dir(w.pc("db").join("talk")).unwrap() {
@@ -226,6 +233,8 @@ fn channels() {
     for x in &mut l {
         silent(x, |e| heard(e).is_some());
     }
+    l[1].members();
+    assert_eq!(said(&mut l[1]), ["snipers: Dave,Zed"]);
     l[1].close();
     let one = |e: &Event| matches!(e, Event::Channels(c) if c[0].1 == 1).then_some(());
     wait(&mut l[0], one);
