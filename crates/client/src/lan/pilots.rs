@@ -163,8 +163,8 @@ fn talk_by(directory: &str, wanted: Option<&Id>) -> Result<Talk, String> {
 
 /// Whichever of the player's directories leads to this book.
 pub fn talk(directories: &[String], book: &Id) -> Result<Talk, String> {
-    let mut why = "None of your directories has the database your pilot is in. Add the directory \
-                   again under Zones, Online Zones."
+    let mut why = "None of your directories has that pilot database. Ask for the address of the \
+                   zone's directory, and add it under Zones, \"Directories...\"."
         .to_owned();
     for d in directories {
         match talk_by(d, Some(book)) {
@@ -353,6 +353,16 @@ impl Window {
         f.map_or(String::new(), |f| f.1.text.clone())
     }
 
+    /// Whether that line is on the page: no email address for a database
+    /// that sends no emails.
+    fn has(&self, f: Field) -> bool {
+        let without = match self.view {
+            View::Make(b) => self.dbs.iter().any(|d| d.book == b && !d.mail),
+            _ => false,
+        };
+        self.fields.iter().any(|x| x.0 == f) && !(f == Field::Email && without)
+    }
+
     fn set(&mut self, f: Field, t: &str) {
         if let Some(x) = self.fields.iter_mut().find(|x| x.0 == f) {
             x.1.text = t.to_owned();
@@ -428,7 +438,7 @@ impl Window {
     fn act(&mut self, off: bool) {
         use Field::*;
         let v = self.view;
-        let has = |f: Field| self.fields.iter().any(|x| x.0 == f);
+        let has = |f: Field| self.has(f);
         if has(New) && self.value(New) != self.value(Again) {
             self.wrong = Some("The two new passwords aren't the same.".into());
             return;
@@ -440,7 +450,13 @@ impl Window {
             }
         }
         let (dir, all) = (self.dir.clone(), self.directories.clone());
-        let get = |f| self.value(f);
+        let get = |f| {
+            if self.has(f) {
+                self.value(f)
+            } else {
+                String::new()
+            }
+        };
         let (name, password, new) = (get(Name).trim().to_owned(), get(Password), get(New));
         let (email, code, words, label) = (get(Email), get(Code), get(Words), get(Label));
         let new_words = self.words.clone();
@@ -611,7 +627,7 @@ impl Window {
         }
         if self.directories.is_empty() {
             out.push(Line::from(grey(
-                "First add a directory: Zones, Online Zones, \"Add a directory...\".",
+                "First add a directory: Zones, \"Directories...\", \"Add a directory...\".",
             )));
         } else if self.dbs.is_empty() && self.looking.is_some() {
             out.push(Line::from(grey("Asking your directories...")));
@@ -816,7 +832,7 @@ impl Window {
             }
             out.push(Line::default());
         }
-        for (f, _) in &self.fields {
+        for (f, _) in self.fields.iter().filter(|f| self.has(f.0)) {
             out.push(self.row(*f));
         }
         if self.made {
@@ -963,7 +979,8 @@ impl Pages for Window {
             if i.enter {
                 // To the next line; after the last it is done.
                 let at = self.fields.iter().position(|x| x.0 == f).unwrap_or(0);
-                match self.fields.get(at + 1) {
+                let next = self.fields.iter().skip(at + 1).find(|x| self.has(x.0));
+                match next {
                     Some(n) => self.typing = Some(n.0),
                     None => self.press(Hit::Do),
                 }

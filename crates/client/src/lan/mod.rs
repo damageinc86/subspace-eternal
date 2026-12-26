@@ -382,7 +382,7 @@ impl Lan {
     /// Developer options (screenshots, and two games on one computer):
     /// SSR_LAN_NAME=<name>, SSR_LAN_DEPLOY=<zone key>, SSR_LAN_JOIN=<address>,
     /// SSR_LAN_SPOT=x,y (start on that tile),
-    /// SSR_LAN=name|address|firewall|quit|note (a dialog).
+    /// SSR_LAN=name|address|firewall|quit|note|pilot (a dialog).
     pub fn dev_start(&mut self, ship: ShipKind) -> Option<Next> {
         let var = |k: &str| std::env::var(k).ok();
         if let Some(n) = var("SSR_LAN_NAME") {
@@ -391,6 +391,9 @@ impl Lan {
         }
         if let Some(key) = var("SSR_LAN_DEPLOY") {
             self.go(Then::Deploy(key));
+        }
+        if var("SSR_LAN").as_deref() == Some("pilot") {
+            self.open_pilots(pilots::View::All);
         }
         self.dialog = match var("SSR_LAN").as_deref() {
             Some("name") => Some(Dialog::name("Dave", Then::Nothing)),

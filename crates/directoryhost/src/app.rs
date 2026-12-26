@@ -606,7 +606,11 @@ impl App {
                 .end(button("[Type...]", Hit::Type(Field::Look))),
         );
         if self.shown.names.is_empty() {
-            out.push(Line::from(grey("  Nobody's name begins so.")));
+            out.push(Line::from(grey(if p.pilots == 0 {
+                "  Nobody has made a pilot yet."
+            } else {
+                "  Nobody's name begins so."
+            })));
         }
         let names = self.shown.names.iter();
         out.extend(names.map(|n| Line::from(text(format!("  {n}")))));

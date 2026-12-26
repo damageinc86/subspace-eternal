@@ -209,12 +209,10 @@ impl Roll {
                 name,
             }),
             Who::Not { name } => Err(format!(
-                "This computer isn't on {name}'s list of computers. In the hangar open Online Zones, \
-                 \"Your pilot\", and enter name and password again."
+                "This computer isn't on {name}'s list of computers. In the hangar open Zones, \"Directories...\", \"Your pilot\", and enter name and password again."
             )),
             Who::Guest if !self.guests.load(Relaxed) => Err(
-                "This zone is only for pilots with an account. In the hangar open Online \
-                 Zones, \"Your pilot\", to make one."
+                "This zone is only for pilots with an account. In the hangar open Zones, \"Directories...\", \"Your pilot\", to make one."
                     .into(),
             ),
             Who::Guest => {
