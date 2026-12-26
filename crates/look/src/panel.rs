@@ -354,22 +354,43 @@ pub fn draw<P: Pages>(app: &P, list: &mut List, fonts: &Fonts) {
     clear_background(BLACK);
     // The stars drift by slowly.
     stars::draw((get_time() as f32 * 12.0, 4096.0), size);
-    let f = frame(size);
-    tube_frame(f, Color::new(0.03, 0.06, 0.04, 0.88));
-    draw_text_ex(
-        app.title(),
-        f.x + EDGE,
-        f.y + 32.0,
-        TextParams {
-            font: Some(&fonts.heading),
-            font_size: 28,
-            color: Color::new(0.40, 0.93, 0.35, 1.0),
-            ..Default::default()
-        },
-    );
     let name = concat!("Subspace Eternal ", env!("CARGO_PKG_VERSION"));
-    let x = f.x + f.w - EDGE - BitmapFont::width(name);
-    (fonts.text).draw_faded(name, x, f.y + 18.0, TextColour::Green, 0.6);
+    draw_in_front(app, list, &fonts.text, Some(&fonts.heading), 0.88, name);
+}
+
+/// The same over whatever is drawn already: a window of the game.
+/// `corner`: a few words at the top right.
+pub fn draw_in_front<P: Pages>(
+    app: &P,
+    list: &mut List,
+    font: &BitmapFont,
+    heading: Option<&Font>,
+    opaque: f32,
+    corner: &str,
+) {
+    let size = (view::ui_w(), view::ui_h());
+    let f = frame(size);
+    tube_frame(f, Color::new(0.03, 0.06, 0.04, opaque));
+    match heading {
+        Some(h) => {
+            draw_text_ex(
+                app.title(),
+                f.x + EDGE,
+                f.y + 32.0,
+                TextParams {
+                    font: Some(h),
+                    font_size: 28,
+                    color: Color::new(0.40, 0.93, 0.35, 1.0),
+                    ..Default::default()
+                },
+            );
+        }
+        None => {
+            font.draw(app.title(), f.x + EDGE, f.y + 18.0, TextColour::Crimson);
+        }
+    }
+    let x = f.x + f.w - EDGE - BitmapFont::width(corner);
+    font.draw_faded(corner, x, f.y + 18.0, TextColour::Green, 0.6);
     draw_rectangle(
         f.x + 3.0,
         f.y + TOP - 10.0,
@@ -385,28 +406,44 @@ pub fn draw<P: Pages>(app: &P, list: &mut List, fonts: &Fonts) {
             draw_rectangle(d.rect.x - 4.0, d.rect.y - 2.0, d.rect.w + 8.0, ROW, CHOSEN);
         }
     }
-    put(&fonts.text, &all, asked.is_none());
+    put(font, &all, asked.is_none());
     let (n, shown) = (count(app, size), rows(size));
     let bottom = f.y + f.h - ROW - 8.0;
     if let Some(note) = app.note() {
         let room = f.w - 2.0 * EDGE - 160.0;
         let note = fit_text(note, room);
-        fonts
-            .text
-            .draw(note, f.x + EDGE, bottom, TextColour::Yellow);
+        font.draw(note, f.x + EDGE, bottom, TextColour::Yellow);
     }
     if n > shown {
         let more = format!("{}-{} of {n}", list.first + 1, (list.first + shown).min(n));
         let x = f.x + f.w - EDGE - BitmapFont::width(&more);
-        fonts
-            .text
-            .draw_faded(&more, x, bottom, TextColour::Green, 0.6);
+        font.draw_faded(&more, x, bottom, TextColour::Green, 0.6);
     }
     if let Some((r, all)) = asked {
         draw_rectangle(0.0, 0.0, size.0, size.1, Color::new(0.0, 0.0, 0.0, 0.5));
         tube_frame(r, Color::new(0.03, 0.06, 0.04, 0.98));
-        put(&fonts.text, &all, true);
+        put(font, &all, true);
     }
+}
+
+/// The mouse on it this frame: the wheel moves the page; what was pressed.
+pub fn mouse<P: Pages>(app: &P, list: &mut List) -> Option<P::Hit> {
+    let size = (view::ui_w(), view::ui_h());
+    let shown = rows(size);
+    let wheel = mouse_wheel().1;
+    let n = count(app, size);
+    let free = app.question().is_none();
+    if wheel != 0.0 && free {
+        list.wheel(if wheel < 0.0 { 3 } else { -3 }, n, shown);
+    }
+    for (key, by) in [(KeyCode::PageDown, 1), (KeyCode::PageUp, -1)] {
+        if is_key_pressed(key) && free {
+            list.wheel(by * shown as i32, n, shown);
+        }
+    }
+    is_mouse_button_pressed(MouseButton::Left)
+        .then(|| under(app, list, size, view::ui_mouse()))
+        .flatten()
 }
 
 const HEADING: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
@@ -454,18 +491,7 @@ pub async fn run<P: Pages>(app: &mut P) {
         let n = count(app, size);
         // At the end of the log, new lines keep it there.
         let at_end = list.first + shown >= n;
-        let free = app.question().is_none();
-        if wheel != 0.0 && free {
-            list.wheel(if wheel < 0.0 { 3 } else { -3 }, n, shown);
-        }
-        for (key, by) in [(KeyCode::PageDown, 1), (KeyCode::PageUp, -1)] {
-            if is_key_pressed(key) && free {
-                list.wheel(by * shown as i32, n, shown);
-            }
-        }
-        let press = is_mouse_button_pressed(MouseButton::Left)
-            .then(|| under(app, &mut list, size, view::ui_mouse()))
-            .flatten();
+        let press = mouse(app, &mut list);
         let gone = back.update(
             is_key_pressed(KeyCode::Backspace),
             is_key_down(KeyCode::Backspace),

@@ -1,0 +1,985 @@
+//! "Your pilot": the window for everything a player does with his accounts
+//! on the internet. What waits for a database or is slow on purpose runs on
+//! a thread of its own ([`Window::job`]).
+//!
+//! A password is only ever typed here. Nothing a zone sends can open this
+//! window or change a word in it.
+
+use accounts::book::{By, Deed, Hash, Open, WAIT};
+use accounts::lock::{make_password, make_words};
+use accounts::pilot::{self, unix, Account, Found, Talk};
+use accounts::say::Computer;
+use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
+use look::widgets::{List, TextField};
+use net::directory::PORT;
+use net::player::{Id, Key};
+use net::quic::{connect_to, Reach, Target};
+use server::pilots::day;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+
+type Line = panel::Line<Hit>;
+type Piece = panel::Piece<Hit>;
+type Input = panel::Input<Hit>;
+
+/// Which account: its book, and the pilot in it.
+type Which = (Id, Id);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// All accounts, and where one can be made.
+    All,
+    One(Which),
+    Make(Id),
+    Enter(Id),
+    /// The password is forgotten, and no computer of his is at hand.
+    Forgot(Id),
+    /// The code that came by email.
+    Code(Id),
+    ByWords(Id),
+    /// The password is forgotten, on one of his computers.
+    Here(Which),
+    Change(Which),
+    Email(Which),
+    Words(Which),
+    Remove(Which, Id),
+    Stop(Which, Hash),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Password,
+    New,
+    Again,
+    Email,
+    Code,
+    Words,
+    Label,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Go(View),
+    Type(Field),
+    /// Do what this page is for.
+    Do,
+    MakePassword,
+    EmailOff,
+    Look,
+    Close,
+    Ok,
+}
+
+/// A pilot database, and the directory it is found by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Db {
+    pub book: Id,
+    pub directory: String,
+    pub mail: bool,
+}
+
+/// What a job brings back.
+enum Done {
+    /// To say, and where to go then.
+    Said(String, View),
+    Computers(Which, Vec<Computer>),
+}
+
+pub struct Window {
+    dir: PathBuf,
+    /// Addresses of the directories the player knows.
+    directories: Vec<String>,
+    accounts: Vec<Account>,
+    dbs: Vec<Db>,
+    view: View,
+    fields: Vec<(Field, TextField)>,
+    typing: Option<Field>,
+    job: Option<JoinHandle<Result<Done, String>>>,
+    /// Asks the directories; nothing waits for it.
+    looking: Option<JoinHandle<(Vec<Db>, Option<String>)>>,
+    computers: Option<(Which, Vec<Computer>)>,
+    note: Option<String>,
+    wrong: Option<String>,
+    /// Twelve new words, shown once.
+    words: String,
+    /// A password we made up: it must be seen.
+    made: bool,
+    name: String,
+    list: List,
+    done: bool,
+}
+
+/// (Passwords are in it.)
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Window({:?})", self.view)
+    }
+}
+
+fn which(a: &Account) -> Which {
+    (a.book, a.id)
+}
+
+/// A computer's name in its owner's list.
+fn own_label() -> String {
+    let n = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"));
+    let n = net::directory::plain(&n.unwrap_or_default(), accounts::say::MAX_LABEL);
+    if n.is_empty() {
+        "My computer".into()
+    } else {
+        n
+    }
+}
+
+/// Commands of the original that open this window. Whatever stands behind
+/// them is thrown away: a password has no place in the chat line.
+pub fn is_command(line: &str) -> bool {
+    let w = crate::commands::word(line);
+    ["?password", "?login", "?changepassword"].contains(&&w[..])
+}
+
+/// The database a directory names, connected.
+fn talk_by(directory: &str, wanted: Option<&Id>) -> Result<Talk, String> {
+    let to = Target::read(directory, PORT)?;
+    // A stranger's word must not lead us into our own home.
+    let reach = if super::is_home(&to) {
+        Reach::Anywhere
+    } else {
+        Reach::Outside
+    };
+    let link = connect_to(to, None, Reach::Anywhere)?;
+    match Talk::begin(Box::new(link), wanted)? {
+        Found::Here(t) => Ok(t),
+        Found::Elsewhere(a) => {
+            let link = connect_to(Target::read(&a, PORT)?, None, reach)?;
+            match Talk::begin(Box::new(link), wanted)? {
+                Found::Here(t) => Ok(t),
+                Found::Elsewhere(_) => Err("That directory leads nowhere.".into()),
+            }
+        }
+    }
+}
+
+/// Whichever of the player's directories leads to this book.
+pub fn talk(directories: &[String], book: &Id) -> Result<Talk, String> {
+    let mut why = "None of your directories has the database your pilot is in. Add the directory \
+                   again under Zones, Online Zones."
+        .to_owned();
+    for d in directories {
+        match talk_by(d, Some(book)) {
+            Ok(t) => return Ok(t),
+            Err(e) if e.contains("Another pilot database") => {}
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+/// Every directory is asked at the same time.
+fn look_up(directories: &[String]) -> (Vec<Db>, Option<String>) {
+    let all: Vec<_> = directories
+        .iter()
+        .map(|d| {
+            let d = d.clone();
+            std::thread::spawn(move || {
+                let r = talk_by(&d, None);
+                r.map(|t| Db {
+                    book: t.book,
+                    mail: t.mail,
+                    directory: d,
+                })
+            })
+        })
+        .collect();
+    let (mut found, mut wrong) = (Vec::<Db>::new(), None);
+    for t in all {
+        match t.join() {
+            Ok(Ok(db)) if !found.iter().any(|f| f.book == db.book) => found.push(db),
+            Ok(Err(e)) => wrong = Some(e),
+            _ => {}
+        }
+    }
+    (found, wrong)
+}
+
+/// News about the accounts on this computer: of each the requests that
+/// wait. For a thread in the background.
+pub fn news(dir: &Path, directories: &[String]) -> Vec<(Which, String, Open)> {
+    let mut out = Vec::new();
+    for mut a in Account::all(dir) {
+        if let Ok(mut t) = talk(directories, &a.book) {
+            let _ = a.refresh(&mut t);
+        }
+        let own = a.key.id();
+        let name = a.name.clone();
+        // (Not those of this very computer: he asked himself.)
+        let others = a.open_requests(unix()).into_iter().filter(|o| {
+            !matches!(&o.deed, Deed::Ask { device, .. } if *device == own)
+                && !matches!(o.deed, Deed::Words(_))
+        });
+        out.extend(others.map(|o| (which(&a), name.clone(), o)));
+    }
+    out
+}
+
+/// The account to enter a zone with that uses this book.
+pub fn account(dir: &Path, book: &Id) -> Option<Account> {
+    let mut all: Vec<Account> = Account::all(dir)
+        .into_iter()
+        .filter(|a| a.book == *book && a.is_in(unix()))
+        .collect();
+    let last = std::fs::read_to_string(dir.join("pilots").join("last.txt"));
+    let last = last.unwrap_or_default();
+    let i = all.iter().position(|a| last.trim() == hex(&a.id));
+    (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Window {
+    /// `name`: the player's so far. `view`: what he wants, if we know.
+    pub fn new(dir: &Path, directories: Vec<String>, name: &str, view: View) -> Window {
+        let mut w = Window {
+            dir: dir.to_owned(),
+            directories,
+            accounts: Account::all(dir),
+            dbs: Vec::new(),
+            view: View::All,
+            fields: Vec::new(),
+            typing: None,
+            job: None,
+            looking: None,
+            computers: None,
+            note: None,
+            wrong: None,
+            words: String::new(),
+            made: false,
+            name: server::name::clean(name.trim_start_matches('^')),
+            list: List::default(),
+            done: false,
+        };
+        w.go(view);
+        w.press(Hit::Look);
+        w
+    }
+
+    fn job(&mut self, f: impl FnOnce() -> Result<Done, String> + Send + 'static) {
+        if self.job.is_none() {
+            (self.note, self.typing) = (None, None);
+            self.job = Some(std::thread::spawn(f));
+        }
+    }
+
+    fn get(&self, w: Which) -> Option<&Account> {
+        self.accounts.iter().find(|a| which(a) == w)
+    }
+
+    fn go(&mut self, v: View) {
+        self.view = v;
+        self.list.first = 0;
+        self.wrong = None;
+        self.made = false;
+        self.words.clear();
+        self.accounts = Account::all(&self.dir);
+        use Field::*;
+        let fields: &[Field] = match v {
+            View::All | View::One(_) => &[],
+            View::Make(_) => &[Name, New, Again, Email, Label],
+            View::Enter(_) => &[Name, Password, Label],
+            View::Forgot(_) => &[Name, Email],
+            View::Code(_) => &[Name, Code, New, Again, Label],
+            View::ByWords(_) => &[Name, Words, New, Again, Label],
+            View::Here(_) => &[New, Again],
+            View::Change(_) => &[Password, New, Again],
+            View::Email(_) => &[Password, Email],
+            View::Words(_) | View::Remove(..) | View::Stop(..) => &[Password],
+        };
+        let name = match (self.value(Name), v) {
+            // (From one page to the next about the same pilot.)
+            (n, View::Code(_) | View::Forgot(_) | View::ByWords(_)) if !n.is_empty() => n,
+            _ => self.name.clone(),
+        };
+        self.fields = (fields.iter())
+            .map(|f| {
+                let t = match f {
+                    Name => TextField::new(&name, accounts::book::LONGEST_NAME),
+                    Label => TextField::new(&own_label(), accounts::say::MAX_LABEL),
+                    Words => TextField::new("", 140),
+                    Code => TextField::new("", 12),
+                    Email => TextField::new("", accounts::say::MAX_EMAIL),
+                    Password | New | Again => TextField::new("", accounts::lock::LONGEST),
+                };
+                (*f, t)
+            })
+            .collect();
+        self.typing = fields
+            .iter()
+            .copied()
+            .find(|f| self.value(*f).is_empty())
+            .or(fields.first().copied());
+        if let View::Words(_) = v {
+            match make_words() {
+                Ok(w) => self.words = w.to_string(),
+                Err(e) => self.wrong = Some(e),
+            }
+        }
+        if let View::One(w) = v {
+            self.look_at(w);
+        }
+    }
+
+    /// His computers, and what is new.
+    fn look_at(&mut self, w: Which) {
+        self.computers = None;
+        let (dir, all) = (self.dir.clone(), self.directories.clone());
+        self.job(move || {
+            let mut a = open(&dir, w)?;
+            let mut t = talk(&all, &w.0)?;
+            a.refresh(&mut t)?;
+            let list = if a.is_in(unix()) {
+                a.computers(&mut t)?
+            } else {
+                Vec::new()
+            };
+            Ok(Done::Computers(w, list))
+        });
+    }
+
+    fn value(&self, f: Field) -> String {
+        let f = self.fields.iter().find(|x| x.0 == f);
+        f.map_or(String::new(), |f| f.1.text.clone())
+    }
+
+    fn set(&mut self, f: Field, t: &str) {
+        if let Some(x) = self.fields.iter_mut().find(|x| x.0 == f) {
+            x.1.text = t.to_owned();
+        }
+    }
+
+    fn watch(&mut self) {
+        if self.looking.as_ref().is_some_and(JoinHandle::is_finished) {
+            let found = self.looking.take().map(JoinHandle::join);
+            if let Some(Ok((dbs, wrong))) = found {
+                // (Not over a page where he is busy.)
+                if dbs.is_empty() && self.view == View::All {
+                    self.wrong = wrong.filter(|w| w != directory_without());
+                }
+                self.dbs = dbs;
+            }
+        }
+        if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
+            return;
+        }
+        let done = self.job.take().map(JoinHandle::join);
+        let done = done.unwrap_or(Err(Box::new(())));
+        match done
+            .unwrap_or_else(|_| Err("Something went wrong. The session log says more.".into()))
+        {
+            Ok(Done::Said(t, v)) => {
+                self.fields.retain(|f| f.0 == Field::Name);
+                self.go(v);
+                self.note = Some(t);
+            }
+            Ok(Done::Computers(w, all)) => {
+                self.computers = Some((w, all));
+                self.accounts = Account::all(&self.dir);
+            }
+            Err(e) => self.wrong = Some(e),
+        }
+    }
+
+    pub fn press(&mut self, h: Hit) {
+        if self.job.is_some() && !matches!(h, Hit::Close | Hit::Type(_) | Hit::Look) {
+            return;
+        }
+        match h {
+            Hit::Go(v) => {
+                self.note = None;
+                self.go(v);
+                if v == View::All && self.dbs.is_empty() {
+                    self.press(Hit::Look);
+                }
+            }
+            Hit::Type(f) => self.typing = Some(f),
+            Hit::MakePassword => match make_password() {
+                Ok(p) => {
+                    self.set(Field::New, &p);
+                    self.set(Field::Again, &p);
+                    self.made = true;
+                }
+                Err(e) => self.wrong = Some(e),
+            },
+            Hit::Look => {
+                if self.looking.is_none() {
+                    let all = self.directories.clone();
+                    self.looking = Some(std::thread::spawn(move || look_up(&all)));
+                }
+            }
+            Hit::Close => self.done = true,
+            Hit::Ok => self.wrong = None,
+            Hit::Do => self.act(false),
+            Hit::EmailOff => self.act(true),
+        }
+    }
+
+    fn act(&mut self, off: bool) {
+        use Field::*;
+        let v = self.view;
+        let has = |f: Field| self.fields.iter().any(|x| x.0 == f);
+        if has(New) && self.value(New) != self.value(Again) {
+            self.wrong = Some("The two new passwords aren't the same.".into());
+            return;
+        }
+        for (f, what) in [(Name, "a name"), (Password, "your password")] {
+            if has(f) && self.value(f).is_empty() {
+                self.wrong = Some(format!("Type {what} first."));
+                return;
+            }
+        }
+        let (dir, all) = (self.dir.clone(), self.directories.clone());
+        let get = |f| self.value(f);
+        let (name, password, new) = (get(Name).trim().to_owned(), get(Password), get(New));
+        let (email, code, words, label) = (get(Email), get(Code), get(Words), get(Label));
+        let new_words = self.words.clone();
+        let first = self.first_key(&v);
+        self.job(move || {
+            let said = |t: &str, v| Ok(Done::Said(t.into(), v));
+            let week = "It counts in 7 days.";
+            match v {
+                View::All | View::One(_) => Err("Nothing to do here.".into()),
+                View::Make(book) => {
+                    let mut t = talk(&all, &book)?;
+                    let who = (&name[..], &new[..], &email[..]);
+                    let a = pilot::make(&dir, &mut t, who, &label, first.as_deref())?;
+                    chosen(&dir, &a.id);
+                    said(
+                        "Your pilot is made. This computer knows you from now on.",
+                        View::One(which(&a)),
+                    )
+                }
+                View::Enter(book) => {
+                    let mut t = talk(&all, &book)?;
+                    let a = pilot::enter(&dir, &mut t, (&name, &password), &label)?;
+                    chosen(&dir, &a.id);
+                    said("This computer knows you from now on.", View::One(which(&a)))
+                }
+                View::Forgot(book) => {
+                    pilot::mail(&mut talk(&all, &book)?, &name, &email)?;
+                    said(
+                        "If name and address fit, a code is on its way. Look into spam too.",
+                        View::Code(book),
+                    )
+                }
+                View::Code(book) => {
+                    let mut t = talk(&all, &book)?;
+                    let a = pilot::recover(&dir, &mut t, (&name, &code, &new), &label)?;
+                    said(week, View::One(which(&a)))
+                }
+                View::ByWords(book) => {
+                    let mut t = talk(&all, &book)?;
+                    let a = pilot::recover_by_words(&dir, &mut t, (&name, &words, &new), &label)?;
+                    chosen(&dir, &a.id);
+                    said("You have your pilot back.", View::One(which(&a)))
+                }
+                View::Here(w) => {
+                    open(&dir, w)?.ask_here(&mut talk(&all, &w.0)?, &new)?;
+                    said(&format!("{week} You can play all the while."), View::One(w))
+                }
+                View::Change(w) => {
+                    open(&dir, w)?.change(&mut talk(&all, &w.0)?, &password, &new)?;
+                    said("You have a new password.", View::One(w))
+                }
+                View::Email(w) => {
+                    let to = (!off).then_some(&email[..]);
+                    open(&dir, w)?.email(&mut talk(&all, &w.0)?, &password, to)?;
+                    said(
+                        if off {
+                            "Recovery by email is off."
+                        } else {
+                            "Recovery by email is on."
+                        },
+                        View::One(w),
+                    )
+                }
+                View::Words(w) => {
+                    open(&dir, w)?.words(&mut talk(&all, &w.0)?, &password, &new_words)?;
+                    said(&format!("Keep the words safe. {week}"), View::One(w))
+                }
+                View::Remove(w, device) => {
+                    open(&dir, w)?.remove(&mut talk(&all, &w.0)?, &password, &device)?;
+                    said("That computer is off your list.", View::One(w))
+                }
+                View::Stop(w, ask) => {
+                    let mut t = talk(&all, &w.0).ok();
+                    let told = open(&dir, w)?.stop(t.as_mut(), &password, ask)?;
+                    said(
+                        if told {
+                            "Stopped. Think about a new password, if somebody could know yours."
+                        } else {
+                            "Stopped. The database can't be reached, so your game tells the zones."
+                        },
+                        View::One(w),
+                    )
+                }
+            }
+        });
+    }
+
+    /// The key public zones knew this computer by so far, for the first
+    /// pilot made here.
+    fn first_key(&self, v: &View) -> Option<PathBuf> {
+        let View::Make(book) = v else { return None };
+        let f = self.dir.join("player.key");
+        let id = f.is_file().then(|| Key::at(&f).ok())??.id();
+        let taken = self.accounts.iter().any(|a| a.book == *book && a.id == id);
+        (!taken).then_some(f)
+    }
+
+    /// A line to type into.
+    fn row(&self, f: Field) -> Line {
+        let label = match f {
+            Field::Name => "Name:",
+            Field::Password => "Password:",
+            Field::New if self.fields.iter().any(|x| x.0 == Field::Password) => "New password:",
+            Field::New => match self.view {
+                View::Make(_) => "Password:",
+                _ => "New password:",
+            },
+            Field::Again => "Again:",
+            Field::Email => "Email address:",
+            Field::Code => "Code:",
+            Field::Words => "The 12 words:",
+            Field::Label => "This computer:",
+        };
+        let hidden = matches!(f, Field::Password | Field::New | Field::Again) && !self.made;
+        let t = self.value(f);
+        let shown = if hidden {
+            "*".repeat(t.chars().count())
+        } else {
+            t
+        };
+        let empty = shown.is_empty() && self.typing != Some(f);
+        let p: Piece = Piece {
+            hit: Some(Hit::Type(f)),
+            ..if empty {
+                grey("(click to type)")
+            } else {
+                text(shown)
+            }
+        };
+        let l = Line::from(grey(format!("  {label:<18}"))).and(p);
+        match f {
+            Field::New => l.end(button("[Make one for me]", Hit::MakePassword)),
+            _ => l,
+        }
+    }
+
+    fn directory_of(&self, book: &Id) -> String {
+        let d = self.dbs.iter().find(|d| d.book == *book);
+        d.map_or(String::new(), |d| d.directory.clone())
+    }
+
+    fn mails(&self, book: &Id) -> bool {
+        self.dbs.iter().any(|d| d.book == *book && d.mail)
+    }
+
+    fn all_lines(&self) -> Vec<Line> {
+        let mut out = vec![
+            Line::from(grey(
+                "With a pilot your name and your record are yours in every zone of a directory, on \
+                 every computer of yours. Without one you can still play, with ^ before your name.",
+            )),
+            Line::default(),
+        ];
+        for a in &self.accounts {
+            let at = self.directory_of(&a.book);
+            let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
+            let line = if a.is_in(unix()) {
+                line
+            } else if a.open_requests(unix()).is_empty() {
+                line.and(bad("not on this computer any more"))
+            } else {
+                line.and(grey("waiting"))
+            };
+            out.push(line.end(button("[Open]", Hit::Go(View::One(which(a))))));
+        }
+        if !self.accounts.is_empty() {
+            out.push(Line::default());
+        }
+        if self.directories.is_empty() {
+            out.push(Line::from(grey(
+                "First add a directory: Zones, Online Zones, \"Add a directory...\".",
+            )));
+        } else if self.dbs.is_empty() && self.looking.is_some() {
+            out.push(Line::from(grey("Asking your directories...")));
+        } else if self.dbs.is_empty() {
+            out.push(
+                Line::from(grey(
+                    "None of your directories has a pilot database, or none answers.",
+                ))
+                .end(button("[Look again]", Hit::Look)),
+            );
+        }
+        for d in &self.dbs {
+            out.push(head(format!(
+                "Pilot database of the directory {}",
+                d.directory
+            )));
+            out.push(
+                Line::from(grey("  New here?"))
+                    .end(button("[Make a pilot...]", Hit::Go(View::Make(d.book)))),
+            );
+            out.push(
+                Line::from(grey("  Your pilot is on another computer?")).end(button(
+                    "[Name and password...]",
+                    Hit::Go(View::Enter(d.book)),
+                )),
+            );
+            out.push(Line::default());
+        }
+        out
+    }
+
+    fn one_lines(&self, w: Which) -> Vec<Line> {
+        let Some(a) = self.get(w) else {
+            return vec![Line::from(bad("That pilot isn't on this computer."))];
+        };
+        let now = unix();
+        let Some(p) = a.pilot(now) else {
+            return vec![Line::from(bad(
+                "What this computer knows of him can't be read.",
+            ))];
+        };
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let here = p.state.devices.contains(&a.key.id());
+        let mut out = Vec::new();
+        for o in a.open_requests(now) {
+            let own = matches!(&o.deed, Deed::Ask { device, .. } if *device == a.key.id());
+            let since = day(o.due.saturating_sub(WAIT));
+            let due = day(o.due);
+            let what = match &o.deed {
+                Deed::Words(_) => {
+                    format!("Recovery words were set on {since}. They count on {due}.")
+                }
+                _ if own => {
+                    format!("You asked for a new password here on {since}. It counts on {due}.")
+                }
+                Deed::Ask { by: By::Email, .. } => format!(
+                    "Somebody asked for a new password by email on {since}. It counts on {due}."
+                ),
+                _ => format!(
+                    "Somebody asked for a new password on one of your computers on {since}. It \
+                     counts on {due}."
+                ),
+            };
+            out.push(Line::from(if own { bright(what) } else { bad(what) }));
+            out.push(
+                Line::from(grey("  Not you, or not wanted any more?"))
+                    .end(button("[Stop this...]", Hit::Go(View::Stop(w, o.ask)))),
+            );
+            out.push(Line::default());
+        }
+        out.push(label("Name:").and(text(a.name.clone())));
+        let at = self.directory_of(&a.book);
+        if !at.is_empty() {
+            out.push(label("Database:").and(text(at)));
+        }
+        if !here {
+            let waits = !a.open_requests(now).is_empty();
+            out.push(Line::default());
+            out.push(Line::from(grey(if waits {
+                "This computer can't fly him until then."
+            } else {
+                "This computer isn't on his list any more."
+            })));
+            if !waits {
+                let b = button("[Name and password...]", Hit::Go(View::Enter(w.0)));
+                out.push(Line::from(b));
+            }
+            return out;
+        }
+        out.push(
+            label("Password:")
+                .and(text("set"))
+                .end(button("[Change]", Hit::Go(View::Change(w))))
+                .end(button("[I forgot it...]", Hit::Go(View::Here(w)))),
+        );
+        let on = p.state.recovery;
+        let line = label("Email recovery:").and(if on {
+            text("on")
+        } else {
+            grey("off: forget the password and lose your computers, and he is lost")
+        });
+        out.push(if on || self.mails(&w.0) {
+            line.end(button("[Change]", Hit::Go(View::Email(w))))
+        } else {
+            line
+        });
+        let line = label("Recovery words:");
+        out.push(match p.state.words {
+            Some(_) => line.and(text("set")),
+            None => line
+                .and(grey("none"))
+                .end(button("[Write down 12 words...]", Hit::Go(View::Words(w)))),
+        });
+        out.push(Line::default());
+        out.push(head("Computers he is on"));
+        let known = self.computers.as_ref().filter(|c| c.0 == w).map(|c| &c.1);
+        for d in &p.state.devices {
+            let c = known.and_then(|k| k.iter().find(|c| c.key == *d));
+            let name = c.map_or("(unknown)", |c| &c.label[..]);
+            let line = Line::from(text(format!("  {name:<26}")));
+            out.push(if *d == a.key.id() {
+                line.and(grey("this one"))
+            } else {
+                let seen = c.map_or(String::new(), |c| format!("last here on {}", day(c.seen)));
+                line.and(grey(seen))
+                    .end(button("[Remove...]", Hit::Go(View::Remove(w, *d))))
+            });
+        }
+        out
+    }
+
+    /// The pages where something is typed.
+    fn form(&self) -> Vec<Line> {
+        let (about, label): (&str, &str) = match self.view {
+            View::Make(_) => (
+                "The name is yours in every zone of this directory. The password never leaves this \
+                 computer, not even to the database; take several words. The email address is only \
+                 to get your pilot back, and the database keeps just a scrambled mark of it. You \
+                 can leave it empty.",
+                "[Make this pilot]",
+            ),
+            View::Enter(_) => (
+                "Name and password of your pilot. From then on this computer knows you.",
+                "[Enter]",
+            ),
+            View::Forgot(_) => (
+                "If your pilot has an email address, a code is sent there. The new password counts \
+                 after 7 days; if you still have one of your computers, play on there meanwhile.",
+                "[Send me a code]",
+            ),
+            View::Code(_) => (
+                "Type the code from the email within 10 minutes, and choose a new password. It \
+                 counts after 7 days.",
+                "[Take the new password]",
+            ),
+            View::ByWords(_) => (
+                "With your 12 recovery words you have your pilot back at once. All other computers \
+                 go off his list.",
+                "[Give me my pilot back]",
+            ),
+            View::Here(_) => (
+                "Choose a new password. It counts after 7 days, so that nobody who only has your \
+                 computer can lock you out. You can play all the while. Your other computers will \
+                 have to enter with the new password then.",
+                "[Take the new password]",
+            ),
+            View::Change(_) => ("All your computers stay on the list.", "[Change it]"),
+            View::Email(_) => (
+                "If you forget your password and lose your computers, a code sent to this address \
+                 gives you your pilot back, after 7 days. The database keeps only a scrambled mark \
+                 of the address.",
+                "[Turn on for this address]",
+            ),
+            View::Words(_) => (
+                "Write these 12 words on paper, in this order, and keep it safe. With them you get \
+                 your pilot back even from somebody who knows your password. Whoever has them has \
+                 your pilot. They are shown only now, and count after 7 days.",
+                "[I wrote them down]",
+            ),
+            View::Remove(..) => (
+                "That computer can't fly your pilot any more. If it was stolen, change your \
+                 password too.",
+                "[Remove it]",
+            ),
+            View::Stop(..) => (
+                "Your password stops it. If you didn't ask for it, somebody has one of your \
+                 computers, or can read your email: see to that too.",
+                "[Stop this]",
+            ),
+            View::All | View::One(_) => ("", ""),
+        };
+        let mut out = vec![Line::from(grey(about)), Line::default()];
+        if !self.words.is_empty() {
+            let all: Vec<&str> = self.words.split(' ').collect();
+            for (i, some) in all.chunks(4).enumerate() {
+                let some = some.iter().enumerate();
+                let some = some.map(|(j, w)| format!("{:>2}. {w:<12}", 4 * i + j + 1));
+                out.push(Line::from(bright(format!(
+                    "  {}",
+                    some.collect::<String>()
+                ))));
+            }
+            out.push(Line::default());
+        }
+        for (f, _) in &self.fields {
+            out.push(self.row(*f));
+        }
+        if self.made {
+            out.push(Line::from(grey(
+                "  Write this password down. Four words that mean nothing are hard to guess.",
+            )));
+        }
+        out.push(Line::default());
+        out.push(Line::from(button(label, Hit::Do)));
+        match self.view {
+            View::Email(_) => out.push(Line::from(button("[Turn it off]", Hit::EmailOff))),
+            View::Enter(b) => {
+                out.push(Line::default());
+                out.push(Line::from(grey(
+                    "Password forgotten? On a computer that knows him, open him there. Else:",
+                )));
+                if self.mails(&b) {
+                    out.push(Line::from(button(
+                        "[A code by email...]",
+                        Hit::Go(View::Forgot(b)),
+                    )));
+                }
+                out.push(Line::from(button(
+                    "[My 12 recovery words...]",
+                    Hit::Go(View::ByWords(b)),
+                )));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// One frame of the game's keyboard and mouse. True: it is closed.
+    pub fn frame(&mut self, kb: &crate::controls::Keyboard) -> bool {
+        use crate::options::{Key, KeyState};
+        use macroquad::prelude::KeyCode;
+        let key = |k| kb.pressed(Key::Code(k));
+        let mut list = std::mem::take(&mut self.list);
+        let press = panel::mouse(self, &mut list);
+        self.list = list;
+        let i = Input {
+            letters: std::iter::from_fn(macroquad::prelude::get_char_pressed).collect(),
+            back: kb.backspaces(),
+            enter: key(KeyCode::Enter) || key(KeyCode::KpEnter) || key(KeyCode::Tab),
+            esc: key(KeyCode::Escape),
+            press,
+            ..Default::default()
+        };
+        Pages::update(self, i);
+        self.done
+    }
+
+    pub fn draw(&mut self, font: &look::text::BitmapFont) {
+        let mut list = std::mem::take(&mut self.list);
+        panel::draw_in_front(self, &mut list, font, None, 0.97, "");
+        self.list = list;
+    }
+}
+
+/// What a directory without a database says.
+fn directory_without() -> &'static str {
+    "This directory has no pilot database."
+}
+
+fn open(dir: &Path, w: Which) -> Result<Account, String> {
+    let mut all = Account::all(dir).into_iter();
+    all.find(|a| which(a) == w)
+        .ok_or_else(|| "That pilot isn't on this computer.".into())
+}
+
+/// The one flown last is taken next time.
+fn chosen(dir: &Path, id: &Id) {
+    let _ = net::files::write_whole(&dir.join("pilots").join("last.txt"), hex(id).as_bytes());
+}
+
+impl Pages for Window {
+    type Hit = Hit;
+    fn title(&self) -> &'static str {
+        match self.view {
+            View::All | View::One(_) => "Your pilot",
+            View::Make(_) => "Make a pilot",
+            View::Enter(_) => "Your pilot on this computer",
+            View::Forgot(_) | View::Code(_) | View::Here(_) => "Password forgotten",
+            View::ByWords(_) => "Your 12 recovery words",
+            View::Change(_) => "Another password",
+            View::Email(_) => "Recovery by email",
+            View::Words(_) => "12 recovery words",
+            View::Remove(..) => "Remove a computer",
+            View::Stop(..) => "Stop this request",
+        }
+    }
+    fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
+        let back = match self.view {
+            View::All => None,
+            View::Change(w) | View::Email(w) | View::Words(w) | View::Here(w) => Some(View::One(w)),
+            View::Remove(w, _) | View::Stop(w, _) => Some(View::One(w)),
+            _ => Some(View::All),
+        };
+        let mut all = Vec::new();
+        if let Some(b) = back {
+            all.push(("Back", Hit::Go(b), false));
+        }
+        all.push(("Close", Hit::Close, false));
+        all
+    }
+    fn lines(&self) -> Vec<Line> {
+        match self.view {
+            View::All => self.all_lines(),
+            View::One(w) => self.one_lines(w),
+            _ => self.form(),
+        }
+    }
+    fn typing(&self) -> Option<Hit> {
+        self.typing.map(Hit::Type)
+    }
+    fn question(&self) -> Option<Question<Hit>> {
+        Some(Question {
+            title: self.title().into(),
+            text: self.wrong.clone()?,
+            answers: vec![("[OK]".into(), Hit::Ok)],
+        })
+    }
+    fn note(&self) -> Option<&str> {
+        match &self.job {
+            Some(_) => Some("One moment..."),
+            None => self.note.as_deref(),
+        }
+    }
+    fn follows(&self) -> bool {
+        false
+    }
+    fn update(&mut self, i: Input) {
+        self.watch();
+        if self.wrong.is_some() {
+            if i.enter || i.esc || i.press == Some(Hit::Ok) {
+                self.wrong = None;
+            }
+            return;
+        }
+        if let Some(f) = self.typing.filter(|_| self.job.is_none()) {
+            if let Some(x) = self.fields.iter_mut().find(|x| x.0 == f) {
+                x.1.typed(&i.letters, i.back);
+            }
+            if i.enter {
+                // To the next line; after the last it is done.
+                let at = self.fields.iter().position(|x| x.0 == f).unwrap_or(0);
+                match self.fields.get(at + 1) {
+                    Some(n) => self.typing = Some(n.0),
+                    None => self.press(Hit::Do),
+                }
+            }
+        }
+        if i.esc {
+            match self.tabs().first() {
+                Some((_, h, _)) => self.press(*h),
+                None => self.done = true,
+            }
+        }
+        if let Some(h) = i.press {
+            self.press(h);
+        }
+    }
+    fn done(&self) -> bool {
+        self.done
+    }
+}

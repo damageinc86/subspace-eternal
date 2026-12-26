@@ -233,6 +233,7 @@ dependencies = [
 name = "client"
 version = "0.0.1"
 dependencies = [
+ "accounts",
  "bots",
  "chrono",
  "directory",

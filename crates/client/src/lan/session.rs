@@ -190,8 +190,9 @@ impl Session {
 
     /// Watch over the arena's record with our key; `path`: where what we
     /// remember of it is kept.
-    pub fn watch(&mut self, key: Key, path: PathBuf, keeps: Keeps, now: u32) {
-        let w = Witness::new(key, &*self.link, path, keeps, &self.welcome, now);
+    /// `me`: whom the record knows us by: our key, or our pilot.
+    pub fn watch(&mut self, key: Key, me: net::player::Id, path: PathBuf, keeps: Keeps, now: u32) {
+        let w = Witness::new((key, me), &*self.link, path, keeps, &self.welcome, now);
         self.witness = Some(w);
     }
 
@@ -1187,7 +1188,8 @@ mod tests {
                 )),
                 host: "Dave".into(),
             };
-            session.watch(key, witness::path(&own, &self.place), keeps, now);
+            let me = key.id();
+            session.watch(key, me, witness::path(&own, &self.place), keeps, now);
             self.pilots.push(Pilot {
                 game: game.unwrap(),
                 chat: Chat::default(),

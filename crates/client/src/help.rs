@@ -154,7 +154,7 @@ PrintScrn|Take screenshot",
 |with # are private arenas)
 ?owner|Displays name of the arena owner
 # User Info
-?password=pw|Changes your user name's secret password to 'pw'
+?password|Your pilot: password, computers, recovery by email
 ?usage|Displays your total usage time
 ?userid|Returns your unique UserID number
 ?find player|Returns location (zone and/or arena) of player

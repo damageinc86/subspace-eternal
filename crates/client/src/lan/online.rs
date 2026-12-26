@@ -214,6 +214,11 @@ impl Online {
         self.save()
     }
 
+    /// Where they are, for whoever asks them something else.
+    pub fn addresses(&self) -> Vec<String> {
+        self.all.iter().map(|d| d.known.address.clone()).collect()
+    }
+
     pub fn remove(&mut self, address: &str) {
         self.all.retain(|d| d.known.address != address);
         self.shown = None;

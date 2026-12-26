@@ -73,7 +73,7 @@ pub enum Taken {
 }
 
 /// "2 January"
-fn day(unix: u64) -> String {
+pub fn day(unix: u64) -> String {
     let months = [
         "January",
         "February",
@@ -106,8 +106,8 @@ pub fn warning(name: &str, deed: &Deed, due: u64) -> String {
         _ => "Somebody asked for a new password",
     };
     format!(
-        "WARNING: {what} for {name} on {}. It counts on {}. If this wasn't you, open Zones, \"Your \
-         pilot\", and press [Stop this].",
+        "WARNING: {what} for {name} on {}. It counts on {}. If this wasn't you, type ?password, open \
+         your pilot and press [Stop this].",
         day(due.saturating_sub(WAIT)),
         day(due)
     )
@@ -209,12 +209,12 @@ impl Roll {
                 name,
             }),
             Who::Not { name } => Err(format!(
-                "This computer isn't on {name}'s list of computers. Open Zones, \"Your pilot\", and \
-                 enter name and password again."
+                "This computer isn't on {name}'s list of computers. In the hangar open Online Zones, \
+                 \"Your pilot\", and enter name and password again."
             )),
             Who::Guest if !self.guests.load(Relaxed) => Err(
-                "This zone is only for pilots with an account. Open Zones, \"Your pilot\", to make \
-                 one."
+                "This zone is only for pilots with an account. In the hangar open Online \
+                 Zones, \"Your pilot\", to make one."
                     .into(),
             ),
             Who::Guest => {

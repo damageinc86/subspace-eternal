@@ -37,8 +37,33 @@ pub enum Way {
     Online(net::quic::Reach),
 }
 
+/// The window about the player's pilots, shared with whoever draws it.
+#[derive(Clone, Debug)]
+pub struct PilotWindow(pub std::rc::Rc<std::cell::RefCell<super::pilots::Window>>);
+
+impl PartialEq for PilotWindow {
+    fn eq(&self, o: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &o.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
+    Pilot(PilotWindow),
+    /// The zone knows pilots, and we have none for it: play without?
+    /// `guests`: it lets such in.
+    NoPilot {
+        zone: String,
+        guests: bool,
+        name: String,
+        book: net::player::Id,
+        then: Then,
+    },
+    /// Somebody asked for a new password for our pilot.
+    Asked {
+        text: String,
+        view: super::pilots::View,
+    },
     Name {
         text: String,
         then: Then,
@@ -137,6 +162,9 @@ impl Dialog {
 
     fn title(&self) -> &str {
         match self {
+            Dialog::Pilot(_) => "",
+            Dialog::NoPilot { .. } => "Your pilot",
+            Dialog::Asked { .. } => "Was that you?",
             Dialog::Name { .. } => "Your player name",
             Dialog::Address { .. } => "Enter an address",
             Dialog::Directory { .. } => "Add a directory",
@@ -153,6 +181,20 @@ impl Dialog {
 
     fn lines(&self) -> Vec<String> {
         let text = match self {
+            Dialog::Pilot(_) => String::new(),
+            Dialog::Asked { text, .. } => text.clone(),
+            Dialog::NoPilot {
+                zone,
+                guests: true,
+                name,
+                ..
+            } => format!(
+                "In {zone} names belong to pilots. With a pilot of your own, your name and your \
+                 record are yours. Without one you play as ^{name}."
+            ),
+            Dialog::NoPilot { zone, .. } => {
+                format!("{zone} is only for pilots with an account. Making one takes a minute.")
+            }
             Dialog::Name { .. } => {
                 "This is the name other players see. You can change it in Local VS.".to_owned()
             }
@@ -213,6 +255,16 @@ impl Dialog {
 
     fn buttons(&self) -> &'static [(Answer, &'static str)] {
         match self {
+            Dialog::Pilot(_) => &[],
+            Dialog::Asked { .. } => &[
+                (Answer::Yes, "[No, stop it...]"),
+                (Answer::No, "[Yes, that was me]"),
+            ],
+            Dialog::NoPilot { guests: true, .. } => &[
+                (Answer::Yes, "[Your pilot...]"),
+                (Answer::No, "[Play without]"),
+            ],
+            Dialog::NoPilot { .. } => &[(Answer::Yes, "[Your pilot...]"), (Answer::No, "[Cancel]")],
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
             Dialog::Download { .. } => &[(Answer::Yes, "[Download]"), (Answer::No, "[Cancel]")],
             Dialog::Exported { .. } => &[(Answer::No, "[OK]"), (Answer::Yes, "[Open folder]")],
@@ -243,6 +295,7 @@ impl Dialog {
             | Dialog::PutBack { .. }
             | Dialog::OverwriteBeacon
             | Dialog::AboutDirectory { .. } => None,
+            Dialog::Asked { .. } => None,
             Dialog::Exported { .. } if enter => Some(Answer::No),
             _ if enter => Some(Answer::Yes),
             _ => None,
@@ -281,6 +334,9 @@ impl Dialog {
     /// One frame of keyboard and mouse.
     pub fn update(&mut self, kb: &crate::controls::Keyboard) -> Option<Answer> {
         use crate::options::{Key, KeyState};
+        if let Dialog::Pilot(w) = self {
+            return w.0.borrow_mut().frame(kb).then_some(Answer::No);
+        }
         let key = |k| kb.pressed(Key::Code(k));
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
         let answer = self.keys(
@@ -299,6 +355,9 @@ impl Dialog {
     }
 
     pub fn draw(&self, font: &BitmapFont) {
+        if let Dialog::Pilot(w) = self {
+            return w.0.borrow_mut().draw(font);
+        }
         let hud = (crate::view::ui_w(), crate::view::ui_h());
         let a = self.area(hud);
         ui::tube_frame(a, Color::new(0.03, 0.06, 0.04, 0.97));

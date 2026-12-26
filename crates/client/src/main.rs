@@ -2158,6 +2158,12 @@ async fn main() {
         }
         let lan_online = lan.is_online();
         for command in std::mem::take(&mut chat.local_commands) {
+            // (What follows may be a password, as the original wanted it.)
+            if lan::pilots::is_command(&command) {
+                freeze_log::event(format_args!("command {}", commands::word(&command)));
+                lan.open_pilots(lan::pilots::View::All);
+                continue;
+            }
             freeze_log::event(format_args!("command {command}"));
             if let Some(s) = &mut lan.session {
                 if commands::word(&command) == "?givecopy" {

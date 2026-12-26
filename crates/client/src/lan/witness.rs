@@ -213,6 +213,9 @@ struct Seen {
 
 pub struct Witness {
     key: Key,
+    /// Whom the record knows us by: that key, or the pilot whose computer
+    /// this is.
+    own: net::player::Id,
     connection: [u8; 32],
     path: PathBuf,
     /// As it was before this visit, and as it is now.
@@ -323,7 +326,7 @@ impl Witness {
 
     /// `path`: from [`path`].
     pub fn new(
-        key: Key,
+        (key, own): (Key, net::player::Id),
         link: &dyn Link,
         path: PathBuf,
         keeps: Keeps,
@@ -341,6 +344,7 @@ impl Witness {
         };
         Witness {
             key,
+            own,
             connection: link.connection().unwrap_or_default(),
             path,
             memory: before.clone().unwrap_or_default(),
@@ -823,10 +827,14 @@ impl Witness {
         a: &mut Vec<ToServer>,
     ) {
         let signer = self.key.for_chain(id);
-        a.push(ToServer::Signer {
-            key: signer.id(),
-            proof: signer.prove(&self.connection),
-        });
+        // A pilot signs with his first computer's key: the record knows only
+        // one of each.
+        if self.signs() {
+            a.push(ToServer::Signer {
+                key: signer.id(),
+                proof: signer.prove(&self.connection),
+            });
+        }
         self.signer = Some(signer);
         self.id = *id;
         (self.book, self.head) = ((entries, *head), (entries, *head));
@@ -900,6 +908,10 @@ impl Witness {
         }
     }
 
+    fn signs(&self) -> bool {
+        self.key.id() == self.own
+    }
+
     /// The chain we are in.
     fn chain(&self) -> Hash {
         self.id
@@ -911,7 +923,7 @@ impl Witness {
             chain: self.id,
             before: self.before.clone(),
             now: self.head,
-            label: label(&self.id, &self.key.id()),
+            label: label(&self.id, &self.own),
             name: self
                 .seen
                 .get(&self.me)
@@ -975,11 +987,11 @@ impl Witness {
 
     fn person(&mut self, p: PersonLine) {
         let Some(signer) = &self.signer else { return };
-        let mine = p.label == label(&self.chain(), &self.key.id());
+        let mine = p.label == label(&self.chain(), &self.own);
         let other = |k: &PersonLine| k.label != p.label || k.key.is_some() && k.key != p.key;
         if mine {
             self.number = Some(p.number);
-            if p.key.is_some_and(|k| k != signer.id()) {
+            if self.signs() && p.key.is_some_and(|k| k != signer.id()) {
                 self.fault("it names another signing key as yours".into());
             }
         } else if self.persons.get(&p.number).is_some_and(other) {
@@ -1079,7 +1091,7 @@ impl Witness {
     /// Our signature under totals, if we agreed with all pages we were there
     /// for.
     fn sign(&mut self, n: u32, hash: Hash, agreed: Option<u32>) -> Option<ToServer> {
-        let from = agreed?;
+        let from = agreed.filter(|_| self.signs())?;
         let sig = self.signer.as_ref()?.sign(&hash, from);
         self.pages.insert(n, (hash, Some((from, sig))));
         Some(ToServer::Signed { page: n, from, sig })
@@ -1718,8 +1730,9 @@ mod tests {
                 host: false,
             };
             let net = net::memory::Net::new(1, 0, 0, 0);
+            let own = key.id();
             let w = Witness::new(
-                key,
+                (key, own),
                 &net.connect(),
                 dir.join("seen.txt"),
                 Keeps::default(),

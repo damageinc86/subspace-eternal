@@ -382,8 +382,8 @@ impl Room {
                 let p = p.ok_or("He has left the arena.")?;
                 if p.guest && *is {
                     return Err(format!(
-                        "{name} has no account. He makes one under Zones, \"Your pilot\", then he \
-                         can be an owner."
+                        "{name} has no account. He makes one in the hangar: Online Zones, \
+                         \"Your pilot\". Then he can be an owner."
                     ));
                 }
                 let key = p.key.ok_or_else(|| {

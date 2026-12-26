@@ -122,7 +122,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?squadowner", NeedsOnline, "a squad's owner"),
     ("?squadgrant", NeedsOnline, "gives squad ownership"),
     ("?squadlist", NeedsOnline, "lists squad members"),
-    ("?password", NeedsOnline, "changes your password"),
+    (
+        "?password",
+        Offline,
+        "your pilot: password, computers, email",
+    ),
     ("?find", NeedsOnline, "finds a player in other zones"),
     ("?zone", NeedsOnline, "goes to another zone"),
     ("?chat", NeedsOnline, "sets chat channels"),
@@ -133,9 +137,9 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?putfile", NeedsOnline, "uploads a file"),
     ("?message", NeedsOnline, "leaves a message for a player"),
     ("?messages", NeedsOnline, "reads your messages"),
-    ("?login", NeedsOnline, "logs into billing"),
+    ("?login", Offline, "your pilot on this computer"),
     ("?adduser", NeedsOnline, "adds a user to billing"),
-    ("?changepassword", NeedsOnline, "changes a user's password"),
+    ("?changepassword", Offline, "the same as ?password"),
     ("?get", Admin, "?get Section:Key: reads an arena setting"),
     (
         "?set",
@@ -671,13 +675,15 @@ mod tests {
             "?loadmacro",
             "?savemacro",
             "?help",
+            "?password=x",
+            "?login x",
+            "?changepassword a:b",
         ] {
             assert_eq!(kind(c), Some(Offline), "{c}");
         }
         for c in [
             "?squadjoin=a:b",
             "?squad",
-            "?password=x",
             "?find bob",
             "?zone",
             "?chat=x",
@@ -688,9 +694,7 @@ mod tests {
             "?putfile x",
             "?message a:b",
             "?messages",
-            "?login x",
             "?adduser a:b",
-            "?changepassword a:b",
         ] {
             assert_eq!(kind(c), Some(NeedsOnline), "{c}");
         }
