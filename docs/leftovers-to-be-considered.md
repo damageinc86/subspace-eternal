@@ -46,6 +46,19 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - Limits to tell plainly: a match nobody else was in, everybody working together, or
   a changed game program feeding false events while playing.
 
+**Internet play**
+
+- **Q35. No main pilot database at all: several equal keepers** (2026-12-26; his main concern, to be settled
+  before squads). Proposed instead of "one main and spares" (Q32): 3 to 5 pilot databases run by
+  different people hold the same book. A new name, a password change and later a squad count
+  once more than half of them have signed. The others go on when fewer than half are gone. Games and
+  zones use whichever answers; keepers pass letters, channels and whereabouts on to each other. More
+  than half add or remove a keeper, also the first one. If most are gone for good: Q32's rule (zones
+  confirm, books that grew apart merge). Directories stay lists only, as many as anybody likes, and
+  can turn a zone away; keepers can't, as zones only read the book. Costs: people must run
+  them; new names wait while most are gone; each keeper could guess at weak passwords.
+  Not chosen: names per directory ("Dave@daves"), a blockchain. Built before 4b if he agrees.
+
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase

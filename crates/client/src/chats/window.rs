@@ -724,7 +724,12 @@ impl Chats {
             View::With(id) => {
                 let c = self.store.as_ref().and_then(|s| s.chat(&id));
                 let name = c.map(|c| c.name.clone()).unwrap_or_default();
-                self.tell_him(id, &name, &text)
+                let done = self.tell_him(id, &name, &text);
+                if done.is_ok() {
+                    // (As the original shows ours; owner.)
+                    self.spoken.push((0, accounts::talk::plain(&text)));
+                }
+                done
             }
             View::Channel(n) => self.speak_in(&n, &text),
         };
@@ -745,6 +750,13 @@ impl Chats {
             self.window.typing = false;
         }
         ours
+    }
+
+    /// As if it was typed and Enter pressed.
+    #[cfg(test)]
+    pub fn write(&mut self, t: &str) {
+        self.window.field = Some(TextField::new(t, LONGEST));
+        self.enter();
     }
 
     /// Typing, before the zone's chat: whether the keys were ours.

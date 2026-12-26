@@ -74,7 +74,8 @@ pub struct Chats {
     again_here: Vec<LetterId>,
     /// Pilots just ignored or no longer, for the zone's chat.
     ignore_news: Vec<(String, bool)>,
-    /// What we said in channels, for the zone's chat: which one, and what.
+    /// What we said, for the zone's chat: in which channel (0: to one
+    /// pilot, in the window), and what.
     spoken: Vec<(usize, String)>,
     /// Who wrote to us, the newest last, for `::` in the zone's chat.
     wrote: Vec<String>,
@@ -287,6 +288,11 @@ impl Chats {
         // Ours look like the others' (owner), wherever they were typed.
         for (i, text) in std::mem::take(&mut self.spoken) {
             let me = chat.me.as_deref().unwrap_or("You");
+            if i == 0 {
+                let me = me.to_owned();
+                chat.add_quiet(Kind::Private, &me, &text);
+                continue;
+            }
             let me = format!("{i}:{me}");
             chat.add_quiet(Kind::Channel, &me, &text);
         }
@@ -867,6 +873,13 @@ mod tests {
         until(&mut [&mut a, &mut b2], |s| s[0].shows("2 here"));
         a.chats.speak("1;hi mates").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[1].heard("hi mates"));
+        // What is written to one pilot in the window shows there as well.
+        a.chats.press(Hit::Go(View::With(him)));
+        a.chats.write("psst");
+        a.frame();
+        let last = a.chat.messages.last().unwrap();
+        let last = (last.kind, &last.sender[..], &last.text[..]);
+        assert_eq!(last, (Kind::Private, "You", "psst"));
         // Ours show in the zone's chat too, also from the window.
         a.chats.press(Hit::Go(View::Channel("mates".into())));
         a.chats.speak_in("mates", "from the window").unwrap();
