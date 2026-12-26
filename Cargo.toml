@@ -5,6 +5,7 @@ members = [
     "crates/bots",
     "crates/modes",
     "crates/net",
+    "crates/accounts",
     "crates/server",
     "crates/zones",
     "crates/look",

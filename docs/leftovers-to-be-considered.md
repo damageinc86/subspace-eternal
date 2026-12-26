@@ -275,12 +275,6 @@ that it still happens before fixing it.
   friend's newest session log, or the "ping" lines in Zone Host's log after a game with the build
   of 2026-12-25. That tells whether packets get lost or come unevenly.
 
-- **L34. `^` before names without an account** (2026-12-25). When the account server can't vouch
-  for a player, ASSS (`core/billing_ssc.c`) puts `^` before his name, and `core/capman.c` gives him
-  no staff powers. Asked in the reply of 2026-12-25; waiting for his word. Belongs to step 2b.
-- **L35. Accounts design** (2026-12-25): `docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`
-  waits for his yes, with its five changes to what he had approved.
-
 ## Settled
 
 - **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players

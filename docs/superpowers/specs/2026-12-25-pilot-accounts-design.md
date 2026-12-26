@@ -1,6 +1,6 @@
 # Pilot accounts: design (step 2b)
 
-Status: **waiting for the owner.** Nothing of it is built. It fills in "Your pilot", "Keys" and
+Status: **approved by the owner, 2026-12-25**, with the five changes. It fills in "Your pilot", "Keys" and
 "The name book" of `2026-12-25-internet-play-design.md`, and changes that design in five places,
 listed under "Changes to what you approved".
 
@@ -112,7 +112,8 @@ play on one computer, they go to the first pilot made there; the game says so.
 ## Without an account
 
 A zone's owner chooses in Zone Host whether pilots without an account may come in. Usually yes.
-They can't use a name that belongs to somebody, and can't be owners or change bots by name.
+They get a `^` before the name and no staff powers, as in the original (owner: yes), so they can't pass
+for somebody who has an account.
 
 ---
 

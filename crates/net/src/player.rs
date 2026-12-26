@@ -38,6 +38,13 @@ fn owner_words(connection: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
+/// Whether the owner of `key` signed these words ([`Key::sign_words`]).
+pub fn signed_words(key: &Id, words: &[u8], proof: &Proof) -> bool {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(words, proof)
+        .is_ok()
+}
+
 /// Whether the owner's proof is good.
 pub fn proven_owner(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     UnparsedPublicKey::new(&ED25519, id)
@@ -74,6 +81,18 @@ impl Key {
             .map_err(|e| format!("{} can't be saved ({e})", path.display()))?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
         Ok(Key(k))
+    }
+
+    /// The key that belongs to these 32 bytes, which must stay a secret.
+    pub fn from_seed(seed: &[u8; 32]) -> Key {
+        Key(Ed25519KeyPair::from_seed_unchecked(seed).expect("any 32 bytes are a seed"))
+    }
+
+    /// Sign words of another part of the game. They begin with what they
+    /// are for, so that one signature can't pass for another.
+    pub fn sign_words(&self, words: &[u8]) -> Proof {
+        let s = self.0.sign(words);
+        s.as_ref().try_into().unwrap_or([0; 64])
     }
 
     pub fn id(&self) -> Id {

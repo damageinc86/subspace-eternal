@@ -609,36 +609,41 @@ pub enum ToClient {
     },
 }
 
-pub(crate) struct W(pub(crate) Vec<u8>);
+/// Puts a message together.
+pub struct W(pub Vec<u8>);
 
 impl W {
-    pub(crate) fn new(kind: u8) -> Self {
+    pub fn new(kind: u8) -> Self {
         W(vec![kind])
     }
-    pub(crate) fn u8(mut self, v: u8) -> Self {
+    pub fn u8(mut self, v: u8) -> Self {
         self.0.push(v);
         self
     }
-    pub(crate) fn raw(mut self, v: &[u8]) -> Self {
+    pub fn raw(mut self, v: &[u8]) -> Self {
         self.0.extend(v);
         self
     }
-    pub(crate) fn u16(mut self, v: u16) -> Self {
+    pub fn u16(mut self, v: u16) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    pub(crate) fn i16(self, v: i16) -> Self {
+    pub fn i16(self, v: i16) -> Self {
         self.u16(v as u16)
     }
-    pub(crate) fn u32(mut self, v: u32) -> Self {
+    pub fn u32(mut self, v: u32) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    pub(crate) fn u128(mut self, v: u128) -> Self {
+    pub fn u64(mut self, v: u64) -> Self {
         self.0.extend(v.to_le_bytes());
         self
     }
-    pub(crate) fn bytes(mut self, b: &[u8]) -> Self {
+    pub fn u128(mut self, v: u128) -> Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    pub fn bytes(mut self, b: &[u8]) -> Self {
         let n = b.len().min(u16::MAX as usize);
         self = self.u16(n as u16);
         self.0.extend(&b[..n]);
@@ -650,7 +655,7 @@ impl W {
             w.u32(n.era).u32(n.entries).raw(&n.head).raw(&n.sig)
         })
     }
-    pub(crate) fn text(self, s: &str) -> Self {
+    pub fn text(self, s: &str) -> Self {
         self.bytes(s.as_bytes())
     }
     pub(crate) fn flying(self, f: &Flying) -> Self {
@@ -687,7 +692,7 @@ impl W {
         }
     }
     /// How many, then each.
-    pub(crate) fn list<T>(mut self, all: &[T], each: impl Fn(W, &T) -> W) -> Self {
+    pub fn list<T>(mut self, all: &[T], each: impl Fn(W, &T) -> W) -> Self {
         let n = all.len().min(MOST);
         self = self.u16(n as u16);
         all[..n].iter().fold(self, each)
@@ -781,37 +786,41 @@ impl W {
     }
 }
 
-pub(crate) struct R<'a>(pub(crate) &'a [u8]);
+/// Takes one apart.
+pub struct R<'a>(pub &'a [u8]);
 
 impl R<'_> {
-    pub(crate) fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (a, rest) = self.0.split_first_chunk::<N>()?;
         self.0 = rest;
         Some(*a)
     }
-    pub(crate) fn u8(&mut self) -> Option<u8> {
+    pub fn u8(&mut self) -> Option<u8> {
         self.take::<1>().map(|b| b[0])
     }
-    pub(crate) fn flag(&mut self) -> Option<bool> {
+    pub fn flag(&mut self) -> Option<bool> {
         match self.u8()? {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         }
     }
-    pub(crate) fn u16(&mut self) -> Option<u16> {
+    pub fn u16(&mut self) -> Option<u16> {
         self.take().map(u16::from_le_bytes)
     }
-    pub(crate) fn i16(&mut self) -> Option<i16> {
+    pub fn i16(&mut self) -> Option<i16> {
         self.take().map(i16::from_le_bytes)
     }
-    pub(crate) fn u32(&mut self) -> Option<u32> {
+    pub fn u32(&mut self) -> Option<u32> {
         self.take().map(u32::from_le_bytes)
     }
-    pub(crate) fn u128(&mut self) -> Option<u128> {
+    pub fn u64(&mut self) -> Option<u64> {
+        self.take().map(u64::from_le_bytes)
+    }
+    pub fn u128(&mut self) -> Option<u128> {
         self.take().map(u128::from_le_bytes)
     }
-    pub(crate) fn bytes(&mut self, most: usize) -> Option<Vec<u8>> {
+    pub fn bytes(&mut self, most: usize) -> Option<Vec<u8>> {
         let n = self.u16()? as usize;
         if n > most || n > self.0.len() {
             return None;
@@ -834,7 +843,7 @@ impl R<'_> {
         })?;
         (all.len() <= MOST_NOTES).then_some(all)
     }
-    pub(crate) fn text(&mut self, most: usize) -> Option<String> {
+    pub fn text(&mut self, most: usize) -> Option<String> {
         String::from_utf8(self.bytes(most)?).ok()
     }
     pub(crate) fn flying(&mut self) -> Option<Flying> {
@@ -877,10 +886,7 @@ impl R<'_> {
             None
         })
     }
-    pub(crate) fn list<T>(
-        &mut self,
-        mut each: impl FnMut(&mut Self) -> Option<T>,
-    ) -> Option<Vec<T>> {
+    pub fn list<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.u16()? as usize;
         if n > MOST {
             return None;
