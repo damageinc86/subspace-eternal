@@ -178,7 +178,8 @@ impl World {
         if t.frequency != me.frequency {
             return Err(AttachRefusal::NotTeammate);
         }
-        if t.left || !t.in_game || t.attached_to.is_some() {
+        // (One too far away to be heard of plays all the same.)
+        if t.left || !(t.in_game || t.unheard) || t.attached_to.is_some() {
             return Err(AttachRefusal::Unattachable);
         }
         if t.is_dead() && !lag_attachable(t) {

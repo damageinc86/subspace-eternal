@@ -19,6 +19,10 @@ use sim::world::Event;
 use sim::{UNITS_PER_PIXEL, UNITS_PER_TILE};
 use std::path::PathBuf;
 
+/// A ship not heard of for so many ticks is gone until it is (nullspace
+/// `kPlayerTimeout`): those far away are told rarely or not at all.
+const UNHEARD: i32 = 200;
+
 /// Continuum's words.
 pub const LOST: &str = "Connection to server lost";
 /// Ask the time this often (Continuum: every 5 s), the first few quicker.
@@ -678,6 +682,14 @@ impl Session {
             self.asked += 1;
             let (few, soon) = FIRST_SYNCS;
             self.next_sync = now.wrapping_add(if self.asked < few { soon } else { SYNC });
+        }
+        if let Some(time) = self.clock.server_tick(now) {
+            for o in &self.others {
+                let silent = |t: u32| time.wrapping_sub(t) as i32 >= UNHEARD;
+                if o.at.is_some_and(silent) {
+                    game.world.lose_sight(o.here);
+                }
+            }
         }
         if self.screen != self.screen_told {
             self.screen_told = self.screen;
@@ -2823,6 +2835,49 @@ mod tests {
         g.world.kill(g.me as usize, g.me);
         l.run(20, &[]);
         assert!(!rides(&l, b));
+        l.agree();
+    }
+
+    /// Too far away to be told of: gone, not flying on without its pilot
+    /// (nullspace `IsSynchronized`), but a teammate can still ride on it.
+    #[test]
+    fn a_ship_far_away_is_gone_until_it_is_near() {
+        let mut l = Lan::new(3, 0, 0);
+        let (a, b) = (l.join("Ann", 1), l.join("Bob", 2));
+        l.pilots[b].game.world.change_frequency(0, 0);
+        l.set(|w| {
+            for s in &mut w.ships {
+                s.weapons.turret_limit = 1;
+                s.weapons.attach_bounty = 0;
+            }
+        });
+        l.run(150, &[]);
+        l.put(a, 100, 100);
+        l.put(b, 900, 900);
+        l.run(150, &[]);
+        assert!(l.seen(b, a).in_game, "one packet late is no reason");
+        l.run(150, &[]);
+        assert!(!l.seen(a, b).in_game && !l.seen(b, a).in_game);
+        assert!(l
+            .host
+            .0
+            .borrow()
+            .game
+            .world
+            .players
+            .iter()
+            .all(|p| !p.unheard));
+        let ship = &mut l.pilots[b].game.player_mut().ship;
+        ship.energy = ship.max_energy;
+        let on = Input {
+            attach: Some(l.pilots[b].session.here(l.id(a)).unwrap()),
+            ..Input::NONE
+        };
+        l.tick(&[Input::NONE, on]);
+        l.run(50, &[]);
+        assert!(l.pilots[b].game.player().attached_to.is_some());
+        assert!(l.seen(b, a).in_game && l.seen(a, b).in_game);
+        assert!(l.error(a, b) <= 2 && l.error(b, a) <= 2);
         l.agree();
     }
 

@@ -175,6 +175,8 @@ struct Player {
     changes: u32,
     /// How much of the map he sees, width and height together.
     screen: i64,
+    /// Rides on this player.
+    rides: Option<u16>,
     line: Line,
 }
 
@@ -1035,7 +1037,8 @@ impl Room {
     /// Who hears of a ship's position `at`, as in ASSS (`core/game.c`):
     /// whoever may have it on his screen, others by chance, the further the
     /// rarer, and from [`Arena::position_range`] on nobody.
-    fn hears(&mut self, at: &Position) -> impl Fn(&Player) -> bool {
+    /// Who rides on ship `id` always does.
+    fn hears(&mut self, id: u16, at: &Position) -> impl Fn(&Player) -> bool + use<> {
         let far = self.arena.position_range();
         // (One throw for all, as there.)
         self.dice = self.dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -1044,7 +1047,7 @@ impl Room {
         let (x, y) = (f64::from(at.x), f64::from(at.y));
         move |p: &Player| {
             // Who watches may look anywhere.
-            let Some(me) = p.at.filter(|_| !everybody) else {
+            let Some(me) = p.at.filter(|_| !everybody && p.rides != Some(id)) else {
                 return true;
             };
             let d = (x - f64::from(me.x)).hypot(y - f64::from(me.y)) as i64;
@@ -1056,9 +1059,14 @@ impl Room {
     fn send_out(&mut self) {
         for o in self.arena.take_out() {
             let data = o.message.encode();
+            if let ToClient::Ride { id, carrier } = &o.message {
+                if let Some(p) = self.players.iter_mut().find(|p| p.id == *id) {
+                    p.rides = *carrier;
+                }
+            }
             let near = match &o.message {
-                ToClient::Position { at, .. } if matches!(o.to, To::All | To::Others(_)) => {
-                    Some(self.hears(at))
+                ToClient::Position { id, at } if matches!(o.to, To::All | To::Others(_)) => {
+                    Some(self.hears(*id, at))
                 }
                 _ => None,
             };
@@ -1243,6 +1251,7 @@ impl Room {
             grumbles: 0,
             changes: 0,
             screen: SCREEN,
+            rides: None,
             line: Line::default(),
         };
         let welcome = ToClient::Welcome {
@@ -1426,7 +1435,7 @@ impl Room {
                 p.newest = Some(at.time);
                 self.arena.hear(id, &m, now);
                 // An arrival must not get lost (ASSS sends them reliably).
-                let hears = self.hears(&at);
+                let hears = self.hears(id, &at);
                 let data = ToClient::Position { id, at }.encode();
                 for (j, p) in self.players.iter_mut().enumerate() {
                     if j != i && hears(p) {
@@ -1476,11 +1485,14 @@ impl Room {
             }
             ToServer::Picked { .. }
             | ToServer::Brick { .. }
-            | ToServer::Ride(_)
             | ToServer::Hurt(_)
             | ToServer::Bots { .. }
             | ToServer::AskBots(_)
             | ToServer::DropRider(_) => {
+                self.arena.hear(id, &m, now);
+            }
+            ToServer::Ride(carrier) => {
+                p.rides = carrier;
                 self.arena.hear(id, &m, now);
             }
             ToServer::ScoreReset => p.clears = true,
@@ -1823,6 +1835,15 @@ pub(crate) mod tests {
             1000,
             "whoever watches may look anywhere"
         );
+        // Who rides on him always hears of him.
+        t.say(&mut others[2], ToServer::Ride(Some(0)));
+        t.say(&mut a, ToServer::Position(at(t.now, 100)));
+        t.run(3);
+        assert_eq!(seen(&mut others[2]), 1);
+        t.say(&mut others[2], ToServer::Ride(None));
+        for l in &mut others {
+            seen(l);
+        }
         // A bigger screen, and who warps in.
         t.say(&mut others[1], ToServer::Screen { w: 3840, h: 2160 });
         t.say(&mut a, ToServer::Position(at(t.now, 101)));

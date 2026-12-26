@@ -75,6 +75,9 @@ pub struct Player {
     /// Flown on another computer (LAN play), and the rest of his slide to
     /// where he really is (`crate::remote`). None: flown here.
     pub remote: Option<crate::remote::Slide>,
+    /// Nothing was heard of this remote player's ship for a while: it is
+    /// nowhere to be seen (not [`Player::in_game`]), but plays on.
+    pub unheard: bool,
     /// Counts new ships taken (also of the same kind) and team changes, so
     /// that other computers notice every one.
     pub entries: u8,
@@ -117,6 +120,7 @@ impl Player {
             sniper_safe_ticks: 0,
             sniper_safe_expired: false,
             remote: None,
+            unheard: false,
             entries: 0,
         }
     }
