@@ -1683,16 +1683,18 @@ impl Lan {
             group: group.iter().map(|b| format!("{b:02x}")).collect(),
             own: w.host && !self.online,
         };
+        // Copies of the record and notes about it are for LAN games only,
+        // never online (owner, 2026-12-24).
+        let lan = !self.online;
+        let copies = || copies::Copies::new(&folder, &zone.number(), &arena, &place, about);
         let keeps = witness::Keeps {
             place,
-            notes: notes::Notes::load(&folder),
-            copies: Some(copies::Copies::new(
-                &folder,
-                &zone.number(),
-                &arena,
-                &place,
-                about,
-            )),
+            notes: if lan {
+                notes::Notes::load(&folder)
+            } else {
+                Default::default()
+            },
+            copies: lan.then(copies),
             host: self.host_of.clone(),
         };
         let mut session = Session::new(j.link, w, self.now());
@@ -2582,6 +2584,8 @@ mod tests {
             "{there:?}"
         );
         assert!(there.iter().all(|p| p.starts_with("online/")), "{there:?}");
+        let kept = |t: &str| there.iter().any(|p| p.contains(t));
+        assert!(!kept("copies") && !kept("notes"), "LAN only: {there:?}");
         // The second time there is nothing to ask.
         g.join(to.into(), None, Way::Typed, ship).unwrap();
         assert!(wait(|| g.poll_joining()).is_ok());
