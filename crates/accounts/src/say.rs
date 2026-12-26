@@ -8,7 +8,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// Unlike the first byte of any other message there.
 const OURS: u8 = 0xa7;
 /// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 1;
+pub const SPEAKS: u16 = 2;
 /// Longest label of a computer.
 pub const MAX_LABEL: usize = 24;
 pub const MAX_EMAIL: usize = 120;
@@ -92,6 +92,8 @@ pub enum Say {
         device: Id,
         proof: Proof,
     },
+    /// On a standing line ([`crate::talk::Up`]).
+    Line(Vec<u8>),
 }
 
 /// A computer of a pilot, for himself.
@@ -137,6 +139,8 @@ pub enum Tell {
     Done(Entry),
     Sent,
     Computers(Vec<Computer>),
+    /// On a standing line ([`crate::talk::Down`]).
+    Line(Vec<u8>),
     No(String),
 }
 
@@ -270,6 +274,7 @@ impl Say {
             } => secret(signed.write(head(11).text(code)), s).text(label),
             Say::Computers { device, proof } => head(12).raw(device).raw(proof),
             Say::Who(n) => head(13).text(n),
+            Say::Line(b) => head(14).raw(b),
         }
         .0
     }
@@ -322,6 +327,7 @@ impl Say {
                 proof: r.take()?,
             },
             13 => Say::Who(r.text(MAX_NAME)?),
+            14 => Say::Line(std::mem::take(&mut r.0).to_vec()),
             _ => return None,
         };
         r.0.is_empty().then_some(s)
@@ -351,6 +357,7 @@ impl Tell {
                 head(11).list(all, |w, c| w.raw(&c.key).text(&c.label).u64(c.seen))
             }
             Tell::Is(id) => head(13).raw(id),
+            Tell::Line(b) => head(14).raw(b),
             Tell::No(why) => head(12).text(net::msg::cut(why, MAX_WHY)),
         }
         .0
@@ -393,6 +400,7 @@ impl Tell {
             })?),
             12 => Tell::No(net::directory::plain(&r.text(MAX_WHY)?, MAX_WHY)),
             13 => Tell::Is(r.take()?),
+            14 => Tell::Line(std::mem::take(&mut r.0).to_vec()),
             _ => return None,
         };
         r.0.is_empty().then_some(t)

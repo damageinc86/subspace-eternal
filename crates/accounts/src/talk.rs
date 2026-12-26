@@ -1,0 +1,710 @@
+//! Pilots who talk to each other: what games and zones say to the database
+//! over their standing line ([`crate::say::Say::Line`]), and letters that
+//! only their reader can open.
+//!
+//! A letter is locked for each computer of its reader, and signed inside by
+//! the writer's. So neither the database nor a zone can read, change or
+//! invent one.
+
+use crate::book::{Book, Entry};
+use net::cert::{sha256, Fingerprint};
+use net::msg::{cut, R, W};
+use net::player::{signed_words, Id, Key, Proof};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use x25519_dalek::{PublicKey, StaticSecret};
+
+/// Longest line, as in the original.
+pub const MOST_TEXT: usize = 250;
+/// Channels of one pilot, and their longest name (SSCB).
+pub const MOST_CHANNELS: usize = 20;
+pub const LONGEST_CHANNEL: usize = 23;
+/// Chats whose people's whereabouts one game is told.
+pub const MOST_WATCHED: usize = 200;
+/// Longest locked letter.
+const MOST_SEALED: usize = 700;
+/// Locked copies of one letter: all computers of two pilots.
+const MOST_PARTS: usize = 32;
+const MOST_ZONE: usize = 32;
+
+pub type LetterId = [u8; 16];
+
+/// The key letters to one computer are locked with, in its own hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxKey {
+    pub device: Id,
+    pub key: [u8; 32],
+    pub sig: Proof,
+}
+
+fn box_words(book: &Id, pilot: &Id, key: &[u8; 32]) -> Vec<u8> {
+    let head = b"subspace-eternal: lock letters to me with this\0";
+    [&head[..], book, pilot, key].concat()
+}
+
+impl BoxKey {
+    pub fn new(book: &Id, pilot: &Id, device: &Key, secret: &StaticSecret) -> BoxKey {
+        let key = *PublicKey::from(secret).as_bytes();
+        BoxKey {
+            device: device.id(),
+            key,
+            sig: device.sign_words(&box_words(book, pilot, &key)),
+        }
+    }
+
+    pub fn is_real(&self, book: &Id, pilot: &Id) -> bool {
+        signed_words(&self.device, &box_words(book, pilot, &self.key), &self.sig)
+    }
+
+    fn write(&self, w: W) -> W {
+        w.raw(&self.device).raw(&self.key).raw(&self.sig)
+    }
+
+    fn read(r: &mut R) -> Option<BoxKey> {
+        Some(BoxKey {
+            device: r.take()?,
+            key: r.take()?,
+            sig: r.take()?,
+        })
+    }
+}
+
+/// What is in a letter.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Letter {
+    pub id: LetterId,
+    pub from: Id,
+    pub to: Id,
+    /// Seconds since 1970, by the writer's clock.
+    pub time: u64,
+    pub text: String,
+}
+
+/// (Never in a log.)
+impl std::fmt::Debug for Letter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Letter(..)")
+    }
+}
+
+impl Letter {
+    fn body(&self, book: &Id) -> Vec<u8> {
+        let head = b"subspace-eternal: my letter\0";
+        W(head.to_vec())
+            .raw(book)
+            .raw(&self.id)
+            .raw(&self.from)
+            .raw(&self.to)
+            .u64(self.time)
+            .text(&self.text)
+            .0
+    }
+}
+
+fn lock(shared: &[u8; 32], once: &[u8; 32], to: &[u8; 32]) -> Option<LessSafeKey> {
+    let head = b"subspace-eternal: a letter's lock\0";
+    let k = sha256(&[&head[..], shared, once, to].concat());
+    Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &k).ok()?))
+}
+
+/// (Each lock is used once.)
+fn nonce() -> Nonce {
+    Nonce::assume_unique_for_key([0; 12])
+}
+
+/// Only for the computer with this key.
+pub fn seal(book: &Id, l: &Letter, by: &Key, to: &BoxKey) -> Result<Vec<u8>, String> {
+    let once = StaticSecret::from(net::player::random()?);
+    let public = *PublicKey::from(&once).as_bytes();
+    let shared = once.diffie_hellman(&PublicKey::from(to.key));
+    let no = "That letter can't be locked.";
+    if !shared.was_contributory() {
+        return Err(no.into());
+    }
+    let body = l.body(book);
+    let w = W(Vec::new()).raw(&by.id()).raw(&by.sign_words(&body));
+    let mut inside = w.raw(&l.id).raw(&l.from).raw(&l.to).u64(l.time);
+    inside = inside.text(cut(&l.text, MOST_TEXT));
+    let mut data = inside.0;
+    let key = lock(shared.as_bytes(), &public, &to.key).ok_or(no)?;
+    key.seal_in_place_append_tag(nonce(), Aad::from(book), &mut data)
+        .map_err(|_| no)?;
+    Ok([&public[..], &data].concat())
+}
+
+/// Opened, with the computer that signed it. That this is one of the
+/// writer's own has to be looked up ([`Known::has`]).
+pub fn open(book: &Id, mine: &StaticSecret, sealed: &[u8]) -> Option<(Letter, Id)> {
+    let public: [u8; 32] = sealed.get(..32)?.try_into().ok()?;
+    let shared = mine.diffie_hellman(&PublicKey::from(public));
+    let me = *PublicKey::from(mine).as_bytes();
+    let key = lock(shared.as_bytes(), &public, &me)?;
+    let mut data = sealed[32..].to_vec();
+    let inside = key
+        .open_in_place(nonce(), Aad::from(book), &mut data)
+        .ok()?;
+    let mut r = R(inside);
+    let (device, sig): (Id, Proof) = (r.take()?, r.take()?);
+    let l = Letter {
+        id: r.take()?,
+        from: r.take()?,
+        to: r.take()?,
+        time: r.u64()?,
+        text: r.text(MOST_TEXT)?,
+    };
+    (r.0.is_empty() && signed_words(&device, &l.body(book), &sig)).then_some((l, device))
+}
+
+/// A pilot as the book has him, checked by ourselves.
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub id: Id,
+    pub name: String,
+    devices: Vec<Id>,
+    pub keys: Vec<BoxKey>,
+}
+
+impl Known {
+    /// `None`: these entries aren't a pilot of that book.
+    pub fn check(
+        book: &Id,
+        id: &Id,
+        entries: &[Entry],
+        keys: Vec<BoxKey>,
+        now: u64,
+    ) -> Option<Known> {
+        let mut b = Book::new(*book);
+        if b.chain(entries) != entries.len() {
+            return None;
+        }
+        let p = b.pilot(id, now)?;
+        let keys = (keys.into_iter())
+            .filter(|k| p.state.devices.contains(&k.device) && k.is_real(book, id))
+            .collect();
+        Some(Known {
+            id: *id,
+            name: p.name,
+            devices: p.state.devices,
+            keys,
+        })
+    }
+
+    pub fn has(&self, device: &Id) -> bool {
+        self.devices.contains(device)
+    }
+}
+
+/// Only what the original's font has, on one line.
+pub fn plain(t: &str) -> String {
+    let t = t
+        .chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { ' ' });
+    t.take(MOST_TEXT).collect::<String>().trim().into()
+}
+
+/// A channel's name as it is compared; `None`: it can't be one.
+pub fn channel_name(t: &str) -> Option<String> {
+    let t = t.trim().to_ascii_lowercase();
+    let good = |c: char| c.is_ascii_graphic() && !",;:".contains(c);
+    ((1..=LONGEST_CHANNEL).contains(&t.len()) && t.chars().all(|c| good(c) || c == ' '))
+        .then_some(t)
+}
+
+/// Somebody was in a zone. Numbered by the zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub number: u64,
+    pub pilot: Id,
+    pub from: u64,
+    pub to: u64,
+}
+
+impl Session {
+    pub fn write(&self, w: W) -> W {
+        (w.u64(self.number).raw(&self.pilot))
+            .u64(self.from)
+            .u64(self.to)
+    }
+
+    pub fn read(r: &mut R) -> Option<Session> {
+        Some(Session {
+            number: r.u64()?,
+            pilot: r.take()?,
+            from: r.u64()?,
+            to: r.u64()?,
+        })
+    }
+}
+
+/// One locked copy of a letter.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Copy {
+    pub pilot: Id,
+    pub device: Id,
+    pub sealed: Vec<u8>,
+}
+
+impl std::fmt::Debug for Copy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Copy(..)")
+    }
+}
+
+/// To the database.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Up {
+    Alive,
+    /// First, from a game. The proof is that of `Say::Computers`.
+    Me {
+        key: BoxKey,
+        proof: Proof,
+        /// Zones he was in lately.
+        been: Vec<Fingerprint>,
+    },
+    /// The zone he is in.
+    At(Option<Fingerprint>),
+    /// Who has this name, or (without one) this id?
+    Look {
+        name: String,
+        id: Id,
+    },
+    Letter {
+        id: LetterId,
+        to: Id,
+        copies: Vec<Copy>,
+    },
+    /// These are kept on this computer now.
+    Got(Vec<LetterId>),
+    /// Read on this computer, up to this time: his others are told.
+    Read {
+        with: Id,
+        until: u64,
+    },
+    Channels(Vec<String>),
+    Speak {
+        channel: String,
+        text: String,
+    },
+    Find(String),
+    /// Empty: his own.
+    Usage(String),
+    /// Tell me where these are, now and when it changes.
+    Watch(Vec<Id>),
+    /// First, from a zone: its certificate, and its proof.
+    Zone {
+        cert: Vec<u8>,
+        sig: Vec<u8>,
+        name: String,
+    },
+    /// Pilots in the zone: all of them, or who came and went.
+    People {
+        all: bool,
+        here: Vec<Id>,
+        gone: Vec<Id>,
+    },
+    Sessions(Vec<Session>),
+}
+
+/// How a letter fared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fate {
+    Arrived,
+    /// He is away: it waits for him.
+    Waits,
+    /// He has other computers than it was locked for.
+    Again,
+    No(String),
+}
+
+/// From the database.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Down {
+    Welcome,
+    Pilot {
+        /// As it was asked for.
+        name: String,
+        id: Id,
+        entries: Vec<Entry>,
+        keys: Vec<BoxKey>,
+    },
+    NoPilot(String),
+    Letter {
+        id: LetterId,
+        sealed: Vec<u8>,
+    },
+    Fate {
+        id: LetterId,
+        fate: Fate,
+    },
+    Read {
+        with: Id,
+        until: u64,
+    },
+    /// His channels, and how many are in each.
+    Channels(Vec<(String, u16)>),
+    Heard {
+        channel: String,
+        from: String,
+        text: String,
+    },
+    /// Lines for his chat.
+    Say(Vec<String>),
+    /// Where they are. `None`: not online; empty: in no zone.
+    Places(Vec<(Id, Option<String>)>),
+    /// Sessions up to this number are kept.
+    GotSessions(u64),
+}
+
+impl std::fmt::Debug for Up {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Up(..)")
+    }
+}
+
+impl std::fmt::Debug for Down {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Down::Fate { fate, .. } => write!(f, "Fate({fate:?})"),
+            Down::Say(l) => write!(f, "Say({l:?})"),
+            Down::Places(p) => write!(f, "Places({})", p.len()),
+            Down::Channels(c) => write!(f, "Channels({})", c.len()),
+            _ => write!(f, "Down(..)"),
+        }
+    }
+}
+
+fn ids(w: W, all: &[Id]) -> W {
+    w.list(all, |w, i| w.raw(i))
+}
+
+/// (Lists are written with a two-byte length.)
+fn read_ids(r: &mut R) -> Option<Vec<Id>> {
+    r.list(|r| r.take())
+}
+
+impl Up {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Up::Alive => W::new(1),
+            Up::Me { key, proof, been } => ids(key.write(W::new(2)).raw(proof), been),
+            Up::At(z) => W::new(3)
+                .u8(u8::from(z.is_some()))
+                .raw(&z.unwrap_or_default()),
+            Up::Look { name, id } => W::new(4).text(name).raw(id),
+            Up::Letter { id, to, copies } => (W::new(5).raw(id).raw(to)).list(copies, |w, c| {
+                w.raw(&c.pilot).raw(&c.device).bytes(&c.sealed)
+            }),
+            Up::Got(all) => W::new(6).list(all, |w, i| w.raw(i)),
+            Up::Read { with, until } => W::new(7).raw(with).u64(*until),
+            Up::Channels(all) => W::new(8).list(all, |w, c| w.text(c)),
+            Up::Speak { channel, text } => W::new(9).text(channel).text(cut(text, MOST_TEXT)),
+            Up::Find(n) => W::new(10).text(n),
+            Up::Usage(n) => W::new(11).text(n),
+            Up::Watch(all) => ids(W::new(12), all),
+            Up::Zone { cert, sig, name } => {
+                W::new(13).bytes(cert).bytes(sig).text(cut(name, MOST_ZONE))
+            }
+            Up::People { all, here, gone } => ids(ids(W::new(14).u8(u8::from(*all)), here), gone),
+            Up::Sessions(all) => W::new(15).list(all, |w, s| s.write(w)),
+        }
+        .0
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Up> {
+        let mut r = R(b);
+        let u = match r.u8()? {
+            1 => Up::Alive,
+            2 => Up::Me {
+                key: BoxKey::read(&mut r)?,
+                proof: r.take()?,
+                been: read_ids(&mut r)?,
+            },
+            3 => {
+                let has = r.flag()?;
+                let z = r.take()?;
+                Up::At(has.then_some(z))
+            }
+            4 => Up::Look {
+                name: r.text(64)?,
+                id: r.take()?,
+            },
+            5 => Up::Letter {
+                id: r.take()?,
+                to: r.take()?,
+                copies: (r.list(|r| {
+                    Some(Copy {
+                        pilot: r.take()?,
+                        device: r.take()?,
+                        sealed: r.bytes(MOST_SEALED)?,
+                    })
+                }))
+                .filter(|c| c.len() <= MOST_PARTS)?,
+            },
+            6 => Up::Got(r.list(|r| r.take())?),
+            7 => Up::Read {
+                with: r.take()?,
+                until: r.u64()?,
+            },
+            8 => Up::Channels(
+                (r.list(|r| r.text(LONGEST_CHANNEL))).filter(|c| c.len() <= MOST_CHANNELS)?,
+            ),
+            9 => Up::Speak {
+                channel: r.text(LONGEST_CHANNEL)?,
+                text: plain(&r.text(MOST_TEXT)?),
+            },
+            10 => Up::Find(r.text(64)?),
+            11 => Up::Usage(r.text(64)?),
+            12 => Up::Watch(read_ids(&mut r).filter(|w| w.len() <= MOST_WATCHED)?),
+            13 => Up::Zone {
+                cert: r.bytes(2048)?,
+                sig: r.bytes(256)?,
+                name: net::directory::plain(&r.text(MOST_ZONE)?, MOST_ZONE),
+            },
+            14 => Up::People {
+                all: r.flag()?,
+                here: read_ids(&mut r)?,
+                gone: read_ids(&mut r)?,
+            },
+            15 => Up::Sessions(r.list(Session::read)?),
+            _ => return None,
+        };
+        r.0.is_empty().then_some(u)
+    }
+}
+
+impl Down {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Down::Welcome => W::new(1),
+            Down::Pilot {
+                name,
+                id,
+                entries,
+                keys,
+            } => (W::new(2).text(name).raw(id))
+                .list(entries, |w, e| e.write(w))
+                .list(keys, |w, k| k.write(w)),
+            Down::NoPilot(n) => W::new(3).text(n),
+            Down::Letter { id, sealed } => W::new(4).raw(id).bytes(sealed),
+            Down::Fate { id, fate } => {
+                let w = W::new(5).raw(id);
+                match fate {
+                    Fate::Arrived => w.u8(0),
+                    Fate::Waits => w.u8(1),
+                    Fate::Again => w.u8(2),
+                    Fate::No(why) => w.u8(3).text(cut(why, MOST_TEXT)),
+                }
+            }
+            Down::Read { with, until } => W::new(6).raw(with).u64(*until),
+            Down::Channels(all) => W::new(7).list(all, |w, (c, n)| w.text(c).u16(*n)),
+            Down::Heard {
+                channel,
+                from,
+                text,
+            } => W::new(8)
+                .text(channel)
+                .text(from)
+                .text(cut(text, MOST_TEXT)),
+            Down::Say(all) => W::new(9).list(all, |w, l| w.text(cut(l, MOST_TEXT))),
+            Down::Places(all) => W::new(10).list(all, |w, (i, p)| {
+                (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
+            }),
+            Down::GotSessions(n) => W::new(11).u64(*n),
+        }
+        .0
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Down> {
+        let mut r = R(b);
+        let d = match r.u8()? {
+            1 => Down::Welcome,
+            2 => Down::Pilot {
+                name: r.text(64)?,
+                id: r.take()?,
+                entries: r.list(Entry::read)?,
+                keys: r.list(BoxKey::read)?,
+            },
+            3 => Down::NoPilot(r.text(64)?),
+            4 => Down::Letter {
+                id: r.take()?,
+                sealed: r.bytes(MOST_SEALED)?,
+            },
+            5 => Down::Fate {
+                id: r.take()?,
+                fate: match r.u8()? {
+                    0 => Fate::Arrived,
+                    1 => Fate::Waits,
+                    2 => Fate::Again,
+                    3 => Fate::No(plain(&r.text(MOST_TEXT)?)),
+                    _ => return None,
+                },
+            },
+            6 => Down::Read {
+                with: r.take()?,
+                until: r.u64()?,
+            },
+            7 => Down::Channels(r.list(|r| Some((r.text(LONGEST_CHANNEL)?, r.u16()?)))?),
+            8 => Down::Heard {
+                channel: r.text(LONGEST_CHANNEL)?,
+                from: plain(&r.text(64)?),
+                text: plain(&r.text(MOST_TEXT)?),
+            },
+            9 => Down::Say(r.list(|r| Some(plain(&r.text(MOST_TEXT)?)))?),
+            10 => Down::Places(r.list(|r| {
+                let (i, on) = (r.take()?, r.flag()?);
+                let p = net::directory::plain(&r.text(MOST_ZONE)?, MOST_ZONE);
+                Some((i, on.then_some(p)))
+            })?),
+            11 => Down::GotSessions(r.u64()?),
+            _ => return None,
+        };
+        r.0.is_empty().then_some(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: u8) -> Key {
+        Key::from_seed(&[n; 32])
+    }
+
+    #[test]
+    fn only_its_reader_opens_a_letter() {
+        let (book, dave, ann) = ([9; 32], key(1), key(2));
+        let (his, other) = (StaticSecret::from([5; 32]), StaticSecret::from([6; 32]));
+        let to = BoxKey::new(&book, &dave.id(), &dave, &his);
+        assert!(to.is_real(&book, &dave.id()) && !to.is_real(&[8; 32], &dave.id()));
+        let l = Letter {
+            id: [3; 16],
+            from: ann.id(),
+            to: dave.id(),
+            time: 1000,
+            text: "up for a duel?".into(),
+        };
+        let s = seal(&book, &l, &ann, &to).unwrap();
+        assert!(!s.windows(4).any(|w| w == b"duel"));
+        assert_eq!(open(&book, &his, &s), Some((l.clone(), ann.id())));
+        assert_eq!(open(&book, &other, &s), None);
+        assert_eq!(open(&[8; 32], &his, &s), None, "of another book");
+        for i in 0..s.len() {
+            let mut bad = s.clone();
+            bad[i] ^= 1;
+            assert_eq!(open(&book, &his, &bad), None, "{i}");
+        }
+        assert_ne!(seal(&book, &l, &ann, &to).unwrap(), s, "each its own lock");
+        let long = Letter {
+            text: "x".repeat(MOST_TEXT),
+            ..l
+        };
+        assert!(seal(&book, &long, &ann, &to).unwrap().len() <= MOST_SEALED);
+    }
+
+    #[test]
+    fn messages_survive_the_way_and_junk_does_not() {
+        let k = BoxKey {
+            device: [1; 32],
+            key: [2; 32],
+            sig: [3; 64],
+        };
+        let ups = [
+            Up::Alive,
+            Up::Me {
+                key: k.clone(),
+                proof: [4; 64],
+                been: vec![[1; 32]],
+            },
+            Up::At(None),
+            Up::At(Some([7; 32])),
+            Up::Look {
+                name: "Dave".into(),
+                id: [0; 32],
+            },
+            Up::Letter {
+                id: [1; 16],
+                to: [2; 32],
+                copies: vec![Copy {
+                    pilot: [2; 32],
+                    device: [3; 32],
+                    sealed: vec![9; 300],
+                }],
+            },
+            Up::Got(vec![[1; 16], [2; 16]]),
+            Up::Read {
+                with: [1; 32],
+                until: 5,
+            },
+            Up::Channels(vec!["mates".into()]),
+            Up::Speak {
+                channel: "mates".into(),
+                text: "hello".into(),
+            },
+            Up::Find("da".into()),
+            Up::Usage(String::new()),
+            Up::Watch(vec![[1; 32]]),
+            Up::Zone {
+                cert: vec![1; 400],
+                sig: vec![2; 70],
+                name: "Night".into(),
+            },
+            Up::People {
+                all: true,
+                here: vec![[1; 32]],
+                gone: vec![],
+            },
+            Up::Sessions(vec![Session {
+                number: 1,
+                pilot: [1; 32],
+                from: 5,
+                to: 9,
+            }]),
+        ];
+        for u in ups {
+            let b = u.encode();
+            assert_eq!(Up::decode(&b), Some(u));
+            assert_eq!(Up::decode(&b[..b.len() - 1]).filter(|_| b.len() > 1), None);
+        }
+        let downs = [
+            Down::Welcome,
+            Down::Pilot {
+                name: "Dave".into(),
+                id: [1; 32],
+                entries: vec![],
+                keys: vec![k],
+            },
+            Down::NoPilot("x".into()),
+            Down::Letter {
+                id: [1; 16],
+                sealed: vec![1; 100],
+            },
+            Down::Fate {
+                id: [1; 16],
+                fate: Fate::No("why".into()),
+            },
+            Down::Read {
+                with: [1; 32],
+                until: 7,
+            },
+            Down::Channels(vec![("mates".into(), 3)]),
+            Down::Heard {
+                channel: "mates".into(),
+                from: "Dave".into(),
+                text: "hi".into(),
+            },
+            Down::Say(vec!["one".into()]),
+            Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
+            Down::GotSessions(4),
+        ];
+        for d in downs {
+            assert_eq!(Down::decode(&d.encode()), Some(d));
+        }
+    }
+
+    #[test]
+    fn channel_names() {
+        assert_eq!(channel_name(" Mates "), Some("mates".into()));
+        for bad in ["", "a,b", "a;b", "a:b", "x\u{e9}", &"x".repeat(24)] {
+            assert_eq!(channel_name(bad), None, "{bad}");
+        }
+    }
+}

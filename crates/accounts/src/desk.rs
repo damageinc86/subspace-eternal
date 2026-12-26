@@ -1,6 +1,7 @@
 //! The database's side: it keeps the book, knows pilots by their password
 //! without knowing it, and sends recovery codes.
 
+use crate::board::{Board, Books};
 use crate::book::{good_name, Book, By, Deed, Entry, Signed, NAME_TAKEN};
 use crate::lock::mark;
 use crate::lock::worked;
@@ -10,6 +11,7 @@ use crate::say::{
     prove_book, proven_computer, speaks, Computer, Mark, Say, Secret, Tell, PAGE, SPEAKS,
 };
 use crate::shelf::Shelf;
+use crate::talk::Up;
 use net::directory::plain;
 use net::files::write_whole;
 use net::link::{Link, LinkEvent};
@@ -148,6 +150,9 @@ impl Tally {
 }
 
 struct Visitor {
+    number: u64,
+    /// He stays on the line ([`Board`]).
+    line: bool,
     link: Box<dyn Link>,
     from: IpAddr,
     heard: u64,
@@ -221,6 +226,8 @@ fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
     pub pilots: usize,
+    /// Of them, online now.
+    pub online: usize,
     pub entries: u32,
     /// Codes sent today, and what the mail server said last if it failed.
     pub mails: u32,
@@ -240,6 +247,9 @@ pub struct Desk {
     own: HashMap<Id, Vec<u32>>,
     private: HashMap<Id, Private>,
     visitors: Vec<Visitor>,
+    /// Visitors so far.
+    came: u64,
+    board: Board,
     tally: Tally,
     /// Homes that proved this name's password.
     right: HashSet<(String, IpAddr)>,
@@ -309,6 +319,8 @@ impl Desk {
             own,
             private: HashMap::new(),
             visitors: Vec::new(),
+            came: 0,
+            board: Board::open(dir),
             tally: Tally::default(),
             right: HashSet::new(),
             codes: HashMap::new(),
@@ -327,6 +339,7 @@ impl Desk {
     pub fn shown(&self) -> Shown {
         Shown {
             pilots: self.book.pilots(),
+            online: self.board.online(),
             entries: self.book.count(),
             ..self.shown.clone()
         }
@@ -367,7 +380,10 @@ impl Desk {
 
     /// Somebody whose first message was for us.
     pub fn meet(&mut self, link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
+        self.came += 1;
         let mut v = Visitor {
+            number: self.came,
+            line: false,
             link,
             from: one_home(from.ip()),
             heard: now,
@@ -376,6 +392,8 @@ impl Desk {
         };
         if self.hear(&mut v, first, now) {
             self.visitors.push(v);
+        } else if v.line {
+            self.board.gone(v.number, now);
         }
     }
 
@@ -387,8 +405,24 @@ impl Desk {
         for mut v in std::mem::take(&mut self.visitors) {
             if self.serve(&mut v, now) {
                 self.visitors.push(v);
+            } else if v.line {
+                self.board.gone(v.number, now);
             }
         }
+        self.board.tick(now);
+        let out = self.board.take();
+        if !out.is_empty() {
+            let at: HashMap<u64, usize> = (self.visitors.iter().enumerate())
+                .map(|(i, v)| (v.number, i))
+                .collect();
+            for (l, d) in out {
+                if let Some(i) = at.get(&l) {
+                    let m = Tell::Line(d.encode()).encode();
+                    self.visitors[*i].link.send(true, m);
+                }
+            }
+        }
+        self.log.append(&mut self.board.log);
     }
 
     pub fn shut_down(&mut self, why: &str) {
@@ -396,6 +430,7 @@ impl Desk {
             v.link.close(why);
         }
         self.visitors.clear();
+        self.board.save_all();
     }
 
     fn did(&mut self, d: Did, now: u64) {
@@ -466,6 +501,27 @@ impl Desk {
             v.link.close(JUNK);
             return false;
         };
+        if let Say::Line(b) = &say {
+            let connection = v.link.connection().unwrap_or_default();
+            let (all, own) = (&self.all, &self.own);
+            let own = |id: &Id| {
+                let n = own.get(id).into_iter().flatten();
+                n.filter_map(|n| all.get(*n as usize).cloned()).collect()
+            };
+            let books = Books {
+                id: self.key.id(),
+                book: &self.book,
+                own: &own,
+            };
+            let done = Up::decode(b).ok_or_else(|| JUNK.to_owned());
+            let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
+            v.line |= done.is_ok();
+            if let Err(why) = done {
+                v.link.close(&why);
+                return false;
+            }
+            return true;
+        }
         let answer = self.answer(v, say, now).unwrap_or_else(Tell::No);
         v.link.send(true, answer.encode());
         true
@@ -611,6 +667,8 @@ impl Desk {
                 self.tally.forget(&format!("code|{}", v.from));
                 Ok(Tell::Done(done))
             }
+            // (Seen to before.)
+            Say::Line(_) => Err(JUNK.into()),
             Say::Computers { device, proof } => {
                 let c = v.link.connection().unwrap_or_default();
                 let id = self.book.owner_of(&device).unwrap_or_default();
@@ -879,3 +937,6 @@ impl Desk {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lines;

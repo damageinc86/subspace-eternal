@@ -1,6 +1,6 @@
 # Internet play, step 4: records and commands
 
-**Status: waits for the owner's yes.** Nothing of it is built. The frame is the approved
+**Status: approved by the owner on 2026-12-26** (the window as sketched, with channels and squad in it). The frame is the approved
 `2026-12-25-internet-play-design.md` ("What is kept", "Commands", "Records online"); this fills it in.
 
 # Part 1: what you see
@@ -40,7 +40,7 @@ where the licence allows, reusing) Halloy and HexChat. Sketch: `img/2026-12-26-c
   elsewhere, gives the keys back to the ordinary chat.
 - Nothing is replaced: each message stays until deleted. Who is offline gets it when he comes back.
 - **The ordinary chat stays as it is**; private messages appear there too and can be answered there.
-- Waits for his word: channels and the squad in the same list.
+- Channels and the squad are in the same list (owner: yes).
 
 ## Records
 
@@ -141,4 +141,3 @@ Continuum's own texts and limits for `?chat`, `;`, `?squad…` and `?message`
 
 1. (Settled by the Chats window: every message is kept.)
 2. Do names and squads nobody uses ever become free? Until he says so: never.
-3. Channels and squad in the Chats window too?

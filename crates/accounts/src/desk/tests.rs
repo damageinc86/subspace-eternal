@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 type Letters = Arc<Mutex<Vec<(String, String)>>>;
 
 /// A database on a thread of its own, and folders of some computers.
-struct World {
-    net: Net,
+pub struct World {
+    pub net: Net,
     clock: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Desk>>,
@@ -23,8 +23,19 @@ struct World {
 
 const PASSWORD: &str = "seven red tigers";
 
+/// Wait for it, up to a while.
+pub fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..20_000 {
+        if let Some(t) = f() {
+            return t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("that never came");
+}
+
 impl World {
-    fn new(name: &str) -> World {
+    pub fn new(name: &str) -> World {
         let dir = std::env::temp_dir().join(format!("sse-desk-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         LATER.with(|l| l.set(0));
@@ -40,7 +51,7 @@ impl World {
         w
     }
 
-    fn start(&mut self) {
+    pub fn start(&mut self) {
         let (net, clock, stop) = (self.net.clone(), self.clock.clone(), self.stop.clone());
         let (dir, letters) = (self.dir.join("db"), self.letters.clone());
         self.stop.store(false, Relaxed);
@@ -73,24 +84,24 @@ impl World {
         }));
     }
 
-    fn halt(&mut self) -> Desk {
+    pub fn halt(&mut self) -> Desk {
         self.stop.store(true, Relaxed);
         self.thread.take().unwrap().join().unwrap()
     }
 
-    fn pass(&self, t: u64) {
+    pub fn pass(&self, t: u64) {
         self.clock.fetch_add(t, Relaxed);
         LATER.with(|l| l.set(l.get() + t));
     }
 
-    fn talk(&self) -> Talk {
+    pub fn talk(&self) -> Talk {
         match Talk::begin(Box::new(self.net.connect()), None).unwrap() {
             Found::Here(t) => t,
             Found::Elsewhere(_) => panic!(),
         }
     }
 
-    fn pc(&self, n: &str) -> PathBuf {
+    pub fn pc(&self, n: &str) -> PathBuf {
         self.dir.join(n)
     }
 

@@ -58,6 +58,30 @@ impl Identity {
     pub fn fingerprint(&self) -> Fingerprint {
         fingerprint_of(&self.cert)
     }
+
+    pub fn cert(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// These words, in this zone's own hand ([`signed_by`]).
+    pub fn sign(&self, words: &[u8]) -> Result<Vec<u8>, String> {
+        use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let rng = ring::rand::SystemRandom::new();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.key, &rng)
+            .map_err(|e| e.to_string())
+            .and_then(|k| k.sign(&rng, words).map_err(|e| e.to_string()))
+            .map(|s| s.as_ref().to_vec())
+            .map_err(|e| format!("the zone's key can't sign ({e})"))
+    }
+}
+
+/// Whether the owner of this certificate signed these words.
+pub fn signed_by(cert: &[u8], words: &[u8], sig: &[u8]) -> bool {
+    let der = rustls::pki_types::CertificateDer::from(cert);
+    webpki::EndEntityCert::try_from(&der).is_ok_and(|c| {
+        c.verify_signature(webpki::ring::ECDSA_P256_SHA256, words, sig)
+            .is_ok()
+    })
 }
 
 #[cfg(test)]
@@ -75,5 +99,14 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(Identity::load_or_make(&d).unwrap().fingerprint(), b);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_zone_signs_as_itself() {
+        let (a, b) = (Identity::make().unwrap(), Identity::make().unwrap());
+        let s = a.sign(b"words").unwrap();
+        assert!(signed_by(a.cert(), b"words", &s));
+        assert!(!signed_by(b.cert(), b"words", &s) && !signed_by(a.cert(), b"word", &s));
+        assert!(!signed_by(b"junk", b"words", &s));
     }
 }

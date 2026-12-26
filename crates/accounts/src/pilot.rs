@@ -180,6 +180,13 @@ impl Talk {
     }
 }
 
+impl Talk {
+    /// The connection itself, for a standing line.
+    pub fn into_link(mut self) -> Box<dyn Link> {
+        std::mem::replace(&mut self.link, Box::new(net::link::Nobody))
+    }
+}
+
 impl Drop for Talk {
     fn drop(&mut self) {
         self.link.close("");
@@ -384,9 +391,29 @@ impl Account {
 
     /// Off this computer. (In the database nothing changes.)
     pub fn forget(self) {
+        let _ = std::fs::remove_file(self.file.with_extension("box"));
         for e in ["pilot", "key"] {
             let _ = std::fs::remove_file(self.file.with_extension(e));
         }
+    }
+
+    /// What letters to this computer are opened with; made on first use.
+    pub fn letter_key(&self) -> Result<x25519_dalek::StaticSecret, String> {
+        let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let at = self.file.with_extension("box");
+        if let Ok(b) = std::fs::read(&at) {
+            if let Ok(b) = <[u8; 32]>::try_from(&b[..]) {
+                return Ok(b.into());
+            }
+        }
+        let new = net::player::random()?;
+        net::files::write_private(&at, &new)?;
+        Ok(new.into())
+    }
+
+    /// The folder his chats are kept in on this computer.
+    pub fn chats(&self) -> PathBuf {
+        self.file.with_extension("chats")
     }
 
     /// How he stands, by what the database told this computer.

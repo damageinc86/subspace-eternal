@@ -11,7 +11,7 @@ pub type Proof = [u8; 64];
 /// "No key": he plays without a record.
 pub const NOBODY: Id = [0; 32];
 
-pub struct Key(Ed25519KeyPair);
+pub struct Key(std::sync::Arc<Ed25519KeyPair>);
 
 /// Never printed, not by accident either.
 impl std::fmt::Debug for Key {
@@ -66,7 +66,7 @@ impl Key {
         match std::fs::read(path) {
             Ok(b) => {
                 if let Ok(k) = Ed25519KeyPair::from_pkcs8(&b) {
-                    return Ok(Key(k));
+                    return Ok(Key(k.into()));
                 }
                 let _ = std::fs::rename(path, path.with_extension("key.damaged"));
             }
@@ -78,18 +78,24 @@ impl Key {
             .map_err(|_| "no key could be made")?;
         crate::files::write_private(path, new.as_ref())?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
-        Ok(Key(k))
+        Ok(Key(k.into()))
     }
 
     /// The key in this file, if there is a good one.
     pub fn read(path: &Path) -> Option<Key> {
         let b = std::fs::read(path).ok()?;
-        Ed25519KeyPair::from_pkcs8(&b).ok().map(Key)
+        Ed25519KeyPair::from_pkcs8(&b).ok().map(|k| Key(k.into()))
     }
 
     /// The key that belongs to these 32 bytes, which must stay a secret.
     pub fn from_seed(seed: &[u8; 32]) -> Key {
-        Key(Ed25519KeyPair::from_seed_unchecked(seed).expect("any 32 bytes are a seed"))
+        let k = Ed25519KeyPair::from_seed_unchecked(seed).expect("any 32 bytes are a seed");
+        Key(k.into())
+    }
+
+    /// The same key, for another part of the program.
+    pub fn again(&self) -> Key {
+        Key(self.0.clone())
     }
 
     /// Sign words of another part of the game. They begin with what they
@@ -141,7 +147,7 @@ impl Key {
         let seed = crate::cert::sha256(secret.as_ref());
         let pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("any 32 bytes are a seed");
         ChainKey {
-            key: Key(pair),
+            key: Key(pair.into()),
             chain: *chain,
         }
     }

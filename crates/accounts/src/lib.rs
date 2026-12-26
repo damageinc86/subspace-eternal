@@ -4,11 +4,14 @@
 //!
 //! Nothing here ever logs a key, a password, words, a code or an address.
 
+pub mod board;
 pub mod book;
 pub mod desk;
+pub mod line;
 pub mod lock;
 pub mod login;
 pub mod mail;
 pub mod pilot;
 pub mod say;
 pub mod shelf;
+pub mod talk;
