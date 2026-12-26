@@ -743,6 +743,16 @@ impl Arena for Host {
         n.unwrap_or(8000).clamp(0, 30_000)
     }
 
+    fn shot_range(&self, s: &net::msg::Shot) -> Option<i64> {
+        let (name, usual) = match wire::reach(s) {
+            wire::Reach::All => return None,
+            wire::Reach::Bullet => ("BulletPixels", 1500),
+            wire::Reach::Weapon => ("WeaponPixels", 2000),
+        };
+        let n = self.game.cfg.number("Net", name);
+        Some(n.unwrap_or(usual).clamp(0, 30_000))
+    }
+
     fn bots_now(&self) -> BotsNow {
         let b = &self.game.bots;
         BotsNow {

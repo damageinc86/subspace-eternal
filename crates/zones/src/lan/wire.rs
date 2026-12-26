@@ -190,6 +190,24 @@ pub fn is_mine(s: &msg::Shot) -> bool {
     s.weapon.flags & MINE != 0
 }
 
+/// Who is told of a shot (ASSS `core/game.c`, `wpnrange`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    All,
+    Bullet,
+    Weapon,
+}
+
+pub fn reach(s: &msg::Shot) -> Reach {
+    match s.weapon.kind {
+        _ if is_mine(s) => Reach::All,
+        0 | 1 => Reach::Bullet,
+        // A thor goes through walls, across the map.
+        7 => Reach::All,
+        _ => Reach::Weapon,
+    }
+}
+
 pub fn weapon(kind: &WeaponKind) -> Option<msg::Weapon> {
     let bullet = |kind, b: &BulletWeapon| msg::Weapon {
         kind,
@@ -537,6 +555,41 @@ pub fn mode_out(s: Said) -> Option<modes::Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (ASSS `core/game.c`.)
+    #[test]
+    fn who_is_told_of_a_shot() {
+        use sim::weapon::{BombWeapon, BulletWeapon, WeaponKind as W};
+        let told = |k: W| {
+            let weapon = weapon(&k).unwrap();
+            reach(&msg::Shot {
+                weapon,
+                ..Default::default()
+            })
+        };
+        let bullet = BulletWeapon {
+            level: 0,
+            multi: false,
+            link: None,
+        };
+        let bomb = |mine| BombWeapon::new(0, mine, false, 0);
+        assert_eq!(told(W::Bullet(bullet)), Reach::Bullet);
+        assert_eq!(told(W::BouncingBullet(bullet)), Reach::Bullet);
+        for k in [
+            W::Bomb(bomb(false)),
+            W::ProximityBomb(bomb(false)),
+            W::Repel,
+        ] {
+            assert_eq!(told(k), Reach::Weapon);
+        }
+        for k in [
+            W::Bomb(bomb(true)),
+            W::ProximityBomb(bomb(true)),
+            W::Thor(bomb(false)),
+        ] {
+            assert_eq!(told(k), Reach::All);
+        }
+    }
 
     #[test]
     fn weapons_survive_the_trip() {

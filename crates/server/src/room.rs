@@ -1055,6 +1055,19 @@ impl Room {
         }
     }
 
+    /// Who hears of a shot fired by `id` at `s`: whoever is within `range`,
+    /// or has a screen so big that he would miss it there.
+    fn hears_shot(id: u16, s: &net::msg::Shot, range: i64) -> impl Fn(&Player) -> bool + use<> {
+        let (x, y) = (f64::from(s.x), f64::from(s.y));
+        move |p: &Player| {
+            let Some(me) = p.at.filter(|_| p.rides != Some(id)) else {
+                return true;
+            };
+            let d = (x - f64::from(me.x)).hypot(y - f64::from(me.y)) as i64;
+            d <= range.max(p.screen / 2)
+        }
+    }
+
     /// Send what the arena has to say.
     fn send_out(&mut self) {
         for o in self.arena.take_out() {
@@ -1064,10 +1077,12 @@ impl Room {
                     p.rides = *carrier;
                 }
             }
-            let near = match &o.message {
-                ToClient::Position { id, at } if matches!(o.to, To::All | To::Others(_)) => {
-                    Some(self.hears(*id, at))
-                }
+            type Near = Box<dyn Fn(&Player) -> bool>;
+            let near: Option<Near> = match &o.message {
+                _ if matches!(o.to, To::One(_)) => None,
+                ToClient::Position { id, at } => Some(Box::new(self.hears(*id, at))),
+                ToClient::Shot { id, shot } => (self.arena.shot_range(shot))
+                    .map(|range| Box::new(Self::hears_shot(*id, shot, range)) as Near),
                 _ => None,
             };
             let shot = matches!(o.message, ToClient::Shot { .. });
@@ -1611,6 +1626,7 @@ impl Room {
 pub(crate) mod tests {
     use super::*;
     use net::memory::{MemLink, Net};
+    use net::msg::Shot;
 
     pub fn config() -> Config {
         Config {
@@ -1673,6 +1689,10 @@ pub(crate) mod tests {
             true
         }
         fn tick(&mut self, _: u32) {}
+        /// (Kind 9: told to all.)
+        fn shot_range(&self, s: &Shot) -> Option<i64> {
+            (s.weapon.kind != 9).then_some(1500)
+        }
         fn take_out(&mut self) -> Vec<crate::arena::Out> {
             // Whatever was shot goes round.
             let shots = self.1.drain(..).filter_map(|m| match m {
@@ -1855,6 +1875,39 @@ pub(crate) mod tests {
         t.run(5);
         assert_eq!(seen(&mut others[1]), 2);
         assert_eq!(seen(&mut others[2]), 1);
+    }
+
+    /// (Owner, 2026-12-25: as in the original.)
+    #[test]
+    fn shots_go_to_those_near() {
+        let mut t = Test::new();
+        let mut a = t.join("Shooter");
+        let names = ["Near", "Beyond", "Wide", "Rider", "Watcher"];
+        let mut others: Vec<_> = names.iter().map(|n| t.join(n)).collect();
+        for (l, x) in others.iter_mut().zip([1600, 1700, 2000, 9000]) {
+            t.say(l, ToServer::Position(at(t.now, x)));
+        }
+        t.say(&mut others[2], ToServer::Screen { w: 2560, h: 1440 });
+        t.say(&mut others[3], ToServer::Ride(Some(0)));
+        t.run(5);
+        let mut heard = |t: &mut Test, kind| {
+            let mut shot = Shot {
+                time: t.now,
+                x: 100,
+                y: at(0, 0).y,
+                ..Default::default()
+            };
+            shot.weapon.kind = kind;
+            t.say(&mut a, ToServer::Shot(shot));
+            t.run(5);
+            let hears = |l: &mut MemLink| {
+                let all = all(l);
+                all.iter().any(|m| matches!(m, ToClient::Shot { .. }))
+            };
+            others.iter_mut().map(hears).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(&mut t, 0), [true, false, true, true, true]);
+        assert_eq!(heard(&mut t, 9), [true; 5]);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use crate::chain::Deed;
 use crate::records::{Match, Period, Record, Stats};
-use net::msg::{Bots, Flying, Score, ToClient, ToServer};
+use net::msg::{Bots, Flying, Score, Shot, ToClient, ToServer};
 use net::player::Id;
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -225,6 +225,12 @@ pub trait Arena {
     /// (ASSS `Net:PositionExtraPixels`).
     fn position_range(&self) -> i64 {
         8000
+    }
+
+    /// How far away a shot is told of, in pixels (ASSS `Net:BulletPixels`,
+    /// `Net:WeaponPixels`). None: everybody hears of it.
+    fn shot_range(&self, _: &Shot) -> Option<i64> {
+        None
     }
 
     /// What to send, in order.
