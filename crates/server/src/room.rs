@@ -333,7 +333,15 @@ impl Room {
             // (Names chosen while the zone wasn't running.)
             let roll = self.config.roll.as_ref();
             if let Some(r) = roll.filter(|_| b.rule.contains("\npilot = - ")) {
-                let (rule, _) = r.who_is_who(&b.rule);
+                let (mut rule, unknown) = r.who_is_who(&b.rule);
+                // Once all pilots are known: whoever makes that name later
+                // isn't who was meant.
+                if unknown.is_some() && r.now().state == "in use" {
+                    let good = rule.lines().filter(|l| !l.starts_with("pilot = - "));
+                    rule = good.map(|l| format!("{l}\n")).collect();
+                    self.log
+                        .push("chosen pilots nobody knows were taken off the list".into());
+                }
                 if rule != b.rule {
                     let _ = self.arena.order(&BotOrder::Rule(rule));
                     b = self.arena.bots_now();

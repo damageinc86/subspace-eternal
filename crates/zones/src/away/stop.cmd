@@ -2,7 +2,7 @@
 rem Stops the server; it doesn't start by itself any more either.
 setlocal
 cd /d "%~dp0"
-net session >nul 2>&1
+fltmc >nul 2>&1
 if errorlevel 1 (
     set "ME=%~f0"
     powershell -NoProfile -Command "Start-Process -FilePath $env:ME -Verb RunAs"

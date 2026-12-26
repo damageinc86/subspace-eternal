@@ -37,12 +37,14 @@ $made = Register-ScheduledTask -TaskName $name -Action $action -Trigger $when -P
 if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
     $rule = New-NetFirewallRule -DisplayName $name -Direction Inbound -Program $program -Protocol UDP -Action Allow
 }
+$status = Join-Path $here "status.txt"
+Remove-Item -LiteralPath $status -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName $name
-Start-Sleep -Seconds 4
-if (Mine) {
+for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $status); $i++) { Start-Sleep -Seconds 1 }
+if ((Mine) -and (Select-String -LiteralPath $status -Pattern " runs on port " -Quiet)) {
     Write-Host "It runs, and starts by itself with this computer. To stop it: stop.cmd"
     exit 0
 }
-Write-Host "It doesn't run. This is what it said last:"
+Write-Host "It doesn't run yet. This is what it says:"
 & $program --last
 exit 1

@@ -63,6 +63,10 @@ pub enum Hit {
     /// A folder for a server; which kind of server.
     ServerVersion,
     For(System),
+    /// Whose pilots count: those here (true) or the server's.
+    Records(bool),
+    /// It doesn't run on a server any more.
+    Forget,
     /// Of a question.
     Yes,
     No,
@@ -82,6 +86,9 @@ pub enum Ask {
     NoPilots,
     /// Which kind of server?
     System,
+    /// It ran here and there: whose pilots count?
+    Records(System),
+    Forget,
     /// It runs on a server: start it here?
     TwoPlaces,
 }
@@ -192,7 +199,7 @@ impl App {
             let note = matches!(a, Ask::Note { .. });
             let firewall = *a == Ask::Firewall;
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No | Hit::For(_))) => self.press(h),
+                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_))) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && firewall => self.press(Hit::Yes),
                 _ => {}
@@ -257,13 +264,14 @@ impl App {
     }
 
     /// Make the folder for a server. The directory here ends for it.
-    fn make_server(&mut self, sys: System) {
+    fn make_server(&mut self, sys: System, mine: bool) {
         self.put_down();
         self.settings = Settings::open(&self.dir());
         let (dir, s) = (self.dir(), &self.settings);
         let made = (self.program)(sys).and_then(|program| {
             directory::prepare(&dir, s)?;
-            let m = Made::new(Kind::Directory, "directory", &s.name, None)?;
+            let mut m = Made::new(Kind::Directory, "directory", &s.name, None)?;
+            m.replace = mine;
             let at = away::make(&self.servers, sys, &program, &m, &dir, s.port)?;
             let away = Away {
                 system: sys.name().into(),
@@ -322,6 +330,14 @@ impl App {
                     self.tell(format!("Port {was} is in use: the directory took {is}."));
                 }
                 self.running = Some(r);
+                // (From now on there are two sets of pilots.)
+                let dir = self.dir();
+                if let Some(a) = &mut self.away {
+                    a.here = true;
+                    if let Err(e) = a.save(&dir) {
+                        event(format_args!("ERROR {e}"));
+                    }
+                }
             }
             Err(e) => {
                 event(format_args!("ERROR the directory doesn't start: {e}"));
@@ -526,16 +542,26 @@ impl App {
             }
             Hit::ServerVersion => self.ask = Some(Ask::System),
             Hit::For(sys) => {
-                self.ask = None;
-                self.make_server(sys);
+                if self.away.as_ref().is_some_and(|a| a.here) {
+                    self.ask = Some(Ask::Records(sys));
+                } else {
+                    self.ask = None;
+                    self.make_server(sys, false);
+                }
             }
+            Hit::Records(here) => {
+                if let Some(Ask::Records(sys)) = self.ask.take() {
+                    self.make_server(sys, here);
+                }
+            }
+            Hit::Forget => self.ask = Some(Ask::Forget),
             Hit::Yes => match self.ask.take() {
                 Some(Ask::System) => {}
-                Some(Ask::TwoPlaces) => match Away::clear(&self.dir()) {
-                    Ok(()) => {
-                        self.away = None;
-                        self.press(Hit::Start);
-                    }
+                Some(Ask::TwoPlaces) if self.firewall_told() => self.start(),
+                Some(Ask::TwoPlaces) => self.ask = Some(Ask::Firewall),
+                Some(Ask::Records(_)) => {}
+                Some(Ask::Forget) => match Away::clear(&self.dir()) {
+                    Ok(()) => self.away = None,
                     Err(e) => self.tell(e),
                 },
                 Some(Ask::NoPilots) => self.change(|s| s.pilots = Pilots::Off),
@@ -616,6 +642,7 @@ impl App {
                 server("[Create server version again...]"),
                 Line::default(),
                 Line::from(button("[Run it on this computer after all...]", Hit::Start)),
+                Line::from(button("[It doesn't run there any more...]", Hit::Forget)),
             ]);
             return out;
         }
@@ -910,6 +937,26 @@ impl Pages for App {
                     ("[Windows]".to_owned(), Hit::For(System::Windows)),
                     ("[Cancel]".to_owned(), Hit::No),
                 ],
+            ),
+            Ask::Records(_) => (
+                "Whose pilots count?",
+                "This directory ran on this computer after it went to the server, so both have pilots \
+                 of their own.\n\nWhich ones is it to go on with? If the server still has the \
+                 others, they are put aside there (in \"data/old\"), not deleted."
+                    .into(),
+                vec![
+                    ("[Those on this computer]".to_owned(), Hit::Records(true)),
+                    ("[Those on the server]".to_owned(), Hit::Records(false)),
+                    ("[Cancel]".to_owned(), Hit::No),
+                ],
+            ),
+            Ask::Forget => (
+                "Not on a server any more?",
+                "Say yes only if the directory doesn't run on the server any more: its folder there \
+                 is stopped or deleted. Then this computer is its only home again, with the pilots \
+                 that are here.\n\nIs that so?"
+                    .into(),
+                yes_no(),
             ),
             Ask::TwoPlaces => (
                 "Run it on this computer?",

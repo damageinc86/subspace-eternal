@@ -290,7 +290,7 @@ fn a_zone_lives_on_a_server_and_comes_home() {
     );
 
     // There it doesn't start any more, until a new folder comes.
-    let e = Machine::start(&vps).ended().unwrap_err();
+    let e = Machine::start(&vps).ended().unwrap();
     assert!(e.contains("brought home"), "{e}");
     std::fs::write(pc.dir.join("scores/mark.txt"), b"made at home").unwrap();
     upload(&pc.make(), &vps);
@@ -303,6 +303,121 @@ fn a_zone_lives_on_a_server_and_comes_home() {
     r.order(&Order::ShutDown);
     let end = m.ended().unwrap();
     assert!(end.contains("shut it down"), "{end}");
+}
+
+/// A folder is copied over one that runs, half of it or all, and only then
+/// started again from afar.
+#[test]
+fn an_upload_over_a_running_zone() {
+    let mut pc = Pc::new("headless-over", 49430);
+    let vps = pc.base.join("vps");
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    drop(pc.controls());
+    // A newer beacon, and half of its upload is missing.
+    let mut newer = pc.beacon.clone();
+    newer.arenas[1].rule.most = 44;
+    pc.bytes = beacon::write(&newer);
+    std::fs::write(pc.dir.join("zone.beacon"), &pc.bytes).unwrap();
+    let made = pc.make();
+    upload(&made, &vps);
+    let m2 = Made::open(&made).unwrap();
+    let list = format!("from home/{}/list.txt", m2.upload);
+    std::fs::remove_file(vps.join(&list)).unwrap();
+    let mut r = pc.controls();
+    r.order(&Order::Restart);
+    until_lost(&mut r);
+    let mut r = pc.controls();
+    assert_ne!(r.beacon().unwrap(), &pc.bytes[..]);
+    assert!(last(&vps).contains("isn't whole"), "{}", last(&vps));
+    // The rest arrives.
+    std::fs::copy(made.join(&list), vps.join(&list)).unwrap();
+    r.order(&Order::Restart);
+    until_lost(&mut r);
+    assert_eq!(pc.controls().beacon().unwrap(), &pc.bytes[..]);
+    assert!(!last(&vps).contains("isn't whole"));
+    m.pull_the_plug().unwrap();
+}
+
+/// It was played at home and there; the owner says which records count. And
+/// the port is what it is at home.
+#[test]
+fn the_owner_says_whose_records_count() {
+    let mut pc = Pc::new("headless-which", 49450);
+    let vps = pc.base.join("vps");
+    upload(&pc.make(), &vps);
+    let once = |pc: &Pc| {
+        let m = Machine::start(&vps);
+        drop(pc.controls());
+        m.pull_the_plug().unwrap();
+    };
+    once(&pc);
+    let dir = vps.join("data/hosted").join(pc.dir.file_name().unwrap());
+    std::fs::write(dir.join("scores/mark.txt"), b"there").unwrap();
+    std::fs::write(pc.dir.join("scores/mark.txt"), b"home").unwrap();
+    let mark = || std::fs::read(dir.join("scores/mark.txt")).unwrap();
+    pc.port = 49452;
+    let (_, mut s) = hosted::open(&pc.data, &pc.beacon);
+    s.port = pc.port;
+    hosted::save(&pc.dir, &s).unwrap();
+    upload(&pc.make(), &vps);
+    once(&pc);
+    assert_eq!((mark(), port(&vps)), (b"there".to_vec(), 49452));
+    let made = pc.make();
+    let mut m = Made::open(&made).unwrap();
+    m.replace = true;
+    let program = pc.base.join("program");
+    let at = pc.base.join("servers");
+    let made = away::make(&at, System::Linux, &program, &m, &pc.dir, pc.port).unwrap();
+    upload(&made, &vps);
+    once(&pc);
+    assert_eq!(mark(), b"home");
+    let old = std::fs::read_dir(vps.join("data/old")).unwrap();
+    assert_eq!(old.count(), 1, "put aside");
+    // Somebody has the port: it takes no other one.
+    let _taken = std::net::UdpSocket::bind(("0.0.0.0", pc.port)).unwrap();
+    let e = Machine::start(&vps).ended().unwrap_err();
+    assert!(e.contains("Port 49452 is used"), "{e}");
+}
+
+/// The owner's PC fails after everything arrived: nothing old is taken for
+/// the newest, neither here nor there.
+#[test]
+fn the_pc_fails_at_the_last_moment() {
+    let pc = Pc::new("headless-last", 49470);
+    away::Away {
+        address: "127.0.0.1".into(),
+        ..Default::default()
+    }
+    .save(&pc.dir)
+    .unwrap();
+    let vps = pc.base.join("vps");
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    let mut r = pc.controls();
+    let dir = vps.join("data/hosted").join(pc.dir.file_name().unwrap());
+    std::fs::write(dir.join("scores/mark.txt"), b"there").unwrap();
+    r.order(&Order::GoHome);
+    until_lost(&mut r);
+    let mut h = come_home(&pc);
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.may_stop() {
+        assert_eq!(h.poll(), None);
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // (Now the power goes.)
+    assert!(m.ended().unwrap().contains("home again"));
+    std::mem::forget(h);
+    let a = away::Away::open(&pc.dir).unwrap();
+    assert!(a.arrived && a.address == "127.0.0.1");
+    let mark = |d: &Path| std::fs::read(d.join("scores/mark.txt")).unwrap();
+    assert_eq!(mark(&pc.dir), b"there");
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    drop(pc.controls());
+    assert_eq!(mark(&dir), b"there");
+    m.pull_the_plug().unwrap();
 }
 
 /// Nobody comes for it, or he goes away halfway: it runs on where it is.

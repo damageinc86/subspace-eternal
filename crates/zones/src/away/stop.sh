@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stops the server; it doesn't start by itself any more either.
-here=$(cd "$(dirname "$0")" && pwd) || exit 1
+here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 cd "$here" || exit 1
 name=subspace-eternal-@TAG@
 if [ -f "/etc/systemd/system/$name.service" ]; then
@@ -17,11 +17,19 @@ fi
 if [ -f server.pid ]; then
     pid=$(cat server.pid)
     # (Another program may have that number by now.)
-    if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$here/subspace-eternal-server" ]; then
-        kill "$pid"
+    case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in
+    "$here/subspace-eternal-server"*)
+        echo stop >stop.txt
+        kill "$pid" 2>/dev/null
         n=0
         while kill -0 "$pid" 2>/dev/null && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
-    fi
+        rm -f stop.txt
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "It doesn't stop. Try again in a minute."
+            exit 1
+        fi
+        ;;
+    esac
     rm -f server.pid
 fi
-echo "It is stopped. To start it again: sh start.sh"
+[ "$1" = quiet ] || echo "It is stopped. To start it again: sh start.sh"

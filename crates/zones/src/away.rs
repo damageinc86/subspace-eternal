@@ -92,6 +92,8 @@ pub struct Made {
     pub name: String,
     /// The key its owner controls it with (none for a directory).
     pub owner: Option<Id>,
+    /// What comes from home counts, whatever the server has.
+    pub replace: bool,
 }
 
 /// Safe as the name of one folder.
@@ -108,6 +110,7 @@ impl Made {
             folder: folder.to_owned(),
             name: name.to_owned(),
             owner,
+            replace: false,
         })
     }
 
@@ -123,6 +126,9 @@ impl Made {
             self.folder,
             self.upload
         );
+        if self.replace {
+            out += "replace = yes\n";
+        }
         if let Some(o) = &self.owner {
             out += &format!("owner = {}\n", hex(o));
         }
@@ -149,6 +155,7 @@ impl Made {
             folder: get("folder").ok_or_else(no)?,
             name: get("name").unwrap_or_default(),
             owner: get("owner").as_deref().and_then(id_of),
+            replace: get("replace").as_deref() == Some("yes"),
         };
         let whole = good_folder(&m.upload)
             && good_folder(&m.folder)
@@ -230,7 +237,7 @@ fn read_me(m: &Made, sys: System, port: u16) -> String {
         }
         System::Windows => {
             "1. Copy this whole folder to the other computer.\n2. There, double-click start.cmd and \
-             press Yes when Windows asks.\n   It starts now, and by itself whenever that computer \
+             press Yes when Windows asks.\n3. It starts now, and by itself whenever that computer \
              starts.\n"
         }
     };
@@ -310,7 +317,7 @@ pub fn make(
     for f in files_of(home)? {
         let data = std::fs::read(home.join(&f)).map_err(fail)?;
         list += &format!("{} {} {f}\n", hex(&sha256(&data)), data.len());
-        write_whole(&from.join(&f), &data)?;
+        write_by_kind(&from.join(&f), &data)?;
     }
     write_whole(&from.join(LIST), list.as_bytes())?;
     std::fs::copy(program, part.join(sys.program())).map_err(fail)?;
@@ -344,6 +351,17 @@ pub fn make(
     Ok(to)
 }
 
+/// Keys and passwords are only for the one who runs the server.
+pub(crate) fn write_by_kind(path: &Path, data: &[u8]) -> Result<(), String> {
+    let secret = path.extension().is_some_and(|e| e == "key")
+        || path.file_name().is_some_and(|n| n == "mail.txt");
+    if secret {
+        net::files::write_private(path, data)
+    } else {
+        write_whole(path, data)
+    }
+}
+
 /// What came from home, if all of it is there.
 fn whole(from: &Path) -> Result<Vec<String>, String> {
     let no = |f: &str| {
@@ -371,28 +389,36 @@ fn whole(from: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// On the server: it was brought home, and nothing new came since.
+pub fn is_gone(root: &Path, m: &Made) -> bool {
+    let dir = m.dir(root);
+    let taken = std::fs::read_to_string(dir.join(TAKEN)).unwrap_or_default();
+    dir.join(GONE).is_file() && taken.trim() == m.upload
+}
+
 /// On the server, before each start: what was uploaded goes where it is
-/// used, once. Gives the folder to run.
-pub fn take_in(root: &Path, m: &Made) -> Result<PathBuf, String> {
+/// used, once. Gives the folder to run, and what its owner should know.
+pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), String> {
     let dir = m.dir(root);
     let from = root.join(FROM).join(&m.upload);
     let there = dir.join("server.key").is_file();
     let gone = dir.join(GONE).is_file();
     let taken = std::fs::read_to_string(dir.join(TAKEN)).unwrap_or_default();
     if there && taken.trim() == m.upload {
-        if gone {
-            return Err(
-                "This was brought home, so it doesn't run here any more. To run it here again, \
-                 make a new server folder at home and copy it over this one."
-                    .into(),
-            );
-        }
-        clean(root);
-        return Ok(dir);
+        clean(&from);
+        return Ok((dir, None));
     }
-    let files = whole(&from)?;
+    let files = match whole(&from) {
+        Ok(f) => f,
+        // (Perhaps it is still being copied.)
+        Err(e) if there && !gone => {
+            let say = format!("{e} Until then it runs as before.");
+            return Ok((dir, Some(say)));
+        }
+        Err(e) => return Err(e),
+    };
     let fail = |e: std::io::Error| format!("The upload can't be taken in ({e}).");
-    if there && !gone {
+    if there && !gone && !m.replace {
         // It lives here already: only what a new folder is made for.
         let _lock = lock(&dir)?;
         let beacon = format!("zone.{ENDING}");
@@ -403,11 +429,15 @@ pub fn take_in(root: &Path, m: &Made) -> Result<PathBuf, String> {
         for f in &files {
             if new.contains(&&f[..]) {
                 let data = std::fs::read(from.join(f)).map_err(fail)?;
-                if f == "mail.txt" {
-                    net::files::write_private(&dir.join(f), &data)?;
-                } else {
-                    write_whole(&dir.join(f), &data)?;
-                }
+                write_by_kind(&dir.join(f), &data)?;
+            }
+        }
+        if m.kind == Kind::Zone {
+            // The port can only be changed at home.
+            let new = std::fs::read_to_string(from.join("zone.txt")).unwrap_or_default();
+            let old = std::fs::read_to_string(dir.join("zone.txt")).unwrap_or_default();
+            if let Some(new) = with_port(&old, &new) {
+                write_whole(&dir.join("zone.txt"), new.as_bytes())?;
             }
         }
         if m.kind == Kind::Directory && !files.iter().any(|f| f == "mail.txt") {
@@ -421,33 +451,66 @@ pub fn take_in(root: &Path, m: &Made) -> Result<PathBuf, String> {
         let part = dir.with_extension("coming");
         let _ = std::fs::remove_dir_all(&part);
         std::fs::create_dir_all(&part).map_err(fail)?;
+        close_to_others(&root.join("data"));
         for f in &files {
             let data = std::fs::read(from.join(f)).map_err(fail)?;
-            if f.ends_with(".key") || f == "mail.txt" {
-                net::files::write_private(&part.join(f), &data)?;
-            } else {
-                write_whole(&part.join(f), &data)?;
-            }
+            write_by_kind(&part.join(f), &data)?;
         }
         if dir.exists() {
             put_aside(&dir, &root.join("data").join("old"))?;
         }
         std::fs::rename(&part, &dir).map_err(fail)?;
-        close_to_others(&root.join("data"));
         event(format_args!("took in {} files from home", files.len()));
     }
     write_whole(&dir.join(TAKEN), m.upload.as_bytes())?;
-    clean(root);
-    Ok(dir)
+    clean(&from);
+    Ok((dir, None))
 }
 
-/// The upload is used up. (It holds the key once more.)
-fn clean(root: &Path) {
-    let _ = std::fs::remove_dir_all(root.join(FROM));
+/// The settings `old` with the port of `new`; `None`: it is the same.
+fn with_port(old: &str, new: &str) -> Option<String> {
+    let is = |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim() == "port");
+    let port = new.lines().find(is)?;
+    if old.lines().find(is) == Some(port) {
+        return None;
+    }
+    let rest = old.lines().filter(|l| !is(l));
+    // (Before the first arena.)
+    Some(
+        std::iter::once(port)
+            .chain(rest)
+            .map(|l| format!("{l}\n"))
+            .collect(),
+    )
+}
+
+/// The upload is used up (it holds the keys once more). Another one, which
+/// may just be arriving, stays.
+fn clean(from: &Path) {
+    let _ = std::fs::remove_dir_all(from);
+    if let Some(all) = from.parent() {
+        let _ = std::fs::remove_dir(all);
+    }
+}
+
+/// Another program may look at a file just now (Windows then says no): try
+/// for a moment.
+pub(crate) fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..15 {
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        if !cfg!(windows) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::fs::rename(from, to)
 }
 
 /// Out of the way, but not lost.
-pub(crate) fn put_aside(dir: &Path, old: &Path) -> Result<(), String> {
+/// Tells where it is now.
+pub(crate) fn put_aside(dir: &Path, old: &Path) -> Result<PathBuf, String> {
     let fail = |e: std::io::Error| format!("{} can't be put aside ({e})", dir.display());
     std::fs::create_dir_all(old).map_err(fail)?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -458,7 +521,8 @@ pub(crate) fn put_aside(dir: &Path, old: &Path) -> Result<(), String> {
         to = old.join(format!("{name}_{when}_{n}"));
         n += 1;
     }
-    std::fs::rename(dir, &to).map_err(fail)
+    rename_patiently(dir, &to).map_err(fail)?;
+    Ok(to)
 }
 
 /// Who the zone in this folder is.
@@ -479,6 +543,10 @@ pub struct Away {
     /// Where; empty: not told yet.
     pub address: String,
     pub system: String,
+    /// It ran at home since, too: there are two sets of records.
+    pub here: bool,
+    /// All of it arrived at home, but the server didn't say it let go.
+    pub arrived: bool,
 }
 
 impl Away {
@@ -489,6 +557,8 @@ impl Away {
             match k.trim() {
                 "address" => a.address = plain(v, net::directory::MAX_ADDRESS),
                 "system" => a.system = plain(v, 20),
+                "here" => a.here = v.trim() == "yes",
+                "arrived" => a.arrived = v.trim() == "yes",
                 _ => {}
             }
         }
@@ -496,9 +566,14 @@ impl Away {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        let yes = |b| if b { "yes" } else { "no" };
         let text = format!(
-            "; This runs on a server (Subspace Eternal).\naddress = {}\nsystem = {}\n",
-            self.address, self.system
+            "; This runs on a server (Subspace Eternal).\naddress = {}\nsystem = {}\nhere = \
+             {}\narrived = {}\n",
+            self.address,
+            self.system,
+            yes(self.here),
+            yes(self.arrived)
         );
         write_whole(&dir.join(AWAY), text.as_bytes())
     }

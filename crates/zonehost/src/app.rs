@@ -95,6 +95,10 @@ pub enum Hit {
     /// A folder for a server; which kind of server.
     ServerVersion,
     For(System),
+    /// Whose records count: those here (true) or the server's.
+    Records(bool),
+    /// The zone doesn't run on a server any more.
+    Forget,
     Connect,
     Disconnect,
     NewerBeacon,
@@ -121,6 +125,9 @@ pub enum Ask {
     SaveIntoBeacon(PathBuf),
     /// Which kind of server?
     System,
+    /// It ran here and there: whose records count?
+    Records(System),
+    Forget,
     /// It lives on a server: start it here?
     TwoPlaces,
     Restart,
@@ -146,6 +153,8 @@ impl Ask {
             Ask::SaveIntoBeacon(_) => "Save into beacon file",
             Ask::System => "Create headless server version",
             Ask::TwoPlaces => "Run it on this computer?",
+            Ask::Records(_) => "Whose records count?",
+            Ask::Forget => "Not on a server any more?",
             Ask::Restart => "Start the zone again?",
             Ask::GoHome => "Bring this zone home?",
             Ask::SendBeacon(_) => "Load a newer beacon",
@@ -158,6 +167,11 @@ impl Ask {
             Ask::System => &[
                 ("[Linux]", Hit::For(System::Linux)),
                 ("[Windows]", Hit::For(System::Windows)),
+                ("[Cancel]", Hit::No),
+            ],
+            Ask::Records(_) => &[
+                ("[Those on this computer]", Hit::Records(true)),
+                ("[Those on the server]", Hit::Records(false)),
                 ("[Cancel]", Hit::No),
             ],
             Ask::Firewall => &[("[OK]", Hit::Yes), ("[Cancel]", Hit::No)],
@@ -209,6 +223,8 @@ pub struct App {
     choosing: bool,
     /// The server's settings as they came last.
     told: Vec<u8>,
+    /// The beacon sent there last, until it is known whether it runs.
+    sent: Option<Vec<u8>>,
     /// When to try again to reach the zone's controls.
     again: Option<Instant>,
     /// Asked to be the starting bots of this arena; not yet known whether
@@ -242,6 +258,7 @@ impl App {
             homecoming: None,
             choosing: false,
             told: Vec::new(),
+            sent: None,
             again: None,
             keeping: None,
             arena: 0,
@@ -374,7 +391,7 @@ impl App {
             // (Enter must not shut down a zone by accident.)
             let note = matches!(self.ask, Some(Ask::Note { .. }));
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No | Hit::For(_))) => self.press(h),
+                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_))) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && self.ask == Some(Ask::Firewall) => self.press(Hit::Yes),
                 _ => {}
@@ -469,6 +486,7 @@ impl App {
                     now.is_some_and(|a| a.1.as_started)
                 });
                 if let Some(no) = no {
+                    self.sent = None;
                     self.keeping = None;
                     self.tell(no);
                 } else if kept {
@@ -559,6 +577,7 @@ impl App {
                     self.tell(format!("Port {was} is in use: this zone took {is}."));
                 }
                 self.zone = Some(z);
+                self.also_here();
                 self.take_controls();
             }
             Err(e) => {
@@ -1048,9 +1067,20 @@ impl App {
             }
             Hit::ServerVersion => self.ask = Some(Ask::System),
             Hit::For(sys) => {
-                self.ask = None;
-                self.make_server(sys);
+                let two = |l: &Loaded| l.away.as_ref().is_some_and(|a| a.here);
+                if self.loaded.as_ref().is_some_and(two) {
+                    self.ask = Some(Ask::Records(sys));
+                } else {
+                    self.ask = None;
+                    self.make_server(sys, false);
+                }
             }
+            Hit::Records(here) => {
+                if let Some(Ask::Records(sys)) = self.ask.take() {
+                    self.make_server(sys, here);
+                }
+            }
+            Hit::Forget => self.ask = Some(Ask::Forget),
             Hit::Connect => self.connect(),
             Hit::Disconnect => self.disconnect(),
             Hit::NewerBeacon => {
@@ -1062,15 +1092,10 @@ impl App {
             Hit::GoHome => self.ask = Some(Ask::GoHome),
             Hit::StopComing => self.stop_coming(),
             Hit::Yes => match self.ask.take() {
-                Some(Ask::TwoPlaces) => {
-                    if let Some(l) = &mut self.loaded {
-                        match Away::clear(&l.dir) {
-                            Ok(()) => l.away = None,
-                            Err(e) => return self.tell(e),
-                        }
-                    }
-                    self.press(Hit::Start);
-                }
+                Some(Ask::TwoPlaces) if self.firewall_told() => self.start(),
+                Some(Ask::TwoPlaces) => self.ask = Some(Ask::Firewall),
+                Some(Ask::Forget) => self.forget_server(),
+                Some(Ask::Records(_)) => {}
                 Some(Ask::Restart) => {
                     if let Some(r) = self.controls() {
                         r.order(&Order::Restart);
@@ -1142,6 +1167,15 @@ impl App {
                      yours, take Windows.{on}"
                 )
             }
+            Ask::Records(_) => "This zone ran on this computer after it went to the server, so both have \
+                                records of their own, and they can't be put together.\n\nWhich ones \
+                                is it to go on with? If the server still has the others, they are put \
+                                aside there (in \"data/old\"), not deleted."
+                .into(),
+            Ask::Forget => "Say yes only if the zone doesn't run on the server any more: its folder \
+                            there is stopped or deleted. Then this computer is its only home again, \
+                            with the records that are here.\n\nIs that so?"
+                .into(),
             Ask::TwoPlaces => "This zone lives on your server. If it runs there and here, its records \
                                split, and both parts can't be put together again.\n\nTo move it here \
                                with its records, connect to the server and press [Bring this zone \
@@ -1223,7 +1257,10 @@ impl App {
                             .end(button("[Load another...]", Hit::Go(Page::Start))),
                         Line::from(grey(format!("{:<14}", "Arenas:")))
                             .and(text(self.arenas().join(", "))),
-                        Line::from(grey(format!("{:<14}", "Port:"))).and(text(port.to_string())),
+                        Line::from(grey(format!("{:<14}", "Port:")))
+                            .and(self.value(Field::Port, port.to_string()))
+                            .and(grey("  (counts there once the folder is made again)"))
+                            .end(button("[Change]", Hit::Type(Field::Port))),
                         Line::default(),
                     ]);
                     if let Some(a) = &l.away {
@@ -1355,7 +1392,8 @@ impl App {
             let shown = if empty { "(none)".to_owned() } else { now };
             let line = Line::from(grey(format!("{label:<14}"))).and(self.value(f, shown));
             let line = line.and(grey(format!("  {after}")));
-            if on && self.there.is_none() {
+            // (Firewalls on the server know the old port.)
+            if on && (self.there.is_none() || f == Field::Port) {
                 line
             } else {
                 line.end(button("[Change]", Hit::Type(f)))
@@ -1392,7 +1430,8 @@ impl App {
         let owners = self.zone.as_ref().map(|z| z.settings().owners.len());
         if self.there.is_some() {
             out.push(Line::from(grey(
-                "              Changes of these four count from the next start of the zone.",
+                "              Changes count from its next start. The port is changed at home, before the folder \
+                 is made.",
             )));
         }
         let owners = match owners.unwrap_or(s.owners.len()) {
@@ -2060,7 +2099,7 @@ mod tests {
         until(&mut a, |a| a.connected());
         // (Nothing can be written over a folder.)
         let dir = a.loaded.as_ref().unwrap().dir.clone();
-        std::fs::create_dir(dir.join("zone.part")).unwrap();
+        std::fs::create_dir(dir.join("zone.txt.part")).unwrap();
         a.press(Hit::AddSet(0));
         until(&mut a, |a| {
             !a.remote.as_ref().unwrap().arenas[0].1.as_started
@@ -2226,6 +2265,26 @@ mod tests {
         let mut a = App::new(a.data.clone(), a.places.clone());
         assert!(all_text(&a).contains("Zones on your server"));
         press(&mut a, Hit::Before(0));
+        press(&mut a, Hit::Connect);
+        until(&mut a, ready);
+        assert!(all_text(&a).contains("Far Night"));
+        press(&mut a, Hit::Disconnect);
+        // Run here too, it doesn't forget the server, and asks which counts.
+        write(&mut a, Field::Port, "49414");
+        press(&mut a, Hit::Start);
+        press(&mut a, Hit::Yes);
+        if a.ask == Some(Ask::Firewall) {
+            press(&mut a, Hit::Yes);
+        }
+        assert!(a.running());
+        press(&mut a, Hit::Stop);
+        press(&mut a, Hit::Yes);
+        assert!(all_text(&a).contains("have records of their own"));
+        press(&mut a, Hit::ServerVersion);
+        press(&mut a, Hit::For(System::Linux));
+        assert!(matches!(a.ask, Some(Ask::Records(_))));
+        press(&mut a, Hit::No);
+        write(&mut a, Field::Port, "49410");
         press(&mut a, Hit::Connect);
         until(&mut a, ready);
         press(&mut a, Hit::GoHome);

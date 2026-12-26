@@ -5,7 +5,6 @@
 use crate::arena_builder::zip;
 use crate::away;
 use crate::freeze_log::event;
-use crate::hosted::write_whole;
 use net::cert::{Fingerprint, Identity};
 use net::control::{Order, Part, Pieces, Told, What};
 use net::link::{Acceptor, Link, LinkEvent};
@@ -60,13 +59,7 @@ fn unpack(bytes: &[u8], to: &Path, who: &Fingerprint) -> Result<(), String> {
             crate::hosted::plain(&bad.0, 60)
         }));
     }
-    let done = (all.iter()).try_for_each(|(f, data)| {
-        if f.ends_with(".key") {
-            net::files::write_private(&to.join(f), data)
-        } else {
-            write_whole(&to.join(f), data)
-        }
-    });
+    let done = (all.iter()).try_for_each(|(f, data)| away::write_by_kind(&to.join(f), data));
     let whole = to.join("zone.beacon").is_file()
         && to.join("server.key").is_file()
         && away::identity(to) == Some(*who);
@@ -186,7 +179,7 @@ enum Step {
         greeted: bool,
         pieces: Pieces,
     },
-    /// All of it is in `part`; waiting for the last word.
+    /// All of it is in its place; waiting for the last word.
     Told(Box<dyn Link>, Instant),
     Over,
 }
@@ -214,7 +207,10 @@ impl Homecoming {
             who,
             key,
             dir: dir.to_owned(),
-            part: old.join("coming home"),
+            part: old.join(format!(
+                "coming home {}",
+                dir.file_name().unwrap_or_default().to_string_lossy()
+            )),
             old: old.to_owned(),
             step: Step::Call(Instant::now()),
             heard: Instant::now(),
@@ -297,7 +293,11 @@ impl Homecoming {
                         Ok(None) => self.so_far = pieces.so_far(),
                         Ok(Some(all)) => {
                             self.so_far = (all.len() as u32, all.len() as u32);
-                            if let Err(e) = unpack(&all, &self.part, &self.who) {
+                            // In its place first; until the server has let go it
+                            // still counts as living there.
+                            let in_place =
+                                unpack(&all, &self.part, &self.who).and_then(|()| self.move_in());
+                            if let Err(e) = in_place {
                                 link.close("");
                                 return Some(Err(format!(
                                     "{e} The zone is still on the server and starts again there."
@@ -340,25 +340,31 @@ impl Homecoming {
                     self.step = Step::Told(link, since);
                     return None;
                 };
-                Some(self.move_in().map(|()| sure))
+                if sure == Home::Sure {
+                    if let Err(e) = away::Away::clear(&self.dir) {
+                        event(format_args!("ERROR {e}"));
+                    }
+                }
+                Some(Ok(sure))
             }
         }
     }
 
     /// The zone's folder is what came; what was in it is put aside.
     fn move_in(&self) -> Result<(), String> {
-        let fail = |e: String| {
-            format!(
-                "The zone arrived, but couldn't be put in its place: {e}\nIt is whole in this \
-                 folder: {}",
-                self.part.display()
-            )
-        };
-        if self.dir.exists() {
-            away::put_aside(&self.dir, &self.old).map_err(fail)?;
+        // (Not while another window runs it here.)
+        drop(crate::hosted::lock(&self.dir)?);
+        let mark = away::Away::open(&self.dir).unwrap_or_default();
+        away::Away {
+            arrived: true,
+            here: false,
+            ..mark
         }
-        std::fs::create_dir_all(self.dir.parent().unwrap_or(&self.dir))
-            .and_then(|()| std::fs::rename(&self.part, &self.dir))
-            .map_err(|e| fail(e.to_string()))
+        .save(&self.part)?;
+        let aside = away::put_aside(&self.dir, &self.old)?;
+        away::rename_patiently(&self.part, &self.dir).map_err(|e| {
+            let _ = away::rename_patiently(&aside, &self.dir);
+            format!("The zone's folder here can't be replaced ({e}).")
+        })
     }
 }

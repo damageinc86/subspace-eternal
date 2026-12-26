@@ -45,16 +45,7 @@ fn serve(root: &Path) -> std::process::ExitCode {
     if let Err(e) = ctrlc::set_handler(move || q.store(true, Relaxed)) {
         event(format_args!("ERROR no goodbye when it is ended: {e}"));
     }
-    match run::run(root, &quit) {
-        Ok(why) => {
-            run::note(root, &why);
-            0.into()
-        }
-        // (The system starts it again after a while.)
-        Err(why) => {
-            event(format_args!("ERROR {why}"));
-            run::note(root, &format!("ERROR: {why}"));
-            1.into()
-        }
-    }
+    let end = run::run_on(root, &quit);
+    run::note(root, &end);
+    0.into()
 }

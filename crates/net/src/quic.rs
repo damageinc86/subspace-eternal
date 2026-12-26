@@ -459,6 +459,11 @@ fn listen(port: u16) -> std::io::Result<std::net::UdpSocket> {
     }
 }
 
+/// Nobody listens there.
+pub fn is_free(port: u16) -> bool {
+    listen(port).is_ok()
+}
+
 /// Listens for players.
 pub struct Server {
     port: u16,

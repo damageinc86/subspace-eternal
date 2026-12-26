@@ -44,13 +44,13 @@ impl App {
         self.zone.is_some() || self.there.is_some()
     }
 
-    /// It lives on a server, and we aren't connected to it.
+    /// It lives on a server; it neither runs here nor are we connected to it.
     pub(super) fn is_away(&self) -> bool {
-        self.there.is_none() && self.loaded.as_ref().is_some_and(|l| l.away.is_some())
+        !self.on() && self.loaded.as_ref().is_some_and(|l| l.away.is_some())
     }
 
     /// Make the folder for a server. The zone at home ends for it.
-    pub(super) fn make_server(&mut self, sys: System) {
+    pub(super) fn make_server(&mut self, sys: System, mine: bool) {
         if self.zone.is_some() {
             self.put_down();
         }
@@ -61,13 +61,16 @@ impl App {
             // (One that never ran has no key of its own yet.)
             hosted::prepare(&l.dir, &l.bytes, &l.settings)?;
             let folder = l.dir.file_name().unwrap_or_default().to_string_lossy();
-            let m = Made::new(Kind::Zone, &folder, &l.settings.name, Some(owner))?;
+            let mut m = Made::new(Kind::Zone, &folder, &l.settings.name, Some(owner))?;
+            m.replace = mine;
             let port = l.settings.port;
             let at = away::make(&self.place.servers, sys, &program, &m, &l.dir, port)?;
             let was = l.away.clone().unwrap_or_default();
             let away = Away {
                 system: sys.name().into(),
-                ..was
+                here: false,
+                arrived: false,
+                address: was.address,
             };
             away.save(&l.dir)?;
             Ok((at, away))
@@ -79,7 +82,8 @@ impl App {
                 }
                 (self.place.show)(&at);
                 let address = self.listing().1;
-                let more = if address.is_empty() {
+                let twin = self.same_port();
+                let mut more = if address.is_empty() {
                     String::new()
                 } else {
                     format!(
@@ -88,6 +92,13 @@ impl App {
                          the wrong place."
                     )
                 };
+                if let Some((name, port)) = twin {
+                    more += &format!(
+                        "\n\nYour zone \"{name}\" is for a server too and has the same port \
+                         ({port}). If both go to the same server, change the port of this one and \
+                         make its folder again."
+                    );
+                }
                 self.ask = Some(Ask::note(
                     "The server folder is ready",
                     format!(
@@ -107,6 +118,43 @@ impl App {
         }
     }
 
+    /// Another zone for a server that has this one's port.
+    fn same_port(&self) -> Option<(String, u16)> {
+        let l = self.loaded.as_ref()?;
+        let port = l.settings.port;
+        let all = hosted::before(&self.data).into_iter();
+        let mut others = all.filter(|(p, _)| {
+            let dir = p.parent().unwrap_or(p);
+            let text = std::fs::read_to_string(dir.join("zone.txt")).unwrap_or_default();
+            let same = |l: &str| {
+                l.split_once('=')
+                    .is_some_and(|(k, v)| k.trim() == "port" && v.trim() == port.to_string())
+            };
+            dir != l.dir && Away::open(dir).is_some() && text.lines().any(same)
+        });
+        others.next().map(|(_, name)| (name, port))
+    }
+
+    /// It runs here although it lives on a server: from now on there are two
+    /// sets of records.
+    pub(super) fn also_here(&mut self) {
+        let Some(l) = &mut self.loaded else { return };
+        if let Some(a) = &mut l.away {
+            a.here = true;
+            if let Err(e) = a.save(&l.dir) {
+                event(format_args!("ERROR {e}"));
+            }
+        }
+    }
+
+    pub(super) fn forget_server(&mut self) {
+        let Some(l) = &mut self.loaded else { return };
+        match Away::clear(&l.dir) {
+            Ok(()) => l.away = None,
+            Err(e) => self.tell(e),
+        }
+    }
+
     /// Where the server is, as typed.
     pub(super) fn server_address(&mut self, t: &str) {
         let Some(l) = &mut self.loaded else { return };
@@ -115,7 +163,9 @@ impl App {
         }
         let done = Target::read(t, l.settings.port).and_then(|to| {
             let mut a = l.away.clone().unwrap_or_default();
-            a.address = to.text();
+            // (Without a port it is the zone's, also when that changes.)
+            let bare = Target::read(t, 1).is_ok_and(|a| a.port() == 1) && to.port() != 1;
+            a.address = if bare { t.to_owned() } else { to.text() };
             a.save(&l.dir)?;
             l.away = Some(a);
             Ok(())
@@ -141,6 +191,8 @@ impl App {
                     home: false,
                 });
                 self.log.clear();
+                self.told.clear();
+                self.sent = None;
                 self.call();
             }
             Err(e) => self.tell(e),
@@ -197,6 +249,12 @@ impl App {
             self.again = Some(Instant::now() + AGAIN);
         } else {
             let port = t.to.port();
+            // (That one speaks of a friend's game.)
+            let why = if why.starts_with("No answer") {
+                "The server doesn't answer.".to_owned()
+            } else {
+                why
+            };
             self.disconnect();
             self.ask = Some(Ask::note(
                 "Not connected",
@@ -247,8 +305,23 @@ impl App {
             l.settings = Settings::parse(&String::from_utf8_lossy(s), &l.beacon);
         }
         let all = r.ready() && r.settings().is_some() && r.beacon().is_some();
+        let back = all && self.there.as_ref().is_some_and(|t| t.lost.is_some());
+        let runs = r.beacon().map(<[u8]>::to_vec);
         if let Some(t) = self.there.as_mut().filter(|_| all) {
             (t.ever, t.lost) = (true, None);
+        }
+        // What became of the new beacon.
+        if let Some(sent) = self.sent.take_if(|_| back) {
+            if runs.as_ref() == Some(&sent) {
+                self.tell("The zone runs the new beacon now.");
+            } else {
+                self.ask = Some(Ask::note(
+                    "Load a newer beacon",
+                    "The zone still runs the beacon it had: the new one didn't arrive whole, or \
+                     didn't start there. Try again. If it happens again, the newest file in \
+                     \"logs\" on the server says why.",
+                ));
+            }
         }
     }
 
@@ -276,7 +349,8 @@ impl App {
         match std::fs::read(path) {
             Ok(b) => {
                 if let Some(r) = self.controls() {
-                    r.send_beacon(b);
+                    r.send_beacon(b.clone());
+                    self.sent = Some(b);
                 }
             }
             Err(e) => self.tell(format!("The file can't be read ({e}).")),
@@ -331,9 +405,10 @@ impl App {
                          use\"."
                     }
                     Home::Unsure => {
-                        "The zone is at home again, with all its records. But the server didn't \
-                         confirm it. Before you start the zone here, stop it there (run its stop \
-                         file), or it might run in two places."
+                        "Everything of the zone arrived here, but the server didn't confirm that it \
+                         let go. Press [Connect to my server]: if it answers, the zone still runs \
+                         there; bring it home once more. If it doesn't answer, press [It doesn't run \
+                         there any more...], and go on here."
                     }
                 }
                 .to_owned()
@@ -407,12 +482,19 @@ impl App {
         } else {
             a.address.clone()
         };
+        let two = if a.arrived && !a.here {
+            "  All of it arrived here on the way home, but the server didn't say that it let go."
+        } else if a.here {
+            "  It ran on this computer too since then: both have records of their own."
+        } else {
+            ""
+        };
         out.extend([
             head(format!("This zone lives on a server{system}")),
             Line::from(grey("  The server's address: "))
                 .and(self.value(Field::Server, address))
                 .end(button("[Change]", Hit::Type(Field::Server))),
-            Line::default(),
+            Line::from(bad(two)),
             Line::from(button("[Connect to my server]", Hit::Connect)),
             Line::default(),
             Line::from(grey(
@@ -424,6 +506,7 @@ impl App {
             )),
             Line::default(),
             Line::from(button("[Run it on this computer after all...]", Hit::Start)),
+            Line::from(button("[It doesn't run there any more...]", Hit::Forget)),
         ]);
     }
 
@@ -448,7 +531,7 @@ impl App {
             Line::default(),
             Line::from(button("[Load a newer beacon...]", Hit::NewerBeacon)),
             Line::from(button("[Start it again]", Hit::Restart))
-                .and(grey("  (for a new name, port or number of players)")),
+                .and(grey("  (for a new name or number of players)")),
             Line::from(button("[Bring this zone home...]", Hit::GoHome)),
             Line::from(button("[Shut down this zone]", Hit::Stop)),
             Line::default(),

@@ -2985,9 +2985,14 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 - **A zone is in one place.** Making the folder ends it at home and marks it (`away.txt`). Bringing it
   home: the server lets go only when the owner has everything; if he doesn't come within ten minutes
   the zone runs on there. What was replaced lies in `old zones`, nothing is deleted.
+- If the zone ran at home as well since it went away, Zone Host asks whose records count when it makes
+  the next folder; the others are put aside on the server.
+- The port of a zone on a server is changed at home, before the folder is made: firewalls know the
+  old one. On a server a port in use is an error, never another port.
+- `status.txt` beside the program says how it is, with a sign of life each minute.
 - The owner's key never leaves his PC; the server knows only its public half. The zone's certificate is
   known from the folder, so no other server can pass for it.
-- Name, description, number of players and port count from the zone's next start ([Start it again]).
+- Name, description and number of players count from the zone's next start ([Start it again]).
 - Survives a restart of the computer: systemd or cron on Linux, a scheduled task on Windows.
 - Programs aren't replaced from afar; the versions' numbers are told when they don't fit.
 - "Chosen pilots" are known by their account, not by their name, and never go into a beacon.

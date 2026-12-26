@@ -22,8 +22,8 @@ Carried out in the session itself, one independent review at the end, as steps 1
   data is kept aside.
 - **A zone in one place**: making the folder shuts the zone at home down (after asking) and marks it
   "away" (`away.txt`: address, when). Starting it at home anyway asks first. The directory warns too.
-- **Controls** as at home (protocol 15), and: name, description, most players and port (from the next
-  start), restart, new beacon (same zone only), bring home. The zone's certificate is known from the
+- **Controls** as at home (protocol 15), and: name, description and most players (from the next start;
+  the port only at home), restart, new beacon (same zone only), bring home. The zone's certificate is known from the
   folder, so nobody else can pass for the server.
 - **Bring home**: the zone shuts down, then the program serves only the owner, who fetches one
   archive and checks it. Only when he has said "got it" does the server mark its copy "went home" and

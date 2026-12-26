@@ -1,6 +1,13 @@
 //! Files that must not get lost halfway.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Each file has its own: two saved at once must not meet.
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    path.with_file_name(name)
+}
 
 /// All of a file or none of it: a power cut must not leave half.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -8,7 +15,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(fail)?;
     }
-    let part = path.with_extension("part");
+    let part = part_of(path);
     let mut f = std::fs::File::create(&part).map_err(fail)?;
     std::io::Write::write_all(&mut f, bytes).map_err(fail)?;
     // (Or the new name could come before what is in it.)
@@ -28,7 +35,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
             std::fs::create_dir_all(d).map_err(fail)?;
         }
         // Closed first, then filled.
-        let part = path.with_extension("part");
+        let part = part_of(path);
         let _ = std::fs::remove_file(&part);
         let mut o = std::fs::OpenOptions::new();
         o.create_new(true).write(true).mode(0o600);

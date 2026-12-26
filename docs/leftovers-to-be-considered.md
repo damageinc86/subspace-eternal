@@ -290,6 +290,8 @@ that it still happens before fixing it.
      `control.key` by hand).
   4. The server program isn't updated from afar.
   5. No servers with ARM processors.
+  6. If the system kills the server program (out of memory, say), Linux with systemd starts it again
+     within seconds. Elsewhere it may stay off until that computer restarts.
 
 ## Settled
 

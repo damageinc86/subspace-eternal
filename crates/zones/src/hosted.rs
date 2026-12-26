@@ -337,6 +337,10 @@ impl Grounds for Yard {
         let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         let mut new = s.clone();
         for (k, v) in lines.lines().filter_map(|l| l.split_once('=')) {
+            // (Its owner couldn't reach it any more: firewalls know the old.)
+            if k.trim() == "port" {
+                return Err("The port of a zone on a server is changed at home.".into());
+            }
             new.set(k.trim(), v.trim())?;
         }
         new.save(&self.dir)?;

@@ -83,6 +83,12 @@ jobs:
             cmd //c start.cmd
             try
             powershell -Command "Get-ScheduledTask 'Subspace*' | Format-List TaskName,State; Get-NetFirewallRule -DisplayName 'Subspace*' | Format-List DisplayName,Enabled"
+            # (Only to know: does Windows start it again by itself?)
+            taskkill //F //IM subspace-eternal-server.exe
+            sleep 80
+            tasklist | grep -i subspace-eternal-server || echo "WINDOWS DOESN'T START IT AGAIN"
+            cmd //c start.cmd
+            try
             cmd //c stop.cmd
             cat status.txt
             grep -q Stopped status.txt

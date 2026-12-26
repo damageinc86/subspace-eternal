@@ -73,6 +73,11 @@ fn line(text: impl Display) {
     }
 }
 
+/// The time on this computer, for people.
+pub fn clock() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
 /// Something that happened (a game started, a chat line, an error...).
 pub fn event(text: impl Display) {
     line(format_args!("event {text}"));

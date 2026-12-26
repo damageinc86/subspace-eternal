@@ -1,11 +1,21 @@
 #!/bin/sh
 # Starts the server now, and by itself whenever this computer starts.
 # (Made by Subspace Eternal. Run it with: sh start.sh)
-here=$(cd "$(dirname "$0")" && pwd) || exit 1
+here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 cd "$here" || exit 1
 program=subspace-eternal-server
 name=subspace-eternal-@TAG@
-chmod +x "$program" || exit 1
+chmod 700 . && chmod +x "$program" || exit 1
+
+# Waits until it says how it is; false: it doesn't run.
+says() {
+    n=0
+    while [ ! -s status.txt ] && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+    if grep -q " runs on port " status.txt 2>/dev/null; then return 0; fi
+    echo "It doesn't run yet. This is what it says:"
+    ./"$program" --last
+    return 1
+}
 
 if ! ./"$program" --version; then
     echo "This computer can't run the server. It needs Linux on an ordinary 64-bit processor (x86-64)."
@@ -43,19 +53,17 @@ CapabilityBoundingSet=
 ProtectSystem=strict
 ReadWritePaths="$path"
 PrivateTmp=yes
+InaccessiblePaths=-/root/.ssh -/root/.bash_history -/etc/shadow -/etc/gshadow -/etc/ssh
 
 [Install]
 WantedBy=multi-user.target
 END
     systemctl daemon-reload
     systemctl enable "$name" >/dev/null 2>&1
-    systemctl restart "$name" || exit 1
-    sleep 3
-    if ! systemctl is-active --quiet "$name"; then
-        echo "It doesn't run. This is what it said last:"
-        ./"$program" --last
-        exit 1
-    fi
+    systemctl stop "$name" 2>/dev/null
+    rm -f status.txt
+    systemctl start "$name" || exit 1
+    says || exit 1
     port=$(./"$program" --port)
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
         ufw allow "$port/udp" >/dev/null && echo "Opened port $port in this computer's firewall (ufw)."
@@ -68,20 +76,20 @@ END
 fi
 
 # Without systemd: in the background, and again from cron.
-sh "$here/stop.sh" >/dev/null 2>&1
+sh "$here/stop.sh" quiet || exit 1
+rm -f status.txt
 nohup ./"$program" >/dev/null 2>&1 &
 echo $! >server.pid
-if command -v crontab >/dev/null 2>&1; then
+says || exit 1
+case "$here" in
+*[\'%]*) can=no ;;
+*) can=yes ;;
+esac
+if [ $can = yes ] && command -v crontab >/dev/null 2>&1; then
     line="@reboot sh '$here/start.sh' # $name"
     { crontab -l 2>/dev/null | grep -v "# $name\$"; echo "$line"; } | crontab - &&
         echo "It starts by itself with this computer."
 else
-    echo "This computer has no way to start it by itself: run start.sh again after a restart."
-fi
-sleep 3
-if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
-    echo "It doesn't run. This is what it said last:"
-    ./"$program" --last
-    exit 1
+    echo "It can't start by itself with this computer: run start.sh again after a restart."
 fi
 echo "It runs. To stop it: sh stop.sh"

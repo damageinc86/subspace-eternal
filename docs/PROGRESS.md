@@ -2095,4 +2095,10 @@ inside. The automatic checks start both folders with their own scripts on real L
 kill the program, and stop it again; the Linux file runs on Alpine 3.12, Debian 9, Ubuntu 16.04, Rocky
 8 and busybox.
 
+An independent reviewer found nothing critical and seven important faults; all are fixed, with tests:
+a port changed from afar cut the owner off; a folder copied over a running zone was thrown away; a
+power cut on the PC in the last seconds of bringing home left old records in charge; records made in
+two places were chosen between without a word; "run it here after all" forgot the server; a port in
+use was swapped for another; `stop.sh` could say "stopped" when it wasn't.
+
 Next: the owner's test (part A of the guide), then step 4, records and commands.
