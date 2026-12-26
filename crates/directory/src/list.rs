@@ -630,8 +630,9 @@ mod tests {
         let mut z = t.zone("Night", "203.0.113.1:5000", "203.0.113.1:7650", "", 1);
         assert_eq!(last(&mut z), State::Listed);
         let night = ("Night".to_owned(), "203.0.113.1:7650".to_owned(), 7650);
-        assert_eq!(t.seen(OUT), [night.clone()]);
-        assert_eq!(t.seen(HOME), [night]);
+        for asker in [OUT, HOME] {
+            assert_eq!(t.seen(asker), std::slice::from_ref(&night));
+        }
         // What it says of itself later counts.
         z.send(true, Ask::Card(card("Day")).encode());
         t.run(100);

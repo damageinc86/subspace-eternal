@@ -10,6 +10,7 @@ use bots::lineup::{BringIn, Lineup, Teams};
 use look::panel::{self, button, grey, head, text, Pages, Question};
 use look::text::TextColour;
 use net::control::{Order, Remote};
+use net::directory::State;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -41,6 +42,9 @@ pub enum Field {
     Port,
     Most,
     Say,
+    /// One more directory, and where players go.
+    Directory,
+    Address,
 }
 
 /// A thing that can be pressed.
@@ -54,6 +58,9 @@ pub enum Hit {
     Start,
     Stop,
     Router,
+    /// What the address for players is for.
+    AddressHelp,
+    RemoveDirectory(usize),
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
     /// Of the page Bots.
@@ -481,6 +488,17 @@ impl App {
             }
             return;
         }
+        if matches!(field, Field::Directory | Field::Address) {
+            let (mut all, address) = self.listing();
+            if field == Field::Address {
+                return self.list_in(all, t);
+            }
+            if !t.is_empty() {
+                all.push(t);
+                self.list_in(all, address);
+            }
+            return;
+        }
         if field == Field::Say {
             if t.is_empty() {
                 return;
@@ -508,12 +526,58 @@ impl App {
                 Some(n) => l.settings.most = n,
                 None => no = Some("From 1 to 128 players."),
             },
-            Field::Path | Field::Say => {}
+            Field::Path | Field::Say | Field::Directory | Field::Address => {}
         }
         match no {
             Some(no) => self.tell(no),
             None => self.save(),
         }
+    }
+
+    /// The directories, and the address players use, as they are now.
+    fn listing(&self) -> (Vec<String>, String) {
+        let s = match (&self.zone, &self.loaded) {
+            (Some(z), _) => z.settings(),
+            (None, Some(l)) => l.settings.clone(),
+            _ => return Default::default(),
+        };
+        (s.directories, s.address)
+    }
+
+    /// Other ones, at once and from now on.
+    fn list_in(&mut self, directories: Vec<String>, address: String) {
+        use server::listing::{directory_address, players_address, MOST_DIRECTORIES};
+        let mut all: Vec<String> = Vec::new();
+        for d in &directories {
+            match directory_address(d) {
+                Ok(d) if !all.contains(&d) => all.push(d),
+                Ok(_) => {}
+                Err(e) => return self.tell(e),
+            }
+        }
+        let address = match players_address(&address) {
+            Ok(a) => a,
+            Err(e) => return self.tell(e),
+        };
+        if all.len() > MOST_DIRECTORIES {
+            return self.tell(format!(
+                "A zone is in {MOST_DIRECTORIES} directories at most."
+            ));
+        }
+        if self.zone.is_some() {
+            if let Some(r) = self.controls() {
+                r.order(&Order::Listing {
+                    directories: all,
+                    address,
+                });
+            }
+            return;
+        }
+        self.refresh();
+        if let Some(l) = &mut self.loaded {
+            (l.settings.directories, l.settings.address) = (all, address);
+        }
+        self.save();
     }
 
     fn save(&mut self) {
@@ -681,6 +745,8 @@ impl App {
             (Field::Port, Some(s)) => T::new(&s.port.to_string(), 5),
             (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
             (Field::Say, _) => T::new("", 200),
+            (Field::Directory, _) => T::new("", net::directory::MAX_ADDRESS),
+            (Field::Address, _) => T::new(&self.listing().1, net::directory::MAX_ADDRESS),
             _ => T::new("", 400),
         }
     }
@@ -725,6 +791,30 @@ impl App {
                         own_address()
                     ),
                 ));
+            }
+            Hit::AddressHelp => {
+                let port = self.port();
+                self.ask = Some(Ask::note(
+                    "Address players use",
+                    format!(
+                        "Leave this empty, and a directory lists the address your zone comes from. \
+                         At home that is your home's internet address, and everybody who sees the \
+                         list can look it up.\n\nIf you use a relay (such as playit.gg), a domain \
+                         name of your own, or a rented computer that passes everything on, type \
+                         that address here, for example play.example.com:{port}. Then players only \
+                         see that one. It must pass UDP on to port {port} of this computer.\n\nIf it \
+                         stops working your zone isn't listed; your real address is never shown \
+                         instead. Whoever runs the directory can still see where your zone comes \
+                         from."
+                    ),
+                ));
+            }
+            Hit::RemoveDirectory(i) => {
+                let (mut all, address) = self.listing();
+                if i < all.len() {
+                    all.remove(i);
+                    self.list_in(all, address);
+                }
             }
             Hit::Owner(arena, player, is) => {
                 if let Some(r) = self.controls() {
@@ -1002,6 +1092,8 @@ impl App {
         };
         out.push(Line::from(grey(format!("{:<14}", "Game owners:"))).and(text(owners)));
         out.push(Line::default());
+        self.directory_lines(&mut out);
+        out.push(Line::default());
         if !on {
             out.push(Line::from(button(
                 "[Start hosting on this computer]",
@@ -1043,6 +1135,57 @@ impl App {
             );
         }
         out
+    }
+
+    fn directory_lines(&self, out: &mut Vec<Line>) {
+        let (all, address) = self.listing();
+        let told = self.remote.as_ref().map(|r| &r.listing);
+        out.push(head("Directories (lists of zones that players see)"));
+        for (i, d) in all.iter().enumerate() {
+            let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
+            let mut more = None;
+            let piece = match state.map(|s| &s.1) {
+                None if self.zone.is_none() => grey("listed there once it runs"),
+                None | Some(State::Connecting) => grey("connecting..."),
+                Some(State::Checking) => grey("checking your address..."),
+                Some(State::Listed) => panel::bright("LISTED"),
+                Some(State::AtHome) => {
+                    more = Some(grey(
+                        "    This directory is in your own home, so it can't tell whether players \
+                         outside reach you: see [How?] below.",
+                    ));
+                    panel::bright("LISTED")
+                }
+                Some(State::No(why)) => {
+                    more = Some(panel::bad(format!("    {why}")));
+                    panel::bad("not listed")
+                }
+            };
+            out.push(
+                Line::from(text(format!("  {d:<40} ")))
+                    .and(piece)
+                    .end(button("[Remove]", Hit::RemoveDirectory(i))),
+            );
+            out.extend(more.map(Line::from));
+        }
+        let line = Line::from(text("  "));
+        out.push(if matches!(self.typing, Some((Field::Directory, _))) {
+            line.and(grey("Its address: "))
+                .and(self.value(Field::Directory, String::new()))
+        } else {
+            line.and(button("[Add a directory...]", Hit::Type(Field::Directory)))
+        });
+        let shown = if address.is_empty() {
+            "(where this zone is)".to_owned()
+        } else {
+            address
+        };
+        out.push(
+            Line::from(grey("  Address players use: "))
+                .and(self.value(Field::Address, shown))
+                .end(button("[Change]", Hit::Type(Field::Address)))
+                .end(button("[?]", Hit::AddressHelp)),
+        );
     }
 
     fn players_page(&self) -> Vec<Line> {
@@ -1329,7 +1472,12 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(20);
         while !f(a) {
             a.update(Input::default());
-            assert!(Instant::now() < end, "never happens");
+            assert!(
+                Instant::now() < end,
+                "never happens: {:?}\n{}",
+                a.note(),
+                all_text(a)
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1564,6 +1712,44 @@ mod tests {
             a.note().is_some_and(|n| n.contains("can't be saved"))
         });
         assert!(!a.remote.as_ref().unwrap().arenas[0].1.as_started);
+    }
+
+    /// Into a directory while it runs, and out again; what was typed wrong
+    /// is told, and all of it is there next time.
+    #[test]
+    fn a_zone_goes_into_a_directory() {
+        let (mut a, base) = app("app-directory");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "49050");
+        write(&mut a, Field::Directory, "not an address");
+        assert!(a.note().unwrap().contains("isn't an address"));
+        let set = directory::Settings {
+            port: 49060,
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        let at = format!("127.0.0.1:{}", d.port());
+        write(&mut a, Field::Directory, &at);
+        write(&mut a, Field::Directory, &at);
+        assert_eq!(a.listing().0, std::slice::from_ref(&at), "once");
+        a.start();
+        until(&mut a, |a| a.connected() && all_text(a).contains("LISTED"));
+        let zones = d.shown().zones;
+        assert_eq!(zones[0].card.name, "Warzone Night");
+        assert_eq!((zones[0].card.arenas, zones[0].card.most), (3, 60));
+        press(&mut a, Hit::RemoveDirectory(0));
+        until(&mut a, |a| a.listing().0.is_empty());
+        until(&mut a, |_| d.shown().zones.is_empty());
+        // Where nothing passes it on: not listed, and it is said why.
+        write(&mut a, Field::Address, "localhost:49050");
+        until(&mut a, |a| a.listing().1 == "localhost:49050");
+        write(&mut a, Field::Directory, &at);
+        until(&mut a, |a| all_text(a).contains("not listed"));
+        assert!(all_text(&a).contains("address players use"));
+        a.put_down();
+        let mut b = App::new(a.data.clone(), a.places.clone());
+        b.load(&a.found[0].path.clone());
+        assert_eq!(b.listing(), (vec![at], "localhost:49050".into()));
     }
 
     #[test]

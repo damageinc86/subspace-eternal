@@ -12,9 +12,11 @@ path = "src/main.rs"
 [dependencies]
 bots = { path = "../bots" }
 net = { path = "../net" }
+server = { path = "../server" }
 zones = { path = "../zones" }
 look = { path = "../look" }
 macroquad = { version = "0.4", default-features = false }
 
 [dev-dependencies]
+directory = { path = "../directory" }
 zones = { path = "../zones", features = ["testing"] }

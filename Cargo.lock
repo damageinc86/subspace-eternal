@@ -1595,9 +1595,11 @@ name = "zonehost"
 version = "0.0.1"
 dependencies = [
  "bots",
+ "directory",
  "look",
  "macroquad",
  "net",
+ "server",
  "zones",
 ]
 

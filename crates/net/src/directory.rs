@@ -337,13 +337,15 @@ mod tests {
             assert!(b.len() < crate::link::MAX_MESSAGE);
             assert_eq!(Answer::decode(&b).as_ref(), Some(a));
         }
-        let all = (asks.iter().map(Ask::encode)).chain(answers.iter().map(Answer::encode));
-        for b in all {
+        let asks = asks.iter().map(|a| (true, a.encode()));
+        let all = asks.chain(answers.iter().map(|a| (false, a.encode())));
+        for (ask, b) in all {
             for n in 0..b.len().min(400) {
-                let cut = (Ask::decode(&b[..n]), Answer::decode(&b[..n]));
-                // (Any 33 bytes after a 1 are a token.)
-                assert!(cut.0.is_none());
-                assert!(matches!(cut.1, None | Some(Answer::Token(_))));
+                if ask {
+                    assert_eq!(Ask::decode(&b[..n]), None);
+                } else {
+                    assert_eq!(Answer::decode(&b[..n]), None);
+                }
             }
             for _ in 0..300 {
                 let mut b = b.clone();
