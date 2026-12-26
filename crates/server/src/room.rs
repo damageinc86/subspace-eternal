@@ -355,7 +355,7 @@ impl Room {
                 self.say(0, t);
                 Ok(())
             }
-            Order::ShutDown => Ok(()),
+            Order::ShutDown | Order::Listing { .. } => Ok(()),
         }
     }
 

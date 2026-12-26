@@ -2,6 +2,7 @@
 //! for the zone, at the door, and a [`Wire`] from it to each arena.
 
 use net::control::{log_messages, ArenaNow, Order, Told};
+use net::directory::State;
 use net::link::{Link, LinkEvent};
 use net::player::{proven_owner, Id, Proof};
 use std::collections::{BTreeSet, VecDeque};
@@ -108,6 +109,8 @@ struct Seat {
     link: Box<dyn Link>,
     /// The version of each arena he saw.
     saw: Vec<Option<u32>>,
+    /// And of the listing.
+    saw_listing: Option<u32>,
 }
 
 pub struct Desk {
@@ -119,6 +122,11 @@ pub struct Desk {
     seats: Vec<Seat>,
     count: u32,
     latest: VecDeque<String>,
+    /// How it stands with the directories, by a number for each change.
+    listing: (u32, Vec<(String, State)>),
+    /// What an owner wants of that, not taken yet: who, where, and the
+    /// address players use.
+    pub wanted: Option<(u32, Vec<String>, String)>,
     /// Set to end the zone.
     stop: Arc<AtomicBool>,
 }
@@ -139,6 +147,8 @@ impl Desk {
             seats: Vec::new(),
             count: 0,
             latest: VecDeque::new(),
+            listing: (0, Vec::new()),
+            wanted: None,
             stop,
         }
     }
@@ -170,11 +180,26 @@ impl Desk {
                 number: self.count,
                 link,
                 saw: vec![None; self.arenas.len()],
+                saw_listing: None,
             });
             return Ok(());
         };
         link.close(why);
         Err(why)
+    }
+
+    /// So it stands with the directories.
+    pub fn listing(&mut self, now: Vec<(String, State)>) {
+        if self.listing.1 != now {
+            self.listing = (self.listing.0 + 1, now);
+        }
+    }
+
+    /// His order couldn't be carried out.
+    pub fn no(&mut self, seat: u32, why: String) {
+        if let Some(s) = self.seats.iter_mut().find(|s| s.number == seat) {
+            s.link.send(true, Told::No(why).encode());
+        }
     }
 
     /// New lines of the zone's log.
@@ -197,7 +222,7 @@ impl Desk {
     /// back, for the log.
     pub fn tick(&mut self) -> Vec<String> {
         let mut said = Vec::new();
-        let (arenas, stop) = (&self.arenas, &self.stop);
+        let (arenas, stop, wanted) = (&self.arenas, &self.stop, &mut self.wanted);
         self.seats.retain_mut(|s| {
             // (No more in one tick than anybody could mean.)
             for _ in 0..50 {
@@ -224,8 +249,20 @@ impl Desk {
                             rule.replace('\n', "; ")
                         )
                     }
+                    // (An address may be somebody's home.)
+                    Order::Listing { directories, .. } => {
+                        format!("order: {} directories", directories.len())
+                    }
                     o => format!("order: {o:?}"),
                 });
+                if let Order::Listing {
+                    directories,
+                    address,
+                } = o
+                {
+                    *wanted = Some((s.number, directories, address));
+                    continue;
+                }
                 match o.arena() {
                     Some(a) => {
                         let sent = (arenas.get(a as usize))
@@ -245,6 +282,13 @@ impl Desk {
             }
             true
         });
+        for s in &mut self.seats {
+            if s.saw_listing != Some(self.listing.0) && s.link.queued() < QUEUE {
+                s.saw_listing = Some(self.listing.0);
+                s.link
+                    .send(true, Told::Listing(self.listing.1.clone()).encode());
+            }
+        }
         for (i, (_, l)) in self.arenas.iter().enumerate() {
             let Ok(mut shown) = l.shown.lock() else {
                 continue;

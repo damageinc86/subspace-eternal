@@ -1,0 +1,297 @@
+//! A public zone in the directories its owner named: it connects to each,
+//! says who it is, and stays connected as long as it runs.
+
+use net::directory::{held, plain, Answer, Ask, Card, State, Token, MAX_ADDRESS, PORT};
+use net::link::{Link, LinkEvent};
+use net::quic::{connect, Target};
+
+/// Directories one zone is in at most.
+pub const MOST_DIRECTORIES: usize = 8;
+/// A sign of life this often, as the original.
+const EVERY: u32 = 6000;
+/// What changed is told after this long.
+const SOON: u32 = 500;
+/// Between two tries to reach one, at first and at most.
+const AGAIN: u32 = 500;
+const LONG: u32 = 6000;
+
+/// Keeps what the owner changed.
+pub type Changed = Box<dyn FnMut(&[String], &str) -> Result<(), String> + Send>;
+
+pub struct Listed {
+    /// As typed: an address or a name, with a port or without.
+    pub directories: Vec<String>,
+    /// Where players are to go; empty: where the zone is.
+    pub address: String,
+    pub changed: Changed,
+}
+
+impl Default for Listed {
+    fn default() -> Self {
+        Listed {
+            directories: Vec::new(),
+            address: String::new(),
+            changed: Box::new(|_, _| Ok(())),
+        }
+    }
+}
+
+struct Announcer {
+    name: String,
+    link: Option<Box<dyn Link>>,
+    token: Option<Token>,
+    state: State,
+    /// Told last, and when.
+    told: Option<(Card, u32)>,
+    /// When to try again, and how long to wait after that.
+    again: Option<u32>,
+    wait: u32,
+}
+
+impl Announcer {
+    fn new(name: String) -> Announcer {
+        Announcer {
+            name,
+            link: None,
+            token: None,
+            state: State::Connecting,
+            told: None,
+            again: None,
+            wait: AGAIN,
+        }
+    }
+}
+
+pub struct Listing {
+    port: u16,
+    fingerprint: [u8; 32],
+    card: Card,
+    players: Box<dyn Fn() -> usize + Send>,
+    address: String,
+    changed: Changed,
+    all: Vec<Announcer>,
+    log: Vec<String>,
+}
+
+/// As it is kept: `Err` if it can't be an address.
+pub fn directory_address(t: &str) -> Result<String, String> {
+    if t.trim().len() > MAX_ADDRESS {
+        return Err("That address is too long.".into());
+    }
+    Target::read(t, PORT).map(|t| t.text())
+}
+
+/// The address players are to use; empty is good too.
+pub fn players_address(t: &str) -> Result<String, String> {
+    if t.trim().is_empty() {
+        return Ok(String::new());
+    }
+    if t.trim().len() > MAX_ADDRESS {
+        return Err("That address is too long.".into());
+    }
+    Target::read(t, crate::FIRST_PORT).map(|t| t.text())
+}
+
+impl Listing {
+    pub fn new(
+        (port, fingerprint): (u16, [u8; 32]),
+        card: Card,
+        players: Box<dyn Fn() -> usize + Send>,
+        l: Listed,
+    ) -> Listing {
+        let mut new = Listing {
+            port,
+            fingerprint,
+            card,
+            players,
+            address: String::new(),
+            changed: l.changed,
+            all: Vec::new(),
+            log: Vec::new(),
+        };
+        // (What an older program kept and this one can't read is left out.)
+        new.address = players_address(&l.address).unwrap_or_default();
+        let good = l
+            .directories
+            .iter()
+            .filter_map(|d| directory_address(d).ok());
+        new.all = good.take(MOST_DIRECTORIES).map(Announcer::new).collect();
+        new
+    }
+
+    /// Other directories, or another address for players: from now on, and
+    /// kept.
+    pub fn change(&mut self, directories: &[String], address: &str) -> Result<(), String> {
+        let address = players_address(address)?;
+        let mut all: Vec<String> = Vec::new();
+        for d in directories {
+            let d = directory_address(d)?;
+            if !all.contains(&d) {
+                all.push(d);
+            }
+        }
+        if all.len() > MOST_DIRECTORIES {
+            return Err(format!(
+                "A zone is in {MOST_DIRECTORIES} directories at most."
+            ));
+        }
+        (self.changed)(&all, &address)?;
+        let same = address == self.address;
+        self.address = address;
+        let mut old = std::mem::take(&mut self.all);
+        self.all = (all.into_iter())
+            .map(|d| {
+                let known = old.iter().position(|a| a.name == d);
+                match known {
+                    Some(i) if same => old.swap_remove(i),
+                    _ => Announcer::new(d),
+                }
+            })
+            .collect();
+        for a in &mut old {
+            if let Some(l) = &mut a.link {
+                l.close("");
+            }
+        }
+        Ok(())
+    }
+
+    /// Somebody at our door asks for a token: what we say.
+    pub fn answer(&self, t: &Token) -> [u8; 32] {
+        let ours = self.all.iter().find(|a| a.token == Some(*t));
+        let from = ours.and_then(|a| a.link.as_ref()?.server());
+        from.map_or([0; 32], |f| held(t, &f))
+    }
+
+    pub fn states(&self) -> Vec<(String, State)> {
+        let all = self.all.iter();
+        all.map(|a| (a.name.clone(), a.state.clone())).collect()
+    }
+
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    pub fn leave(&mut self) {
+        for a in &mut self.all {
+            if let Some(l) = &mut a.link {
+                l.close("");
+            }
+        }
+        self.all.clear();
+    }
+
+    pub fn tick(&mut self, now: u32) {
+        self.card.players = (self.players)().min(9999) as u16;
+        for i in 0..self.all.len() {
+            let before = self.all[i].state.clone();
+            self.one(i, now);
+            let a = &self.all[i];
+            if a.state != before {
+                // (Not where it is: that may be somebody's home.)
+                self.log.push(format!("directory {}: {:?}", i + 1, a.state));
+            }
+        }
+    }
+
+    fn one(&mut self, i: usize, now: u32) {
+        let a = &mut self.all[i];
+        let due = |t: Option<u32>| t.is_none_or(|t| now.wrapping_sub(t) as i32 >= 0);
+        if a.link.is_none() {
+            if !due(a.again) {
+                return;
+            }
+            let made = Target::read(&a.name, PORT).and_then(|t| connect(t, None));
+            match made {
+                Ok(mut l) => {
+                    let hello = Ask::Announce {
+                        port: self.port,
+                        fingerprint: self.fingerprint,
+                        address: self.address.clone(),
+                        card: self.card.clone(),
+                    };
+                    l.send(true, hello.encode());
+                    a.told = Some((self.card.clone(), now));
+                    a.link = Some(Box::new(l));
+                }
+                Err(e) => {
+                    a.state = State::No(e);
+                    a.again = Some(now.wrapping_add(LONG));
+                }
+            }
+            return;
+        }
+        let Some(l) = &mut a.link else { return };
+        for _ in 0..20 {
+            match l.poll() {
+                None => break,
+                Some(LinkEvent::Message(m)) => match Answer::decode(&m) {
+                    Some(Answer::Token(t)) => (a.token, a.wait) = (Some(t), AGAIN),
+                    Some(Answer::State(s)) => a.state = s,
+                    _ => {}
+                },
+                Some(LinkEvent::Closed(why)) => {
+                    let silent = why.is_empty() || why.starts_with("No answer");
+                    a.state = State::No(if silent {
+                        "No answer from that directory. Trying again.".into()
+                    } else {
+                        plain(&why, 300)
+                    });
+                    (a.link, a.token) = (None, None);
+                    a.again = Some(now.wrapping_add(a.wait));
+                    a.wait = (a.wait * 2).min(LONG);
+                    return;
+                }
+            }
+        }
+        let news = a.told.as_ref().is_none_or(|(card, at)| {
+            let since = now.wrapping_sub(*at);
+            since >= EVERY || since >= SOON && *card != self.card
+        });
+        if news {
+            l.send(true, Ask::Card(self.card.clone()).encode());
+            a.told = Some((self.card.clone(), now));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_typed_is_checked_and_kept() {
+        let kept = std::sync::Arc::<std::sync::Mutex<Vec<(Vec<String>, String)>>>::default();
+        let k = kept.clone();
+        let listed = Listed {
+            directories: vec!["192.0.2.1".into(), "not an address".into()],
+            address: "???".into(),
+            changed: Box::new(move |d, a| {
+                if a.starts_with("full") {
+                    return Err("The disk is full.".into());
+                }
+                k.lock().unwrap().push((d.to_vec(), a.into()));
+                Ok(())
+            }),
+        };
+        let mut l = Listing::new((7650, [1; 32]), Card::default(), Box::new(|| 3), listed);
+        assert_eq!(l.states(), [("192.0.2.1:7700".into(), State::Connecting)]);
+        let d = |all: &[&str]| all.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        l.change(
+            &d(&["dir.example.com", "dir.example.com:7700"]),
+            " a.ply.gg:41000 ",
+        )
+        .unwrap();
+        assert_eq!(
+            kept.lock().unwrap()[0],
+            (d(&["dir.example.com:7700"]), "a.ply.gg:41000".into())
+        );
+        assert!(l.change(&d(&["1.2.3"]), "").is_err());
+        assert!(l.change(&[], "x y").is_err());
+        assert!(l.change(&[], "full.example.com").is_err());
+        let many: Vec<String> = (0..9).map(|i| format!("d{i}.example.com")).collect();
+        assert!(l.change(&many, "").is_err());
+        assert_eq!(l.states().len(), 1, "as it was");
+        assert_eq!(l.answer(&[0; 32]), [0; 32]);
+    }
+}

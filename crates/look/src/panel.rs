@@ -1,0 +1,499 @@
+//! The window of the hosting programs (Zone Host, Directory Host): pages of
+//! lines with things to press on them, in the game's look: starfield, pixel
+//! font, grey frames, and what can be pressed lights up under the mouse.
+//!
+//! What a program shows and does is a [`Pages`], which draws nothing itself
+//! and so can be tested; [`run`] is everything else. Where a thing goes is
+//! worked out in one place, for drawing it and for the mouse alike.
+
+use crate::repeat::KeyRepeat;
+use crate::text::{cursor_on, fit_text, input_tail, tallfont, wrap_text, BitmapFont, TextColour};
+use crate::widgets::{hover_fill, tube_frame, List, CHOSEN};
+use crate::{stars, view};
+use macroquad::prelude::*;
+
+/// A piece of a line: a text, or something to press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece<H> {
+    pub text: String,
+    pub hit: Option<H>,
+    pub colour: TextColour,
+}
+
+/// Pieces beside each other, and those at the right end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line<H> {
+    pub left: Vec<Piece<H>>,
+    pub right: Vec<Piece<H>>,
+}
+
+impl<H> Default for Line<H> {
+    fn default() -> Self {
+        Line {
+            left: Vec::new(),
+            right: Vec::new(),
+        }
+    }
+}
+
+impl<H> From<Piece<H>> for Line<H> {
+    fn from(p: Piece<H>) -> Self {
+        Line {
+            left: vec![p],
+            right: Vec::new(),
+        }
+    }
+}
+
+impl<H> Line<H> {
+    pub fn and(mut self, p: Piece<H>) -> Self {
+        self.left.push(p);
+        self
+    }
+    pub fn end(mut self, p: Piece<H>) -> Self {
+        self.right.push(p);
+        self
+    }
+}
+
+fn piece<H>(t: impl Into<String>, hit: Option<H>, colour: TextColour) -> Piece<H> {
+    Piece {
+        text: t.into(),
+        hit,
+        colour,
+    }
+}
+
+pub fn text<H>(t: impl Into<String>) -> Piece<H> {
+    piece(t, None, TextColour::Green)
+}
+
+pub fn grey<H>(t: impl Into<String>) -> Piece<H> {
+    piece(t, None, TextColour::White)
+}
+
+pub fn bright<H>(t: impl Into<String>) -> Piece<H> {
+    piece(t, None, TextColour::Yellow)
+}
+
+pub fn bad<H>(t: impl Into<String>) -> Piece<H> {
+    piece(t, None, TextColour::Red)
+}
+
+pub fn head<H>(t: impl Into<String>) -> Line<H> {
+    piece(t, None, TextColour::Pink).into()
+}
+
+pub fn button<H>(t: impl Into<String>, hit: H) -> Piece<H> {
+    piece(t, Some(hit), TextColour::Yellow)
+}
+
+/// A window in front of everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question<H> {
+    pub title: String,
+    pub text: String,
+    pub answers: Vec<(String, H)>,
+}
+
+/// What happened on the keyboard and mouse this frame.
+#[derive(Clone, Debug)]
+pub struct Input<H> {
+    pub letters: Vec<char>,
+    pub back: u32,
+    pub enter: bool,
+    pub esc: bool,
+    pub press: Option<H>,
+    /// A file was dropped on the window.
+    pub dropped: Option<std::path::PathBuf>,
+    /// The window's close button.
+    pub close: bool,
+}
+
+impl<H> Default for Input<H> {
+    fn default() -> Self {
+        Input {
+            letters: Vec::new(),
+            back: 0,
+            enter: false,
+            esc: false,
+            press: None,
+            dropped: None,
+            close: false,
+        }
+    }
+}
+
+pub trait Pages {
+    /// A thing that can be pressed.
+    type Hit: Copy + PartialEq + std::fmt::Debug;
+    /// The program's name.
+    fn title(&self) -> &'static str;
+    /// The pages to choose from, and which is shown.
+    fn tabs(&self) -> Vec<(&'static str, Self::Hit, bool)>;
+    fn lines(&self) -> Vec<Line<Self::Hit>>;
+    /// The piece with this hit is being typed into.
+    fn typing(&self) -> Option<Self::Hit>;
+    fn question(&self) -> Option<Question<Self::Hit>>;
+    /// The line under the page.
+    fn note(&self) -> Option<&str>;
+    /// Whether the page keeps to its end as lines are added (a log).
+    fn follows(&self) -> bool;
+    fn update(&mut self, i: Input<Self::Hit>);
+    fn done(&self) -> bool;
+}
+
+/// Letters in a line of the page.
+pub const COLUMNS: usize = 96;
+const ROW: f32 = BitmapFont::H + 5.0;
+const EDGE: f32 = 16.0;
+/// Height of the heading and the pages' names.
+const TOP: f32 = 78.0;
+const QUESTION: usize = 74;
+
+/// A piece where it is drawn.
+#[derive(Clone, Debug)]
+pub struct Drawn<H> {
+    pub rect: Rect,
+    pub text: String,
+    pub colour: TextColour,
+    pub hit: Option<H>,
+    /// The page that is shown (among the names of all).
+    chosen: bool,
+}
+
+pub fn frame((w, h): (f32, f32)) -> Rect {
+    let fw = (COLUMNS as f32 * BitmapFont::W + 2.0 * EDGE).min(w - 8.0);
+    Rect::new(((w - fw) / 2.0).floor(), 8.0, fw, h - 16.0)
+}
+
+/// Lines of the page that fit.
+pub fn rows(size: (f32, f32)) -> usize {
+    let f = frame(size);
+    // (The last is for what the program has to say.)
+    (((f.h - TOP - 14.0) / ROW) as usize)
+        .saturating_sub(2)
+        .max(1)
+}
+
+/// The page's lines, long texts on as many as they need.
+fn wrapped<P: Pages>(app: &P, columns: usize) -> Vec<Line<P::Hit>> {
+    let mut out = Vec::new();
+    for l in app.lines() {
+        match &l.left[..] {
+            [p] if p.hit.is_none() && l.right.is_empty() && p.text.chars().count() > columns => {
+                for t in wrap_text(&p.text, columns) {
+                    out.push(Line::from(Piece {
+                        text: t,
+                        ..p.clone()
+                    }));
+                }
+            }
+            _ => out.push(l),
+        }
+    }
+    out
+}
+
+pub fn count<P: Pages>(app: &P, size: (f32, f32)) -> usize {
+    wrapped(app, BitmapFont::columns(frame(size).w - 2.0 * EDGE)).len()
+}
+
+fn rect(x: f32, y: f32, text: &str) -> Rect {
+    Rect::new(x, y, BitmapFont::width(text), ROW)
+}
+
+/// Everything of the page, from line `list.first` on.
+pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P::Hit>> {
+    let f = frame(size);
+    let mut out = Vec::new();
+    let mut x = f.x + EDGE;
+    for (label, to, on) in app.tabs() {
+        let t = format!("-= {label} =-");
+        out.push(Drawn {
+            rect: rect(x, f.y + 44.0, &t),
+            colour: if on {
+                TextColour::White
+            } else {
+                TextColour::Yellow
+            },
+            hit: Some(to),
+            text: t,
+            chosen: on,
+        });
+        x += BitmapFont::width(label) + 72.0;
+    }
+    let columns = BitmapFont::columns(f.w - 2.0 * EDGE);
+    let lines = wrapped(app, columns);
+    let end = f.x + f.w - EDGE;
+    for (at, i) in list.visible(lines.len(), rows(size)).enumerate() {
+        let y = f.y + TOP + at as f32 * ROW;
+        let mut right = end;
+        for p in lines[i].right.iter().rev() {
+            let w = BitmapFont::width(&p.text);
+            right -= w;
+            out.push(Drawn {
+                rect: rect(right, y, &p.text),
+                text: p.text.clone(),
+                colour: p.colour,
+                hit: p.hit,
+                chosen: false,
+            });
+            right -= BitmapFont::W;
+        }
+        let mut x = f.x + EDGE;
+        for p in &lines[i].left {
+            let room = (right - x).max(0.0);
+            // Where it is typed the end of it shows, with the caret.
+            let typed = p.hit.is_some() && p.hit == app.typing();
+            let text = if typed {
+                input_tail(&p.text, BitmapFont::columns(room), true, cursor_on())
+            } else {
+                fit_text(&p.text, room).to_owned()
+            };
+            if !text.is_empty() {
+                out.push(Drawn {
+                    rect: rect(x, y, &text),
+                    colour: p.colour,
+                    hit: p.hit.filter(|_| !typed),
+                    text,
+                    chosen: false,
+                });
+            }
+            x += BitmapFont::width(&p.text);
+        }
+    }
+    out
+}
+
+/// The question in front, if any: its frame, its lines and its answers.
+pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Drawn<P::Hit>>)> {
+    let q = app.question()?;
+    let (title, text, answers) = (q.title, q.text, q.answers);
+    let lines = wrap_text(&text, QUESTION);
+    let ww = (QUESTION as f32 * BitmapFont::W + 40.0).min(w - 8.0);
+    let wh = (lines.len() as f32 + 5.0) * ROW + 16.0;
+    let f = Rect::new(
+        ((w - ww) / 2.0).floor(),
+        ((h - wh) / 2.0).max(4.0).floor(),
+        ww,
+        wh,
+    );
+    let x = f.x + 20.0;
+    let mut y = f.y + 12.0;
+    let mut out = vec![Drawn {
+        rect: rect(x, y, &title),
+        text: title,
+        colour: TextColour::Crimson,
+        hit: None,
+        chosen: false,
+    }];
+    y += 2.0 * ROW;
+    for l in lines {
+        out.push(Drawn {
+            rect: rect(x, y, &l),
+            text: l,
+            colour: TextColour::Green,
+            hit: None,
+            chosen: false,
+        });
+        y += ROW;
+    }
+    let mut at = x;
+    for (label, hit) in answers {
+        let r = rect(at, y + ROW, &label);
+        at += r.w + 24.0;
+        out.push(Drawn {
+            rect: r,
+            text: label,
+            colour: TextColour::Yellow,
+            hit: Some(hit),
+            chosen: false,
+        });
+    }
+    Some((f, out))
+}
+
+/// What is under the mouse. In front of everything: the question.
+pub fn under<P: Pages>(
+    app: &P,
+    list: &mut List,
+    size: (f32, f32),
+    p: (f32, f32),
+) -> Option<P::Hit> {
+    let all = match question(app, size) {
+        Some((_, all)) => all,
+        None => page(app, list, size),
+    };
+    (all.iter())
+        .find(|d| d.hit.is_some() && d.rect.contains(vec2(p.0, p.1)))
+        .and_then(|d| d.hit)
+}
+
+pub struct Fonts {
+    pub text: BitmapFont,
+    pub heading: Font,
+}
+
+fn put<H>(font: &BitmapFont, all: &[Drawn<H>], lit: bool) {
+    for d in all {
+        if lit && d.hit.is_some() {
+            hover_fill(Rect::new(
+                d.rect.x - 2.0,
+                d.rect.y - 1.0,
+                d.rect.w + 4.0,
+                BitmapFont::H + 4.0,
+            ));
+        }
+        font.draw(&d.text, d.rect.x, d.rect.y + 1.0, d.colour);
+    }
+}
+
+pub fn draw<P: Pages>(app: &P, list: &mut List, fonts: &Fonts) {
+    let size = (view::ui_w(), view::ui_h());
+    clear_background(BLACK);
+    // The stars drift by slowly.
+    stars::draw((get_time() as f32 * 12.0, 4096.0), size);
+    let f = frame(size);
+    tube_frame(f, Color::new(0.03, 0.06, 0.04, 0.88));
+    draw_text_ex(
+        app.title(),
+        f.x + EDGE,
+        f.y + 32.0,
+        TextParams {
+            font: Some(&fonts.heading),
+            font_size: 28,
+            color: Color::new(0.40, 0.93, 0.35, 1.0),
+            ..Default::default()
+        },
+    );
+    let name = concat!("Subspace Eternal ", env!("CARGO_PKG_VERSION"));
+    let x = f.x + f.w - EDGE - BitmapFont::width(name);
+    (fonts.text).draw_faded(name, x, f.y + 18.0, TextColour::Green, 0.6);
+    draw_rectangle(
+        f.x + 3.0,
+        f.y + TOP - 10.0,
+        f.w - 6.0,
+        1.0,
+        crate::rgb(82, 82, 82),
+    );
+
+    let asked = question(app, size);
+    let all = page(app, list, size);
+    for d in &all {
+        if d.chosen {
+            draw_rectangle(d.rect.x - 4.0, d.rect.y - 2.0, d.rect.w + 8.0, ROW, CHOSEN);
+        }
+    }
+    put(&fonts.text, &all, asked.is_none());
+    let (n, shown) = (count(app, size), rows(size));
+    let bottom = f.y + f.h - ROW - 8.0;
+    if let Some(note) = app.note() {
+        let room = f.w - 2.0 * EDGE - 160.0;
+        let note = fit_text(note, room);
+        fonts
+            .text
+            .draw(note, f.x + EDGE, bottom, TextColour::Yellow);
+    }
+    if n > shown {
+        let more = format!("{}-{} of {n}", list.first + 1, (list.first + shown).min(n));
+        let x = f.x + f.w - EDGE - BitmapFont::width(&more);
+        fonts
+            .text
+            .draw_faded(&more, x, bottom, TextColour::Green, 0.6);
+    }
+    if let Some((r, all)) = asked {
+        draw_rectangle(0.0, 0.0, size.0, size.1, Color::new(0.0, 0.0, 0.0, 0.5));
+        tube_frame(r, Color::new(0.03, 0.06, 0.04, 0.98));
+        put(&fonts.text, &all, true);
+    }
+}
+
+const HEADING: &[u8] = include_bytes!("../../../assets/fonts/SquarishSansCT-RegularSC.ttf");
+
+/// The window as it opens. Developer option SSR_WINDOW=1920x1080 (for
+/// screenshots).
+pub fn conf(title: &str) -> Conf {
+    crate::window::dpi_aware();
+    let size = std::env::var("SSR_WINDOW").ok().and_then(|v| {
+        let (w, h) = v.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    let (w, h) = size.unwrap_or((1024, 768));
+    let mut conf = Conf {
+        window_title: title.to_owned(),
+        window_width: w,
+        window_height: h,
+        window_resizable: true,
+        ..Default::default()
+    };
+    conf.platform.swap_interval = Some(1);
+    conf
+}
+
+/// Show it until it is done. Developer option SSR_SCREENSHOT=file,frames.
+pub async fn run<P: Pages>(app: &mut P) {
+    prevent_quit();
+    let fonts = Fonts {
+        text: BitmapFont::new(&tallfont()),
+        heading: load_ttf_font_from_bytes(HEADING).expect("built-in font is valid"),
+    };
+    let screenshot = std::env::var("SSR_SCREENSHOT").ok().and_then(|v| {
+        let (path, frames) = v.rsplit_once(',')?;
+        Some((path.to_owned(), frames.parse::<u32>().ok()?))
+    });
+    let shown_now = |app: &P| app.tabs().iter().position(|t| t.2);
+    let (mut list, mut page, mut back) = (List::default(), None, KeyRepeat::default());
+    let mut frame = 0;
+    while !app.done() {
+        let scale = view::auto_ui_scale(screen_height());
+        view::set(1.0, scale);
+        let size = (view::ui_w(), view::ui_h());
+        let shown = rows(size);
+        let wheel = mouse_wheel().1;
+        let n = count(app, size);
+        // At the end of the log, new lines keep it there.
+        let at_end = list.first + shown >= n;
+        let free = app.question().is_none();
+        if wheel != 0.0 && free {
+            list.wheel(if wheel < 0.0 { 3 } else { -3 }, n, shown);
+        }
+        for (key, by) in [(KeyCode::PageDown, 1), (KeyCode::PageUp, -1)] {
+            if is_key_pressed(key) && free {
+                list.wheel(by * shown as i32, n, shown);
+            }
+        }
+        let press = is_mouse_button_pressed(MouseButton::Left)
+            .then(|| under(app, &mut list, size, view::ui_mouse()))
+            .flatten();
+        let gone = back.update(
+            is_key_pressed(KeyCode::Backspace),
+            is_key_down(KeyCode::Backspace),
+            get_frame_time(),
+        );
+        app.update(Input {
+            letters: std::iter::from_fn(get_char_pressed).collect(),
+            back: gone,
+            enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
+            esc: is_key_pressed(KeyCode::Escape),
+            press,
+            dropped: get_dropped_files().into_iter().find_map(|f| f.path),
+            close: is_quit_requested(),
+        });
+        let n = count(app, size);
+        if shown_now(app) != page {
+            page = shown_now(app);
+            list.first = if app.follows() { n } else { 0 };
+        } else if at_end && wheel >= 0.0 && app.follows() {
+            list.first = n;
+        }
+        view::ui_layer();
+        draw(app, &mut list, &fonts);
+        frame += 1;
+        if let Some((path, _)) = screenshot.as_ref().filter(|s| s.1 == frame) {
+            get_screen_data().export_png(path);
+            break;
+        }
+        next_frame().await;
+    }
+}

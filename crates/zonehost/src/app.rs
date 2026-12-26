@@ -7,6 +7,7 @@
 //! another computer.
 
 use bots::lineup::{BringIn, Lineup, Teams};
+use look::panel::{self, button, grey, head, text, Pages, Question};
 use look::text::TextColour;
 use net::control::{Order, Remote};
 use std::collections::VecDeque;
@@ -75,71 +76,6 @@ pub enum Hit {
     No,
 }
 
-/// A piece of a line: a text, or something to press.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Piece {
-    pub text: String,
-    pub hit: Option<Hit>,
-    pub colour: TextColour,
-}
-
-/// Pieces beside each other, and those at the right end.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Line {
-    pub left: Vec<Piece>,
-    pub right: Vec<Piece>,
-}
-
-fn text(t: impl Into<String>) -> Piece {
-    Piece {
-        text: t.into(),
-        hit: None,
-        colour: TextColour::Green,
-    }
-}
-
-fn grey(t: impl Into<String>) -> Piece {
-    Piece {
-        colour: TextColour::White,
-        ..text(t)
-    }
-}
-
-fn head(t: impl Into<String>) -> Line {
-    Line::from(Piece {
-        colour: TextColour::Pink,
-        ..text(t)
-    })
-}
-
-fn button(t: impl Into<String>, hit: Hit) -> Piece {
-    Piece {
-        text: t.into(),
-        hit: Some(hit),
-        colour: TextColour::Yellow,
-    }
-}
-
-impl From<Piece> for Line {
-    fn from(p: Piece) -> Line {
-        Line {
-            left: vec![p],
-            right: Vec::new(),
-        }
-    }
-}
-
-impl Line {
-    fn and(mut self, p: Piece) -> Line {
-        self.left.push(p);
-        self
-    }
-    fn end(mut self, p: Piece) -> Line {
-        self.right.push(p);
-        self
-    }
-}
-
 /// A window in front of everything.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -198,19 +134,9 @@ pub struct Found {
     place: String,
 }
 
-/// What happened on the keyboard and mouse this frame.
-#[derive(Clone, Debug, Default)]
-pub struct Input {
-    pub letters: Vec<char>,
-    pub back: u32,
-    pub enter: bool,
-    pub esc: bool,
-    pub press: Option<Hit>,
-    /// A file was dropped on the window.
-    pub dropped: Option<PathBuf>,
-    /// The window's close button.
-    pub close: bool,
-}
+type Line = panel::Line<Hit>;
+type Piece = panel::Piece<Hit>;
+type Input = panel::Input<Hit>;
 
 pub struct App {
     data: PathBuf,
@@ -951,7 +877,7 @@ impl App {
     }
 
     /// The pages to choose from.
-    pub fn tabs(&self) -> Vec<(&'static str, Page)> {
+    pub fn pages(&self) -> Vec<(&'static str, Page)> {
         if self.loaded.is_none() {
             return vec![("Load beacon", Page::Start)];
         }
@@ -1170,7 +1096,7 @@ impl App {
                     button(format!("[{n}] "), Hit::Arena(i))
                 };
                 // (As many lines as they need.)
-                if wide + label.text.len() > crate::screens::COLUMNS {
+                if wide + label.text.len() > panel::COLUMNS {
                     out.push(std::mem::replace(&mut line, Line::from(grey("       "))));
                     wide = 7;
                 }
@@ -1288,6 +1214,44 @@ fn people(n: usize) -> String {
     format!("{n} player{}", if n == 1 { "" } else { "s" })
 }
 
+impl Pages for App {
+    type Hit = Hit;
+    fn title(&self) -> &'static str {
+        "Zone Host"
+    }
+    fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
+        let all = self.pages().into_iter();
+        all.map(|(t, p)| (t, Hit::Go(p), p == self.page)).collect()
+    }
+    fn lines(&self) -> Vec<Line> {
+        self.lines()
+    }
+    fn typing(&self) -> Option<Hit> {
+        self.typing.as_ref().map(|t| Hit::Type(t.0))
+    }
+    fn question(&self) -> Option<Question<Hit>> {
+        let (title, text) = self.question()?;
+        let all = self.ask.as_ref()?.answers().iter();
+        Some(Question {
+            title,
+            text,
+            answers: all.map(|(l, h)| ((*l).to_owned(), *h)).collect(),
+        })
+    }
+    fn note(&self) -> Option<&str> {
+        self.note()
+    }
+    fn follows(&self) -> bool {
+        self.page == Page::Log
+    }
+    fn update(&mut self, i: Input) {
+        self.update(i);
+    }
+    fn done(&self) -> bool {
+        self.done
+    }
+}
+
 /// This computer in its home.
 fn own_address() -> String {
     net::discovery::own_address().map_or("no network".into(), |a| a.to_string())
@@ -1338,7 +1302,7 @@ mod tests {
                 || a.ask
                     .as_ref()
                     .is_some_and(|q| q.answers().iter().any(|b| b.1 == h))
-                || a.tabs().iter().any(|t| Hit::Go(t.1) == h),
+                || a.pages().iter().any(|t| Hit::Go(t.1) == h),
             "{h:?} isn't on the page: {:#?}",
             a.lines()
         );

@@ -10,6 +10,7 @@ pub mod book;
 pub mod chain;
 pub mod control;
 pub mod door;
+pub mod listing;
 pub mod name;
 pub mod records;
 pub mod room;
@@ -21,7 +22,9 @@ use control::Desk;
 pub use control::Owners;
 pub use door::About;
 use door::{Corridor, Door};
+use listing::{Listed, Listing};
 use net::cert::Identity;
+use net::directory::Card;
 use net::player::Id;
 pub use room::Config;
 use room::Room;
@@ -53,6 +56,9 @@ pub struct Public {
     pub owner: Id,
     /// Who has the owner's rights in the game.
     pub owners: Arc<Owners>,
+    pub description: String,
+    /// In which directories.
+    pub listed: Listed,
 }
 
 /// Makes an arena's game, on the thread it will run on.
@@ -260,6 +266,23 @@ impl Beacon {
         let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
         door.desk = public.map(|p| {
             let (name, version) = (&about.zone_name, &about.version);
+            let card = Card {
+                name: name.clone(),
+                description: p.description,
+                most: p.most as u16,
+                arenas: count as u16,
+                protocol: net::msg::PROTOCOL,
+                version: version.clone(),
+                ..Default::default()
+            };
+            let who = (port, id.fingerprint());
+            let house = house.clone();
+            door.listing = Some(Listing::new(
+                who,
+                card,
+                Box::new(move || house.people()),
+                p.listed,
+            ));
             Desk::new(p.owner, name, version, lines, b.stop.clone())
         });
         let latest = b.latest.clone();
@@ -545,6 +568,8 @@ mod tests {
             most,
             owner: key(&dir, "owner").id(),
             owners: Arc::new(Owners::new(&[], changed)),
+            description: String::new(),
+            listed: Default::default(),
         };
         let beacon = Beacon::start_public(about, &id, vec![one(), one()], None, p).unwrap();
         Zone {

@@ -4,6 +4,7 @@
 //! window size.
 
 pub mod art;
+pub mod panel;
 pub mod repeat;
 pub mod stars;
 pub mod text;

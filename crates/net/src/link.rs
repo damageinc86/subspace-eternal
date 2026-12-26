@@ -28,6 +28,10 @@ pub trait Link: Send {
     fn queued(&self) -> usize {
         0
     }
+    /// Where a player connects from, on the server's side.
+    fn from(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
     /// The server's identity, on a player's side once connected.
     fn server(&self) -> Option<crate::cert::Fingerprint> {
         None

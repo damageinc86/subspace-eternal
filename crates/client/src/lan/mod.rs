@@ -36,7 +36,7 @@ use server::{About, Beacon, Book};
 use session::{Session, Welcome};
 use sim::settings::ShipKind;
 use std::hash::{BuildHasher, Hasher};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -269,38 +269,15 @@ fn copied(dir: &Path, path: &Path) -> Option<(String, Vec<server::chain::Chain>)
 /// server there may know who we are in LAN games.
 fn is_home(to: &Target) -> bool {
     match to {
-        Target::At(a) => match a.ip().to_canonical() {
-            IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
-            IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
-        },
+        Target::At(a) => net::quic::is_home(a.ip()),
         // A computer's name in the house has no dots.
         Target::Name(n, _) => !n.contains('.') || n.to_ascii_lowercase().ends_with(".local"),
     }
 }
 
-/// "192.168.1.20", "192.168.1.20:7650" or a computer's name.
+/// What was typed, for a zone.
 fn read_address(text: &str) -> Result<Target, String> {
-    let t = text.trim();
-    let bad =
-        || format!("\"{t}\" isn't an address. It looks like 192.168.1.20 or 192.168.1.20:7650.");
-    if t.is_empty() {
-        return Err(bad());
-    }
-    if let Ok(a) = t.parse::<SocketAddr>() {
-        return Ok(Target::At(a));
-    }
-    if let Ok(a) = t.trim_matches(['[', ']']).parse::<IpAddr>() {
-        return Ok(Target::At((a, server::FIRST_PORT).into()));
-    }
-    let (name, port) = match t.rsplit_once(':') {
-        Some((n, p)) => (n, p.parse().map_err(|_| bad())?),
-        None => (t, server::FIRST_PORT),
-    };
-    // An address with something missing or mistyped isn't a name.
-    if !name.contains(|c: char| c.is_ascii_alphabetic()) || name.contains([':', '[', ']']) {
-        return Err(bad());
-    }
-    Ok(Target::Name(name.to_owned(), port))
+    Target::read(text, server::FIRST_PORT)
 }
 
 impl Lan {
@@ -1608,6 +1585,7 @@ impl Drop for Lan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
 
     /// One at a time: only one game on a computer answers those who look.
     static ALONE: Mutex<()> = Mutex::new(());
@@ -2351,6 +2329,8 @@ mod tests {
             most: 9,
             owner: [1; 32],
             owners: Default::default(),
+            description: String::new(),
+            listed: Default::default(),
         };
         let id = Identity::make().unwrap();
         let book = Book::open(&h.dir.join("z.scores"), "Z").unwrap().0;

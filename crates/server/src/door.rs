@@ -3,6 +3,8 @@
 
 use crate::arena::SharedFile;
 use crate::control::Desk;
+use crate::listing::Listing;
+use net::directory::read_question;
 use net::link::{Acceptor, Link, LinkEvent, Met};
 use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
 use net::player::{Id, Proof};
@@ -59,6 +61,8 @@ pub struct Door {
     log: Vec<String>,
     /// Where the owner controls a public zone from.
     pub desk: Option<Desk>,
+    /// The directories it is listed in.
+    pub listing: Option<Listing>,
 }
 
 /// Where an arena's players come from.
@@ -91,6 +95,7 @@ impl Door {
             visitors: Vec::new(),
             log: Vec::new(),
             desk: None,
+            listing: None,
         }
     }
 
@@ -112,6 +117,16 @@ impl Door {
         }
         if let Some(d) = &mut self.desk {
             self.log.extend(d.tick());
+            if let Some(l) = &mut self.listing {
+                if let Some((seat, directories, address)) = d.wanted.take() {
+                    if let Err(why) = l.change(&directories, &address) {
+                        d.no(seat, why);
+                    }
+                }
+                l.tick(now);
+                d.listing(l.states());
+                self.log.extend(l.take_log());
+            }
         }
         for mut v in std::mem::take(&mut self.visitors) {
             if self.serve(&mut v, now) {
@@ -121,6 +136,9 @@ impl Door {
     }
 
     pub fn shut_down(&mut self, why: &str) {
+        if let Some(l) = &mut self.listing {
+            l.leave();
+        }
         if let Some(d) = &mut self.desk {
             d.shut_down(why);
         }
@@ -187,6 +205,12 @@ impl Door {
                 Some(LinkEvent::Message(m)) => m,
             };
             v.heard = now;
+            if let (Some(t), false, Some(l)) = (read_question(&m), v.looked, &self.listing) {
+                // A directory looks whether we are really here. (He closes.)
+                v.looked = true;
+                v.link.send(true, l.answer(&t).to_vec());
+                continue;
+            }
             if matches!(ToServer::hello_protocol(&m), Some(p) if p != PROTOCOL) {
                 let why = different(&self.about.version);
                 self.refuse(v, &why);

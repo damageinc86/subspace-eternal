@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[[bin]]
-name = "subspace-eternal-directory"
-path = "src/main.rs"
-
 [dependencies]
+net = { path = "../net" }
+zones = { path = "../zones" }
+
+[dev-dependencies]
+server = { path = "../server" }

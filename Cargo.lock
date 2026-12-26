@@ -260,6 +260,11 @@ dependencies = [
 [[package]]
 name = "directory"
 version = "0.0.1"
+dependencies = [
+ "net",
+ "server",
+ "zones",
+]
 
 [[package]]
 name = "equivalent"

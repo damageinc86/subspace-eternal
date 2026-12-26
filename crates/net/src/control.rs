@@ -5,6 +5,7 @@
 //! The first message is [`crate::msg::ToServer::Control`]; from then on the
 //! owner sends [`Order`]s and is [`Told`] how things are.
 
+use crate::directory::{State, MAX_ADDRESS};
 use crate::link::{Link, LinkEvent, MAX_MESSAGE};
 use crate::msg::{cut, Bots, ToServer, MAX_NAME, MAX_TEXT, PROTOCOL, R, W};
 use crate::player::Key;
@@ -43,6 +44,12 @@ pub enum Order {
     /// To everybody in the zone.
     Say(String),
     ShutDown,
+    /// The directories the zone is listed in, as typed, and the address
+    /// players are to use (empty: where it is).
+    Listing {
+        directories: Vec<String>,
+        address: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,6 +92,8 @@ pub enum Told {
     Log(Vec<String>),
     /// Why an order wasn't carried out.
     No(String),
+    /// The directories, and how it stands with each.
+    Listing(Vec<(String, State)>),
 }
 
 impl Order {
@@ -99,6 +108,12 @@ impl Order {
             }
             Order::Say(t) => W::new(6).text(cut(t, MAX_TEXT)),
             Order::ShutDown => W::new(7),
+            Order::Listing {
+                directories,
+                address,
+            } => W::new(8)
+                .list(directories, |w, d| w.text(cut(d, MAX_ADDRESS)))
+                .text(cut(address, MAX_ADDRESS)),
         }
         .0
     }
@@ -124,6 +139,10 @@ impl Order {
             },
             6 => Order::Say(r.text(MAX_TEXT)?),
             7 => Order::ShutDown,
+            8 => Order::Listing {
+                directories: r.list(|r| r.text(MAX_ADDRESS))?,
+                address: r.text(MAX_ADDRESS)?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(o)
@@ -137,7 +156,7 @@ impl Order {
             | Order::KeepBots { arena }
             | Order::StartingBots { arena }
             | Order::Owner { arena, .. } => Some(*arena),
-            Order::Say(_) | Order::ShutDown => None,
+            Order::Say(_) | Order::ShutDown | Order::Listing { .. } => None,
         }
     }
 }
@@ -171,6 +190,7 @@ impl Told {
                 .u32(a.tick_us),
             Told::Log(lines) => W::new(3).list(lines, |w, l| w.text(cut(l, MAX_TEXT))),
             Told::No(why) => W::new(4).text(cut(why, MAX_TEXT)),
+            Told::Listing(l) => W::new(5).list(l, |w, (d, s)| s.write(w.text(cut(d, MAX_ADDRESS)))),
         }
         .0
     }
@@ -204,6 +224,7 @@ impl Told {
             }),
             3 => Told::Log(r.list(|r| r.text(MAX_TEXT))?),
             4 => Told::No(r.text(MAX_TEXT)?),
+            5 => Told::Listing(r.list(|r| Some((r.text(MAX_ADDRESS)?, State::read(r)?)))?),
             _ => return None,
         };
         r.0.is_empty().then_some(t)
@@ -231,6 +252,8 @@ pub struct Remote {
     pub log: Vec<String>,
     /// Why orders were refused, not shown yet.
     pub refused: Vec<String>,
+    /// The directories, and how it stands with each.
+    pub listing: Vec<(String, State)>,
     /// Arenas we weren't told of yet.
     unknown: std::collections::BTreeSet<u16>,
     /// Bot orders given in all.
@@ -260,6 +283,7 @@ impl Remote {
             arenas: Vec::new(),
             log: Vec::new(),
             refused: Vec::new(),
+            listing: Vec::new(),
             unknown: Default::default(),
             orders: 0,
         }
@@ -322,6 +346,7 @@ impl Remote {
                 }
                 Some(Told::Log(l)) => self.log.extend(l),
                 Some(Told::No(why)) => self.refused.push(why),
+                Some(Told::Listing(l)) => self.listing = l,
                 None => return Err("The zone answered something this program can't read.".into()),
             }
         }
@@ -392,6 +417,10 @@ mod tests {
             },
             Order::Say("Hello".into()),
             Order::ShutDown,
+            Order::Listing {
+                directories: vec!["dir.example.com".into(), "192.0.2.7:7700".into()],
+                address: "a.ply.gg:41000".into(),
+            },
         ]
     }
 
@@ -421,6 +450,10 @@ mod tests {
             }),
             Told::Log(vec!["x".into(), "y".into()]),
             Told::No("why".into()),
+            Told::Listing(vec![
+                ("a".into(), State::Listed),
+                ("b".into(), State::No("closed".into())),
+            ]),
         ]
     }
 

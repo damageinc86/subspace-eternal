@@ -8,6 +8,7 @@
 pub mod cert;
 pub mod clock;
 pub mod control;
+pub mod directory;
 pub mod discovery;
 pub mod link;
 pub mod memory;

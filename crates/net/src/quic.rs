@@ -51,6 +51,7 @@ pub struct QuicLink {
     closed: bool,
     server: Arc<OnceLock<Fingerprint>>,
     connection: Arc<OnceLock<[u8; 32]>>,
+    from: Option<SocketAddr>,
     queued: Arc<AtomicUsize>,
     end: Arc<End>,
 }
@@ -88,6 +89,10 @@ impl Link for QuicLink {
         };
         self.closed = matches!(e, LinkEvent::Closed(_));
         Some(e)
+    }
+
+    fn from(&self) -> Option<SocketAddr> {
+        self.from
     }
 
     fn close(&mut self, reason: &str) {
@@ -244,6 +249,7 @@ fn link() -> (
         closed: false,
         server: Arc::default(),
         connection: Arc::default(),
+        from: None,
         queued: Arc::default(),
         end: Arc::default(),
     };
@@ -409,6 +415,11 @@ pub struct Server {
 impl Server {
     /// Listen on the first free port from `first` on.
     pub fn start(id: &Identity, first: u16) -> Result<Server, String> {
+        Server::start_for(id, first, MOST_CONNECTIONS)
+    }
+
+    /// The same, for so many connections at most.
+    pub fn start_for(id: &Identity, first: u16, most: usize) -> Result<Server, String> {
         let config = server_config(id)?;
         let mut last = String::new();
         let mut found = None;
@@ -438,7 +449,7 @@ impl Server {
         };
         let thread = std::thread::Builder::new()
             .name(format!("lan-server-{port}"))
-            .spawn(move || rt.block_on(serve(endpoint, wait_tx, stopped)))
+            .spawn(move || rt.block_on(serve(endpoint, wait_tx, stopped, most)))
             .map_err(|e| e.to_string())?;
         Ok(Server {
             port,
@@ -472,26 +483,33 @@ impl Drop for Server {
     }
 }
 
-/// Who is connected, by address.
-#[derive(Default)]
-struct Places(std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>);
+/// Who is connected, by address, and how many may be.
+struct Places(
+    std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>,
+    usize,
+);
+
+/// Somebody's address as he is counted: a home has a whole range of the
+/// newer kind.
+pub fn one_home(a: IpAddr) -> IpAddr {
+    match a.to_canonical() {
+        IpAddr::V6(a) if !a.is_loopback() => {
+            let s = a.segments();
+            Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0).into()
+        }
+        a => a,
+    }
+}
 
 /// One connection's place, until it is dropped.
 struct Place(Arc<Places>, IpAddr);
 
 impl Places {
     fn take(all: &Arc<Places>, from: IpAddr) -> Option<Place> {
-        // A home has a whole range of the newer kind of address.
-        let from = match from.to_canonical() {
-            IpAddr::V6(a) if !a.is_loopback() => {
-                let s = a.segments();
-                Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0).into()
-            }
-            a => a,
-        };
+        let from = one_home(from);
         let mut m = all.0.lock().unwrap_or_else(|e| e.into_inner());
         let own = from.is_loopback();
-        let most = MOST_CONNECTIONS + if own { OWN } else { 0 };
+        let most = all.1 + if own { OWN } else { 0 };
         let full = m.values().sum::<usize>() >= most;
         if full || !own && m.get(&from).is_some_and(|n| *n >= FROM_ONE) {
             return None;
@@ -517,9 +535,10 @@ async fn serve(
     endpoint: quinn::Endpoint,
     waiting: mpsc::Sender<QuicLink>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
+    most: usize,
 ) {
     let mut carrying = tokio::task::JoinSet::new();
-    let places = Arc::new(Places::default());
+    let places = Arc::new(Places(Default::default(), most));
     loop {
         tokio::select! {
             _ = &mut stopped => break,
@@ -544,7 +563,8 @@ async fn serve(
                     else {
                         return;
                     };
-                    let (l, out, inbox) = link();
+                    let (mut l, out, inbox) = link();
+                    l.from = Some(conn.remote_address());
                     let queued = (l.queued.clone(), l.end.clone());
                     if let Some(n) = number_of(&conn) {
                         let _ = l.connection.set(n);
@@ -572,6 +592,51 @@ pub enum Target {
     Name(String, u16),
 }
 
+impl Target {
+    /// "203.0.113.7", "203.0.113.7:7650", "[2001:db8::1]:7650" or a name,
+    /// with a port or without (`port` then).
+    pub fn read(text: &str, port: u16) -> Result<Target, String> {
+        let t = text.trim();
+        let bad = || {
+            format!("\"{t}\" isn't an address. It looks like 192.168.1.20 or 192.168.1.20:{port}.")
+        };
+        if t.is_empty() {
+            return Err(bad());
+        }
+        if let Ok(a) = t.parse::<SocketAddr>() {
+            return Ok(Target::At(a));
+        }
+        if let Ok(a) = t.trim_matches(['[', ']']).parse::<IpAddr>() {
+            return Ok(Target::At((a, port).into()));
+        }
+        let (name, port) = match t.rsplit_once(':') {
+            Some((n, p)) => (n, p.parse().map_err(|_| bad())?),
+            None => (t, port),
+        };
+        // An address with something missing or mistyped isn't a name.
+        let fits = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
+        if !name.contains(|c: char| c.is_ascii_alphabetic()) || !name.chars().all(fits) {
+            return Err(bad());
+        }
+        Ok(Target::Name(name.to_owned(), port))
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Target::At(a) => a.port(),
+            Target::Name(_, p) => *p,
+        }
+    }
+
+    /// As one types it; [`Target::read`] reads it back.
+    pub fn text(&self) -> String {
+        match self {
+            Target::At(a) => a.to_string(),
+            Target::Name(n, p) => format!("{n}:{p}"),
+        }
+    }
+}
+
 impl From<SocketAddr> for Target {
     fn from(a: SocketAddr) -> Self {
         Target::At(a)
@@ -581,7 +646,44 @@ impl From<SocketAddr> for Target {
 /// Connect to a server. Returns at once: what goes wrong comes out of the
 /// link as [`LinkEvent::Closed`], in words for the player.
 pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<QuicLink, String> {
-    let to = to.into();
+    connect_to(to.into(), expected, Reach::Anywhere)
+}
+
+/// Where a connection may lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Anywhere,
+    /// Not into this computer's own home: a stranger named the address.
+    Outside,
+}
+
+/// Whether an address is of a home's own network, or this computer.
+pub fn is_home(a: IpAddr) -> bool {
+    match a.to_canonical() {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+    }
+}
+
+/// Whether anybody on the internet can go to this address.
+pub fn is_outside(a: IpAddr) -> bool {
+    let a = a.to_canonical();
+    let odd = match a {
+        IpAddr::V4(a) => {
+            let [x, y, ..] = a.octets();
+            // (100.64 on: many homes behind one provider's address.)
+            a.is_broadcast() || x == 0 || x == 100 && (64..128).contains(&y)
+        }
+        IpAddr::V6(_) => false,
+    };
+    !(is_home(a) || odd || a.is_multicast() || a.is_unspecified())
+}
+
+pub fn connect_to(
+    to: Target,
+    expected: Option<Fingerprint>,
+    reach: Reach,
+) -> Result<QuicLink, String> {
     let config = client_config(expected)?;
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
@@ -591,7 +693,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
         .name("lan-client".into())
         .spawn(move || {
             rt.block_on(async {
-                match open(to, config).await {
+                match open(to, config, reach).await {
                     Ok((endpoint, conn, tx, rx)) => {
                         if let Some(n) = number_of(&conn) {
                             let _ = number.set(n);
@@ -619,6 +721,7 @@ pub fn connect(to: impl Into<Target>, expected: Option<Fingerprint>) -> Result<Q
 async fn open(
     to: Target,
     config: quinn::ClientConfig,
+    reach: Reach,
 ) -> Result<
     (
         quinn::Endpoint,
@@ -647,6 +750,9 @@ async fn open(
         })
         .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))?,
     };
+    if reach == Reach::Outside && !is_outside(to.ip()) {
+        return Err("That address leads into a home, not to the internet.".into());
+    }
     let any: SocketAddr = match to {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -790,7 +896,7 @@ mod tests {
     /// Nobody alone takes every place, and this computer always gets in.
     #[test]
     fn places_are_shared() {
-        let all = Arc::new(Places::default());
+        let all = Arc::new(Places(Default::default(), MOST_CONNECTIONS));
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         let (a, own) = (ip("203.0.113.7"), ip("127.0.0.1"));
         let mut his: Vec<_> = (0..40).filter_map(|_| Places::take(&all, a)).collect();
@@ -839,6 +945,67 @@ mod tests {
         });
         assert_eq!(end, LinkEvent::Closed("Too slow.".into()));
         assert!(got < 3000, "{got}");
+    }
+
+    #[test]
+    fn addresses_are_read_and_told_apart() {
+        for (t, back) in [
+            ("203.0.113.7", "203.0.113.7:7650"),
+            (" 203.0.113.7:99 ", "203.0.113.7:99"),
+            ("2001:db8::1", "[2001:db8::1]:7650"),
+            ("[2001:db8::1]:8", "[2001:db8::1]:8"),
+            ("play.example.com", "play.example.com:7650"),
+            ("a-b.ply.gg:41234", "a-b.ply.gg:41234"),
+        ] {
+            let a = Target::read(t, 7650).unwrap();
+            assert_eq!(a.text(), back);
+            assert_eq!(Target::read(&a.text(), 1), Ok(a));
+        }
+        for t in [
+            "",
+            "1.2.3",
+            "a:b",
+            "http://x.com",
+            "x y",
+            "x:99999",
+            "2001:db8:::1",
+        ] {
+            assert!(Target::read(t, 7650).is_err(), "{t}");
+        }
+        for (a, home, out) in [
+            ("127.0.0.1", true, false),
+            ("192.168.1.9", true, false),
+            ("100.70.1.1", false, false),
+            ("::1", true, false),
+            ("fd00::1", true, false),
+            ("::ffff:10.0.0.1", true, false),
+            ("0.0.0.0", false, false),
+            ("255.255.255.255", false, false),
+            ("224.0.0.1", false, false),
+            ("203.0.113.7", false, true),
+            ("2001:db8::1", false, true),
+        ] {
+            let a: IpAddr = a.parse().unwrap();
+            assert_eq!((is_home(a), is_outside(a)), (home, out), "{a}");
+        }
+    }
+
+    /// Who was sent by a stranger's word gets nowhere at home.
+    #[test]
+    fn a_strangers_address_cant_lead_home() {
+        let id = Identity::make().unwrap();
+        let mut s = Server::start(&id, 48250).unwrap();
+        for to in [
+            Target::At(at(s.port())),
+            Target::Name("localhost".into(), s.port()),
+        ] {
+            let mut c = connect_to(to, None, Reach::Outside).unwrap();
+            let LinkEvent::Closed(e) = wait("refusal", || c.poll()) else {
+                panic!("it connected");
+            };
+            assert!(e.contains("into a home"), "{e}");
+        }
+        assert!(s.accept().is_none());
     }
 
     #[test]

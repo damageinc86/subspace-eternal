@@ -13,6 +13,7 @@ use crate::lan::host::Host;
 use crate::rights::Rule;
 use net::cert::{Fingerprint, Identity};
 use net::player::{Id, Key};
+use server::listing::{directory_address, players_address, Listed};
 use server::{About, Beacon, Book, Owners, Public};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,10 @@ pub struct Settings {
     /// Players with the owner's rights in the game.
     pub owners: Vec<Id>,
     pub kept: Vec<Kept>,
+    /// Directories it is listed in, and the address players use (empty:
+    /// where it is).
+    pub directories: Vec<String>,
+    pub address: String,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -78,6 +83,8 @@ impl Settings {
             most: MOST_PLAYERS,
             owners: Vec::new(),
             kept: Vec::new(),
+            directories: Vec::new(),
+            address: String::new(),
         }
     }
 
@@ -103,6 +110,12 @@ impl Settings {
         );
         for o in &self.owners {
             out += &format!("owner = {}\n", hex(o));
+        }
+        for d in &self.directories {
+            out += &format!("directory = {d}\n");
+        }
+        if !self.address.is_empty() {
+            out += &format!("address = {}\n", self.address);
         }
         for k in &self.kept {
             out += &format!("\narena = {}\n", k.arena);
@@ -151,6 +164,12 @@ impl Settings {
                 ("description", _) => s.description = plain(v, MOST_DESCRIPTION),
                 ("port", _) => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
                 ("players", _) => s.most = v.parse().map_or(s.most, |n: u16| n.clamp(1, 128)),
+                ("directory", _) => {
+                    let d = directory_address(v).ok();
+                    let d = d.filter(|d| !s.directories.contains(d));
+                    s.directories.extend(d);
+                }
+                ("address", _) => s.address = players_address(v).unwrap_or_default(),
                 ("owner", _) => s.owners.extend(id_of(v)),
                 _ => {}
             }
@@ -250,7 +269,7 @@ pub struct Hosted {
 
 /// Nobody else runs the zone in this folder, or changes it, as long as the
 /// file is kept.
-fn lock(dir: &Path) -> Result<std::fs::File, String> {
+pub fn lock(dir: &Path) -> Result<std::fs::File, String> {
     let fail = |e: std::io::Error| format!("The zone's folder can't be used ({e}).");
     std::fs::create_dir_all(dir).map_err(fail)?;
     let f = std::fs::File::create(dir.join("lock")).map_err(fail)?;
@@ -346,6 +365,14 @@ pub fn start(
         most: settings.most.into(),
         owner: control,
         owners,
+        description: settings.description.clone(),
+        listed: Listed {
+            directories: settings.directories.clone(),
+            address: settings.address.clone(),
+            changed: Box::new(move |d, a| {
+                change(&mut |s| (s.directories, s.address) = (d.to_vec(), a.to_owned()))
+            }),
+        },
     };
     let running = Beacon::start_public(
         about,
@@ -455,6 +482,8 @@ mod tests {
         assert_eq!((&s.name[..], s.port, s.most), ("Warzone Night", 7650, 60));
         s.description = "Flag war = fun; all welcome".into();
         s.owners = vec![[7; 32], [0xab; 32]];
+        s.directories = vec!["dir.example.com:7700".into(), "192.0.2.7:9000".into()];
+        s.address = "a.ply.gg:41000".into();
         s.kept = vec![
             Kept {
                 arena: "svs".into(),
