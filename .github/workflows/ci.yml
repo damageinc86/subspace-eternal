@@ -171,7 +171,8 @@ jobs:
   # The Mac download (owner, 2026-12-25): one file for both kinds of Macs.
   mac:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer'
-    runs-on: macos-latest
+    # (macos-latest, with Apple's processors, had no machine free twice.)
+    runs-on: macos-15-intel
     env:
       ART_TOKEN: ${{ secrets.ART_TOKEN }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -211,7 +212,7 @@ jobs:
           cp -R parts/* /tmp/try
           for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
             for a in arm64 x86_64; do
-              if [ $a = x86_64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then echo "no Rosetta"; continue; fi
+              if ! arch -$a /usr/bin/true 2>/dev/null; then echo "$b on $a: can't be tried on this machine"; continue; fi
               rm -f /tmp/shot.png
               SSR_DATA_DIR=/tmp/data SSR_SCREENSHOT=/tmp/shot.png,60 arch -$a /tmp/try/$b > /tmp/out.txt 2>&1 &
               pid=$!
@@ -264,20 +265,25 @@ jobs:
           name: ${{ env.WIN }}
           path: zips/*windows*.zip
           retention-days: 30
+          overwrite: true
       - uses: actions/upload-artifact@v4
         if: env.LIN != ''
         with:
           name: ${{ env.LIN }}
           path: zips/*linux*.zip
           retention-days: 30
+          overwrite: true
       - uses: actions/upload-artifact@v4
         if: env.MAC != ''
         with:
           name: ${{ env.MAC }}
           path: zips/*macos*.zip
           retention-days: 30
+          overwrite: true
       # (The owner asked which of six downloads he needs.)
+      # Not without a Mac download: that job can then be run again alone.
       - name: Leave only the downloads in the list
+        if: needs.mac.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
