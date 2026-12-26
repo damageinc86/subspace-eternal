@@ -65,6 +65,10 @@ pub struct Person {
     pub freq: u16,
     pub spectating: bool,
     pub owner: bool,
+    /// There and back in milliseconds, and packets lost on the way to him,
+    /// of 1000 in the last minute.
+    pub ping: u16,
+    pub lost: u16,
 }
 
 /// An arena as it is.
@@ -194,6 +198,8 @@ impl Told {
                         .u16(p.freq)
                         .u8(u8::from(p.spectating))
                         .u8(u8::from(p.owner))
+                        .u16(p.ping)
+                        .u16(p.lost)
                 })
                 .u32(a.order)
                 .bots(&a.bots)
@@ -226,6 +232,8 @@ impl Told {
                         freq: r.u16()?,
                         spectating: r.flag()?,
                         owner: r.flag()?,
+                        ping: r.u16()?,
+                        lost: r.u16()?,
                     })
                 })?,
                 order: r.u32()?,
@@ -452,6 +460,8 @@ mod tests {
                     freq: 100,
                     spectating: true,
                     owner: true,
+                    ping: 142,
+                    lost: 18,
                 }],
                 order: 4,
                 bots: bots(),

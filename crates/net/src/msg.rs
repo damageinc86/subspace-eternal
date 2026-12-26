@@ -5,7 +5,7 @@
 
 /// Raised whenever the messages change; other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -412,6 +412,12 @@ pub enum ToServer {
     Whole,
     /// What I know of other beacons' records, for the others here.
     Notes(Vec<Note>),
+    /// How much of the map his screen shows, in pixels: what is on it he
+    /// hears of every time.
+    Screen {
+        w: u16,
+        h: u16,
+    },
     /// I'm about to go: write down what I did, for me to sign.
     Leaving,
     /// I have a copy of this arena's record that has more in it.
@@ -1108,6 +1114,7 @@ impl ToServer {
             ToServer::Remembers(n) => W::new(21).u32(*n),
             ToServer::Whole => W::new(22),
             ToServer::Leaving => W::new(26),
+            ToServer::Screen { w, h } => W::new(29).u16(*w).u16(*h),
             ToServer::Notes(all) => W::new(23).notes(all),
             ToServer::Offer(o) => W::new(24)
                 .u32(o.entries)
@@ -1217,6 +1224,10 @@ impl ToServer {
             21 => ToServer::Remembers(r.u32()?),
             22 => ToServer::Whole,
             26 => ToServer::Leaving,
+            29 => ToServer::Screen {
+                w: r.u16()?,
+                h: r.u16()?,
+            },
             23 => ToServer::Notes(r.notes()?),
             24 => ToServer::Offer(Offer {
                 entries: r.u32()?,
@@ -1739,6 +1750,7 @@ mod tests {
             ToServer::Remembers(70_000),
             ToServer::Whole,
             ToServer::Leaving,
+            ToServer::Screen { w: 1024, h: 768 },
             ToServer::Notes(vec![a_note()]),
             ToServer::Offer(Offer {
                 entries: 7,

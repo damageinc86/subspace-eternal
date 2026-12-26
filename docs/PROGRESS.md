@@ -2046,3 +2046,17 @@ Directory Host); one stranger could wear a directory out; removing a directory d
 small ones.
 
 Next: the owner's test, then step 2b, pilot accounts.
+
+## 2026-12-25 — Playing over a distance
+
+A friend over playit.gg (140 ms and more) found it choppy. The host's computer wasn't it (ticks
+0.04 ms). See "Playing over a distance" in `docs/DESIGN.md`. Protocol 13: everybody needs this build.
+
+- Far ships are told less often (owner: yes; `Room::hears`; the game tells its screen's size).
+- Shots by themselves. Until now an ordinary shot was sent once and a lost one never came (Claude
+  had told the owner they waited for each other, which was wrong). Measured (`far_away`, 70 ms each
+  way): 2 % lost, all come, 99 % within 278 ms; 5 % lost, all come, 90 % within 116 ms.
+- Bots' maps are made when the zone starts: 317 to 548 ms once per arena before, now at most 13 ms.
+- Ping and loss per player in Zone Host and its log.
+
+Next: his test with his friend and the log (L33), his word on L32, then step 2b, pilot accounts.

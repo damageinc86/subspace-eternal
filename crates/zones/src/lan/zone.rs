@@ -152,6 +152,7 @@ impl Zone {
             None => self.key.clone(),
         };
         g.run_beacon(&name);
+        g.bots.prepare(&g.world);
         Ok(g)
     }
 
@@ -160,5 +161,35 @@ impl Zone {
         let mut g = self.game(i, kind, false)?;
         g.join_beacon(freq, name);
         Ok(g)
+    }
+}
+
+#[cfg(test)]
+mod freeze {
+    use super::*;
+    /// cargo test --release -p zones first_bots -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement"]
+    fn first_bots() {
+        for key in ["svs", "trench"] {
+            for set in bots::set::builtin_sets() {
+                let g = Zone::built_in(key).unwrap().host(0).unwrap();
+                let mut host = crate::lan::host::Host::new(g, "1");
+                let g = &mut host.game;
+                g.bots.lineup = Default::default();
+                g.bots.lineup.add_set(&set);
+                g.bots.lineup.deploy_all = true;
+                let mut worst = vec![];
+                for t in 1..3000 {
+                    let b = std::time::Instant::now();
+                    server::arena::Arena::tick(&mut host, t);
+                    let ms = b.elapsed().as_millis();
+                    if ms >= 8 {
+                        worst.push((t, ms));
+                    }
+                }
+                println!("{key} {}: {:?}", set.name, &worst[..worst.len().min(12)]);
+            }
+        }
     }
 }

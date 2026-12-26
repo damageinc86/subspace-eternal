@@ -47,6 +47,26 @@ const DYING: u32 = 700;
 const GRUMBLES: u32 = 10;
 /// Lines in the log about one player's changes of ship and team.
 const CHANGES: u32 = 100;
+/// Antiwarp is on ([`Position::status`], `sim::ship::flags`): some of those
+/// positions go to everybody (ASSS `Net:AntiWarpSendPercent`, 5).
+const ANTIWARP: u8 = 8;
+/// A player's screen until his game tells: 1024 x 768.
+const SCREEN: i64 = 1024 + 768;
+/// Nobody sees more at once.
+const WIDEST: u16 = 8000;
+
+/// How a player's connection has been.
+#[derive(Default)]
+struct Line {
+    ping: u16,
+    /// Of 1000 packets, in the last minute.
+    lost: u16,
+    /// Lowest and highest ping since the last line in the log.
+    span: Option<(u16, u16)>,
+    /// Packets sent and lost up to then.
+    before: (u64, u64),
+}
+
 /// So many bytes waiting for one player: his game doesn't take them, and
 /// they must not pile up without end.
 const STUCK: usize = 4 << 20;
@@ -153,6 +173,9 @@ struct Player {
     whole_at: Option<u32>,
     grumbles: u32,
     changes: u32,
+    /// How much of the map he sees, width and height together.
+    screen: i64,
+    line: Line,
 }
 
 pub struct Room {
@@ -197,6 +220,7 @@ pub struct Room {
     wire: Option<Wire>,
     /// How long ticks take, smoothed, in millionths of a second.
     tick_us: f32,
+    dice: u32,
 }
 
 /// A place and time a ship can be at now. The time may be a little off
@@ -256,6 +280,7 @@ impl Room {
             log: Vec::new(),
             wire: None,
             tick_us: 0.0,
+            dice: 1,
         }
     }
 
@@ -304,6 +329,8 @@ impl Room {
                         freq: p.flying.freq,
                         spectating: p.flying.spectating,
                         owner: p.host,
+                        ping: p.line.ping,
+                        lost: p.line.lost,
                     })
                     .collect(),
                 order: 0,
@@ -317,6 +344,11 @@ impl Room {
                 // (That alone is no news, but now and then.)
                 if !now.is_multiple_of(500) {
                     all.tick_us = shown.now.tick_us;
+                    for p in &mut all.people {
+                        if let Some(o) = shown.now.people.iter().find(|o| o.id == p.id) {
+                            (p.ping, p.lost) = (o.ping, o.lost);
+                        }
+                    }
                 }
                 if shown.version == 0 || shown.now != all {
                     shown.now = all;
@@ -403,6 +435,7 @@ impl Room {
             self.serve(i, now);
         }
         if now.is_multiple_of(100) {
+            self.feel_lines(now.is_multiple_of(6000));
             self.tell_counts();
             self.follow_reset(now);
         }
@@ -970,17 +1003,78 @@ impl Room {
         }
     }
 
+    /// How is everybody's connection? `log`: once a minute.
+    fn feel_lines(&mut self, log: bool) {
+        for p in &mut self.players {
+            let Some(h) = p.link.health() else { continue };
+            let l = &mut p.line;
+            l.ping = h.ping.min(9999) as u16;
+            let (low, high) = l.span.unwrap_or((l.ping, l.ping));
+            l.span = Some((low.min(l.ping), high.max(l.ping)));
+            let sent = h.sent.saturating_sub(l.before.0);
+            let lost = h.lost.saturating_sub(l.before.1);
+            // (Of a few packets one lost says nothing.)
+            if sent >= 200 {
+                l.lost = (lost * 1000 / sent).min(1000) as u16;
+            }
+            if !log {
+                continue;
+            }
+            l.before = (h.sent, h.lost);
+            let (low, high) = l.span.take().unwrap_or_default();
+            self.log.push(format!(
+                "player {}: ping {} ms ({low} to {high}), {}.{} % lost on the way to him",
+                p.id,
+                l.ping,
+                l.lost / 10,
+                l.lost % 10
+            ));
+        }
+    }
+
+    /// Who hears of a ship's position `at`, as in ASSS (`core/game.c`):
+    /// whoever may have it on his screen, others by chance, the further the
+    /// rarer, and from [`Arena::position_range`] on nobody.
+    fn hears(&mut self, at: &Position) -> impl Fn(&Player) -> bool {
+        let far = self.arena.position_range();
+        // (One throw for all, as there.)
+        self.dice = self.dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let dice = i64::from(self.dice >> 16) % 1000;
+        let everybody = at.flash || at.status & ANTIWARP != 0 && dice >= 950;
+        let (x, y) = (f64::from(at.x), f64::from(at.y));
+        move |p: &Player| {
+            // Who watches may look anywhere.
+            let Some(me) = p.at.filter(|_| !everybody) else {
+                return true;
+            };
+            let d = (x - f64::from(me.x)).hypot(y - f64::from(me.y)) as i64;
+            d <= p.screen || d <= far && dice * far > d * 1000
+        }
+    }
+
     /// Send what the arena has to say.
     fn send_out(&mut self) {
         for o in self.arena.take_out() {
             let data = o.message.encode();
+            let near = match &o.message {
+                ToClient::Position { at, .. } if matches!(o.to, To::All | To::Others(_)) => {
+                    Some(self.hears(at))
+                }
+                _ => None,
+            };
+            let shot = matches!(o.message, ToClient::Shot { .. });
             for p in &mut self.players {
                 let his = match o.to {
                     To::All => true,
                     To::Others(id) => p.id != id,
                     To::One(id) => p.id == id,
                 };
-                if his {
+                if !his || near.as_ref().is_some_and(|n| !n(p)) {
+                    continue;
+                }
+                if shot && !o.reliable {
+                    p.link.send_alone(data.clone());
+                } else {
                     p.link.send(o.reliable, data.clone());
                 }
             }
@@ -1148,6 +1242,8 @@ impl Room {
             whole_at: None,
             grumbles: 0,
             changes: 0,
+            screen: SCREEN,
+            line: Line::default(),
         };
         let welcome = ToClient::Welcome {
             id,
@@ -1291,6 +1387,9 @@ impl Room {
             ToServer::Records(of) => {
                 p.wants = Some(of);
             }
+            ToServer::Screen { w, h } => {
+                p.screen = i64::from(w.min(WIDEST)) + i64::from(h.min(WIDEST));
+            }
             ToServer::Leaving => {
                 p.leaving.get_or_insert(Leaving {
                     since: now,
@@ -1327,7 +1426,13 @@ impl Room {
                 p.newest = Some(at.time);
                 self.arena.hear(id, &m, now);
                 // An arrival must not get lost (ASSS sends them reliably).
-                self.tell_others(i, at.flash, &ToClient::Position { id, at });
+                let hears = self.hears(&at);
+                let data = ToClient::Position { id, at }.encode();
+                for (j, p) in self.players.iter_mut().enumerate() {
+                    if j != i && hears(p) {
+                        p.link.send(at.flash, data.clone());
+                    }
+                }
             }
             ToServer::Flying(f) => {
                 if f.ship >= 9 || f.freq >= 10_000 || f == p.flying || !self.arena.hear(id, &m, now)
@@ -1676,6 +1781,59 @@ pub(crate) mod tests {
         t.run(2);
         assert_eq!(t.room.players.len(), 1);
         assert!(end(&mut a).contains("too slow"));
+    }
+
+    /// (Owner, 2026-12-25: far ships less often, as in the original.)
+    #[test]
+    fn far_ships_are_told_less_often() {
+        let mut t = Test::new();
+        let mut a = t.join("Mover");
+        let mut others: Vec<_> = ["Near", "Mid", "Far"].iter().map(|n| t.join(n)).collect();
+        let mut watcher = t.join("Watcher");
+        for (l, x) in others.iter_mut().zip([1000, 5000, 9500]) {
+            t.say(l, ToServer::Position(at(t.now, x)));
+        }
+        t.run(200);
+        let seen = |l: &mut MemLink| {
+            let all = all(l).into_iter();
+            all.filter(|m| matches!(m, ToClient::Position { id: 0, .. }))
+                .count()
+        };
+        for l in others.iter_mut().chain([&mut watcher]) {
+            seen(l);
+        }
+        for i in 0..1000 {
+            t.say(&mut a, ToServer::Position(at(t.now, 100)));
+            t.run(4);
+            // (Who says nothing at all is let go.)
+            if i % 100 == 0 {
+                for l in others.iter_mut().chain([&mut watcher]) {
+                    l.send(true, ToServer::SyncAsk(0).encode());
+                }
+            }
+        }
+        t.run(10);
+        assert_eq!(seen(&mut others[0]), 1000);
+        // 4900 of 8000 pixels away: about four of ten.
+        let mid = seen(&mut others[1]);
+        assert!((330..440).contains(&mid), "{mid}");
+        assert_eq!(seen(&mut others[2]), 0);
+        assert_eq!(
+            seen(&mut watcher),
+            1000,
+            "whoever watches may look anywhere"
+        );
+        // A bigger screen, and who warps in.
+        t.say(&mut others[1], ToServer::Screen { w: 3840, h: 2160 });
+        t.say(&mut a, ToServer::Position(at(t.now, 101)));
+        let warped = Position {
+            flash: true,
+            ..at(t.now + 1, 102)
+        };
+        t.say(&mut a, ToServer::Position(warped));
+        t.run(5);
+        assert_eq!(seen(&mut others[1]), 2);
+        assert_eq!(seen(&mut others[2]), 1);
     }
 
     #[test]

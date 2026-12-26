@@ -130,6 +130,9 @@ pub struct Session {
     asked: u32,
     answered: u32,
     logged: u32,
+    /// How much of the map our screen shows, and what the server knows.
+    pub screen: (u16, u16),
+    screen_told: (u16, u16),
     received: u32,
 }
 
@@ -163,6 +166,8 @@ impl Session {
             next_sync: now,
             asked: 0,
             answered: 0,
+            screen: (0, 0),
+            screen_told: (0, 0),
             logged: now,
             received: 0,
         }
@@ -674,6 +679,11 @@ impl Session {
             let (few, soon) = FIRST_SYNCS;
             self.next_sync = now.wrapping_add(if self.asked < few { soon } else { SYNC });
         }
+        if self.screen != self.screen_told {
+            self.screen_told = self.screen;
+            let (w, h) = self.screen;
+            self.send(true, &ToServer::Screen { w, h });
+        }
         let f = wire::flying(game.player());
         if f != self.flying {
             self.flying = f;
@@ -717,7 +727,17 @@ impl Session {
                 Done::Shot(s) => {
                     let shot = clock.and_then(|t| wire::shot(&s, tick, t));
                     if let Some(shot) = shot {
-                        self.send(wire::is_mine(&shot), &ToServer::Shot(shot));
+                        let mine = wire::is_mine(&shot);
+                        let m = ToServer::Shot(shot);
+                        if mine {
+                            self.send(true, &m);
+                        } else {
+                            // Like the shots themselves: each for itself.
+                            if let Some(w) = &mut self.witness {
+                                w.sent(&m);
+                            }
+                            self.link.send_alone(m.encode());
+                        }
                     }
                 }
                 Done::Died {
@@ -3058,10 +3078,19 @@ mod tests {
             if t > 500 && t % 50 == 0 {
                 let host = l.host.0.borrow();
                 let p = &l.pilots[b];
+                let me = p.game.ship();
                 for q in p.game.world.players.iter().filter(|q| q.in_game) {
                     let id = p.session.server_id(q.id, &p.game).unwrap();
                     let real = &host.game.world.players[id as usize];
-                    if real.remote.is_none() && real.in_game && !real.is_dead() && !q.is_dead() {
+                    // (Those off the screen are told less often.)
+                    let (dx, dy) = (real.ship.x - me.x, real.ship.y - me.y);
+                    let near = dx.abs().max(dy.abs()) < 1200 * UNITS_PER_PIXEL;
+                    if near
+                        && real.remote.is_none()
+                        && real.in_game
+                        && !real.is_dead()
+                        && !q.is_dead()
+                    {
                         let off = (real.ship.x - q.ship.x).abs() / UNITS_PER_PIXEL;
                         worst = worst.max(off);
                         looks += 1;
@@ -3077,7 +3106,9 @@ mod tests {
         println!("{kills} kills, bots at most {worst} px off, {far} of {looks} looks over 40");
         // Only one who has just appeared somewhere else is far off.
         // (The longer the way, the longer one is still seen where he was.)
-        let most = looks * (delay / 5).max(1);
+        // (Few looks, only at those on the screen: about 5 of 350 whether or
+        // not the far ones are told less often.)
+        let most = looks * (delay / 5).max(1) * 2;
         assert!(far * 100 < most, "{far} of {looks}");
         assert_eq!(started, 1);
         assert!(

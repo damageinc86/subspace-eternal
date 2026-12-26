@@ -221,6 +221,12 @@ pub trait Arena {
         BotsNow::default()
     }
 
+    /// From this far away nobody hears of a ship's positions, in pixels
+    /// (ASSS `Net:PositionExtraPixels`).
+    fn position_range(&self) -> i64 {
+        8000
+    }
+
     /// What to send, in order.
     fn take_out(&mut self) -> Vec<Out> {
         Vec::new()

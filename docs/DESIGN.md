@@ -2938,3 +2938,15 @@ Host says why; the home address is never listed in its place.
 
 Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::app`,
 `client::lan::online`, `look::panel`.
+
+### Playing over a distance (owner, 2026-12-25)
+
+- **Far ships are told less often**, as in the original (ASSS `core/game.c`): every position to
+  players within the sum of their screen's width and height, further off by chance (the further
+  the rarer), beyond `Net:PositionExtraPixels` (8000) not at all. Owner: yes.
+- **A lost shot is sent again**, unlike the original, where it never comes. Owner: no to the
+  original's way. Each shot travels by itself (`Link::send_alone`): a lost one comes about one
+  round trip late and holds up nothing else. Mines stay reliable, as there.
+- **A zone gets every arena ready when it starts** (`Runner::prepare`): the first bots used to
+  stop their arena for up to half a second.
+- **Zone Host shows each player's ping and loss**, and writes them down once a minute.

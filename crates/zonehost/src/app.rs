@@ -1206,7 +1206,16 @@ impl App {
                 } else {
                     format!("team {}", p.freq)
                 };
-                let line = Line::from(text(format!("  {:<26}{where_}", p.name)));
+                let line = Line::from(text(format!("  {:<26}{where_:<12}", p.name)));
+                // (0: not measured yet.)
+                let line = match (p.ping, p.lost) {
+                    (0, 0) => line,
+                    (ms, lost) => line.and(grey(format!(
+                        "ping {ms} ms, {}.{} % lost",
+                        lost / 10,
+                        lost % 10
+                    ))),
+                };
                 let (label, is) = if p.owner {
                     ("[No longer owner]", false)
                 } else {

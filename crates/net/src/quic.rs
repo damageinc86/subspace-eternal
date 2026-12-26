@@ -5,7 +5,7 @@
 //! (dragging its window, say) keeps its connection.
 
 use crate::cert::{fingerprint_of, Fingerprint, Identity};
-use crate::link::{Acceptor, Link, LinkEvent, MAX_MESSAGE};
+use crate::link::{Acceptor, Health, Link, LinkEvent, MAX_MESSAGE};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -34,6 +34,9 @@ const OWN: usize = 8;
 const FROM_ONE: usize = 24;
 /// With so much waiting to be sent to somebody, more that may get lost is.
 const LOOSE: usize = 1 << 21;
+/// Messages on their own way at the same time at most, and the longest.
+const ALONE: u32 = 256;
+const MAX_ALONE: usize = 1200;
 /// A connection is closed after this long even if what was sent before
 /// doesn't arrive.
 const GOODBYE: Duration = Duration::from_secs(3);
@@ -42,6 +45,7 @@ const ALPN: &[u8] = b"subspace-eternal";
 
 enum Out {
     Send(bool, Vec<u8>),
+    Alone(Vec<u8>),
     Close(String),
 }
 
@@ -51,6 +55,7 @@ pub struct QuicLink {
     closed: bool,
     server: Arc<OnceLock<Fingerprint>>,
     connection: Arc<OnceLock<[u8; 32]>>,
+    conn: Arc<OnceLock<quinn::Connection>>,
     from: Option<SocketAddr>,
     queued: Arc<AtomicUsize>,
     end: Arc<End>,
@@ -91,6 +96,23 @@ impl Link for QuicLink {
         Some(e)
     }
 
+    fn send_alone(&mut self, data: Vec<u8>) {
+        if data.len() > MAX_ALONE || self.queued() >= LOOSE {
+            return self.send(true, data);
+        }
+        self.queued.fetch_add(data.len(), Relaxed);
+        let _ = self.out.send(Out::Alone(data));
+    }
+
+    fn health(&self) -> Option<Health> {
+        let p = self.conn.get()?.stats().path;
+        Some(Health {
+            ping: p.rtt.as_millis() as u32,
+            sent: p.sent_packets,
+            lost: p.lost_packets,
+        })
+    }
+
     fn from(&self) -> Option<SocketAddr> {
         self.from
     }
@@ -127,7 +149,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.max_idle_timeout(Some(SILENCE.try_into().expect("30 s fits")));
     t.keep_alive_interval(Some(KEEP_ALIVE));
     t.max_concurrent_bidi_streams(1u8.into());
-    t.max_concurrent_uni_streams(0u8.into());
+    t.max_concurrent_uni_streams(ALONE.into());
     Arc::new(t)
 }
 
@@ -249,6 +271,7 @@ fn link() -> (
         closed: false,
         server: Arc::default(),
         connection: Arc::default(),
+        conn: Arc::default(),
         from: None,
         queued: Arc::default(),
         end: Arc::default(),
@@ -331,10 +354,28 @@ async fn carry(
             let _ = inbox.try_send(LinkEvent::Message(d.to_vec()));
         }
     };
+    // Each shot on a stream of its own: a lost one holds up nothing.
+    let from_alone = async {
+        let mut coming = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                Some(_) = coming.join_next() => {}
+                s = conn.accept_uni() => {
+                    let Ok(mut s) = s else { break };
+                    let inbox = inbox.clone();
+                    coming.spawn(async move {
+                        if let Ok(m) = s.read_to_end(MAX_ALONE).await {
+                            let _ = inbox.try_send(LinkEvent::Message(m));
+                        }
+                    });
+                }
+            }
+        }
+    };
     let sending = async {
         while let Some(o) = out.recv().await {
             let size = match &o {
-                Out::Send(_, data) => data.len(),
+                Out::Send(_, data) | Out::Alone(data) => data.len(),
                 Out::Close(_) => 0,
             };
             match o {
@@ -347,6 +388,19 @@ async fn carry(
                     if !write(&mut tx, &data).await {
                         break;
                     }
+                }
+                Out::Alone(data) => {
+                    let (conn, queued) = (conn.clone(), queued.clone());
+                    tokio::spawn(async move {
+                        // (It waits here if very many are on their way.)
+                        if let Ok(mut s) = conn.open_uni().await {
+                            if s.write_all(&data).await.is_ok() {
+                                let _ = s.finish();
+                            }
+                        }
+                        queued.fetch_sub(size, Relaxed);
+                    });
+                    continue;
                 }
                 Out::Close(reason) => {
                     // What was sent before still arrives.
@@ -364,6 +418,7 @@ async fn carry(
     tokio::join!(
         from_stream,
         from_datagrams,
+        from_alone,
         sending_until(sending, &conn),
         sending_until(overdue, &conn)
     );
@@ -581,6 +636,7 @@ async fn serve(
                     if let Some(n) = number_of(&conn) {
                         let _ = l.connection.set(n);
                     }
+                    let _ = l.conn.set(conn.clone());
                     if waiting.send(l).await.is_ok() {
                         carry(conn, tx, rx, out, inbox, queued).await;
                     }
@@ -700,7 +756,7 @@ pub fn connect_to(
     let (l, out, inbox) = link();
     let rt = runtime().map_err(|e| e.to_string())?;
     let (server, queued) = (l.server.clone(), (l.queued.clone(), l.end.clone()));
-    let number = l.connection.clone();
+    let (number, stands) = (l.connection.clone(), l.conn.clone());
     let end = l.end.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
@@ -716,6 +772,7 @@ pub fn connect_to(
                         if let Some(n) = number_of(&conn) {
                             let _ = number.set(n);
                         }
+                        let _ = stands.set(conn.clone());
                         let certs = (conn.peer_identity())
                             .and_then(|c| c.downcast::<Vec<CertificateDer<'static>>>().ok());
                         if let Some(c) = certs.as_ref().and_then(|c| c.first()) {
@@ -1174,7 +1231,7 @@ mod tests {
                         let mut m = vec![1];
                         m.extend(now(began));
                         m.resize(30, 0);
-                        l.send(true, m);
+                        l.send_alone(m);
                         sent.1 += 1;
                     }
                     tick += 1;

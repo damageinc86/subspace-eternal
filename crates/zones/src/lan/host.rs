@@ -738,6 +738,11 @@ impl Arena for Host {
         Ok(())
     }
 
+    fn position_range(&self) -> i64 {
+        let n = self.game.cfg.number("Net", "PositionExtraPixels");
+        n.unwrap_or(8000).clamp(0, 30_000)
+    }
+
     fn bots_now(&self) -> BotsNow {
         let b = &self.game.bots;
         BotsNow {
@@ -1031,6 +1036,7 @@ impl Arena for Host {
             | ToServer::Differs { .. }
             | ToServer::Remembers(_)
             | ToServer::Whole
+            | ToServer::Screen { .. }
             | ToServer::Leaving
             | ToServer::Notes(_)
             | ToServer::Offer(_)

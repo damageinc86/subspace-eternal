@@ -2243,6 +2243,8 @@ async fn main() {
             chat.me = None;
             screen = Screen::Hangar(Box::new(hangar::Hangar::new(&art, game.kind(), true)));
         } else if let Some(s) = &mut lan.session {
+            let px = |v: f32| v.clamp(0.0, 8000.0) as u16;
+            s.screen = (px(view::world_w()), px(view::world_h()));
             s.after_ticks(&mut game, now);
         }
         // A region's auto-warp to another arena of this zone: go there, as

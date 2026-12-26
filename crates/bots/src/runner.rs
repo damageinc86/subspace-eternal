@@ -56,6 +56,18 @@ impl Runner {
         }
     }
 
+    /// Work out beforehand what the bots must know of the map, for every
+    /// ship: else the arena stands still when the first ones come in.
+    pub fn prepare(&mut self, world: &World) {
+        for s in &world.ships {
+            let r = s.radius_pixels();
+            self.cache.zero_tw(world, r);
+            self.cache.for_radius(&world.map, r);
+            self.cache.md_graph(&world.map, r);
+        }
+        self.cache.flag_room(&world.map);
+    }
+
     fn brain_mut(&mut self, id: u16) -> &mut Option<Brain> {
         let i = id as usize;
         if self.brains.len() <= i {
