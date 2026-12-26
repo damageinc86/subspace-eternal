@@ -2947,6 +2947,10 @@ Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::ap
   hears of it. A ship not heard of for 2 seconds is gone until it is (nullspace
   `kPlayerTimeout`), instead of flying on without its pilot; teammates can still attach to it
   (`Player::unheard`). Owner: yes.
+- **Shots go to those near**, as in the original: bullets within `Net:BulletPixels` (1500), other
+  weapons within `Net:WeaponPixels` (2000); mines and thors to everybody. Who watches or rides on
+  the shooter hears all. Unlike there, a screen too big for these numbers still gets every shot on
+  it. Owner: yes. (`wire::reach`, `Room::hears_shot`)
 - **A lost shot is sent again**, unlike the original, where it never comes. Owner: no to the
   original's way. Each shot travels by itself (`Link::send_alone`): a lost one comes about one
   round trip late and holds up nothing else. Mines stay reliable, as there.

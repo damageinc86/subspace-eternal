@@ -2060,3 +2060,7 @@ A friend over playit.gg (140 ms and more) found it choppy. The host's computer w
 - Ping and loss per player in Zone Host and its log.
 
 Next: his test with his friend and the log (L33), his word on L32, then step 2b, pilot accounts.
+
+Later that day the owner said yes to L32 (shots only to those near: built, protocol still 13) and to
+starting the accounts design: `docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`, waiting
+for his yes. Nothing of it is built.

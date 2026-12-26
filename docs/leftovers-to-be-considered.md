@@ -271,13 +271,15 @@ that it still happens before fixing it.
 - **L31. Records from before accounts** (2026-12-25): when a pilot makes his account (step 2b), his
   records in public zones, kept under his `online/player.key`, should go on under it. Work it out
   in the design of 2b; the owner was told it is hoped for, not promised.
-- **L32. Shots only to those near** (2026-12-25). ASSS (`core/game.c`) sends a shot only to
-  players within `BulletPixels` 1500 (bullets) or `WeaponPixels` 2000 (the rest) of it, or on
-  whose screen it is; mines to all. Ours go to everybody in the arena. Asked in the reply of
-  2026-12-25; waiting for his word. Goes with L30.
 - **L33. His friend's connection** (2026-12-25). Choppy over playit.gg at 140 ms. Wanted: his
   friend's newest session log, or the "ping" lines in Zone Host's log after a game with the build
   of 2026-12-25. That tells whether packets get lost or come unevenly.
+
+- **L34. `^` before names without an account** (2026-12-25). When the account server can't vouch
+  for a player, ASSS (`core/billing_ssc.c`) puts `^` before his name, and `core/capman.c` gives him
+  no staff powers. Asked in the reply of 2026-12-25; waiting for his word. Belongs to step 2b.
+- **L35. Accounts design** (2026-12-25): `docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`
+  waits for his yes, with its five changes to what he had approved.
 
 ## Settled
 
