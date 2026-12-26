@@ -13,6 +13,7 @@ pub mod door;
 pub mod listing;
 pub mod name;
 pub mod pilots;
+mod played;
 pub mod records;
 pub mod room;
 
@@ -278,7 +279,8 @@ impl Beacon {
         }
         let (stop, log) = (b.stop.clone(), b.log.clone());
         let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
-        door.clerk = roll.map(pilots::Clerk::new);
+        let me = (id, &about.zone_name[..]);
+        door.clerk = roll.map(|r| pilots::Clerk::new(r, house.clone(), me));
         door.keep_guests = keep_guests;
         door.desk = public.map(|p| {
             let (name, version) = (&about.zone_name, &about.version);

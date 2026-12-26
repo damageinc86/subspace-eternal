@@ -77,6 +77,12 @@ impl House {
         free
     }
 
+    /// Everybody's, once.
+    pub fn keys(&self) -> Vec<Id> {
+        let all = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().map(|k| k.1).collect()
+    }
+
     pub fn key_left(&self, arena: u16, key: &Id) {
         let mut all = self.keys.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|k| *k != (arena, *key));

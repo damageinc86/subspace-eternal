@@ -387,6 +387,10 @@ impl Book {
         self.pilots.len()
     }
 
+    pub fn has(&self, id: &Id) -> bool {
+        self.pilots.contains_key(id)
+    }
+
     /// The pilot as he is at that time.
     pub fn pilot(&self, id: &Id, now: u64) -> Option<Pilot> {
         let mut p = self.pilots.get(id)?.clone();

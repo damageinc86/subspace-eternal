@@ -1,10 +1,15 @@
 //! The pilots a public zone knows: its own copy of the book its directory
 //! uses. It is fetched here, checked, and asked at the door ([`Roll`]).
 
+use crate::arena::House;
+use crate::played::Played;
+use accounts::board::zone_line;
 use accounts::book::{Copy, Deed, Entry, Who, WAIT};
 use accounts::pilot::{unix, Pass};
 use accounts::say::{proven_book, Say, Tell};
 use accounts::shelf::Shelf;
+use accounts::talk::{Down, Up};
+use net::cert::Identity;
 use net::directory::PORT;
 use net::files::write_whole;
 use net::link::{Link, LinkEvent};
@@ -20,6 +25,11 @@ const EVERY: u32 = 1500;
 const AGAIN: u32 = 3000;
 /// For one answer.
 const PATIENCE: u32 = 1500;
+
+/// How often the zone is looked at for who is in it.
+const LOOK: u32 = 100;
+/// Lines of time played sent at once.
+const AT_ONCE: usize = 200;
 
 pub use net::control::PilotsNow;
 
@@ -337,12 +347,36 @@ pub struct Clerk {
     step: Step,
     since: u32,
     again: Option<u32>,
+    played: Option<Played>,
+    house: std::sync::Arc<House>,
+    id: Identity,
+    name: String,
+    /// The database knows this zone, and who is in it.
+    known: bool,
+    greeted: bool,
+    /// Time played it has, up to this number; `None` while more is on its way.
+    has: Option<u64>,
     pub log: Vec<String>,
 }
 
 impl Clerk {
-    pub fn new(roll: std::sync::Arc<Roll>) -> Clerk {
+    /// `zone`: who it is, and its name.
+    pub fn new(
+        roll: std::sync::Arc<Roll>,
+        house: std::sync::Arc<House>,
+        zone: (&Identity, &str),
+    ) -> Clerk {
+        let mut log = Vec::new();
+        let played = Played::open(&roll.dir, zone.0.clone());
+        let played = played.map_err(|e| log.push(format!("ERROR {e}"))).ok();
         Clerk {
+            played,
+            house,
+            id: zone.0.clone(),
+            name: zone.1.to_owned(),
+            known: false,
+            greeted: false,
+            has: None,
             roll,
             link: None,
             to: String::new(),
@@ -350,7 +384,7 @@ impl Clerk {
             step: Step::Which,
             since: 0,
             again: None,
-            log: Vec::new(),
+            log,
         }
     }
 
@@ -360,6 +394,9 @@ impl Clerk {
             if let Err(e) = self.roll.save() {
                 self.log.push(format!("ERROR {e}"));
             }
+        }
+        if now.is_multiple_of(LOOK) {
+            self.look();
         }
         let Some(directory) = directory else {
             self.hang_up();
@@ -397,7 +434,62 @@ impl Clerk {
         }
     }
 
+    /// Who is in the zone, for `?find` and time played.
+    fn look(&mut self) {
+        let Some(p) = &mut self.played else {
+            return;
+        };
+        let mut all = self.house.keys();
+        {
+            // (Guests aren't pilots.)
+            let i = self.roll.inner();
+            let book = i.copy.as_ref().map(|c| &c.book);
+            all.retain(|id| book.is_some_and(|b| b.has(id)));
+        }
+        let (here, gone) = match p.here(&all, unix()) {
+            Ok(n) => n,
+            Err(e) => return self.log.push(format!("ERROR {e}")),
+        };
+        if !self.known {
+            return;
+        }
+        if !here.is_empty() || !gone.is_empty() {
+            self.say(&Up::People {
+                all: false,
+                here,
+                gone,
+            });
+        }
+        self.send_played();
+    }
+
+    fn send_played(&mut self) {
+        let (Some(p), Some(has)) = (&mut self.played, self.has) else {
+            return;
+        };
+        let all = p.after(has, AT_ONCE);
+        if !all.is_empty() {
+            self.has = None;
+            self.say(&Up::Sessions(all));
+        }
+    }
+
+    fn say(&mut self, u: &Up) {
+        if let Some(l) = &mut self.link {
+            l.send(true, Say::Line(u.encode()).encode());
+        }
+    }
+
+    /// The zone stops.
+    pub fn shut_down(&mut self) -> Result<(), String> {
+        self.roll.save()?;
+        self.played.as_mut().map_or(Ok(()), |p| p.close(unix()))?;
+        self.send_played();
+        Ok(())
+    }
+
     fn hang_up(&mut self) {
+        (self.known, self.greeted, self.has) = (false, false, None);
         if let Some(mut l) = self.link.take() {
             l.close("");
         }
@@ -453,7 +545,27 @@ impl Clerk {
                 return Ok(());
             }
         };
-        match (Tell::decode(&m), &self.step) {
+        let m = Tell::decode(&m);
+        if let Some(Tell::Line(b)) = &m {
+            match Down::decode(b) {
+                Some(Down::Welcome) => {
+                    let here = self.played.as_ref().map(Played::all);
+                    self.known = true;
+                    self.say(&Up::People {
+                        all: true,
+                        here: here.unwrap_or_default(),
+                        gone: Vec::new(),
+                    });
+                }
+                Some(Down::GotSessions(n)) => {
+                    self.has = Some(n);
+                    self.send_played();
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        match (m, &self.step) {
             (Some(Tell::Book { id, proof, .. }), Step::Which) => {
                 let c = l.connection().unwrap_or_default();
                 if !proven_book(&id, &c, &proof) {
@@ -500,6 +612,11 @@ impl Clerk {
                 } else {
                     self.step = step;
                     self.tell("in use");
+                    if !std::mem::replace(&mut self.greeted, true) {
+                        let c = self.link.as_ref().and_then(|l| l.connection());
+                        let hello = zone_line(&self.id, &c.unwrap_or_default(), &self.name)?;
+                        self.say(&hello);
+                    }
                 }
             }
             (Some(Tell::No(why)), _) => return Err(why),

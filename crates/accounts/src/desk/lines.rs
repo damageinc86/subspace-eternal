@@ -278,15 +278,13 @@ fn time_played_counts_once_and_only_in_zones_he_was_in() {
     let now = unix();
     let (one, two) = (Identity::make().unwrap(), Identity::make().unwrap());
     let mut z = [Zone::new(&w, &one, "One"), Zone::new(&w, &two, "Two")];
-    let s = |number, from, to| Session {
-        number,
-        pilot: a.id,
-        from: now - from,
-        to: now - to,
-    };
+    let s = |z: &Identity, n, from, to| Session::new(z, n, a.id, (now - from, now - to)).unwrap();
     // An hour and a half; half an hour of it in both.
-    z[0].say(&Up::Sessions(vec![s(1, 7200, 3600)]));
-    z[1].say(&Up::Sessions(vec![s(1, 5400, 1800), s(2, 60, 60)]));
+    z[0].say(&Up::Sessions(vec![s(&one, 1, 7200, 3600)]));
+    z[1].say(&Up::Sessions(vec![
+        s(&two, 1, 5400, 1800),
+        s(&two, 2, 60, 60),
+    ]));
     assert_eq!((z[0].got(), z[1].got()), (1, 2));
     let mut l = line(&w, &a);
     l.usage("");
@@ -298,13 +296,18 @@ fn time_played_counts_once_and_only_in_zones_he_was_in() {
     l.usage("Dave");
     assert_eq!(said(&mut l)[1], "total:       1:30:00");
     // Told twice (the answer got lost); the database started anew.
-    z[0].say(&Up::Sessions(vec![s(1, 7200, 3600)]));
+    z[0].say(&Up::Sessions(vec![s(&one, 1, 7200, 3600)]));
     assert_eq!(z[0].got(), 1);
     w.halt();
     w.start();
     let mut z = Zone::new(&w, &one, "One");
-    z.say(&Up::Sessions(vec![s(1, 7200, 3600), s(2, 9000, 7200)]));
+    z.say(&Up::Sessions(vec![
+        s(&one, 1, 7200, 3600),
+        s(&one, 2, 9000, 7200),
+    ]));
     assert_eq!(z.got(), 2);
+    // (In one's own hand only.)
+    z.say(&Up::Sessions(vec![s(&two, 3, 90_000, 10_000)]));
     let mut l = line(&w, &a);
     l.usage("");
     let t = said(&mut l);

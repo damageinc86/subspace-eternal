@@ -21,7 +21,7 @@ const DAY: u64 = 24 * 3600;
 /// Zones remembered in which a pilot was, by his own word.
 const ZONES: usize = 50;
 /// Times in zones kept apart, to count what overlaps once.
-const SPANS: usize = 60;
+const SPANS: usize = 4000;
 /// People kept in memory.
 const IN_MEMORY: usize = 3000;
 /// A zone holds no more.
@@ -157,6 +157,7 @@ struct Game {
 
 struct Zone {
     print: Fingerprint,
+    cert: Vec<u8>,
     name: String,
     /// Who is in it, since when.
     here: HashMap<Id, u64>,
@@ -318,13 +319,18 @@ impl Board {
                 return;
             }
         }
-        let all: Vec<_> = self.counted.iter().map(|(a, b)| (*a, *b)).collect();
-        if !all.is_empty() {
-            let w = W(Vec::new()).list(&all, |w, (z, n)| w.raw(z).u64(*n));
-            if let Err(e) = write_private(&self.dir.join("zones.bin"), &w.0) {
-                self.log.push(format!("ERROR {e}"));
-            }
+        if let Err(e) = self.save_counted() {
+            self.log.push(format!("ERROR {e}"));
         }
+    }
+
+    fn save_counted(&self) -> Result<(), String> {
+        let all: Vec<_> = self.counted.iter().map(|(a, b)| (*a, *b)).collect();
+        if all.is_empty() {
+            return Ok(());
+        }
+        let w = W(Vec::new()).list(&all, |w, (z, n)| w.raw(z).u64(*n));
+        write_private(&self.dir.join("zones.bin"), &w.0)
     }
 
     /// Too often within 10 seconds?
@@ -516,6 +522,7 @@ impl Board {
                     l,
                     Line::Zone(Zone {
                         print,
+                        cert,
                         name,
                         here: HashMap::new(),
                     }),
@@ -627,17 +634,28 @@ impl Board {
                 Ok(())
             }
             Up::Sessions(all) => {
-                let print = z.print;
+                let (print, cert) = (z.print, z.cert.clone());
+                let mut whose = HashSet::new();
                 let mut last = self.counted.get(&print).copied().unwrap_or(0);
                 for s in all {
                     if s.number > last {
+                        if !s.is_from(&cert) {
+                            return Err(FIRST.into());
+                        }
                         if b.book.pilot(&s.pilot, now).is_some() {
+                            whose.insert(s.pilot);
                             self.session(&print, &s, now)?;
                         }
                         last = s.number;
                     }
                 }
-                self.counted.insert(print, last);
+                // (Said to be here only once it is on the disk.)
+                for id in whose {
+                    self.save(&id)?;
+                }
+                if self.counted.insert(print, last) != Some(last) {
+                    self.save_counted()?;
+                }
                 self.out.push((l, Down::GotSessions(last)));
                 Ok(())
             }

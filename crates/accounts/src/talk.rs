@@ -7,7 +7,7 @@
 //! invent one.
 
 use crate::book::{Book, Entry};
-use net::cert::{sha256, Fingerprint};
+use net::cert::{fingerprint_of, sha256, signed_by, Fingerprint, Identity};
 use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
@@ -209,20 +209,51 @@ pub fn channel_name(t: &str) -> Option<String> {
         .then_some(t)
 }
 
-/// Somebody was in a zone. Numbered by the zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Somebody was in a zone. Numbered and signed by the zone, so that it is
+/// worth the same whoever brings it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub number: u64,
     pub pilot: Id,
     pub from: u64,
     pub to: u64,
+    sig: Vec<u8>,
 }
 
 impl Session {
+    pub fn new(
+        zone: &Identity,
+        number: u64,
+        pilot: Id,
+        (from, to): (u64, u64),
+    ) -> Result<Session, String> {
+        let mut s = Session {
+            number,
+            pilot,
+            from,
+            to,
+            sig: Vec::new(),
+        };
+        s.sig = zone.sign(&s.words(&zone.fingerprint()))?;
+        Ok(s)
+    }
+
+    fn words(&self, zone: &Fingerprint) -> Vec<u8> {
+        let head = b"subspace-eternal: he was in my zone\0";
+        let w = W(head.to_vec()).raw(zone).u64(self.number);
+        w.raw(&self.pilot).u64(self.from).u64(self.to).0
+    }
+
+    /// The zone with this certificate says so.
+    pub fn is_from(&self, cert: &[u8]) -> bool {
+        signed_by(cert, &self.words(&fingerprint_of(cert)), &self.sig)
+    }
+
     pub fn write(&self, w: W) -> W {
         (w.u64(self.number).raw(&self.pilot))
             .u64(self.from)
             .u64(self.to)
+            .bytes(&self.sig)
     }
 
     pub fn read(r: &mut R) -> Option<Session> {
@@ -231,6 +262,7 @@ impl Session {
             pilot: r.take()?,
             from: r.u64()?,
             to: r.u64()?,
+            sig: r.bytes(80)?,
         })
     }
 }
@@ -652,12 +684,13 @@ mod tests {
                 here: vec![[1; 32]],
                 gone: vec![],
             },
-            Up::Sessions(vec![Session {
-                number: 1,
-                pilot: [1; 32],
-                from: 5,
-                to: 9,
-            }]),
+            Up::Sessions(vec![Session::new(
+                &Identity::make().unwrap(),
+                1,
+                [2; 32],
+                (3, 4),
+            )
+            .unwrap()]),
         ];
         for u in ups {
             let b = u.encode();
