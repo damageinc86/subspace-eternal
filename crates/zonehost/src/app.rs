@@ -97,6 +97,8 @@ pub enum Hit {
     For(System),
     /// Whose records count: those here (true) or the server's.
     Records(bool),
+    /// Whose settings count: those here (true) or the server's.
+    Settings(bool),
     /// The zone doesn't run on a server any more.
     Forget,
     Connect,
@@ -127,6 +129,8 @@ pub enum Ask {
     System,
     /// It ran here and there: whose records count?
     Records(System),
+    /// Made before: whose settings count?
+    Settings(System),
     Forget,
     /// It lives on a server: start it here?
     TwoPlaces,
@@ -154,6 +158,7 @@ impl Ask {
             Ask::System => "Create headless server version",
             Ask::TwoPlaces => "Run it on this computer?",
             Ask::Records(_) => "Whose records count?",
+            Ask::Settings(_) => "Whose settings count?",
             Ask::Forget => "Not on a server any more?",
             Ask::Restart => "Start the zone again?",
             Ask::GoHome => "Bring this zone home?",
@@ -172,6 +177,11 @@ impl Ask {
             Ask::Records(_) => &[
                 ("[Those on this computer]", Hit::Records(true)),
                 ("[Those on the server]", Hit::Records(false)),
+                ("[Cancel]", Hit::No),
+            ],
+            Ask::Settings(_) => &[
+                ("[Those on this computer]", Hit::Settings(true)),
+                ("[Those on the server]", Hit::Settings(false)),
                 ("[Cancel]", Hit::No),
             ],
             Ask::Firewall => &[("[OK]", Hit::Yes), ("[Cancel]", Hit::No)],
@@ -391,7 +401,9 @@ impl App {
             // (Enter must not shut down a zone by accident.)
             let note = matches!(self.ask, Some(Ask::Note { .. }));
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_))) => self.press(h),
+                Some(
+                    h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_) | Hit::Settings(_)),
+                ) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && self.ask == Some(Ask::Firewall) => self.press(Hit::Yes),
                 _ => {}
@@ -1067,17 +1079,29 @@ impl App {
             }
             Hit::ServerVersion => self.ask = Some(Ask::System),
             Hit::For(sys) => {
-                let two = |l: &Loaded| l.away.as_ref().is_some_and(|a| a.here);
-                if self.loaded.as_ref().is_some_and(two) {
-                    self.ask = Some(Ask::Records(sys));
-                } else {
-                    self.ask = None;
-                    self.make_server(sys, false);
+                let away = self.loaded.as_ref().and_then(|l| l.away.as_ref());
+                match away.map(|a| a.here) {
+                    Some(true) => self.ask = Some(Ask::Records(sys)),
+                    Some(false) => self.ask = Some(Ask::Settings(sys)),
+                    None => {
+                        self.ask = None;
+                        self.make_server(sys, false, false);
+                    }
                 }
             }
             Hit::Records(here) => {
                 if let Some(Ask::Records(sys)) = self.ask.take() {
-                    self.make_server(sys, here);
+                    if here {
+                        // (With everything that is here.)
+                        self.make_server(sys, true, true);
+                    } else {
+                        self.ask = Some(Ask::Settings(sys));
+                    }
+                }
+            }
+            Hit::Settings(here) => {
+                if let Some(Ask::Settings(sys)) = self.ask.take() {
+                    self.make_server(sys, false, here);
                 }
             }
             Hit::Forget => self.ask = Some(Ask::Forget),
@@ -1095,7 +1119,7 @@ impl App {
                 Some(Ask::TwoPlaces) if self.firewall_told() => self.start(),
                 Some(Ask::TwoPlaces) => self.ask = Some(Ask::Firewall),
                 Some(Ask::Forget) => self.forget_server(),
-                Some(Ask::Records(_)) => {}
+                Some(Ask::Records(_) | Ask::Settings(_)) => {}
                 Some(Ask::Restart) => {
                     if let Some(r) = self.controls() {
                         r.order(&Order::Restart);
@@ -1172,6 +1196,13 @@ impl App {
                                 is it to go on with? If the server still has the others, they are put \
                                 aside there (in \"data/old\"), not deleted."
                 .into(),
+            Ask::Settings(_) => "If the server already has this zone: which settings is it to go on with? \
+                                 That is name, description, number of players, directories, starting \
+                                 bots and who may change them.\n\nTake those on this computer if you \
+                                 changed something here. Take those on the server if you changed \
+                                 something there, in the game or over [Connect to my server].\n\nThe \
+                                 players' records on the server stay either way."
+                .into(),
             Ask::Forget => "Say yes only if the zone doesn't run on the server any more: its folder \
                             there is stopped or deleted. Then this computer is its only home again, \
                             with the records that are here.\n\nIs that so?"
@@ -1227,7 +1258,7 @@ impl App {
             return vec![("Load beacon", Page::Start)];
         }
         // (Nothing of it can be changed from here now.)
-        if self.is_away() || self.homecoming.is_some() {
+        if self.homecoming.is_some() {
             return vec![("Zone", Page::Zone)];
         }
         let mut all = vec![("Zone", Page::Zone), ("Bots", Page::Bots)];
@@ -1247,28 +1278,6 @@ impl App {
         }
         match self.page {
             Page::Start => self.start_page(),
-            Page::Zone if self.is_away() => {
-                let mut out = Vec::new();
-                if let Some(l) = &self.loaded {
-                    let port = l.settings.port;
-                    out.extend([
-                        Line::from(grey(format!("{:<14}", "Zone name:")))
-                            .and(text(l.settings.name.clone()))
-                            .end(button("[Load another...]", Hit::Go(Page::Start))),
-                        Line::from(grey(format!("{:<14}", "Arenas:")))
-                            .and(text(self.arenas().join(", "))),
-                        Line::from(grey(format!("{:<14}", "Port:")))
-                            .and(self.value(Field::Port, port.to_string()))
-                            .and(grey("  (counts there once the folder is made again)"))
-                            .end(button("[Change]", Hit::Type(Field::Port))),
-                        Line::default(),
-                    ]);
-                    if let Some(a) = &l.away {
-                        self.away_lines(a, &mut out);
-                    }
-                }
-                out
-            }
             Page::Zone => self.zone_page(),
             Page::Players if self.on() => self.players_page(),
             Page::Bots => self.bots_page(),
@@ -1407,7 +1416,11 @@ impl App {
             l.beacon.name, l.beacon.made_with
         );
         let beacon = Line::from(grey(format!("{:<14}", "Beacon:"))).and(text(made));
-        let mut out = vec![
+        let mut out = Vec::new();
+        if let Some(a) = l.away.as_ref().filter(|_| !on) {
+            self.away_lines(a, &mut out);
+        }
+        out.extend([
             if on {
                 beacon
             } else {
@@ -1425,7 +1438,7 @@ impl App {
             ),
             row("Most players:", Field::Most, s.most.to_string(), ""),
             row("Port:", Field::Port, port.to_string(), "(usually 7650)"),
-        ];
+        ]);
         // (Made and unmade while it runs.)
         let owners = self.zone.as_ref().map(|z| z.settings().owners.len());
         if self.there.is_some() {
@@ -1435,6 +1448,7 @@ impl App {
             )));
         }
         let owners = match owners.unwrap_or(s.owners.len()) {
+            0 if self.is_away() => "nobody here; those made on the server stay".to_owned(),
             0 => "nobody yet: join your zone, then Players, [Make owner]".to_owned(),
             n => people(n),
         };
@@ -1443,6 +1457,9 @@ impl App {
         self.directory_lines(&mut out);
         self.pilot_lines(&mut out);
         out.push(Line::default());
+        if self.is_away() {
+            return out;
+        }
         if !on {
             out.push(Line::from(button(
                 "[Start hosting on this computer]",
@@ -2194,6 +2211,16 @@ mod tests {
         press(&mut a, Hit::No);
         let folder = base.join("servers/warzone-night-linux");
         assert!(folder.join("start.sh").is_file());
+        // Something changed here goes into the next folder, if he says so.
+        assert!(all_text(&a).contains("if you like: it runs without"));
+        write(&mut a, Field::Name, "Changed Night");
+        press(&mut a, Hit::ServerVersion);
+        press(&mut a, Hit::For(System::Linux));
+        press(&mut a, Hit::Settings(true));
+        press(&mut a, Hit::No);
+        let folder = base.join("servers/changed-night-linux");
+        let made = std::fs::read_to_string(folder.join("made.txt")).unwrap();
+        assert!(made.contains("settings = yes") && !made.contains("replace"));
         // At home it only starts if he insists.
         press(&mut a, Hit::Start);
         assert_eq!(a.ask, Some(Ask::TwoPlaces));

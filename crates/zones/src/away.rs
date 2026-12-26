@@ -94,6 +94,9 @@ pub struct Made {
     pub owner: Option<Id>,
     /// What comes from home counts, whatever the server has.
     pub replace: bool,
+    /// The settings from home count, not only the port. (A directory's always
+    /// do.)
+    pub settings: bool,
 }
 
 /// Safe as the name of one folder.
@@ -111,6 +114,7 @@ impl Made {
             name: name.to_owned(),
             owner,
             replace: false,
+            settings: false,
         })
     }
 
@@ -128,6 +132,9 @@ impl Made {
         );
         if self.replace {
             out += "replace = yes\n";
+        }
+        if self.settings {
+            out += "settings = yes\n";
         }
         if let Some(o) = &self.owner {
             out += &format!("owner = {}\n", hex(o));
@@ -156,6 +163,7 @@ impl Made {
             name: get("name").unwrap_or_default(),
             owner: get("owner").as_deref().and_then(id_of),
             replace: get("replace").as_deref() == Some("yes"),
+            settings: get("settings").as_deref() == Some("yes"),
         };
         let whole = good_folder(&m.upload)
             && good_folder(&m.folder)
@@ -247,8 +255,9 @@ fn read_me(m: &Made, sys: System, port: u16) -> String {
     };
     let then = match m.kind {
         Kind::Zone => {
-            "On your own PC: Zone Host, choose this zone, type the server's address, [Connect].\nFrom \
-             there you control it: players, bots, log, a new beacon, everything."
+            "THAT IS ALL\nThe zone runs by itself now, with the settings it had when this folder was made.\nYour \
+             PC can be off.\n\nIF YOU LIKE\nYou can also look after it from your PC: Zone Host, choose \
+             this zone, type the\nserver's address, [Connect to my server]."
         }
         Kind::Directory => {
             "Zone owners and players then type the server's address as the directory's address.\nTo \
@@ -433,12 +442,10 @@ pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), Strin
             }
         }
         if m.kind == Kind::Zone {
-            // The port can only be changed at home.
             let new = std::fs::read_to_string(from.join("zone.txt")).unwrap_or_default();
             let old = std::fs::read_to_string(dir.join("zone.txt")).unwrap_or_default();
-            if let Some(new) = with_port(&old, &new) {
-                write_whole(&dir.join("zone.txt"), new.as_bytes())?;
-            }
+            let now = settings_now(&old, &new, m.settings);
+            write_whole(&dir.join("zone.txt"), now.as_bytes())?;
         }
         if m.kind == Kind::Directory && !files.iter().any(|f| f == "mail.txt") {
             let _ = std::fs::remove_file(dir.join("mail.txt"));
@@ -467,21 +474,26 @@ pub fn take_in(root: &Path, m: &Made) -> Result<(PathBuf, Option<String>), Strin
     Ok((dir, None))
 }
 
-/// The settings `old` with the port of `new`; `None`: it is the same.
-fn with_port(old: &str, new: &str) -> Option<String> {
-    let is = |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim() == "port");
-    let port = new.lines().find(is)?;
-    if old.lines().find(is) == Some(port) {
-        return None;
-    }
-    let rest = old.lines().filter(|l| !is(l));
-    // (Before the first arena.)
-    Some(
-        std::iter::once(port)
-            .chain(rest)
-            .map(|l| format!("{l}\n"))
-            .collect(),
-    )
+/// The server's settings `old` after an upload with `new`: only the port of
+/// that, or all of it. Who was made an owner on the server stays one.
+fn settings_now(old: &str, new: &str, all: bool) -> String {
+    let is = |l: &&str, key| l.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    let port = |l: &&str| is(l, "port");
+    let lines: Vec<&str> = if all {
+        let more = old
+            .lines()
+            .filter(|l| is(l, "owner") && !new.lines().any(|n| n == *l));
+        more.chain(new.lines()).collect()
+    } else {
+        // (Before the first arena.)
+        match new.lines().find(port) {
+            Some(p) => std::iter::once(p)
+                .chain(old.lines().filter(|l| !port(l)))
+                .collect(),
+            None => old.lines().collect(),
+        }
+    };
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// The upload is used up (it holds the keys once more). Another one, which

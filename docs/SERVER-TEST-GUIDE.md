@@ -5,8 +5,9 @@ you rent a server; you don't need one now.
 
 **What is new:**
 - **[Create headless server version...]** in Zone Host (and in Directory Host): makes a folder that
-  runs your zone on another computer, without a window.
-- **[Connect to my server]** in Zone Host: control that zone from your PC as if it ran here.
+  runs your zone on another computer, without a window. It holds all your settings, and once it is
+  started there it needs nothing more: not Zone Host, not your PC.
+- **[Connect to my server]** in Zone Host is an extra: look after that zone from your PC, if you like.
 - **Chosen pilots** (page Bots): only the pilots you name may change an arena's bots.
 
 Everybody needs this build: older ones can't join. Your zone, bots, scores and pilots are kept.
@@ -16,8 +17,8 @@ Everybody needs this build: older ones can't join. Your zone, bots, scores and p
 
 ### Move the zone there
 
-1. On your PC start **Zone Host** and choose your zone. If "Address players use" isn't empty, note it
-   down.
+1. On your PC start **Zone Host** and choose your zone. Set everything as you want it: name, players,
+   directory, bots. If "Address players use" isn't empty, note it down and make it empty.
 2. Click **[Create headless server version...]**, then **[Windows]**. If the zone runs, it is shut
    down for that: it runs in one place at a time.
 3. A folder opens. Copy all of it to the second computer (USB stick or shared folder).
@@ -28,22 +29,32 @@ Everybody needs this build: older ones can't join. Your zone, bots, scores and p
 6. You need that computer's address in your home: press the Windows key there, type `cmd`, Enter,
    type `ipconfig`, Enter. It is behind "IPv4 Address", for example 192.168.1.23.
 
-### Control it from your PC
+7. In the game join the zone: Local VS., "Enter an address...", that address.
 
-7. In Zone Host your zone now says "This zone lives on a server". Click **[Change]** behind "The
+**That is all a server needs.** Zone Host can be closed and your PC off. The next part is the extra.
+
+### Look after it from your PC (if you like)
+
+8. In Zone Host your zone now says "This zone lives on a server". Click **[Change]** behind "The
    server's address", type the address, Enter, and click **[Connect to my server]**.
-8. Try what you like: **Bots** (add some, **[Keep as starting bots]**), **Players**, **Log**.
-9. Change the zone's name, then **[Start it again]**. After a few seconds you are connected again.
-10. In the game join the zone (Local VS., "Enter an address...": the second computer's address).
+9. Try what you like: **Bots** (add some, **[Keep as starting bots]**), **Players**, **Log**.
+10. Change the zone's name, then **[Start it again]**. After a few seconds you are connected again.
 11. Close Zone Host. The zone runs on. Start Zone Host again: it is under "Zones on your server".
 12. Restart the second computer. After a minute or two connect again: it started by itself.
 
+### Change something without connecting
+
+13. In Zone Host choose the zone and don't connect. Change its description, then **[Create server
+    version again...]**, **[Windows]**, **[Those on this computer]**.
+14. On the second computer: **stop.cmd**, copy the new folder over the old one, **start.cmd**. The zone
+    has the new description, and its scores are still there.
+
 ### Bring it home
 
-13. Connected, click **[Bring this zone home...]**, **[Yes]**. After a few seconds it is on your PC
+15. Connected, click **[Bring this zone home...]**, **[Yes]**. After a few seconds it is on your PC
     again, with everything that happened there. The second computer doesn't run it any more.
-14. If you noted an "Address players use" in step 1, look whether it is right again.
-15. On the second computer double-click **stop.cmd** and delete the folder.
+16. If you noted an "Address players use" in step 1, look whether it is right again.
+17. On the second computer double-click **stop.cmd** and delete the folder.
 
 **Tell me:** did each step do what it says? Where did you have to think?
 
@@ -67,9 +78,10 @@ address (such as 203.0.113.7), the name `root` and a password.
    first time answer `yes`. Type the password: nothing shows while you type.
 5. Type `cd ` and the folder's name (for example `cd warzone-night-linux`), Enter.
    Then `sh start.sh`, Enter. It ends with "It runs, and starts by itself with this computer."
-6. Zone Host: type the server's address, **[Connect to my server]**. If that doesn't work, look on the
+   The zone runs now, also when your PC is off.
+6. Join it in the game with the server's address. If that doesn't work, look on the
    provider's website for a firewall and let your zone's port (usually 7650), kind **UDP**, through.
-7. "Address players use" must be empty. In your directory the zone now shows the server's address, so
+7. "Address players use" should be empty before you make the folder. In your directory the zone now shows the server's address, so
    nobody sees yours.
 
 **A directory on a server** goes the same way from Directory Host. Its address is then the server's
@@ -80,11 +92,12 @@ Host, make the folder again and copy it over the old one. The pilots on the serv
 
 - **A newer version of the game:** connect; if the versions don't fit, Zone Host says so. Make the
   folder again, stop the zone there (`stop.cmd`, or `sh stop.sh`), copy the new folder over the old
-  one, start it. Records, settings and bots there stay.
+  one, start it. The records there stay. Zone Host asks whose settings count: those on your PC or those
+  on the server.
 - **Never delete the folder "data"** on the server: that is your zone.
 - **Give the folder to nobody.** It holds your zone's key. The key that lets you control the zone
   isn't in it: that one stays on your PC, in `%APPDATA%\Subspace Eternal`. Without that folder you
-  can't control the server, so copy it to another disk now and then.
+  can't connect to the server, so copy it to another disk now and then.
 - **After [Shut down this zone]** it stays off until that computer restarts or you run the start file
   there.
 - **If something goes wrong:** send me `status.txt` and the newest file in `logs`, both in the folder

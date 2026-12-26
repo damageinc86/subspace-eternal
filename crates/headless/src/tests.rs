@@ -374,6 +374,30 @@ fn the_owner_says_whose_records_count() {
     assert_eq!(mark(), b"home");
     let old = std::fs::read_dir(vps.join("data/old")).unwrap();
     assert_eq!(old.count(), 1, "put aside");
+    // Settings changed at home count if he says so; who was made an owner on
+    // the server stays one, and so do the records.
+    let zone_txt = |d: &Path| std::fs::read_to_string(d.join("zone.txt")).unwrap();
+    let (_, mut s) = hosted::open(&pc.data, &pc.beacon);
+    s.owners = vec![[7; 32]];
+    hosted::save(&dir, &s).unwrap();
+    s.owners = vec![[8; 32]];
+    s.name = "Changed at home".into();
+    s.most = 33;
+    hosted::save(&pc.dir, &s).unwrap();
+    std::fs::write(dir.join("scores/mark.txt"), b"there").unwrap();
+    for settings in [false, true] {
+        let made = pc.make();
+        let mut m = Made::open(&made).unwrap();
+        m.settings = settings;
+        let made = away::make(&at, System::Linux, &program, &m, &pc.dir, pc.port).unwrap();
+        upload(&made, &vps);
+        once(&pc);
+        let now = Settings::parse(&zone_txt(&dir), &pc.beacon);
+        assert_eq!(now.name == "Changed at home" && now.most == 33, settings);
+        assert!(now.owners.contains(&[7; 32]));
+        assert_eq!(now.owners.contains(&[8; 32]), settings);
+        assert_eq!(mark(), b"there");
+    }
     // Somebody has the port: it takes no other one.
     let _taken = std::net::UdpSocket::bind(("0.0.0.0", pc.port)).unwrap();
     let e = Machine::start(&vps).ended().unwrap_err();

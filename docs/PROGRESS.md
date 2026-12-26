@@ -2101,4 +2101,8 @@ power cut on the PC in the last seconds of bringing home left old records in cha
 two places were chosen between without a word; "run it here after all" forgot the server; a port in
 use was swapped for another; `stop.sh` could say "stopped" when it wasn't.
 
+The owner (2026-12-25): a headless server should just run, already set up, without Zone Host. It did,
+but the guide and windows said otherwise, and settings changed on the PC didn't reach the server
+without connecting. Both changed ("Whose settings count?").
+
 Next: the owner's test (part A of the guide), then step 4, records and commands.

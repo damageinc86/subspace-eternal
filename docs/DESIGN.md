@@ -2985,6 +2985,9 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 - **A zone is in one place.** Making the folder ends it at home and marks it (`away.txt`). Bringing it
   home: the server lets go only when the owner has everything; if he doesn't come within ten minutes
   the zone runs on there. What was replaced lies in `old zones`, nothing is deleted.
+- **A server needs nobody** (owner, 2026-12-25): it runs with the settings its folder was made with.
+  Controlling it from Zone Host is an extra. When a folder is made again Zone Host asks whose settings
+  count, those on the PC or on the server; records and owners made there stay either way.
 - If the zone ran at home as well since it went away, Zone Host asks whose records count when it makes
   the next folder; the others are put aside on the server.
 - The port of a zone on a server is changed at home, before the folder is made: firewalls know the

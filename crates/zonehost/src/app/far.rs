@@ -50,7 +50,7 @@ impl App {
     }
 
     /// Make the folder for a server. The zone at home ends for it.
-    pub(super) fn make_server(&mut self, sys: System, mine: bool) {
+    pub(super) fn make_server(&mut self, sys: System, mine: bool, settings: bool) {
         if self.zone.is_some() {
             self.put_down();
         }
@@ -63,6 +63,7 @@ impl App {
             let folder = l.dir.file_name().unwrap_or_default().to_string_lossy();
             let mut m = Made::new(Kind::Zone, &folder, &l.settings.name, Some(owner))?;
             m.replace = mine;
+            m.settings = settings;
             let port = l.settings.port;
             let at = away::make(&self.place.servers, sys, &program, &m, &l.dir, port)?;
             let was = l.away.clone().unwrap_or_default();
@@ -87,9 +88,9 @@ impl App {
                     String::new()
                 } else {
                     format!(
-                        "\n\nOne thing to change once you are connected: \"Address players use\" is \
-                         still {address}. On the server leave it empty, or players are sent to \
-                         the wrong place."
+                        "\n\nBut first look at \"Address players use\": it is still {address}. For a \
+                         server it is usually empty, or players are sent to the wrong place. If it \
+                         is wrong, change it here and make the folder again."
                     )
                 };
                 if let Some((name, port)) = twin {
@@ -104,8 +105,10 @@ impl App {
                     format!(
                         "It is here, and opens in a window now:\n\n{}\n\nCopy all of it to the \
                          server and start it there: \"START HERE.txt\" in it says how, step by \
-                         step. Then come back here, type the server's address and press \
-                         [Connect to my server].\n\nIt holds this zone's own key, so give it to \
+                         step. That is all: the zone runs there by itself, and this PC can be \
+                         off.\n\nIf you like, you can also look after it from here: type the \
+                         server's address and press [Connect to my server].\n\nThe folder holds \
+                         this zone's own key, so give it to \
                          nobody.{more}",
                         at.display()
                     ),
@@ -227,6 +230,8 @@ impl App {
         self.again = None;
         self.keeping = None;
         self.page = Page::Zone;
+        // (What was shown were the server's.)
+        self.refresh();
     }
 
     /// The line to the server is broken, or never was there.
@@ -495,18 +500,19 @@ impl App {
                 .and(self.value(Field::Server, address))
                 .end(button("[Change]", Hit::Type(Field::Server))),
             Line::from(bad(two)),
-            Line::from(button("[Connect to my server]", Hit::Connect)),
-            Line::default(),
-            Line::from(grey(
-                "For a new version of the server program, or if the folder got lost:",
-            )),
+            Line::from(button("[Connect to my server]", Hit::Connect))
+                .and(grey("  (if you like: it runs without this program, too)")),
             Line::from(button(
                 "[Create server version again...]",
                 Hit::ServerVersion,
-            )),
-            Line::default(),
+            ))
+            .and(grey("  (after changes here, or for a new version)")),
             Line::from(button("[Run it on this computer after all...]", Hit::Start)),
             Line::from(button("[It doesn't run there any more...]", Hit::Forget)),
+            Line::default(),
+            head(
+                "The zone on this computer (counts there once its folder is made and copied again)",
+            ),
         ]);
     }
 
