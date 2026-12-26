@@ -174,13 +174,23 @@ fn lay_out<'a>(
         let room = columns.saturating_sub(6 + name.len() + 2).max(10);
         let rows = crate::chat::wrap(text, room);
         let n = rows.len();
+        let fits = rows.last().is_none_or(|r| r.len() + note.len() <= room);
         for (i, row) in rows.into_iter().enumerate() {
             out.push(Shown::Said {
                 time: if i == 0 { clock(time) } else { String::new() },
                 name: name.clone(),
                 mine,
                 text: row.to_owned(),
-                note: if i + 1 == n { note } else { "" },
+                note: if i + 1 == n && fits { note } else { "" },
+            });
+        }
+        if !fits {
+            out.push(Shown::Said {
+                time: String::new(),
+                name,
+                mine,
+                text: String::new(),
+                note: note.trim_start(),
             });
         }
     }
@@ -737,7 +747,11 @@ impl Chats {
                 } else {
                     Color::new(0.3, 0.5, 0.35, 0.8)
                 };
-                draw_rectangle_lines(c.at.x, c.at.y, c.at.w, c.at.h, 1.0, frame);
+                let r = c.at;
+                draw_rectangle(r.x, r.y, r.w, 1.0, frame);
+                draw_rectangle(r.x, r.y + r.h - 1.0, r.w, 1.0, frame);
+                draw_rectangle(r.x, r.y, 1.0, r.h, frame);
+                draw_rectangle(r.x + r.w - 1.0, r.y, 1.0, r.h, frame);
                 font.draw(&c.text, c.at.x + 4.0, c.at.y + 3.0, c.colour);
             } else {
                 if over {

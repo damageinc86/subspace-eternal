@@ -431,7 +431,7 @@ impl Chats {
                 });
                 if let Some(i) = at.filter(|_| !ignored) {
                     // As the original shows it: the channel's number first.
-                    chat.add(Kind::Channel, "", &format!("{}:{from}> {text}", i + 1));
+                    chat.add(Kind::Channel, &format!("{}:{from}", i + 1), &text);
                     self.hear(i, &from, &text, true);
                 }
             }
@@ -778,7 +778,7 @@ mod tests {
         a.chats.press(Hit::Go(View::Channel("mates".into())));
         until(&mut [&mut a, &mut b2], |s| s[0].shows("2 here"));
         a.chats.speak("1;hi mates").unwrap();
-        until(&mut [&mut a, &mut b2], |s| s[1].heard("1:Dave> hi mates"));
+        until(&mut [&mut a, &mut b2], |s| s[1].heard("hi mates"));
         assert!(a.chats.speak("3;x").is_err());
         a.chats.command("?find zed").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[0].heard("Zed is online"));
