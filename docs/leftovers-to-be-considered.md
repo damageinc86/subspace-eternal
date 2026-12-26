@@ -293,9 +293,10 @@ that it still happens before fixing it.
   6. If the system kills the server program (out of memory, say), Linux with systemd starts it again
      within seconds. Elsewhere it may stay off until that computer restarts.
 
-- **L38. The Mac download** (owner, 2026-12-25: "include a mac build"). `ci.yml` builds it (job `mac`),
-  and it built for both kinds of Macs once, but GitHub had no Mac free for the finished set-up. Not
-  tried on a real Mac yet: drawing, sound, playing with others.
+- **L38. The Mac download** (owner, 2026-12-25: "include a mac build"). Built 2026-12-26 (run
+  52017774618, `subspace-eternal-v0.0.1-macos`) for both kinds of Macs; the tests of the rules, zones and pilots pass
+  on a real Mac. Nobody has seen it draw: GitHub's Macs have no graphics card. Wanted: somebody with a Mac
+  who starts it (`docs/MAC-START.txt`).
 
 - **L39. Chats, small things** (2026-12-26, from building step 4a):
   1. A zone a pilot was in can claim he was there longer than he was, back to the day he made his
