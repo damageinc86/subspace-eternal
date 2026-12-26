@@ -10,7 +10,9 @@ use crate::book::{Book, PageIn};
 use crate::chain::Sig;
 use crate::control::{Owners, Wire};
 use crate::door::{different, Guest};
+use crate::pilots::{Roll, Taken};
 use crate::records::Period;
+use accounts::pilot::Pass;
 use net::control::{ArenaNow, Order, Person};
 use net::link::Nobody;
 use net::link::{Acceptor, Link, LinkEvent};
@@ -119,6 +121,8 @@ pub struct Config {
     pub book: Option<(Arc<Book>, usize)>,
     /// Players who have the host's rights because of who they are.
     pub owners: Arc<Owners>,
+    /// The pilots the zone knows; none in a LAN beacon.
+    pub roll: Option<Arc<Roll>>,
     /// People in the whole zone at most.
     pub most: usize,
 }
@@ -128,6 +132,8 @@ struct Player {
     /// Whose record this is; `None`: nobody's.
     key: Option<Id>,
     name: String,
+    /// The zone knows pilots, and he is none.
+    guest: bool,
     flying: Flying,
     link: Box<dyn Link>,
     /// Newest position passed on.
@@ -368,9 +374,18 @@ impl Room {
             Order::Rule { rule, .. } => self.arena.order(&BotOrder::Rule(rule.clone())),
             Order::KeepBots { .. } => self.arena.order(&BotOrder::Keep),
             Order::StartingBots { .. } => self.arena.order(&BotOrder::Starting),
-            Order::Owner { player, is, .. } => {
-                let p = self.players.iter_mut().find(|p| p.id == *player);
+            Order::Owner {
+                player, name, is, ..
+            } => {
+                let his = |p: &&mut Player| p.id == *player && p.name == *name;
+                let p = self.players.iter_mut().find(his);
                 let p = p.ok_or("He has left the arena.")?;
+                if p.guest && *is {
+                    return Err(format!(
+                        "{name} has no account. He makes one under Zones, \"Your pilot\", then he \
+                         can be an owner."
+                    ));
+                }
                 let key = p.key.ok_or_else(|| {
                     format!(
                         "{}'s game has no key here, so it can't be told who he is.",
@@ -1190,15 +1205,31 @@ impl Room {
         else {
             return refuse("That didn't look like this game.".into());
         };
-        let wanted = match who {
-            Who::Guest(n) => n,
-            Who::Pass(_) => return refuse("This server doesn't take logins.".into()),
+        let (wanted, pass) = match who {
+            Who::Guest(n) => (n, None),
+            Who::Pass(b) => match Pass::decode(&b) {
+                Some(p) => (p.name.clone(), Some(p)),
+                None => return refuse("That didn't look like this game.".into()),
+            },
         };
         if key != NOBODY && !proven(&key, &connection, &proof) {
             return refuse("Your game couldn't prove who you are. Join again.".into());
         }
+        let taken = match &self.config.roll {
+            Some(r) => match r.take(&key, &wanted, pass.as_ref()) {
+                Ok(t) => t,
+                Err(why) => return refuse(why),
+            },
+            None => Taken::AsTyped(wanted.clone()),
+        };
+        // A pilot is the same with each of his computers.
+        let (key, name, pilot, guest, warnings) = match taken {
+            Taken::AsTyped(n) => (key, n, false, false, Vec::new()),
+            Taken::Guest(n) => (key, n, false, true, Vec::new()),
+            Taken::Pilot { id, name, warnings } => (id, name, true, false, warnings),
+        };
         // (An owner gets in all the same.)
-        let owner = self.config.owners.has(&key);
+        let owner = self.config.owners.has(&key) && !guest;
         let full = self.config.house.people() >= self.config.most && !owner;
         if full || self.players.len() >= MOST_PLAYERS {
             return refuse("This zone is full.".into());
@@ -1218,8 +1249,15 @@ impl Room {
             self.sum_up();
         }
         let c = &self.config;
-        let name = c.house.name(c.arena, &wanted, &self.arena.names());
         let mine = key != NOBODY && c.house.key(c.arena, &key);
+        if pilot && !mine {
+            self.log.push("refused a pilot who is here already".into());
+            return link.close(&format!(
+                "{name} is in this zone already, from another computer or a connection that has \
+                 just broken. Try again in half a minute."
+            ));
+        }
+        let name = c.house.name(c.arena, &name, &self.arena.names());
         let host = (host_secret != 0 && host_secret == self.config.host_secret) || mine && owner;
         let (id, flying) = self
             .arena
@@ -1235,6 +1273,7 @@ impl Room {
             id,
             key: mine.then_some(key),
             name: name.clone(),
+            guest,
             flying,
             link,
             at: None,
@@ -1278,6 +1317,7 @@ impl Room {
             arena: self.config.arena,
             flying,
             host,
+            pilot,
         };
         new.link.send(true, welcome.encode());
         for p in &mut self.players {
@@ -1314,7 +1354,12 @@ impl Room {
             wanted.escape_debug(),
             version.escape_debug(),
             flying.freq,
-            if host { ", the host" } else { "" }
+            match (host, pilot, guest) {
+                (true, ..) => ", the host",
+                (_, true, _) => ", a pilot",
+                (_, _, true) => ", without an account",
+                _ => "",
+            }
         ));
         if let Some(s) = kept {
             self.log
@@ -1322,6 +1367,9 @@ impl Room {
         }
         self.players.push(new);
         self.tell_book(self.players.len() - 1);
+        for w in warnings {
+            self.say(self.players.len() - 1, &w);
+        }
         if key != NOBODY && !mine {
             self.log
                 .push(format!("player {id} plays without a record: key in use"));
@@ -1640,6 +1688,7 @@ pub(crate) mod tests {
             door: None,
             book: None,
             owners: Default::default(),
+            roll: None,
             most: MOST_PLAYERS,
         }
     }

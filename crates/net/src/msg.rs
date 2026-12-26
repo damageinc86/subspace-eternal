@@ -5,7 +5,7 @@
 
 /// Raised whenever the messages change; other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 13;
+pub const PROTOCOL: u16 = 14;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -453,6 +453,10 @@ pub enum ToClient {
         files: u16,
         /// On the internet for everybody, not a home's LAN beacon.
         public: bool,
+        /// The book it knows pilots by (`accounts`), and whether players
+        /// without an account may come in.
+        pilots: Option<crate::player::Id>,
+        guests: bool,
     },
     /// Some of the files, in order. The first of all is the crate.
     Files(Vec<FileInfo>),
@@ -480,6 +484,8 @@ pub enum ToClient {
         flying: Flying,
         /// This is the host's own player.
         host: bool,
+        /// The zone took him for the pilot he says he is.
+        pilot: bool,
     },
     Entered {
         id: u16,
@@ -1272,13 +1278,18 @@ impl ToClient {
                 arenas,
                 files,
                 public,
+                pilots,
+                guests,
             } => W::new(24)
                 .text(cut(zone, MAX_NAME))
                 .text(cut(zone_name, MAX_NAME))
                 .text(cut(host, MAX_NAME))
                 .list(arenas, |w, a| w.text(cut(a, MAX_NAME)))
                 .u16(*files)
-                .u8(u8::from(*public)),
+                .u8(u8::from(*public))
+                .u8(u8::from(pilots.is_some()))
+                .raw(&pilots.unwrap_or_default())
+                .u8(u8::from(*guests)),
             ToClient::Files(f) => W::new(25).list(f, |w, f| {
                 let mut w = w.text(cut(&f.path, MAX_PATH)).u32(f.size);
                 w.0.extend(f.sha);
@@ -1320,6 +1331,7 @@ impl ToClient {
                 arena,
                 flying,
                 host,
+                pilot,
             } => W::new(1)
                 .u16(*id)
                 .text(name)
@@ -1327,7 +1339,8 @@ impl ToClient {
                 .text(cut(zone_name, MAX_NAME))
                 .u16(*arena)
                 .flying(flying)
-                .u8(u8::from(*host)),
+                .u8(u8::from(*host))
+                .u8(u8::from(*pilot)),
             ToClient::Entered {
                 id,
                 name,
@@ -1419,6 +1432,7 @@ impl ToClient {
                 arena: r.u16()?,
                 flying: r.flying()?,
                 host: r.flag()?,
+                pilot: r.flag()?,
             },
             24 => ToClient::Zone {
                 zone: r.text(MAX_NAME)?,
@@ -1427,6 +1441,12 @@ impl ToClient {
                 arenas: r.list(|r| r.text(MAX_NAME))?,
                 files: r.u16()?,
                 public: r.flag()?,
+                pilots: {
+                    let has = r.flag()?;
+                    let id = r.take()?;
+                    has.then_some(id)
+                },
+                guests: r.flag()?,
             },
             25 => ToClient::Files(r.list(|r| {
                 Some(FileInfo {
@@ -1823,6 +1843,7 @@ mod tests {
                 arena: 1,
                 flying: flying(),
                 host: true,
+                pilot: false,
             },
             ToClient::Entered {
                 id: 300,
@@ -1838,6 +1859,8 @@ mod tests {
                 arenas: vec!["redstar".into(), "svs".into()],
                 files: 2,
                 public: true,
+                pilots: Some([6; 32]),
+                guests: true,
             },
             ToClient::Files(vec![FileInfo {
                 path: "maps/red/redstar.lvl".into(),

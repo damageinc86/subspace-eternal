@@ -1,7 +1,7 @@
 //! The zone's side of its owner's controls ([`net::control`]): one [`Desk`]
 //! for the zone, at the door, and a [`Wire`] from it to each arena.
 
-use net::control::{log_messages, ArenaNow, Order, Told, Wish};
+use net::control::{log_messages, ArenaNow, Order, PilotsNow, Told, Wish};
 use net::directory::State;
 use net::link::{Link, LinkEvent};
 use net::player::{proven_owner, Id, Proof};
@@ -111,6 +111,7 @@ struct Seat {
     saw: Vec<Option<u32>>,
     /// And of the listing.
     saw_listing: Option<u32>,
+    saw_pilots: Option<u32>,
 }
 
 pub struct Desk {
@@ -126,6 +127,8 @@ pub struct Desk {
     listing: (u32, Vec<(String, State)>),
     /// What owners want of that, not taken yet, and who.
     pub wanted: Vec<(u32, Wish)>,
+    /// The pilots it knows, by a number for each change.
+    pilots: (u32, PilotsNow),
     /// Set to end the zone.
     stop: Arc<AtomicBool>,
 }
@@ -148,6 +151,7 @@ impl Desk {
             latest: VecDeque::new(),
             listing: (0, Vec::new()),
             wanted: Vec::new(),
+            pilots: Default::default(),
             stop,
         }
     }
@@ -180,6 +184,7 @@ impl Desk {
                 link,
                 saw: vec![None; self.arenas.len()],
                 saw_listing: None,
+                saw_pilots: None,
             });
             return Ok(());
         };
@@ -191,6 +196,12 @@ impl Desk {
     pub fn listing(&mut self, now: Vec<(String, State)>) {
         if self.listing.1 != now {
             self.listing = (self.listing.0 + 1, now);
+        }
+    }
+
+    pub fn pilots(&mut self, now: PilotsNow) {
+        if self.pilots.1 != now {
+            self.pilots = (self.pilots.0 + 1, now);
         }
     }
 
@@ -250,6 +261,9 @@ impl Desk {
                     }
                     // (An address may be somebody's home.)
                     Order::Listing(Wish::Address(_)) => "order: another address for players".into(),
+                    Order::Listing(Wish::Guests(_) | Wish::OtherPilots) => {
+                        "order: about pilots".into()
+                    }
                     Order::Listing(_) => "order: other directories".into(),
                     o => format!("order: {o:?}"),
                 });
@@ -277,6 +291,11 @@ impl Desk {
             true
         });
         for s in &mut self.seats {
+            if s.saw_pilots != Some(self.pilots.0) && s.link.queued() < QUEUE {
+                s.saw_pilots = Some(self.pilots.0);
+                s.link
+                    .send(true, Told::Pilots(self.pilots.1.clone()).encode());
+            }
             if s.saw_listing != Some(self.listing.0) && s.link.queued() < QUEUE {
                 s.saw_listing = Some(self.listing.0);
                 s.link

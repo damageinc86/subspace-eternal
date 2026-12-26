@@ -39,6 +39,8 @@ pub enum Order {
     Owner {
         arena: u16,
         player: u16,
+        /// His name there: he may have left, and another have his number.
+        name: String,
         is: bool,
     },
     /// To everybody in the zone.
@@ -55,6 +57,10 @@ pub enum Wish {
     Remove(String),
     /// The address players are to use (empty: where the zone is).
     Address(String),
+    /// May players without an account come in?
+    Guests(bool),
+    /// The pilot database that answers now is the right one.
+    OtherPilots,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +75,19 @@ pub struct Person {
     /// of 1000 in the last minute.
     pub ping: u16,
     pub lost: u16,
+}
+
+/// How it stands with the pilots a zone knows ("in use", or what is wrong).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PilotsNow {
+    /// It has a pilot database.
+    pub knows: bool,
+    pub pilots: u32,
+    pub state: String,
+    /// Another database answers at its directory now.
+    pub changed: bool,
+    /// Players without an account may come in.
+    pub guests: bool,
 }
 
 /// An arena as it is.
@@ -103,6 +122,7 @@ pub enum Told {
     No(String),
     /// The directories, and how it stands with each.
     Listing(Vec<(String, State)>),
+    Pilots(PilotsNow),
 }
 
 impl Order {
@@ -112,16 +132,24 @@ impl Order {
             Order::Rule { arena, rule } => W::new(2).u16(*arena).text(cut(rule, MAX_RULE)),
             Order::KeepBots { arena } => W::new(3).u16(*arena),
             Order::StartingBots { arena } => W::new(4).u16(*arena),
-            Order::Owner { arena, player, is } => {
-                W::new(5).u16(*arena).u16(*player).u8(u8::from(*is))
-            }
+            Order::Owner {
+                arena,
+                player,
+                name,
+                is,
+            } => (W::new(5).u16(*arena).u16(*player))
+                .text(cut(name, MAX_NAME))
+                .u8(u8::from(*is)),
             Order::Say(t) => W::new(6).text(cut(t, MAX_TEXT)),
             Order::ShutDown => W::new(7),
             Order::Listing(w) => {
                 let (kind, text) = match w {
-                    Wish::Add(d) => (0, d),
-                    Wish::Remove(d) => (1, d),
-                    Wish::Address(a) => (2, a),
+                    Wish::Add(d) => (0, &d[..]),
+                    Wish::Remove(d) => (1, &d[..]),
+                    Wish::Address(a) => (2, &a[..]),
+                    Wish::Guests(true) => (3, "yes"),
+                    Wish::Guests(false) => (3, ""),
+                    Wish::OtherPilots => (4, ""),
                 };
                 W::new(8).u8(kind).text(cut(text, MAX_ADDRESS))
             }
@@ -146,6 +174,7 @@ impl Order {
             5 => Order::Owner {
                 arena: r.u16()?,
                 player: r.u16()?,
+                name: r.text(MAX_NAME)?,
                 is: r.flag()?,
             },
             6 => Order::Say(r.text(MAX_TEXT)?),
@@ -157,6 +186,8 @@ impl Order {
                     0 => Wish::Add(text),
                     1 => Wish::Remove(text),
                     2 => Wish::Address(text),
+                    3 => Wish::Guests(!text.is_empty()),
+                    4 => Wish::OtherPilots,
                     _ => return None,
                 })
             }
@@ -209,6 +240,12 @@ impl Told {
                 .u32(a.tick_us),
             Told::Log(lines) => W::new(3).list(lines, |w, l| w.text(cut(l, MAX_TEXT))),
             Told::No(why) => W::new(4).text(cut(why, MAX_TEXT)),
+            Told::Pilots(p) => W::new(6)
+                .u8(u8::from(p.knows))
+                .u32(p.pilots)
+                .text(cut(&p.state, MAX_TEXT))
+                .u8(u8::from(p.changed))
+                .u8(u8::from(p.guests)),
             Told::Listing(l) => W::new(5).list(l, |w, (d, s)| s.write(w.text(cut(d, MAX_ADDRESS)))),
         }
         .0
@@ -246,6 +283,13 @@ impl Told {
             3 => Told::Log(r.list(|r| r.text(MAX_TEXT))?),
             4 => Told::No(r.text(MAX_TEXT)?),
             5 => Told::Listing(r.list(|r| Some((r.text(MAX_ADDRESS)?, State::read(r)?)))?),
+            6 => Told::Pilots(PilotsNow {
+                knows: r.flag()?,
+                pilots: r.u32()?,
+                state: r.text(MAX_TEXT)?,
+                changed: r.flag()?,
+                guests: r.flag()?,
+            }),
             _ => return None,
         };
         r.0.is_empty().then_some(t)
@@ -275,6 +319,7 @@ pub struct Remote {
     pub refused: Vec<String>,
     /// The directories, and how it stands with each.
     pub listing: Vec<(String, State)>,
+    pub pilots: PilotsNow,
     /// Arenas we weren't told of yet.
     unknown: std::collections::BTreeSet<u16>,
     /// Bot orders given in all.
@@ -305,6 +350,7 @@ impl Remote {
             log: Vec::new(),
             refused: Vec::new(),
             listing: Vec::new(),
+            pilots: PilotsNow::default(),
             unknown: Default::default(),
             orders: 0,
         }
@@ -368,6 +414,7 @@ impl Remote {
                 Some(Told::Log(l)) => self.log.extend(l),
                 Some(Told::No(why)) => self.refused.push(why),
                 Some(Told::Listing(l)) => self.listing = l,
+                Some(Told::Pilots(p)) => self.pilots = p,
                 None => return Err("The zone answered something this program can't read.".into()),
             }
         }
@@ -434,6 +481,7 @@ mod tests {
             Order::Owner {
                 arena: 0,
                 player: 12,
+                name: "Dave".into(),
                 is: true,
             },
             Order::Say("Hello".into()),
@@ -441,11 +489,21 @@ mod tests {
             Order::Listing(Wish::Add("dir.example.com".into())),
             Order::Listing(Wish::Remove("192.0.2.7:7700".into())),
             Order::Listing(Wish::Address("a.ply.gg:41000".into())),
+            Order::Listing(Wish::Guests(false)),
+            Order::Listing(Wish::Guests(true)),
+            Order::Listing(Wish::OtherPilots),
         ]
     }
 
     fn told() -> Vec<Told> {
         vec![
+            Told::Pilots(PilotsNow {
+                knows: true,
+                pilots: 70_000,
+                state: "in use".into(),
+                changed: true,
+                guests: false,
+            }),
             Told::Zone {
                 name: "Night".into(),
                 version: "0.0.1".into(),

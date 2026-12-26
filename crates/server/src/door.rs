@@ -4,6 +4,8 @@
 use crate::arena::SharedFile;
 use crate::control::Desk;
 use crate::listing::Listing;
+use crate::pilots::Clerk;
+use net::control::Wish;
 use net::directory::read_question;
 use net::link::{Acceptor, Link, LinkEvent, Met, Nobody};
 use net::msg::{FileInfo, ToClient, ToServer, LISTED, PIECE, PROTOCOL};
@@ -63,7 +65,13 @@ pub struct Door {
     pub desk: Option<Desk>,
     /// The directories it is listed in.
     pub listing: Option<Listing>,
+    /// Fetches the pilots it knows.
+    pub clerk: Option<Clerk>,
+    /// Keeps the owner's word whether guests may come in.
+    pub keep_guests: Option<KeepGuests>,
 }
+
+pub type KeepGuests = Box<dyn FnMut(bool) -> Result<(), String> + Send>;
 
 /// Where an arena's players come from.
 pub struct Corridor(pub Receiver<Guest>);
@@ -96,6 +104,8 @@ impl Door {
             log: Vec::new(),
             desk: None,
             listing: None,
+            clerk: None,
+            keep_guests: None,
         }
     }
 
@@ -119,13 +129,26 @@ impl Door {
             self.log.extend(d.tick());
             if let Some(l) = &mut self.listing {
                 for (seat, wish) in std::mem::take(&mut d.wanted) {
-                    if let Err(why) = l.wish(&wish) {
+                    let done = match (&wish, &self.clerk) {
+                        (Wish::Guests(may), Some(c)) => {
+                            c.roll.set_guests(*may);
+                            (self.keep_guests.as_mut()).map_or(Ok(()), |k| k(*may))
+                        }
+                        (Wish::OtherPilots, Some(c)) => c.roll.accept_other(),
+                        _ => l.wish(&wish),
+                    };
+                    if let Err(why) = done {
                         d.no(seat, why);
                     }
                 }
                 l.tick(now);
                 d.listing(l.states());
                 self.log.extend(l.take_log());
+                if let Some(c) = &mut self.clerk {
+                    c.tick(now, l.first());
+                    self.log.append(&mut c.log);
+                    d.pilots(c.roll.now());
+                }
             }
         }
         for mut v in std::mem::take(&mut self.visitors) {
@@ -259,6 +282,8 @@ impl Door {
 
     fn show(&mut self, v: &mut Visitor) {
         let a = &self.about;
+        let known = self.clerk.as_ref().map(|c| c.roll.about());
+        let (pilots, guests) = known.unwrap_or((None, true));
         let zone = ToClient::Zone {
             zone: a.zone.clone(),
             zone_name: a.zone_name.clone(),
@@ -266,6 +291,8 @@ impl Door {
             arenas: a.arenas.clone(),
             files: a.files.len() as u16,
             public: a.public,
+            pilots,
+            guests,
         };
         v.link.send(true, zone.encode());
         for some in a.files.chunks(LISTED) {

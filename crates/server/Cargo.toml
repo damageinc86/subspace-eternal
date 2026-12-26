@@ -10,4 +10,5 @@ name = "subspace-eternal-server"
 path = "src/main.rs"
 
 [dependencies]
+accounts = { path = "../accounts" }
 net = { path = "../net" }

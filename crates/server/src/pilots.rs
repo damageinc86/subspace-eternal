@@ -1,0 +1,516 @@
+//! The pilots a public zone knows: its own copy of the book its directory
+//! uses. It is fetched here, checked, and asked at the door ([`Roll`]).
+
+use accounts::book::{Copy, Deed, Who, WAIT};
+use accounts::pilot::{unix, Pass};
+use accounts::say::{proven_book, Say, Tell};
+use accounts::shelf::Shelf;
+use net::directory::PORT;
+use net::files::write_whole;
+use net::link::{Link, LinkEvent};
+use net::player::Id;
+use net::quic::{connect_to, is_home, Reach, Target};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
+
+/// The book is asked for news this often.
+const EVERY: u32 = 1500;
+/// A directory without an answer is tried again.
+const AGAIN: u32 = 3000;
+/// For one answer.
+const PATIENCE: u32 = 1500;
+
+pub use net::control::PilotsNow;
+
+struct Inner {
+    copy: Option<(Copy, Shelf)>,
+    /// Requests seen or stopped since it was saved.
+    changed: bool,
+    now: PilotsNow,
+    /// Another database than ours answers there.
+    other: Option<Id>,
+}
+
+pub struct Roll {
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+    /// Who has no account may come in.
+    guests: AtomicBool,
+    /// The owner changed something: don't wait until the next try.
+    now: AtomicBool,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_id(t: &str) -> Option<Id> {
+    let t = t.trim();
+    let mut id = [0; 32];
+    if t.len() != 64 || !t.is_ascii() {
+        return None;
+    }
+    for (i, b) in id.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(id)
+}
+
+/// Somebody at the door, as the zone takes him.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The zone knows no pilots: names are as they are typed.
+    AsTyped(String),
+    /// Without an account.
+    Guest(String),
+    /// What he must know at once, in words.
+    Pilot {
+        id: Id,
+        name: String,
+        warnings: Vec<String>,
+    },
+}
+
+/// "2 January"
+fn day(unix: u64) -> String {
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // (Howard Hinnant's days-to-date.)
+    let z = (unix / 86_400) as i64 + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    format!("{d} {}", months[(m - 1) as usize])
+}
+
+/// A request in words, for the pilot it is about.
+pub fn warning(name: &str, deed: &Deed, due: u64) -> String {
+    let what = match deed {
+        Deed::Words(_) => "Recovery words were set",
+        _ => "Somebody asked for a new password",
+    };
+    format!(
+        "WARNING: {what} for {name} on {}. It counts on {}. If this wasn't you, open Zones, \"Your \
+         pilot\", and press [Stop this].",
+        day(due.saturating_sub(WAIT)),
+        day(due)
+    )
+}
+
+/// (Who is in it is nobody's business.)
+impl std::fmt::Debug for Roll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Roll(..)")
+    }
+}
+
+impl Roll {
+    pub fn open(dir: &Path, guests: bool) -> (Roll, Vec<String>) {
+        let mut log = Vec::new();
+        let id = std::fs::read_to_string(dir.join("database.txt"));
+        let copy = id.ok().and_then(|t| read_id(&t)).and_then(|id| {
+            let (shelf, book, _, wrong) = match Shelf::open(&dir.join("pilots.bin"), id) {
+                Ok(s) => s,
+                Err(e) => {
+                    log.push(format!("ERROR {e}"));
+                    return None;
+                }
+            };
+            log.extend(wrong);
+            let mut c = Copy::new(id);
+            c.book = book;
+            let memory = std::fs::read(dir.join("requests.bin")).unwrap_or_default();
+            if c.remember(&memory).is_none() && c.book.count() > 0 {
+                log.push("ERROR what this zone knew of requests can't be read".into());
+                // (Better too careful: every request starts anew.)
+                c.caught_up = true;
+            }
+            Some((c, shelf))
+        });
+        let now = PilotsNow {
+            guests,
+            knows: copy.is_some(),
+            pilots: copy.as_ref().map_or(0, |c| c.0.book.pilots() as u32),
+            ..Default::default()
+        };
+        let roll = Roll {
+            dir: dir.to_owned(),
+            inner: Mutex::new(Inner {
+                copy,
+                changed: false,
+                now,
+                other: None,
+            }),
+            guests: AtomicBool::new(guests),
+            now: AtomicBool::new(false),
+        };
+        (roll, log)
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Which book, if any, and whether guests may come in: for the games.
+    pub fn about(&self) -> (Option<Id>, bool) {
+        let id = self.inner().copy.as_ref().map(|c| c.0.book.id);
+        (id, id.is_none() || self.guests.load(Relaxed))
+    }
+
+    pub fn now(&self) -> PilotsNow {
+        self.inner().now.clone()
+    }
+
+    pub fn set_guests(&self, may: bool) {
+        self.guests.store(may, Relaxed);
+        self.inner().now.guests = may;
+    }
+
+    /// Who has this key (proven already) and brings this pass along. `Err`:
+    /// he doesn't get in, and why.
+    pub fn take(&self, key: &Id, name: &str, pass: Option<&Pass>) -> Result<Taken, String> {
+        // ("^" in front is the zone's to give.)
+        let typed = crate::name::clean(name.trim_start_matches(['^', ' ']));
+        let now = unix();
+        let mut i = self.inner();
+        let Some((c, _)) = &mut i.copy else {
+            return Ok(Taken::AsTyped(typed));
+        };
+        let mut stopped = false;
+        if let Some(p) = pass {
+            c.bring(&p.entries, now);
+            for s in &p.stops {
+                stopped |= c.stop(s);
+            }
+        }
+        let who = c.who(key, now);
+        let taken = match who {
+            Who::Pilot { id, name } => Ok(Taken::Pilot {
+                warnings: (c.open(&id, now).iter())
+                    .map(|o| warning(&name, &o.deed, o.due))
+                    .collect(),
+                id,
+                name,
+            }),
+            Who::Not { name } => Err(format!(
+                "This computer isn't on {name}'s list of computers. Open Zones, \"Your pilot\", and \
+                 enter name and password again."
+            )),
+            Who::Guest if !self.guests.load(Relaxed) => Err(
+                "This zone is only for pilots with an account. Open Zones, \"Your pilot\", to make \
+                 one."
+                    .into(),
+            ),
+            Who::Guest => {
+                let mut n = format!("^{}", if typed.is_empty() { "Player" } else { &typed });
+                n.truncate(crate::name::LONGEST);
+                Ok(Taken::Guest(n))
+            }
+        };
+        i.changed |= stopped || pass.is_some_and(|p| !p.entries.is_empty());
+        taken
+    }
+
+    /// What it knows beside the book, on the disk.
+    fn save(&self) -> Result<(), String> {
+        let mut i = self.inner();
+        if !i.changed {
+            return Ok(());
+        }
+        i.changed = false;
+        let Some((c, _)) = &i.copy else {
+            return Ok(());
+        };
+        let m = c.memory();
+        drop(i);
+        write_whole(&self.dir.join("requests.bin"), &m)
+    }
+
+    /// The first database, or another in its place (the owner says so).
+    fn follow(&self, id: Id) -> Result<(), String> {
+        let mut i = self.inner();
+        i.copy = None;
+        // (The old one is kept beside it.)
+        for f in ["pilots.bin", "requests.bin"] {
+            let f = self.dir.join(f);
+            let _ = std::fs::rename(&f, f.with_extension("old"));
+        }
+        write_whole(&self.dir.join("database.txt"), hex(&id).as_bytes())?;
+        let (shelf, book, _, _) = Shelf::open(&self.dir.join("pilots.bin"), id)?;
+        let mut c = Copy::new(id);
+        c.book = book;
+        i.copy = Some((c, shelf));
+        i.other = None;
+        i.now.changed = false;
+        i.now.pilots = 0;
+        i.now.state = "being fetched".into();
+        self.now.store(true, Relaxed);
+        Ok(())
+    }
+
+    /// The database that answers now is the right one.
+    pub fn accept_other(&self) -> Result<(), String> {
+        let other = self.inner().other;
+        other.map_or(Ok(()), |id| self.follow(id))
+    }
+}
+
+enum Step {
+    Which,
+    Entries,
+    /// Until then nothing is asked.
+    Rest(u32),
+}
+
+/// Fetches the book.
+pub struct Clerk {
+    pub roll: std::sync::Arc<Roll>,
+    link: Option<Box<dyn Link>>,
+    /// Whom the link leads to: the directory, or the one it sent us to.
+    to: String,
+    sent: Option<String>,
+    step: Step,
+    since: u32,
+    again: Option<u32>,
+    pub log: Vec<String>,
+}
+
+impl Clerk {
+    pub fn new(roll: std::sync::Arc<Roll>) -> Clerk {
+        Clerk {
+            roll,
+            link: None,
+            to: String::new(),
+            sent: None,
+            step: Step::Which,
+            since: 0,
+            again: None,
+            log: Vec::new(),
+        }
+    }
+
+    /// `directory`: the zone's first one.
+    pub fn tick(&mut self, now: u32, directory: Option<&str>) {
+        if now.is_multiple_of(500) {
+            if let Err(e) = self.roll.save() {
+                self.log.push(format!("ERROR {e}"));
+            }
+        }
+        let Some(directory) = directory else {
+            self.hang_up();
+            self.sent = None;
+            self.roll.inner().now.state = String::new();
+            return;
+        };
+        if self.link.is_some() && self.sent.is_none() && self.to != directory {
+            self.hang_up();
+        }
+        if self.roll.now.swap(false, Relaxed) {
+            self.again = None;
+        }
+        if self.link.is_none() {
+            if self.again.is_some_and(|t| (now.wrapping_sub(t) as i32) < 0) {
+                return;
+            }
+            self.begin(directory, now);
+            return;
+        }
+        if let Err(why) = self.hear(now) {
+            self.hang_up();
+            self.sent = None;
+            self.again = Some(now.wrapping_add(AGAIN));
+            self.tell(&why);
+        }
+    }
+
+    fn tell(&mut self, state: &str) {
+        let mut i = self.roll.inner();
+        if i.now.state != state {
+            state.clone_into(&mut i.now.state);
+            // (Not where: that may be somebody's home.)
+            self.log.push(format!("pilots: {state}"));
+        }
+    }
+
+    fn hang_up(&mut self) {
+        if let Some(mut l) = self.link.take() {
+            l.close("");
+        }
+        self.again = None;
+    }
+
+    fn begin(&mut self, directory: &str, now: u32) {
+        let reach = |d: &Target| match d {
+            Target::At(a) if is_home(a.ip()) => Reach::Anywhere,
+            _ => Reach::Outside,
+        };
+        let made = Target::read(directory, PORT).and_then(|d| match &self.sent {
+            // A stranger's word must not lead us into our own home.
+            Some(other) => connect_to(Target::read(other, PORT)?, None, reach(&d)),
+            None => connect_to(d, None, Reach::Anywhere),
+        });
+        match made {
+            Ok(mut l) => {
+                l.send(true, Say::Which.encode());
+                directory.clone_into(&mut self.to);
+                self.link = Some(Box::new(l));
+                (self.step, self.since) = (Step::Which, now);
+            }
+            Err(e) => {
+                self.sent = None;
+                self.again = Some(now.wrapping_add(AGAIN));
+                self.tell(&e);
+            }
+        }
+    }
+
+    fn hear(&mut self, now: u32) -> Result<(), String> {
+        let Some(l) = &mut self.link else {
+            return Ok(());
+        };
+        let silent = "The pilot database doesn't answer. Trying again.";
+        let m = match l.poll() {
+            Some(LinkEvent::Message(m)) => m,
+            Some(LinkEvent::Closed(why)) if why.is_empty() || why.starts_with("No answer") => {
+                return Err(silent.into())
+            }
+            Some(LinkEvent::Closed(why)) => return Err(net::directory::plain(&why, 200)),
+            None => {
+                match self.step {
+                    Step::Rest(until) if now.wrapping_sub(until) as i32 >= 0 => {
+                        let n = self.count();
+                        self.ask(&Say::Entries(n), Step::Entries, now);
+                    }
+                    Step::Rest(_) => {}
+                    _ if now.wrapping_sub(self.since) >= PATIENCE => return Err(silent.into()),
+                    _ => {}
+                }
+                return Ok(());
+            }
+        };
+        match (Tell::decode(&m), &self.step) {
+            (Some(Tell::Book { id, proof, .. }), Step::Which) => {
+                let c = l.connection().unwrap_or_default();
+                if !proven_book(&id, &c, &proof) {
+                    return Err("The pilot database couldn't prove which one it is.".into());
+                }
+                let known = self.roll.about().0;
+                match known {
+                    Some(k) if k != id => {
+                        let mut i = self.roll.inner();
+                        (i.other, i.now.changed) = (Some(id), true);
+                        return Err(
+                            "Another pilot database answers there than the one this zone knows. \
+                             The zone goes on with the pilots it knows."
+                                .into(),
+                        );
+                    }
+                    Some(_) => {
+                        let mut i = self.roll.inner();
+                        (i.other, i.now.changed) = (None, false);
+                    }
+                    None => {
+                        self.roll.follow(id)?;
+                        self.log
+                            .push("pilots: this zone has a pilot database".into());
+                    }
+                }
+                let n = self.count();
+                self.ask(&Say::Entries(n), Step::Entries, now);
+            }
+            (Some(Tell::Elsewhere(a)), Step::Which) if self.sent.is_none() => {
+                self.hang_up();
+                self.sent = Some(a);
+            }
+            (Some(Tell::Entries { all, more }), Step::Entries) => {
+                let step = if more && !all.is_empty() {
+                    Step::Entries
+                } else {
+                    Step::Rest(now.wrapping_add(EVERY))
+                };
+                self.put(&all, !more)?;
+                if matches!(step, Step::Entries) {
+                    let n = self.count();
+                    self.ask(&Say::Entries(n), Step::Entries, now);
+                } else {
+                    self.step = step;
+                    self.tell("in use");
+                }
+            }
+            (Some(Tell::No(why)), _) => return Err(why),
+            _ => return Err("The pilot database answered something this zone can't read.".into()),
+        }
+        Ok(())
+    }
+
+    fn ask(&mut self, s: &Say, step: Step, now: u32) {
+        if let Some(l) = &mut self.link {
+            l.send(true, s.encode());
+        }
+        (self.step, self.since) = (step, now);
+    }
+
+    fn count(&self) -> u32 {
+        let i = self.roll.inner();
+        i.copy.as_ref().map_or(0, |c| c.0.book.count())
+    }
+
+    fn put(&mut self, all: &[accounts::book::Entry], end: bool) -> Result<(), String> {
+        let mut i = self.roll.inner();
+        let i = &mut *i;
+        let Some((c, shelf)) = &mut i.copy else {
+            return Ok(());
+        };
+        let now = unix();
+        let mut good = 0;
+        let mut wrong = None;
+        for e in all {
+            if let Err(why) = c.add(e, now) {
+                wrong = Some(why);
+                break;
+            }
+            good += 1;
+        }
+        shelf.add(&all[..good])?;
+        i.changed |= good > 0 || end && !c.caught_up;
+        c.caught_up |= end && wrong.is_none();
+        i.now.knows = true;
+        i.now.pilots = c.book.pilots() as u32;
+        match wrong {
+            // Its word counts for nothing more; what we know stays.
+            Some(why) => Err(format!(
+                "ERROR The pilot database contradicts what this zone knows: {why} The zone goes on \
+                 with the pilots it knows."
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_right() {
+        assert_eq!(day(0), "1 January");
+        assert_eq!(day(1_798_270_000), "26 December");
+        assert_eq!(day(951_782_400), "29 February");
+    }
+}

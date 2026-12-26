@@ -198,13 +198,16 @@ fn folder(dir: &Path, book: &Id) -> PathBuf {
 /// What a zone is given at its door.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pass {
+    /// His name, for a zone that doesn't know pilots.
+    pub name: String,
     pub entries: Vec<Entry>,
     pub stops: Vec<Signed>,
 }
 
 impl Pass {
     pub fn encode(&self) -> Vec<u8> {
-        let w = W::new(1).list(&self.stops, |w, s| s.write(w));
+        let w = W::new(1).text(&self.name);
+        let w = w.list(&self.stops, |w, s| s.write(w));
         w.list(&self.entries, |w, e| e.write(w)).0
     }
 
@@ -214,6 +217,7 @@ impl Pass {
             return None;
         }
         Some(Pass {
+            name: r.text(64)?,
             stops: r.list(Signed::read)?,
             entries: r.list(Entry::read)?,
         })
@@ -341,7 +345,11 @@ impl Account {
             .cloned()
             .collect();
         entries.reverse();
-        Pass { entries, stops }
+        Pass {
+            name: self.name.clone(),
+            entries,
+            stops,
+        }
     }
 
     fn add(&mut self, e: Entry) -> Result<(), String> {

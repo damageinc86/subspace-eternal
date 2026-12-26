@@ -12,6 +12,7 @@ pub mod control;
 pub mod door;
 pub mod listing;
 pub mod name;
+pub mod pilots;
 pub mod records;
 pub mod room;
 
@@ -59,6 +60,8 @@ pub struct Public {
     pub description: String,
     /// In which directories.
     pub listed: Listed,
+    /// The pilots it knows, and what keeps the owner's word about guests.
+    pub roll: Option<(Arc<pilots::Roll>, door::KeepGuests)>,
 }
 
 /// Makes an arena's game, on the thread it will run on.
@@ -164,7 +167,7 @@ impl Beacon {
         id: &Identity,
         arenas: Vec<Maker>,
         book: Option<(Arc<Book>, Vec<usize>)>,
-        public: Option<Public>,
+        mut public: Option<Public>,
     ) -> Result<Beacon, String> {
         about.public = public.is_some();
         let bye = if about.public {
@@ -177,6 +180,10 @@ impl Beacon {
             .as_ref()
             .map(|p| p.owners.clone())
             .unwrap_or_default();
+        let (roll, keep_guests) = match public.as_mut().and_then(|p| p.roll.take()) {
+            Some((r, k)) => (Some(r), Some(k)),
+            None => (None, None),
+        };
         let most = public.as_ref().map_or(room::MOST_PLAYERS, |p| p.most);
         let mut lines = Vec::new();
         let outside = net::quic::Server::start(id, first)?;
@@ -212,6 +219,7 @@ impl Beacon {
                 door: Some(back.clone()),
                 book: (book.as_ref()).and_then(|(b, at)| Some((b.clone(), *at.get(i)?))),
                 owners: owners.clone(),
+                roll: roll.clone(),
                 most,
             };
             let (line, wire) = control::wire();
@@ -264,6 +272,8 @@ impl Beacon {
         }
         let (stop, log) = (b.stop.clone(), b.log.clone());
         let mut door = Door::new(about.clone(), Box::new(outside), ways, moving);
+        door.clerk = roll.map(pilots::Clerk::new);
+        door.keep_guests = keep_guests;
         door.desk = public.map(|p| {
             let (name, version) = (&about.zone_name, &about.version);
             let card = Card {
@@ -570,6 +580,7 @@ mod tests {
             owners: Arc::new(Owners::new(&[], changed)),
             description: String::new(),
             listed: Default::default(),
+            roll: None,
         };
         let beacon = Beacon::start_public(about, &id, vec![one(), one()], None, p).unwrap();
         Zone {
@@ -735,6 +746,7 @@ mod tests {
         let owner = |is| Order::Owner {
             arena: 0,
             player: p.id,
+            name: p.name.clone(),
             is,
         };
         a.order(&owner(true));
@@ -804,6 +816,7 @@ mod tests {
         a.order(&net::control::Order::Owner {
             arena: 0,
             player: id,
+            name: "bob".into(),
             is: true,
         });
         until(&mut [&mut a], |r| {

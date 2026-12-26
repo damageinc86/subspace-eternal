@@ -41,6 +41,8 @@ pub struct Welcome {
     pub arena: u16,
     pub flying: Flying,
     pub host: bool,
+    /// The zone knows us as our pilot.
+    pub pilot: bool,
 }
 
 impl Welcome {
@@ -54,6 +56,7 @@ impl Welcome {
                 arena,
                 flying,
                 host,
+                pilot,
             } => Some(Welcome {
                 id,
                 name,
@@ -62,6 +65,7 @@ impl Welcome {
                 arena,
                 flying,
                 host,
+                pilot,
             }),
             _ => None,
         }
@@ -1106,6 +1110,7 @@ mod tests {
                 book: Some((book.clone(), places[arena as usize])),
                 owners: Default::default(),
                 most: 128,
+                roll: None,
             };
             let room = Room::new(config, Box::new(net.acceptor()), Box::new(host.clone()));
             Lan {
@@ -3595,6 +3600,11 @@ mod tests {
             let o = Order::Owner {
                 arena: 0,
                 player,
+                name: l.pilots[(0..3).find(|i| l.id(*i) == player).unwrap()]
+                    .session
+                    .welcome
+                    .name
+                    .clone(),
                 is,
             };
             line.orders.send((1, o)).unwrap();

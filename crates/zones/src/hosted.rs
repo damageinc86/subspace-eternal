@@ -14,6 +14,7 @@ use crate::rights::Rule;
 use net::cert::{Fingerprint, Identity};
 use net::player::{Id, Key};
 use server::listing::{directory_address, players_address, Listed};
+use server::pilots::Roll;
 use server::{About, Beacon, Book, Owners, Public};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,6 +52,8 @@ pub struct Settings {
     /// where it is).
     pub directories: Vec<String>,
     pub address: String,
+    /// Players without an account may come in.
+    pub guests: bool,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -85,6 +88,7 @@ impl Settings {
             kept: Vec::new(),
             directories: Vec::new(),
             address: String::new(),
+            guests: true,
         }
     }
 
@@ -116,6 +120,9 @@ impl Settings {
         }
         if !self.address.is_empty() {
             out += &format!("address = {}\n", self.address);
+        }
+        if !self.guests {
+            out += "guests = no\n";
         }
         for k in &self.kept {
             out += &format!("\narena = {}\n", k.arena);
@@ -173,6 +180,7 @@ impl Settings {
                     // (One that can't be read isn't "none": see `Listing`.)
                     s.address = players_address(v).unwrap_or_else(|_| plain(v, 200));
                 }
+                ("guests", _) => s.guests = v != "no",
                 ("owner", _) => s.owners.extend(id_of(v)),
                 _ => {}
             }
@@ -350,7 +358,16 @@ pub fn start(
         event(format_args!("zone: {n}"));
     }
     let places = book.places(&zone.numbered_arenas());
+    let (roll, notes) = Roll::open(&dir.join("pilots"), settings.guests);
+    for n in notes {
+        event(format_args!("zone: {n}"));
+    }
+    let keep_guests = {
+        let change = change.clone();
+        Box::new(move |may| change(&mut |s| s.guests = may))
+    };
     let public = Public {
+        roll: Some((Arc::new(roll), keep_guests)),
         port: settings.port,
         most: settings.most.into(),
         owner: control,

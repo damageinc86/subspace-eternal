@@ -1714,6 +1714,7 @@ mod tests {
                 zone_name: "Z".into(),
                 arena: 0,
                 flying: flying(),
+                pilot: false,
                 host: false,
             };
             let net = net::memory::Net::new(1, 0, 0, 0);

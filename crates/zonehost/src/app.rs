@@ -7,7 +7,7 @@
 //! another computer.
 
 use bots::lineup::{BringIn, Lineup, Teams};
-use look::panel::{self, button, grey, head, text, Pages, Question};
+use look::panel::{self, bad, button, grey, head, text, Pages, Question};
 use look::text::TextColour;
 use net::control::{Order, Remote, Wish};
 use net::directory::State;
@@ -61,6 +61,10 @@ pub enum Hit {
     /// What the address for players is for.
     AddressHelp,
     RemoveDirectory(usize),
+    /// May players without an account come in?
+    Guests(bool),
+    /// The zone's directory has another pilot database now: use it.
+    OtherPilots,
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
     /// Of the page Bots.
@@ -94,6 +98,7 @@ pub enum Ask {
     Firewall,
     Stop,
     Quit,
+    OtherPilots,
     SaveIntoBeacon(PathBuf),
 }
 
@@ -111,6 +116,7 @@ impl Ask {
             Ask::Firewall => "Windows may ask you something now",
             Ask::Stop => "Shut down this zone?",
             Ask::Quit => "Quit Zone Host?",
+            Ask::OtherPilots => "Use the new pilot database?",
             Ask::SaveIntoBeacon(_) => "Save into beacon file",
         }
     }
@@ -547,7 +553,7 @@ impl App {
         let checked = match &w {
             Wish::Add(d) => directory_address(d).map(Wish::Add),
             Wish::Address(a) => players_address(a).map(Wish::Address),
-            Wish::Remove(_) => Ok(w),
+            Wish::Remove(_) | Wish::Guests(_) | Wish::OtherPilots => Ok(w),
         };
         let w = match checked {
             Ok(w) => w,
@@ -573,6 +579,9 @@ impl App {
                 Wish::Add(d) => s.directories.push(d),
                 Wish::Remove(d) => s.directories.retain(|x| *x != d),
                 Wish::Address(a) => s.address = a,
+                Wish::Guests(may) => s.guests = may,
+                // (Only a running zone sees one.)
+                Wish::OtherPilots => {}
             }
         }
         self.save();
@@ -812,9 +821,21 @@ impl App {
                     self.wish(Wish::Remove(d));
                 }
             }
+            Hit::Guests(may) => self.wish(Wish::Guests(may)),
+            Hit::OtherPilots => {
+                self.ask = Some(Ask::OtherPilots);
+            }
             Hit::Owner(arena, player, is) => {
                 if let Some(r) = self.controls() {
-                    r.order(&Order::Owner { arena, player, is });
+                    let there = r.arenas.get(arena as usize).map(|a| &a.1.people);
+                    let name = there.and_then(|p| p.iter().find(|p| p.id == player));
+                    let name = name.map_or(String::new(), |p| p.name.clone());
+                    r.order(&Order::Owner {
+                        arena,
+                        player,
+                        name,
+                        is,
+                    });
                 }
             }
             Hit::Arena(i) => self.arena = i.min(self.arenas().len().saturating_sub(1)),
@@ -917,6 +938,7 @@ impl App {
                     self.start();
                 }
                 Some(Ask::Stop) => self.put_down(),
+                Some(Ask::OtherPilots) => self.wish(Wish::OtherPilots),
                 Some(Ask::Quit) => {
                     self.put_down();
                     self.done = true;
@@ -944,6 +966,11 @@ impl App {
             Ask::Firewall => "Windows asks once whether this program may use your network. Press \
                               \"Allow access\" (or \"Allow\"), or nobody can join your zone. If \
                               it shows boxes for Private and Public networks, tick both."
+                .into(),
+            Ask::OtherPilots => "Another pilot database answers at your directory than the one this \
+                                 zone knows. If its owner had to start anew, that is normal: ask him. If \
+                                 not, somebody may be trying to give your pilots' names away. With the \
+                                 new one, pilots of the old one count as unknown here. Use it?"
                 .into(),
             Ask::Stop => format!(
                 "Do you really want to shut down this zone? {} inside.",
@@ -1037,6 +1064,45 @@ impl App {
         out
     }
 
+    /// Who has an account, and who may do without.
+    fn pilot_lines(&self, out: &mut Vec<Line>) {
+        let guests = match (&self.zone, &self.loaded) {
+            (Some(z), _) => z.settings().guests,
+            (None, Some(l)) => l.settings.guests,
+            _ => return,
+        };
+        let now = self.remote.as_ref().map(|r| &r.pilots);
+        if let Some(p) = now.filter(|p| p.knows || !p.state.is_empty()) {
+            let line = Line::from(grey("  Pilots with an account: "));
+            let count = format!("{} known", p.pilots);
+            out.push(match (&p.state[..], p.knows) {
+                ("in use", _) => line.and(text(count)),
+                (_, true) => line.and(text(count)),
+                ("This directory has no pilot database.", _) => {
+                    line.and(grey("your first directory keeps none"))
+                }
+                _ => line.and(bad("not reached yet")),
+            });
+            if p.knows && p.state != "in use" {
+                let mut line = Line::from(bad(format!("    {}", p.state)));
+                if p.changed {
+                    line = line.end(button("[Use the new one...]", Hit::OtherPilots));
+                }
+                out.push(line);
+            }
+        }
+        let (word, other) = if guests {
+            ("may come in, with ^ before the name", false)
+        } else {
+            ("can't come in", true)
+        };
+        out.push(
+            Line::from(grey("  Players without an account: "))
+                .and(text(word))
+                .end(button("[Change]", Hit::Guests(other))),
+        );
+    }
+
     fn zone_page(&self) -> Vec<Line> {
         let Some(l) = &self.loaded else {
             return Vec::new();
@@ -1089,6 +1155,7 @@ impl App {
         out.push(Line::from(grey(format!("{:<14}", "Game owners:"))).and(text(owners)));
         out.push(Line::default());
         self.directory_lines(&mut out);
+        self.pilot_lines(&mut out);
         out.push(Line::default());
         if !on {
             out.push(Line::from(button(
@@ -1769,6 +1836,139 @@ mod tests {
         let mut b = App::new(a.data.clone(), a.places.clone());
         b.load(&a.found[0].path.clone());
         assert_eq!(b.listing(), (vec![at], "localhost:49050".into()));
+    }
+
+    /// Somebody at the zone's door: what he is let in as, or why not; and
+    /// what he is told first.
+    fn knock(
+        port: u16,
+        key: &net::player::Key,
+        who: net::msg::Who,
+    ) -> Result<(String, String), String> {
+        use net::link::{Link, LinkEvent};
+        use net::msg::{ChatKind, ToClient, ToServer, PROTOCOL};
+        let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+        let mut l = net::quic::connect(to, None).unwrap();
+        let began = Instant::now();
+        let (mut said, mut name, mut told) = (false, None, String::new());
+        loop {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            if let (false, Some(c)) = (said, l.connection()) {
+                said = true;
+                let hello = ToServer::Hello {
+                    protocol: PROTOCOL,
+                    version: "x".into(),
+                    arena: 0,
+                    who: who.clone(),
+                    ship: 0,
+                    host_secret: 0,
+                    key: key.id(),
+                    proof: key.prove(&c),
+                };
+                l.send(true, hello.encode());
+            }
+            match l.poll() {
+                Some(LinkEvent::Message(m)) => match ToClient::decode(&m) {
+                    Some(ToClient::Welcome { name: n, .. }) => name = Some(n),
+                    Some(ToClient::Chat {
+                        kind: ChatKind::Arena,
+                        text,
+                        ..
+                    }) => told += &text,
+                    Some(ToClient::Book { .. }) if name.is_some() => {}
+                    _ => {}
+                },
+                Some(LinkEvent::Closed(why)) => return Err(why),
+                None if name.is_some() && began.elapsed() > Duration::from_millis(600) => {
+                    l.close("");
+                    return Ok((name.unwrap(), told));
+                }
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_zone_knows_its_directorys_pilots() {
+        use accounts::pilot::{make, Found, Talk};
+        use net::msg::Who;
+        let (mut a, base) = app("app-pilots");
+        a.load(&a.found[0].path.clone());
+        write(&mut a, Field::Port, "49210");
+        let set = directory::Settings {
+            port: 49220,
+            pilots: directory::Pilots::Here,
+            ..Default::default()
+        };
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        let guest = net::player::Key::at(&base.join("guest.key")).unwrap();
+        let g = |n: &str| Who::Guest(n.into());
+        write(&mut a, Field::Directory, &format!("127.0.0.1:{}", d.port()));
+        a.start();
+        until(&mut a, |a| a.connected() && all_text(a).contains("0 known"));
+        let to = net::quic::Target::read("127.0.0.1", d.port()).unwrap();
+        let talk = || match Talk::begin(
+            Box::new(net::quic::connect(to.clone(), None).unwrap()),
+            None,
+        ) {
+            Ok(Found::Here(t)) => t,
+            _ => panic!(),
+        };
+        let who = ("Dave", "seven red tigers", "");
+        let mut dave = make(&base.join("home"), &mut talk(), who, "", None).unwrap();
+        // The zone hasn't fetched that yet: he brings it along.
+        let port = a.port();
+        let as_dave = |d: &accounts::pilot::Account| {
+            knock(port, &d.key, Who::Pass(d.pass().encode())).map(|k| k.0)
+        };
+        assert_eq!(as_dave(&dave).unwrap(), "Dave");
+        // Nobody else gets the name; and nobody can pass for one who has an
+        // account.
+        assert_eq!(knock(port, &guest, g("dave")).unwrap().0, "^dave");
+        assert_eq!(knock(port, &guest, g("^^ Eve")).unwrap().0, "^Eve");
+        // A pilot is asked for: his computers warn him, and so does the zone.
+        dave.ask_here(&mut talk(), "eight blue whales").unwrap();
+        let said = knock(port, &dave.key, Who::Pass(dave.pass().encode()))
+            .unwrap()
+            .1;
+        assert!(
+            said.contains("WARNING") && said.contains("[Stop this]"),
+            "{said}"
+        );
+        // Without an account nobody is an owner, whatever his key says.
+        let r = a.controls().unwrap();
+        r.order(&Order::Owner {
+            arena: 0,
+            player: 0,
+            name: "nobody".into(),
+            is: true,
+        });
+        until(&mut a, |a| a.note().is_some_and(|n| n.contains("left")));
+        // Only pilots, if the owner wants it so.
+        press(&mut a, Hit::Guests(false));
+        until(&mut a, |a| !a.zone.as_ref().unwrap().settings().guests);
+        let no = knock(port, &guest, g("Eve")).unwrap_err();
+        assert!(no.contains("only for pilots"), "{no}");
+        until(&mut a, |a| all_text(a).contains("1 known"));
+        // The directory is gone; and after a restart the zone knows him still.
+        drop(d);
+        assert_eq!(as_dave(&dave).unwrap(), "Dave");
+        a.put_down();
+        a.start();
+        until(&mut a, |a| a.connected());
+        assert_eq!(as_dave(&dave).unwrap(), "Dave");
+        // Another directory at the same place, with other pilots.
+        std::fs::remove_dir_all(base.join("dir/pilots")).unwrap();
+        let d = directory::start(&base.join("dir"), &set).unwrap();
+        until(&mut a, |a| all_text(a).contains("Another pilot database"));
+        assert_eq!(as_dave(&dave).unwrap(), "Dave", "that changes nothing");
+        press(&mut a, Hit::OtherPilots);
+        press(&mut a, Hit::Yes);
+        until(&mut a, |a| all_text(a).contains("0 known"));
+        assert!(as_dave(&dave).is_err());
+        let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(!log.contains("127.0.0.1"), "{log}");
+        drop(d);
     }
 
     #[test]

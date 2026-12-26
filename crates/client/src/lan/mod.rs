@@ -1597,6 +1597,7 @@ impl Lan {
                     arenas,
                     files,
                     public,
+                    ..
                 },
             ) => {
                 self.set_online(public || !j.home);
@@ -1937,6 +1938,7 @@ mod tests {
             zone_name: "SVS".into(),
             arena: 0,
             flying: Flying::default(),
+            pilot: false,
             host: false,
         };
         beacon.send(true, welcome.encode());
@@ -2168,6 +2170,8 @@ mod tests {
             });
             let mut host = net.acceptor().accept().unwrap();
             let zone = ToClient::Zone {
+                pilots: None,
+                guests: true,
                 zone: "x".into(),
                 zone_name: "X".into(),
                 host: "Eve".into(),
@@ -2439,6 +2443,8 @@ mod tests {
                 agreed: None,
             });
             let zone = ToClient::Zone {
+                pilots: None,
+                guests: true,
                 zone: "svs".into(),
                 zone_name: "SVS".into(),
                 host: "Eve".into(),
@@ -2528,6 +2534,7 @@ mod tests {
             })
             .collect();
         let public = server::Public {
+            roll: None,
             port: 47350,
             most: 9,
             owner: [1; 32],

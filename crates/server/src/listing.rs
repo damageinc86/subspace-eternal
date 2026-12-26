@@ -130,6 +130,8 @@ impl Listing {
             Wish::Add(d) => all.push(d.clone()),
             Wish::Remove(d) => all.retain(|x| x != d),
             Wish::Address(a) => address.clone_from(a),
+            // (The door sees to those.)
+            Wish::Guests(_) | Wish::OtherPilots => return Ok(()),
         }
         self.change(&all, &address)
     }
@@ -180,6 +182,11 @@ impl Listing {
         let ours = self.all.iter().find(|a| a.token == Some(*t));
         let from = ours.and_then(|a| a.link.as_ref()?.server());
         from.map_or([0; 32], |f| held(t, &f))
+    }
+
+    /// The first: its pilots are the zone's.
+    pub fn first(&self) -> Option<&str> {
+        self.all.first().map(|a| &a.name[..])
     }
 
     pub fn states(&self) -> Vec<(String, State)> {
