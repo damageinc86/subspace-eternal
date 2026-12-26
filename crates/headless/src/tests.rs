@@ -23,6 +23,7 @@ struct Pc {
     port: u16,
 }
 
+/// (Ports below 32768: above, any program may be given one at random.)
 impl Pc {
     fn new(name: &str, port: u16) -> Pc {
         let base = testzone::folder(name);
@@ -309,7 +310,7 @@ fn a_zone_lives_on_a_server_and_comes_home() {
 /// started again from afar.
 #[test]
 fn an_upload_over_a_running_zone() {
-    let mut pc = Pc::new("headless-over", 49430);
+    let mut pc = Pc::new("headless-over", 29430);
     let vps = pc.base.join("vps");
     upload(&pc.make(), &vps);
     let m = Machine::start(&vps);
@@ -343,7 +344,7 @@ fn an_upload_over_a_running_zone() {
 /// the port is what it is at home.
 #[test]
 fn the_owner_says_whose_records_count() {
-    let mut pc = Pc::new("headless-which", 49450);
+    let mut pc = Pc::new("headless-which", 29450);
     let vps = pc.base.join("vps");
     upload(&pc.make(), &vps);
     let once = |pc: &Pc| {
@@ -356,13 +357,13 @@ fn the_owner_says_whose_records_count() {
     std::fs::write(dir.join("scores/mark.txt"), b"there").unwrap();
     std::fs::write(pc.dir.join("scores/mark.txt"), b"home").unwrap();
     let mark = || std::fs::read(dir.join("scores/mark.txt")).unwrap();
-    pc.port = 49452;
+    pc.port = 29452;
     let (_, mut s) = hosted::open(&pc.data, &pc.beacon);
     s.port = pc.port;
     hosted::save(&pc.dir, &s).unwrap();
     upload(&pc.make(), &vps);
     once(&pc);
-    assert_eq!((mark(), port(&vps)), (b"there".to_vec(), 49452));
+    assert_eq!((mark(), port(&vps)), (b"there".to_vec(), 29452));
     let made = pc.make();
     let mut m = Made::open(&made).unwrap();
     m.replace = true;
@@ -401,14 +402,14 @@ fn the_owner_says_whose_records_count() {
     // Somebody has the port: it takes no other one.
     let _taken = std::net::UdpSocket::bind(("0.0.0.0", pc.port)).unwrap();
     let e = Machine::start(&vps).ended().unwrap_err();
-    assert!(e.contains("Port 49452 is used"), "{e}");
+    assert!(e.contains("Port 29452 is used"), "{e}");
 }
 
 /// The owner's PC fails after everything arrived: nothing old is taken for
 /// the newest, neither here nor there.
 #[test]
 fn the_pc_fails_at_the_last_moment() {
-    let pc = Pc::new("headless-last", 49470);
+    let pc = Pc::new("headless-last", 29470);
     away::Away {
         address: "127.0.0.1".into(),
         ..Default::default()
