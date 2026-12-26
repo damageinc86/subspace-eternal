@@ -2914,3 +2914,10 @@ branch `internet-multiplayer`). Decided:
 
 Code: `zones::{beacon,hosted,rights}`, `net::control`, `server::control`, `client::lan::{export,
 bots_window}`, `zonehost::{app,screens}`.
+
+**"Address players use"** (owner, 2026-12-25; to build in step 2): a field in Zone Host, empty by
+default. Any IP address or name, with a port, may stand there: a relay (playit.gg or another), an
+own domain, a VPS that passes traffic on. The directory connects to it, checks by the zone's
+fingerprint that the same zone answers, and lists it instead of the address the zone's messages
+come from. That one is then shown to nobody. If the check fails, the zone isn't listed and Zone
+Host says why; the home address is never listed in its place.

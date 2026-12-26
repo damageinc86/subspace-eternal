@@ -369,6 +369,10 @@ one file are two zones. Loading a newer beacon into a zone keeps identity and re
   certificate fingerprint, time; signed by the zone. Gone after 3 minutes.
 - Before listing, the directory connects back to the address the message came from. That
   stops invented servers and floods at others, and tells the owner when his port is closed.
+- **"Address players use"** (owner, 2026-12-25): a zone may name another address for players, any
+  IP or name with a port (a relay, a domain). The directory checks that the same zone answers
+  there and lists only that. If it doesn't answer, the zone isn't listed; its real address is
+  never shown instead.
 - **Zone and directory in one house:** the directory then sees a private address, useless to
   outsiders. It marks such a zone "same place as me", and the game uses the address it
   reached the directory by. Test from inside and outside.
