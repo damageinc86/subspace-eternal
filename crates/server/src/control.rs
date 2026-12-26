@@ -1,12 +1,13 @@
 //! The zone's side of its owner's controls ([`net::control`]): one [`Desk`]
 //! for the zone, at the door, and a [`Wire`] from it to each arena.
 
-use net::control::{log_messages, ArenaNow, Order, PilotsNow, Told, Wish};
+use net::cert::sha256;
+use net::control::{log_messages, ArenaNow, Order, Part, PilotsNow, Told, What, Wish, MOST_BEACON};
 use net::directory::State;
 use net::link::{Link, LinkEvent};
 use net::player::{proven_owner, Id, Proof};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,60 @@ const LATEST: usize = 200;
 const SEATS: usize = 8;
 /// Bytes waiting for one of them before he is told nothing new.
 const QUEUE: usize = 1 << 20;
+
+/// Why a zone ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum End {
+    #[default]
+    ShutDown,
+    /// It is to start again at once.
+    Restart,
+    /// Its owner wants it back home.
+    GoHome,
+}
+
+/// Ends a zone, and says why.
+#[derive(Debug, Default)]
+pub struct Stop {
+    now: AtomicBool,
+    why: AtomicU8,
+}
+
+impl Stop {
+    pub fn set(&self, why: End) {
+        // (The first who says it counts.)
+        if !self.now.load(Relaxed) {
+            self.why.store(why as u8, Relaxed);
+            self.now.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.now.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn why(&self) -> End {
+        match self.why.load(Relaxed) {
+            1 => End::Restart,
+            2 => End::GoHome,
+            _ => End::ShutDown,
+        }
+    }
+}
+
+/// What an owner far away can do to the zone's folder on its server. At
+/// home his program does that itself.
+pub trait Grounds: Send {
+    fn beacon(&self) -> Arc<Vec<u8>>;
+    fn settings(&self) -> Vec<u8>;
+    /// Lines `key = value`, for the next start.
+    fn change(&mut self, lines: &str) -> Result<(), String>;
+    /// Another beacon of this zone, for the next start.
+    fn take_beacon(&mut self, data: Vec<u8>) -> Result<(), String>;
+}
+
+/// Between two looks whether the settings changed.
+const LOOK: u32 = 50;
 
 /// Told of all owners when that changes.
 pub type Changed = Box<dyn Fn(&[Id]) + Send + Sync>;
@@ -112,7 +167,15 @@ struct Seat {
     /// And of the listing.
     saw_listing: Option<u32>,
     saw_pilots: Option<u32>,
+    saw_files: Option<Files>,
+    /// The settings as they were when he began to fetch them.
+    settings: Vec<u8>,
+    /// A new beacon he sends.
+    coming: Vec<u8>,
 }
+
+/// The hashes of the beacon and the settings.
+type Files = ([u8; 32], [u8; 32]);
 
 pub struct Desk {
     /// The only key that is let in.
@@ -130,7 +193,11 @@ pub struct Desk {
     /// The pilots it knows, by a number for each change.
     pilots: (u32, PilotsNow),
     /// Set to end the zone.
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
+    /// Of a zone on a server.
+    grounds: Option<Box<dyn Grounds>>,
+    files: Option<Files>,
+    ticks: u32,
 }
 
 impl Desk {
@@ -139,7 +206,8 @@ impl Desk {
         name: &str,
         version: &str,
         arenas: Vec<(String, Line)>,
-        stop: Arc<AtomicBool>,
+        stop: Arc<Stop>,
+        grounds: Option<Box<dyn Grounds>>,
     ) -> Desk {
         Desk {
             owner,
@@ -153,6 +221,9 @@ impl Desk {
             wanted: Vec::new(),
             pilots: Default::default(),
             stop,
+            grounds,
+            files: None,
+            ticks: 0,
         }
     }
 
@@ -185,6 +256,9 @@ impl Desk {
                 saw: vec![None; self.arenas.len()],
                 saw_listing: None,
                 saw_pilots: None,
+                saw_files: None,
+                settings: Vec::new(),
+                coming: Vec::new(),
             });
             return Ok(());
         };
@@ -233,6 +307,12 @@ impl Desk {
     pub fn tick(&mut self) -> Vec<String> {
         let mut said = Vec::new();
         let (arenas, stop, wanted) = (&self.arenas, &self.stop, &mut self.wanted);
+        let grounds = &mut self.grounds;
+        if let Some(g) = grounds.as_ref().filter(|_| self.ticks.is_multiple_of(LOOK)) {
+            let beacon = self.files.map_or_else(|| sha256(&g.beacon()), |f| f.0);
+            self.files = Some((beacon, sha256(&g.settings())));
+        }
+        self.ticks = self.ticks.wrapping_add(1);
         self.seats.retain_mut(|s| {
             // (No more in one tick than anybody could mean.)
             for _ in 0..50 {
@@ -249,7 +329,12 @@ impl Desk {
                     said.push("an owner's order made no sense".into());
                     return false;
                 };
-                said.push(match &o {
+                let quiet = match &o {
+                    Order::Part(p) => p.at > 0,
+                    Order::Fetch { at, .. } => *at > 0,
+                    _ => false,
+                };
+                let line = match &o {
                     Order::Bots { arena, bots, .. } => {
                         format!("order: {} bots for arena {arena}", bots.bots.len())
                     }
@@ -265,12 +350,25 @@ impl Desk {
                         "order: about pilots".into()
                     }
                     Order::Listing(_) => "order: other directories".into(),
+                    Order::Settings(_) => "order: other settings".into(),
                     o => format!("order: {o:?}"),
-                });
+                };
+                if !quiet {
+                    said.push(line);
+                }
                 if let Order::Listing(w) = o {
                     wanted.push((s.number, w));
                     continue;
                 }
+                let o = match far(s, grounds, stop, o) {
+                    Ok(None) => continue,
+                    Ok(Some(o)) => o,
+                    Err(why) => {
+                        said.push(format!("order refused: {why}"));
+                        s.link.send(true, Told::No(why).encode());
+                        continue;
+                    }
+                };
                 match o.arena() {
                     Some(a) => {
                         let sent = (arenas.get(a as usize))
@@ -280,7 +378,7 @@ impl Desk {
                             s.link.send(true, no.encode());
                         }
                     }
-                    None if o == Order::ShutDown => stop.store(true, Relaxed),
+                    None if o == Order::ShutDown => stop.set(End::ShutDown),
                     None => {
                         for (_, l) in arenas {
                             let _ = l.orders.send((s.number, o.clone()));
@@ -295,6 +393,12 @@ impl Desk {
                 s.saw_pilots = Some(self.pilots.0);
                 s.link
                     .send(true, Told::Pilots(self.pilots.1.clone()).encode());
+            }
+            if s.saw_files != self.files && s.link.queued() < QUEUE {
+                s.saw_files = self.files;
+                if let Some((beacon, settings)) = self.files {
+                    s.link.send(true, Told::Files { beacon, settings }.encode());
+                }
             }
             if s.saw_listing != Some(self.listing.0) && s.link.queued() < QUEUE {
                 s.saw_listing = Some(self.listing.0);
@@ -335,4 +439,62 @@ impl Desk {
         }
         self.seats.clear();
     }
+}
+
+/// Orders only a zone on a server takes. `Ok(Some)`: it is another one.
+fn far(
+    s: &mut Seat,
+    grounds: &mut Option<Box<dyn Grounds>>,
+    stop: &Stop,
+    o: Order,
+) -> Result<Option<Order>, String> {
+    let its = matches!(
+        o,
+        Order::Settings(_)
+            | Order::Restart
+            | Order::GoHome
+            | Order::Fetch { .. }
+            | Order::Part(_)
+            | Order::Got
+    );
+    if !its {
+        return Ok(Some(o));
+    }
+    let Some(g) = grounds else {
+        return Err("That is only for a zone on a server.".into());
+    };
+    match o {
+        Order::Settings(lines) => g.change(&lines)?,
+        Order::Restart => stop.set(End::Restart),
+        Order::GoHome => stop.set(End::GoHome),
+        Order::Fetch { what, at } => {
+            let part = match what {
+                What::Beacon => Part::of(what, &g.beacon(), at),
+                What::Settings => {
+                    if at == 0 {
+                        s.settings = g.settings();
+                    }
+                    Part::of(what, &s.settings, at)
+                }
+                What::Everything => return Err("The zone still runs.".into()),
+            };
+            s.link.send(true, Told::Part(part).encode());
+        }
+        Order::Part(p) => {
+            if p.at == 0 {
+                s.coming.clear();
+            }
+            if p.what != What::Beacon || p.at as usize != s.coming.len() || p.size > MOST_BEACON {
+                s.coming = Vec::new();
+                return Err("The beacon didn't arrive whole. Try again.".into());
+            }
+            s.coming.extend(p.data);
+            if s.coming.len() == p.size as usize {
+                g.take_beacon(std::mem::take(&mut s.coming))?;
+                stop.set(End::Restart);
+            }
+        }
+        _ => {}
+    }
+    Ok(None)
 }

@@ -19,8 +19,8 @@ pub mod room;
 use arena::House;
 pub use arena::{Arena, SharedFile};
 pub use book::Book;
-use control::Desk;
-pub use control::Owners;
+use control::{Desk, Stop};
+pub use control::{End, Grounds, Owners};
 pub use door::About;
 use door::{Corridor, Door};
 use listing::{Listed, Listing};
@@ -29,7 +29,7 @@ use net::directory::Card;
 use net::player::Id;
 pub use room::Config;
 use room::Room;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -46,6 +46,8 @@ pub const SHUT_DOWN: &str = "The host shut down this LAN beacon.";
 
 /// The same of a public zone.
 pub const ZONE_SHUT_DOWN: &str = "This zone was shut down.";
+const AGAIN: &str = "This zone is starting again. Come back in a moment.";
+const MOVES: &str = "This zone is moving to another computer. Come back in a while.";
 
 /// What makes a zone public.
 pub struct Public {
@@ -62,6 +64,8 @@ pub struct Public {
     pub listed: Listed,
     /// The pilots it knows, and what keeps the owner's word about guests.
     pub roll: Option<(Arc<pilots::Roll>, door::KeepGuests)>,
+    /// On a server, not at its owner's home.
+    pub grounds: Option<Box<dyn Grounds>>,
 }
 
 /// Makes an arena's game, on the thread it will run on.
@@ -81,7 +85,7 @@ impl Drop for Running {
 pub struct Beacon {
     port: u16,
     public: bool,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     players: Vec<Arc<AtomicUsize>>,
     running: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<String>>>,
@@ -92,11 +96,11 @@ pub struct Beacon {
 
 /// Run `f` every hundredth of a second, with the zone's clock, until told
 /// to stop.
-fn every_tick(started: Instant, stop: &AtomicBool, mut f: impl FnMut(u32)) {
+fn every_tick(started: Instant, stop: &Stop, mut f: impl FnMut(u32)) {
     // Everybody in the zone has the same clock.
     let real = || (started.elapsed().as_millis() / 10) as u32;
     let mut tick = real();
-    while !stop.load(Relaxed) {
+    while !stop.is_set() {
         f(tick);
         tick = tick.wrapping_add(1);
         // A little late: catch up, so no tick of the game is lost. After a
@@ -170,10 +174,12 @@ impl Beacon {
         mut public: Option<Public>,
     ) -> Result<Beacon, String> {
         about.public = public.is_some();
-        let bye = if about.public {
-            ZONE_SHUT_DOWN
-        } else {
-            SHUT_DOWN
+        let public_zone = about.public;
+        let bye = move |why: End| match why {
+            _ if !public_zone => SHUT_DOWN,
+            End::ShutDown => ZONE_SHUT_DOWN,
+            End::Restart => AGAIN,
+            End::GoHome => MOVES,
         };
         let first = public.as_ref().map_or(FIRST_PORT, |p| p.port);
         let owners = public
@@ -261,7 +267,7 @@ impl Beacon {
                         }
                     }
                 });
-                room.shut_down(bye);
+                room.shut_down(bye(stop.why()));
             })?;
         }
         drop(ready);
@@ -293,7 +299,7 @@ impl Beacon {
                 Box::new(move || house.people()),
                 p.listed,
             ));
-            Desk::new(p.owner, name, version, lines, b.stop.clone())
+            Desk::new(p.owner, name, version, lines, b.stop.clone(), p.grounds)
         });
         let latest = b.latest.clone();
         b.spawn(format!("lan-door-{port}"), move || {
@@ -316,7 +322,7 @@ impl Beacon {
                     }
                 }
             });
-            door.shut_down(bye);
+            door.shut_down(bye(stop.why()));
         })?;
         Ok(b)
     }
@@ -351,12 +357,17 @@ impl Beacon {
 
     /// Start shutting down without waiting for it (dropping waits).
     pub fn stop(&self) {
-        self.stop.store(true, Relaxed);
+        self.stop.set(End::ShutDown);
     }
 
     /// Whether it was told to stop.
     pub fn stopping(&self) -> bool {
-        self.stop.load(Relaxed)
+        self.stop.is_set()
+    }
+
+    /// Why.
+    pub fn why(&self) -> End {
+        self.stop.why()
     }
 
     /// What happened since the last call, for the session log.
@@ -378,7 +389,7 @@ impl Beacon {
 
 impl Drop for Beacon {
     fn drop(&mut self) {
-        self.stop.store(true, Relaxed);
+        self.stop.set(End::ShutDown);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }

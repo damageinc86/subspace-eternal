@@ -425,7 +425,8 @@ impl Room {
                 self.say(0, t);
                 Ok(())
             }
-            Order::ShutDown | Order::Listing(_) => Ok(()),
+            // (The desk sees to those.)
+            _ => Ok(()),
         }
     }
 
@@ -1207,8 +1208,8 @@ impl Room {
         };
         match ToServer::hello_protocol(hello) {
             Some(PROTOCOL) => {}
-            Some(_) => {
-                let why = different(&self.config.version);
+            Some(his) => {
+                let why = different(&self.config.version, his);
                 return refuse(why);
             }
             None => return refuse("That didn't look like this game.".into()),

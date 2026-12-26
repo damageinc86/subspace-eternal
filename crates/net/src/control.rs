@@ -14,6 +14,77 @@ use crate::quic::Target;
 /// Longest rule for who may change bots (`zones::rights::Rule` as text).
 pub const MAX_RULE: usize = 16 * 1024;
 
+/// Bytes of a file in one message.
+pub const PART: usize = 32 * 1024;
+/// Pieces asked for at once, so far away it still goes fast.
+const AHEAD: u32 = 16;
+/// Longest text with changed settings.
+const MAX_SETTINGS: usize = 1024;
+
+/// What the owner's program may fetch from a zone on a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    /// The beacon it runs.
+    Beacon,
+    /// Its settings, as in its `zone.txt`.
+    Settings,
+    /// All it has, of a zone that ended to go home.
+    Everything,
+}
+
+impl What {
+    fn read(r: &mut R) -> Option<What> {
+        [What::Beacon, What::Settings, What::Everything]
+            .get(r.u8()? as usize)
+            .copied()
+    }
+}
+
+/// A piece of a file of `size` bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Part {
+    pub what: What,
+    pub size: u32,
+    pub at: u32,
+    pub data: Vec<u8>,
+}
+
+/// (It may be the zone's keys.)
+impl std::fmt::Debug for Part {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Part({:?} {} of {})", self.what, self.at, self.size)
+    }
+}
+
+impl Part {
+    /// The piece of `all` that begins at `at`.
+    pub fn of(what: What, all: &[u8], at: u32) -> Part {
+        let rest = all.get(at as usize..).unwrap_or_default();
+        Part {
+            what,
+            size: all.len() as u32,
+            at,
+            data: rest[..rest.len().min(PART)].to_vec(),
+        }
+    }
+
+    fn write(&self, w: W) -> W {
+        (w.u8(self.what as u8).u32(self.size).u32(self.at)).raw(&self.data)
+    }
+
+    fn read(r: &mut R) -> Option<Part> {
+        let (what, size, at) = (What::read(r)?, r.u32()?, r.u32()?);
+        let data = std::mem::take(&mut r.0).to_vec();
+        let fits = data.len() <= PART && at as usize + data.len() <= size as usize;
+        fits.then_some(Part {
+            what,
+            size,
+            at,
+            data,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
     /// The line-up as it should be. `order` counts these.
@@ -47,6 +118,21 @@ pub enum Order {
     Say(String),
     ShutDown,
     Listing(Wish),
+    // The rest is for a zone on a server.
+    /// Lines `key = value` of its settings, for its next start.
+    Settings(String),
+    Restart,
+    /// End the zone and hand all of it over.
+    GoHome,
+    /// A piece of what it has.
+    Fetch {
+        what: What,
+        at: u32,
+    },
+    /// A piece of a new beacon; with the last one the zone starts again.
+    Part(Part),
+    /// Everything arrived at home and is safe there.
+    Got,
 }
 
 /// One change of how the zone is listed: two at once don't undo each other.
@@ -123,6 +209,12 @@ pub enum Told {
     /// The directories, and how it stands with each.
     Listing(Vec<(String, State)>),
     Pilots(PilotsNow),
+    /// Of a zone on a server: the hashes of its beacon and its settings.
+    Files {
+        beacon: [u8; 32],
+        settings: [u8; 32],
+    },
+    Part(Part),
 }
 
 impl Order {
@@ -153,6 +245,12 @@ impl Order {
                 };
                 W::new(8).u8(kind).text(cut(text, MAX_ADDRESS))
             }
+            Order::Settings(t) => W::new(9).text(cut(t, MAX_SETTINGS)),
+            Order::Restart => W::new(10),
+            Order::GoHome => W::new(11),
+            Order::Fetch { what, at } => W::new(12).u8(*what as u8).u32(*at),
+            Order::Part(p) => p.write(W::new(13)),
+            Order::Got => W::new(14),
         }
         .0
     }
@@ -191,6 +289,15 @@ impl Order {
                     _ => return None,
                 })
             }
+            9 => Order::Settings(r.text(MAX_SETTINGS)?),
+            10 => Order::Restart,
+            11 => Order::GoHome,
+            12 => Order::Fetch {
+                what: What::read(&mut r)?,
+                at: r.u32()?,
+            },
+            13 => Order::Part(Part::read(&mut r)?),
+            14 => Order::Got,
             _ => return None,
         };
         r.0.is_empty().then_some(o)
@@ -204,7 +311,7 @@ impl Order {
             | Order::KeepBots { arena }
             | Order::StartingBots { arena }
             | Order::Owner { arena, .. } => Some(*arena),
-            Order::Say(_) | Order::ShutDown | Order::Listing(_) => None,
+            _ => None,
         }
     }
 }
@@ -246,6 +353,8 @@ impl Told {
                 .text(cut(&p.state, MAX_TEXT))
                 .u8(u8::from(p.changed))
                 .u8(u8::from(p.guests)),
+            Told::Files { beacon, settings } => W::new(7).raw(beacon).raw(settings),
+            Told::Part(p) => p.write(W::new(8)),
             Told::Listing(l) => W::new(5).list(l, |w, (d, s)| s.write(w.text(cut(d, MAX_ADDRESS)))),
         }
         .0
@@ -290,6 +399,11 @@ impl Told {
                 changed: r.flag()?,
                 guests: r.flag()?,
             }),
+            7 => Told::Files {
+                beacon: r.take()?,
+                settings: r.take()?,
+            },
+            8 => Told::Part(Part::read(&mut r)?),
             _ => return None,
         };
         r.0.is_empty().then_some(t)
@@ -302,6 +416,96 @@ pub fn log_messages(lines: &[String]) -> Vec<Vec<u8>> {
     (lines.chunks((MAX_MESSAGE - 16) / (MAX_TEXT + 2)))
         .map(|l| Told::Log(l.to_vec()).encode())
         .collect()
+}
+
+/// A file that comes in pieces.
+#[derive(Debug, Default)]
+pub struct Pieces {
+    got: Vec<u8>,
+    size: Option<u32>,
+    /// Up to here was asked for.
+    asked: u32,
+}
+
+impl Pieces {
+    /// What to ask for now.
+    pub fn asks(&mut self, what: What) -> Vec<Order> {
+        let have = self.got.len() as u32;
+        // (How long it is, the first piece tells.)
+        let size = self.size.unwrap_or(1);
+        let mut out = Vec::new();
+        while self.asked < size && self.asked < have + AHEAD * PART as u32 {
+            out.push(Order::Fetch {
+                what,
+                at: self.asked,
+            });
+            self.asked += PART as u32;
+        }
+        out
+    }
+
+    /// A piece arrived. `Some`: that was the last. `Err`: it isn't one of
+    /// this file.
+    pub fn take(&mut self, p: Part, most: u32) -> Result<Option<Vec<u8>>, String> {
+        let size = *self.size.get_or_insert(p.size);
+        let whole = p.data.len() == (size.saturating_sub(p.at) as usize).min(PART);
+        if p.size != size || size > most || p.at as usize != self.got.len() || !whole {
+            return Err("The server sent something this program can't use.".into());
+        }
+        self.got.extend(p.data);
+        Ok((self.got.len() == size as usize).then(|| std::mem::take(&mut self.got)))
+    }
+
+    /// How much is there, of how much.
+    pub fn so_far(&self) -> (u32, u32) {
+        (self.got.len() as u32, self.size.unwrap_or(0))
+    }
+}
+
+/// Largest beacon and settings that are taken from anybody.
+pub const MOST_BEACON: u32 = 200 << 20;
+const MOST_SETTINGS: u32 = 16 << 20;
+/// Bytes waiting to leave before more of a beacon is given to the network.
+const QUEUE: usize = 512 * 1024;
+
+/// A file of the zone the owner's program has or is fetching.
+#[derive(Default)]
+struct Copy {
+    /// As the zone has it now.
+    is: Option<[u8; 32]>,
+    have: Option<([u8; 32], Vec<u8>)>,
+    coming: Option<Pieces>,
+}
+
+impl Copy {
+    fn now(&self) -> Option<&[u8]> {
+        let (sha, data) = self.have.as_ref()?;
+        (Some(*sha) == self.is).then_some(data)
+    }
+
+    fn asks(&mut self, what: What) -> Vec<Order> {
+        if self.is.is_none() || self.now().is_some() {
+            return Vec::new();
+        }
+        self.coming.get_or_insert_default().asks(what)
+    }
+
+    fn take(&mut self, p: Part, most: u32) -> Result<(), String> {
+        let Some(c) = &mut self.coming else {
+            return Ok(());
+        };
+        // (It may have changed meanwhile: then once more from the start,
+        // after what is still on its way.)
+        match c.take(p, most) {
+            Ok(None) => {}
+            Ok(Some(data)) => {
+                self.coming = None;
+                self.have = Some((crate::cert::sha256(&data), data));
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
 }
 
 /// The owner's side: a zone somewhere, as it was last told.
@@ -320,6 +524,10 @@ pub struct Remote {
     /// The directories, and how it stands with each.
     pub listing: Vec<(String, State)>,
     pub pilots: PilotsNow,
+    beacon: Copy,
+    settings: Copy,
+    /// A new beacon on its way there, and how much of it left.
+    sending: Option<(Vec<u8>, usize)>,
     /// Arenas we weren't told of yet.
     unknown: std::collections::BTreeSet<u16>,
     /// Bot orders given in all.
@@ -351,6 +559,9 @@ impl Remote {
             refused: Vec::new(),
             listing: Vec::new(),
             pilots: PilotsNow::default(),
+            beacon: Copy::default(),
+            settings: Copy::default(),
+            sending: None,
             unknown: Default::default(),
             orders: 0,
         }
@@ -359,6 +570,57 @@ impl Remote {
     /// Whether we are at the controls: let in, and told how every arena is.
     pub fn ready(&self) -> bool {
         !self.arenas.is_empty() && self.unknown.is_empty()
+    }
+
+    /// The settings of a zone on a server, once they are here.
+    pub fn settings(&self) -> Option<&[u8]> {
+        self.settings.now()
+    }
+
+    /// And its beacon.
+    pub fn beacon(&self) -> Option<&[u8]> {
+        self.beacon.now()
+    }
+
+    /// We have that one already.
+    pub fn have_beacon(&mut self, data: Vec<u8>) {
+        self.beacon.have = Some((crate::cert::sha256(&data), data));
+    }
+
+    /// How much of the beacon arrived, of how much.
+    pub fn fetching(&self) -> Option<(u32, u32)> {
+        self.beacon.coming.as_ref().map(Pieces::so_far)
+    }
+
+    /// Another beacon for the zone, which then starts again with it.
+    pub fn send_beacon(&mut self, data: Vec<u8>) {
+        self.sending = Some((data, 0));
+    }
+
+    /// How much of it left, of how much.
+    pub fn sending(&self) -> Option<(u32, u32)> {
+        let (data, at) = self.sending.as_ref()?;
+        Some((*at as u32, data.len() as u32))
+    }
+
+    /// Files on their way, in either direction.
+    fn carry(&mut self) {
+        for o in self.settings.asks(What::Settings) {
+            self.link.send(true, o.encode());
+        }
+        // (The settings first: they are short.)
+        if self.settings.now().is_some() {
+            for o in self.beacon.asks(What::Beacon) {
+                self.link.send(true, o.encode());
+            }
+        }
+        if let Some((data, at)) = &mut self.sending {
+            while *at < data.len() && self.link.queued() < QUEUE {
+                let p = Part::of(What::Beacon, data, *at as u32);
+                *at += p.data.len();
+                self.link.send(true, Order::Part(p).encode());
+            }
+        }
     }
 
     /// Hear what arrived. `Err`: the connection is over, and why.
@@ -412,12 +674,28 @@ impl Remote {
                     }
                 }
                 Some(Told::Log(l)) => self.log.extend(l),
-                Some(Told::No(why)) => self.refused.push(why),
+                Some(Told::No(why)) => {
+                    // (That may have been about the new beacon.)
+                    if self.sending().is_some_and(|(at, size)| at == size) {
+                        self.sending = None;
+                    }
+                    self.refused.push(why);
+                }
+                Some(Told::Files { beacon, settings }) => {
+                    self.beacon.is = Some(beacon);
+                    self.settings.is = Some(settings);
+                }
+                Some(Told::Part(p)) => match p.what {
+                    What::Beacon => self.beacon.take(p, MOST_BEACON)?,
+                    What::Settings => self.settings.take(p, MOST_SETTINGS)?,
+                    What::Everything => {}
+                },
                 Some(Told::Listing(l)) => self.listing = l,
                 Some(Told::Pilots(p)) => self.pilots = p,
                 None => return Err("The zone answered something this program can't read.".into()),
             }
         }
+        self.carry();
         Ok(())
     }
 
@@ -492,11 +770,23 @@ mod tests {
             Order::Listing(Wish::Guests(false)),
             Order::Listing(Wish::Guests(true)),
             Order::Listing(Wish::OtherPilots),
+            Order::Settings("name = Night".into()),
+            Order::Restart,
+            Order::GoHome,
+            Order::Fetch {
+                what: What::Everything,
+                at: 70_000,
+            },
+            Order::Got,
         ]
     }
 
     fn told() -> Vec<Told> {
         vec![
+            Told::Files {
+                beacon: [3; 32],
+                settings: [4; 32],
+            },
             Told::Pilots(PilotsNow {
                 knows: true,
                 pilots: 70_000,
@@ -549,14 +839,46 @@ mod tests {
             assert_eq!(Told::decode(&b), Some(t));
             assert!((0..b.len()).all(|n| Told::decode(&b[..n]).is_none()));
         }
+        // (A piece ends where the message does.)
+        let p = Part::of(What::Beacon, &[7; 100], 40);
+        assert_eq!(p.data.len(), 60);
+        let (o, t) = (Order::Part(p.clone()), Told::Part(p));
+        assert_eq!(Order::decode(&o.encode()), Some(o));
+        assert_eq!(Told::decode(&t.encode()), Some(t));
         let mut rng = Rng(5);
         for _ in 0..50_000 {
             let mut b: Vec<u8> = (0..rng.below(80)).map(|_| rng.below(256) as u8).collect();
             if let Some(k) = b.first_mut() {
-                *k = rng.below(9) as u8;
+                *k = rng.below(16) as u8;
             }
             let _ = (Order::decode(&b), Told::decode(&b));
         }
+    }
+
+    #[test]
+    fn a_file_comes_in_pieces() {
+        for n in [0, 1, PART, PART + 1, 40 * PART + 7] {
+            let all: Vec<u8> = (0..n).map(|i| (i / 251) as u8).collect();
+            let mut p = Pieces::default();
+            let mut done = None;
+            while done.is_none() {
+                let asks = p.asks(What::Beacon);
+                assert!(!asks.is_empty() && asks.len() <= AHEAD as usize, "{n}");
+                for o in asks {
+                    let Order::Fetch { what, at } = o else {
+                        panic!()
+                    };
+                    let r = p.take(Part::of(what, &all, at), 1 << 30).unwrap();
+                    done = done.or(r);
+                }
+            }
+            assert_eq!(done, Some(all));
+        }
+        // Too big, another file's, or with a hole.
+        let big = Part::of(What::Beacon, &[1; 50], 0);
+        assert!(Pieces::default().take(big, 49).is_err());
+        let hole = Part::of(What::Beacon, &[1; 50], 9);
+        assert!(Pieces::default().take(hole, 99).is_err());
     }
 
     #[test]

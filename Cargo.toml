@@ -13,6 +13,7 @@ members = [
     "crates/zonehost",
     "crates/directory",
     "crates/directoryhost",
+    "crates/headless",
 ]
 
 [workspace.package]

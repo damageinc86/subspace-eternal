@@ -15,7 +15,7 @@ use net::cert::{Fingerprint, Identity};
 use net::player::{Id, Key};
 use server::listing::{directory_address, players_address, Listed};
 use server::pilots::Roll;
-use server::{About, Beacon, Book, Owners, Public};
+use server::{About, Beacon, Book, End, Grounds, Owners, Public};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -102,6 +102,25 @@ impl Settings {
             self.kept.len() - 1
         });
         &mut self.kept[i]
+    }
+
+    /// One of those the owner types, for the next start.
+    pub fn set(&mut self, key: &str, v: &str) -> Result<(), &'static str> {
+        match key {
+            "name" if plain(v, MOST_NAME).is_empty() => return Err("A zone needs a name."),
+            "name" => self.name = plain(v, MOST_NAME),
+            "description" => self.description = plain(v, MOST_DESCRIPTION),
+            "port" => match v.parse().ok().filter(|p| *p >= 1024) {
+                Some(p) => self.port = p,
+                None => return Err("A port is a number from 1024 to 65535. Usually 7650."),
+            },
+            "players" => match v.parse().ok().filter(|n| (1..=128).contains(n)) {
+                Some(n) => self.most = n,
+                None => return Err("From 1 to 128 players."),
+            },
+            _ => {}
+        }
+        Ok(())
     }
 
     pub fn text(&self) -> String {
@@ -277,11 +296,74 @@ pub fn lock(dir: &Path) -> Result<std::fs::File, String> {
     }
 }
 
+/// The folder of a zone that is to run somewhere else first: its identity,
+/// settings and beacon.
+pub fn prepare(dir: &Path, bytes: &[u8], settings: &Settings) -> Result<(), String> {
+    let _lock = lock(dir)?;
+    Identity::load_or_make(dir)?;
+    if !dir.join("server.key").is_file() {
+        return Err("The zone's folder can't be written to.".into());
+    }
+    settings.save(dir)?;
+    write_whole(&dir.join("zone").with_extension(ENDING), bytes)
+}
+
 /// Save the settings of a zone that isn't running (in another window of
 /// Zone Host, say).
 pub fn save(dir: &Path, s: &Settings) -> Result<(), String> {
     let _lock = lock(dir)?;
     s.save(dir)
+}
+
+/// What an owner far away can do to the zone's folder on its server.
+struct Yard {
+    dir: PathBuf,
+    beacon: Arc<Vec<u8>>,
+    number: String,
+    settings: Arc<Mutex<Settings>>,
+}
+
+impl Grounds for Yard {
+    fn beacon(&self) -> Arc<Vec<u8>> {
+        self.beacon.clone()
+    }
+
+    fn settings(&self) -> Vec<u8> {
+        let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        s.text().into_bytes()
+    }
+
+    fn change(&mut self, lines: &str) -> Result<(), String> {
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut new = s.clone();
+        for (k, v) in lines.lines().filter_map(|l| l.split_once('=')) {
+            new.set(k.trim(), v.trim())?;
+        }
+        new.save(&self.dir)?;
+        *s = new;
+        Ok(())
+    }
+
+    fn take_beacon(&mut self, data: Vec<u8>) -> Result<(), String> {
+        let b = crate::beacon::read(&data)?;
+        if b.number != self.number {
+            return Err(OTHER_ZONE.into());
+        }
+        // (If it doesn't start with the new one: see `beacon_before`.)
+        write_whole(&self.dir.join(BEFORE), &self.beacon)?;
+        write_whole(&self.dir.join("zone").with_extension(ENDING), &data)
+    }
+}
+
+pub const OTHER_ZONE: &str =
+    "That is another zone's beacon. A zone takes only newer beacons of its \
+                              own, exported from the same arena or crate.";
+/// The beacon it ran before the newest one, until that has started once.
+const BEFORE: &str = "zone.before";
+
+/// The newest beacon doesn't start: back to the one before, if there is one.
+pub fn beacon_before(dir: &Path) -> bool {
+    std::fs::rename(dir.join(BEFORE), dir.join("zone").with_extension(ENDING)).is_ok()
 }
 
 /// Run the zone. `bytes`: the beacon file as it is, to keep.
@@ -291,6 +373,31 @@ pub fn start(
     bytes: &[u8],
     settings: &Settings,
     control: Id,
+) -> Result<Hosted, String> {
+    run(dir, beacon, bytes, settings, control, false)
+}
+
+/// The same on a server: its owner far away may also change its settings,
+/// start it again, give it another beacon and bring it home.
+pub fn start_on_server(
+    dir: &Path,
+    beacon: &BeaconFile,
+    bytes: &[u8],
+    settings: &Settings,
+    control: Id,
+) -> Result<Hosted, String> {
+    let h = run(dir, beacon, bytes, settings, control, true)?;
+    let _ = std::fs::remove_file(dir.join(BEFORE));
+    Ok(h)
+}
+
+fn run(
+    dir: &Path,
+    beacon: &BeaconFile,
+    bytes: &[u8],
+    settings: &Settings,
+    control: Id,
+    on_server: bool,
 ) -> Result<Hosted, String> {
     let lock = lock(dir)?;
     let zone = Arc::new(beacon.zone()?);
@@ -302,6 +409,14 @@ pub fn start(
     settings.save(dir)?;
     write_whole(&dir.join("zone").with_extension(ENDING), bytes)?;
     let shared = Arc::new(Mutex::new(settings.clone()));
+    let grounds = on_server.then(|| -> Box<dyn Grounds> {
+        Box::new(Yard {
+            dir: dir.to_owned(),
+            beacon: Arc::new(bytes.to_vec()),
+            number: beacon.number.clone(),
+            settings: shared.clone(),
+        })
+    });
     let change = {
         let (shared, dir) = (shared.clone(), dir.to_owned());
         move |f: &mut dyn FnMut(&mut Settings)| {
@@ -380,6 +495,7 @@ pub fn start(
                 change(&mut |s| (s.directories, s.address) = (d.to_vec(), a.to_owned()))
             }),
         },
+        grounds,
     };
     let running = Beacon::start_public(
         about,
@@ -424,6 +540,11 @@ impl Hosted {
 
     pub fn stopping(&self) -> bool {
         self.beacon.stopping()
+    }
+
+    /// Why it ended.
+    pub fn why(&self) -> End {
+        self.beacon.why()
     }
 
     /// Its settings now, with what was kept while it ran.

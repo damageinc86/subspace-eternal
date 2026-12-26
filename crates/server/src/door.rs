@@ -237,8 +237,8 @@ impl Door {
                 v.link.send(true, l.answer(&t).to_vec());
                 continue;
             }
-            if matches!(ToServer::hello_protocol(&m), Some(p) if p != PROTOCOL) {
-                let why = different(&self.about.version);
+            if let Some(his) = ToServer::hello_protocol(&m).filter(|p| *p != PROTOCOL) {
+                let why = different(&self.about.version, his);
                 self.refuse(v, &why);
                 return false;
             }
@@ -312,11 +312,15 @@ impl Door {
     }
 }
 
-/// What a game of another version is told.
-pub fn different(version: &str) -> String {
+/// What a program of another version is told; `his`: the messages it speaks.
+pub fn different(version: &str, his: u16) -> String {
+    let who = if his < PROTOCOL {
+        "your program is older. Get the newest one"
+    } else {
+        "your program is newer. The zone's owner has to update the zone"
+    };
     format!(
-        "This zone runs version {version} of the game, yours is different. Both need the same \
-         version."
+        "This zone runs version {version} (network {PROTOCOL}) and {who} (yours: network {his})."
     )
 }
 

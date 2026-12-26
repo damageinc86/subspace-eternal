@@ -49,7 +49,9 @@ impl Identity {
         }
         let id = Identity::make()?;
         let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(&key, &id.key).and_then(|()| std::fs::write(&cert, &id.cert));
+        if crate::files::write_private(&key, &id.key).is_ok() {
+            let _ = std::fs::write(&cert, &id.cert);
+        }
         Ok(id)
     }
 

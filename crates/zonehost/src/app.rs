@@ -20,6 +20,10 @@ use zones::hosted::{self, Hosted, Kept, Settings};
 use zones::lan::orders;
 use zones::rights::{Rule, Who};
 
+mod far;
+pub use far::Place;
+use zones::away::{Away, System};
+
 /// Lines of the zone's log kept to look at.
 const LOG: usize = 2000;
 
@@ -47,6 +51,8 @@ pub enum Field {
     Address,
     /// One more pilot who may change the bots.
     Pilot,
+    /// Where the zone's server is.
+    Server,
 }
 
 /// A thing that can be pressed.
@@ -86,6 +92,15 @@ pub enum Hit {
     Unchoose(usize),
     Most(i8),
     SaveIntoBeacon,
+    /// A folder for a server; which kind of server.
+    ServerVersion,
+    For(System),
+    Connect,
+    Disconnect,
+    NewerBeacon,
+    Restart,
+    GoHome,
+    StopComing,
     /// Of a question.
     Yes,
     No,
@@ -104,6 +119,13 @@ pub enum Ask {
     Quit,
     OtherPilots,
     SaveIntoBeacon(PathBuf),
+    /// Which kind of server?
+    System,
+    /// It lives on a server: start it here?
+    TwoPlaces,
+    Restart,
+    GoHome,
+    SendBeacon(PathBuf),
 }
 
 impl Ask {
@@ -122,12 +144,22 @@ impl Ask {
             Ask::Quit => "Quit Zone Host?",
             Ask::OtherPilots => "Use the new pilot database?",
             Ask::SaveIntoBeacon(_) => "Save into beacon file",
+            Ask::System => "Create headless server version",
+            Ask::TwoPlaces => "Run it on this computer?",
+            Ask::Restart => "Start the zone again?",
+            Ask::GoHome => "Bring this zone home?",
+            Ask::SendBeacon(_) => "Load a newer beacon",
         }
     }
 
     pub fn answers(&self) -> &'static [(&'static str, Hit)] {
         match self {
             Ask::Note { .. } => &[("[OK]", Hit::No)],
+            Ask::System => &[
+                ("[Linux]", Hit::For(System::Linux)),
+                ("[Windows]", Hit::For(System::Windows)),
+                ("[Cancel]", Hit::No),
+            ],
             Ask::Firewall => &[("[OK]", Hit::Yes), ("[Cancel]", Hit::No)],
             _ => &[("[Yes]", Hit::Yes), ("[No]", Hit::No)],
         }
@@ -141,6 +173,8 @@ struct Loaded {
     bytes: Vec<u8>,
     dir: PathBuf,
     settings: Settings,
+    /// It lives on a server.
+    away: Option<Away>,
 }
 
 /// A beacon file somewhere on this computer.
@@ -161,11 +195,20 @@ pub struct App {
     places: Vec<(PathBuf, String)>,
     pub found: Vec<Found>,
     pub before: Vec<(PathBuf, String)>,
+    /// Which of those live on a server.
+    on_servers: Vec<bool>,
     looked: Option<Instant>,
     pub page: Page,
     loaded: Option<Loaded>,
     zone: Option<Hosted>,
     remote: Option<Remote>,
+    pub place: Place,
+    there: Option<far::There>,
+    homecoming: Option<zones::home::Homecoming>,
+    /// A newer beacon for the zone on the server is chosen on the page Start.
+    choosing: bool,
+    /// The server's settings as they came last.
+    told: Vec<u8>,
     /// When to try again to reach the zone's controls.
     again: Option<Instant>,
     /// Asked to be the starting bots of this arena; not yet known whether
@@ -188,11 +231,17 @@ impl App {
             places,
             found: Vec::new(),
             before: Vec::new(),
+            on_servers: Vec::new(),
             looked: None,
             page: Page::Start,
             loaded: None,
             zone: None,
             remote: None,
+            place: Place::default(),
+            there: None,
+            homecoming: None,
+            choosing: false,
+            told: Vec::new(),
             again: None,
             keeping: None,
             arena: 0,
@@ -230,6 +279,8 @@ impl App {
         all.sort_by(|a, b| (&a.0, &a.1.path).cmp(&(&b.0, &b.1.path)));
         self.found = all.into_iter().map(|a| a.1).collect();
         self.before = hosted::before(&self.data);
+        let away = |b: &(PathBuf, String)| b.0.parent().and_then(Away::open).is_some();
+        self.on_servers = self.before.iter().map(away).collect();
         self.looked = Some(Instant::now());
     }
 
@@ -239,6 +290,10 @@ impl App {
     }
 
     pub fn inside(&self) -> usize {
+        if self.there.is_some() {
+            let all = self.remote.iter().flat_map(|r| &r.arenas);
+            return all.map(|a| a.1.people.len()).sum();
+        }
         self.zone.as_ref().map_or(0, |z| z.players())
     }
 
@@ -253,6 +308,16 @@ impl App {
     }
 
     pub fn load(&mut self, path: &Path) {
+        if self.choosing || self.connected() && self.there.is_some() {
+            return self.choose_beacon(path);
+        }
+        if self.there.is_some() || self.homecoming.is_some() {
+            self.ask = Some(Ask::note(
+                "Load beacon",
+                "Disconnect from the server first.",
+            ));
+            return;
+        }
         if self.zone.is_some() {
             self.ask = Some(Ask::note(
                 "Load beacon",
@@ -271,7 +336,9 @@ impl App {
                     b.arenas.len()
                 ));
                 let (dir, settings) = hosted::open(&self.data, &b);
+                self.told.clear();
                 self.loaded = Some(Loaded {
+                    away: Away::open(&dir),
                     path: path.to_owned(),
                     beacon: b,
                     bytes,
@@ -296,6 +363,7 @@ impl App {
             self.look();
         }
         self.watch();
+        self.watch_there();
         if let Some(p) = i.dropped {
             self.load(&p);
         }
@@ -306,7 +374,7 @@ impl App {
             // (Enter must not shut down a zone by accident.)
             let note = matches!(self.ask, Some(Ask::Note { .. }));
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No)) => self.press(h),
+                Some(h @ (Hit::Yes | Hit::No | Hit::For(_))) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && self.ask == Some(Ask::Firewall) => self.press(Hit::Yes),
                 _ => {}
@@ -322,8 +390,11 @@ impl App {
             }
         } else if i.esc {
             match self.page {
+                Page::Start if self.choosing => self.press(Hit::Go(Page::Zone)),
                 Page::Start => {}
-                Page::Zone if self.zone.is_none() => self.press(Hit::Go(Page::Start)),
+                Page::Zone if !self.on() && self.homecoming.is_none() => {
+                    self.press(Hit::Go(Page::Start));
+                }
                 _ => self.press(Hit::Go(Page::Zone)),
             }
         }
@@ -339,6 +410,13 @@ impl App {
     }
 
     fn quit(&mut self) {
+        if self.homecoming.as_ref().is_some_and(|h| !h.may_stop()) {
+            return self.tell("One moment: the zone is just arriving.");
+        }
+        // (A zone on a server runs on by itself.)
+        if self.there.is_some() {
+            self.disconnect();
+        }
         if self.zone.is_some() {
             self.ask = Some(Ask::Quit);
         } else {
@@ -353,7 +431,32 @@ impl App {
         if self.again.is_some_and(|t| Instant::now() >= t) {
             self.take_controls();
         }
-        let lost = match &mut self.remote {
+        let lost = self.hear();
+        let Some(z) = &self.zone else { return };
+        if z.running() && !z.stopping() {
+            if let Some(why) = lost {
+                // It runs, only our line to it is gone: a new one soon.
+                event(format_args!("ERROR lost the zone's controls: {why}"));
+                self.no_controls();
+            }
+            return;
+        }
+        let by_itself = !z.stopping();
+        self.put_down();
+        if by_itself {
+            event("ERROR the zone stopped by itself");
+            self.ask = Some(Ask::note(
+                "The zone stopped",
+                "A part of the zone failed, so it was shut down. Its records are safe. You can \
+                 start it again. Please keep the newest file in the \"logs\" folder: it says \
+                 what happened.",
+            ));
+        }
+    }
+
+    /// Hear the zone's controls. `Some`: they are lost, and why.
+    fn hear(&mut self) -> Option<String> {
+        match &mut self.remote {
             Some(r) => {
                 let lost = r.poll().err();
                 self.log.extend(r.log.drain(..));
@@ -375,26 +478,6 @@ impl App {
                 lost
             }
             None => None,
-        };
-        let Some(z) = &self.zone else { return };
-        if z.running() && !z.stopping() {
-            if let Some(why) = lost {
-                // It runs, only our line to it is gone: a new one soon.
-                event(format_args!("ERROR lost the zone's controls: {why}"));
-                self.no_controls();
-            }
-            return;
-        }
-        let by_itself = !z.stopping();
-        self.put_down();
-        if by_itself {
-            event("ERROR the zone stopped by itself");
-            self.ask = Some(Ask::note(
-                "The zone stopped",
-                "A part of the zone failed, so it was shut down. Its records are safe. You can \
-                 start it again. Please keep the newest file in the \"logs\" folder: it says \
-                 what happened.",
-            ));
         }
     }
 
@@ -450,7 +533,7 @@ impl App {
     /// The settings as they are kept now: another window of Zone Host may
     /// have run this zone meanwhile.
     fn refresh(&mut self) {
-        if self.zone.is_none() {
+        if !self.on() {
             if let Some(l) = &mut self.loaded {
                 l.settings = hosted::open(&self.data, &l.beacon).1;
             }
@@ -524,28 +607,31 @@ impl App {
             }
             return;
         }
-        self.refresh();
-        let Some(l) = &mut self.loaded else { return };
-        let mut no = None;
-        match field {
-            Field::Name if t.is_empty() => no = Some("A zone needs a name."),
-            Field::Name => l.settings.name = hosted::plain(&t, hosted::MOST_NAME),
-            Field::Description => {
-                l.settings.description = hosted::plain(&t, hosted::MOST_DESCRIPTION);
-            }
-            Field::Port => match t.parse().ok().filter(|p| *p >= 1024) {
-                Some(p) => l.settings.port = p,
-                None => no = Some("A port is a number from 1024 to 65535. Usually 7650."),
-            },
-            Field::Most => match t.parse().ok().filter(|n| (1..=128).contains(n)) {
-                Some(n) => l.settings.most = n,
-                None => no = Some("From 1 to 128 players."),
-            },
-            Field::Path | Field::Say | Field::Directory | Field::Address | Field::Pilot => {}
+        if field == Field::Server {
+            return self.server_address(&t);
         }
-        match no {
-            Some(no) => self.tell(no),
-            None => self.save(),
+        self.refresh();
+        let there = self.there.is_some();
+        let Some(l) = &mut self.loaded else { return };
+        let key = match field {
+            Field::Name => "name",
+            Field::Description => "description",
+            Field::Port => "port",
+            Field::Most => "players",
+            _ => return,
+        };
+        let line = format!("{key} = {}", hosted::plain(&t, 400));
+        match l.settings.clone().set(key, &t) {
+            Err(no) => self.tell(no),
+            Ok(()) if there => {
+                if let Some(r) = self.controls() {
+                    r.order(&Order::Settings(line));
+                }
+            }
+            Ok(()) => {
+                let _ = l.settings.set(key, &t);
+                self.save();
+            }
         }
     }
 
@@ -577,7 +663,7 @@ impl App {
                 "A zone is in {MOST_DIRECTORIES} directories at most."
             ));
         }
-        if self.zone.is_some() {
+        if self.on() {
             if let Some(r) = self.controls() {
                 r.order(&Order::Listing(w));
             }
@@ -619,7 +705,7 @@ impl App {
 
     /// The line-up of the arena shown: as it is now, or as it will start.
     pub fn lineup(&self) -> Lineup {
-        if self.zone.is_some() {
+        if self.on() {
             let now = self.remote.as_ref().and_then(|r| r.arenas.get(self.arena));
             return now
                 .and_then(|a| orders::lineup(&a.1.bots, Some))
@@ -635,7 +721,7 @@ impl App {
     }
 
     pub fn rule(&self) -> Rule {
-        if self.zone.is_some() {
+        if self.on() {
             let now = self.remote.as_ref().and_then(|r| r.arenas.get(self.arena));
             return now.map_or(Rule::default(), |a| Rule::parse(&a.1.rule));
         }
@@ -664,7 +750,7 @@ impl App {
     }
 
     fn change_bots(&mut self, f: impl FnOnce(&mut Lineup)) {
-        if self.zone.is_some() && self.controls().is_none() {
+        if self.on() && self.controls().is_none() {
             return;
         }
         self.refresh();
@@ -673,7 +759,7 @@ impl App {
         if l.bots.len() > orders::MOST_BOTS {
             return self.tell(format!("At most {} bots in an arena.", orders::MOST_BOTS));
         }
-        if self.zone.is_some() {
+        if self.on() {
             let arena = self.arena as u16;
             if let Some(r) = self.controls() {
                 r.order_bots(arena, orders::message(&l, Some));
@@ -688,13 +774,13 @@ impl App {
     }
 
     fn change_rule(&mut self, f: impl FnOnce(&mut Rule)) {
-        if self.zone.is_some() && self.controls().is_none() {
+        if self.on() && self.controls().is_none() {
             return;
         }
         self.refresh();
         let mut r = self.rule();
         f(&mut r);
-        if self.zone.is_some() {
+        if self.on() {
             let arena = self.arena as u16;
             if let Some(c) = self.controls() {
                 let rule = r.text();
@@ -767,6 +853,10 @@ impl App {
             (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
             (Field::Say, _) => T::new("", 200),
             (Field::Pilot, _) => T::new("", 24),
+            (Field::Server, _) => {
+                let a = self.loaded.as_ref().and_then(|l| l.away.as_ref());
+                T::new(a.map_or("", |a| &a.address), net::directory::MAX_ADDRESS)
+            }
             (Field::Directory, _) => T::new("", net::directory::MAX_ADDRESS),
             (Field::Address, _) => T::new(&self.listing().1, net::directory::MAX_ADDRESS),
             _ => T::new("", 400),
@@ -778,7 +868,10 @@ impl App {
             Hit::Go(p) => {
                 self.page = p;
                 self.looked = None;
-                if p == Page::Start && self.zone.is_none() {
+                if p != Page::Start {
+                    self.choosing = false;
+                }
+                if p == Page::Start && !self.on() {
                     self.loaded = None;
                 }
             }
@@ -793,6 +886,7 @@ impl App {
                 }
             }
             Hit::Type(f) => self.typing = Some((f, self.field(f))),
+            Hit::Start if self.is_away() => self.ask = Some(Ask::TwoPlaces),
             Hit::Start if self.firewall_told() => self.start(),
             Hit::Start => self.ask = Some(Ask::Firewall),
             Hit::Stop => self.ask = Some(Ask::Stop),
@@ -900,7 +994,7 @@ impl App {
             }
             Hit::StartingBots => {
                 let arena = self.arena as u16;
-                if self.zone.is_some() {
+                if self.on() {
                     if let Some(r) = self.controls() {
                         r.order(&Order::StartingBots { arena });
                     }
@@ -952,7 +1046,44 @@ impl App {
                     self.ask = Some(Ask::SaveIntoBeacon(p));
                 }
             }
+            Hit::ServerVersion => self.ask = Some(Ask::System),
+            Hit::For(sys) => {
+                self.ask = None;
+                self.make_server(sys);
+            }
+            Hit::Connect => self.connect(),
+            Hit::Disconnect => self.disconnect(),
+            Hit::NewerBeacon => {
+                self.choosing = true;
+                self.page = Page::Start;
+                self.looked = None;
+            }
+            Hit::Restart => self.ask = Some(Ask::Restart),
+            Hit::GoHome => self.ask = Some(Ask::GoHome),
+            Hit::StopComing => self.stop_coming(),
             Hit::Yes => match self.ask.take() {
+                Some(Ask::TwoPlaces) => {
+                    if let Some(l) = &mut self.loaded {
+                        match Away::clear(&l.dir) {
+                            Ok(()) => l.away = None,
+                            Err(e) => return self.tell(e),
+                        }
+                    }
+                    self.press(Hit::Start);
+                }
+                Some(Ask::Restart) => {
+                    if let Some(r) = self.controls() {
+                        r.order(&Order::Restart);
+                    }
+                }
+                Some(Ask::GoHome) => self.go_home(),
+                Some(Ask::SendBeacon(p)) => self.send_beacon(&p),
+                Some(Ask::System) => {}
+                Some(Ask::Stop) if self.there.is_some() => {
+                    if let Some(r) = self.controls() {
+                        r.order(&Order::ShutDown);
+                    }
+                }
                 Some(Ask::Firewall) => {
                     let at = self.data.join("zone-host.txt");
                     let _ = hosted::write_whole(&at, here().as_bytes());
@@ -993,6 +1124,52 @@ impl App {
                                  not, somebody may be trying to give your pilots' names away. With the \
                                  new one, pilots of the old one count as unknown here. Use it?"
                 .into(),
+            Ask::System => {
+                let on = if self.zone.is_some() {
+                    format!(
+                        "\n\nThe zone runs on this computer now ({} inside). It is shut down for \
+                         that: a zone runs in one place at a time, or its records would split.",
+                        people(self.inside())
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "This makes a folder with everything a server needs to run this zone without a \
+                     window: the beacon, your settings, the records so far, and a page with plain \
+                     steps. You copy it to the server, and control the zone from here.\n\nWhich \
+                     system does the server have? Rented ones mostly have Linux. For another PC of \
+                     yours, take Windows.{on}"
+                )
+            }
+            Ask::TwoPlaces => "This zone lives on your server. If it runs there and here, its records \
+                               split, and both parts can't be put together again.\n\nTo move it here \
+                               with its records, connect to the server and press [Bring this zone \
+                               home...] instead.\n\nRun it here anyway, with the records as they \
+                               were when it went to the server?"
+                .into(),
+            Ask::Restart => format!(
+                "Everybody has to come in again ({} inside). It takes a few seconds.",
+                people(self.inside())
+            ),
+            Ask::GoHome => format!(
+                "The zone on the server is shut down ({} inside), and everything it has comes to \
+                 this computer. The server doesn't run it any more after that. If something goes \
+                 wrong on the way, it stays where it is.",
+                people(self.inside())
+            ),
+            Ask::SendBeacon(p) => format!(
+                "The zone on the server starts again with this beacon. Everybody has to come in \
+                 again ({} inside). Records and settings stay.\n\n{}",
+                people(self.inside()),
+                p.display()
+            ),
+            Ask::Stop if self.there.is_some() => format!(
+                "Do you really want to shut down the zone on the server? {} inside.\n\nFrom here you \
+                 can't start it again: it stays off until the server computer restarts or you run \
+                 its start file there. To only start it anew, use [Start it again].",
+                people(self.inside())
+            ),
             Ask::Stop => format!(
                 "Do you really want to shut down this zone? {} inside.",
                 people(self.inside())
@@ -1015,8 +1192,12 @@ impl App {
         if self.loaded.is_none() {
             return vec![("Load beacon", Page::Start)];
         }
+        // (Nothing of it can be changed from here now.)
+        if self.is_away() || self.homecoming.is_some() {
+            return vec![("Zone", Page::Zone)];
+        }
         let mut all = vec![("Zone", Page::Zone), ("Bots", Page::Bots)];
-        if self.zone.is_some() {
+        if self.on() {
             all.extend([("Players", Page::Players), ("Log", Page::Log)]);
         }
         all
@@ -1024,13 +1205,35 @@ impl App {
 
     pub fn lines(&self) -> Vec<Line> {
         let busy = matches!(self.page, Page::Players | Page::Bots);
-        if busy && self.zone.is_some() && !self.connected() {
+        if let Some(l) = self.far_lines() {
+            return l;
+        }
+        if busy && self.on() && !self.connected() {
             return vec![Line::from(text("Connecting to the zone..."))];
         }
         match self.page {
             Page::Start => self.start_page(),
+            Page::Zone if self.is_away() => {
+                let mut out = Vec::new();
+                if let Some(l) = &self.loaded {
+                    let port = l.settings.port;
+                    out.extend([
+                        Line::from(grey(format!("{:<14}", "Zone name:")))
+                            .and(text(l.settings.name.clone()))
+                            .end(button("[Load another...]", Hit::Go(Page::Start))),
+                        Line::from(grey(format!("{:<14}", "Arenas:")))
+                            .and(text(self.arenas().join(", "))),
+                        Line::from(grey(format!("{:<14}", "Port:"))).and(text(port.to_string())),
+                        Line::default(),
+                    ]);
+                    if let Some(a) = &l.away {
+                        self.away_lines(a, &mut out);
+                    }
+                }
+                out
+            }
             Page::Zone => self.zone_page(),
-            Page::Players if self.zone.is_some() => self.players_page(),
+            Page::Players if self.on() => self.players_page(),
             Page::Bots => self.bots_page(),
             Page::Log | Page::Players => (self.log.iter())
                 .map(|l| Line::from(grey(l.clone())))
@@ -1059,6 +1262,14 @@ impl App {
             Line::default(),
             head("Beacon files on this computer"),
         ];
+        if self.choosing {
+            out = vec![
+                Line::from(text("Which one is to run on the server from now on?")),
+                Line::from(button("[Cancel]", Hit::Go(Page::Zone))),
+                Line::default(),
+                head("Beacon files on this computer"),
+            ];
+        }
         for (i, f) in self.found.iter().enumerate() {
             let name = f.path.file_stem().unwrap_or_default().to_string_lossy();
             let line = Line::from(button(name.into_owned(), Hit::File(i)));
@@ -1076,9 +1287,19 @@ impl App {
             line.and(button("[Type its path...]", Hit::Type(Field::Path)))
                 .and(grey(" or drop the file on this window"))
         });
-        if !self.before.is_empty() {
-            out.extend([Line::default(), head("Zones you hosted before")]);
-            for (i, (_, name)) in self.before.iter().enumerate() {
+        let kinds = [
+            (true, "Zones on your server: choose one to connect to it"),
+            (false, "Zones you hosted before"),
+        ];
+        for (there, title) in kinds {
+            let mut all = (self.before.iter().zip(&self.on_servers).enumerate())
+                .filter(|(_, (_, on))| **on == there)
+                .peekable();
+            if self.choosing || all.peek().is_none() {
+                continue;
+            }
+            out.extend([Line::default(), head(title)]);
+            for (i, ((_, name), _)) in all {
                 out.push(Line::from(button(name.clone(), Hit::Before(i))));
             }
         }
@@ -1128,13 +1349,13 @@ impl App {
         let Some(l) = &self.loaded else {
             return Vec::new();
         };
-        let (s, on) = (&l.settings, self.zone.is_some());
+        let (s, on) = (&l.settings, self.on());
         let row = |label: &str, f: Field, now: String, after: &str| {
             let empty = now.is_empty();
             let shown = if empty { "(none)".to_owned() } else { now };
             let line = Line::from(grey(format!("{label:<14}"))).and(self.value(f, shown));
             let line = line.and(grey(format!("  {after}")));
-            if on {
+            if on && self.there.is_none() {
                 line
             } else {
                 line.end(button("[Change]", Hit::Type(f)))
@@ -1169,6 +1390,11 @@ impl App {
         ];
         // (Made and unmade while it runs.)
         let owners = self.zone.as_ref().map(|z| z.settings().owners.len());
+        if self.there.is_some() {
+            out.push(Line::from(grey(
+                "              Changes of these four count from the next start of the zone.",
+            )));
+        }
         let owners = match owners.unwrap_or(s.owners.len()) {
             0 => "nobody yet: join your zone, then Players, [Make owner]".to_owned(),
             n => people(n),
@@ -1183,9 +1409,22 @@ impl App {
                 "[Start hosting on this computer]",
                 Hit::Start,
             )));
+            out.push(Line::from(button(
+                "[Create headless server version...]",
+                Hit::ServerVersion,
+            )));
+            return out;
+        }
+        if let Some(t) = &self.there {
+            self.there_lines(t, &mut out);
+            self.busy_line(&mut out);
             return out;
         }
         out.push(Line::from(button("[Shut down this zone]", Hit::Stop)));
+        out.push(Line::from(button(
+            "[Create headless server version...]",
+            Hit::ServerVersion,
+        )));
         out.push(Line::default());
         let n = self.inside();
         out.push(Line::from(grey(format!("{:<14}", "Status:"))).and(Piece {
@@ -1207,6 +1446,12 @@ impl App {
                 .and(text(format!("your internet address:{port}")))
                 .end(button("[How?]", Hit::Router)),
         ]);
+        self.busy_line(&mut out);
+        out
+    }
+
+    /// How much of its time the zone needs.
+    fn busy_line(&self, out: &mut Vec<Line>) {
         let slow = (self.remote.iter().flat_map(|r| &r.arenas))
             .map(|a| a.1.tick_us)
             .max();
@@ -1218,7 +1463,6 @@ impl App {
                     .and(text(format!("{part:.1} % of the time it has"))),
             );
         }
-        out
     }
 
     fn directory_lines(&self, out: &mut Vec<Line>) {
@@ -1229,7 +1473,7 @@ impl App {
             let state = told.and_then(|l| l.iter().find(|s| s.0 == *d));
             let mut more = None;
             let piece = match state.map(|s| &s.1) {
-                None if self.zone.is_none() => grey("listed there once it runs"),
+                None if !self.on() => grey("listed there once it runs"),
                 None | Some(State::Connecting) => grey("connecting..."),
                 Some(State::Checking) => grey("checking your address..."),
                 Some(State::Listed) => panel::bright("LISTED"),
@@ -1316,7 +1560,7 @@ impl App {
     }
 
     fn bots_page(&self) -> Vec<Line> {
-        let (l, rule, on) = (self.lineup(), self.rule(), self.zone.is_some());
+        let (l, rule, on) = (self.lineup(), self.rule(), self.on());
         let names = self.arenas();
         let mut out = Vec::new();
         if names.len() > 1 {
@@ -1874,6 +2118,125 @@ mod tests {
         let mut b = App::new(a.data.clone(), a.places.clone());
         b.load(&a.found[0].path.clone());
         assert_eq!(b.listing(), (vec![at], "localhost:49050".into()));
+    }
+
+    /// The whole way of a zone to a server and back, as its owner goes it.
+    #[test]
+    fn a_zone_goes_to_a_server_and_comes_home() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let (mut a, base) = app("app-far");
+        a.place = Place {
+            servers: base.join("servers"),
+            program: |_| {
+                let p = std::env::temp_dir().join("sse-server-program");
+                std::fs::write(&p, b"program").unwrap();
+                Ok(p)
+            },
+            show: |_| {},
+        };
+        let good = a.found[0].path.clone();
+        a.load(&good);
+        write(&mut a, Field::Port, "49410");
+        a.start();
+        until(&mut a, |a| a.connected());
+        press(&mut a, Hit::ServerVersion);
+        assert!(a
+            .question()
+            .unwrap()
+            .1
+            .contains("runs on this computer now"));
+        press(&mut a, Hit::For(System::Linux));
+        assert!(!a.running());
+        assert_eq!(a.question().unwrap().0, "The server folder is ready");
+        press(&mut a, Hit::No);
+        let folder = base.join("servers/warzone-night-linux");
+        assert!(folder.join("start.sh").is_file());
+        // At home it only starts if he insists.
+        press(&mut a, Hit::Start);
+        assert_eq!(a.ask, Some(Ask::TwoPlaces));
+        press(&mut a, Hit::No);
+        let quit = std::sync::Arc::<AtomicBool>::default();
+        let server = || {
+            let (root, q) = (folder.clone(), quit.clone());
+            std::thread::spawn(move || headless::run::run(&root, &q))
+        };
+        // Not there yet: that is said, and what to look at.
+        press(&mut a, Hit::Connect);
+        a.typing = None;
+        write(&mut a, Field::Server, "127.0.0.1");
+        press(&mut a, Hit::Connect);
+        until(&mut a, |a| a.ask.is_some());
+        assert!(a.question().unwrap().1.contains("status.txt"));
+        press(&mut a, Hit::No);
+        let s = server();
+        let ready = |a: &App| a.there.as_ref().is_some_and(|t| t.ever) && a.connected();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ready(&a) {
+            assert!(Instant::now() < end);
+            if a.there.is_none() {
+                a.ask = None;
+                press(&mut a, Hit::Connect);
+            }
+            a.update(Input::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // It is as if it were here.
+        press(&mut a, Hit::Go(Page::Bots));
+        press(&mut a, Hit::AddSet(0));
+        until(&mut a, |a| {
+            !a.remote.as_ref().unwrap().arenas[0].1.as_started
+        });
+        press(&mut a, Hit::KeepBots);
+        press(&mut a, Hit::Who);
+        until(&mut a, |a| {
+            let k = &a.loaded.as_ref().unwrap().settings.kept;
+            k.iter().any(|k| k.start.is_some() && k.rule.is_some())
+        });
+        press(&mut a, Hit::Go(Page::Zone));
+        write(&mut a, Field::Name, "Far Night");
+        until(&mut a, |a| all_text(a).contains("Far Night"));
+        press(&mut a, Hit::Restart);
+        press(&mut a, Hit::Yes);
+        until(&mut a, |a| {
+            a.remote.as_ref().is_some_and(|r| r.name == "Far Night") && a.connected()
+        });
+        until(&mut a, ready);
+        // A newer beacon.
+        let mut b = beacon::read(&std::fs::read(&good).unwrap()).unwrap();
+        b.arenas[1].rule.most = 47;
+        let newer = beacon::write(&b);
+        std::fs::write(base.join("public beacons/Newer.beacon"), &newer).unwrap();
+        press(&mut a, Hit::NewerBeacon);
+        until(&mut a, |a| a.found.len() == 3);
+        let i = a
+            .found
+            .iter()
+            .position(|f| f.path.ends_with("Newer.beacon"));
+        press(&mut a, Hit::File(i.unwrap()));
+        press(&mut a, Hit::Yes);
+        until(&mut a, |a| a.loaded.as_ref().unwrap().bytes == newer);
+        until(&mut a, ready);
+        press(&mut a, Hit::Disconnect);
+        assert!(!s.is_finished(), "it runs on");
+        // Another day.
+        let mut a = App::new(a.data.clone(), a.places.clone());
+        assert!(all_text(&a).contains("Zones on your server"));
+        press(&mut a, Hit::Before(0));
+        press(&mut a, Hit::Connect);
+        until(&mut a, ready);
+        press(&mut a, Hit::GoHome);
+        press(&mut a, Hit::Yes);
+        until(&mut a, |a| a.ask.is_some());
+        assert!(a.question().unwrap().1.contains("at home again, with all"));
+        press(&mut a, Hit::No);
+        assert!(s.join().unwrap().unwrap().contains("home again"));
+        assert!(all_text(&a).contains("Far Night"));
+        press(&mut a, Hit::Start);
+        assert!(a.running());
+        until(&mut a, |a| a.connected());
+        press(&mut a, Hit::Go(Page::Bots));
+        until(&mut a, |a| !a.lineup().bots.is_empty());
+        quit.store(true, Relaxed);
     }
 
     /// Somebody at the zone's door: what he is let in as, or why not; and

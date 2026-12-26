@@ -1,0 +1,412 @@
+//! The whole life of a server folder, over the real network.
+
+use crate::run::{last, port, run};
+use net::cert::Fingerprint;
+use net::control::{Order, Remote};
+use net::player::Key;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use zones::away::{self, Kind, Made, System};
+use zones::beacon::{self, BeaconFile};
+use zones::home::{Home, Homecoming};
+use zones::hosted::{self, Settings};
+use zones::lan::testzone;
+
+struct Pc {
+    data: PathBuf,
+    base: PathBuf,
+    beacon: BeaconFile,
+    bytes: Vec<u8>,
+    dir: PathBuf,
+    port: u16,
+}
+
+impl Pc {
+    fn new(name: &str, port: u16) -> Pc {
+        let base = testzone::folder(name);
+        testzone::build(&base);
+        let bytes = beacon::export(&base, "warzone night", &[]).unwrap();
+        let beacon = beacon::read(&bytes).unwrap();
+        let data = base.join("pc");
+        let (dir, mut s) = hosted::open(&data, &beacon);
+        s.port = port;
+        // It ran at home before, so it has a key and records.
+        let h = hosted::start(&dir, &beacon, &bytes, &s, [1; 32]).unwrap();
+        assert_eq!(h.port(), port);
+        drop(h);
+        Pc {
+            data,
+            base,
+            beacon,
+            bytes,
+            dir,
+            port,
+        }
+    }
+
+    fn key(&self) -> Key {
+        hosted::control_key(&self.data).unwrap()
+    }
+
+    fn who(&self) -> Fingerprint {
+        away::identity(&self.dir).unwrap()
+    }
+
+    fn make(&self) -> PathBuf {
+        let program = self.base.join("program");
+        std::fs::write(&program, b"program").unwrap();
+        let folder = self.dir.file_name().unwrap().to_string_lossy();
+        let m = Made::new(Kind::Zone, &folder, "Warzone Night", Some(self.key().id())).unwrap();
+        away::make(
+            &self.base.join("servers"),
+            System::Linux,
+            &program,
+            &m,
+            &self.dir,
+            self.port,
+        )
+        .unwrap()
+    }
+
+    fn connect(&self) -> Remote {
+        let to = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        Remote::connect(to, Some(self.who()), self.key()).unwrap()
+    }
+
+    /// At the controls of the zone on the server, with all it tells.
+    fn controls(&self) -> Remote {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut r = self.connect();
+            loop {
+                assert!(Instant::now() < end, "no controls");
+                if r.poll().is_err() {
+                    break;
+                }
+                if r.ready() && r.settings().is_some() && r.beacon().is_some() {
+                    return r;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn told(&self, r: &Remote) -> Settings {
+        let t = String::from_utf8(r.settings().unwrap().to_vec()).unwrap();
+        Settings::parse(&t, &self.beacon)
+    }
+}
+
+/// As copying a folder over another does it.
+fn upload(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            upload(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+struct Machine {
+    quit: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<String, String>>>,
+}
+
+impl Machine {
+    fn start(root: &Path) -> Machine {
+        let quit = Arc::<AtomicBool>::default();
+        let (root, q) = (root.to_owned(), quit.clone());
+        let thread = std::thread::spawn(move || run(&root, &q));
+        Machine {
+            quit,
+            thread: Some(thread),
+        }
+    }
+
+    /// Until it ends by itself.
+    fn ended(mut self) -> Result<String, String> {
+        let t = self.thread.take().unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !t.is_finished() {
+            assert!(Instant::now() < end, "it runs on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        t.join().unwrap()
+    }
+
+    fn pull_the_plug(self) -> Result<String, String> {
+        self.quit.store(true, Relaxed);
+        self.ended()
+    }
+}
+
+fn until(r: &mut Remote, f: impl Fn(&Remote) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !f(r) {
+        r.poll().unwrap();
+        assert!(Instant::now() < end, "never happens");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn until_lost(r: &mut Remote) -> String {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Err(e) = r.poll() {
+            return e;
+        }
+        assert!(Instant::now() < end, "never lost");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn come_home(pc: &Pc) -> Homecoming {
+    let to = net::quic::Target::read("127.0.0.1", pc.port).unwrap();
+    Homecoming::new(to, pc.who(), pc.key(), &pc.dir, &pc.data.join("old zones"))
+}
+
+fn arrive(mut h: Homecoming) -> Result<Home, String> {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(r) = h.poll() {
+            return r;
+        }
+        assert!(Instant::now() < end, "never home");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_zone_lives_on_a_server_and_comes_home() {
+    let pc = Pc::new("headless-life", 49310);
+    let made = pc.make();
+    let text = std::fs::read_to_string(made.join("START HERE.txt")).unwrap();
+    assert!(text.contains("port 49310") && text.contains("sh start.sh"));
+    // The owner's own key isn't in it.
+    let secret = std::fs::read(pc.data.join(hosted::CONTROL_KEY)).unwrap();
+    for f in files(&made) {
+        assert_ne!(std::fs::read(&f).unwrap(), secret, "{f:?}");
+    }
+    let vps = pc.base.join("vps");
+    upload(&made, &vps);
+    let m = Machine::start(&vps);
+    let mut r = pc.controls();
+    assert_eq!(r.name, "Warzone Night");
+    assert_eq!(r.beacon().unwrap(), &pc.bytes[..]);
+    assert!(!vps.join("from home").exists(), "used up");
+    assert_eq!(port(&vps), 49310);
+    // Bots that stay, and other settings, which wait for the next start.
+    let mut l = bots::lineup::Lineup::default();
+    l.add_set(&bots::set::builtin_sets()[0]);
+    r.order_bots(0, zones::lan::orders::message(&l, Some));
+    r.order(&Order::KeepBots { arena: 0 });
+    r.order(&Order::Settings("name = Night Two\nplayers = 40".into()));
+    until(&mut r, |r| {
+        r.settings().is_some_and(|_| {
+            let s = pc.told(r);
+            s.name == "Night Two" && s.most == 40 && !s.kept.is_empty()
+        })
+    });
+    r.order(&Order::Settings("players = 4000".into()));
+    until(&mut r, |r| !r.refused.is_empty());
+    assert!(r.refused.remove(0).contains("From 1 to 128"));
+    r.order(&Order::Restart);
+    until_lost(&mut r);
+    let mut r = pc.controls();
+    assert_eq!(r.name, "Night Two");
+    assert_eq!(r.arenas[0].1.bots.bots.len(), l.bots.len());
+
+    // A newer beacon from afar; another zone's isn't taken, nor junk.
+    r.send_beacon(b"junk".to_vec());
+    until(&mut r, |r| !r.refused.is_empty());
+    let mut other = pc.beacon.clone();
+    other.number = "another".into();
+    r.refused.clear();
+    r.send_beacon(beacon::write(&other));
+    until(&mut r, |r| !r.refused.is_empty());
+    assert!(r.refused[0].contains("another zone's"));
+    let mut newer = pc.beacon.clone();
+    newer.arenas[1].rule.most = 44;
+    let newer = beacon::write(&newer);
+    r.send_beacon(newer.clone());
+    until_lost(&mut r);
+    let r = pc.controls();
+    assert_eq!(r.beacon().unwrap(), &newer[..]);
+    drop(r);
+
+    // The computer restarts; then the folder is made again and copied over.
+    assert_eq!(m.pull_the_plug().unwrap(), "Stopped.");
+    let m = Machine::start(&vps);
+    assert_eq!(pc.controls().name, "Night Two");
+    m.pull_the_plug().unwrap();
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    let mut r = pc.controls();
+    assert_eq!(r.beacon().unwrap(), &pc.bytes[..], "the folder's");
+    assert_eq!(pc.told(&r).name, "Night Two", "the server's");
+    assert_eq!(r.arenas[0].1.bots.bots.len(), l.bots.len());
+
+    // Home again: whoever isn't the owner gets nothing.
+    let mark = |d: &Path| std::fs::write(d.join("scores/mark.txt"), b"made there").unwrap();
+    let there = vps.join("data/hosted").join(pc.dir.file_name().unwrap());
+    mark(&there);
+    r.order(&Order::GoHome);
+    until_lost(&mut r);
+    let thief = net::player::Key::at(&pc.base.join("thief.key")).unwrap();
+    let to = net::quic::Target::read("127.0.0.1", pc.port).unwrap();
+    let mut t = Homecoming::new(
+        to,
+        pc.who(),
+        thief,
+        &pc.base.join("t"),
+        &pc.base.join("told"),
+    );
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        assert_eq!(t.poll(), None);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(t.so_far(), (0, 0));
+    drop(t);
+    assert_eq!(arrive(come_home(&pc)), Ok(Home::Sure));
+    assert_eq!(m.ended().unwrap(), "The zone is at its owner's home again.");
+    assert_eq!(
+        std::fs::read(pc.dir.join("scores/mark.txt")).unwrap(),
+        b"made there"
+    );
+    let (_, s) = hosted::open(&pc.data, &pc.beacon);
+    assert_eq!((&s.name[..], s.most), ("Night Two", 40));
+    assert_eq!(
+        std::fs::read_dir(pc.data.join("old zones"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    // There it doesn't start any more, until a new folder comes.
+    let e = Machine::start(&vps).ended().unwrap_err();
+    assert!(e.contains("brought home"), "{e}");
+    std::fs::write(pc.dir.join("scores/mark.txt"), b"made at home").unwrap();
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    let mut r = pc.controls();
+    assert_eq!(
+        std::fs::read(there.join("scores/mark.txt")).unwrap(),
+        b"made at home"
+    );
+    r.order(&Order::ShutDown);
+    let end = m.ended().unwrap();
+    assert!(end.contains("shut it down"), "{end}");
+}
+
+/// Nobody comes for it, or he goes away halfway: it runs on where it is.
+#[test]
+fn a_zone_nobody_fetches_stays() {
+    let pc = Pc::new("headless-stays", 49330);
+    let vps = pc.base.join("vps");
+    upload(&pc.make(), &vps);
+    let m = Machine::start(&vps);
+    drop(pc.controls());
+    m.pull_the_plug().unwrap();
+    let dir = vps.join("data/hosted").join(pc.dir.file_name().unwrap());
+    let over = |t| zones::home::hand_over(&dir, pc.port, &pc.key().id(), t, || false);
+    assert_eq!(over(Duration::from_millis(300)), Ok(false));
+    assert!(pc.dir.join("zone.beacon").is_file());
+    let m = Machine::start(&vps);
+    drop(pc.controls());
+    m.pull_the_plug().unwrap();
+}
+
+#[test]
+fn half_an_upload_is_not_run() {
+    let pc = Pc::new("headless-half", 49350);
+    let vps = pc.base.join("vps");
+    let made = pc.make();
+    upload(&made, &vps);
+    let from = std::fs::read_dir(vps.join("from home"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(from.join("zone.beacon"), b"half").unwrap();
+    let e = Machine::start(&vps).ended().unwrap_err();
+    assert!(e.contains("isn't whole (zone.beacon)"), "{e}");
+    assert!(!vps.join("data").exists());
+    std::fs::remove_file(vps.join("made.txt")).unwrap();
+    assert!(Machine::start(&vps).ended().is_err());
+    assert_eq!(last(&vps), "It hasn't run yet.");
+    // Used where it was made: the next one gets a place of its own.
+    std::fs::create_dir(made.join("data")).unwrap();
+    let second = pc.make();
+    assert_ne!(second, made);
+    assert_eq!(pc.make(), second, "replaced");
+}
+
+#[test]
+fn a_directory_on_a_server_keeps_its_pilots() {
+    let base = testzone::folder("headless-directory");
+    let home = base.join("directory");
+    let mut s = directory::Settings {
+        name: "First".into(),
+        port: 49370,
+        pilots: directory::Pilots::Here,
+        ..Default::default()
+    };
+    drop(directory::start(&home, &s).unwrap());
+    let program = base.join("program");
+    std::fs::write(&program, b"program").unwrap();
+    let make = |s: &directory::Settings| {
+        s.save(&home).unwrap();
+        let m = Made::new(Kind::Directory, "directory", &s.name, None).unwrap();
+        away::make(
+            &base.join("servers"),
+            System::Windows,
+            &program,
+            &m,
+            &home,
+            s.port,
+        )
+        .unwrap()
+    };
+    let made = make(&s);
+    let cmd = std::fs::read(made.join("start.cmd")).unwrap();
+    assert!(cmd.windows(2).any(|w| w == b"\r\n"));
+    let vps = base.join("vps");
+    upload(&made, &vps);
+    let up = |name: &str| {
+        let m = Machine::start(&vps);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !last(&vps).contains(name) {
+            assert!(Instant::now() < end, "{}", last(&vps));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        m.pull_the_plug().unwrap();
+    };
+    up("\"First\" runs on port 49370");
+    let mark = vps.join("data/directory/pilots/mark");
+    std::fs::write(&mark, b"x").unwrap();
+    s.name = "Second".into();
+    upload(&make(&s), &vps);
+    up("\"Second\" runs");
+    assert!(mark.is_file());
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            out.extend(files(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}

@@ -19,5 +19,6 @@ look = { path = "../look" }
 macroquad = { version = "0.4", default-features = false }
 
 [dev-dependencies]
+headless = { path = "../headless" }
 directory = { path = "../directory" }
 zones = { path = "../zones", features = ["testing"] }

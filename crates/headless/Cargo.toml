@@ -1,0 +1,21 @@
+[package]
+name = "headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "subspace-eternal-server"
+path = "src/main.rs"
+
+[dependencies]
+directory = { path = "../directory" }
+net = { path = "../net" }
+server = { path = "../server" }
+zones = { path = "../zones" }
+ctrlc = { version = "3", features = ["termination"] }
+
+[dev-dependencies]
+bots = { path = "../bots" }
+zones = { path = "../zones", features = ["testing"] }
