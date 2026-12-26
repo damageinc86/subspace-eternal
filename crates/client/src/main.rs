@@ -721,6 +721,10 @@ async fn main() {
         }
         lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
         chats.frame(lan.flown(), matches!(screen, Screen::Playing), &mut chat);
+        chats.window.missing = lan.no_chats();
+        if std::mem::take(&mut chats.window.wants_pilot) {
+            lan.open_pilots(lan::pilots::View::All);
+        }
         lan.look_online(
             zone_asked.is_some()
                 || matches!(&screen, Screen::Hangar(h) if h.online_open()

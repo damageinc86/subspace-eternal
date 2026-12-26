@@ -15,11 +15,14 @@ again and upload it.
 
 ## Start
 
-1. Start **Directory Host** and **[Start the directory]**, then **Zone Host** and your zone.
-2. In Zone Host, on the Zone page, there is a new line **News**. Click **[Change]** and write something
-   before you start the zone.
-3. Join with your pilot on the first computer, and with **another** pilot on the second. (The same pilot
-   can't be in one zone twice.)
+1. Start **Directory Host**. Open the page **Pilots**. If it says "Pilot database: off", click
+   **[Keep pilots here]**: chats are between pilots. Then page **Directory**, **[Start the directory]**.
+2. Start **Zone Host**. On the Zone page there is a new line **News**: click **[Change]** and write
+   something. Then start your zone. After a minute it says "Pilots with an account: ... known".
+3. Join on both computers. If the game asks about a pilot, click **[Your pilot...]**, make one, close
+   the window and join again. Use a **different** pilot on each: the same one can't be in a zone twice.
+
+If you open **Chats** and something is missing, the window says what.
 
 ## Chat
 

@@ -1139,6 +1139,16 @@ impl Lan {
         })
     }
 
+    /// Why we have no chats, if [`Lan::flown`] is nobody.
+    pub fn no_chats(&self) -> crate::chats::window::Missing {
+        use crate::chats::window::Missing;
+        match &self.session {
+            Some(s) if self.online && s.welcome.name.starts_with('^') => Missing::Pilot,
+            Some(_) if self.online => Missing::Database,
+            _ => Missing::Online,
+        }
+    }
+
     /// The zones online now, as [`Lan::enter_online`] counts them.
     pub fn online_names(&mut self) -> Vec<String> {
         self.list_online().into_iter().map(|z| z.name).collect()

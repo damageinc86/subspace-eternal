@@ -50,6 +50,8 @@ pub enum Hit {
     Keep,
     Ignore,
     Leave,
+    /// The window about our pilots.
+    Pilot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +62,37 @@ pub struct Cell {
     pub hit: Option<Hit>,
     /// It has a frame.
     pub button: bool,
+}
+
+/// What keeps us from chatting here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Missing {
+    /// A game on this computer, or a LAN beacon.
+    #[default]
+    Online,
+    /// The zone's directory keeps no pilots.
+    Database,
+    /// We came in without a pilot.
+    Pilot,
+}
+
+impl Missing {
+    pub fn text(self) -> &'static str {
+        match self {
+            Missing::Online => {
+                "Chats work in online zones, with a pilot of your own. This isn't an online zone."
+            }
+            Missing::Database => {
+                "This zone knows no pilots yet, and chats are between pilots. Its owner turns them on: \
+                 Directory Host, page Pilots, [Keep pilots here]. A minute later leave the zone and \
+                 join it again: the game then asks for your pilot."
+            }
+            Missing::Pilot => {
+                "You play here without a pilot, and chats are between pilots. Make one, or enter his \
+                 name and password, then leave the zone and join it again."
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +107,10 @@ pub struct Window {
     /// Lines scrolled: down the list, or back in a chat.
     first: usize,
     sure: bool,
+    /// Why there are no chats here.
+    pub missing: Missing,
+    /// [`Hit::Pilot`] was pressed.
+    pub wants_pilot: bool,
     pub note: Option<String>,
 }
 
@@ -217,6 +254,7 @@ impl Chats {
 
     fn label(&self) -> String {
         match self.new_lines() {
+            _ if !self.is_here() => "Chats".into(),
             0 => "Chats".into(),
             n => format!("Chats ({})", n.min(99)),
         }
@@ -243,6 +281,19 @@ impl Chats {
         let top = f.y + 8.0;
         let close = button(right - W - 8.0, top, "x", Hit::Close);
         let mut out = Vec::new();
+        if !self.is_here() {
+            out.push(cell(x, top, "Chats", TextColour::Pink));
+            out.push(close);
+            let mut y = top + 34.0;
+            for t in crate::chat::wrap(w.missing.text(), self.columns(f)) {
+                out.push(cell(x, y, t, TextColour::Green));
+                y += LINE;
+            }
+            if w.missing == Missing::Pilot {
+                out.push(button(x, y + 12.0, "Your pilot...", Hit::Pilot));
+            }
+            return out;
+        }
         if w.view == View::List {
             out.push(cell(x, top, "Chats", TextColour::Pink));
             let new = "New chat";
@@ -587,9 +638,6 @@ impl Chats {
     /// A click: whether it was for the window or its button.
     pub fn click(&mut self, p: (f32, f32), ui_w: f32, f: Rect, now: u64) -> bool {
         let at = vec2(p.0, p.1);
-        if !self.is_here() {
-            return false;
-        }
         if self.button_at(ui_w).contains(at) {
             if self.window.open {
                 self.window.open = false;
@@ -628,6 +676,7 @@ impl Chats {
                 self.window.typing = false;
             }
             Hit::Go(v) => self.window.go(v),
+            Hit::Pilot => self.window.wants_pilot = true,
             Hit::Type => self.window.typing = true,
             Hit::Begin => self.enter(),
             Hit::Delete => self.window.sure = true,
@@ -715,9 +764,6 @@ impl Chats {
     }
 
     pub fn draw_button(&self, font: &BitmapFont) {
-        if !self.is_here() {
-            return;
-        }
         let b = self.button_at(crate::view::ui_w());
         let (mx, my) = crate::view::ui_mouse();
         let lit = self.window.open || b.contains(vec2(mx, my));
@@ -729,7 +775,7 @@ impl Chats {
                 Color::new(0.02, 0.08, 0.03, 0.85)
             },
         );
-        let new = self.new_lines() > 0;
+        let new = self.is_here() && self.new_lines() > 0;
         let colour = if new {
             TextColour::Yellow
         } else {
@@ -739,7 +785,7 @@ impl Chats {
     }
 
     pub fn draw(&self, font: &BitmapFont, f: Rect, now: u64) {
-        if !self.window.open || !self.is_here() {
+        if !self.window.open {
             return;
         }
         tube_frame(f, FILL);

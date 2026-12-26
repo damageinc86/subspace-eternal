@@ -672,9 +672,7 @@ impl Chats {
             return None;
         }
         if !self.is_here() {
-            return Some(vec![format!(
-                "{word} is for pilots in online zones. In the hangar open Zones, \"Directories...\", \"Your pilot\"."
-            )]);
+            return Some(vec![format!("{word}: {}", self.window.missing.text())]);
         }
         let mut say = Vec::new();
         match &word[..] {
@@ -879,6 +877,23 @@ mod tests {
         a.chats.close();
         b2.chats.close();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn it_says_what_is_missing() {
+        let mut c = Chats::default();
+        let f = Rect::new(500.0, 133.0, 424.0, 500.0);
+        // (The button is there without a pilot too.)
+        assert!(c.click((890.0, 12.0), 1024.0, f, 0) && c.window.open);
+        let text = |c: &Chats| {
+            let all = c.cells(f, 0, false).into_iter().map(|c| c.text);
+            all.collect::<Vec<_>>().join(" ")
+        };
+        c.window.missing = window::Missing::Database;
+        assert!(text(&c).contains("Directory Host"), "{}", text(&c));
+        assert!(c.command("?find x").unwrap()[0].contains("[Keep pilots here]"));
+        c.window.missing = window::Missing::Pilot;
+        assert!(text(&c).contains("Your pilot..."));
     }
 
     #[test]
