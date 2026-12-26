@@ -33,7 +33,8 @@ If you open **Chats** and something is missing, the window says what.
    the letters go to the usual chat again.
 7. `/hello` to somebody chosen in the player list, or `:NAME:hello`, works as always, and is kept in
    Chats too.
-8. Close the game on the second computer and write to it. The line says "(waits for him)". Start that
+8. Close the game on the second computer and write to it. The line says "(player
+   currently offline, waiting for return)". Start that
    game again and join: the message is there.
 9. **[Delete chat]** asks once more and then deletes it on that computer only.
 
@@ -41,7 +42,9 @@ If you open **Chats** and something is missing, the window says what.
 
 10. Type `?chat=mates` on both computers, then `;hello` on one. With several channels `;2;hello` goes to
     the second.
-11. Try `?find NAME`, `?usage`, `?getnews`, `?zone` and `?cheater he flies through walls`. The last
+11. In the usual chat type `::` to answer whoever wrote to you last; each further `:` goes to the one
+    before him, up to five.
+12. Try `?find NAME`, `?usage` (you), `/?usage` (the ticked player), `?getnews`, `?zone` and `?cheater he flies through walls`. The last
     one goes to the owners in your zone, and to Zone Host's log.
 
 ## Tell me

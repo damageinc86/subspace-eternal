@@ -74,6 +74,8 @@ pub struct Chats {
     again_here: Vec<LetterId>,
     /// Pilots just ignored or no longer, for the zone's chat.
     ignore_news: Vec<(String, bool)>,
+    /// Who wrote to us, the newest last, for `::` in the zone's chat.
+    wrote: Vec<String>,
     pub store: Option<Store>,
     pub channels: Vec<Channel>,
     /// Where the others are. Not in it: we don't know.
@@ -123,6 +125,7 @@ impl Default for Chats {
             dir: None,
             again_here: Vec::new(),
             ignore_news: Vec::new(),
+            wrote: Vec::new(),
             store: None,
             channels: Vec::new(),
             places: HashMap::new(),
@@ -212,6 +215,10 @@ impl Chats {
                 self.dir = self.folder();
                 let dir = self.dir.clone();
                 self.store = dir.as_ref().map(|d| Store::open(d, who));
+                let chats = self.store.iter().flat_map(|s| &s.chats);
+                let theirs = chats.filter(|c| c.said.iter().any(|l| !l.mine));
+                self.wrote = theirs.map(|c| c.name.clone()).collect();
+                self.wrote.reverse();
                 let ignored = self.store.iter().flat_map(|s| &s.ignored);
                 self.ignore_news = ignored.map(|i| (i.1.clone(), true)).collect();
                 let b = dir.and_then(|d| std::fs::read(d.join("channels")).ok());
@@ -273,6 +280,9 @@ impl Chats {
             );
             chat.add(Kind::Arena, "", &t);
             self.late = 0;
+        }
+        for n in std::mem::take(&mut self.wrote) {
+            chat.wrote(&n);
         }
         self.put_away(chat);
         self.watch();
@@ -365,6 +375,7 @@ impl Chats {
                         chat.add_quiet(Kind::Private, &name, &letter.text);
                     } else {
                         self.late += 1;
+                        self.wrote.push(name.clone());
                         self.late_at = Instant::now();
                     }
                 }
@@ -826,14 +837,14 @@ mod tests {
         a.chats.press(Hit::Go(View::With(him)));
         until(&mut [&mut a], |s| s[0].shows("offline"));
         a.chats.tell_him(him, "Zed", "are you there?").unwrap();
-        until(&mut [&mut a], |s| s[0].shows("(waits for him)"));
+        until(&mut [&mut a], |s| s[0].shows("player currently offline"));
         let mut b2 = Seat {
             chats: Chats::default(),
             chat: Chat::default(),
             flown: b.flown.clone(),
         };
         until(&mut [&mut a, &mut b2], |s| {
-            s[1].chats.new_lines() == 1 && !s[0].shows("(waits")
+            s[1].chats.new_lines() == 1 && !s[0].shows("currently offline")
         });
         b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
         assert!(b2.shows("hello") && b2.shows("are you there?"));

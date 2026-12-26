@@ -14,6 +14,8 @@ use macroquad::prelude::*;
 
 const MAX_HISTORY: usize = 64;
 const MAX_INPUT: usize = 250;
+/// So many who wrote to us last are cycled through (Continuum).
+const RECENT: usize = 5;
 /// Width of the name column, in characters.
 const NAME_LEN: usize = 10;
 /// Lines shown normally.
@@ -90,12 +92,14 @@ pub struct Chat {
     /// Chat lines typed since the last frame (public, team or private),
     /// for whoever hears them (the arena's bots).
     pub sent: Vec<Sent>,
-    /// `?stats`, to a player: a command about him, not a message to him.
+    /// `?stats` and `?usage`, to a player: a command about him, not a message to him.
     pub about: Vec<Sent>,
     /// Settings: lines shown (0 = Auto) and the name column's width
     /// (0 = the classic 10).
     pub lines: usize,
     pub name_len: usize,
+    /// Who sent us private messages, the newest first (`::`).
+    pub recent: Vec<String>,
     /// `?ignore`d players: their messages are not added.
     pub ignored: Vec<String>,
     /// `?nopubchat`: public messages are not added.
@@ -208,12 +212,44 @@ impl Chat {
         self.put(kind, sender, text, true);
     }
 
+    /// He sent us a private message.
+    pub fn wrote(&mut self, name: &str) {
+        self.recent.retain(|n| !n.eq_ignore_ascii_case(name));
+        self.recent.insert(0, name.to_owned());
+        self.recent.truncate(RECENT);
+    }
+
+    /// `:` typed: as in Continuum `::` becomes `:name:` of whoever wrote to
+    /// us last, and each further `:` the one before him, of the last five
+    /// (nullspace `ChatController::OnCharacterPress`). Whether it was that.
+    fn cycle(&mut self) -> bool {
+        let next = if self.input == ":" {
+            0
+        } else {
+            let name = (self.input.strip_prefix(':')).and_then(|t| t.strip_suffix(':'));
+            // (A name typed by hand, or a message begun: just a letter.)
+            let at = name.and_then(|n| self.recent.iter().position(|r| r == n));
+            match at {
+                Some(i) => (i + 1) % self.recent.len(),
+                None => return false,
+            }
+        };
+        let Some(name) = self.recent.get(next) else {
+            return false;
+        };
+        self.input = format!(":{name}:");
+        true
+    }
+
     fn put(&mut self, kind: Kind, sender: &str, text: &str, secret: bool) {
         if !sender.is_empty() && self.ignored.iter().any(|n| n.eq_ignore_ascii_case(sender)) {
             return;
         }
         if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && !self.is_me(sender) {
             return;
+        }
+        if kind == Kind::Private && !sender.is_empty() && !self.is_me(sender) {
+            self.wrote(sender);
         }
         if secret {
             crate::freeze_log::event(format_args!("chat {kind:?}"));
@@ -245,6 +281,9 @@ impl Chat {
             return;
         }
         for c in chars {
+            if c == ':' && self.cycle() {
+                continue;
+            }
             if (' '..='~').contains(&c) && self.input.len() < MAX_INPUT {
                 self.input.push(c);
             }
@@ -283,6 +322,11 @@ impl Chat {
             );
             return;
         }
+        if line.starts_with('#') || line.starts_with(":#") {
+            // (Never to everybody by mistake.)
+            self.add(Kind::Notice, "", "You are in no squad.");
+            return;
+        }
         let kind = Kind::of_input(&line);
         let text = match kind {
             Kind::Team if line.starts_with("//") => &line[2..],
@@ -298,7 +342,11 @@ impl Chat {
             }
             _ => None,
         };
-        if kind == Kind::Private && crate::commands::word(text) == "?stats" {
+        if kind == Kind::Private && text.trim().is_empty() {
+            return;
+        }
+        let word = crate::commands::word(text);
+        if kind == Kind::Private && matches!(&word[..], "?stats" | "?usage") {
             self.about.push(Sent {
                 kind,
                 to,
@@ -393,6 +441,32 @@ mod tests {
                 let all: String = wrap(t, width).concat();
                 assert_eq!(all, t.replace(' ', ""));
             }
+        }
+    }
+
+    #[test]
+    fn two_colons_answer_the_last_five() {
+        let mut c = Chat {
+            me: Some("Me".into()),
+            ..Default::default()
+        };
+        c.input = ":".into();
+        assert!(!c.cycle(), "nobody wrote yet");
+        for n in ["A", "B", "C", "D", "E", "F", "C"] {
+            c.add(Kind::Private, n, "hi");
+        }
+        c.add(Kind::Private, "Me", "my own");
+        c.add(Kind::Public, "G", "to all");
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            assert!(c.cycle());
+            seen.push(c.input.clone());
+        }
+        assert_eq!(seen, [":C:", ":F:", ":E:", ":D:", ":B:", ":C:"]);
+        // Smileys and names typed by hand stay as they are.
+        for t in [":C:see you :", ":Zed:", ":Ze", "hello:"] {
+            c.input = t.into();
+            assert!(!c.cycle(), "{t}");
         }
     }
 

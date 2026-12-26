@@ -222,13 +222,15 @@ fn lay_out<'a>(
             });
         }
         if !fits {
-            out.push(Shown::Said {
-                time: String::new(),
-                name,
-                mine,
-                text: String::new(),
-                note: note.trim_start(),
-            });
+            for row in crate::chat::wrap(note.trim_start(), room) {
+                out.push(Shown::Said {
+                    time: String::new(),
+                    name: name.clone(),
+                    mine,
+                    text: String::new(),
+                    note: row,
+                });
+            }
         }
     }
     out
@@ -240,7 +242,7 @@ fn note_of(s: &Said, there: bool) -> &'static str {
         State::Here => " (not sent yet)",
         // (He is on: it arrives any moment.)
         State::Waits if there => "",
-        State::Waits => " (waits for him)",
+        State::Waits => " (player currently offline, waiting for return)",
         State::Arrived => "",
         State::No => " (not sent)",
     }
@@ -617,9 +619,10 @@ impl Chats {
                 let Some(c) = c else {
                     return 0;
                 };
+                let there = matches!(self.places.get(id), Some(Some(_)));
                 let all = c.said.iter().map(|s| {
                     let who = if s.mine { "You" } else { &c.name[..] };
-                    (s.time, who, s.mine, &s.text[..], "")
+                    (s.time, who, s.mine, &s.text[..], note_of(s, there))
                 });
                 lay_out(all, columns, 0).len()
             }

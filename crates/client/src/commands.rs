@@ -145,7 +145,11 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         "?chat=NAME,NAME: your channels; alone: who is in them. Talk with ;text or ;2;text",
     ),
     ("?cheater", Online, "?cheater TEXT: tells the zone's owners"),
-    ("?usage", Online, "your time in all zones, or ?usage NAME"),
+    (
+        "?usage",
+        Online,
+        "your time in all zones; ?usage NAME or /?usage: somebody else's",
+    ),
     ("?getnews", Online, "the zone's news"),
     ("?getfile", NeedsOnline, "downloads a file"),
     ("?putfile", NeedsOnline, "uploads a file"),

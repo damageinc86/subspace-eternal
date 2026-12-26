@@ -2244,6 +2244,17 @@ async fn main() {
             let to = line.to.as_deref().unwrap_or("the ticked player");
             freeze_log::event(format_args!("command {} about {to}", line.text));
             let ticked = statbox.selected_id(&roster(&game));
+            if commands::word(&line.text) == "?usage" {
+                let name = (line.to.clone()).or(ticked.map(|t| game.player_name(t)));
+                let say = match name {
+                    Some(n) => chats.command(&format!("?usage {}", n.trim())),
+                    None => Some(vec!["Tick a player first (PgUp and PgDown).".into()]),
+                };
+                for t in say.unwrap_or_default() {
+                    chat.add_quiet(chat::Kind::Arena, "", &t);
+                }
+                continue;
+            }
             let e = match &mut lan.session {
                 Some(s) => s.ask_stats(&line, ticked, &game),
                 None => Some(commands::NO_STATS),
