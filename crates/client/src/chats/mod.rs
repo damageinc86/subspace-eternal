@@ -74,6 +74,8 @@ pub struct Chats {
     again_here: Vec<LetterId>,
     /// Pilots just ignored or no longer, for the zone's chat.
     ignore_news: Vec<(String, bool)>,
+    /// What we said in channels, for the zone's chat: which one, and what.
+    spoken: Vec<(usize, String)>,
     /// Who wrote to us, the newest last, for `::` in the zone's chat.
     wrote: Vec<String>,
     pub store: Option<Store>,
@@ -125,6 +127,7 @@ impl Default for Chats {
             dir: None,
             again_here: Vec::new(),
             ignore_news: Vec::new(),
+            spoken: Vec::new(),
             wrote: Vec::new(),
             store: None,
             channels: Vec::new(),
@@ -280,6 +283,12 @@ impl Chats {
             );
             chat.add(Kind::Arena, "", &t);
             self.late = 0;
+        }
+        // Ours look like the others' (owner), wherever they were typed.
+        for (i, text) in std::mem::take(&mut self.spoken) {
+            let me = chat.me.as_deref().unwrap_or("You");
+            let me = format!("{i}:{me}");
+            chat.add_quiet(Kind::Channel, &me, &text);
         }
         for n in std::mem::take(&mut self.wrote) {
             chat.wrote(&n);
@@ -592,6 +601,7 @@ impl Chats {
         self.line().ok_or(NO_LINE)?.speak(name, &text);
         if let Some(i) = self.channels.iter().position(|c| c.name == name) {
             self.hear(i, "", &text, false);
+            self.spoken.push((i + 1, text));
         }
         Ok(())
     }
@@ -857,6 +867,15 @@ mod tests {
         until(&mut [&mut a, &mut b2], |s| s[0].shows("2 here"));
         a.chats.speak("1;hi mates").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[1].heard("hi mates"));
+        // Ours show in the zone's chat too, also from the window.
+        a.chats.press(Hit::Go(View::Channel("mates".into())));
+        a.chats.speak_in("mates", "from the window").unwrap();
+        a.frame();
+        let ours: Vec<_> = (a.chat.messages.iter())
+            .filter(|m| m.kind == Kind::Channel)
+            .map(|m| format!("{}> {}", m.sender, m.text))
+            .collect();
+        assert_eq!(ours, ["1:You> hi mates", "1:You> from the window"]);
         assert!(a.chats.speak("3;x").is_err());
         a.chats.command("?find zed").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[0].heard("Zed is online"));

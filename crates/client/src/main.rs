@@ -2211,6 +2211,10 @@ async fn main() {
                     if let Err(e) = chats.speak(&line.text) {
                         chat.add(chat::Kind::Notice, "", &e);
                     }
+                } else {
+                    let me = game.my_name.clone();
+                    let me = me.as_deref().unwrap_or("You");
+                    chat.add(chat::Kind::Channel, me, &line.text);
                 }
                 continue;
             }

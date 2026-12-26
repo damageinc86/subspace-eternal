@@ -354,7 +354,11 @@ impl Chat {
             });
             return;
         }
-        self.add(kind, me, text.trim_start());
+        // (A channel's lines are shown once they are on their way, with its
+        // number: `Chats::speak_in`.)
+        if kind != Kind::Channel {
+            self.add(kind, me, text.trim_start());
+        }
         if matches!(
             kind,
             Kind::Public | Kind::Team | Kind::Private | Kind::Channel

@@ -2131,3 +2131,8 @@ step 5 with spares and merging.
 Owner's test, 2026-12-26: "that all worked": the zone on one computer, the directory with the pilots on the
 other, both in the zone, private chat. (First the Chats button was missing: his directory kept no pilots and
 the game didn't say so; now it does.) Not told yet: channels, a message that waits, look and size of the window.
+
+After his test (2026-12-26): a waiting message arrives; note now "(player currently offline, waiting for
+return)"; `::`, `:::` cycle through the last five who wrote (nullspace `ChatController`); `?usage` is always your own,
+`/?usage` the ticked player's; your own channel lines show in the usual chat like the others'. `#` and `:#sqd:`
+come with the squads (4b); until then they are never sent to everybody.
