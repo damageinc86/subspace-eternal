@@ -1096,6 +1096,7 @@ mod tests {
     /// `cargo test --release -p net far_away -- --ignored --nocapture`.
     #[test]
     #[ignore = "a measurement"]
+    #[allow(clippy::type_complexity)]
     fn far_away() {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
