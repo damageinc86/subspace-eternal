@@ -181,14 +181,10 @@ fn move_in(old: &Path, dir: &Path) {
     }
 }
 
-type PilotNews = Vec<(
-    (net::player::Id, net::player::Id),
-    String,
-    accounts::book::Open,
-)>;
-
 /// How often we look whether somebody wants one of our pilots.
 const PILOT_NEWS: std::time::Duration = std::time::Duration::from_secs(3600);
+/// The same while the database has to hear of something.
+const PILOT_MUST: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A line of the "Reset zone scores" window.
 struct Kept {
@@ -209,8 +205,11 @@ pub struct Lan {
     /// Names of the pilots on this computer, for the list.
     pilots: Vec<String>,
     /// Looks for requests about them.
-    news: Option<JoinHandle<PilotNews>>,
+    news: Option<JoinHandle<pilots::News>>,
     news_at: Option<Instant>,
+    news_wait: std::time::Duration,
+    /// The pilot we are in the zone we're in.
+    flown: Option<(net::player::Id, net::player::Id)>,
     /// Those he was told of.
     told: HashSet<[u8; 32]>,
     /// Books open in this game, also those of beacons still closing.
@@ -339,6 +338,8 @@ impl Lan {
             without: HashSet::new(),
             news: None,
             news_at: None,
+            news_wait: PILOT_NEWS,
+            flown: None,
             told: HashSet::new(),
             key: None,
             books: Vec::new(),
@@ -461,9 +462,7 @@ impl Lan {
             }
         }
         self.publish();
-        if self.session.is_none() && self.joining.is_none() {
-            self.watch_pilots();
-        }
+        self.watch_pilots();
         match (looking, &mut self.finder) {
             (true, Some(f)) => {
                 let before = f.found().len();
@@ -1133,18 +1132,29 @@ impl Lan {
     /// Every frame: does anybody else want one of our pilots? `now`: he may
     /// be told.
     fn watch_pilots(&mut self) {
-        let due = self.news_at.is_none_or(|t| t.elapsed() >= PILOT_NEWS);
+        // What a zone told of him.
+        let asks = self.session.as_mut().and_then(|s| s.pilot_asks.take());
+        if let (Some(b), Some(w)) = (asks, self.flown) {
+            if pilots::heard(&self.dir.join(ONLINE), w, &b) {
+                self.news_at = None;
+            }
+        }
+        let due = self.news_at.is_none_or(|t| t.elapsed() >= self.news_wait);
         if due && self.news.is_none() && !self.pilots.is_empty() {
             self.news_at = Some(Instant::now());
             let (dir, all) = (self.dir.join(ONLINE), self.directories.addresses());
             self.news = Some(std::thread::spawn(move || pilots::news(&dir, &all)));
         }
-        if self.dialog.is_some() || !self.news.as_ref().is_some_and(JoinHandle::is_finished) {
+        let busy = self.session.is_some() || self.joining.is_some() || self.dialog.is_some();
+        if busy || !self.news.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
         }
         let news = self.news.take().map(JoinHandle::join);
-        let news = news.and_then(Result::ok).unwrap_or_default();
-        for (which, name, o) in news {
+        let Some(news) = news.and_then(Result::ok) else {
+            return;
+        };
+        self.news_wait = if news.must { PILOT_MUST } else { PILOT_NEWS };
+        for (which, name, o) in news.asks {
             if self.told.insert(o.ask) {
                 event("online: a request about a pilot of ours is open");
                 self.dialog = Some(Dialog::Asked {
@@ -1738,7 +1748,8 @@ impl Lan {
                 self.set_online(public || !j.home);
                 if let Some(book) = pilots.filter(|_| self.online) {
                     self.account = pilots::account(&self.dir.join(ONLINE), &book);
-                    let asked = guests && self.without.contains(&book);
+                    let without = pilots::without(&self.dir.join(ONLINE), &book);
+                    let asked = guests && (without || self.without.contains(&book));
                     if self.account.is_none() && !asked {
                         self.dialog = Some(Dialog::NoPilot {
                             zone: server::name::clean(&zone_name),
@@ -1855,6 +1866,7 @@ impl Lan {
             let key = match pilot {
                 Some(a) => {
                     let me = a.id;
+                    self.flown = Some((a.book, a.id));
                     self.account = pilots::account(&folder, &a.book);
                     Ok((a.key, me))
                 }

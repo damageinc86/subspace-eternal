@@ -33,14 +33,19 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// A pilot's email address, scrambled on his own computer
+/// ([`crate::lock::mark`]): the database never sees it before it has to send
+/// a code there.
+pub type Mark = [u8; 32];
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Say {
     /// Whose book is here?
     Which,
     /// The book from this entry on.
     Entries(u32),
-    /// All entries of one pilot.
-    Own(Id),
+    /// All entries of one pilot, but for so many we have.
+    Own(Id, u32),
     /// Is this name free?
     Free(String),
     /// Which pilot has this name?
@@ -54,7 +59,7 @@ pub enum Say {
         signed: Signed,
         secret: Secret,
         work: u64,
-        email: String,
+        mark: Option<Mark>,
         label: String,
     },
     /// First step of proving a password.
@@ -63,11 +68,11 @@ pub enum Say {
         request: Vec<u8>,
     },
     LoginEnd(Vec<u8>),
-    /// Anything else in the pilot's hand. `email`: for `Recovery`.
+    /// Anything else in the pilot's hand. `mark`: for `Recovery`.
     Do {
         signed: Signed,
         secret: Option<Secret>,
-        email: String,
+        mark: Option<Mark>,
         label: String,
     },
     /// Send a code to this address, if it is this pilot's.
@@ -114,7 +119,11 @@ pub enum Tell {
         all: Vec<Entry>,
         more: bool,
     },
-    Own(Vec<Entry>),
+    /// `more`: ask again.
+    Own {
+        all: Vec<Entry>,
+        more: bool,
+    },
     Is(Id),
     Free,
     Set(Vec<u8>),
@@ -198,6 +207,12 @@ fn read_secret(r: &mut R) -> Option<Secret> {
     })
 }
 
+fn read_mark(r: &mut R) -> Option<Option<Mark>> {
+    let has = r.flag()?;
+    let m = r.take()?;
+    Some(has.then_some(m))
+}
+
 fn head(kind: u8) -> W {
     W::new(OURS).u16(SPEAKS).u8(kind)
 }
@@ -215,25 +230,26 @@ impl Say {
         match self {
             Say::Which => head(1),
             Say::Entries(n) => head(2).u32(*n),
-            Say::Own(id) => head(3).raw(id),
+            Say::Own(id, n) => head(3).raw(id).u32(*n),
             Say::Free(n) => head(4).text(n),
             Say::Set { name, request } => head(5).text(name).bytes(request),
             Say::Register {
                 signed,
                 secret: s,
                 work,
-                email,
+                mark: m,
                 label,
             } => secret(signed.write(head(6)), s)
                 .u64(*work)
-                .text(email)
+                .u8(u8::from(m.is_some()))
+                .raw(&m.unwrap_or_default())
                 .text(label),
             Say::Login { name, request } => head(7).text(name).bytes(request),
             Say::LoginEnd(b) => head(8).bytes(b),
             Say::Do {
                 signed,
                 secret: s,
-                email,
+                mark: m,
                 label,
             } => {
                 let w = signed.write(head(9)).u8(u8::from(s.is_some()));
@@ -241,7 +257,9 @@ impl Say {
                     Some(s) => secret(w, s),
                     None => w,
                 };
-                w.text(email).text(label)
+                w.u8(u8::from(m.is_some()))
+                    .raw(&m.unwrap_or_default())
+                    .text(label)
             }
             Say::Mail { name, email } => head(10).text(name).text(email),
             Say::Code {
@@ -262,7 +280,7 @@ impl Say {
         let s = match kind {
             1 => Say::Which,
             2 => Say::Entries(r.u32()?),
-            3 => Say::Own(r.take()?),
+            3 => Say::Own(r.take()?, r.u32()?),
             4 => Say::Free(r.text(MAX_NAME)?),
             5 => Say::Set {
                 name: r.text(MAX_NAME)?,
@@ -272,7 +290,7 @@ impl Say {
                 signed: Signed::read(r)?,
                 secret: read_secret(r)?,
                 work: r.u64()?,
-                email: r.text(MAX_EMAIL)?,
+                mark: read_mark(r)?,
                 label: r.text(MAX_LABEL)?,
             },
             7 => Say::Login {
@@ -286,7 +304,7 @@ impl Say {
                     true => Some(read_secret(r)?),
                     false => None,
                 },
-                email: r.text(MAX_EMAIL)?,
+                mark: read_mark(r)?,
                 label: r.text(MAX_LABEL)?,
             },
             10 => Say::Mail {
@@ -318,7 +336,7 @@ impl Tell {
             Tell::Entries { all, more } => {
                 (head(3).list(all, |w, e| e.write(w))).u8(u8::from(*more))
             }
-            Tell::Own(all) => head(4).list(all, |w, e| e.write(w)),
+            Tell::Own { all, more } => (head(4).list(all, |w, e| e.write(w))).u8(u8::from(*more)),
             Tell::Free => head(5),
             Tell::Set(b) => head(6).bytes(b),
             Tell::Login(b) => head(7).bytes(b),
@@ -352,7 +370,10 @@ impl Tell {
                 all: r.list(Entry::read)?,
                 more: r.flag()?,
             },
-            4 => Tell::Own(r.list(Entry::read)?),
+            4 => Tell::Own {
+                all: r.list(Entry::read)?,
+                more: r.flag()?,
+            },
             5 => Tell::Free,
             6 => Tell::Set(r.bytes(MAX_PART)?),
             7 => Tell::Login(r.bytes(MAX_PART)?),

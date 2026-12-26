@@ -443,6 +443,8 @@ pub struct Offer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToClient {
+    /// Requests about your pilot this zone knows of (`accounts::book`).
+    PilotAsks(Vec<u8>),
     /// The answer to a look; `files` of them are listed next.
     Zone {
         /// A built-in zone's key, or the crate's file name.
@@ -1271,6 +1273,7 @@ impl ToServer {
 impl ToClient {
     pub fn encode(&self) -> Vec<u8> {
         match self {
+            ToClient::PilotAsks(b) => W::new(38).bytes(b),
             ToClient::Zone {
                 zone,
                 zone_name,
@@ -1434,6 +1437,7 @@ impl ToClient {
                 host: r.flag()?,
                 pilot: r.flag()?,
             },
+            38 => ToClient::PilotAsks(r.bytes(16 * 1024)?),
             24 => ToClient::Zone {
                 zone: r.text(MAX_NAME)?,
                 zone_name: r.text(MAX_NAME)?,
@@ -1852,6 +1856,7 @@ mod tests {
                 already: false,
                 bot: true,
             },
+            ToClient::PilotAsks(vec![7; 300]),
             ToClient::Zone {
                 zone: "warzone night".into(),
                 zone_name: "Warzone Night".into(),

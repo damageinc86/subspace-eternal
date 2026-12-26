@@ -2,10 +2,13 @@
 //! without knowing it, and sends recovery codes.
 
 use crate::book::{good_name, Book, By, Deed, Entry, Signed, NAME_TAKEN};
+use crate::lock::mark;
 use crate::lock::worked;
 use crate::login::{keep, Asked, Lodge};
 use crate::mail::clean_address;
-use crate::say::{prove_book, proven_computer, speaks, Computer, Say, Secret, Tell, PAGE, SPEAKS};
+use crate::say::{
+    prove_book, proven_computer, speaks, Computer, Mark, Say, Secret, Tell, PAGE, SPEAKS,
+};
 use crate::shelf::Shelf;
 use net::directory::plain;
 use net::files::write_whole;
@@ -29,7 +32,9 @@ const STUCK: usize = 1 << 20;
 /// Passwords tried for one name from one home in 15 minutes, and in a day
 /// from homes that never had it right.
 const TRIES: u32 = 5;
-const TRIES_A_DAY: u32 = 50;
+const TRIES_A_DAY: u32 = 1000;
+/// First steps of proving any password, from one home in 15 minutes.
+const LOGINS: u32 = 60;
 /// New pilots a day, from one home and in all.
 const NEW: u32 = 3;
 const NEW_IN_ALL: u32 = 500;
@@ -38,12 +43,21 @@ const MAILS_ASKED: u32 = 5;
 const MAILS_TO_ONE: u32 = 3;
 const MAILS: u32 = 300;
 const CODE_LASTS: u64 = 10 * MINUTE;
+/// Wrong codes: from one home, and from all (of a hundred million codes).
 const CODE_TRIES: u32 = 5;
+const CODE_TRIES_ALL: u32 = 1000;
 /// Requests of one pilot's computers a day, and everything he signs himself.
 const ASKS: u32 = 5;
 const DEEDS: u32 = 200;
 const SLOWLY: &str = "Too many tries. Wait a while and try again.";
 const JUNK: &str = "That didn't look like this game.";
+
+const NO_MAILS: &str = "This database sends no recovery emails: leave the address empty.";
+
+/// What the work for a new pilot is done on: no use for another one.
+pub fn effort_for(book: &Id, pilot: &Id, name: &str) -> [u8; 32] {
+    net::cert::sha256(&[&book[..], pilot, name.as_bytes()].concat())
+}
 
 /// Sends a text to an address; waits until it is out.
 pub type Post = Box<dyn FnMut(&str, &str, &str) -> Result<(), String> + Send>;
@@ -103,15 +117,23 @@ impl Private {
 
 /// How often something happened lately.
 #[derive(Default)]
-struct Tally(HashMap<String, (u64, u64, u32)>);
+struct Tally {
+    all: HashMap<String, (u64, u64, u32)>,
+    /// When what is over was thrown out last.
+    swept: u64,
+}
 
 impl Tally {
     /// Once more; whether it is too often now.
     fn over(&mut self, what: String, within: u64, most: u32, now: u64) -> bool {
-        if self.0.len() > 50_000 {
-            self.0.retain(|_, (since, w, _)| now < *since + *w);
+        if self.all.len() > 50_000 && now >= self.swept + MINUTE {
+            self.swept = now;
+            self.all.retain(|_, (since, w, _)| now < *since + *w);
         }
-        let e = self.0.entry(what).or_insert((now, within, 0));
+        if self.all.len() > 500_000 {
+            return true;
+        }
+        let e = self.all.entry(what).or_insert((now, within, 0));
         if now >= e.0 + within {
             *e = (now, within, 0);
         }
@@ -120,7 +142,7 @@ impl Tally {
     }
 
     fn forget(&mut self, what: &str) {
-        self.0.remove(what);
+        self.all.remove(what);
     }
 }
 
@@ -142,8 +164,6 @@ struct Code {
 
 /// Slow things, done on a thread of their own.
 enum Job {
-    /// Scramble this address: the pilot's from now on.
-    Mark(Id, String),
     /// Send the pilot a code if this address is his.
     Check {
         pilot: Id,
@@ -155,19 +175,9 @@ enum Job {
 }
 
 enum Did {
-    Marked(Id, [u8; 32]),
     /// The code is out, or why not.
     Sent(Id, String, Result<(), String>),
     NotHis,
-}
-
-fn mark(pilot: &Id, address: &str) -> [u8; 32] {
-    // The pilot's id is the salt; the same slowness as for a password.
-    match crate::lock::stretch(pilot, "email", address) {
-        Ok(s) => *s.login,
-        // (Matches nothing.)
-        Err(_) => random().unwrap_or_default(),
-    }
 }
 
 fn letter(name: &str, digits: &str) -> String {
@@ -184,7 +194,6 @@ fn letter(name: &str, digits: &str) -> String {
 fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
     for j in jobs {
         let d = match j {
-            Job::Mark(pilot, address) => Did::Marked(pilot, mark(&pilot, &address)),
             Job::Check {
                 pilot,
                 name,
@@ -192,7 +201,7 @@ fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
                 address,
                 digits,
             } => {
-                if mark(&pilot, &address) == m {
+                if mark(&pilot, &address).is_ok_and(|x| x == m) {
                     let text = letter(&name, &digits);
                     let r = post(&address, "Your Subspace Eternal code", &text);
                     Did::Sent(pilot, digits, r)
@@ -215,6 +224,8 @@ pub struct Shown {
     /// Codes sent today, and what the mail server said last if it failed.
     pub mails: u32,
     pub mail_trouble: Option<String>,
+    /// It can't save anything any more, and why.
+    pub trouble: Option<String>,
 }
 
 pub struct Desk {
@@ -240,6 +251,8 @@ pub struct Desk {
     pub relay: bool,
     shown: Shown,
     mail_day: u64,
+    /// Something couldn't be written: nothing more is, until a new start.
+    broken: Option<String>,
     pub log: Vec<String>,
 }
 
@@ -250,19 +263,32 @@ fn hex(b: &[u8]) -> String {
 impl Desk {
     /// The database in `dir`, or a new one.
     pub fn open(dir: &Path, post: Post) -> Result<Desk, String> {
-        let key = Key::at(&dir.join("book.key"))?;
         let at = dir.join("passwords.key");
+        // Without its own keys the book is worthless: never make new ones
+        // beside it.
+        let old = std::fs::metadata(dir.join("book.bin")).is_ok_and(|m| m.len() > 0);
+        let gone = |f: &str| {
+            format!(
+                "The database's file {f} is missing or damaged. Put back your last copy of the \
+                 folder {}.",
+                dir.display()
+            )
+        };
+        let key = if old {
+            Key::read(&dir.join("book.key")).ok_or_else(|| gone("book.key"))?
+        } else {
+            Key::at(&dir.join("book.key"))?
+        };
         let lodge = match std::fs::read(&at) {
-            Ok(b) => Lodge::from_bytes(&b)
-                .ok_or("The database's file passwords.key can't be read: put back your copy.")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(b) => Lodge::from_bytes(&b).ok_or_else(|| gone("passwords.key"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !old => {
                 let new = Lodge::default();
-                write_whole(&at, &new.bytes())?;
+                net::files::write_private(&at, &new.bytes())?;
                 new
             }
-            Err(e) => return Err(format!("{} can't be read ({e})", at.display())),
+            Err(_) => return Err(gone("passwords.key")),
         };
-        let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), key.id())?;
+        let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), key.id(), Some(&key))?;
         let mut own: HashMap<Id, Vec<u32>> = HashMap::new();
         for e in &all {
             own.entry(e.signed.pilot).or_default().push(e.number);
@@ -291,6 +317,7 @@ impl Desk {
             relay: false,
             shown: Shown::default(),
             mail_day: 0,
+            broken: None,
             log: wrong.into_iter().collect(),
             book,
         })
@@ -308,21 +335,30 @@ impl Desk {
         self.dir.join("pilots").join(hex(id))
     }
 
-    fn private(&mut self, id: &Id) -> &mut Private {
+    fn private(&mut self, id: &Id) -> Result<&mut Private, String> {
         if !self.private.contains_key(id) {
             // (Only the lately used ones stay in memory.)
             if self.private.len() > 2000 {
                 self.private.clear();
             }
-            let p = std::fs::read(self.file(id)).ok();
-            let p = p.and_then(|b| Private::read(&b)).unwrap_or_default();
+            let p = match std::fs::read(self.file(id)) {
+                Ok(b) => Private::read(&b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Private::default()),
+                Err(_) => None,
+            };
+            let Some(p) = p else {
+                // (Taken for empty, it would be written over.)
+                self.log
+                    .push(format!("ERROR the file pilots/{} can't be read", hex(id)));
+                return Err("The database can't read your pilot's file just now.".into());
+            };
             self.private.insert(*id, p);
         }
-        self.private.get_mut(id).expect("just put in")
+        Ok(self.private.get_mut(id).expect("just put in"))
     }
 
     fn save(&mut self, id: &Id) -> Result<(), String> {
-        let b = self.private(id).bytes();
+        let b = self.private(id)?.bytes();
         write_whole(&self.file(id), &b).inspect_err(|_| {
             self.private.remove(id);
         })
@@ -363,12 +399,6 @@ impl Desk {
 
     fn did(&mut self, d: Did, now: u64) {
         match d {
-            Did::Marked(pilot, m) => {
-                self.private(&pilot).mark = Some(m);
-                if let Err(e) = self.save(&pilot) {
-                    self.log.push(format!("ERROR {e}"));
-                }
-            }
             Did::Sent(pilot, digits, Ok(())) => {
                 self.shown.mail_trouble = None;
                 self.shown.mails += 1;
@@ -469,7 +499,7 @@ impl Desk {
                     all,
                 })
             }
-            Say::Own(id) => Ok(Tell::Own(self.own(&id))),
+            Say::Own(id, from) => Ok(self.own(&id, from as usize)),
             Say::Free(name) => {
                 good_name(&name)?;
                 match self.book.named(&name) {
@@ -486,24 +516,33 @@ impl Desk {
                 signed,
                 secret,
                 work,
-                email,
+                mark,
                 label,
-            } => self.register(v.from, signed, secret, work, &email, &label, now),
+            } => self.register(v.from, signed, secret, work, mark, &label, now),
             Say::Login { name, request } => {
                 let low = name.to_ascii_lowercase();
+                // (Before anything is kept by a name he made up.)
+                if self.home_over("login", v.from, 15 * MINUTE, LOGINS, now) {
+                    return Err(SLOWLY.into());
+                }
                 let known = self.right.contains(&(low.clone(), v.from));
-                if (self.tally).over(format!("try|{low}|{}", v.from), 15 * MINUTE, TRIES, now)
+                // (Behind a relay all are one home.)
+                let most = if self.relay { 10 * TRIES } else { TRIES };
+                if (self.tally).over(format!("try|{low}|{}", v.from), 15 * MINUTE, most, now)
                     || !known && (self.tally).over(format!("try|{low}"), DAY, TRIES_A_DAY, now)
                 {
                     return Err(SLOWLY.into());
                 }
                 let id = self.book.named(&name);
                 let p = id.and_then(|id| self.book.pilot(&id, now));
-                let kept = p.as_ref().and_then(|p| {
-                    let all = &self.private(&p.id).secrets;
-                    let s = all.iter().find(|s| s.0 == p.state.master)?;
-                    Some(s.1.upload.clone())
-                });
+                let kept = match &p {
+                    Some(p) => {
+                        let all = &self.private(&p.id)?.secrets;
+                        let s = all.iter().find(|s| s.0 == p.state.master);
+                        s.map(|s| s.1.upload.clone())
+                    }
+                    None => None,
+                };
                 let (asked, answer) = (self.lodge)
                     .ask(&name, kept.as_deref(), &request)
                     .ok_or(JUNK)?;
@@ -521,7 +560,7 @@ impl Desk {
                     self.right.clear();
                 }
                 self.right.insert((low, v.from));
-                let all = &self.private(&id).secrets;
+                let all = &self.private(&id)?.secrets;
                 let s = all.iter().find(|s| s.0 == p.state.master).ok_or(JUNK)?;
                 Ok(Tell::In {
                     pilot: id,
@@ -532,9 +571,9 @@ impl Desk {
             Say::Do {
                 signed,
                 secret,
-                email,
+                mark,
                 label,
-            } => self.act(signed, secret, &email, &label, now),
+            } => self.act(signed, secret, mark, &label, now),
             Say::Mail { name, email } => self.mail(v.from, &name, &email, now),
             Say::Code {
                 code,
@@ -542,14 +581,21 @@ impl Desk {
                 secret,
                 label,
             } => {
-                let right = matches!(signed.deed, Deed::Ask { by: By::Email, .. });
-                let id = signed.pilot;
-                let c = self.codes.get_mut(&id).filter(|_| right);
                 let wrong = "That code isn't right, or it is too old.";
-                let c = c.ok_or(wrong)?;
+                let id = signed.pilot;
+                if !matches!(signed.deed, Deed::Ask { by: By::Email, .. }) {
+                    return Err(JUNK.into());
+                }
+                // (Junk doesn't use up a code.)
+                self.book.check(&signed, now)?;
+                let many = if self.relay { 10 } else { 1 } * CODE_TRIES;
+                if (self.tally).over(format!("code|{}", v.from), CODE_LASTS, many, now) {
+                    return Err(SLOWLY.into());
+                }
+                let c = self.codes.get_mut(&id).ok_or(wrong)?;
                 c.tries += 1;
                 let typed: String = code.chars().filter(char::is_ascii_digit).collect();
-                if c.tries > CODE_TRIES || now >= c.made + CODE_LASTS {
+                if c.tries > CODE_TRIES_ALL || now >= c.made + CODE_LASTS {
                     self.codes.remove(&id);
                     return Err(wrong.into());
                 }
@@ -558,6 +604,7 @@ impl Desk {
                 }
                 let done = self.write(signed, Some(secret), &label, now)?;
                 self.codes.remove(&id);
+                self.tally.forget(&format!("code|{}", v.from));
                 Ok(Tell::Done(done))
             }
             Say::Computers { device, proof } => {
@@ -567,7 +614,7 @@ impl Desk {
                 let p = p.filter(|p| p.state.devices.contains(&device));
                 let p = p.filter(|_| proven_computer(&device, &c, &proof));
                 let p = p.ok_or("This computer isn't on that pilot's list.")?;
-                let mine = self.private(&id);
+                let mine = self.private(&id)?;
                 let mut old = false;
                 if let Some(c) = mine.computers.iter_mut().find(|c| c.key == device) {
                     old = now >= c.seen + 3600;
@@ -592,19 +639,21 @@ impl Desk {
         }
     }
 
-    fn own(&self, id: &Id) -> Vec<Entry> {
+    fn own(&self, id: &Id, from: usize) -> Tell {
         let mut size = 0;
-        let all = self.own.get(id).map_or(&[][..], |v| v);
-        // (The newest matter most if they are too many for one message.)
-        let mut out: Vec<Entry> = (all.iter().rev())
+        let rest = self.own.get(id).and_then(|v| v.get(from..));
+        let rest = rest.unwrap_or_default();
+        let all: Vec<Entry> = (rest.iter())
             .map(|n| self.all[*n as usize].clone())
             .take_while(|e| {
                 size += e.write(W(Vec::new())).0.len();
                 size <= PAGE
             })
             .collect();
-        out.reverse();
-        out
+        Tell::Own {
+            more: all.len() < rest.len(),
+            all,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -614,7 +663,7 @@ impl Desk {
         signed: Signed,
         secret: Secret,
         work: u64,
-        email: &str,
+        mark: Option<Mark>,
         label: &str,
         now: u64,
     ) -> Result<Tell, String> {
@@ -626,31 +675,28 @@ impl Desk {
         else {
             return Err(JUNK.into());
         };
-        if !worked(master, work) {
+        if !worked(&effort_for(&self.key.id(), &signed.pilot, name), work)
+            || mark.is_some() != *recovery
+        {
             return Err(JUNK.into());
         }
-        let address = clean_address(email);
-        if *recovery && (address.is_none() || !self.mails) {
-            return Err("That isn't an email address this database can use.".into());
+        if *recovery && !self.mails {
+            return Err(NO_MAILS.into());
         }
         if self.book.named(name).is_some() {
             return Err(NAME_TAKEN.into());
         }
-        let (id, recovery, line) = (
-            signed.pilot,
-            *recovery,
-            format!("new pilot \"{}\"", plain(name, 40)),
-        );
+        let _ = master;
+        let line = format!("new pilot \"{}\"", plain(name, 40));
+        // (Only what is right counts for the limits.)
+        self.book.check(&signed, now)?;
         if self.home_over("new", from, DAY, NEW, now)
             || self.tally.over("new".into(), DAY, NEW_IN_ALL, now)
         {
             return Err("Too many new pilots today. Try again tomorrow.".into());
         }
-        let done = self.write(signed, Some(secret), label, now)?;
+        let done = self.write_marked(signed, Some(secret), mark, label, now)?;
         self.log.push(line);
-        if let Some(a) = address.filter(|_| recovery) {
-            let _ = self.jobs.send(Job::Mark(id, a));
-        }
         Ok(Tell::Done(done))
     }
 
@@ -658,48 +704,31 @@ impl Desk {
         &mut self,
         signed: Signed,
         secret: Option<Secret>,
-        email: &str,
+        mark: Option<Mark>,
         label: &str,
         now: u64,
     ) -> Result<Tell, String> {
         let id = signed.pilot;
-        let address = clean_address(email);
         let (needs, most, what) = match &signed.deed {
             Deed::Register { .. } | Deed::Ask { by: By::Email, .. } => return Err(JUNK.into()),
             Deed::Ask { .. } => (true, ASKS, "ask"),
             Deed::Renew { .. } | Deed::ByWords { .. } => (true, DEEDS, "deed"),
-            Deed::Recovery(true) if address.is_none() || !self.mails => {
-                return Err("That isn't an email address this database can use.".into());
-            }
+            Deed::Recovery(true) if !self.mails => return Err(NO_MAILS.into()),
             _ => (false, DEEDS, "deed"),
         };
-        if needs != secret.is_some() {
+        let marks = signed.deed == Deed::Recovery(true);
+        if needs != secret.is_some() || marks != mark.is_some() {
             return Err(JUNK.into());
         }
-        let on = match signed.deed {
-            Deed::Recovery(on) => Some(on),
-            _ => None,
-        };
         // (Looked at first: only what is really his counts for the limit.)
         self.book.check(&signed, now)?;
         if (self.tally).over(format!("{what}|{}", hex(&id)), DAY, most, now) {
             return Err("Too many changes to this pilot today. Try again tomorrow.".into());
         }
-        let done = self.write(signed, secret, label, now)?;
-        match (on, address) {
-            (Some(true), Some(a)) => {
-                let _ = self.jobs.send(Job::Mark(id, a));
-            }
-            (Some(false), _) => {
-                self.private(&id).mark = None;
-                self.save(&id)?;
-            }
-            _ => {}
-        }
+        let done = self.write_marked(signed, secret, mark, label, now)?;
         Ok(Tell::Done(done))
     }
 
-    /// Into the book, on the disk, and what belongs to it.
     fn write(
         &mut self,
         signed: Signed,
@@ -707,6 +736,22 @@ impl Desk {
         label: &str,
         now: u64,
     ) -> Result<Entry, String> {
+        self.write_marked(signed, secret, None, label, now)
+    }
+
+    /// Into the book, on the disk, and what belongs to it.
+    fn write_marked(
+        &mut self,
+        signed: Signed,
+        secret: Option<Secret>,
+        mark: Option<Mark>,
+        label: &str,
+        now: u64,
+    ) -> Result<Entry, String> {
+        if self.broken.is_some() {
+            return Err("The pilot database can't save anything just now.".into());
+        }
+        let off = signed.deed == Deed::Recovery(false);
         let id = signed.pilot;
         let (master, device) = match &signed.deed {
             Deed::Register { master, .. } => (Some(*master), Some(id)),
@@ -726,8 +771,11 @@ impl Desk {
         };
         // His password first: an entry without it would lock him out.
         self.book.check(&signed, now)?;
-        let old = self.private(&id).clone();
-        let p = self.private(&id);
+        let old = self.private(&id)?.clone();
+        let p = self.private(&id)?;
+        if off || mark.is_some() {
+            p.mark = mark;
+        }
         if let (Some(m), Some(s)) = (master, secret) {
             p.secrets.retain(|s| s.0 != m);
             p.secrets.push((m, s));
@@ -748,7 +796,7 @@ impl Desk {
         let e = match book {
             Ok(e) => e,
             Err(why) => {
-                *self.private(&id) = old;
+                *self.private(&id)? = old;
                 self.save(&id)?;
                 return Err(why);
             }
@@ -757,7 +805,9 @@ impl Desk {
             // The book in memory is ahead of the file: nothing more may be
             // written, or the file would have a hole.
             self.log.push(format!("ERROR {why}"));
-            panic!("the book of pilots can't be written");
+            self.shown.trouble = Some(why.clone());
+            self.broken = Some(why);
+            return Err("The pilot database can't save anything just now.".into());
         }
         self.own.entry(id).or_default().push(e.number);
         self.all.push(e.clone());
@@ -771,7 +821,7 @@ impl Desk {
                     devices.push(device);
                 }
             }
-            let p = self.private(&id);
+            let p = self.private(&id)?;
             p.secrets.retain(|s| masters.contains(&s.0));
             p.computers.retain(|c| devices.contains(&c.key));
             self.save(&id)?;
@@ -786,10 +836,7 @@ impl Desk {
         if now / DAY != self.mail_day {
             (self.mail_day, self.shown.mails) = (now / DAY, 0);
         }
-        if self.home_over("mail", from, DAY, MAILS_ASKED, now)
-            || self.tally.over("looks".into(), DAY, 10 * MAILS, now)
-            || self.shown.mails >= MAILS
-        {
+        if self.home_over("mail", from, DAY, MAILS_ASKED, now) || self.shown.mails >= MAILS {
             return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
         let address = clean_address(email).ok_or("That isn't an email address.")?;
@@ -799,7 +846,7 @@ impl Desk {
             // The answer is the same, whether there is one or not.
             return Ok(Tell::Sent);
         };
-        let Some(mark) = self.private(&p.id).mark else {
+        let Some(mark) = self.private(&p.id)?.mark else {
             return Ok(Tell::Sent);
         };
         if (self.tally).over(
@@ -809,6 +856,9 @@ impl Desk {
             now,
         ) {
             return Ok(Tell::Sent);
+        }
+        if self.tally.over("looks".into(), DAY, 10 * MAILS, now) {
+            return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
         let r = random()?;
         let n = u64::from_le_bytes(r[..8].try_into().expect("8 bytes")) % 100_000_000;

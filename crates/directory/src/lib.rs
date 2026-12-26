@@ -158,22 +158,12 @@ fn keep_mail(dir: &Path, s: &Sender) -> Result<(), String> {
         let _ = std::fs::remove_file(&at);
         return Ok(());
     }
-    // (Made first and closed to others, then filled.)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut o = std::fs::OpenOptions::new();
-        let _ = std::fs::remove_file(at.with_extension("part"));
-        let f = o.create(true).write(true).truncate(true).mode(0o600);
-        f.open(at.with_extension("part"))
-            .map_err(|e| e.to_string())?;
-    }
     let text = format!(
         "; Recovery emails. Keep this file to yourself.\nserver = {}\nport = {}\naddress = \
          {}\npassword = {}\n",
         s.server, s.port, s.address, s.password
     );
-    write_whole(&at, text.as_bytes())
+    net::files::write_private(&at, text.as_bytes())
 }
 
 /// Of a directory that isn't running.
@@ -209,6 +199,7 @@ pub struct Running {
     settings: Arc<Mutex<Settings>>,
     mail: Arc<Mutex<Sender>>,
     look: Arc<Mutex<String>>,
+    failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
     log: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -255,10 +246,11 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
     let stop = Arc::<AtomicBool>::default();
     let look = Arc::<Mutex<String>>::default();
+    let failed = Arc::<Mutex<Option<String>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
-        let look = look.clone();
+        let (look, failed) = (look.clone(), failed.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         std::thread::Builder::new()
             .name(format!("directory-{port}"))
@@ -272,7 +264,15 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                                 list.pilots.shut_down();
                                 list.pilots = k;
                             }
-                            Err(e) => list.log.push(format!("ERROR {e}")),
+                            Err(e) => {
+                                list.log.push(format!("ERROR {e}"));
+                                // (As it was, and it shows so.)
+                                let mut s = held(&settings);
+                                s.pilots = was.clone();
+                                let _ = s.write(&dir);
+                                *held(&failed) = Some(e);
+                                continue;
+                            }
                         }
                         was = wanted;
                     }
@@ -310,6 +310,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         settings,
         mail,
         look,
+        failed,
         shown,
         log,
         stop,
@@ -343,6 +344,11 @@ impl Running {
         new.write(&self.dir)?;
         *s = new;
         Ok(())
+    }
+
+    /// Why the database couldn't be turned on, once.
+    pub fn take_failed(&self) -> Option<String> {
+        held(&self.failed).take()
     }
 
     pub fn look(&self, start: &str) {

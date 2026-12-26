@@ -2,15 +2,19 @@
 //! does with them. Each of these waits for the database's answers and for
 //! slow arithmetic, so they belong on a thread of their own.
 
-use crate::book::{good_name, Book, By, Deed, Entry, Open, Pilot, Signed};
+use crate::book::{
+    good_name, Book, By, Copy, Deed, Entry, Hash, Open, Pilot, Signed, Who, NAME_TAKEN,
+};
+use crate::desk::effort_for;
 use crate::lock::{key_of_words, new_seed, stretch, weak, work, Seed, Stretched};
 use crate::login::{Proving, Setting};
-use crate::say::{prove_computer, proven_book, Computer, Say, Secret, Tell};
+use crate::say::{prove_computer, proven_book, Computer, Mark, Say, Secret, Tell};
 use net::files::write_whole;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
 use net::player::{Id, Key};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Longest wait for one answer.
@@ -19,6 +23,10 @@ const LATE: &str = "The pilot database doesn't answer. Try again later.";
 const ODD: &str = "The pilot database answered something this game can't read.";
 /// What goes to a zone's door at most.
 const PASS: usize = 15_000;
+
+/// Two parts of a program (or two programs) with the same account don't
+/// undo each other's news.
+static FOLDER: Mutex<()> = Mutex::new(());
 
 /// Seconds since 1970.
 pub fn unix() -> u64 {
@@ -116,10 +124,21 @@ impl Talk {
         self.ask(&Say::Free(name.into())).map(|_| ())
     }
 
-    pub fn own(&mut self, id: &Id) -> Result<Vec<Entry>, String> {
-        match self.ask(&Say::Own(*id))? {
-            Tell::Own(all) => Ok(all),
-            _ => Err(ODD.into()),
+    /// His entries, but for the first `have`.
+    pub fn own(&mut self, id: &Id, have: usize) -> Result<Vec<Entry>, String> {
+        let mut out = Vec::new();
+        loop {
+            let from = (have + out.len()) as u32;
+            match self.ask(&Say::Own(*id, from))? {
+                Tell::Own { all, more } => {
+                    let end = !more || all.is_empty();
+                    out.extend(all);
+                    if end || out.len() > 100_000 {
+                        return Ok(out);
+                    }
+                }
+                _ => return Err(ODD.into()),
+            }
         }
     }
 
@@ -181,6 +200,10 @@ pub struct Account {
     entries: Vec<Entry>,
     /// Said to zones too: these requests aren't his.
     stops: Vec<Signed>,
+    /// When this computer first heard of each request.
+    seen: Vec<(Hash, u64)>,
+    /// Requests a zone told us of. The database may not have.
+    heard: Vec<Entry>,
 }
 
 /// Files of an account the database hasn't confirmed begin so.
@@ -236,6 +259,8 @@ impl Account {
             locked: Vec::new(),
             entries: Vec::new(),
             stops: Vec::new(),
+            seen: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
@@ -256,24 +281,57 @@ impl Account {
         name.to_string_lossy().starts_with(NEW)
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let w = W::new(1).raw(&self.book).raw(&self.id).text(&self.name);
+    fn bytes(&self) -> Vec<u8> {
+        let w = W::new(2).raw(&self.book).raw(&self.id).text(&self.name);
         let w = w.list(&self.locked, |w, (m, l)| w.raw(m).bytes(l));
         let w = w.list(&self.stops, |w, s| s.write(w));
-        let w = w.list(&self.entries, |w, e| e.write(w));
-        write_whole(&self.file.with_extension("pilot"), &w.0)
+        let w = w.list(&self.seen, |w, (h, t)| w.raw(h).u64(*t));
+        let w = w.list(&self.heard, |w, e| e.write(w));
+        // (These can be many.)
+        let w = w.u32(self.entries.len() as u32);
+        self.entries.iter().fold(w, |w, e| e.write(w)).0
+    }
+
+    /// What another part of the game learned meanwhile is kept.
+    pub fn save(&mut self) -> Result<(), String> {
+        let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let at = self.file.with_extension("pilot");
+        if let Some(o) = Account::open(&at).filter(|o| o.key.id() == self.key.id()) {
+            if o.entries.len() > self.entries.len() {
+                self.entries = o.entries;
+            }
+            for l in o.locked {
+                if !self.locked.iter().any(|x| x.0 == l.0) {
+                    self.locked.insert(0, l);
+                }
+            }
+            for s in o.stops {
+                if !self.stops.iter().any(|x| x.deed == s.deed) {
+                    self.stops.push(s);
+                }
+            }
+            for s in o.seen {
+                if !self.seen.iter().any(|x| x.0 == s.0) {
+                    self.seen.push(s);
+                }
+            }
+            for e in o.heard {
+                if !self.heard.contains(&e) {
+                    self.heard.push(e);
+                }
+            }
+        }
+        write_whole(&at, &self.bytes())
     }
 
     fn open(file: &Path) -> Option<Account> {
         let b = std::fs::read(file).ok()?;
         let mut r = R(&b);
-        if r.u8()? != 1 {
+        if r.u8()? != 2 {
             return None;
         }
-        // (Never makes one: a key that is gone is gone.)
-        let key = file.with_extension("key");
-        let key = key.is_file().then(|| Key::at(&key))?.ok()?;
-        Some(Account {
+        let key = Key::read(&file.with_extension("key"))?;
+        let mut a = Account {
             file: file.with_extension(""),
             book: r.take()?,
             id: r.take()?,
@@ -281,8 +339,14 @@ impl Account {
             key,
             locked: r.list(|r| Some((r.take()?, r.bytes(1024)?)))?,
             stops: r.list(Signed::read)?,
-            entries: r.list(Entry::read)?,
-        })
+            seen: r.list(|r| Some((r.take()?, r.u64()?)))?,
+            heard: r.list(Entry::read)?,
+            entries: Vec::new(),
+        };
+        for _ in 0..r.u32()? {
+            a.entries.push(Entry::read(&mut r)?);
+        }
+        Some(a)
     }
 
     /// All accounts on this computer. `dir`: the folder of online play.
@@ -310,28 +374,77 @@ impl Account {
         }
     }
 
-    /// How he stands, by what this computer knows.
+    /// How he stands, by what the database told this computer.
     pub fn pilot(&self, now: u64) -> Option<Pilot> {
         let mut b = Book::new(self.book);
-        b.bring(&self.entries);
+        b.chain(&self.entries);
         b.pilot(&self.id, now)
+    }
+
+    /// The same as a zone sees it: this computer counts 7 days by itself,
+    /// and knows what he stopped.
+    fn copy(&self, now: u64) -> Copy {
+        let mut b = Book::new(self.book);
+        b.chain(&self.entries);
+        Copy::of_one(b, &self.entries, &self.seen, &self.stops, now)
     }
 
     /// Requests that wait, but for those he stopped.
     pub fn open_requests(&self, now: u64) -> Vec<Open> {
-        let Some(p) = self.pilot(now) else {
-            return Vec::new();
-        };
-        let mut open = p.open;
-        open.retain(|o| !self.stops.iter().any(|s| s.deed == Deed::Stop(o.ask)));
+        let c = self.copy(now);
+        let mut open = c.open(&self.id, now);
+        for e in &self.heard {
+            let ask = e.hash();
+            let since = self.seen.iter().find(|s| s.0 == ask).map_or(now, |s| s.1);
+            let due = since.max(e.time).saturating_add(crate::book::WAIT);
+            let known = open.iter().any(|o| o.ask == ask) || self.entries.contains(e);
+            if !known && !c.is_stopped(&ask) && now < due {
+                open.push(Open {
+                    ask,
+                    due,
+                    deed: e.signed.deed.clone(),
+                });
+            }
+        }
         open
+    }
+
+    /// Requests he stopped that the database still counts.
+    fn untold(&self, now: u64) -> Vec<Signed> {
+        let open = self.pilot(now).map_or(Vec::new(), |p| p.open);
+        let mut all = self.stops.clone();
+        all.retain(|s| open.iter().any(|o| s.deed == Deed::Stop(o.ask)));
+        all
+    }
+
+    /// The database has to hear of a stop yet.
+    pub fn must_tell(&self) -> bool {
+        !self.untold(unix()).is_empty()
     }
 
     /// Whether this computer may fly him, now.
     pub fn is_in(&self, now: u64) -> bool {
-        let me = self.key.id();
-        self.pilot(now)
-            .is_some_and(|p| p.state.devices.contains(&me))
+        matches!(self.copy(now).who(&self.key.id(), now), Who::Pilot { .. })
+    }
+
+    /// A zone hands on requests about him that it knows of. Whether one is
+    /// news.
+    pub fn hear(&mut self, asks: &[Entry]) -> Result<bool, String> {
+        let now = unix();
+        let mut news = false;
+        for e in asks.iter().take(8) {
+            let his = e.signed.pilot == self.id && matches!(e.signed.deed, Deed::Ask { .. });
+            let known = self.entries.contains(e) || self.heard.contains(e);
+            if his && !known && self.heard.len() < 50 && e.is_real(&self.book) {
+                self.seen.push((e.hash(), now));
+                self.heard.push(e.clone());
+                news = true;
+            }
+        }
+        if news {
+            self.save()?;
+        }
+        Ok(news)
     }
 
     pub fn pass(&self) -> Pass {
@@ -352,25 +465,61 @@ impl Account {
         }
     }
 
-    fn add(&mut self, e: Entry) -> Result<(), String> {
-        if !self.entries.iter().any(|x| x.number == e.number) {
-            self.entries.push(e);
+    /// The database wrote this for him.
+    fn add(&mut self, t: &mut Talk, e: Entry) -> Result<(), String> {
+        if self.learn(t).is_err() && self.pilot(0).map_or([0; 32], |p| p.last) == e.signed.after {
+            self.take(vec![e]);
         }
         self.save()
     }
 
-    /// What is new about him. `Ok(true)`: something is.
-    pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
-        let all = t.own(&self.id)?;
-        // Never less than we have, nor anything the book didn't sign.
+    fn take(&mut self, more: Vec<Entry>) {
+        let now = unix();
+        // (What was there before we came we can't judge.)
+        let new = self.entries.is_empty();
+        for e in more {
+            if matches!(e.signed.deed, Deed::Ask { .. }) {
+                let hash = e.hash();
+                if !self.seen.iter().any(|s| s.0 == hash) {
+                    self.seen.push((hash, if new { e.time } else { now }));
+                }
+            }
+            self.entries.push(e);
+        }
+    }
+
+    fn learn(&mut self, t: &mut Talk) -> Result<bool, String> {
+        let more = t.own(&self.id, self.entries.len())?;
+        // Nothing the book didn't sign, or that doesn't follow.
         let mut b = Book::new(self.book);
-        b.bring(&all);
-        let more = all.len() > self.entries.len() && b.pilot(&self.id, 0).is_some();
-        if more {
-            self.entries = all;
+        b.chain(&self.entries);
+        let good = b.chain(&more);
+        let news = good > 0;
+        self.take(more.into_iter().take(good).collect());
+        Ok(news)
+    }
+
+    /// What is new about him; and the database hears of what he stopped
+    /// while it was away. `Ok(true)`: something is new.
+    pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
+        let news = self.learn(t)?;
+        let mut told = false;
+        for s in self.untold(unix()) {
+            let e = t.done(&Say::Do {
+                signed: s,
+                secret: None,
+                mark: None,
+                label: String::new(),
+            })?;
+            told |= !self.entries.contains(&e);
+        }
+        if told {
+            self.learn(t)?;
+        }
+        if news || told {
             self.save()?;
         }
-        Ok(more)
+        Ok(news || told)
     }
 
     pub fn computers(&self, t: &mut Talk) -> Result<Vec<Computer>, String> {
@@ -390,12 +539,18 @@ impl Account {
         Signed::new(&self.book, self.id, last, deed, keys)
     }
 
-    /// The master key with the password, from the database.
+    /// The master key with the password: from what this computer has, or, if
+    /// the password was changed elsewhere, from the database. (So nobody who
+    /// guesses at it there can hold him up here.)
     fn master(&mut self, t: &mut Talk, password: &str) -> Result<Key, String> {
         self.refresh(t)?;
+        let now = self.pilot(unix()).ok_or(ODD)?.state.master;
+        if self.locked.iter().any(|l| l.0 == now) {
+            return self.master_here(password);
+        }
         let (id, locked, seed) = t.log_in(&self.name, password)?;
         let k = Key::from_seed(&seed);
-        if id != self.id || self.pilot(unix()).is_none_or(|p| p.state.master != k.id()) {
+        if id != self.id || now != k.id() {
             return Err(ODD.into());
         }
         self.keep(k.id(), locked);
@@ -403,14 +558,22 @@ impl Account {
         Ok(k)
     }
 
-    /// The same without it, from what is kept here.
+    /// Without the database. What this computer doubts may be a thief's: the
+    /// key before that counts.
     fn master_here(&self, password: &str) -> Result<Key, String> {
         let s: Stretched = stretch(&self.book, &self.name, password)?;
+        let now = unix();
+        let believed = self.copy(now).state(&self.id, now).ok_or(ODD)?.master;
+        let told = self.pilot(now).ok_or(ODD)?.state.master;
         let seeds = self.locked.iter().filter_map(|l| s.open(&self.id, &l.1));
         let mut keys = seeds.map(|s| Key::from_seed(&s));
-        let p = self.pilot(unix()).ok_or(ODD)?;
-        keys.find(|k| k.id() == p.state.master)
+        keys.find(|k| k.id() == believed || k.id() == told)
             .ok_or_else(|| "That password isn't right.".into())
+    }
+
+    #[cfg(test)]
+    pub fn open_with(&self, s: &Stretched) -> Option<Seed> {
+        self.locked.iter().find_map(|l| s.open(&self.id, &l.1))
     }
 
     fn keep(&mut self, master: Id, locked: Vec<u8>) {
@@ -421,15 +584,21 @@ impl Account {
     }
 
     /// Something that needs the password and no new one.
-    fn act(&mut self, t: &mut Talk, deed: Deed, keys: &[&Key], email: &str) -> Result<(), String> {
+    fn act(
+        &mut self,
+        t: &mut Talk,
+        deed: Deed,
+        keys: &[&Key],
+        mark: Option<Mark>,
+    ) -> Result<(), String> {
         let s = Say::Do {
             signed: self.sign(deed, keys),
             secret: None,
-            email: email.to_owned(),
+            mark,
             label: String::new(),
         };
         let e = t.done(&s)?;
-        self.add(e)
+        self.add(t, e)
     }
 
     /// The same with a new password.
@@ -447,11 +616,11 @@ impl Account {
         let s = Say::Do {
             signed: self.sign(deed, keys),
             secret: Some(secret),
-            email: String::new(),
+            mark: None,
             label: label.to_owned(),
         };
         let e = t.done(&s)?;
-        self.add(e)
+        self.add(t, e)
     }
 
     /// Another password. The computers stay.
@@ -481,15 +650,15 @@ impl Account {
     /// Recovery by email, on (to this address) or off.
     pub fn email(&mut self, t: &mut Talk, password: &str, to: Option<&str>) -> Result<(), String> {
         let m = self.master(t, password)?;
-        let deed = Deed::Recovery(to.is_some());
-        self.act(t, deed, &[&m], to.unwrap_or(""))
+        let mark = to.map(|a| mark_of(&self.id, a)).transpose()?;
+        self.act(t, Deed::Recovery(to.is_some()), &[&m], mark)
     }
 
     /// Twelve words from now on (in a week).
     pub fn words(&mut self, t: &mut Talk, password: &str, words: &str) -> Result<(), String> {
         let w = key_of_words(words)?;
         let m = self.master(t, password)?;
-        self.act(t, Deed::Words(w.id()), &[&m, &w], "")
+        self.act(t, Deed::Words(w.id()), &[&m, &w], None)
     }
 
     /// The password is forgotten, but this is one of his computers.
@@ -510,43 +679,49 @@ impl Account {
         let e = t.done(&Say::Do {
             signed: s,
             secret: Some(secret),
-            email: String::new(),
+            mark: None,
             label: String::new(),
         })?;
-        self.add(e)
+        self.add(t, e)
     }
 
     /// "That wasn't me." Works without the database too: his game tells
-    /// every zone he enters. Whether the database knows it as well.
+    /// every zone he enters, and the database as soon as it can
+    /// ([`Account::refresh`]). `Some`: why the database doesn't know yet.
     pub fn stop(
         &mut self,
-        t: Option<&mut Talk>,
+        t: Result<Talk, String>,
         password: &str,
-        ask: [u8; 32],
-    ) -> Result<bool, String> {
+        ask: Hash,
+    ) -> Result<Option<String>, String> {
         let mut t = t;
         let m = match self.master_here(password) {
             Ok(m) => m,
             Err(e) => match &mut t {
-                Some(t) => self.master(t, password)?,
-                None => return Err(e),
+                Ok(t) => self.master(t, password)?,
+                Err(_) => return Err(e),
             },
         };
         let s = self.sign(Deed::Stop(ask), &[&m]);
-        self.stops.push(s.clone());
+        if !self.stops.iter().any(|x| x.deed == s.deed) {
+            self.stops.push(s);
+        }
         self.save()?;
-        let Some(t) = t else { return Ok(false) };
-        let e = t.done(&Say::Do {
-            signed: s,
-            secret: None,
-            email: String::new(),
-            label: String::new(),
-        });
-        match e {
-            Ok(e) => self.add(e).map(|()| true),
-            Err(_) => Ok(false),
+        match t {
+            Ok(mut t) => match self.refresh(&mut t) {
+                Ok(_) if !self.must_tell() => Ok(None),
+                Ok(_) => Ok(Some("The database took no notice.".into())),
+                Err(why) => Ok(Some(why)),
+            },
+            Err(why) => Ok(Some(why)),
         }
     }
+}
+
+/// An email address, scrambled here.
+fn mark_of(pilot: &Id, address: &str) -> Result<Mark, String> {
+    let a = crate::mail::clean_address(address).ok_or("That isn't an email address.")?;
+    crate::lock::mark(pilot, &a)
 }
 
 fn good_password(p: &str, name: &str) -> Result<(), String> {
@@ -579,7 +754,13 @@ pub fn make(
     first: Option<&Path>,
 ) -> Result<Account, String> {
     good_password(password, name)?;
-    t.free(name)?;
+    match t.free(name) {
+        // Made already, but the answer got lost on the way.
+        Err(e) if e == NAME_TAKEN => {
+            return enter(dir, t, (name, password), label).map_err(|_| e);
+        }
+        r => r?,
+    }
     let key = device(dir, &t.book, None, first)?;
     let id = key.id();
     let mut a = Account::new(dir, t.book, id, name, key);
@@ -590,18 +771,22 @@ pub fn make(
         master: m.id(),
         recovery: !email.trim().is_empty(),
     };
+    let mark = match email.trim() {
+        "" => None,
+        e => Some(mark_of(&id, e)?),
+    };
     a.keep(m.id(), secret.locked.clone());
     a.save()?;
     let signed = Signed::new(&a.book, id, [0; 32], deed, &[&m, &a.key]);
     let e = t.done(&Say::Register {
         signed,
         secret,
-        work: work(&m.id()),
-        email: email.trim().to_owned(),
+        work: work(&effort_for(&a.book, &id, name)),
+        mark,
         label: label.to_owned(),
     });
     match e {
-        Ok(e) => a.add(e).and_then(|()| a.move_in()).map(|()| a),
+        Ok(e) => a.add(t, e).and_then(|()| a.move_in()).map(|()| a),
         Err(e) => {
             a.forget();
             Err(e)
@@ -637,7 +822,7 @@ pub fn enter(
     let s = Say::Do {
         signed: a.sign(Deed::Device(a.key.id()), &[&m, &a.key]),
         secret: None,
-        email: String::new(),
+        mark: None,
         label: label.to_owned(),
     };
     finish(t, a, &s)
@@ -645,10 +830,10 @@ pub fn enter(
 
 /// An account of this pilot with a key of its own for this computer.
 fn fresh(dir: &Path, t: &mut Talk, id: Id, name: &str) -> Result<Account, String> {
-    let entries = t.own(&id)?;
+    let entries = t.own(&id, 0)?;
     let key = device(dir, &t.book, Some(&id), None)?;
     let mut a = Account::new(dir, t.book, id, name, key);
-    a.entries = entries;
+    a.take(entries);
     match a.pilot(unix()) {
         Some(p) => a.name = p.name,
         None => return Err(ODD.into()),
@@ -659,8 +844,8 @@ fn fresh(dir: &Path, t: &mut Talk, id: Id, name: &str) -> Result<Account, String
 fn finish(t: &mut Talk, mut a: Account, s: &Say) -> Result<Account, String> {
     a.save()?;
     match t.done(s) {
-        Ok(e) if a.is_new() => a.add(e).and_then(|()| a.move_in()).map(|()| a),
-        Ok(e) => a.add(e).map(|()| a),
+        Ok(e) if a.is_new() => a.add(t, e).and_then(|()| a.move_in()).map(|()| a),
+        Ok(e) => a.add(t, e).map(|()| a),
         Err(e) => {
             if a.is_new() {
                 a.forget();
@@ -746,7 +931,7 @@ pub fn recover_by_words(
     let s = Say::Do {
         signed: a.sign(deed, &[&w, &k, &a.key]),
         secret: Some(secret),
-        email: String::new(),
+        mark: None,
         label: label.to_owned(),
     };
     finish(t, a, &s)

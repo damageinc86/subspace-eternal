@@ -160,7 +160,13 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     let home = w.pc("home");
     let mut d = make(&home, &mut w.talk(), who, "Living room", Some(&first)).unwrap();
     assert_eq!(d.id, old, "what was recorded so far is his");
-    let e = make(&w.pc("x"), &mut w.talk(), ("dave", PASSWORD, ""), "", None);
+    let e = make(
+        &w.pc("x"),
+        &mut w.talk(),
+        ("dave", "eight blue whales", ""),
+        "",
+        None,
+    );
     assert_eq!(e.err().unwrap(), NAME_TAKEN);
     let e = make(&w.pc("x"), &mut w.talk(), ("Eve", "eve", ""), "", None);
     assert!(e.err().unwrap().contains("10 letters"));
@@ -234,10 +240,6 @@ fn walk(d: &Path) -> Vec<PathBuf> {
 fn a_code_by_email_gives_the_pilot_back_in_a_week() {
     let w = World::new("mail");
     let mut d = w.dave();
-    // (The mark is made on another thread.)
-    while std::fs::read(w.dir.join("db/pilots").join(hex(&d.id))).unwrap()[1] == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
     pilot::mail(&mut w.talk(), "Dave", "other@mail.com").unwrap();
     pilot::mail(&mut w.talk(), "Nobody", "dave@mail.com").unwrap();
     pilot::mail(&mut w.talk(), "dave", " DAVE@mail.com").unwrap();
@@ -273,15 +275,19 @@ fn his_password_stops_a_thief_even_without_the_database() {
     let ask = d.open_requests(unix())[0].ask;
     let mut z = w.zone();
     w.halt();
-    assert!(d.stop(None, "all mine now haha", ask).is_err());
-    assert_eq!(d.stop(None, PASSWORD, ask), Ok(false));
+    assert!(d
+        .stop(Err("away".into()), "all mine now haha", ask)
+        .is_err());
+    let away = || Err("away".to_owned());
+    assert_eq!(d.stop(away(), PASSWORD, ask), Ok(Some("away".into())));
+    assert!(d.must_tell());
     assert!(d.open_requests(unix()).is_empty());
     let p = pilot::Pass::decode(&d.pass().encode()).unwrap();
     assert_eq!(p, d.pass());
-    assert!(p.stops.iter().all(|s| z.stop(s)) && p.stops.len() == 1);
-    // And with it: gone for good.
+    assert!(p.stops.iter().all(|s| z.stop(s, unix())) && p.stops.len() == 1);
+    // The database hears of it as soon as it is back: gone for good.
     w.start();
-    assert_eq!(d.stop(Some(&mut w.talk()), PASSWORD, ask), Ok(true));
+    assert!(d.refresh(&mut w.talk()).unwrap() && !d.must_tell());
     w.pass(2 * WAIT);
     assert!(enter(&w.pc("a"), &mut w.talk(), ("Dave", PASSWORD), "").is_ok());
     let e = enter(&w.pc("b"), &mut w.talk(), ("Dave", "all mine now haha"), "");
@@ -316,6 +322,7 @@ fn words_bring_it_back_from_who_knows_the_password() {
 fn guessing_is_slow_and_the_own_computers_dont_mind() {
     let w = World::new("guess");
     let d = w.dave();
+    let mut d = d;
     let mut t = w.talk();
     let mut tries = 0;
     loop {
@@ -329,6 +336,10 @@ fn guessing_is_slow_and_the_own_computers_dont_mind() {
     assert_eq!(tries, TRIES + 1);
     assert!(enter(&w.pc("x"), &mut t, ("Dave", PASSWORD), "").is_err());
     assert!(d.computers(&mut t).is_ok());
+    // He can still remove a computer, or change the password.
+    let to = "eight blue whales";
+    d.change(&mut t, PASSWORD, to).unwrap();
+    d.change(&mut t, to, PASSWORD).unwrap();
     w.pass(15 * MINUTE);
     let mut t = w.talk();
     assert!(enter(&w.pc("x"), &mut t, ("Dave", PASSWORD), "").is_ok());
@@ -359,7 +370,7 @@ fn junk_and_strangers_get_nothing() {
                 proof: [0; 64],
             }
             .encode(),
-            _ => Say::Own(d.id).encode(),
+            _ => Say::Own(d.id, 0).encode(),
         };
         let i = rng.below(b.len() as u32) as usize;
         b[i] = rng.below(256) as u8;
@@ -385,14 +396,145 @@ fn junk_and_strangers_get_nothing() {
 #[test]
 fn a_damaged_book_keeps_what_is_good() {
     let mut w = World::new("damaged");
-    w.dave();
+    let d = w.dave();
     make(&w.pc("b"), &mut w.talk(), ("Ace", PASSWORD, ""), "", None).unwrap();
     w.halt();
     let f = w.dir.join("db/book.bin");
     let b = std::fs::read(&f).unwrap();
     std::fs::write(&f, &b[..b.len() - 5]).unwrap();
     w.start();
-    let d = w.halt();
-    assert_eq!(d.book.pilots(), 1);
-    assert!(d.log[0].contains("damaged") && w.dir.join("db/book.damaged").is_file());
+    let x = w.halt();
+    assert_eq!(x.book.pilots(), 1);
+    assert!(x.log[0].contains("damaged") && w.dir.join("db/book.damaged").is_file());
+    // A signature that got lost is made again.
+    let mut zeroed = b.clone();
+    let n = b.len();
+    zeroed[n - 64..].fill(0);
+    std::fs::write(&f, &zeroed).unwrap();
+    let open = |w: &World| Desk::open(&w.dir.join("db"), Box::new(|_, _, _| Ok(())));
+    assert_eq!(open(&w).unwrap().book.pilots(), 2);
+    // More than that, or its keys gone: it doesn't start, and says why.
+    zeroed[40..90].fill(0);
+    std::fs::write(&f, &zeroed).unwrap();
+    assert!(open(&w).err().unwrap().contains("Put back your last copy"));
+    std::fs::write(&f, &b).unwrap();
+    for k in ["book.key", "passwords.key"] {
+        let k = w.dir.join("db").join(k);
+        let was = std::fs::read(&k).unwrap();
+        std::fs::remove_file(&k).unwrap();
+        assert!(open(&w).err().unwrap().contains("Put back your last copy"));
+        assert!(!k.exists());
+        std::fs::write(&k, was).unwrap();
+    }
+    // A pilot's file that can't be read isn't an empty one.
+    let p = w.dir.join("db/pilots").join(hex(&d.id));
+    std::fs::rename(&p, p.with_extension("x")).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    w.start();
+    let e = enter(&w.pc("z"), &mut w.talk(), ("Dave", PASSWORD), "");
+    assert!(e.err().unwrap().contains("can't read"));
+}
+
+/// (Anybody could type five wrong codes for him.)
+#[test]
+fn strangers_dont_use_up_a_code() {
+    let w = World::new("burn");
+    let d = w.dave();
+    pilot::mail(&mut w.talk(), "Dave", "dave@mail.com").unwrap();
+    let code = w.code(1);
+    let k = Key::from_seed(&random().unwrap());
+    let mut l = w.net.connect();
+    for _ in 0..20 {
+        let deed = Deed::Ask {
+            by: By::Email,
+            master: k.id(),
+            device: k.id(),
+        };
+        let signed = Signed::new(&d.book, d.id, [0; 32], deed, &[]);
+        let say = Say::Code {
+            code: "0".into(),
+            signed,
+            secret: Secret::default(),
+            label: String::new(),
+        };
+        l.send(true, say.encode());
+    }
+    let who = ("Dave", &code[..], "eight blue whales");
+    assert!(recover(&w.pc("new"), &mut w.talk(), who, "").is_ok());
+}
+
+#[test]
+fn a_long_history_is_no_trouble() {
+    let w = World::new("many");
+    let mut d = w.dave();
+    let mut old = Account::all(&w.pc("home")).pop().unwrap();
+    old.name = "Dave".into();
+    // (His word alone; no new password each time, or it would take minutes.)
+    let m = Key::from_seed(&open_master(&d));
+    for i in 0..150 {
+        let deed = Deed::Recovery(i % 2 == 0);
+        let last = d.pilot(unix()).unwrap().last;
+        let say = Say::Do {
+            signed: Signed::new(&d.book, d.id, last, deed, &[&m]),
+            secret: None,
+            mark: (i % 2 == 0).then_some([1; 32]),
+            label: String::new(),
+        };
+        let mut l = w.net.connect();
+        l.send(true, say.encode());
+        while l.poll().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        d.refresh(&mut w.talk()).unwrap();
+    }
+    assert_eq!(d.pass().entries.last().unwrap().number, 150);
+    assert!(d.pass().encode().len() < 16_000);
+    enter(&w.pc("x"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    let new = "eight blue whales";
+    old.change(&mut w.talk(), PASSWORD, new).unwrap();
+}
+
+fn open_master(a: &Account) -> [u8; 32] {
+    let s = crate::lock::stretch(&a.book, &a.name, PASSWORD).unwrap();
+    *a.open_with(&s).unwrap()
+}
+
+/// The answer got lost on the way: trying again finds him.
+#[test]
+fn making_a_pilot_twice_is_once() {
+    let w = World::new("twice");
+    w.dave();
+    let who = ("Dave", PASSWORD, "");
+    let again = make(&w.pc("home2"), &mut w.talk(), who, "", None).unwrap();
+    assert!(again.is_in(unix()));
+    let e = make(
+        &w.pc("x"),
+        &mut w.talk(),
+        ("Dave", "eight blue whales", ""),
+        "",
+        None,
+    );
+    assert_eq!(e.err().unwrap(), NAME_TAKEN);
+}
+
+/// The database hides a request from him; a zone tells.
+#[test]
+fn a_zone_tells_what_the_database_hides() {
+    let w = World::new("hides");
+    let mut d = w.dave();
+    let mut thief = Account::all(&w.pc("home")).pop().unwrap();
+    thief.ask_here(&mut w.talk(), "all mine now haha").unwrap();
+    let mut z = w.zone();
+    assert!(d.open_requests(unix()).is_empty(), "nobody told him");
+    let asks = z.signed_asks(&d.id, unix());
+    assert_eq!(asks.len(), 1);
+    assert!(d.hear(&asks).unwrap() && !d.hear(&asks).unwrap());
+    let ask = d.open_requests(unix())[0].ask;
+    d.stop(Err("away".into()), PASSWORD, ask).unwrap();
+    assert!(d.open_requests(unix()).is_empty());
+    assert!(d.pass().stops.iter().any(|s| z.stop(s, unix())));
+    // Kept, also by another part of the game with an older copy.
+    thief.save().unwrap();
+    let a = Account::all(&w.pc("home")).pop().unwrap();
+    assert!(a.open_requests(unix()).is_empty());
 }

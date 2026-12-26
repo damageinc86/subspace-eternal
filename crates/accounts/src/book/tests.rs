@@ -70,6 +70,13 @@ impl World {
     fn state(&self, p: &Id) -> State {
         self.book.pilot(p, self.now).unwrap().state
     }
+    /// A zone that starts again, with what it remembered beside the book.
+    fn again(&self, memory: &[u8]) -> Copy {
+        let mut all = self.all.clone();
+        let (book, good) = Book::load(self.book.id, &mut all, None);
+        assert_eq!(good, all.len());
+        Copy::load(book, &all, memory, self.now).0
+    }
     /// A zone that has all of it so far.
     fn zone(&self) -> Copy {
         let mut c = Copy::new(self.book.id);
@@ -153,6 +160,7 @@ fn a_stolen_computer_is_removed_at_once() {
     // (It is even the computer his id comes from.)
     let not = Who::Not {
         name: "Dave".into(),
+        from: None,
     };
     assert_eq!(z.who(&d.pc.id(), w.now), not);
     assert!(is(&z, &laptop, w.now));
@@ -182,12 +190,12 @@ fn without_the_password_it_takes_a_week_and_can_be_stopped() {
         // The new key stops nothing, nor does the computer.
         for k in [&new, &d.pc] {
             assert!(w.act(d.id, Deed::Stop(ask), &[k]).is_err());
-            assert!(!z.stop(&w.sign(d.id, Deed::Stop(ask), &[k])));
+            assert!(!z.stop(&w.sign(d.id, Deed::Stop(ask), &[k]), w.now));
         }
         let mut stopped = w.book.clone();
         let stop = w.sign(d.id, Deed::Stop(ask), &[&d.master]);
         stopped.write(&w.db, stop.clone(), w.now).unwrap();
-        assert!(z.clone().stop(&stop));
+        assert!(z.clone().stop(&stop, w.now));
         w.now += 1;
         let p = stopped.pilot(&d.id, w.now).unwrap();
         assert_eq!((p.state.master, p.open.len()), (d.master.id(), 0));
@@ -229,13 +237,9 @@ fn the_database_cant_hurry_or_hide() {
     let last = z.book.pilots[&d.id].last;
     let stop = Signed::new(&w.book.id, d.id, last, Deed::Stop(ask), &[&d.master]);
     let mut warned = z.clone();
-    assert!(warned.stop(&stop));
+    assert!(warned.stop(&stop, w.now));
     // What the zone knows survives a restart.
-    let mut back = Copy::new(w.book.id);
-    for e in &w.all {
-        back.book.add(e).unwrap();
-    }
-    back.remember(&warned.memory()).unwrap();
+    let back = w.again(&warned.memory());
     for t in [w.now, w.now + WAIT, w.now + 100 * WAIT] {
         assert!(is(&back, &d.pc, t) && !is(&back, &pc, t) && !is(&back, &laptop, t));
     }
@@ -363,14 +367,7 @@ fn a_pilot_brings_what_the_zone_lacks() {
     for e in own {
         z.add(e, w.now).unwrap();
     }
-    assert_eq!((z.book.count(), z.book.early.len()), (3, 0));
-    // Two stories about the same number are noticed.
-    let mut z = w.zone();
-    let next = w.sign(d.id, Deed::Recovery(false), &[&d.master]);
-    let e = w.book.clone().write(&w.db, next, w.now).unwrap();
-    z.bring(&[e], w.now);
-    w.act(d.id, Deed::Recovery(true), &[&d.master]).unwrap();
-    assert!(z.add(w.all.last().unwrap(), w.now).is_err());
+    assert_eq!((z.book.count(), z.brought.len(), z.fresh.len()), (3, 0, 0));
 }
 
 #[test]
@@ -420,4 +417,124 @@ fn entries_survive_and_junk_doesnt() {
             let _ = Entry::read(&mut R(&b));
         }
     }
+}
+
+/// (Found by a reviewer: backdated, the request was through at once by the
+/// database's clock, and nobody was warned.)
+#[test]
+fn a_backdated_request_is_warned_of_and_can_be_stopped() {
+    let mut w = World::new();
+    let d = w.dave("Dave");
+    let mut z = w.zone();
+    let real = w.now + WAIT + DAY;
+    let (evil, pc) = (key(), key());
+    let ask = w.ask(d.id, By::Email, &pc, &evil).unwrap();
+    z.add(w.all.last().unwrap(), real).unwrap();
+    let open = z.open(&d.id, real);
+    assert_eq!((open.len(), open[0].due), (1, real + WAIT));
+    assert_eq!(z.signed_asks(&d.id, real), w.all[1..]);
+    assert!(is(&z, &d.pc, real) && !is(&z, &pc, real));
+    let from = Some(real + WAIT);
+    let name = "Dave".to_owned();
+    assert_eq!(z.who(&pc.id(), real), Who::Not { name, from });
+    let stop = Signed::new(&w.book.id, d.id, [0; 32], Deed::Stop(ask), &[&d.master]);
+    assert!(z.stop(&stop, real));
+    assert!(z.open(&d.id, real).is_empty());
+    assert!(is(&z, &d.pc, real + 99 * WAIT) && !is(&z, &pc, real + 99 * WAIT));
+}
+
+#[test]
+fn a_zone_that_forgot_when_it_saw_a_request_counts_from_now() {
+    let mut w = World::new();
+    let d = w.dave("Dave");
+    let before = w.zone().memory();
+    let (m, pc) = (key(), key());
+    w.ask(d.id, By::Email, &pc, &m).unwrap();
+    w.now += WAIT;
+    for memory in [&before[..], b"", b"junk"] {
+        let z = w.again(memory);
+        assert!(is(&z, &d.pc, w.now) && !is(&z, &pc, w.now));
+        assert!(is(&z, &pc, w.now + WAIT) && !is(&z, &d.pc, w.now + WAIT));
+    }
+}
+
+#[test]
+fn what_a_pilot_brings_cant_get_in_the_books_way() {
+    let mut w = World::new();
+    let d = w.dave("Mallory");
+    let mut z = w.zone();
+    let ask = w.ask(d.id, By::Device, &d.pc, &key()).unwrap();
+    w.act(d.id, Deed::Recovery(false), &[&d.master]).unwrap();
+    w.act(d.id, Deed::Stop(ask), &[&d.master]).unwrap();
+    let o = w.dave("Other");
+    z.bring(&[w.all[1].clone(), w.all[3].clone()], w.now);
+    for e in &w.all[1..] {
+        z.add(e, w.now).unwrap();
+    }
+    assert!(is(&z, &o.pc, w.now) && is(&z, &d.pc, w.now));
+    // Junk is dropped at the first piece.
+    let mut e = w.all[0].clone();
+    e.signed.sigs.clear();
+    let junk: Vec<Entry> = (10..400)
+        .map(|n| Entry {
+            number: n,
+            ..e.clone()
+        })
+        .collect();
+    assert_eq!(z.bring(&junk, w.now), 0);
+}
+
+#[test]
+fn an_old_password_undoes_nothing_that_counts() {
+    let mut w = World::new();
+    let d = w.dave("Dave");
+    let mut z = w.zone();
+    let (m, pc) = (key(), key());
+    let ask = w.ask(d.id, By::Email, &pc, &m).unwrap();
+    z.add(w.all.last().unwrap(), w.now).unwrap();
+    let later = w.now + 50 * WAIT;
+    let s = Signed::new(&w.book.id, d.id, [0; 32], Deed::Stop(ask), &[&d.master]);
+    assert!(!z.stop(&s, later));
+    assert!(is(&z, &pc, later) && !is(&z, &d.pc, later));
+}
+
+#[test]
+fn words_count_in_a_zone_that_stopped_a_request() {
+    let mut w = World::new();
+    let d = w.dave("Dave");
+    let words = key();
+    let deed = Deed::Words(words.id());
+    w.act(d.id, deed, &[&d.master, &words]).unwrap();
+    w.now += WAIT;
+    let mut z = w.zone();
+    let ask = w.ask(d.id, By::Email, &key(), &key()).unwrap();
+    z.add(w.all.last().unwrap(), w.now).unwrap();
+    let s = Signed::new(&w.book.id, d.id, [0; 32], Deed::Stop(ask), &[&d.master]);
+    assert!(z.stop(&s, w.now));
+    w.now += WAIT + DAY;
+    let (m, pc) = (key(), key());
+    let deed = Deed::ByWords {
+        master: m.id(),
+        device: pc.id(),
+    };
+    w.act(d.id, deed, &[&words, &m, &pc]).unwrap();
+    z.add(w.all.last().unwrap(), w.now).unwrap();
+    assert!(is(&z, &pc, w.now) && !is(&z, &d.pc, w.now));
+}
+
+#[test]
+fn a_damaged_signature_costs_no_more_than_its_entry() {
+    let mut w = World::new();
+    for i in 0..5 {
+        w.dave(&format!("P{i}"));
+    }
+    let mut all = w.all.clone();
+    all[4].sig = [0; 64];
+    let (b, n) = Book::load(w.book.id, &mut all.clone(), None);
+    assert_eq!((b.pilots(), n), (4, 4));
+    // The database signs it again.
+    all[1].sig = [0; 64];
+    let (b, n) = Book::load(w.book.id, &mut all, Some(&w.db));
+    assert_eq!((b.pilots(), n), (5, 5));
+    assert_eq!(all, w.all);
 }

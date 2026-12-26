@@ -205,7 +205,8 @@ impl Entry {
         })
     }
 
-    fn is_real(&self, book: &Id) -> bool {
+    /// The database signed it.
+    pub fn is_real(&self, book: &Id) -> bool {
         signed_words(book, &self.body(), &self.sig)
     }
 }
@@ -236,8 +237,16 @@ pub struct Pilot {
     pub open: Vec<Open>,
     /// His newest entry.
     pub last: Hash,
-    /// Requests that went through, and how it was before each.
-    turns: Vec<(Hash, State)>,
+    /// Requests that went through.
+    pub turns: Vec<Turn>,
+}
+
+/// A request that went through by the database's clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub was: Open,
+    /// How it was before.
+    pub before: State,
 }
 
 impl Pilot {
@@ -250,7 +259,8 @@ impl Pilot {
             let o = self.open.remove(i);
             match o.deed {
                 Deed::Ask { master, device, .. } => {
-                    self.turns.push((o.ask, self.state.clone()));
+                    let before = self.state.clone();
+                    self.turns.push(Turn { was: o, before });
                     self.state.master = master;
                     self.state.devices = vec![device];
                     self.open.clear();
@@ -298,8 +308,6 @@ pub struct Book {
     devices: HashMap<Id, Id>,
     /// It comes from our own file, which was checked before.
     trusting: bool,
-    /// Entries a pilot brought along before the database told of them.
-    early: HashMap<u32, Hash>,
 }
 
 impl Book {
@@ -313,21 +321,58 @@ impl Book {
             names: HashMap::new(),
             devices: HashMap::new(),
             trusting: false,
-            early: HashMap::new(),
         }
     }
 
     /// The book from our own file: the entries' fingerprints hang together,
-    /// so the signature of the last one stands for all. How many are good.
-    pub fn load(id: Id, all: &[Entry]) -> (Book, usize) {
-        let mut b = Book::new(id);
-        b.trusting = true;
-        let good = all.iter().take_while(|e| b.add(e).is_ok()).count();
-        b.trusting = false;
-        match all[..good].last() {
-            Some(e) if !e.is_real(&id) => (Book::new(id), 0),
-            _ => (b, good),
+    /// so the signature of the last one stands for all before it. How many
+    /// are good. The database itself (`key`) signs anew what got damaged.
+    pub fn load(id: Id, all: &mut [Entry], key: Option<&Key>) -> (Book, usize) {
+        let mut n = all.len();
+        if let Some(k) = key {
+            for e in all.iter_mut().filter(|e| !e.is_real(&id)) {
+                e.sig = k.sign_words(&e.body());
+            }
         }
+        loop {
+            let mut b = Book::new(id);
+            b.trusting = true;
+            let mut good = 0;
+            for e in &all[..n] {
+                // (Of the last one nothing after it tells whether it is
+                // whole.)
+                b.trusting = good + 1 < n;
+                if b.add(e).is_err() {
+                    break;
+                }
+                good += 1;
+            }
+            b.trusting = false;
+            if good == n {
+                return (b, good);
+            }
+            n = good.min(n - 1);
+        }
+    }
+
+    /// The entries of one pilot after each other, without the others'. How
+    /// many are good.
+    pub fn chain(&mut self, own: &[Entry]) -> usize {
+        let mut good = 0;
+        for e in own {
+            if !e.is_real(&self.id) {
+                break;
+            }
+            let known = self.pilots.get(&e.signed.pilot);
+            // (Even a stop follows on what was before, as the database has it
+            // at that moment; a gap would show in the next entry.)
+            let Ok(p) = self.judge(known, &e.signed, e.time, e.hash()) else {
+                break;
+            };
+            self.put(p);
+            good += 1;
+        }
+        good
     }
 
     /// Entries in it.
@@ -366,8 +411,14 @@ impl Book {
     }
 
     /// `s` as an entry of time `time` with fingerprint `hash`: how its pilot
-    /// is then.
-    fn judge(&self, s: &Signed, time: u64, hash: Hash) -> Result<Pilot, String> {
+    /// (`known`: as he is so far) is then.
+    fn judge(
+        &self,
+        known: Option<&Pilot>,
+        s: &Signed,
+        time: u64,
+        hash: Hash,
+    ) -> Result<Pilot, String> {
         let by = |keys: &[Id]| {
             if self.trusting || s.by(&self.id, keys) {
                 Ok(())
@@ -408,7 +459,6 @@ impl Book {
                 turns: Vec::new(),
             });
         }
-        let known = self.pilots.get(&s.pilot);
         let mut p = known.ok_or("There is no such pilot.")?.clone();
         p.settle(time);
         if s.after != p.last && !matches!(s.deed, Deed::Stop(_)) {
@@ -504,6 +554,9 @@ impl Book {
                 p.state.master = *master;
                 p.state.devices = vec![*device];
                 p.open.clear();
+                // Words he had before a request that nobody may believe yet
+                // stand above it.
+                p.turns.retain(|t| t.before.words != Some(words));
             }
         }
         p.last = hash;
@@ -512,7 +565,9 @@ impl Book {
 
     /// Whether this may be written now.
     pub fn check(&self, s: &Signed, now: u64) -> Result<(), String> {
-        self.judge(s, now.max(self.time), [0; 32]).map(|_| ())
+        let known = self.pilots.get(&s.pilot);
+        self.judge(known, s, now.max(self.time), [0; 32])
+            .map(|_| ())
     }
 
     fn put(&mut self, p: Pilot) {
@@ -548,41 +603,14 @@ impl Book {
             return Err("That entry doesn't follow on the book.".into());
         }
         let hash = e.hash();
-        match self.early.get(&e.number) {
-            Some(h) if *h == hash => {
-                self.early.remove(&e.number);
-            }
-            Some(_) => return Err("The database told two stories about one pilot.".into()),
-            None => {
-                if !self.trusting && !e.is_real(&self.id) {
-                    return Err("That entry isn't signed by the database.".into());
-                }
-                let p = self.judge(&e.signed, e.time, hash)?;
-                self.put(p);
-            }
+        if !self.trusting && !e.is_real(&self.id) {
+            return Err("That entry isn't signed by the database.".into());
         }
+        let known = self.pilots.get(&e.signed.pilot);
+        let p = self.judge(known, &e.signed, e.time, hash)?;
+        self.put(p);
         (self.head, self.count, self.time) = (hash, self.count + 1, e.time);
         Ok(())
-    }
-
-    /// Entries a pilot brings along: those of his own the book may lack yet.
-    /// How many were news.
-    pub fn bring(&mut self, own: &[Entry]) -> usize {
-        let mut news = 0;
-        for e in own {
-            let known = e.number < self.count || self.early.contains_key(&e.number);
-            if known || self.early.len() >= 100_000 || !e.is_real(&self.id) {
-                continue;
-            }
-            let hash = e.hash();
-            let Ok(p) = self.judge(&e.signed, e.time, hash) else {
-                break;
-            };
-            self.put(p);
-            self.early.insert(e.number, hash);
-            news += 1;
-        }
-        news
     }
 }
 
@@ -600,21 +628,41 @@ pub enum Who {
         id: Id,
         name: String,
     },
-    /// A computer that isn't this pilot's (any more, or yet).
+    /// A computer that isn't this pilot's (any more). `from`: it is, by the
+    /// database, but we count his request only from then on.
     Not {
         name: String,
+        from: Option<u64>,
     },
 }
 
-/// A zone's copy of the book. It doesn't take the database's word for how
-/// long a request has been open: 7 days begin when the zone sees it.
+/// Entries one pilot may bring along that the book lacks.
+pub const MOST_BROUGHT: usize = 64;
+
+/// What a pilot brought along before the database told of it. Kept apart
+/// from the book: nothing in it can get in the book's way.
+#[derive(Clone, Debug)]
+struct Brought {
+    pilot: Pilot,
+    /// The number of the last entry.
+    last: u32,
+}
+
+/// Somebody's copy of the book: a zone's, or of one pilot his own. It
+/// doesn't take the database's word for how long a request has been open: 7
+/// days begin when it is seen here.
 #[derive(Clone, Debug)]
 pub struct Copy {
     pub book: Book,
+    brought: HashMap<Id, Brought>,
+    /// Computers that are only in there, and whose.
+    fresh: HashMap<Id, Id>,
     /// Requests, and since when we know of them.
     seen: HashMap<Hash, u64>,
     /// What pilots told us themselves isn't theirs.
     stops: HashMap<Hash, Signed>,
+    /// Requests that may still matter, as the database signed them.
+    asks: HashMap<Hash, Entry>,
     /// We have had all of the book once. What came before that we can't
     /// judge, and take as it is.
     pub caught_up: bool,
@@ -624,87 +672,238 @@ impl Copy {
     pub fn new(id: Id) -> Copy {
         Copy {
             book: Book::new(id),
+            brought: HashMap::new(),
+            fresh: HashMap::new(),
             seen: HashMap::new(),
             stops: HashMap::new(),
+            asks: HashMap::new(),
             caught_up: false,
         }
+    }
+
+    /// The copy on our own disk: its book, all its entries, and what
+    /// [`Copy::memory`] said. Whether that had to be mended.
+    pub fn load(book: Book, all: &[Entry], memory: &[u8], now: u64) -> (Copy, bool) {
+        let mut c = Copy {
+            book,
+            ..Copy::new([0; 32])
+        };
+        let mut mended = c.remember(memory).is_none();
+        if mended {
+            // (Better too careful.)
+            c.caught_up |= !all.is_empty();
+        }
+        for e in all {
+            if let Deed::Ask { .. } = e.signed.deed {
+                let hash = e.hash();
+                // It was lost when we stopped: 7 days begin now.
+                mended |= !c.seen.contains_key(&hash);
+                let since = *c.seen.entry(hash).or_insert(now);
+                if now < since.max(e.time).saturating_add(WAIT) {
+                    c.asks.insert(hash, e.clone());
+                }
+            }
+        }
+        (c, mended)
+    }
+
+    /// What one pilot's own computer knows of him.
+    pub fn of_one(
+        book: Book,
+        own: &[Entry],
+        seen: &[(Hash, u64)],
+        stops: &[Signed],
+        now: u64,
+    ) -> Copy {
+        let mut c = Copy {
+            book,
+            caught_up: true,
+            ..Copy::new([0; 32])
+        };
+        c.seen.extend(seen.iter().copied());
+        for s in stops {
+            if let Deed::Stop(ask) = s.deed {
+                c.stops.insert(ask, s.clone());
+            }
+        }
+        for e in own {
+            c.see(e, now);
+        }
+        c
     }
 
     fn see(&mut self, e: &Entry, now: u64) {
         if let Deed::Ask { .. } = e.signed.deed {
             let since = if self.caught_up { now } else { e.time };
-            self.seen.entry(e.hash()).or_insert(since);
+            let hash = e.hash();
+            let since = *self.seen.entry(hash).or_insert(since);
+            self.asks
+                .retain(|_, a| now < a.time.saturating_add(4 * WAIT));
+            if now < since.max(e.time).saturating_add(WAIT) {
+                self.asks.insert(hash, e.clone());
+            }
         }
     }
 
     pub fn add(&mut self, e: &Entry, now: u64) -> Result<(), String> {
         self.book.add(e)?;
         self.see(e, now);
+        // What he brought along the book knows now.
+        let old = |b: &Brought| b.last < self.book.count;
+        if self.brought.get(&e.signed.pilot).is_some_and(old) {
+            self.brought.remove(&e.signed.pilot);
+            self.fresh.retain(|_, p| *p != e.signed.pilot);
+        }
         Ok(())
     }
 
+    /// Entries a pilot brings along: those of his own the book may lack yet.
+    /// How many were news.
     pub fn bring(&mut self, own: &[Entry], now: u64) -> usize {
-        let before: Vec<u32> = self.book.early.keys().copied().collect();
-        let news = self.book.bring(own);
-        for e in own {
-            if self.book.early.contains_key(&e.number) && !before.contains(&e.number) {
-                self.see(e, now);
+        let lacks = own.iter().filter(|e| e.number >= self.book.count);
+        let lacks: Vec<&Entry> = lacks.take(MOST_BROUGHT).collect();
+        let (Some(first), Some(last)) = (lacks.first(), lacks.last()) else {
+            return 0;
+        };
+        let id = first.signed.pilot;
+        let known = self.brought.get(&id).is_some_and(|b| b.last >= last.number);
+        if known || self.brought.len() >= 10_000 {
+            return 0;
+        }
+        let mut p = self.book.pilots.get(&id).cloned();
+        let mut good = 0;
+        for e in &lacks {
+            let news = p.as_ref().is_none_or(|p| p.last != e.hash());
+            let fits = e.signed.pilot == id && e.is_real(&self.book.id);
+            // (One that is not real, and nothing after it is looked at.)
+            if !news || !fits {
+                break;
+            }
+            match self.book.judge(p.as_ref(), &e.signed, e.time, e.hash()) {
+                Ok(new) => p = Some(new),
+                Err(_) => break,
+            }
+            good += 1;
+        }
+        let Some(pilot) = p.filter(|_| good > 0) else {
+            return 0;
+        };
+        let taken =
+            |b: &Brought| b.pilot.id != id && b.pilot.name.eq_ignore_ascii_case(&pilot.name);
+        let other = |d: &Id| self.fresh.get(d).is_some_and(|p| *p != id);
+        if self.brought.values().any(taken) || pilot.state.devices.iter().any(other) {
+            return 0;
+        }
+        for e in &lacks[..good] {
+            self.see(e, now);
+        }
+        for d in &pilot.state.devices {
+            if self.book.owner_of(d).is_none() {
+                self.fresh.insert(*d, id);
             }
         }
-        news
+        let last = lacks[good - 1].number;
+        self.brought.insert(id, Brought { pilot, last });
+        good
     }
 
-    /// The pilot, and what he may do things with as far as we believe it.
-    fn view(&self, id: &Id, now: u64) -> Option<(Pilot, State)> {
-        let p = self.book.pilot(id, now)?;
-        let doubtful = |ask: &Hash| {
-            let since = self.seen.get(ask).copied().unwrap_or(now);
-            self.stops.contains_key(ask) || now < since.saturating_add(WAIT)
+    /// Whose computer this is, or was.
+    fn owner_of(&self, device: &Id) -> Option<Id> {
+        let fresh = || self.fresh.get(device).copied();
+        self.book.owner_of(device).or_else(fresh)
+    }
+
+    fn pilot(&self, id: &Id, now: u64) -> Option<Pilot> {
+        let mut p = match self.brought.get(id) {
+            Some(b) => b.pilot.clone(),
+            None => return self.book.pilot(id, now),
         };
-        let before = p.turns.iter().find(|t| doubtful(&t.0));
-        let state = before.map_or(&p.state, |t| &t.1).clone();
-        Some((p, state))
+        p.settle(now);
+        Some(p)
+    }
+
+    /// A request counts here from then on.
+    fn due(&self, o: &Open, now: u64) -> u64 {
+        let since = self.seen.get(&o.ask).copied().unwrap_or(now);
+        o.due.max(since.saturating_add(WAIT))
+    }
+
+    /// The pilot, and the first request that went through too early for us.
+    fn view(&self, id: &Id, now: u64) -> Option<(Pilot, Option<usize>)> {
+        let p = self.pilot(id, now)?;
+        let doubtful =
+            |t: &Turn| self.stops.contains_key(&t.was.ask) || now < self.due(&t.was, now);
+        let i = p.turns.iter().position(doubtful);
+        Some((p, i))
+    }
+
+    /// What he may do things with, as far as we believe it.
+    pub fn state(&self, id: &Id, now: u64) -> Option<State> {
+        let (p, i) = self.view(id, now)?;
+        Some(i.map_or(&p.state, |i| &p.turns[i].before).clone())
     }
 
     /// Who has this computer's key.
     pub fn who(&self, key: &Id, now: u64) -> Who {
-        let Some(id) = self.book.owner_of(key) else {
+        let Some(id) = self.owner_of(key) else {
             return Who::Guest;
         };
-        let Some((p, state)) = self.view(&id, now) else {
+        let Some((p, i)) = self.view(&id, now) else {
             return Who::Guest;
         };
+        let state = i.map_or(&p.state, |i| &p.turns[i].before);
         if state.devices.contains(key) {
-            Who::Pilot { id, name: p.name }
-        } else {
-            Who::Not { name: p.name }
+            return Who::Pilot { id, name: p.name };
+        }
+        // Will he be in once we believe it?
+        let waits = i.filter(|i| {
+            p.state.devices.contains(key) && !self.stops.contains_key(&p.turns[*i].was.ask)
+        });
+        Who::Not {
+            from: waits.map(|i| self.due(&p.turns[i].was, now)),
+            name: p.name,
         }
     }
 
-    /// Requests about this pilot that aren't through here yet.
+    /// Requests about this pilot that aren't through here yet, and from when
+    /// they count here.
     pub fn open(&self, id: &Id, now: u64) -> Vec<Open> {
-        let Some((p, _)) = self.view(id, now) else {
+        let Some((p, i)) = self.view(id, now) else {
             return Vec::new();
         };
-        let mut open = p.open;
-        open.retain(|o| !self.stops.contains_key(&o.ask));
-        open
+        let early = i.and_then(|i| p.turns.get(i)).map(|t| t.was.clone());
+        (early.into_iter().chain(p.open))
+            .filter(|o| !self.stops.contains_key(&o.ask))
+            .map(|o| Open {
+                due: self.due(&o, now),
+                ..o
+            })
+            .collect()
+    }
+
+    /// The same as the database signed them, for the pilot's own game: the
+    /// database may not tell him.
+    pub fn signed_asks(&self, id: &Id, now: u64) -> Vec<Entry> {
+        let all = self.open(id, now).into_iter();
+        all.filter_map(|o| self.asks.get(&o.ask).cloned()).collect()
     }
 
     /// The pilot says himself that a request isn't his. No database needed.
-    pub fn stop(&mut self, s: &Signed) -> bool {
+    /// But what counts here already nobody takes back: he may only know an
+    /// old password.
+    pub fn stop(&mut self, s: &Signed, now: u64) -> bool {
         let Deed::Stop(ask) = s.deed else {
             return false;
         };
-        let Some(p) = self.book.pilots.get(&s.pilot) else {
+        let Some((p, i)) = self.view(&s.pilot, now) else {
             return false;
         };
-        // As it was when the request came: it may have gone through since.
-        let open = p.open.iter().any(|o| o.ask == ask);
-        let turn = p.turns.iter().find(|t| t.0 == ask);
+        let turn = i.and_then(|i| p.turns.get(i)).filter(|t| t.was.ask == ask);
         let state = match turn {
-            Some(t) => &t.1,
-            None if open => &p.state,
+            Some(t) => &t.before,
+            None if p.open.iter().any(|o| o.ask == ask) => {
+                i.map_or(&p.state, |i| &p.turns[i].before)
+            }
             None => return false,
         };
         let good = may_stop(&self.book.id, s, state);
@@ -712,6 +911,10 @@ impl Copy {
             self.stops.insert(ask, s.clone());
         }
         good
+    }
+
+    pub fn is_stopped(&self, ask: &Hash) -> bool {
+        self.stops.contains_key(ask)
     }
 
     /// What it knows beside the book itself, to be kept.
@@ -730,8 +933,8 @@ impl Copy {
         w.0
     }
 
-    /// (With the book already in.)
-    pub fn remember(&mut self, data: &[u8]) -> Option<()> {
+    /// (From our own file: what is in it was checked when it came.)
+    fn remember(&mut self, data: &[u8]) -> Option<()> {
         let mut r = R(data);
         if r.u8()? != 1 {
             return None;
@@ -742,7 +945,9 @@ impl Copy {
         }
         for _ in 0..r.u32()? {
             let s = Signed::read(&mut r)?;
-            self.stop(&s);
+            if let Deed::Stop(ask) = s.deed {
+                self.stops.insert(ask, s);
+            }
         }
         Some(())
     }

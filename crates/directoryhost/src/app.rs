@@ -205,6 +205,13 @@ impl App {
         }
         let Some(r) = &self.running else { return };
         self.shown = r.shown();
+        if let Some(why) = r.take_failed() {
+            self.settings = r.settings();
+            self.ask = Some(Ask::Note {
+                title: "The pilot database can't start".into(),
+                text: why,
+            });
+        }
         for l in r.take_log() {
             event(format_args!("directory: {l}"));
             self.log.push_back(l);
@@ -599,6 +606,11 @@ impl App {
             return out;
         };
         out.push(label("Pilots:").and(text(p.pilots.to_string())));
+        if let Some(t) = &p.trouble {
+            out.push(Line::from(bad(format!(
+                "{t} Nothing more is taken in until you make room and start the directory again."
+            ))));
+        }
         out.push(Line::default());
         out.push(
             label("Look up a name:")

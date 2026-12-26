@@ -183,6 +183,8 @@ struct Tally {
 /// What the check of a whole record is held against.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
+    /// We are a pilot here, who may have played on another computer too.
+    elsewhere: bool,
     pub chain: Hash,
     /// What we remember from earlier visits, and what we saw in this one.
     before: Option<Memory>,
@@ -216,6 +218,7 @@ pub struct Witness {
     /// Whom the record knows us by: that key, or the pilot whose computer
     /// this is.
     own: net::player::Id,
+    pilot: bool,
     connection: [u8; 32],
     path: PathBuf,
     /// As it was before this visit, and as it is now.
@@ -345,6 +348,7 @@ impl Witness {
         Witness {
             key,
             own,
+            pilot: me.pilot,
             connection: link.connection().unwrap_or_default(),
             path,
             memory: before.clone().unwrap_or_default(),
@@ -920,6 +924,7 @@ impl Witness {
     /// For checking the whole record as it is now.
     pub fn known(&self) -> Known {
         Known {
+            elsewhere: self.pilot,
             chain: self.id,
             before: self.before.clone(),
             now: self.head,
@@ -1600,7 +1605,7 @@ pub fn check(data: &[u8], known: &Known) -> Checked {
     }
     let me = c.number_of(&known.label);
     if let (Some(me), Some(b)) = (me, before) {
-        if c.while_away(me, b.at.0, known.came, b.rest) {
+        if !known.elsewhere && c.while_away(me, b.at.0, known.came, b.rest) {
             out.bad("It says you did something there while you were away.".into());
         }
     }

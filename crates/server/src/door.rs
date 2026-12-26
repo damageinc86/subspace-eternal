@@ -159,6 +159,9 @@ impl Door {
     }
 
     pub fn shut_down(&mut self, why: &str) {
+        if let Some(Err(e)) = self.clerk.as_ref().map(|c| c.roll.save()) {
+            self.log.push(format!("ERROR {e}"));
+        }
         if let Some(l) = &mut self.listing {
             l.leave();
         }

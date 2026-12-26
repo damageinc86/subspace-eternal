@@ -76,11 +76,15 @@ impl Key {
         }
         let new = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
             .map_err(|_| "no key could be made")?;
-        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-            .and_then(|()| std::fs::write(path, new.as_ref()))
-            .map_err(|e| format!("{} can't be saved ({e})", path.display()))?;
+        crate::files::write_private(path, new.as_ref())?;
         let k = Ed25519KeyPair::from_pkcs8(new.as_ref()).map_err(|_| "no key could be made")?;
         Ok(Key(k))
+    }
+
+    /// The key in this file, if there is a good one.
+    pub fn read(path: &Path) -> Option<Key> {
+        let b = std::fs::read(path).ok()?;
+        Ed25519KeyPair::from_pkcs8(&b).ok().map(Key)
     }
 
     /// The key that belongs to these 32 bytes, which must stay a secret.

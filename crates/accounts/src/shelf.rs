@@ -2,7 +2,7 @@
 
 use crate::book::{Book, Entry, MAX_ENTRY};
 use net::msg::{R, W};
-use net::player::Id;
+use net::player::{Id, Key};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -27,8 +27,14 @@ fn read(b: &[u8]) -> (Vec<Entry>, Vec<usize>) {
 
 impl Shelf {
     /// The book in `path`, or a new one; also its entries, and what was
-    /// wrong with the file.
-    pub fn open(path: &Path, id: Id) -> Result<(Shelf, Book, Vec<Entry>, Option<String>), String> {
+    /// wrong with the file. `key`: we are the database, and the only place
+    /// where all of it is: more than an entry that was being written when the
+    /// power went is an error then.
+    pub fn open(
+        path: &Path,
+        id: Id,
+        key: Option<&Key>,
+    ) -> Result<(Shelf, Book, Vec<Entry>, Option<String>), String> {
         let fail = |e: std::io::Error| format!("{} can't be opened ({e})", path.display());
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(fail)?;
@@ -39,7 +45,16 @@ impl Shelf {
             Err(e) => return Err(fail(e)),
         };
         let (mut all, ends) = read(&bytes);
-        let (book, good) = Book::load(id, &all);
+        let was = all.len();
+        let (book, good) = Book::load(id, &mut all, key);
+        let rest = bytes.len() - ends.last().copied().unwrap_or(0);
+        if key.is_some() && (was > good + 1 || rest > MAX_ENTRY + 2) {
+            return Err(format!(
+                "The database's book is damaged after entry {good} of at least {was}. Put back \
+                 your last copy of the folder {}.",
+                path.parent().unwrap_or(path).display()
+            ));
+        }
         all.truncate(good);
         let end = good.checked_sub(1).map_or(0, |i| ends[i]);
         let mut wrong = None;

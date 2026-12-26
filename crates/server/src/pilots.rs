@@ -1,7 +1,7 @@
 //! The pilots a public zone knows: its own copy of the book its directory
 //! uses. It is fetched here, checked, and asked at the door ([`Roll`]).
 
-use accounts::book::{Copy, Deed, Who, WAIT};
+use accounts::book::{Copy, Deed, Entry, Who, WAIT};
 use accounts::pilot::{unix, Pass};
 use accounts::say::{proven_book, Say, Tell};
 use accounts::shelf::Shelf;
@@ -24,7 +24,7 @@ const PATIENCE: u32 = 1500;
 pub use net::control::PilotsNow;
 
 struct Inner {
-    copy: Option<(Copy, Shelf)>,
+    copy: Option<Copy>,
     /// Requests seen or stopped since it was saved.
     changed: bool,
     now: PilotsNow,
@@ -35,6 +35,8 @@ struct Inner {
 pub struct Roll {
     dir: PathBuf,
     inner: Mutex<Inner>,
+    /// The book's file. (Apart: a slow disk must not hold up the arenas.)
+    shelf: Mutex<Option<Shelf>>,
     /// Who has no account may come in.
     guests: AtomicBool,
     /// The owner changed something: don't wait until the next try.
@@ -69,6 +71,8 @@ pub enum Taken {
         id: Id,
         name: String,
         warnings: Vec<String>,
+        /// The requests themselves: the database may not tell him.
+        asks: Vec<Entry>,
     },
 }
 
@@ -124,8 +128,9 @@ impl Roll {
     pub fn open(dir: &Path, guests: bool) -> (Roll, Vec<String>) {
         let mut log = Vec::new();
         let id = std::fs::read_to_string(dir.join("database.txt"));
+        let (mut mended, mut file) = (false, None);
         let copy = id.ok().and_then(|t| read_id(&t)).and_then(|id| {
-            let (shelf, book, _, wrong) = match Shelf::open(&dir.join("pilots.bin"), id) {
+            let (shelf, book, all, wrong) = match Shelf::open(&dir.join("pilots.bin"), id, None) {
                 Ok(s) => s,
                 Err(e) => {
                     log.push(format!("ERROR {e}"));
@@ -133,30 +138,29 @@ impl Roll {
                 }
             };
             log.extend(wrong);
-            let mut c = Copy::new(id);
-            c.book = book;
             let memory = std::fs::read(dir.join("requests.bin")).unwrap_or_default();
-            if c.remember(&memory).is_none() && c.book.count() > 0 {
-                log.push("ERROR what this zone knew of requests can't be read".into());
-                // (Better too careful: every request starts anew.)
-                c.caught_up = true;
+            let (c, m) = Copy::load(book, &all, &memory, unix());
+            if m && !all.is_empty() {
+                log.push("pilots: it wasn't kept when some requests were seen: from now".into());
             }
-            Some((c, shelf))
+            (mended, file) = (m, Some(shelf));
+            Some(c)
         });
         let now = PilotsNow {
             guests,
             knows: copy.is_some(),
-            pilots: copy.as_ref().map_or(0, |c| c.0.book.pilots() as u32),
+            pilots: copy.as_ref().map_or(0, |c| c.book.pilots() as u32),
             ..Default::default()
         };
         let roll = Roll {
             dir: dir.to_owned(),
             inner: Mutex::new(Inner {
                 copy,
-                changed: false,
+                changed: mended,
                 now,
                 other: None,
             }),
+            shelf: Mutex::new(file),
             guests: AtomicBool::new(guests),
             now: AtomicBool::new(false),
         };
@@ -169,7 +173,7 @@ impl Roll {
 
     /// Which book, if any, and whether guests may come in: for the games.
     pub fn about(&self) -> (Option<Id>, bool) {
-        let id = self.inner().copy.as_ref().map(|c| c.0.book.id);
+        let id = self.inner().copy.as_ref().map(|c| c.book.id);
         (id, id.is_none() || self.guests.load(Relaxed))
     }
 
@@ -189,14 +193,14 @@ impl Roll {
         let typed = crate::name::clean(name.trim_start_matches(['^', ' ']));
         let now = unix();
         let mut i = self.inner();
-        let Some((c, _)) = &mut i.copy else {
+        let Some(c) = &mut i.copy else {
             return Ok(Taken::AsTyped(typed));
         };
         let mut stopped = false;
         if let Some(p) = pass {
             c.bring(&p.entries, now);
             for s in &p.stops {
-                stopped |= c.stop(s);
+                stopped |= c.stop(s, now);
             }
         }
         let who = c.who(key, now);
@@ -205,11 +209,22 @@ impl Roll {
                 warnings: (c.open(&id, now).iter())
                     .map(|o| warning(&name, &o.deed, o.due))
                     .collect(),
+                asks: c.signed_asks(&id, now),
                 id,
                 name,
             }),
-            Who::Not { name } => Err(format!(
-                "This computer isn't on {name}'s list of computers. In the hangar open Zones, \"Directories...\", \"Your pilot\", and enter name and password again."
+            // His own request, but younger here than at the database.
+            Who::Not {
+                name,
+                from: Some(t),
+            } => Err(format!(
+                "This zone heard of {name}'s new password only lately, so it counts here from {} on. \
+                 Until then it takes his old computers.",
+                day(t)
+            )),
+            Who::Not { name, .. } => Err(format!(
+                "This computer isn't on {name}'s list of computers. In the hangar open Zones, \
+                 \"Directories...\", \"Your pilot\", and enter name and password again."
             )),
             Who::Guest if !self.guests.load(Relaxed) => Err(
                 "This zone is only for pilots with an account. In the hangar open Zones, \"Directories...\", \"Your pilot\", to make one."
@@ -226,34 +241,40 @@ impl Roll {
     }
 
     /// What it knows beside the book, on the disk.
-    fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result<(), String> {
         let mut i = self.inner();
         if !i.changed {
             return Ok(());
         }
         i.changed = false;
-        let Some((c, _)) = &i.copy else {
+        let Some(c) = &i.copy else {
             return Ok(());
         };
         let m = c.memory();
         drop(i);
-        write_whole(&self.dir.join("requests.bin"), &m)
+        write_whole(&self.dir.join("requests.bin"), &m).inspect_err(|_| {
+            self.inner().changed = true;
+        })
+    }
+
+    fn shelf(&self) -> MutexGuard<'_, Option<Shelf>> {
+        self.shelf.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The first database, or another in its place (the owner says so).
     fn follow(&self, id: Id) -> Result<(), String> {
         let mut i = self.inner();
         i.copy = None;
+        *self.shelf() = None;
         // (The old one is kept beside it.)
         for f in ["pilots.bin", "requests.bin"] {
             let f = self.dir.join(f);
             let _ = std::fs::rename(&f, f.with_extension("old"));
         }
         write_whole(&self.dir.join("database.txt"), hex(&id).as_bytes())?;
-        let (shelf, book, _, _) = Shelf::open(&self.dir.join("pilots.bin"), id)?;
-        let mut c = Copy::new(id);
-        c.book = book;
-        i.copy = Some((c, shelf));
+        let (shelf, _, _, _) = Shelf::open(&self.dir.join("pilots.bin"), id, None)?;
+        *self.shelf() = Some(shelf);
+        i.copy = Some(Copy::new(id));
         i.other = None;
         i.now.changed = false;
         i.now.pilots = 0;
@@ -466,26 +487,32 @@ impl Clerk {
 
     fn count(&self) -> u32 {
         let i = self.roll.inner();
-        i.copy.as_ref().map_or(0, |c| c.0.book.count())
+        i.copy.as_ref().map_or(0, |c| c.book.count())
     }
 
-    fn put(&mut self, all: &[accounts::book::Entry], end: bool) -> Result<(), String> {
-        let mut i = self.roll.inner();
-        let i = &mut *i;
-        let Some((c, shelf)) = &mut i.copy else {
-            return Ok(());
-        };
+    fn put(&mut self, all: &[Entry], end: bool) -> Result<(), String> {
         let now = unix();
         let mut good = 0;
         let mut wrong = None;
         for e in all {
+            // (One at a time: somebody may be at a door meanwhile.)
+            let mut i = self.roll.inner();
+            let Some(c) = &mut i.copy else {
+                return Ok(());
+            };
             if let Err(why) = c.add(e, now) {
                 wrong = Some(why);
                 break;
             }
             good += 1;
         }
-        shelf.add(&all[..good])?;
+        if let Some(f) = self.roll.shelf().as_mut().filter(|_| good > 0) {
+            f.add(&all[..good])?;
+        }
+        let i = &mut *self.roll.inner();
+        let Some(c) = &mut i.copy else {
+            return Ok(());
+        };
         i.changed |= good > 0 || end && !c.caught_up;
         c.caught_up |= end && wrong.is_none();
         i.now.knows = true;

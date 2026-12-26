@@ -66,6 +66,9 @@ pub enum Hit {
     Do,
     MakePassword,
     EmailOff,
+    /// Fly this one, or none, where this book is used.
+    Fly(Which),
+    Without(Id),
     Look,
     Close,
     Ok,
@@ -203,16 +206,23 @@ fn look_up(directories: &[String]) -> (Vec<Db>, Option<String>) {
     (found, wrong)
 }
 
+pub struct News {
+    pub asks: Vec<(Which, String, Open)>,
+    /// The database doesn't know yet of something that was stopped.
+    pub must: bool,
+}
+
 /// News about the accounts on this computer: of each the requests that
 /// wait. For a thread in the background.
-pub fn news(dir: &Path, directories: &[String]) -> Vec<(Which, String, Open)> {
-    let mut out = Vec::new();
+pub fn news(dir: &Path, directories: &[String]) -> News {
+    let (mut out, mut must) = (Vec::new(), false);
     for mut a in Account::all(dir) {
         if let Ok(mut t) = talk(directories, &a.book) {
             let _ = a.refresh(&mut t);
         }
         let own = a.key.id();
         let name = a.name.clone();
+        must |= a.must_tell();
         // (Not those of this very computer: he asked himself.)
         let others = a.open_requests(unix()).into_iter().filter(|o| {
             !matches!(&o.deed, Deed::Ask { device, .. } if *device == own)
@@ -220,7 +230,14 @@ pub fn news(dir: &Path, directories: &[String]) -> Vec<(Which, String, Open)> {
         });
         out.extend(others.map(|o| (which(&a), name.clone(), o)));
     }
-    out
+    News { asks: out, must }
+}
+
+/// A zone told of requests about our pilot. Whether one is news.
+pub fn heard(dir: &Path, w: Which, asks: &[u8]) -> bool {
+    let mut r = net::msg::R(asks);
+    let asks = r.list(accounts::book::Entry::read).unwrap_or_default();
+    open(dir, w).is_ok_and(|mut a| a.hear(&asks).unwrap_or(false))
 }
 
 /// The account to enter a zone with that uses this book.
@@ -229,10 +246,30 @@ pub fn account(dir: &Path, book: &Id) -> Option<Account> {
         .into_iter()
         .filter(|a| a.book == *book && a.is_in(unix()))
         .collect();
-    let last = std::fs::read_to_string(dir.join("pilots").join("last.txt"));
-    let last = last.unwrap_or_default();
-    let i = all.iter().position(|a| last.trim() == hex(&a.id));
+    let last = last(dir, book);
+    if last == NONE {
+        return None;
+    }
+    let i = all.iter().position(|a| last == hex(&a.id));
     (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
+}
+
+/// He wants to play without a pilot where this book is used.
+const NONE: &str = "none";
+
+fn last_file(dir: &Path, book: &Id) -> PathBuf {
+    let f = format!("last-{}.txt", hex(&book[..8]));
+    dir.join("pilots").join(f)
+}
+
+/// Whom he flew last there.
+fn last(dir: &Path, book: &Id) -> String {
+    let t = std::fs::read_to_string(last_file(dir, book));
+    t.unwrap_or_default().trim().to_owned()
+}
+
+pub fn without(dir: &Path, book: &Id) -> bool {
+    last(dir, book) == NONE
 }
 
 fn hex(b: &[u8]) -> String {
@@ -428,6 +465,14 @@ impl Window {
                     self.looking = Some(std::thread::spawn(move || look_up(&all)));
                 }
             }
+            Hit::Fly((book, id)) => {
+                chosen(&self.dir, &book, Some(&id));
+                self.note = Some("You fly this pilot now.".into());
+            }
+            Hit::Without(book) => {
+                chosen(&self.dir, &book, None);
+                self.note = Some("You play without a pilot now, with ^ before your name.".into());
+            }
             Hit::Close => self.done = true,
             Hit::Ok => self.wrong = None,
             Hit::Do => self.act(false),
@@ -470,7 +515,7 @@ impl Window {
                     let mut t = talk(&all, &book)?;
                     let who = (&name[..], &new[..], &email[..]);
                     let a = pilot::make(&dir, &mut t, who, &label, first.as_deref())?;
-                    chosen(&dir, &a.id);
+                    chosen(&dir, &a.book, Some(&a.id));
                     said(
                         "Your pilot is made. This computer knows you from now on.",
                         View::One(which(&a)),
@@ -479,7 +524,7 @@ impl Window {
                 View::Enter(book) => {
                     let mut t = talk(&all, &book)?;
                     let a = pilot::enter(&dir, &mut t, (&name, &password), &label)?;
-                    chosen(&dir, &a.id);
+                    chosen(&dir, &a.book, Some(&a.id));
                     said("This computer knows you from now on.", View::One(which(&a)))
                 }
                 View::Forgot(book) => {
@@ -497,7 +542,7 @@ impl Window {
                 View::ByWords(book) => {
                     let mut t = talk(&all, &book)?;
                     let a = pilot::recover_by_words(&dir, &mut t, (&name, &words, &new), &label)?;
-                    chosen(&dir, &a.id);
+                    chosen(&dir, &a.book, Some(&a.id));
                     said("You have your pilot back.", View::One(which(&a)))
                 }
                 View::Here(w) => {
@@ -529,16 +574,16 @@ impl Window {
                     said("That computer is off your list.", View::One(w))
                 }
                 View::Stop(w, ask) => {
-                    let mut t = talk(&all, &w.0).ok();
-                    let told = open(&dir, w)?.stop(t.as_mut(), &password, ask)?;
-                    said(
-                        if told {
-                            "Stopped. Think about a new password, if somebody could know yours."
-                        } else {
-                            "Stopped. The database can't be reached, so your game tells the zones."
-                        },
-                        View::One(w),
-                    )
+                    match open(&dir, w)?.stop(talk(&all, &w.0), &password, ask)? {
+                        None => said(
+                            "Stopped. Think about a new password, if somebody could know yours.",
+                            View::One(w),
+                        ),
+                        Some(_) => said(
+                            "Stopped here and in the zones you enter. The database doesn't know yet.",
+                            View::One(w),
+                        ),
+                    }
                 }
             }
         });
@@ -698,7 +743,21 @@ impl Window {
             );
             out.push(Line::default());
         }
-        out.push(label("Name:").and(text(a.name.clone())));
+        let flown = account(&self.dir, &w.0).is_some_and(|f| f.id == w.1);
+        let line = label("Name:").and(text(a.name.clone()));
+        out.push(match (here, flown) {
+            (true, true) => line
+                .and(grey("   you fly this one"))
+                .end(button("[Play without a pilot]", Hit::Without(w.0))),
+            (true, false) => line.end(button("[Fly this one]", Hit::Fly(w))),
+            _ => line,
+        });
+        if a.must_tell() {
+            out.push(Line::from(bad(
+                "The database doesn't know yet that you stopped a request. Your game tells it as \
+                 soon as it answers: let it run within the 7 days.",
+            )));
+        }
         let at = self.directory_of(&a.book);
         if !at.is_empty() {
             out.push(label("Database:").and(text(at)));
@@ -794,7 +853,11 @@ impl Window {
                  have to enter with the new password then.",
                 "[Take the new password]",
             ),
-            View::Change(_) => ("All your computers stay on the list.", "[Change it]"),
+            View::Change(_) => (
+                "All your computers stay on the list. Requests that still wait are over, also \
+                 recovery words set less than 7 days ago.",
+                "[Change it]",
+            ),
             View::Email(_) => (
                 "If you forget your password and lose your computers, a code sent to this address \
                  gives you your pilot back, after 7 days. The database keeps only a scrambled mark \
@@ -903,9 +966,10 @@ fn open(dir: &Path, w: Which) -> Result<Account, String> {
         .ok_or_else(|| "That pilot isn't on this computer.".into())
 }
 
-/// The one flown last is taken next time.
-fn chosen(dir: &Path, id: &Id) {
-    let _ = net::files::write_whole(&dir.join("pilots").join("last.txt"), hex(id).as_bytes());
+/// This one is flown from now on; `None`: play without.
+fn chosen(dir: &Path, book: &Id, id: Option<&Id>) {
+    let t = id.map_or(NONE.to_owned(), |i| hex(i));
+    let _ = net::files::write_whole(&last_file(dir, book), t.as_bytes());
 }
 
 impl Pages for Window {

@@ -75,6 +75,11 @@ impl Stretched {
     }
 }
 
+/// An email address, scrambled as slowly as a password.
+pub fn mark(pilot: &Id, address: &str) -> Result<[u8; 32], String> {
+    stretch(pilot, "email", address).map(|s| *s.login)
+}
+
 /// Shortest password.
 pub const SHORTEST: usize = 10;
 pub const LONGEST: usize = 100;

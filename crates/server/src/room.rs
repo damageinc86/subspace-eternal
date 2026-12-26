@@ -1214,6 +1214,10 @@ impl Room {
         if key != NOBODY && !proven(&key, &connection, &proof) {
             return refuse("Your game couldn't prove who you are. Join again.".into());
         }
+        // (Before anything is looked at that takes time.)
+        if count(&mut self.rush, now, 1000) > RUSH {
+            return refuse("Too many are coming in at once. Try again in a moment.".into());
+        }
         let taken = match &self.config.roll {
             Some(r) => match r.take(&key, &wanted, pass.as_ref()) {
                 Ok(t) => t,
@@ -1222,19 +1226,25 @@ impl Room {
             None => Taken::AsTyped(wanted.clone()),
         };
         // A pilot is the same with each of his computers.
-        let (key, name, pilot, guest, warnings) = match taken {
-            Taken::AsTyped(n) => (key, n, false, false, Vec::new()),
-            Taken::Guest(n) => (key, n, false, true, Vec::new()),
-            Taken::Pilot { id, name, warnings } => (id, name, true, false, warnings),
+        let mut told = (Vec::new(), Vec::new());
+        let (key, name, pilot, guest) = match taken {
+            Taken::AsTyped(n) => (key, n, false, false),
+            Taken::Guest(n) => (key, n, false, true),
+            Taken::Pilot {
+                id,
+                name,
+                warnings,
+                asks,
+            } => {
+                told = (warnings, asks);
+                (id, name, true, false)
+            }
         };
         // (An owner gets in all the same.)
         let owner = self.config.owners.has(&key) && !guest;
         let full = self.config.house.people() >= self.config.most && !owner;
         if full || self.players.len() >= MOST_PLAYERS {
             return refuse("This zone is full.".into());
-        }
-        if count(&mut self.rush, now, 1000) > RUSH {
-            return refuse("Too many are coming in at once. Try again in a moment.".into());
         }
         // His own connection from before that broke: he takes his place.
         let old = |p: &Player| p.key == Some(key) && now.wrapping_sub(p.heard) >= GONE;
@@ -1366,7 +1376,13 @@ impl Room {
         }
         self.players.push(new);
         self.tell_book(self.players.len() - 1);
-        for w in warnings {
+        if !told.1.is_empty() {
+            let w = net::msg::W(Vec::new()).list(&told.1, |w, e| e.write(w));
+            let last = self.players.len() - 1;
+            let m = ToClient::PilotAsks(w.0).encode();
+            self.players[last].link.send(true, m);
+        }
+        for w in told.0 {
             self.say(self.players.len() - 1, &w);
         }
         if key != NOBODY && !mine {
@@ -2031,7 +2047,7 @@ pub(crate) mod tests {
         assert!(end(&mut l).contains("version 1.2.3"));
         let mut l = t.hello(Who::Pass(vec![1]), PROTOCOL, 0);
         t.run(1);
-        assert_eq!(end(&mut l), "This server doesn't take logins.");
+        assert_eq!(end(&mut l), "That didn't look like this game.");
         let mut l = t.net.connect();
         l.send(true, vec![200, 1, 2]);
         t.run(2);
