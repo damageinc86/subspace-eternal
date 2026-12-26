@@ -168,9 +168,70 @@ jobs:
           path: parts
           retention-days: 1
 
+  # The Mac download (owner, 2026-12-25): one file for both kinds of Macs.
+  mac:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer'
+    runs-on: macos-latest
+    env:
+      ART_TOKEN: ${{ secrets.ART_TOKEN }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Licensed art
+        if: env.ART_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: damageinc86/subspace-eternal-artwork-assets
+          token: ${{ env.ART_TOKEN }}
+          path: art
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --bins --target $t
+          done
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          dir="parts/subspace-eternal-v${version}-macos"
+          mkdir -p "$dir"/{soundpacks,graphicpacks,shipsets}
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
+            lipo -create -output "$dir/$b" target/{aarch64,x86_64}-apple-darwin/release/$b
+            codesign --force -s - "$dir/$b"
+            lipo -info "$dir/$b"
+          done
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dir/"
+          cp docs/MAC-START.txt "$dir/START HERE (Mac).txt"
+          echo 'Place each sound pack in its own folder with WAV or WA2 files.' > "$dir/soundpacks/README.txt"
+          echo 'Place each graphics pack in its own folder. BMP and BM2 files replace matching game effects.' > "$dir/graphicpacks/README.txt"
+          echo 'Place each shipset in its own folder with ships.bmp or ships.bm2.' > "$dir/shipsets/README.txt"
+      # Each program really opens a window and draws, on either processor.
+      - name: They start
+        run: |
+          cp -R parts/* /tmp/try
+          for b in subspace-eternal subspace-eternal-zone-host subspace-eternal-directory-host; do
+            for a in arm64 x86_64; do
+              if [ $a = x86_64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then echo "no Rosetta"; continue; fi
+              rm -f /tmp/shot.png
+              SSR_DATA_DIR=/tmp/data SSR_SCREENSHOT=/tmp/shot.png,60 arch -$a /tmp/try/$b > /tmp/out.txt 2>&1 &
+              pid=$!
+              for i in $(seq 60); do [ -s /tmp/shot.png ] && break; sleep 1; done
+              kill $pid 2>/dev/null || true
+              cat /tmp/out.txt
+              if [ -s /tmp/shot.png ]; then echo "$b on $a: drew $(sips -g pixelWidth -g pixelHeight /tmp/shot.png | tail -2 | tr -s ' \n' ' ')"; else echo "$b on $a: NOTHING DRAWN"; exit 1; fi
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-macos
+          path: parts
+          retention-days: 1
+      # (After the upload: they take a while.)
+      - run: cargo test -p sim -p net -p accounts -p server -p directory -p zones -p headless -p zonehost -p directoryhost
+
   # The downloads: with both server programs in them.
   package:
-    needs: [server, test]
+    needs: [server, test, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -189,11 +250,11 @@ jobs:
             dir=$(ls "$p")
             mkdir -p "$p/$dir/server files"
             cp got/server-*/* "$p/$dir/server files/"
-            case "$dir" in *linux*) chmod +x "$p/$dir"/subspace-eternal*;; esac
+            case "$dir" in *linux*|*macos*) chmod +x "$p/$dir"/subspace-eternal*;; esac
             chmod +x "$p/$dir/server files"/*
             (cd "$p" && zip -qr "../../zips/$dir.zip" "$dir")
             unzip -l "zips/$dir.zip" | tail -25
-            case "$dir" in *windows*) echo "WIN=$dir" >> "$GITHUB_ENV";; *) echo "LIN=$dir" >> "$GITHUB_ENV";; esac
+            case "$dir" in *windows*) echo "WIN=$dir" >> "$GITHUB_ENV";; *macos*) echo "MAC=$dir" >> "$GITHUB_ENV";; *) echo "LIN=$dir" >> "$GITHUB_ENV";; esac
           done
       - uses: actions/upload-artifact@v4
         if: env.WIN != ''
@@ -206,6 +267,12 @@ jobs:
         with:
           name: ${{ env.LIN }}
           path: zips/*linux*.zip
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: env.MAC != ''
+        with:
+          name: ${{ env.MAC }}
+          path: zips/*macos*.zip
           retention-days: 30
       # (The owner asked which of six downloads he needs.)
       - name: Leave only the downloads in the list

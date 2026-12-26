@@ -708,7 +708,9 @@ published on GitHub (the owner creates it on the website; Claude's
 workspace may not push tags) and attaches it to that release. **Windows
 only for now (owner, 2026-12-01):** Mac and Linux release downloads and
 the macOS checks are paused until the owner asks; to bring them back, add
-their lines to the lists in `release.yml` and `ci.yml`.
+their lines to the lists in `release.yml` and `ci.yml`. **Since 2026-12-25 (owner)** each test build
+has a Mac download again (`ci.yml`, job `mac`): one file for Apple's own processors and Intel, not
+signed by Apple, so a player has to allow it once (`docs/MAC-START.txt`). Releases: still Windows only.
 
 ## Flag game (built 2026-11-29, v0.0.17)
 

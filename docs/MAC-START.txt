@@ -1,0 +1,19 @@
+SUBSPACE ETERNAL ON A MAC
+
+The first time, macOS refuses to open these programs, because they don't come from
+the App Store. Tell it once that they are fine:
+
+1. Put this folder where it is to stay, for example in your home folder.
+2. Open the program "Terminal" (Cmd+Space, type Terminal, Enter).
+3. Type this, with a space at the end, and don't press Enter yet:
+
+   xattr -dr com.apple.quarantine 
+
+4. Drag this folder from the Finder into the Terminal window. Its place appears
+   behind what you typed. Now press Enter. Nothing else is shown; that is right.
+5. Double-click "subspace-eternal" to play. A Terminal window opens beside the game:
+   leave it open while you play.
+
+"subspace-eternal-zone-host" and "subspace-eternal-directory-host" start the same way.
+If macOS asks whether they may accept connections from the network: Allow.
+It runs on Macs with Apple's own processors (M1 and newer) and with Intel, from macOS 11 on.
