@@ -239,6 +239,8 @@ pub struct Lan {
     /// The same of Online Zones.
     online_picks: Vec<Pick>,
     directories: online::Online,
+    /// The zones as the menu bar's list has them.
+    in_menu: Vec<online::Found>,
     own_crates: Vec<String>,
     started: Instant,
 }
@@ -301,6 +303,7 @@ impl Lan {
     fn with_dir(base: &Path, dir: PathBuf) -> Lan {
         Lan {
             directories: online::Online::new(&dir.join(ONLINE)),
+            in_menu: Vec::new(),
             key: None,
             books: Vec::new(),
             kept: Vec::new(),
@@ -667,6 +670,26 @@ impl Lan {
         rows.push(Row::on("Enter a zone's address...".into()));
         picks.push(Pick::Address);
         rows
+    }
+
+    /// The same zones for the menu bar's Zones list.
+    pub fn list_online(&mut self, out: &mut Vec<crate::ui::OnlineEntry>) {
+        self.in_menu = self.directories.zones();
+        *out = (self.in_menu.iter())
+            .map(|z| crate::ui::OnlineEntry {
+                name: z.card.name.clone(),
+                ping: z.ping.map_or(String::new(), |p| p.to_string()),
+                players: z.card.players.to_string(),
+                on: z.card.protocol == PROTOCOL,
+            })
+            .collect();
+    }
+
+    /// Zone `i` of that list was chosen, flying `ship`.
+    pub fn enter_online(&mut self, i: usize, ship: ShipKind) -> Option<Next> {
+        let z = self.in_menu.get(i)?;
+        let to = Pick::Join(z.target.clone(), z.fingerprint, false);
+        self.choose(to, ship)
     }
 
     /// Every frame. `open`: Online Zones is.

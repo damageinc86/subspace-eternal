@@ -6,7 +6,7 @@ For the owner: about fifteen minutes. Part A needs one computer; a second one is
 - A third program, **Directory Host** (`subspace-eternal-directory-host.exe`), lies beside the
   game and Zone Host. It is the list of zones.
 - **Zone Host** can put your zone into directories.
-- **The game** has **Online Zones**: in the hangar, **Zones**, first line.
+- **The game** has **Online Zones**: in the hangar's **Zones** list, below your own zones.
 
 There are no pilot accounts yet; players still choose a name themselves. That is the next part.
 
@@ -38,9 +38,11 @@ There are no pilot accounts yet; players still choose a name themselves. That is
 
 ### Find it in the game
 
-10. In the hangar click **Zones**, then **Online Zones...**.
+10. In the hangar click **Zones**, then the line **Online Zones   Directories...**. A window opens.
 11. Click **Add a directory...**, type the same address and press Enter. Your zone appears with
     its players, the distance in milliseconds and its description. Click it to join.
+    From now on it also stands in the **Zones** list itself, under "Online Zones", with ping and
+    players: double-click it there.
 12. On the second computer do the same with the "In your home" address. You only do this once:
     the game remembers the directory.
 

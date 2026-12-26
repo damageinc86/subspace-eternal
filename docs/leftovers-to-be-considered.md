@@ -267,6 +267,9 @@ that it still happens before fixing it.
   far ships less often, as ASSS does (look up its rule first and raise it with the owner in the
   usual words); how the original spread people over public arenas; then a test with 1,000 simulated
   players that measures traffic and time per tick, and set the limit by that.
+- **L31. Records from before accounts** (2026-12-25): when a pilot makes his account (step 2b), his
+  records in public zones, kept under his `online/player.key`, should go on under it. Work it out
+  in the design of 2b; the owner was told it is hoped for, not promised.
 
 ## Settled
 

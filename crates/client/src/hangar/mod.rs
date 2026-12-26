@@ -63,6 +63,8 @@ pub enum HangarEvent {
     RemoveZone(usize),
     /// A line of a LAN list was chosen (Local VS., Deploy LAN beacon).
     LanPick(ListKind, usize),
+    /// A zone of the Zones list's online part.
+    EnterOnline(usize),
     /// Shut down this LAN beacon (answered Yes).
     ShutDownBeacon(usize),
     /// Reset the scores of a zone: a deployed beacon's, or one in the list.
@@ -711,6 +713,7 @@ impl Hangar {
             Action::AddZone => Some(HangarEvent::AddZone),
             Action::RemoveZone(i) => Some(HangarEvent::RemoveZone(i)),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
+            Action::EnterOnline(i) => Some(HangarEvent::EnterOnline(i)),
             Action::OpenOnline => {
                 self.panel = Some(Panel::list(ListKind::Online));
                 None

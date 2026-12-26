@@ -715,7 +715,8 @@ async fn main() {
             chat.me = None;
         }
         lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
-        lan.look_online(matches!(&screen, Screen::Hangar(h) if h.online_open()));
+        lan.look_online(matches!(&screen, Screen::Hangar(h) if h.online_open()
+            || menu.open == Some(ui::Menu::Zones)));
         // While others depend on this game, closing its window asks first
         // and says goodbye properly.
         if lan.busy() && !asked_to_keep_window {
@@ -1385,7 +1386,13 @@ async fn main() {
                     if h.panel.is_some() {
                         h.lists = lan.lists(own_crates(&library));
                     }
+                    if menu.open == Some(ui::Menu::Zones) {
+                        lan.list_online(&mut menu.state.online);
+                    }
                     match h.update(&input, &mut menu.state) {
+                        Some(hangar::HangarEvent::EnterOnline(i)) => {
+                            lan_next = lan.enter_online(i, h.picked());
+                        }
                         Some(hangar::HangarEvent::LanPick(kind, line)) => {
                             use hangar::panels::ListKind;
                             lan_next = match kind {
@@ -2105,7 +2112,8 @@ async fn main() {
                 freeze_log::event("Add Zone opened");
                 add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
             }
-            Some(ui::Action::OpenLocalVs | ui::Action::OpenOnline) => {}
+            Some(ui::Action::OpenLocalVs | ui::Action::OpenOnline | ui::Action::EnterOnline(_)) => {
+            }
             None => {}
         }
         chat.update(
