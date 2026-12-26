@@ -262,6 +262,11 @@ that it still happens before fixing it.
   (step 6): leaving and coming back gets round the three seconds between two changes of the
   bots, and floods the chat; one player going in and out all the time makes others wait at the
   door ("Too many are coming in at once"). Count both by connection.
+- **L29. A zone behind a relay in the online list** (2026-12-25). The owner asked for a way to
+  hide his home address (playit.gg and the like). The design has the directory list the address a
+  zone's message comes from, which would be his home's. Proposed for step 2: a field in Zone Host,
+  "Address players use", which the directory checks by connecting to it and then lists instead.
+  Ask him with the plan for step 2.
 
 ## Settled
 
