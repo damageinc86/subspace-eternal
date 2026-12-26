@@ -282,6 +282,15 @@ that it still happens before fixing it.
      emails for everybody.
   7. Sending through Gmail wasn't tried with a real account yet: the owner's test will show.
 
+- **L37. The server version, small things** (2026-12-25, from building step 3):
+  1. A directory on a server has no window from afar: its settings are changed on the PC and the
+     folder is uploaded again. Moving it back home is done by hand.
+  2. A zone on a server can only be started from there once it is shut down from afar.
+  3. Controlling a server from a second PC of the owner: the key would have to go there (now: copy
+     `control.key` by hand).
+  4. The server program isn't updated from afar.
+  5. No servers with ARM processors.
+
 ## Settled
 
 - **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players

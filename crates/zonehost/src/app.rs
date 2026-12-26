@@ -2236,6 +2236,9 @@ mod tests {
         assert!(s.join().unwrap().unwrap().contains("home again"));
         assert!(all_text(&a).contains("Far Night"));
         press(&mut a, Hit::Start);
+        if a.ask == Some(Ask::Firewall) {
+            press(&mut a, Hit::Yes);
+        }
         assert!(a.running());
         until(&mut a, |a| a.connected());
         press(&mut a, Hit::Go(Page::Bots));

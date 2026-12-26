@@ -2909,7 +2909,6 @@ branch `internet-multiplayer`). Decided:
 - "Everyone" begins with all sets allowed and 20 bots at most; the owner takes out what he
   doesn't want. Moderators and chosen pilots come with accounts (step 2) and staff (step 6).
 - Players take bots away one by one or all at once: a bot doesn't know which set it came from.
-- Buttons for a server without a screen, and for connecting to it, come with step 3.
 - A port in use: Zone Host takes the next free one and says so.
 
 Code: `zones::{beacon,hosted,rights}`, `net::control`, `server::control`, `client::lan::{export,
@@ -2974,3 +2973,24 @@ stops it. Twelve optional words stand above the password.
   Apache-2.0.
 
 Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::pilots`.
+
+**Built (step 3, 2026-12-25): the server version.** Decided while building (plan:
+`docs/superpowers/plans/2026-12-25-internet-step3-headless.md`):
+
+- **One program without a window**, `subspace-eternal-server` (crate `headless`), runs a zone or a
+  directory: whatever its folder holds. Linux: one static file (musl); Windows: an ordinary `.exe`.
+  Zone Host and Directory Host bring both along in `server files`.
+- **What is uploaded is taken in once.** Records, settings and keys on the server win over every later
+  upload; a newer folder only brings program and beacon (a directory's also its settings).
+- **A zone is in one place.** Making the folder ends it at home and marks it (`away.txt`). Bringing it
+  home: the server lets go only when the owner has everything; if he doesn't come within ten minutes
+  the zone runs on there. What was replaced lies in `old zones`, nothing is deleted.
+- The owner's key never leaves his PC; the server knows only its public half. The zone's certificate is
+  known from the folder, so no other server can pass for it.
+- Name, description, number of players and port count from the zone's next start ([Start it again]).
+- Survives a restart of the computer: systemd or cron on Linux, a scheduled task on Windows.
+- Programs aren't replaced from afar; the versions' numbers are told when they don't fit.
+- "Chosen pilots" are known by their account, not by their name, and never go into a beacon.
+
+Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
+`zonehost::app::far`.

@@ -2087,3 +2087,12 @@ He said to go on as recommended: L36.1, then step 3.
 - "Chosen pilots" (Zone Host, Bots): the owner types names, the zone looks up who that is in its pilot
   database, and only those pilots, not whoever has the name, may change the bots. A beacon never
   carries them.
+
+Then **step 3, the server version** (see "Built (step 3" in `docs/DESIGN.md`). Protocol 15:
+everybody needs this build. Guide: `docs/SERVER-TEST-GUIDE.md`. Tried with the real programs: a zone made
+into a folder, run by the server program, controlled and brought home from Zone Host with a player
+inside. The automatic checks start both folders with their own scripts on real Linux and Windows,
+kill the program, and stop it again; the Linux file runs on Alpine 3.12, Debian 9, Ubuntu 16.04, Rocky
+8 and busybox.
+
+Next: the owner's test (part A of the guide), then step 4, records and commands.
