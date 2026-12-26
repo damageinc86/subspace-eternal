@@ -766,7 +766,9 @@ async fn open(
             let old = all.iter().find(|a| a.is_ipv4());
             old.or(all.first()).copied()
         })
-        .ok_or_else(|| format!("No computer called \"{name}\" was found on the network."))?,
+        .ok_or_else(|| {
+            format!("Nothing is called \"{name}\". Is every letter, dot and dash right?")
+        })?,
     };
     if reach == Reach::Outside && !is_outside(to.ip()) {
         return Err("That address leads into a home, not to the internet.".into());
