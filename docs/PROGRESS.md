@@ -2106,3 +2106,10 @@ but the guide and windows said otherwise, and settings changed on the PC didn't 
 without connecting. Both changed ("Whose settings count?").
 
 Next: the owner's test (part A of the guide), then step 4, records and commands.
+
+**2026-12-26: the owner did part A of the guide with his two computers: it worked.** Part B (a rented
+server) waits until he has one. His developer friend's idea, a zone that replays each player's keys a
+moment later and only keeps a score, was discussed; he keeps to the plan as it is.
+
+Next: his yes to the design of step 4,
+`docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Nothing of it is built.
