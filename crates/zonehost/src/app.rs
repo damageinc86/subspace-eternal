@@ -1504,7 +1504,11 @@ impl App {
             line.and(button("[Add a directory...]", Hit::Type(Field::Directory)))
         });
         let shown = if address.is_empty() {
-            "(where this zone is: at home, your internet address)".to_owned()
+            if self.there.is_some() {
+                "(the server's)".to_owned()
+            } else {
+                "(where this zone is: at home, your internet address)".to_owned()
+            }
         } else {
             address
         };

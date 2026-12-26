@@ -78,13 +78,24 @@ impl App {
                     l.away = Some(away);
                 }
                 (self.place.show)(&at);
+                let address = self.listing().1;
+                let more = if address.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n\nOne thing to change once you are connected: \"Address players use\" is \
+                         still {address}. On the server leave it empty, or players are sent to \
+                         the wrong place."
+                    )
+                };
                 self.ask = Some(Ask::note(
                     "The server folder is ready",
                     format!(
                         "It is here, and opens in a window now:\n\n{}\n\nCopy all of it to the \
                          server and start it there: \"START HERE.txt\" in it says how, step by \
                          step. Then come back here, type the server's address and press \
-                         [Connect].\n\nIt holds this zone's own key, so give it to nobody.",
+                         [Connect to my server].\n\nIt holds this zone's own key, so give it to \
+                         nobody.{more}",
                         at.display()
                     ),
                 ));
