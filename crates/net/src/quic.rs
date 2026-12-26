@@ -1091,4 +1091,121 @@ mod tests {
         };
         assert!(e.contains("no such computer"), "{e}");
     }
+
+    /// Not a test: what a far connection does to us. Run with
+    /// `cargo test --release -p net far_away -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn far_away() {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        for (delay, jitter, loss) in [(70u64, 0u64, 0u32), (70, 20, 0), (70, 20, 2), (70, 40, 5)] {
+            let id = Identity::make().unwrap();
+            let mut s = Server::start(&id, 48350).unwrap();
+            let to = at(s.port());
+            let way = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let far = way.local_addr().unwrap();
+            way.set_read_timeout(Some(Duration::from_millis(1)))
+                .unwrap();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (st, bytes) = (stop.clone(), Arc::new(AtomicUsize::new(0)));
+            let packets = Arc::new(AtomicUsize::new(0));
+            let (by, pk) = (bytes.clone(), packets.clone());
+            let t = std::thread::spawn(move || {
+                let mut rng = crate::memory::Rng(5);
+                let mut held: BinaryHeap<Reverse<(Instant, usize, Vec<u8>, SocketAddr)>> =
+                    Default::default();
+                let (mut who, mut n, mut b) = (None, 0, [0; 2000]);
+                while !st.load(Relaxed) {
+                    if let Ok((len, from)) = way.recv_from(&mut b) {
+                        let dest = if from == to {
+                            who
+                        } else {
+                            who = Some(from);
+                            Some(to)
+                        };
+                        if from == to {
+                            by.fetch_add(len + 28, Relaxed);
+                            pk.fetch_add(1, Relaxed);
+                        }
+                        if let Some(d) = dest {
+                            if rng.below(100) >= loss {
+                                n += 1;
+                                let ms = delay + u64::from(rng.below(jitter as u32 + 1));
+                                held.push(Reverse((
+                                    Instant::now() + Duration::from_millis(ms),
+                                    n,
+                                    b[..len].to_vec(),
+                                    d,
+                                )));
+                            }
+                        }
+                    }
+                    while held.peek().is_some_and(|h| h.0 .0 <= Instant::now()) {
+                        let Reverse((_, _, d, to)) = held.pop().unwrap();
+                        let _ = way.send_to(&d, to);
+                    }
+                }
+            });
+            let mut c = connect(far, Some(id.fingerprint())).unwrap();
+            c.send(true, vec![1]);
+            let mut l = wait("the player", || s.accept());
+            // As a zone with 16 bots: their positions every 100 ms, and a
+            // shot every 50 ms.
+            let began = Instant::now();
+            let now = |i: Instant| (i.elapsed().as_millis() as u32).to_le_bytes();
+            let (mut loose, mut sure): (Vec<u32>, Vec<u32>) = Default::default();
+            let (mut sent, mut tick) = ((0, 0), 0u64);
+            bytes.store(0, Relaxed);
+            packets.store(0, Relaxed);
+            while began.elapsed() < Duration::from_secs(20) {
+                while began.elapsed().as_millis() as u64 >= tick * 10 && tick < 1900 {
+                    if tick % 10 == 0 {
+                        for _ in 0..16 {
+                            let mut m = vec![0];
+                            m.extend(now(began));
+                            m.resize(28, 0);
+                            l.send(false, m);
+                            sent.0 += 1;
+                        }
+                    }
+                    if tick % 5 == 0 {
+                        let mut m = vec![1];
+                        m.extend(now(began));
+                        m.resize(30, 0);
+                        l.send(true, m);
+                        sent.1 += 1;
+                    }
+                    tick += 1;
+                }
+                while let Some(LinkEvent::Message(m)) = c.poll() {
+                    let t = u32::from_le_bytes(m[1..5].try_into().unwrap());
+                    let took = began.elapsed().as_millis() as u32 - t;
+                    if m[0] == 0 {
+                        loose.push(took)
+                    } else {
+                        sure.push(took)
+                    }
+                }
+                let _ = l.poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stop.store(true, Relaxed);
+            t.join().unwrap();
+            let show = |v: &mut Vec<u32>, n: usize| {
+                v.sort_unstable();
+                let p = |q: usize| v[(v.len() - 1) * q / 100];
+                format!(
+                    "{:.1}% came; middle {} ms, 90% in {}, 99% in {}, worst {}",
+                    v.len() as f32 * 100.0 / n as f32,
+                    p(50),
+                    p(90),
+                    p(99),
+                    p(100)
+                )
+            };
+            println!("{delay} ms each way, +0-{jitter}, {loss}% lost: {:.0} kbit/s, {} packets/s\n  positions {}\n  shots     {}",
+                bytes.load(Relaxed) as f32 * 8.0 / 19000.0, packets.load(Relaxed) / 19, show(&mut loose, sent.0), show(&mut sure, sent.1));
+        }
+    }
 }

@@ -271,6 +271,19 @@ that it still happens before fixing it.
 - **L31. Records from before accounts** (2026-12-25): when a pilot makes his account (step 2b), his
   records in public zones, kept under his `online/player.key`, should go on under it. Work it out
   in the design of 2b; the owner was told it is hoped for, not promised.
+- **L32. Playing over a distance** (2026-12-25). A friend over playit.gg had 140 ms and more, and
+  found it choppy. Zone Host's log: ticks 0.04 ms, so the host's computer wasn't it. Measured
+  (`quic::tests::far_away`): 16 bots and 20 shots a second need 55 kbit/s; without loss everything
+  comes in time; with 2 % lost, 1 shot in 100 comes 200 ms late, with 5 % 1 in 10 (all shots wait in
+  one queue behind a lost one). Proposed, waiting for his word:
+  1. Shots out of the one queue: at once, and sent again without holding up the others. (ASSS
+     sends them unreliably: a lost one never comes.)
+  2. The first bots in an arena stop it once (612 ms in his log, sniper_1996): get their map ready
+     when the zone starts.
+  3. Zone Host shows and logs each player's ping and loss.
+  4. Far ships less often, as ASSS (`core/game.c`): every position within the sum of the player's
+     screen width and height, further off by chance, never beyond `Net:PositionExtraPixels` 8000;
+     shots within `BulletPixels` 1500 or `WeaponPixels` 2000, mines to all. Goes with L30.
 
 ## Settled
 
