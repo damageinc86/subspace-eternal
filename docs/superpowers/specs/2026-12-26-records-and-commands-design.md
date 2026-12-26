@@ -25,6 +25,23 @@ All of this is for pilots of your directory. A guest (`^Name`) sees a line that 
 
 The words of the answers are the original's (ASSS, SSCB, isometry) wherever we have them.
 
+## The Chats window (owner, 2026-12-26)
+
+He wants private messages as a list of chats that open like mIRC's private windows, learning from (and
+where the licence allows, reusing) Halloy and HexChat. Sketch: `img/2026-12-26-chats-window.png`.
+
+- A button **"Chats"** right of "Game mode details", made like it, with the number of new messages.
+- It opens a window at the right edge, from under the numbers to above the radar, about as wide as a
+  quarter of the screen. Its background is ever so slightly transparent. Weapon symbols at the edge stay visible.
+- **The list:** each player with whether he is online and where, new messages, and when the last one came.
+  A click opens that chat in the same window; [< Chats] goes back.
+- **A chat:** times and names as in IRC, a line to type in, [Delete chat] (on this computer only), [Ignore].
+- Typed letters go there only while its line is selected. The ship flies on. Esc, or a click
+  elsewhere, gives the keys back to the ordinary chat.
+- Nothing is replaced: each message stays until deleted. Who is offline gets it when he comes back.
+- **The ordinary chat stays as it is**; private messages appear there too and can be answered there.
+- Waits for his word: channels and the squad in the same list.
+
 ## Records
 
 - Each zone keeps its records as now. In addition it sends signed **results** to the directory's
@@ -50,7 +67,7 @@ their results and send them later; nothing is counted twice.
 
 ## Three parts, each with a test build
 
-1. **4a, talking:** `?find`, `?usage`, private and left messages, channels, `?zone`, `?cheater`,
+1. **4a, talking:** the Chats window, `?find`, `?usage`, private and left messages, channels, `?zone`, `?cheater`,
    `?getnews`.
 2. **4b, squads.**
 3. **4c, records of all zones.**
@@ -84,8 +101,13 @@ Zones still report sessions and results themselves, with their own signature.
   arena (`#`) as "a private arena".
 - **Private messages:** encrypted from game to game and signed by the sender's device. Each pilot has an
   encryption key, made from his master key and announced in the name book, signed. Left messages the same,
-  dropped from the database once read. Limits: 250 letters, 100 waiting per pilot, and one per sender
-  if the owner says so (question 1).
+  dropped from the database once read. Limits: 250 letters, 100 waiting per pilot.
+- **Chats on the player's computer:** one file per chat in his data folder, kept until deleted, never in the
+  session log. What he has read is told to his own other computers only (idea: IRCv3 read-marker).
+  After a break the game asks who wrote meanwhile (idea: IRCv3 chathistory TARGETS). Not the IRC
+  protocol: its servers can read everything.
+- **Halloy (GPL-3.0) and HexChat (GPL-2.0, check each file for "or later"):** look for how they order and
+  mark chats, scroll, wrap and handle the typed line. Anything copied goes into `THIRD_PARTY_NOTICES.md`.
 - **Channels:** nothing is stored; the database only knows who is in which now. Up to 20, names up to 23
   letters, case ignored (SSCB). The list is kept in the game's own settings and sent at each connection.
 - **`?ignore`** works on all of it, by pilot, not by name.
@@ -117,5 +139,6 @@ Continuum's own texts and limits for `?chat`, `;`, `?squad…` and `?message`
 
 ## The owner's to decide
 
-1. A second message to somebody who hasn't read the first: replace it, or keep both?
-2. Do names and squads nobody uses ever become free?
+1. (Settled by the Chats window: every message is kept.)
+2. Do names and squads nobody uses ever become free? Until he says so: never.
+3. Channels and squad in the Chats window too?
