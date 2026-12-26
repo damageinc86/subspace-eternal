@@ -172,6 +172,9 @@ jobs:
   package:
     needs: [server, test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -204,3 +207,11 @@ jobs:
           name: ${{ env.LIN }}
           path: zips/*linux*.zip
           retention-days: 30
+      # (The owner asked which of six downloads he needs.)
+      - name: Leave only the downloads in the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          at="repos/${{ github.repository }}/actions"
+          gh api "$at/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name | test("^(part|server)-")) | .id' |
+            while read -r id; do gh api -X DELETE "$at/artifacts/$id"; done
