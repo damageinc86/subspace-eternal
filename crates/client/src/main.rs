@@ -715,6 +715,7 @@ async fn main() {
             chat.me = None;
         }
         lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
+        lan.look_online(matches!(&screen, Screen::Hangar(h) if h.online_open()));
         // While others depend on this game, closing its window asks first
         // and says goodbye properly.
         if lan.busy() && !asked_to_keep_window {
@@ -1389,6 +1390,7 @@ async fn main() {
                             use hangar::panels::ListKind;
                             lan_next = match kind {
                                 ListKind::LocalVs => lan.choose_local(line, h.picked()),
+                                ListKind::Online => lan.choose_online(line, h.picked()),
                                 ListKind::Deploy => lan.choose_deploy(line),
                                 ListKind::Export => lan.choose_export(line),
                                 ListKind::ExportSets => {
@@ -2103,7 +2105,7 @@ async fn main() {
                 freeze_log::event("Add Zone opened");
                 add_zone = Some(add_zone::AddZone::new(&bot_files::program_dir()));
             }
-            Some(ui::Action::OpenLocalVs) => {}
+            Some(ui::Action::OpenLocalVs | ui::Action::OpenOnline) => {}
             None => {}
         }
         chat.update(

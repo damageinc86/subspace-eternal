@@ -33,6 +33,10 @@ pub enum Dialog {
     Address {
         text: String,
     },
+    /// One more directory of online zones.
+    Directory {
+        text: String,
+    },
     Note {
         title: String,
         text: String,
@@ -96,6 +100,12 @@ impl Dialog {
         }
     }
 
+    pub fn directory() -> Dialog {
+        Dialog::Directory {
+            text: String::new(),
+        }
+    }
+
     pub fn note(title: &str, text: &str) -> Dialog {
         Dialog::Note {
             title: title.to_owned(),
@@ -111,6 +121,7 @@ impl Dialog {
         match self {
             Dialog::Name { .. } => "Your player name",
             Dialog::Address { .. } => "Enter an address",
+            Dialog::Directory { .. } => "Add a directory",
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
@@ -125,9 +136,15 @@ impl Dialog {
             Dialog::Name { .. } => {
                 "This is the name other players see. You can change it in Local VS.".to_owned()
             }
-            Dialog::Address { .. } => "Type the address the host sees under Deployment, \
-                                       \"Currently deployed LAN beacons\"."
+            Dialog::Address { .. } => "Type the zone's address: the host of a LAN beacon sees it \
+                                       under Deployment, \"Currently deployed LAN beacons\", the \
+                                       owner of a public zone in Zone Host."
                 .to_owned(),
+            Dialog::Directory { .. } => {
+                "A directory lists zones on the internet. Type its address \
+                                         or name, as the one who runs it gave it to you."
+                    .to_owned()
+            }
             Dialog::Note { text, .. } | Dialog::PutBack { text, .. } => text.clone(),
             Dialog::Firewall { .. } => "Windows asks once whether this game may use your \
                                         network. Press \"Allow access\" (or \"Allow\"), or \
@@ -161,7 +178,7 @@ impl Dialog {
     fn typing(&mut self) -> Option<(&mut String, usize)> {
         match self {
             Dialog::Name { text, .. } => Some((text, server::name::LONGEST)),
-            Dialog::Address { text } => Some((text, 60)),
+            Dialog::Address { text } | Dialog::Directory { text } => Some((text, 120)),
             _ => None,
         }
     }

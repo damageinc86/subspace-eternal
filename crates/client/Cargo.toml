@@ -24,6 +24,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gilrs = "0.11"
 
 [dev-dependencies]
+directory = { path = "../directory" }
 zones = { path = "../zones", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -155,6 +155,7 @@ version = "0.0.1"
 dependencies = [
  "bots",
  "chrono",
+ "directory",
  "gilrs",
  "image 0.25.10",
  "look",

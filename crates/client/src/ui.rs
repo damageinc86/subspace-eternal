@@ -89,6 +89,8 @@ impl ZoneEntry {
 /// A line of the zone list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneRow {
+    /// "Online Zones" opens their window (in the hangar).
+    Online,
     /// "Local Zones": opens and closes the group.
     Group,
     Zone(usize),
@@ -113,6 +115,8 @@ pub enum Action {
     /// stays).
     RemoveZone(usize),
     OpenLocalVs,
+    /// The window of zones on the internet.
+    OpenOnline,
     Spectate,
     Quit,
 }
@@ -404,7 +408,7 @@ impl BarState {
             ship_line: 0,
             ship_roster: &ShipKind::ALL,
             // The first zone, under the Local Zones line.
-            zone_line: 1,
+            zone_line: 1 + usize::from(mode == BarMode::Hangar),
             zones: vec![ZoneEntry::ok("Local test zone (SVS)")],
             zones_open: true,
             zone_scroll: 0,
@@ -454,7 +458,7 @@ impl BarState {
     pub fn show_zone(&mut self, i: usize) {
         self.zones_open = true;
         self.open = Some(Menu::Zones);
-        self.zone_line = i + 1;
+        self.zone_line = i + 1 + self.group_line();
         self.follow_zone_line();
     }
 
@@ -489,9 +493,18 @@ impl BarState {
         }
     }
 
+    /// Where "Local Zones" is in the zone list.
+    fn group_line(&self) -> usize {
+        usize::from(self.mode == BarMode::Hangar)
+    }
+
     /// The lines of the zone list as shown.
     pub fn zone_rows(&self) -> Vec<ZoneRow> {
-        let mut rows = vec![ZoneRow::Group];
+        let mut rows = Vec::new();
+        if self.mode == BarMode::Hangar {
+            rows.push(ZoneRow::Online);
+        }
+        rows.push(ZoneRow::Group);
         if self.zones_open {
             rows.extend((0..self.zones.len()).map(ZoneRow::Zone));
         }
@@ -502,9 +515,10 @@ impl BarState {
     /// be entered.
     fn choose_zone_row(&mut self, row: usize) -> Option<Action> {
         match self.zone_rows().get(row)? {
+            ZoneRow::Online => Some(Action::OpenOnline),
             ZoneRow::Group => {
                 self.zones_open = !self.zones_open;
-                self.zone_line = 0;
+                self.zone_line = self.group_line();
                 self.zone_scroll = 0;
                 None
             }
@@ -842,8 +856,9 @@ impl MenuBar {
 
     /// Where "Add Zone" is, while the Zones list shows its Local Zones line.
     fn add_zone_at(&self) -> Option<Rect> {
-        (self.open == Some(Menu::Zones) && self.visible_zone_rows().contains(&0))
-            .then(|| add_zone_rect(self.zone_line_rect(0)))
+        let line = self.group_line();
+        (self.open == Some(Menu::Zones) && self.visible_zone_rows().contains(&line))
+            .then(|| add_zone_rect(self.zone_line_rect(line)))
     }
 
     /// Where "Remove Zone" is: beside "Add Zone" while a zone the player
@@ -1020,9 +1035,13 @@ impl MenuBar {
                     .find(|&i| self.zone_line_rect(i).contains(p))
                 {
                     self.zone_line = i;
-                    if rows[i] == ZoneRow::Group {
-                        // One click folds or opens the group.
-                        self.state.choose_zone_row(i);
+                    if matches!(rows[i], ZoneRow::Group | ZoneRow::Online) {
+                        // One click folds or opens the group, or opens the
+                        // window.
+                        action = self.state.choose_zone_row(i);
+                        if action.is_some() {
+                            self.open = None;
+                        }
                     } else if self
                         .last_zone_click
                         .is_some_and(|(t, l)| l == i && now - t < 0.4)
@@ -1144,6 +1163,11 @@ impl MenuBar {
                     draw_rectangle(lr.x, lr.y - 1.0, lr.w, lr.h, BAR_LIT);
                 }
                 let (text, x, colour) = match row {
+                    ZoneRow::Online => (
+                        "  Online Zones...".to_owned(),
+                        lr.x + 4.0,
+                        TextColour::White,
+                    ),
                     ZoneRow::Group => (
                         format!("{} Local Zones", if self.zones_open { "-" } else { "+" }),
                         lr.x + 4.0,
@@ -1790,6 +1814,28 @@ mod tests {
         assert_eq!(b.open, Some(Menu::Zones), "still open after folding");
         key(&mut b, enter); // open again
         assert_eq!(b.zone_rows().len(), 4);
+    }
+
+    /// In the hangar the zones of the internet come first.
+    #[test]
+    fn online_zones_open_from_the_hangar() {
+        let mut b = BarState::new(BarMode::Hangar);
+        zones(&mut b);
+        assert_eq!(b.zone_rows()[..2], [ZoneRow::Online, ZoneRow::Group]);
+        b.show_zone(1);
+        assert_eq!(b.zone_rows()[b.zone_line], ZoneRow::Zone(1));
+        let enter = MenuKeys {
+            enter: true,
+            ..Default::default()
+        };
+        b.zone_line = 1;
+        assert_eq!(b.keys(enter), None);
+        assert_eq!((b.zone_line, b.zones_open), (1, false));
+        b.zone_line = 0;
+        assert_eq!(b.keys(enter), Some(Action::OpenOnline));
+        assert_eq!(b.open, None);
+        let game = BarState::new(BarMode::Game);
+        assert!(!game.zone_rows().contains(&ZoneRow::Online));
     }
 
     #[test]

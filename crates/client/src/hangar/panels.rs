@@ -76,6 +76,8 @@ pub enum Panel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKind {
     LocalVs,
+    /// Zones > Online Zones.
+    Online,
     /// Deployment > Deploy LAN beacon.
     Deploy,
     /// Deployment > Currently deployed LAN beacons.
@@ -119,6 +121,7 @@ impl Row {
 #[derive(Clone, Debug, Default)]
 pub struct Lists {
     pub local: Vec<Row>,
+    pub online: Vec<Row>,
     pub deploy: Vec<Row>,
     pub beacons: Vec<Row>,
     pub scores: Vec<Row>,
@@ -132,6 +135,7 @@ impl Lists {
     pub fn rows(&self, kind: ListKind) -> &[Row] {
         match kind {
             ListKind::LocalVs => &self.local,
+            ListKind::Online => &self.online,
             ListKind::Deploy => &self.deploy,
             ListKind::Beacons => &self.beacons,
             ListKind::Scores => &self.scores,
@@ -261,6 +265,7 @@ impl Panel {
                 yes: false,
             },
             "local" => Panel::LOCAL_VS,
+            "online" => Panel::list(ListKind::Online),
             _ => return None,
         })
     }
@@ -431,6 +436,7 @@ impl Panel {
                 yes: false,
             }),
             Some(&crate::lan::dialog::PUT_BACK_BUTTON) => PanelResult::PutBack(line),
+            Some(_) if kind == ListKind::Online => PanelResult::Pick(kind, line),
             Some(_) => PanelResult::Show(Panel::Shutdown {
                 beacon: line,
                 yes: false,
@@ -702,6 +708,7 @@ mod tests {
                 Row::off("Old".into()),
                 Row::on("Name".into()),
             ],
+            online: Vec::new(),
             deploy: (0..40).map(|i| Row::on(format!("zone {i}"))).collect(),
             beacons: vec![beacon.clone(), beacon],
             scores: Vec::new(),

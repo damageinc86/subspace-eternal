@@ -711,6 +711,10 @@ impl Hangar {
             Action::AddZone => Some(HangarEvent::AddZone),
             Action::RemoveZone(i) => Some(HangarEvent::RemoveZone(i)),
             Action::PeekSettings => Some(HangarEvent::PeekSettings),
+            Action::OpenOnline => {
+                self.panel = Some(Panel::list(ListKind::Online));
+                None
+            }
             Action::OpenLocalVs => {
                 self.panel = Some(Panel::LOCAL_VS);
                 None
@@ -926,6 +930,16 @@ impl Hangar {
     }
 
     /// Whether the Local VS. window is open.
+    pub fn online_open(&self) -> bool {
+        matches!(
+            self.panel,
+            Some(Panel::List {
+                kind: ListKind::Online,
+                ..
+            })
+        )
+    }
+
     pub fn local_vs_open(&self) -> bool {
         self.panel.is_some_and(|p| p.is_local_vs())
     }
@@ -940,6 +954,7 @@ impl Hangar {
                 .unwrap_or_default(),
             Some(Panel::List { kind, .. }) => match kind {
                 ListKind::LocalVs => "Local VS.",
+                ListKind::Online => "Online Zones",
                 ListKind::Deploy => "Deploy LAN beacon",
                 ListKind::Beacons => "Currently deployed LAN beacons",
                 ListKind::Scores => "Reset zone scores",

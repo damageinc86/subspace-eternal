@@ -11,6 +11,7 @@ pub mod dialog;
 mod download;
 pub mod export;
 mod notes;
+mod online;
 mod place;
 pub mod profile;
 pub mod session;
@@ -66,9 +67,13 @@ struct Deployed {
     book: Option<Arc<Book>>,
 }
 
-/// What a line of the Local VS. window does.
+/// What a line of the Local VS. or the Online Zones window does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
+    /// One more directory; that one goes; that one may be another now.
+    AddDirectory,
+    RemoveDirectory(usize),
+    TrustDirectory(usize),
     /// `bool`: our own beacon.
     Join(Target, net::cert::Fingerprint, bool),
     Address,
@@ -114,6 +119,9 @@ struct Joining {
 
 /// So long the beacon has for our last page when we leave.
 const GOODBYE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// What belongs to online play is kept apart in this folder.
+const ONLINE: &str = "online";
 
 const UNREADABLE: &str = "The zone answered something this game can't read.";
 
@@ -228,6 +236,9 @@ pub struct Lan {
     pub dialog: Option<Dialog>,
     /// What Local VS.'s lines do, as last shown.
     picks: Vec<Pick>,
+    /// The same of Online Zones.
+    online_picks: Vec<Pick>,
+    directories: online::Online,
     own_crates: Vec<String>,
     started: Instant,
 }
@@ -289,6 +300,7 @@ impl Lan {
 
     fn with_dir(base: &Path, dir: PathBuf) -> Lan {
         Lan {
+            directories: online::Online::new(&dir.join(ONLINE)),
             key: None,
             books: Vec::new(),
             kept: Vec::new(),
@@ -322,6 +334,7 @@ impl Lan {
             checking: None,
             dialog: None,
             picks: Vec::new(),
+            online_picks: Vec::new(),
             own_crates: Vec::new(),
             started: Instant::now(),
         }
@@ -508,6 +521,7 @@ impl Lan {
         }));
         self.picks.push(Pick::Name);
 
+        let online = self.online_rows();
         let deploy: Vec<Row> = (self.own_crates.iter())
             .map(|n| Row::on(n.clone()))
             .chain((BUILT_IN.iter()).map(|(_, n)| Row::on(format!("{n}  (built in)"))))
@@ -579,6 +593,7 @@ impl Lan {
             .collect();
         Lists {
             local,
+            online,
             export: deploy.clone(),
             export_sets: self.export_rows(),
             deploy,
@@ -586,6 +601,87 @@ impl Lan {
             scores: self.kept_rows.clone(),
             beacons_note: note.iter().map(|s| (*s).to_owned()).collect(),
         }
+    }
+
+    /// The lines of Online Zones: the zones, then the directories.
+    fn online_rows(&mut self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let picks = &mut self.online_picks;
+        picks.clear();
+        let zones = self.directories.zones();
+        let directories = self.directories.directories();
+        for z in &zones {
+            let c = &z.card;
+            let count = format!("{}/{}", c.players, c.most);
+            let mut about: String = c.description.chars().take(36).collect();
+            if c.protocol != PROTOCOL {
+                about = format!("Different version: {}", c.version);
+            }
+            let ping = match z.ping {
+                Some(ms) => format!("{ms} ms"),
+                None => String::new(),
+            };
+            let text = format!("{:<32} {count:>7} {ping:>7}  {about}", c.name);
+            if c.protocol == PROTOCOL {
+                rows.push(Row::on(text.trim_end().into()));
+                picks.push(Pick::Join(z.target.clone(), z.fingerprint, false));
+            } else {
+                rows.push(Row::off(text));
+                picks.push(Pick::Nothing);
+            }
+        }
+        if zones.is_empty() {
+            rows.push(Row::off(if directories.is_empty() {
+                "No directory yet. A directory lists zones: ask for the address of one.".into()
+            } else if directories.iter().any(|d| d.state == Ok(false)) {
+                "Looking for zones...".into()
+            } else {
+                "No zone is online there now.".into()
+            }));
+            picks.push(Pick::Nothing);
+        }
+        for (i, d) in directories.into_iter().enumerate() {
+            let state = match d.state {
+                Ok(true) if d.zones == 1 => "1 zone".into(),
+                Ok(true) => format!("{} zones", d.zones),
+                Ok(false) => "asking...".into(),
+                Err(e) => e,
+            };
+            let name = if d.name.is_empty() {
+                d.address
+            } else {
+                format!("{} ({})", d.name, d.address)
+            };
+            let mut row = Row::on(format!("Directory {name}: {state}"));
+            let (button, pick) = if d.changed {
+                ("[Use the new one]", Pick::TrustDirectory(i))
+            } else {
+                ("[Remove]", Pick::RemoveDirectory(i))
+            };
+            row.buttons = vec![button];
+            rows.push(row);
+            picks.push(pick);
+        }
+        rows.push(Row::on("Add a directory...".into()));
+        picks.push(Pick::AddDirectory);
+        rows.push(Row::on("Enter a zone's address...".into()));
+        picks.push(Pick::Address);
+        rows
+    }
+
+    /// Every frame. `open`: Online Zones is.
+    pub fn look_online(&mut self, open: bool) {
+        if open {
+            self.directories.tick();
+        } else {
+            self.directories.rest();
+        }
+    }
+
+    /// A line of Online Zones was chosen, flying `ship`.
+    pub fn choose_online(&mut self, line: usize, ship: ShipKind) -> Option<Next> {
+        let p = self.online_picks.get(line)?.clone();
+        self.choose(p, ship)
     }
 
     /// The books there are, looked up now and then.
@@ -908,8 +1004,25 @@ impl Lan {
 
     /// A line of Local VS. was chosen, flying `ship`.
     pub fn choose_local(&mut self, line: usize, ship: ShipKind) -> Option<Next> {
-        match self.picks.get(line)?.clone() {
+        let p = self.picks.get(line)?.clone();
+        self.choose(p, ship)
+    }
+
+    fn choose(&mut self, p: Pick, ship: ShipKind) -> Option<Next> {
+        match p {
             Pick::Nothing => None,
+            Pick::AddDirectory => {
+                self.dialog = Some(Dialog::directory());
+                None
+            }
+            Pick::RemoveDirectory(i) => {
+                self.directories.remove(i);
+                None
+            }
+            Pick::TrustDirectory(i) => {
+                self.directories.trust(i);
+                None
+            }
             Pick::Name => {
                 self.dialog = Some(Dialog::name(&self.profile.name, Then::Nothing));
                 None
@@ -994,6 +1107,13 @@ impl Lan {
                     None
                 }
             },
+            (Dialog::Directory { text }, Answer::Yes) => {
+                match self.directories.add(&text) {
+                    Ok(()) => event("online: a directory was added"),
+                    Err(e) => self.dialog = Some(Dialog::note("Online Zones", &e)),
+                }
+                None
+            }
             (Dialog::Firewall { then, .. }, Answer::Yes) => {
                 self.profile.firewall_told = true;
                 self.save_profile();
@@ -1206,7 +1326,7 @@ impl Lan {
     /// we're in.
     fn folder(&self) -> PathBuf {
         if self.online {
-            self.dir.join("online")
+            self.dir.join(ONLINE)
         } else {
             self.dir.clone()
         }
