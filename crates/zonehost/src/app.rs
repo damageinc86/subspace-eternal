@@ -2318,6 +2318,7 @@ mod tests {
         let mut l = net::quic::connect(to, None).unwrap();
         let began = Instant::now();
         let (mut said, mut name, mut told) = (false, None, String::new());
+        let mut entered = began;
         loop {
             assert!(began.elapsed() < Duration::from_secs(10));
             if let (false, Some(c)) = (said, l.connection()) {
@@ -2336,7 +2337,9 @@ mod tests {
             }
             match l.poll() {
                 Some(LinkEvent::Message(m)) => match ToClient::decode(&m) {
-                    Some(ToClient::Welcome { name: n, .. }) => name = Some(n),
+                    Some(ToClient::Welcome { name: n, .. }) => {
+                        (name, entered) = (Some(n), Instant::now());
+                    }
                     Some(ToClient::Chat {
                         kind: ChatKind::Arena,
                         text,
@@ -2347,7 +2350,7 @@ mod tests {
                     _ => {}
                 },
                 Some(LinkEvent::Closed(why)) => return Err(why),
-                None if name.is_some() && began.elapsed() > Duration::from_millis(600) => {
+                None if name.is_some() && entered.elapsed() > Duration::from_millis(600) => {
                     l.close("");
                     return Ok((name.unwrap(), told));
                 }
