@@ -2127,3 +2127,7 @@ spares that take over and merging of databases (step 5), players' games confirm 
 
 Next: his test (`docs/CHATS-TEST-GUIDE.md`); 4b squads; 4c records of all zones with confirmed results;
 step 5 with spares and merging.
+
+Owner's test, 2026-12-26: "that all worked": the zone on one computer, the directory with the pilots on the
+other, both in the zone, private chat. (First the Chats button was missing: his directory kept no pilots and
+the game didn't say so; now it does.) Not told yet: channels, a message that waits, look and size of the window.
