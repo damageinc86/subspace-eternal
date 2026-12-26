@@ -2019,3 +2019,22 @@ kept; "starts with these bots from now on" was said even when it couldn't be sav
 ones are L27 and L28. The builds for Windows showed one more: two servers on one port there.
 
 Next: the owner's test, then step 2, Directory Host (list of zones, accounts).
+
+## 2026-12-25 — Internet play, step 2a: the list of zones
+
+The owner started Zone Host, asked how to hide his address, and said "proceed". Step 2 is built in
+two parts: the list now, accounts next (their rules for keys and recovery get a design of their own
+first, with the attacks written down). Plan: `docs/superpowers/plans/2026-12-25-internet-step2a-directory.md`;
+guide: `docs/DIRECTORY-TEST-GUIDE.md`.
+
+- **Directory Host** (`directory`: the list, no screen; `directoryhost`: the window).
+- **Zone Host**: directories, how it stands with each and why, and "Address players use".
+- **The game**: Zones, Online Zones: zones of all directories joined, with players and ping.
+- **A zone can't be invented**: the directory finds the very zone at its address and asks for a
+  token back. See the plan's "Decisions".
+- `look::panel` is the window both hosting programs share.
+- Tried with the three real programs together.
+
+He asked why 128 players at most: L30, a job of its own.
+
+Next: the owner's test, then step 2b, pilot accounts.

@@ -2921,3 +2921,20 @@ own domain, a VPS that passes traffic on. The directory connects to it, checks b
 fingerprint that the same zone answers, and lists it instead of the address the zone's messages
 come from. That one is then shown to nobody. If the check fails, the zone isn't listed and Zone
 Host says why; the home address is never listed in its place.
+
+**Built (step 2a, 2026-12-25): the list of zones.** Decided while building:
+
+- Directory messages have a number of their own, so that lists go on working between versions;
+  zones of another version are shown grey.
+- A zone in the same home as the directory is listed as "where you found the directory", with its
+  port. Home addresses are told only to games in that home. The directory can't test such a zone
+  from outside, and Zone Host says so.
+- A directory that runs behind a relay sees everybody come from its own computer: its zones must
+  all give an "Address players use".
+- Port 7700. A directory is remembered by its key; if another answers at the address the game asks
+  before using it.
+- Online Zones is in the hangar only. Pings are measured by the player's game, so the zones it lists
+  see his address, as in the original.
+
+Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::app`,
+`client::lan::online`, `look::panel`.
