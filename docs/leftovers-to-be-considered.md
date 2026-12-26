@@ -293,6 +293,10 @@ that it still happens before fixing it.
   6. If the system kills the server program (out of memory, say), Linux with systemd starts it again
      within seconds. Elsewhere it may stay off until that computer restarts.
 
+- **L38. The Mac download** (owner, 2026-12-25: "include a mac build"). `ci.yml` builds it (job `mac`),
+  and it built for both kinds of Macs once, but GitHub had no Mac free for the finished set-up. Not
+  tried on a real Mac yet: drawing, sound, playing with others.
+
 ## Settled
 
 - **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players
