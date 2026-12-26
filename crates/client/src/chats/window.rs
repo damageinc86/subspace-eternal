@@ -210,9 +210,9 @@ fn note_of(s: &Said, there: bool) -> &'static str {
 }
 
 impl Chats {
-    /// There is something to open.
+    /// We are in a zone as our pilot.
     pub fn is_here(&self) -> bool {
-        self.store.is_some()
+        self.store.is_some() && self.window.zone.is_some()
     }
 
     fn label(&self) -> String {
@@ -282,7 +282,8 @@ impl Chats {
                 let t = short(&t, room.saturating_sub(used));
                 out.push(cell(after + used as f32 * W, top, &t, colour));
                 let there = matches!(place, Some(Some(_)));
-                let all = chat.iter().flat_map(|c| &c.said).map(|s| {
+                let said = chat.map_or(&[][..], |c| &c.said);
+                let all = self.newest(said, f).iter().map(|s| {
                     let who = if s.mine { "You" } else { name };
                     (s.time, who, s.mine, &s.text[..], note_of(s, there))
                 });
@@ -316,7 +317,8 @@ impl Chats {
                 let t = format!("{people} here");
                 let at = after + (name.chars().count().min(room) + 1) as f32 * W;
                 out.push(cell(at, top, &t, TextColour::Blue));
-                let all = c.iter().flat_map(|c| &c.said).map(|s| {
+                let said = c.map_or(&[][..], |c| &c.said);
+                let all = self.newest(said, f).iter().map(|s| {
                     let mine = s.from.is_empty();
                     let who = if mine { "You" } else { &s.from[..] };
                     (s.time, who, mine, &s.text[..], "")
@@ -338,6 +340,12 @@ impl Chats {
             }
         }
         out
+    }
+
+    /// Enough of a chat to fill the window: each line takes a row at least.
+    fn newest<'a, T>(&self, all: &'a [T], f: Rect) -> &'a [T] {
+        let n = Self::chat_rows(f) + self.window.first + 1;
+        &all[all.len().saturating_sub(n)..]
     }
 
     fn columns(&self, f: Rect) -> usize {
@@ -626,16 +634,16 @@ impl Chats {
             Hit::Keep => self.window.sure = false,
             Hit::Sure => {
                 if let (View::With(id), Some(s)) = (&self.window.view, &mut self.store) {
-                    match s.delete(id) {
-                        Ok(()) => self.window.go(View::List),
-                        Err(e) => self.window.note = Some(e),
-                    }
+                    s.delete(id);
+                    self.window.go(View::List);
                 }
             }
             Hit::Ignore => {
                 if let (View::With(id), Some(s)) = (&self.window.view, &mut self.store) {
                     let name = s.chat(id).map(|c| c.name.clone()).unwrap_or_default();
-                    s.ignore(*id, &name);
+                    let on = !s.is_ignored(id);
+                    s.ignore(*id, &name, on);
+                    self.ignore_news.push((name, on));
                 }
             }
             Hit::Leave => {
@@ -678,14 +686,19 @@ impl Chats {
         }
     }
 
+    /// Esc, before any menu: whether it only gave the keys back.
+    pub fn escape(&mut self) -> bool {
+        let ours = self.is_here() && self.window.is_typing();
+        if ours {
+            self.window.typing = false;
+        }
+        ours
+    }
+
     /// Typing, before the zone's chat: whether the keys were ours.
     pub fn keys(&mut self, keyboard: &Keyboard) -> bool {
-        if !self.window.is_typing() {
+        if !self.is_here() || !self.window.is_typing() {
             return false;
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            self.window.typing = false;
-            return true;
         }
         let letters: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
         if let Some(f) = &mut self.window.field {

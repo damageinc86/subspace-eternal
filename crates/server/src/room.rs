@@ -465,8 +465,9 @@ impl Room {
         for i in 0..self.players.len() {
             self.listen(i, now);
         }
-        for t in self.config.house.calls(self.calls) {
-            self.calls += 1;
+        let (count, calls) = self.config.house.calls(self.calls);
+        self.calls = count;
+        for t in calls {
             self.tell_host(&t);
         }
         self.arena.tick(now);

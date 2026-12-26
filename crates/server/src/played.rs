@@ -28,6 +28,8 @@ pub struct Played {
     id: Identity,
     /// Who is in the zone.
     open: HashMap<Id, Open>,
+    /// Stays that couldn't be written yet.
+    left: Vec<(Id, u64, u64)>,
     /// Number of the newest line.
     last: u64,
     /// Where in the file the lines after this number begin.
@@ -52,6 +54,7 @@ impl Played {
             file,
             id,
             open: HashMap::new(),
+            left: Vec::new(),
             last: 0,
             place: (0, 0),
         };
@@ -79,7 +82,7 @@ impl Played {
     }
 
     /// Who is in the zone now. What came of it: who came, and who went.
-    pub fn here(&mut self, all: &[Id], now: u64) -> Result<(Vec<Id>, Vec<Id>), String> {
+    pub fn here(&mut self, all: &[Id], now: u64) -> (Vec<Id>, Vec<Id>) {
         let (mut came, mut went, mut done) = (Vec::new(), Vec::new(), Vec::new());
         for id in all {
             let o = self.open.entry(*id).or_insert_with(|| {
@@ -107,8 +110,8 @@ impl Played {
             }
             stays
         });
-        self.write(&done)?;
-        Ok((came, went))
+        self.left.extend(done);
+        (came, went)
     }
 
     pub fn all(&self) -> Vec<Id> {
@@ -118,8 +121,17 @@ impl Played {
     /// The zone stops.
     pub fn close(&mut self, now: u64) -> Result<(), String> {
         let all = std::mem::take(&mut self.open);
-        let all: Vec<_> = all.into_iter().map(|(id, o)| (id, o.from, now)).collect();
-        self.write(&all)
+        (self.left).extend(all.into_iter().map(|(id, o)| (id, o.from, now)));
+        self.save()
+    }
+
+    /// What is over goes on the disk; if it can't, the next time.
+    pub fn save(&mut self) -> Result<(), String> {
+        if self.left.is_empty() {
+            return Ok(());
+        }
+        let all = std::mem::take(&mut self.left);
+        self.write(&all).inspect_err(|_| self.left = all)
     }
 
     fn write(&mut self, all: &[(Id, u64, u64)]) -> Result<(), String> {
@@ -139,12 +151,14 @@ impl Played {
         if let Some(d) = self.file.parent() {
             std::fs::create_dir_all(d).map_err(say)?;
         }
+        // (Not "append": Windows couldn't take a half line back then.)
         let f = std::fs::File::options()
-            .append(true)
+            .write(true)
             .create(true)
+            .truncate(false)
             .open(&self.file);
         let mut f = f.map_err(say)?;
-        let before = f.metadata().map_err(say)?.len();
+        let before = f.seek(SeekFrom::End(0)).map_err(say)?;
         if let Err(e) = f.write_all(&out).and_then(|()| f.sync_data()) {
             let _ = f.set_len(before);
             return Err(say(e));
@@ -157,7 +171,8 @@ impl Played {
     pub fn after(&mut self, number: u64, most: usize) -> Vec<Session> {
         if number >= self.last {
             // (This file was lost, and began anew: go on where the database is.)
-            self.last = number;
+            // (No number a real zone could reach.)
+            self.last = number.min(1 << 60);
             return Vec::new();
         }
         let Ok(f) = std::fs::File::open(&self.file) else {
@@ -199,17 +214,17 @@ mod tests {
         let id = Identity::make().unwrap();
         let mut p = Played::open(&dir, id.clone()).unwrap();
         let (a, b) = ([1; 32], [2; 32]);
-        assert_eq!(p.here(&[a, b], 1000).unwrap().0.len(), 2);
+        assert_eq!(p.here(&[a, b], 1000).0.len(), 2);
         // A moment between two arenas isn't leaving.
-        assert_eq!(p.here(&[a], 1001).unwrap(), (vec![], vec![]));
-        assert_eq!(p.here(&[a, b], 1002).unwrap(), (vec![], vec![]));
+        assert_eq!(p.here(&[a], 1001), (vec![], vec![]));
+        assert_eq!(p.here(&[a, b], 1002), (vec![], vec![]));
         for t in 1003..1005 {
-            assert!(p.here(&[a], t).unwrap().1.is_empty());
+            assert!(p.here(&[a], t).1.is_empty());
         }
-        assert_eq!(p.here(&[a], 1005).unwrap().1, [b]);
+        assert_eq!(p.here(&[a], 1005).1, [b]);
         // (He was there for 2 seconds only.)
         assert!(p.after(0, 9).is_empty());
-        p.here(&[a], 1000 + CUT).unwrap();
+        p.here(&[a], 1000 + CUT);
         p.close(1000 + CUT + 60).unwrap();
         // The power goes while something is written.
         let f = dir.join("played.bin");
@@ -234,7 +249,7 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         let mut p = Played::open(&dir, id).unwrap();
         assert!(p.after(7, 9).is_empty());
-        p.here(&[a], 5000).unwrap();
+        p.here(&[a], 5000);
         p.close(5100).unwrap();
         assert_eq!(p.after(7, 9)[0].number, 8);
         let _ = std::fs::remove_dir_all(&dir);

@@ -29,7 +29,7 @@ const PATIENCE: u32 = 1500;
 /// How often the zone is looked at for who is in it.
 const LOOK: u32 = 100;
 /// Lines of time played sent at once.
-const AT_ONCE: usize = 200;
+const AT_ONCE: usize = accounts::board::SESSIONS;
 
 pub use net::control::PilotsNow;
 
@@ -356,6 +356,8 @@ pub struct Clerk {
     greeted: bool,
     /// Time played it has, up to this number; `None` while more is on its way.
     has: Option<u64>,
+    /// Why stays can't be written.
+    unkept: Option<String>,
     pub log: Vec<String>,
 }
 
@@ -377,6 +379,7 @@ impl Clerk {
             known: false,
             greeted: false,
             has: None,
+            unkept: None,
             roll,
             link: None,
             to: String::new(),
@@ -446,10 +449,15 @@ impl Clerk {
             let book = i.copy.as_ref().map(|c| &c.book);
             all.retain(|id| book.is_some_and(|b| b.has(id)));
         }
-        let (here, gone) = match p.here(&all, unix()) {
-            Ok(n) => n,
-            Err(e) => return self.log.push(format!("ERROR {e}")),
-        };
+        let (here, gone) = p.here(&all, unix());
+        if let Err(e) = p.save() {
+            let line = format!("ERROR {e}");
+            // (Every second otherwise.)
+            if self.unkept.as_ref() != Some(&line) {
+                self.log.push(line.clone());
+            }
+            self.unkept = Some(line);
+        }
         if !self.known {
             return;
         }

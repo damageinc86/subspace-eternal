@@ -126,7 +126,7 @@ fn a_letter_arrives_or_waits_until_it_does() {
     let mut da = line(&w, &a);
     // He never had a game that can read letters.
     da.send(letter(1, &a, &b, "hello"));
-    assert!(matches!(fate(&mut da), Fate::No(t) if t.contains("Zed")));
+    assert!(matches!(fate(&mut da), Fate::Later(t) if t.contains("Zed")));
     let mut zed = line(&w, &b);
     da.send(letter(2, &a, &b, "hello"));
     // (A game only goes on while it is polled.)
@@ -284,6 +284,7 @@ fn where_somebody_is_takes_his_word_and_the_zones() {
 fn time_played_counts_once_and_only_in_zones_he_was_in() {
     let mut w = World::new("usage");
     let a = pilot(&w, "a", "Dave");
+    w.pass(10_000);
     let now = unix();
     let (one, two) = (Identity::make().unwrap(), Identity::make().unwrap());
     let mut z = [Zone::new(&w, &one, "One"), Zone::new(&w, &two, "Two")];
@@ -357,22 +358,118 @@ fn others_words_count_for_nothing() {
 }
 
 #[test]
-fn nobody_floods() {
+fn many_letters_take_their_time_and_all_arrive() {
     let w = World::new("flood");
     let (a, b) = (pilot(&w, "a", "Dave"), pilot(&w, "b", "Zed"));
     let (mut da, mut zed) = (line(&w, &a), line(&w, &b));
-    for n in 0..40 {
+    for n in 0..20 {
         da.send(letter(n, &a, &b, "spam"));
     }
-    let mut no = 0;
-    for _ in 0..40 {
-        no += usize::from(matches!(fate(&mut da), Fate::No(_)));
-    }
-    assert!((20..=30).contains(&no), "{no}");
-    let mut n = 0;
-    while n < 40 - no {
+    for _ in 0..20 {
+        assert_eq!(fate(&mut da), Fate::Waits);
         mail(&mut zed);
-        n += 1;
     }
-    silent(&mut zed, |e| matches!(e, Event::Letter { .. }));
+}
+
+#[test]
+fn an_old_computer_doesnt_close_the_mailbox() {
+    let w = World::new("old");
+    let (a, b) = (pilot(&w, "a", "Dave"), pilot(&w, "b", "Zed"));
+    let b2 = enter(&w.pc("b2"), &mut w.talk(), ("Zed", PASSWORD), "Laptop").unwrap();
+    line(&w, &b2).close();
+    let mut zed = line(&w, &b);
+    // (The game's own pace is slower; this is a game that knows better.)
+    let mut da = line(&w, &a);
+    for n in 0..105 {
+        if n % 12 == 0 {
+            w.pass(11);
+            da.hurry();
+        }
+        da.send(letter(n, &a, &b, "hi"));
+        assert_eq!(fate(&mut da), Fate::Waits, "{n}");
+        let l = mail(&mut zed).0;
+        zed.got(vec![l.id]);
+        assert_eq!(fate(&mut da), Fate::Arrived);
+    }
+}
+
+#[test]
+fn a_new_computers_letter_isnt_taken_for_forged() {
+    let w = World::new("stale");
+    let all = [("a", "Dave"), ("b", "Zed"), ("c", "Rex")].map(|(p, n)| pilot(&w, p, n));
+    let mut da = line(&w, &all[0]);
+    line(&w, &all[1]).close();
+    // Dave knows Zed as he was, then Zed gets a laptop.
+    da.send(letter(1, &all[0], &all[1], "hi"));
+    assert_eq!(fate(&mut da), Fate::Waits);
+    let b2 = enter(&w.pc("b2"), &mut w.talk(), ("Zed", PASSWORD), "Laptop").unwrap();
+    let mut zed = line(&w, &b2);
+    zed.send(letter(2, &b2, &all[0], "from my laptop"));
+    assert_eq!(fate(&mut zed), Fate::Waits);
+    // Dave hears of it while he asks for somebody else.
+    da.who("Rex");
+    assert_eq!(mail(&mut da).0.text, "from my laptop");
+}
+
+#[test]
+fn a_new_database_gets_what_waited_again() {
+    let mut w = World::new("anew");
+    let (a, b) = (pilot(&w, "a", "Dave"), pilot(&w, "b", "Zed"));
+    line(&w, &b).close();
+    let mut da = line(&w, &a);
+    da.send(letter(1, &a, &b, "hello"));
+    assert_eq!(fate(&mut da), Fate::Waits);
+    w.halt();
+    std::fs::remove_dir_all(w.pc("db").join("talk")).unwrap();
+    w.start();
+    let mut da = line(&w, &a);
+    da.fates(&[([1; 16], b.id)]);
+    assert_eq!(fate(&mut da), Fate::Again);
+    da.send(letter(1, &a, &b, "hello"));
+    assert!(matches!(fate(&mut da), Fate::Later(_)));
+    let mut zed = line(&w, &b);
+    da.hurry();
+    assert_eq!(fate(&mut da), Fate::Waits);
+    assert_eq!(mail(&mut zed).0.text, "hello");
+}
+
+#[test]
+fn anothers_bad_file_and_silly_names_dont_cut_the_line() {
+    let mut w = World::new("bad");
+    let (a, b) = (pilot(&w, "a", "Dave"), pilot(&w, "b", "Zed"));
+    let one = Identity::make().unwrap();
+    line(&w, &b).close();
+    w.halt();
+    let hex: String = b.id.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(w.pc("db").join("talk").join(hex), b"junk").unwrap();
+    w.start();
+    let mut da = line(&w, &a);
+    da.fates(&[([1; 16], b.id)]);
+    da.who(&"x".repeat(300));
+    let mut z = Zone::new(&w, &one, "One");
+    let now = unix();
+    let s = |n, who: &Account, from, to| Session::new(&one, n, who.id, (from, to)).unwrap();
+    z.say(&Up::Sessions(vec![
+        s(1, &b, now - 100, now),
+        s(2, &a, u64::MAX, u64::MAX),
+        // (Before he had his pilot.)
+        s(3, &a, 5, now - 7200),
+        s(u64::MAX, &a, now - 3600, now),
+    ]));
+    z.got();
+    da.at(Some(one.fingerprint()));
+    da.usage("");
+    let t = said(&mut da);
+    assert!(t[1].starts_with("total:"), "{t:?}");
+    assert!(!t[1].contains("1:00:00"), "{t:?}");
+}
+
+#[test]
+fn what_others_write_is_plain() {
+    let w = World::new("plain");
+    let (a, b) = (pilot(&w, "a", "Dave"), pilot(&w, "b", "Zed"));
+    let (mut da, mut zed) = (line(&w, &a), line(&w, &b));
+    da.send(letter(1, &a, &b, "a\u{e9}\n\u{1f600}b"));
+    assert_eq!(fate(&mut da), Fate::Waits);
+    assert_eq!(mail(&mut zed).0.text, "a   b");
 }

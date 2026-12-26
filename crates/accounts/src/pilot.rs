@@ -401,10 +401,15 @@ impl Account {
     pub fn letter_key(&self) -> Result<x25519_dalek::StaticSecret, String> {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("box");
-        if let Ok(b) = std::fs::read(&at) {
-            if let Ok(b) = <[u8; 32]>::try_from(&b[..]) {
-                return Ok(b.into());
+        match std::fs::read(&at) {
+            Ok(b) => {
+                if let Ok(b) = <[u8; 32]>::try_from(&b[..]) {
+                    return Ok(b.into());
+                }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // There is one: with another, letters that wait were lost.
+            Err(e) => return Err(format!("{} can't be read ({e})", at.display())),
         }
         let new = net::player::random()?;
         net::files::write_private(&at, &new)?;

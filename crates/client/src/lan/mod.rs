@@ -2971,7 +2971,7 @@ mod tests {
         // The zone tells the database who is in it, his game does too.
         let mut chats = crate::chats::Chats::default();
         wait(|| {
-            chats.frame(g.flown(), &mut chat);
+            chats.frame(g.flown(), true, &mut chat);
             chats.is_up().then_some(())
         });
         let mut n = 0;
@@ -2980,7 +2980,7 @@ mod tests {
                 chats.command("?find ann");
             }
             n += 1;
-            chats.frame(g.flown(), &mut chat);
+            chats.frame(g.flown(), true, &mut chat);
             let now = g.now();
             let s = g.session.as_mut().unwrap();
             assert_eq!(s.poll(&mut game, &mut chat, now), None);

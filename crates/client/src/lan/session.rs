@@ -920,7 +920,8 @@ impl Session {
     /// The pilot a private line is for, if it is one between pilots. Not
     /// for bots and guests, nor commands to the zone.
     pub fn pilot_for(&self, line: &Sent, selected: Option<u16>, game: &Game) -> Option<String> {
-        let command = line.text.starts_with(['?', '*', '!', '.']);
+        let command = line.text.starts_with(['?', '*'])
+            && line.text[1..].starts_with(|c: char| c.is_ascii_alphabetic());
         if line.kind != Kind::Private || !self.welcome.pilot || command {
             return None;
         }

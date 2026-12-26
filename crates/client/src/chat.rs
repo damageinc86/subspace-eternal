@@ -137,11 +137,20 @@ pub fn wrap(text: &str, width: usize) -> Vec<&str> {
     while i < b.len() {
         let mut end = (i + width).min(b.len());
         if end < b.len() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            // (Narrower than one letter.)
+            if end == i {
+                end = (i + 1..)
+                    .find(|e| text.is_char_boundary(*e))
+                    .unwrap_or(b.len());
+            }
             let mut j = end;
-            while j > i && b[j] != b' ' {
+            while end < b.len() && j > i && b[j] != b' ' {
                 j -= 1;
             }
-            if j > i {
+            if end < b.len() && j > i {
                 end = j;
             }
         }
@@ -189,14 +198,24 @@ impl Chat {
     }
 
     pub fn add(&mut self, kind: Kind, sender: &str, text: &str) {
+        // (What people write to each other alone is nobody's business.)
+        let secret = self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel);
+        self.put(kind, sender, text, secret);
+    }
+
+    /// The same, and the session log isn't told what it says.
+    pub fn add_quiet(&mut self, kind: Kind, sender: &str, text: &str) {
+        self.put(kind, sender, text, true);
+    }
+
+    fn put(&mut self, kind: Kind, sender: &str, text: &str, secret: bool) {
         if !sender.is_empty() && self.ignored.iter().any(|n| n.eq_ignore_ascii_case(sender)) {
             return;
         }
         if self.no_pub_chat && kind == Kind::Public && !sender.is_empty() && !self.is_me(sender) {
             return;
         }
-        // (What people write to each other alone is nobody's business.)
-        if self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel) {
+        if secret {
             crate::freeze_log::event(format_args!("chat {kind:?}"));
         } else {
             crate::freeze_log::event(format_args!("chat {kind:?} {sender}: {text}"));
@@ -364,6 +383,19 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn letters_of_several_bytes_are_never_cut() {
+        for width in 1..9 {
+            for t in [
+                "a\u{e9}\u{e9}\u{e9}\u{1f600} \u{1f600}\u{1f600}x",
+                "\u{1f600}",
+            ] {
+                let all: String = wrap(t, width).concat();
+                assert_eq!(all, t.replace(' ', ""));
+            }
+        }
+    }
+
     #[test]
     fn ignore_macros_hides_other_players_macros() {
         let mut c = Chat::default();

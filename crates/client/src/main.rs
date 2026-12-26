@@ -720,7 +720,7 @@ async fn main() {
             chat.me = None;
         }
         lan.frame(matches!(&screen, Screen::Hangar(h) if h.local_vs_open()));
-        chats.frame(lan.flown(), &mut chat);
+        chats.frame(lan.flown(), matches!(screen, Screen::Playing), &mut chat);
         lan.look_online(
             zone_asked.is_some()
                 || matches!(&screen, Screen::Hangar(h) if h.online_open()
@@ -1171,18 +1171,28 @@ async fn main() {
                 show_graphics = !show_graphics;
             }
         }
+        // Esc while writing in Chats only gives the keys back.
+        let chats_esc = actions.pressed(A::Menu)
+            && matches!(screen, Screen::Playing)
+            && !settings_was_open
+            && !menu.selectable()
+            && chats.escape();
         // The "Game mode details" button; Esc also closes its window.
         if matches!(screen, Screen::Playing) && !settings_was_open && !menu.selectable() {
             let chats_at = chats::Chats::area(view::ui_w(), radar.top());
             let wheel = mouse_wheel().1;
             let over_chats = wheel != 0.0 && chats.wheel(view::ui_mouse(), chats_at, wheel > 0.0);
+            // (Those lie on top of it, in a narrow window.)
+            let covered = chats_at.x < view::ui_w() / 2.0 + 370.0
+                && (records.open || bots_window.open || details.open || stats_window.open);
             if is_mouse_button_pressed(MouseButton::Left)
-                && !chats.click(
-                    view::ui_mouse(),
-                    view::ui_w(),
-                    chats_at,
-                    accounts::pilot::unix(),
-                )
+                && (covered
+                    || !chats.click(
+                        view::ui_mouse(),
+                        view::ui_w(),
+                        chats_at,
+                        accounts::pilot::unix(),
+                    ))
             {
                 let lan_now = lan.now();
                 let (used, ask) = match game.lan {
@@ -1212,14 +1222,12 @@ async fn main() {
                     stats_window.wheel(view::ui_mouse(), r, if wheel < 0.0 { 3 } else { -3 });
                 }
             }
-            if actions.pressed(A::Menu) {
+            if actions.pressed(A::Menu) && !chats_esc {
                 details.open = false;
                 stats_window.open = false;
                 records.open = false;
                 bots_window.open = false;
-                if !chats.window.is_typing() {
-                    chats.window.open = false;
-                }
+                chats.window.open = false;
             }
         }
         if dev.autopilot {
@@ -1259,6 +1267,7 @@ async fn main() {
         }
         let menu_keys = ui::MenuKeys {
             menu: !settings_was_open
+                && !chats_esc
                 && (actions.pressed(A::Menu)
                     || (bar_open
                         && options
@@ -2194,8 +2203,10 @@ async fn main() {
         );
         for line in std::mem::take(&mut chat.sent) {
             if line.kind == chat::Kind::Channel {
-                if let Err(e) = chats.speak(&line.text) {
-                    chat.add(chat::Kind::Notice, "", &e);
+                if chats.is_here() {
+                    if let Err(e) = chats.speak(&line.text) {
+                        chat.add(chat::Kind::Notice, "", &e);
+                    }
                 }
                 continue;
             }
@@ -2203,7 +2214,10 @@ async fn main() {
                 // Between pilots it goes over the database, whatever zone
                 // they are in, and is kept in Chats.
                 let ticked = statbox.selected_id(&roster(&game));
-                if let Some(name) = s.pilot_for(&line, ticked, &game).filter(|_| chats.is_up()) {
+                if let Some(name) = s
+                    .pilot_for(&line, ticked, &game)
+                    .filter(|_| chats.is_here())
+                {
                     if let Err(e) = chats.tell(&name, &line.text) {
                         chat.add(chat::Kind::Notice, "", &e);
                     }
@@ -2251,7 +2265,7 @@ async fn main() {
             }
             if let Some(say) = chats.command(&command) {
                 for t in say {
-                    chat.add(chat::Kind::Arena, "", &t);
+                    chat.add_quiet(chat::Kind::Arena, "", &t);
                 }
                 continue;
             }
@@ -2259,11 +2273,6 @@ async fn main() {
                 let to = commands::arg(&command).unwrap_or_default();
                 zone_asked = Some((to.trim().to_owned(), std::time::Instant::now()));
                 continue;
-            }
-            if word == "?ignore" {
-                if let Some(name) = commands::arg(&command) {
-                    chats.ignore(name.trim());
-                }
             }
             if let Some(s) = &mut lan.session {
                 if lan_online && matches!(&word[..], "?cheater" | "?getnews") {
@@ -2302,6 +2311,11 @@ async fn main() {
             }
             // The zone's launcher is always its admin (local games).
             let effect = commands::run(&command, &mut game, &mut chat, &mut session, true);
+            if let ("?ignore", Some(name)) = (&word[..], commands::arg(&command)) {
+                let name = name.trim();
+                let on = chat.ignored.iter().any(|n| n.eq_ignore_ascii_case(name));
+                chats.ignore(name, on);
+            }
             if effect == commands::Effect::Records {
                 records.open_here();
                 continue;

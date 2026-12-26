@@ -41,7 +41,7 @@ pub struct House {
     /// What `?getnews` tells.
     news: Mutex<String>,
     /// `?cheater`, for the owners in all arenas.
-    calls: Mutex<Vec<String>>,
+    calls: Mutex<(usize, Vec<String>)>,
 }
 
 impl House {
@@ -92,13 +92,20 @@ impl House {
     }
 
     pub fn call(&self, t: String) {
-        self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+        let mut c = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+        c.1.push(t);
+        if c.1.len() > 50 {
+            c.1.remove(0);
+            c.0 += 1;
+        }
     }
 
     /// Calls after the first `told`.
-    pub fn calls(&self, told: usize) -> Vec<String> {
+    /// And how many there were.
+    pub fn calls(&self, told: usize) -> (usize, Vec<String>) {
         let all = self.calls.lock().unwrap_or_else(|e| e.into_inner());
-        all.get(told..).unwrap_or_default().to_vec()
+        let new = all.1.get(told.saturating_sub(all.0)..);
+        (all.0 + all.1.len(), new.unwrap_or_default().to_vec())
     }
 
     /// Everybody's, once.

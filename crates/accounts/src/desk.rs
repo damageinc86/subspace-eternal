@@ -503,6 +503,7 @@ impl Desk {
         };
         if let Say::Line(b) = &say {
             let connection = v.link.connection().unwrap_or_default();
+            let (up, relay, home) = (Up::decode(b), self.relay, v.from);
             let (all, own) = (&self.all, &self.own);
             let own = |id: &Id| {
                 let n = own.get(id).into_iter().flatten();
@@ -513,7 +514,14 @@ impl Desk {
                 book: &self.book,
                 own: &own,
             };
-            let done = Up::decode(b).ok_or_else(|| JUNK.to_owned());
+            if let Some(Up::Zone { .. }) = &up {
+                // (Anybody can make up zones.)
+                if !relay && (self.tally).over(format!("zone|{home}"), 600, 60, now) {
+                    v.link.close("Too many zones from there. Try again later.");
+                    return false;
+                }
+            }
+            let done = up.ok_or_else(|| JUNK.to_owned());
             let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
             v.line |= done.is_ok();
             if let Err(why) = done {

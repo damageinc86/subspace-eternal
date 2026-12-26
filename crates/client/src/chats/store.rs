@@ -1,13 +1,15 @@
 //! A pilot's private chats on this computer: one file for each, kept until
 //! he deletes the chat.
 
-use accounts::talk::{Fate, Letter, LetterId};
+use accounts::talk::{plain, Fate, Letter, LetterId};
 use net::files::write_private;
 use net::msg::{R, W};
 use net::player::Id;
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
 
 const END: &str = "chat";
 /// Lines of a chat that are kept in memory and shown.
@@ -72,7 +74,7 @@ impl Chat {
             1 => self.name = r.text(64)?,
             2 => {
                 let (id, mine, time) = (r.take()?, r.flag()?, r.u64()?);
-                let text = r.text(400)?;
+                let text = plain(&r.text(400)?);
                 if !self.has(&id) {
                     self.said.push(Said {
                         id,
@@ -108,8 +110,122 @@ impl Chat {
     }
 }
 
+enum Job {
+    Add {
+        file: PathBuf,
+        with: Id,
+        bytes: Vec<u8>,
+        letter: Option<LetterId>,
+    },
+    Delete(PathBuf),
+    Ignored(PathBuf, Vec<u8>),
+}
+
+/// Writes on a thread of its own: a hard disk is slow, and he is flying.
+struct Disk {
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Result<Vec<LetterId>, String>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// To the end of the file, on the disk when this returns.
+fn append(file: &Path, with: &Id, bytes: &[u8]) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("your chats can't be written ({e})");
+    if !file.exists() {
+        write_private(file, &framed(with))?;
+    }
+    // (Not "append": Windows couldn't take a half line back then.)
+    let f = std::fs::File::options().write(true).open(file);
+    let mut f = f.map_err(say)?;
+    let before = f.seek(SeekFrom::End(0)).map_err(say)?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_data())
+        .map_err(|e| {
+            let _ = f.set_len(before);
+            say(e)
+        })
+}
+
+impl Disk {
+    fn new() -> Disk {
+        let (jobs, todo) = channel::<Job>();
+        let (tell, done) = channel();
+        let work = move || {
+            while let Ok(first) = todo.recv() {
+                // All of one chat at once: many letters may have waited.
+                let all: Vec<Job> = std::iter::once(first).chain(todo.try_iter()).collect();
+                let mut i = 0;
+                while i < all.len() {
+                    let r = match &all[i] {
+                        Job::Add { file, with, .. } => {
+                            let (mut out, mut ids) = (Vec::new(), Vec::new());
+                            while let Some(Job::Add {
+                                file: f,
+                                bytes,
+                                letter,
+                                ..
+                            }) = all.get(i)
+                            {
+                                if f != file {
+                                    break;
+                                }
+                                out.extend(bytes);
+                                ids.extend(*letter);
+                                i += 1;
+                            }
+                            append(file, with, &out).map(|()| ids)
+                        }
+                        Job::Delete(f) => {
+                            i += 1;
+                            match std::fs::remove_file(f) {
+                                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                    Err(format!("that chat can't be deleted ({e})"))
+                                }
+                                _ => Ok(Vec::new()),
+                            }
+                        }
+                        Job::Ignored(f, b) => {
+                            i += 1;
+                            write_private(f, b).map(|()| Vec::new())
+                        }
+                    };
+                    let _ = tell.send(r);
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("chats".into());
+        Disk {
+            jobs: Some(jobs),
+            done,
+            thread: thread.spawn(work).ok(),
+        }
+    }
+
+    fn job(&self, j: Job) {
+        if let Some(s) = &self.jobs {
+            let _ = s.send(j);
+        }
+    }
+}
+
+/// Everything is written before the game ends.
+impl Drop for Disk {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
+    disk: Disk,
+    /// The list of the ignored is there but can't be read: it isn't
+    /// written over.
+    closed: bool,
+    /// Something couldn't be written: what is here isn't all on the disk.
+    pub failed: bool,
     pub me: Id,
     pub chats: Vec<Chat>,
     /// Pilots he doesn't want to hear from, and their names.
@@ -142,6 +258,9 @@ impl Store {
     pub fn open(dir: &Path, me: Id) -> Store {
         let mut s = Store {
             dir: dir.to_owned(),
+            disk: Disk::new(),
+            closed: false,
+            failed: false,
             me,
             chats: Vec::new(),
             ignored: Vec::new(),
@@ -179,9 +298,12 @@ impl Store {
             c.trim();
             s.chats.push(c);
         }
-        if let Ok(b) = std::fs::read(dir.join("ignored")) {
-            let all = R(&b).list(|r| Some((r.take()?, r.text(64)?)));
-            s.ignored = all.unwrap_or_default();
+        match std::fs::read(dir.join("ignored")) {
+            Ok(b) => {
+                let all = R(&b).list(|r| Some((r.take()?, r.text(64)?)));
+                s.ignored = all.unwrap_or_default();
+            }
+            Err(e) => s.closed = e.kind() != std::io::ErrorKind::NotFound,
         }
         s.sort();
         s
@@ -196,21 +318,29 @@ impl Store {
         self.dir.join(hex(with)).with_extension(END)
     }
 
-    /// To the end of his file, on the disk when this returns.
-    fn add(&self, with: &Id, all: &[W]) -> Result<(), String> {
-        let at = self.file(with);
-        let say = |e: std::io::Error| format!("{} can't be written ({e})", at.display());
-        if !at.exists() {
-            write_private(&at, &framed(with))?;
+    /// To the end of his file, by and by ([`Disk`]).
+    fn add(&self, with: &Id, all: &[W], letter: Option<LetterId>) {
+        self.disk.job(Job::Add {
+            file: self.file(with),
+            with: *with,
+            bytes: all.iter().flat_map(|w| framed(&w.0)).collect(),
+            letter,
+        });
+    }
+
+    /// Letters that are on the disk now, and what went wrong.
+    pub fn kept(&mut self) -> (Vec<LetterId>, Option<String>) {
+        let (mut all, mut wrong) = (Vec::new(), None);
+        for d in self.disk.done.try_iter() {
+            match d {
+                Ok(l) => all.extend(l),
+                Err(e) => {
+                    self.failed = true;
+                    wrong = Some(e);
+                }
+            }
         }
-        let all: Vec<u8> = all.iter().flat_map(|w| framed(&w.0)).collect();
-        let f = std::fs::File::options().append(true).open(&at);
-        let mut f = f.map_err(say)?;
-        let before = f.metadata().map_err(say)?.len();
-        f.write_all(&all).and_then(|()| f.sync_data()).map_err(|e| {
-            let _ = f.set_len(before);
-            say(e)
-        })
+        (all, wrong)
     }
 
     pub fn chat(&self, with: &Id) -> Option<&Chat> {
@@ -239,27 +369,28 @@ impl Store {
         }
     }
 
-    /// Kept, whoever wrote it. Whether it is news; `Err`: it isn't kept.
-    pub fn keep(&mut self, l: &Letter, name: &str, now: u64) -> Result<bool, String> {
+    /// Kept, whoever wrote it. Whether it is news. ([`Store::kept`] tells
+    /// when it is on the disk.)
+    pub fn keep(&mut self, l: &Letter, name: &str, now: u64) -> bool {
         let mine = l.from == self.me;
         let with = if mine { l.to } else { l.from };
         if !mine && self.ignored.iter().any(|i| i.0 == with) {
-            return Ok(false);
+            return false;
         }
         if self.chat(&with).is_some_and(|c| c.has(&l.id)) {
-            return Ok(false);
+            return false;
         }
         // (A clock that is ahead doesn't put him first forever.)
         let time = l.time.min(now);
         let line = W::new(2).raw(&l.id).u8(u8::from(mine));
-        let line = line.u64(time).text(&l.text);
+        let line = line.u64(time).text(&plain(&l.text));
         let named = self.chat(&with).filter(|c| !c.said.is_empty());
         let mut all = Vec::new();
         if named.is_none_or(|c| c.name != name) {
             all.push(W::new(1).text(name));
         }
         all.push(line);
-        self.add(&with, &all)?;
+        self.add(&with, &all, Some(l.id));
         self.begin(with, name);
         if let Some(c) = self.chat_mut(&with) {
             for w in &all {
@@ -268,14 +399,14 @@ impl Store {
             c.trim();
         }
         self.sort();
-        Ok(true)
+        true
     }
 
     pub fn fate(&mut self, id: &LetterId, fate: &Fate) -> Option<Id> {
         let state = match fate {
             Fate::Waits => State::Waits,
             Fate::Arrived => State::Arrived,
-            Fate::Again => return None,
+            Fate::Again | Fate::Later(_) => return None,
             Fate::No(_) => State::No,
         };
         let has = |s: &&mut Said| s.id == *id && s.mine;
@@ -291,9 +422,7 @@ impl Store {
             State::Arrived => 2,
             _ => 3,
         };
-        if let Err(e) = self.add(&with, &[W::new(4).raw(id).u8(n)]) {
-            crate::freeze_log::event(format_args!("ERROR chats: {e}"));
-        }
+        self.add(&with, &[W::new(4).raw(id).u8(n)], None);
         Some(with)
     }
 
@@ -336,40 +465,37 @@ impl Store {
 
     /// (Also when another computer of his says so.)
     pub fn read_until(&mut self, with: &Id, until: u64) {
+        // (Never more than there is.)
+        let last = self.chat(with).map_or(0, Chat::last);
+        let until = until.min(last);
         let Some(c) = self.chat_mut(with).filter(|c| c.read < until) else {
             return;
         };
         c.read = until;
         if !c.said.is_empty() {
-            if let Err(e) = self.add(with, &[W::new(3).u64(until)]) {
-                crate::freeze_log::event(format_args!("ERROR chats: {e}"));
-            }
+            self.add(with, &[W::new(3).u64(until)], None);
         }
     }
 
-    pub fn delete(&mut self, with: &Id) -> Result<(), String> {
-        match std::fs::remove_file(self.file(with)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("That chat can't be deleted ({e})."))
-            }
-            _ => self.chats.retain(|c| c.with != *with),
-        }
-        Ok(())
+    pub fn delete(&mut self, with: &Id) {
+        self.disk.job(Job::Delete(self.file(with)));
+        self.chats.retain(|c| c.with != *with);
     }
 
-    /// Whether he is ignored now.
-    pub fn ignore(&mut self, who: Id, name: &str) -> bool {
-        let before = self.ignored.len();
+    pub fn is_ignored(&self, who: &Id) -> bool {
+        self.ignored.iter().any(|i| i.0 == *who)
+    }
+
+    pub fn ignore(&mut self, who: Id, name: &str, on: bool) {
         self.ignored.retain(|i| i.0 != who);
-        let now = self.ignored.len() == before;
-        if now {
+        if on {
             self.ignored.push((who, name.to_owned()));
         }
         let w = W(Vec::new()).list(&self.ignored, |w, i| w.raw(&i.0).text(&i.1));
-        if let Err(e) = write_private(&self.dir.join("ignored"), &w.0) {
-            crate::freeze_log::event(format_args!("ERROR chats: {e}"));
+        if !self.closed {
+            let f = self.dir.join("ignored");
+            self.disk.job(Job::Ignored(f, w.0));
         }
-        now
     }
 
     pub fn new_lines(&self) -> usize {
@@ -397,21 +523,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let me = [1; 32];
         let mut s = Store::open(&dir, me);
-        assert!(s.keep(&letter(1, 2, 1, 100), "Dave", 1000).unwrap());
+        assert!(s.keep(&letter(1, 2, 1, 100), "Dave", 1000));
         // The same once more (it came again because we were cut off).
-        assert!(!s.keep(&letter(1, 2, 1, 100), "Dave", 1000).unwrap());
-        assert!(s.keep(&letter(2, 1, 2, 101), "Dave", 1000).unwrap());
-        assert!(s.keep(&letter(3, 3, 1, 5000), "Zed", 1000).unwrap());
+        assert!(!s.keep(&letter(1, 2, 1, 100), "Dave", 1000));
+        assert!(s.keep(&letter(2, 1, 2, 101), "Dave", 1000));
+        assert!(s.keep(&letter(3, 3, 1, 5000), "Zed", 1000));
         assert_eq!((s.new_lines(), &s.chats[0].name[..]), (2, "Zed"));
         assert_eq!(s.read(&[2; 32]), Some(101));
         assert_eq!(s.read(&[2; 32]), None);
         // Written before what was read already, but came later: it is new.
-        s.keep(&letter(4, 2, 1, 90), "Dave", 1000).unwrap();
+        s.keep(&letter(4, 2, 1, 90), "Dave", 1000);
         assert_eq!(s.chat(&[2; 32]).unwrap().new_lines(), 1);
         assert_eq!(s.open_letters().0.len(), 1);
         s.fate(&[2; 16], &Fate::Waits);
         // The power goes while a line is written.
         let f = s.file(&[2; 32]);
+        drop(s);
         let b = std::fs::read(&f).unwrap();
         std::fs::write(&f, [&b[..], &[200, 0, 2, 9]].concat()).unwrap();
         let mut s = Store::open(&dir, me);
@@ -426,14 +553,15 @@ mod tests {
         s.fate(&[2; 16], &Fate::Waits);
         assert!(s.open_letters().1.is_empty());
         // A new name, on another chat than the last.
-        s.keep(&letter(5, 3, 1, 1001), "Zedd", 2000).unwrap();
-        s.delete(&[2; 32]).unwrap();
-        assert!(s.ignore([4; 32], "Pest"));
+        s.keep(&letter(5, 3, 1, 1001), "Zedd", 2000);
+        s.delete(&[2; 32]);
+        s.ignore([4; 32], "Pest", true);
+        drop(s);
         let mut s = Store::open(&dir, me);
         assert_eq!((s.chats.len(), &s.chats[0].name[..]), (1, "Zedd"));
-        assert!(!s.keep(&letter(6, 4, 1, 1001), "Pest", 2000).unwrap());
-        assert!(!s.ignore([4; 32], "Pest"));
-        assert!(s.keep(&letter(6, 4, 1, 1001), "Pest", 2000).unwrap());
+        assert!(!s.keep(&letter(6, 4, 1, 1001), "Pest", 2000));
+        s.ignore([4; 32], "Pest", false);
+        assert!(s.keep(&letter(6, 4, 1, 1001), "Pest", 2000));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

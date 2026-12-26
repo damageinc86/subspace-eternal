@@ -146,14 +146,19 @@ pub fn open(book: &Id, mine: &StaticSecret, sealed: &[u8]) -> Option<(Letter, Id
         .ok()?;
     let mut r = R(inside);
     let (device, sig): (Id, Proof) = (r.take()?, r.take()?);
-    let l = Letter {
+    let mut l = Letter {
         id: r.take()?,
         from: r.take()?,
         to: r.take()?,
         time: r.u64()?,
         text: r.text(MOST_TEXT)?,
     };
-    (r.0.is_empty() && signed_words(&device, &l.body(book), &sig)).then_some((l, device))
+    if !r.0.is_empty() || !signed_words(&device, &l.body(book), &sig) {
+        return None;
+    }
+    // (A changed game may write what this one can't show.)
+    l.text = plain(&l.text);
+    Some((l, device))
 }
 
 /// A pilot as the book has him, checked by ourselves.
@@ -351,6 +356,10 @@ pub enum Fate {
     /// He has other computers than it was locked for, or the database
     /// doesn't know it: send it again.
     Again,
+    /// Not now (and why, if he can do something about it): the writer's game
+    /// keeps it and tries again.
+    Later(String),
+    /// Never.
     No(String),
 }
 
@@ -538,6 +547,7 @@ impl Down {
                     Fate::Waits => w.u8(1),
                     Fate::Again => w.u8(2),
                     Fate::No(why) => w.u8(3).text(cut(why, MOST_TEXT)),
+                    Fate::Later(why) => w.u8(4).text(cut(why, MOST_TEXT)),
                 }
             }
             Down::Read { with, until } => W::new(6).raw(with).u64(*until),
@@ -581,6 +591,7 @@ impl Down {
                     1 => Fate::Waits,
                     2 => Fate::Again,
                     3 => Fate::No(plain(&r.text(MOST_TEXT)?)),
+                    4 => Fate::Later(plain(&r.text(MOST_TEXT)?)),
                     _ => return None,
                 },
             },

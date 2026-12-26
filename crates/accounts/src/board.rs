@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 /// Letters of one writer that wait for one reader's computer, and all.
 const FROM_ONE: usize = 100;
 const IN_ALL: usize = 500;
+/// For all his computers. (A list in a file holds 2,000.)
+const IN_FILE: usize = 1900;
 /// So long they wait.
 const KEPT: u64 = 365 * DAY;
 const DAY: u64 = 24 * 3600;
@@ -24,8 +26,14 @@ const ZONES: usize = 50;
 const SPANS: usize = 1900;
 /// Letters of one writer it remembers to have arrived.
 const ARRIVED: usize = 1000;
+/// After a crash somebody was seen last at most so long too early.
+const SEEN: u64 = 600;
 /// People kept in memory.
 const IN_MEMORY: usize = 3000;
+/// Stays told in one message.
+pub const SESSIONS: usize = 200;
+/// A stay nobody can have been counted for before.
+const LEAST: u64 = 5;
 /// A zone holds no more.
 const IN_ZONE: usize = 1000;
 
@@ -154,6 +162,8 @@ impl Person {
 }
 
 struct Game {
+    /// Whose whereabouts he is told.
+    watching: Vec<Id>,
     pilot: Id,
     name: String,
     device: Id,
@@ -193,6 +203,8 @@ pub struct Board {
     /// Sessions of each zone up to this number are counted.
     counted: HashMap<Fingerprint, u64>,
     saved: u64,
+    /// Whose files are written next, one at a time.
+    unsaved: Vec<Id>,
     pub log: Vec<String>,
 }
 
@@ -268,11 +280,14 @@ impl Board {
             rates: HashMap::new(),
             counted: HashMap::new(),
             saved: 0,
+            unsaved: Vec::new(),
             log: Vec::new(),
         };
         let bytes = std::fs::read(b.dir.join("zones.bin")).unwrap_or_default();
-        let all = R(&bytes).list(|r| Some((r.take()?, r.u64()?)));
-        b.counted.extend(all.unwrap_or_default());
+        let mut r = R(&bytes);
+        while let (Some(z), Some(n)) = (r.take(), r.u64()) {
+            b.counted.insert(z, n);
+        }
         b
     }
 
@@ -313,6 +328,18 @@ impl Board {
         Ok(())
     }
 
+    /// (One bad file must not keep others from theirs.)
+    fn save_or_say(&mut self, id: &Id) -> bool {
+        let done = self.save(id);
+        if let Err(e) = &done {
+            let line = format!("ERROR {e}");
+            if self.log.last() != Some(&line) {
+                self.log.push(line);
+            }
+        }
+        done.is_ok()
+    }
+
     /// Everything that isn't on the disk yet.
     pub fn save_all(&mut self) {
         let all: Vec<Id> = (self.people.iter())
@@ -320,10 +347,7 @@ impl Board {
             .map(|p| *p.0)
             .collect();
         for id in all {
-            if let Err(e) = self.save(&id) {
-                self.log.push(format!("ERROR {e}"));
-                return;
-            }
+            self.save_or_say(&id);
         }
         if let Err(e) = self.save_counted() {
             self.log.push(format!("ERROR {e}"));
@@ -331,11 +355,11 @@ impl Board {
     }
 
     fn save_counted(&self) -> Result<(), String> {
-        let all: Vec<_> = self.counted.iter().map(|(a, b)| (*a, *b)).collect();
-        if all.is_empty() {
+        if self.counted.is_empty() {
             return Ok(());
         }
-        let w = W(Vec::new()).list(&all, |w, (z, n)| w.raw(z).u64(*n));
+        let all = self.counted.iter();
+        let w = all.fold(W(Vec::new()), |w, (z, n)| w.raw(z).u64(*n));
         write_private(&self.dir.join("zones.bin"), &w.0)
     }
 
@@ -426,10 +450,23 @@ impl Board {
             // (Who is online was seen just now.)
             for id in self.games.keys().copied().collect::<Vec<_>>() {
                 if let Ok(p) = self.person(&id) {
-                    (p.seen, p.changed) = (now, true);
+                    if now >= p.seen + SEEN {
+                        (p.seen, p.changed) = (now, true);
+                    }
                 }
             }
-            self.save_all();
+            self.unsaved = (self.people.iter())
+                .filter(|p| p.1.changed)
+                .map(|p| *p.0)
+                .collect();
+        }
+        // (One at a time: a hard disk is slow, and the list of zones is
+        // told in between.)
+        while let Some(id) = self.unsaved.pop() {
+            if self.people.get(&id).is_some_and(|p| p.changed) {
+                self.save_or_say(&id);
+                break;
+            }
         }
     }
 
@@ -463,12 +500,25 @@ impl Board {
         }
     }
 
+    /// He watches nobody any more.
+    fn look_away(&mut self, l: LineId) {
+        let Some(Line::Game(g)) = self.lines.get_mut(&l) else {
+            return;
+        };
+        for i in std::mem::take(&mut g.watching) {
+            if let Some(w) = self.watchers.get_mut(&i) {
+                w.remove(&l);
+                if w.is_empty() {
+                    self.watchers.remove(&i);
+                    self.told.remove(&i);
+                }
+            }
+        }
+    }
+
     pub fn gone(&mut self, l: LineId, now: u64) {
         self.leave_channels(l);
-        for w in self.watchers.values_mut() {
-            w.remove(&l);
-        }
-        self.watchers.retain(|_, w| !w.is_empty());
+        self.look_away(l);
         match self.lines.remove(&l) {
             Some(Line::Game(g)) => {
                 if let Some(all) = self.games.get_mut(&g.pilot) {
@@ -606,6 +656,7 @@ impl Board {
                 device,
                 at: None,
                 channels: Vec::new(),
+                watching: Vec::new(),
             }),
         );
         self.games.entry(id).or_default().push(l);
@@ -641,6 +692,9 @@ impl Board {
             }
             Up::Sessions(all) => {
                 let (print, cert) = (z.print, z.cert.clone());
+                if all.len() > SESSIONS || self.over(print, 8, 30, now) {
+                    return Err("Too many reports at once.".into());
+                }
                 let mut whose = HashSet::new();
                 let mut last = self.counted.get(&print).copied().unwrap_or(0);
                 for s in all {
@@ -648,16 +702,28 @@ impl Board {
                         if !s.is_from(&cert) {
                             return Err(FIRST.into());
                         }
-                        if b.book.pilot(&s.pilot, now).is_some() {
-                            whose.insert(s.pilot);
-                            self.session(&print, &s, now)?;
+                        // (Nobody played before he had his pilot.)
+                        let since = (b.own)(&s.pilot).first().map(|e| e.time);
+                        if let Some(since) = since {
+                            if self.session(&print, &s, since, now) {
+                                whose.insert(s.pilot);
+                            }
                         }
                         last = s.number;
                     }
                 }
                 // (Said to be here only once it is on the disk.)
+                let none = whose.is_empty();
                 for id in whose {
-                    self.save(&id)?;
+                    if !self.save_or_say(&id) {
+                        // (It tells them again with its next line.)
+                        return Ok(());
+                    }
+                }
+                // (A zone nobody was in isn't worth remembering.)
+                if none && !self.counted.contains_key(&print) {
+                    self.out.push((l, Down::GotSessions(last)));
+                    return Ok(());
                 }
                 if self.counted.insert(print, last) != Some(last) {
                     self.save_counted()?;
@@ -669,22 +735,30 @@ impl Board {
         }
     }
 
-    fn session(&mut self, zone: &Fingerprint, s: &Session, now: u64) -> Result<(), String> {
+    /// Whether something of it is kept.
+    fn session(&mut self, zone: &Fingerprint, s: &Session, since: u64, now: u64) -> bool {
         // (No time in the future, and none longer than a week.)
         let to = s.to.min(now);
-        let from = s.from.max(to.saturating_sub(7 * DAY));
-        if from >= to {
-            return Ok(());
+        let from = s.from.max(to.saturating_sub(7 * DAY)).max(since);
+        if from.saturating_add(LEAST) > to {
+            return false;
         }
-        let p = self.person(&s.pilot)?;
+        let Ok(p) = self.person(&s.pilot) else {
+            return false;
+        };
         if p.zones.contains(zone) {
             p.played(from, to);
-        } else if p.maybe.len() < 50 {
-            // A zone alone can't add to anybody's time.
+            return true;
+        }
+        // A zone alone can't add to anybody's time.
+        let of_it = p.maybe.iter().filter(|m| m.0 == *zone).count();
+        let known = p.maybe.contains(&(*zone, from, to));
+        let keep = !known && of_it < 8 && p.maybe.len() < 80;
+        if keep {
             p.maybe.push((*zone, from, to));
             p.changed = true;
         }
-        Ok(())
+        keep
     }
 
     fn game_says(
@@ -698,6 +772,9 @@ impl Board {
         let say = |s: &mut Board, t: String| s.out.push((l, Down::Say(vec![t])));
         match up {
             Up::At(z) => {
+                if self.over(me, 7, 40, now) {
+                    return Err("You go in and out too fast.".into());
+                }
                 if let Some(Line::Game(g)) = self.lines.get_mut(&l) {
                     g.at = z;
                 }
@@ -722,7 +799,7 @@ impl Board {
             }
             Up::Letter { id, to, copies } => {
                 let fate = if self.over(me, 1, 15, now) {
-                    Fate::No(SLOWLY.into())
+                    Fate::Later(String::new())
                 } else {
                     self.letter((me, device), id, to, copies, b, now)
                         .unwrap_or_else(Fate::No)
@@ -743,7 +820,9 @@ impl Board {
                     self.save(&me)?;
                 }
                 for (writer, id) in from.into_iter().filter(|f| f.0 != me) {
-                    let w = self.person(&writer)?;
+                    let Ok(w) = self.person(&writer) else {
+                        continue;
+                    };
                     if w.arrived.contains(&id) {
                         continue;
                     }
@@ -751,7 +830,9 @@ impl Board {
                     if w.arrived.len() > ARRIVED {
                         w.arrived.remove(0);
                     }
-                    self.save(&writer)?;
+                    // (Lost in a crash: the writer's game asks and sends it
+                    // again, and the reader's knows it.)
+                    w.changed = true;
                     let d = Down::Fate {
                         id,
                         fate: Fate::Arrived,
@@ -766,11 +847,16 @@ impl Board {
                 for (id, to) in all {
                     let fate = if self.person(&me)?.arrived.contains(&id) {
                         Fate::Arrived
-                    } else if (self.person(&to)?.waiting.iter()).any(|w| w.id == id && w.from == me)
-                    {
-                        Fate::Waits
                     } else {
-                        Fate::Again
+                        let Ok(to) = self.person(&to) else {
+                            continue;
+                        };
+                        let mut all = to.waiting.iter();
+                        if all.any(|w| w.id == id && w.from == me) {
+                            Fate::Waits
+                        } else {
+                            Fate::Again
+                        }
                     };
                     self.out.push((l, Down::Fate { id, fate }));
                 }
@@ -868,16 +954,20 @@ impl Board {
                 self.out.push((l, Down::Say(all)));
             }
             Up::Watch(all) => {
-                for w in self.watchers.values_mut() {
-                    w.remove(&l);
+                if self.over(me, 6, 20, now) {
+                    return Ok(());
                 }
-                self.watchers.retain(|_, w| !w.is_empty());
+                self.look_away(l);
                 let mut places = Vec::new();
-                for i in all {
+                for i in all.into_iter().filter(|i| b.book.has(i)) {
                     self.watchers.entry(i).or_default().insert(l);
                     let p = self.place(&i);
-                    self.told.insert(i, p.clone());
+                    // (Others who watch him are told with the next tick.)
+                    self.told.entry(i).or_insert_with(|| p.clone());
                     places.push((i, p));
+                }
+                if let Some(Line::Game(g)) = self.lines.get_mut(&l) {
+                    g.watching = places.iter().map(|p| p.0).collect();
                 }
                 self.out.push((l, Down::Places(places)));
             }
@@ -915,12 +1005,15 @@ impl Board {
             let all = all.iter().map(|k| k.device);
             all.filter(|d| devices.contains(d)).collect()
         };
+        if self.person(&me)?.arrived.contains(&id) {
+            return Ok(Fate::Arrived);
+        }
         let his = has(&self.person(&to)?.keys, &him.state.devices);
         if his.is_empty() {
-            return Err(format!(
-                "{} hasn't been online with a version that has chats yet.",
+            return Ok(Fate::Later(format!(
+                "{} hasn't been online with a version that has chats. It waits here until he was.",
                 him.name
-            ));
+            )));
         }
         let own = has(&self.person(&me)?.keys, &mine.state.devices);
         let mut need: Vec<(Id, Id)> = his.iter().map(|d| (to, *d)).collect();
@@ -931,25 +1024,33 @@ impl Board {
         if !need.iter().all(there) {
             return Ok(Fate::Again);
         }
-        for d in &his {
-            let w = &self.person(&to)?.waiting;
-            let all = w.iter().filter(|w| w.device == *d);
-            let from_me = all.clone().filter(|w| w.from == me).count();
-            if to != me && (from_me >= FROM_ONE || all.count() >= IN_ALL) {
-                return Err(format!("{}'s mailbox is full.", him.name));
-            }
+        // A computer he doesn't use any more fills up: that mustn't keep
+        // letters from the others.
+        if to != me && his.iter().all(|d| self.is_full(&to, d, &me)) {
+            return Ok(Fate::Later(format!(
+                "{}'s mailbox is full. It waits here until he was online.",
+                him.name
+            )));
         }
+        let mut out = Vec::new();
         for c in copies {
             if !need.contains(&(c.pilot, c.device)) {
                 continue;
             }
+            let full = self.is_full(&c.pilot, &c.device, &me);
             let p = self.person(&c.pilot)?;
             // (Sent twice, when the first answer got lost.)
             if p.waiting.iter().any(|w| (w.device, w.id) == (c.device, id)) {
                 continue;
             }
-            if c.pilot == me && p.waiting.len() >= IN_ALL * 2 {
-                p.waiting.remove(0);
+            if full || p.waiting.len() >= IN_FILE {
+                let of = |w: &Waiting| w.device == c.device && (!full || w.from == me);
+                let old = p.waiting.iter().position(of);
+                let old = old.or(p.waiting.iter().position(|w| w.device == c.device));
+                match old {
+                    Some(i) => drop(p.waiting.remove(i)),
+                    None => continue,
+                }
             }
             p.waiting.push(Waiting {
                 device: c.device,
@@ -959,19 +1060,37 @@ impl Board {
                 sealed: c.sealed.clone(),
             });
             p.changed = true;
-            for l in self.lines_of(&c.pilot) {
-                if matches!(self.lines.get(&l), Some(Line::Game(g)) if g.device == c.device) {
-                    let d = Down::Letter {
-                        id,
-                        sealed: c.sealed.clone(),
-                    };
-                    self.out.push((l, d));
+            out.push(c);
+        }
+        for who in [to, me] {
+            if self.person(&who)?.changed {
+                if let Err(e) = self.save(&who) {
+                    // Not kept: then not sent either.
+                    for who in [to, me] {
+                        self.person(&who)?.waiting.retain(|w| w.id != id);
+                    }
+                    self.log.push(format!("ERROR {e}"));
+                    return Ok(Fate::Later(String::new()));
                 }
             }
         }
-        self.save(&to)?;
-        self.save(&me)?;
+        for c in out {
+            for l in self.lines_of(&c.pilot) {
+                if matches!(self.lines.get(&l), Some(Line::Game(g)) if g.device == c.device) {
+                    let sealed = c.sealed.clone();
+                    self.out.push((l, Down::Letter { id, sealed }));
+                }
+            }
+        }
         Ok(Fate::Waits)
+    }
+
+    fn is_full(&mut self, who: &Id, device: &Id, writer: &Id) -> bool {
+        let Ok(p) = self.person(who) else {
+            return true;
+        };
+        let all = p.waiting.iter().filter(|w| w.device == *device);
+        all.clone().count() >= IN_ALL || all.filter(|w| w.from == *writer).count() >= FROM_ONE
     }
 
     /// ASSS `playercmd.c` (who is online: exact first, else the match

@@ -297,6 +297,16 @@ that it still happens before fixing it.
   and it built for both kinds of Macs once, but GitHub had no Mac free for the finished set-up. Not
   tried on a real Mac yet: drawing, sound, playing with others.
 
+- **L39. Chats, small things** (2026-12-26, from building step 4a):
+  1. A zone a pilot was in can claim he was there longer than he was, back to the day he made his
+     pilot. Goes with confirmed results (4c): his own game should confirm the time too.
+  2. While the pilot database is away, a private message to a pilot you never wrote to can't be sent
+     (the zone's way would let its owner read it). To people in your list it waits and goes later.
+  3. A computer of yours that is off for a year loses letters that waited for it; so does one with
+     more than 500 waiting. Your other computers have them.
+- **Q34. Chats after "remove this pilot"** (2026-12-26). If somebody takes a pilot off a computer, his
+  chats stay readable there in the folder. Delete them too, keep them, or ask each time?
+
 ## Settled
 
 - **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players

@@ -16,4 +16,6 @@ own chat unchanged for guests, bots and LAN games.
 - [x] `client::chats`: store, connection, window, button, commands.
 - [x] `?cheater`, `?getnews` in `server::room`; "News" in Zone Host.
 - [x] 1,000 lines measured; real programs together.
-- [ ] Independent review and its fixes; guide; CI; download.
+- [x] Independent review: 1 critical, 15 important, all fixed; most minor ones too.
+- [x] Guide.
+- [ ] CI; download.

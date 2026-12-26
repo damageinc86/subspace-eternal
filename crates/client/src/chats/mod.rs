@@ -12,7 +12,9 @@ use crate::freeze_log::event;
 use crate::lan::pilots;
 use accounts::line::{Event, Line};
 use accounts::pilot::unix;
-use accounts::talk::{channel_name, plain, Fate, Letter, MOST_CHANNELS, MOST_TEXT, MOST_WATCHED};
+use accounts::talk::{
+    channel_name, plain, Fate, Letter, LetterId, MOST_CHANNELS, MOST_TEXT, MOST_WATCHED,
+};
 use net::cert::Fingerprint;
 use net::msg::{R, W};
 use net::player::Id;
@@ -30,6 +32,8 @@ const BEEN: usize = 50;
 const FRESH: u64 = 120;
 /// Lines waiting until we know who somebody is.
 const ASKED: usize = 20;
+/// (`accounts::book::good_name` takes 24.)
+const LONGEST_NAME: usize = 24;
 const NO_LINE: &str = "The pilot database can't be reached just now. Try again in a moment.";
 
 /// The pilot we play as online.
@@ -64,6 +68,12 @@ enum Wire {
 
 pub struct Chats {
     flown: Option<Flown>,
+    /// Where his chats are.
+    dir: Option<PathBuf>,
+    /// Letters to be acknowledged that were here already.
+    again_here: Vec<LetterId>,
+    /// Pilots just ignored or no longer, for the zone's chat.
+    ignore_news: Vec<(String, bool)>,
     pub store: Option<Store>,
     pub channels: Vec<Channel>,
     /// Where the others are. Not in it: we don't know.
@@ -89,6 +99,7 @@ enum Ask {
     /// The same, with a word that it was sent (`?message`).
     Message(String),
     Open,
+    Ignore(bool),
 }
 
 fn random_id() -> [u8; 16] {
@@ -109,6 +120,9 @@ impl Default for Chats {
     fn default() -> Chats {
         Chats {
             flown: None,
+            dir: None,
+            again_here: Vec::new(),
+            ignore_news: Vec::new(),
             store: None,
             channels: Vec::new(),
             places: HashMap::new(),
@@ -144,7 +158,7 @@ impl Chats {
     }
 
     fn been(&self) -> Vec<Fingerprint> {
-        let b = self.folder().map(|d| std::fs::read(d.join("been")));
+        let b = self.dir.as_ref().map(|d| std::fs::read(d.join("been")));
         let b = b.and_then(Result::ok).unwrap_or_default();
         R(&b).list(|r| r.take()).unwrap_or_default()
     }
@@ -158,14 +172,14 @@ impl Chats {
         all.push(z);
         let from = all.len().saturating_sub(BEEN);
         let w = W(Vec::new()).list(&all[from..], |w, z| w.raw(z));
-        if let Some(d) = self.folder() {
+        if let Some(d) = self.dir.as_ref() {
             let _ = net::files::write_private(&d.join("been"), &w.0);
         }
     }
 
     fn save_channels(&self) {
         let w = W(Vec::new()).list(&self.channels, |w, c| w.text(&c.name));
-        if let Some(d) = self.folder() {
+        if let Some(d) = self.dir.as_ref() {
             let _ = net::files::write_private(&d.join("channels"), &w.0);
         }
     }
@@ -184,7 +198,8 @@ impl Chats {
 
     /// Every frame. `now`: the pilot we are in the zone we are in. (The
     /// line stays when we leave it.)
-    pub fn frame(&mut self, now: Option<Flown>, chat: &mut Chat) {
+    /// `shown`: the window can be seen, if it is open.
+    pub fn frame(&mut self, now: Option<Flown>, shown: bool, chat: &mut Chat) {
         let zone = now.as_ref().and_then(|f| f.zone);
         if let Some(f) = now {
             if self.flown.as_ref().is_none_or(|o| o.who != f.who) {
@@ -194,8 +209,11 @@ impl Chats {
                 self.flown = Some(f);
                 (self.again, self.wait) = (Instant::now(), 0);
                 let who = self.flown.as_ref().map(|f| f.who.1).unwrap_or_default();
-                let dir = self.folder();
+                self.dir = self.folder();
+                let dir = self.dir.clone();
                 self.store = dir.as_ref().map(|d| Store::open(d, who));
+                let ignored = self.store.iter().flat_map(|s| &s.ignored);
+                self.ignore_news = ignored.map(|i| (i.1.clone(), true)).collect();
                 let b = dir.and_then(|d| std::fs::read(d.join("channels")).ok());
                 let names = b.and_then(|b| R(&b).list(|r| r.text(64)));
                 self.channels.clear();
@@ -212,7 +230,6 @@ impl Chats {
         };
         let moved = f.zone != zone;
         f.zone = zone;
-        // (Another pilot's folder is looked up each time: rarely.)
         if moved || self.window.zone != zone {
             self.window.zone = zone;
             if let Some(z) = zone {
@@ -257,7 +274,11 @@ impl Chats {
             chat.add(Kind::Arena, "", &t);
             self.late = 0;
         }
+        self.put_away(chat);
         self.watch();
+        if !shown {
+            return;
+        }
         // What is on the screen is read.
         if let window::View::With(id) = self.window.view {
             if self.window.open {
@@ -282,7 +303,13 @@ impl Chats {
         self.again = Instant::now() + Duration::from_secs(self.wait);
         event(format_args!(
             "chats: no line to the pilot database ({}); again in {} s",
-            net::directory::plain(why, 200),
+            // (The words may hold an address.)
+            match why {
+                "" => "cut off",
+                w if w.contains("answer") => "no answer",
+                w if w.starts_with("ERROR") => "ERROR it crashed",
+                _ => "refused or not found",
+            },
             self.wait
         ));
     }
@@ -331,23 +358,19 @@ impl Chats {
                     return;
                 };
                 let now = unix();
-                match s.keep(&letter, &name, now) {
-                    Ok(new) => {
-                        let id = letter.id;
-                        if new && letter.from != s.me {
-                            if now.saturating_sub(letter.time) < FRESH {
-                                chat.add(Kind::Private, &name, &letter.text);
-                            } else {
-                                self.late += 1;
-                                self.late_at = Instant::now();
-                            }
-                        }
-                        if let Some(l) = self.line() {
-                            l.got(vec![id]);
-                        }
+                let ignored = s.is_ignored(&letter.from);
+                let new = s.keep(&letter, &name, now);
+                if new && letter.from != s.me {
+                    if now.saturating_sub(letter.time) < FRESH {
+                        chat.add_quiet(Kind::Private, &name, &letter.text);
+                    } else {
+                        self.late += 1;
+                        self.late_at = Instant::now();
                     }
-                    // (Not said to be here: it comes again.)
-                    Err(e) => event(format_args!("ERROR chats: {e}")),
+                }
+                // (New ones when they are on the disk.)
+                if !new && (ignored || !s.failed) {
+                    self.again_here.push(letter.id);
                 }
             }
             Event::Fate { id, fate } => {
@@ -364,12 +387,12 @@ impl Chats {
                             l.send(letter);
                         }
                     }
-                    Fate::No(why) => {
+                    Fate::No(why) | Fate::Later(why) => {
                         let name = with.and_then(|w| s.chat(&w)).map(|c| c.name.clone());
                         let to = name.map_or(String::new(), |n| {
-                            format!("Your message to {n} wasn't sent: ")
+                            format!("Your message to {n} isn't sent yet: ")
                         });
-                        chat.add(Kind::Notice, "", &format!("{to}{why}"));
+                        chat.add_quiet(Kind::Notice, "", &format!("{to}{why}"));
                     }
                     _ => {}
                 }
@@ -387,24 +410,36 @@ impl Chats {
                                 Ok(()) => format!("Message to {name} sent."),
                                 Err(e) => e,
                             };
-                            chat.add(Kind::Notice, "", &t);
+                            chat.add_quiet(Kind::Notice, "", &t);
                         }
                         Ask::Tell(t) => {
                             if let Err(e) = self.tell_him(id, &name, &t) {
-                                chat.add(Kind::Notice, "", &e);
+                                chat.add_quiet(Kind::Notice, "", &e);
                             }
                         }
                         Ask::Open => self.open(id, &name),
+                        Ask::Ignore(on) => {
+                            if let Some(s) = &mut self.store {
+                                s.ignore(id, &name, on);
+                            }
+                        }
                     }
                 }
             }
             Event::NoPilot(n) => {
+                let to_ignore = |a: &(String, Ask)| matches!(a.1, Ask::Ignore(_));
+                let quiet =
+                    (self.asked.iter()).any(|a| a.0.eq_ignore_ascii_case(&n) && to_ignore(a));
                 self.asked.retain(|a| !a.0.eq_ignore_ascii_case(&n));
+                // (Somebody without a pilot may be ignored too.)
+                if quiet {
+                    return;
+                }
                 let t = format!("There is no pilot called {n}.");
                 if self.window.view == window::View::New {
                     self.window.note = Some(t);
                 } else {
-                    chat.add(Kind::Notice, "", &t);
+                    chat.add_quiet(Kind::Notice, "", &t);
                 }
             }
             Event::Read { with, until } => {
@@ -428,16 +463,16 @@ impl Chats {
                 let ignored = (self.store.iter()).any(|s| {
                     let mut all = s.ignored.iter();
                     all.any(|i| i.1.eq_ignore_ascii_case(&from))
-                });
+                }) || chat.ignored.iter().any(|n| n.eq_ignore_ascii_case(&from));
                 if let Some(i) = at.filter(|_| !ignored) {
                     // As the original shows it: the channel's number first.
-                    chat.add(Kind::Channel, &format!("{}:{from}", i + 1), &text);
+                    chat.add_quiet(Kind::Channel, &format!("{}:{from}", i + 1), &text);
                     self.hear(i, &from, &text, true);
                 }
             }
             Event::Say(all) => {
                 for t in all {
-                    chat.add(Kind::Arena, "", &t);
+                    chat.add_quiet(Kind::Arena, "", &t);
                 }
             }
             Event::Places(all) => self.places.extend(all),
@@ -481,7 +516,7 @@ impl Chats {
             time: unix(),
             text,
         };
-        s.keep(&l, name, unix())?;
+        s.keep(&l, name, unix());
         if let Some(line) = self.line() {
             line.send(l);
         }
@@ -493,6 +528,9 @@ impl Chats {
             return Err(NO_LINE.into());
         }
         let name = name.trim().to_owned();
+        if name.len() > LONGEST_NAME {
+            return Err("No pilot has such a long name.".into());
+        }
         let Some(l) = self.line() else {
             return Err(NO_LINE.into());
         };
@@ -576,16 +614,46 @@ impl Chats {
         }
     }
 
-    /// A pilot of this name is ignored, or no longer. `None`: we don't know
-    /// him, or play without a pilot.
-    pub fn ignore(&mut self, name: &str) -> Option<bool> {
-        let s = self.store.as_mut()?;
-        let known = (s.ignored.iter())
-            .find(|i| i.1.eq_ignore_ascii_case(name))
-            .cloned();
+    /// Whoever has this name is ignored now, or no longer (`?ignore`).
+    pub fn ignore(&mut self, name: &str, on: bool) {
+        let Some(s) = &mut self.store else {
+            return;
+        };
         let chat = s.chats.iter().find(|c| c.name.eq_ignore_ascii_case(name));
-        let (id, name) = known.or(chat.map(|c| (c.with, c.name.clone())))?;
-        Some(s.ignore(id, &name))
+        let known = s.ignored.iter().find(|i| i.1.eq_ignore_ascii_case(name));
+        self.ignore_news.push((name.to_owned(), on));
+        let known = known.cloned().or(chat.map(|c| (c.with, c.name.clone())));
+        match known {
+            Some((id, name)) => s.ignore(id, &name, on),
+            None => {
+                let _ = self.ask(name, Ask::Ignore(on));
+            }
+        }
+    }
+
+    /// What is on the disk now is acknowledged; the zone's chat ignores the
+    /// same people.
+    fn put_away(&mut self, chat: &mut Chat) {
+        for (name, on) in std::mem::take(&mut self.ignore_news) {
+            chat.ignored.retain(|n| !n.eq_ignore_ascii_case(&name));
+            if on {
+                chat.ignored.push(name);
+            }
+        }
+        let Some(s) = &mut self.store else {
+            return;
+        };
+        let (mut got, wrong) = s.kept();
+        got.append(&mut self.again_here);
+        if let Some(e) = wrong {
+            event(format_args!("ERROR chats: {e}"));
+            chat.add(Kind::Notice, "", &format!("ERROR {e}"));
+        }
+        if !got.is_empty() {
+            if let Some(l) = self.line() {
+                l.got(got);
+            }
+        }
     }
 
     pub fn new_lines(&self) -> usize {
@@ -603,7 +671,7 @@ impl Chats {
         ) {
             return None;
         }
-        if self.store.is_none() {
+        if !self.is_here() {
             return Some(vec![format!(
                 "{word} is for pilots in online zones. In the hangar open Zones, \"Directories...\", \"Your pilot\"."
             )]);
@@ -691,7 +759,8 @@ mod tests {
         }
 
         fn frame(&mut self) {
-            self.chats.frame(Some(self.flown.clone()), &mut self.chat);
+            self.chats
+                .frame(Some(self.flown.clone()), true, &mut self.chat);
         }
 
         fn heard(&self, text: &str) -> bool {
@@ -802,7 +871,7 @@ mod tests {
         a.chats.press(Hit::Go(View::With(him)));
         a.chats.tell_him(him, "Zed", "later").unwrap();
         assert!(a.shows("(not sent yet)"));
-        b2.chats.ignore("Dave");
+        b2.chats.ignore("Dave", false);
         let _d = directory::start(&base.join("dir"), &set).unwrap();
         a.chats.again = Instant::now();
         b2.chats.again = Instant::now();
