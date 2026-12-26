@@ -232,6 +232,8 @@ jobs:
   # The downloads: with both server programs in them.
   package:
     needs: [server, test, mac]
+    # (Without a Mac machine free, the other downloads still come.)
+    if: ${{ !cancelled() && needs.server.result == 'success' && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
