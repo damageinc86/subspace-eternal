@@ -1180,11 +1180,24 @@ impl MenuBar {
                     draw_rectangle(lr.x, lr.y - 1.0, lr.w, lr.h, BAR_LIT);
                 }
                 let (text, x, colour) = match row {
-                    ZoneRow::Online => (
-                        "  Online Zones   Directories...".to_owned(),
-                        lr.x + 4.0,
-                        TextColour::White,
-                    ),
+                    ZoneRow::Online => {
+                        // (The whole line opens it.)
+                        let text = "  Online Zones";
+                        let x = lr.x + 4.0 + text.len() as f32 * BitmapFont::W + 24.0;
+                        let label = "Directories...";
+                        let hover = lr.contains(Vec2::from(view::ui_mouse()));
+                        if hover {
+                            let w = label.len() as f32 * BitmapFont::W;
+                            draw_rectangle(x - 2.0, lr.y - 1.0, w + 4.0, lr.h, BAR_LIT);
+                        }
+                        let colour = if hover {
+                            TextColour::White
+                        } else {
+                            TextColour::Yellow
+                        };
+                        self.font.draw(label, x, lr.y, colour);
+                        (text.to_owned(), lr.x + 4.0, TextColour::White)
+                    }
                     ZoneRow::OnlineZone(z) => {
                         // Below the picture's own headings.
                         let e = &self.online[z];
