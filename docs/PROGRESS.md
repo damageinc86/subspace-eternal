@@ -2075,7 +2075,9 @@ The owner approved the design and the `^`. Built as planned
 - An independent reviewer tried to steal pilots and found 5 critical and 13 important faults. Among
   them: a stop made while the database was away never reached it; a dishonest database could backdate
   a request so that nobody was warned; one pilot could keep a zone from learning anything new. All
-  are fixed, with tests.
+  are fixed, with tests. He then attacked the fixed version: nothing critical was left, and eight
+  more important faults are fixed too. Windows' automatic check found that the database couldn't open
+  its file there at all.
 - Left open: L36.
 
 Next: the owner's test. Then step 3 (headless and VPS), or L36.1 first.

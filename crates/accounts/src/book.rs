@@ -330,8 +330,11 @@ impl Book {
     pub fn load(id: Id, all: &mut [Entry], key: Option<&Key>) -> (Book, usize) {
         let mut n = all.len();
         if let Some(k) = key {
-            for e in all.iter_mut().filter(|e| !e.is_real(&id)) {
-                e.sig = k.sign_words(&e.body());
+            // (Only what the entry after it confirms.)
+            for i in 1..all.len() {
+                if !all[i - 1].is_real(&id) && all[i].before == all[i - 1].hash() {
+                    all[i - 1].sig = k.sign_words(&all[i - 1].body());
+                }
             }
         }
         loop {
@@ -698,7 +701,8 @@ impl Copy {
                 let hash = e.hash();
                 // It was lost when we stopped: 7 days begin now.
                 mended |= !c.seen.contains_key(&hash);
-                let since = *c.seen.entry(hash).or_insert(now);
+                let first = if c.caught_up { now } else { e.time };
+                let since = *c.seen.entry(hash).or_insert(first);
                 if now < since.max(e.time).saturating_add(WAIT) {
                     c.asks.insert(hash, e.clone());
                 }
@@ -737,8 +741,12 @@ impl Copy {
             let since = if self.caught_up { now } else { e.time };
             let hash = e.hash();
             let since = *self.seen.entry(hash).or_insert(since);
-            self.asks
-                .retain(|_, a| now < a.time.saturating_add(4 * WAIT));
+            // (By our own clock: the database's may be anything.)
+            let seen = &self.seen;
+            self.asks.retain(|h, a| {
+                let since = seen.get(h).copied().unwrap_or(now);
+                now < since.max(a.time).saturating_add(WAIT)
+            });
             if now < since.max(e.time).saturating_add(WAIT) {
                 self.asks.insert(hash, e.clone());
             }
@@ -828,13 +836,39 @@ impl Copy {
         o.due.max(since.saturating_add(WAIT))
     }
 
+    /// Went through, but not for us: too early, or he says it isn't his.
+    fn doubtful(&self, t: &Turn, now: u64) -> bool {
+        self.stops.contains_key(&t.was.ask) || now < self.due(&t.was, now)
+    }
+
+    /// After a request that was stopped here and went through all the same,
+    /// he can only get his pilot back by email, as before.
+    fn again(&self, p: &Pilot, i: usize) -> impl Iterator<Item = usize> + use<> {
+        let stopped = self.stops.contains_key(&p.turns[i].was.ask);
+        let may = stopped && p.turns[i].before.recovery;
+        let mail = |t: &Turn| matches!(t.was.deed, Deed::Ask { by: By::Email, .. });
+        let later = (i + 1..p.turns.len()).filter(|j| may && mail(&p.turns[*j]));
+        let ok = |j: &usize| !self.stops.contains_key(&p.turns[*j].was.ask);
+        later.filter(ok).collect::<Vec<_>>().into_iter()
+    }
+
     /// The pilot, and the first request that went through too early for us.
     fn view(&self, id: &Id, now: u64) -> Option<(Pilot, Option<usize>)> {
         let p = self.pilot(id, now)?;
-        let doubtful =
-            |t: &Turn| self.stops.contains_key(&t.was.ask) || now < self.due(&t.was, now);
-        let i = p.turns.iter().position(doubtful);
-        Some((p, i))
+        let mut from = 0;
+        loop {
+            let i = (from..p.turns.len()).find(|i| self.doubtful(&p.turns[*i], now));
+            let Some(i) = i else {
+                return Some((p, None));
+            };
+            match self
+                .again(&p, i)
+                .find(|j| !self.doubtful(&p.turns[*j], now))
+            {
+                Some(j) => from = j + 1,
+                None => return Some((p, Some(i))),
+            }
+        }
     }
 
     /// What he may do things with, as far as we believe it.
@@ -856,8 +890,14 @@ impl Copy {
             return Who::Pilot { id, name: p.name };
         }
         // Will he be in once we believe it?
-        let waits = i.filter(|i| {
-            p.state.devices.contains(key) && !self.stops.contains_key(&p.turns[*i].was.ask)
+        let waits = i.and_then(|i| {
+            let stopped = self.stops.contains_key(&p.turns[i].was.ask);
+            let next = if stopped {
+                self.again(&p, i).next()
+            } else {
+                Some(i)
+            };
+            next.filter(|_| p.state.devices.contains(key))
         });
         Who::Not {
             from: waits.map(|i| self.due(&p.turns[i].was, now)),
@@ -871,7 +911,10 @@ impl Copy {
         let Some((p, i)) = self.view(id, now) else {
             return Vec::new();
         };
-        let early = i.and_then(|i| p.turns.get(i)).map(|t| t.was.clone());
+        let early = i.map_or(Vec::new(), |i| {
+            let all = std::iter::once(i).chain(self.again(&p, i));
+            all.map(|i| p.turns[i].was.clone()).collect()
+        });
         (early.into_iter().chain(p.open))
             .filter(|o| !self.stops.contains_key(&o.ask))
             .map(|o| Open {
@@ -898,14 +941,10 @@ impl Copy {
         let Some((p, i)) = self.view(&s.pilot, now) else {
             return false;
         };
-        let turn = i.and_then(|i| p.turns.get(i)).filter(|t| t.was.ask == ask);
-        let state = match turn {
-            Some(t) => &t.before,
-            None if p.open.iter().any(|o| o.ask == ask) => {
-                i.map_or(&p.state, |i| &p.turns[i].before)
-            }
-            None => return false,
-        };
+        if !self.open(&s.pilot, now).iter().any(|o| o.ask == ask) {
+            return false;
+        }
+        let state = i.map_or(&p.state, |i| &p.turns[i].before);
         let good = may_stop(&self.book.id, s, state);
         if good {
             self.stops.insert(ask, s.clone());

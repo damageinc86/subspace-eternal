@@ -4,7 +4,7 @@ use crate::book::{Book, Entry, MAX_ENTRY};
 use net::msg::{R, W};
 use net::player::{Id, Key};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub struct Shelf(File);
@@ -47,8 +47,16 @@ impl Shelf {
         let (mut all, ends) = read(&bytes);
         let was = all.len();
         let (book, good) = Book::load(id, &mut all, key);
-        let rest = bytes.len() - ends.last().copied().unwrap_or(0);
-        if key.is_some() && (was > good + 1 || rest > MAX_ENTRY + 2) {
+        let rest = &bytes[ends.last().copied().unwrap_or(0)..];
+        // What was being written: shorter than it says, or not there yet.
+        let torn = match rest {
+            [a, b, more @ ..] => {
+                more.len() < usize::from(u16::from_le_bytes([*a, *b]))
+                    || rest.iter().all(|b| *b == 0)
+            }
+            _ => true,
+        };
+        if key.is_some() && (was > good + 1 || !torn || rest.len() > MAX_ENTRY + 2) {
             return Err(format!(
                 "The database's book is damaged after entry {good} of at least {was}. Put back \
                  your last copy of the folder {}.",
@@ -68,9 +76,12 @@ impl Shelf {
                 aside.display()
             ));
         }
+        // (Not opened for appending: Windows lets such a file not be cut.)
         let mut open = OpenOptions::new();
-        let f = open.create(true).append(true).open(path).map_err(fail)?;
+        let open = open.create(true).write(true).truncate(false);
+        let mut f = open.open(path).map_err(fail)?;
         f.set_len(end as u64).map_err(fail)?;
+        f.seek(SeekFrom::End(0)).map_err(fail)?;
         Ok((Shelf(f), book, all, wrong))
     }
 

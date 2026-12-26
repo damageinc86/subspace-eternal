@@ -199,7 +199,8 @@ impl Roll {
         let mut stopped = false;
         if let Some(p) = pass {
             c.bring(&p.entries, now);
-            for s in &p.stops {
+            // (The game sends no more.)
+            for s in p.stops.iter().take(8) {
                 stopped |= c.stop(s, now);
             }
         }
@@ -274,7 +275,10 @@ impl Roll {
         write_whole(&self.dir.join("database.txt"), hex(&id).as_bytes())?;
         let (shelf, _, _, _) = Shelf::open(&self.dir.join("pilots.bin"), id, None)?;
         *self.shelf() = Some(shelf);
-        i.copy = Some(Copy::new(id));
+        let c = Copy::new(id);
+        // (So that a crash before we have it all is told from later ones.)
+        write_whole(&self.dir.join("requests.bin"), &c.memory())?;
+        i.copy = Some(c);
         i.other = None;
         i.now.changed = false;
         i.now.pilots = 0;

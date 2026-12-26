@@ -1,6 +1,7 @@
 use super::*;
 use crate::book::{Copy, Who, WAIT};
 use crate::lock::make_words;
+use crate::pilot::Stopped;
 use crate::pilot::{
     self, enter, make, recover, recover_by_words, unix, Account, Found, Talk, LATER,
 };
@@ -279,7 +280,7 @@ fn his_password_stops_a_thief_even_without_the_database() {
         .stop(Err("away".into()), "all mine now haha", ask)
         .is_err());
     let away = || Err("away".to_owned());
-    assert_eq!(d.stop(away(), PASSWORD, ask), Ok(Some("away".into())));
+    assert_eq!(d.stop(away(), PASSWORD, ask), Ok(Stopped::NotThereYet));
     assert!(d.must_tell());
     assert!(d.open_requests(unix()).is_empty());
     let p = pilot::Pass::decode(&d.pass().encode()).unwrap();
@@ -406,13 +407,13 @@ fn a_damaged_book_keeps_what_is_good() {
     let x = w.halt();
     assert_eq!(x.book.pilots(), 1);
     assert!(x.log[0].contains("damaged") && w.dir.join("db/book.damaged").is_file());
-    // A signature that got lost is made again.
+    // (So does a signature that never got to the disk.)
     let mut zeroed = b.clone();
     let n = b.len();
     zeroed[n - 64..].fill(0);
     std::fs::write(&f, &zeroed).unwrap();
     let open = |w: &World| Desk::open(&w.dir.join("db"), Box::new(|_, _, _| Ok(())));
-    assert_eq!(open(&w).unwrap().book.pilots(), 2);
+    assert_eq!(open(&w).unwrap().book.pilots(), 1);
     // More than that, or its keys gone: it doesn't start, and says why.
     zeroed[40..90].fill(0);
     std::fs::write(&f, &zeroed).unwrap();
@@ -537,4 +538,24 @@ fn a_zone_tells_what_the_database_hides() {
     thief.save().unwrap();
     let a = Account::all(&w.pc("home")).pop().unwrap();
     assert!(a.open_requests(unix()).is_empty());
+}
+
+/// His own new password reached the laptop late: there he enters again at
+/// once. And a stop that comes too late says so.
+#[test]
+fn a_computer_that_was_away_isnt_stuck() {
+    let w = World::new("late");
+    let mut d = w.dave();
+    let mut l = enter(&w.pc("lap"), &mut w.talk(), ("Dave", PASSWORD), "").unwrap();
+    let new = "eight blue whales";
+    d.ask_here(&mut w.talk(), new).unwrap();
+    w.pass(WAIT);
+    l.refresh(&mut w.talk()).unwrap();
+    assert!(!l.is_listed(unix()));
+    let ask = l.open_requests(unix())[0].ask;
+    let r = l.stop(Ok(w.talk()), PASSWORD, ask);
+    assert_eq!(r, Ok(Stopped::TooLate));
+    let l = enter(&w.pc("lap"), &mut w.talk(), ("Dave", new), "").unwrap();
+    assert!(l.is_in(unix()) && is(&w.zone(), &l));
+    assert_eq!(Account::all(&w.pc("lap")).len(), 1);
 }

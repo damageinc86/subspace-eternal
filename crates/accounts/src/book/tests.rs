@@ -532,9 +532,35 @@ fn a_damaged_signature_costs_no_more_than_its_entry() {
     all[4].sig = [0; 64];
     let (b, n) = Book::load(w.book.id, &mut all.clone(), None);
     assert_eq!((b.pilots(), n), (4, 4));
-    // The database signs it again.
+    // The database signs again what the next one confirms; the last may
+    // never have been written whole.
     all[1].sig = [0; 64];
     let (b, n) = Book::load(w.book.id, &mut all, Some(&w.db));
-    assert_eq!((b.pilots(), n), (5, 5));
-    assert_eq!(all, w.all);
+    assert_eq!((b.pilots(), n), (4, 4));
+    assert_eq!(all[..4], w.all[..4]);
+}
+
+/// He stopped it here, but it went through at the database: by email he
+/// gets his pilot back also here; somebody else is warned of and stopped.
+#[test]
+fn after_a_late_stop_email_still_helps() {
+    let mut w = World::new();
+    let d = w.dave("Dave");
+    let mut z = w.zone();
+    let book = w.book.id;
+    let stop = |ask| Signed::new(&book, d.id, [0; 32], Deed::Stop(ask), &[&d.master]);
+    let ask = w.ask(d.id, By::Device, &d.pc, &key()).unwrap();
+    z.add(w.all.last().unwrap(), w.now).unwrap();
+    assert!(z.stop(&stop(ask), w.now));
+    w.now += WAIT;
+    let (m, pc) = (key(), key());
+    let again = w.ask(d.id, By::Email, &pc, &m).unwrap();
+    z.add(w.all.last().unwrap(), w.now).unwrap();
+    assert_eq!(z.open(&d.id, w.now).len(), 1, "he is warned");
+    assert!(is(&z, &d.pc, w.now + WAIT - 1));
+    let mut y = z.clone();
+    assert!(y.stop(&stop(again), w.now + WAIT - 1));
+    w.now += WAIT;
+    assert!(is(&z, &pc, w.now) && !is(&z, &d.pc, w.now));
+    assert!(is(&y, &d.pc, w.now) && !is(&y, &pc, w.now));
 }

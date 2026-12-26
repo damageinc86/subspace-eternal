@@ -89,11 +89,21 @@ enum Done {
     Computers(Which, Vec<Computer>),
 }
 
+struct Known {
+    pilot: Option<accounts::book::Pilot>,
+    open: Vec<Open>,
+    is_in: bool,
+    must_tell: bool,
+    flown: bool,
+}
+
 pub struct Window {
     dir: PathBuf,
     /// Addresses of the directories the player knows.
     directories: Vec<String>,
     accounts: Vec<Account>,
+    /// How each of them stands: worked out once, for it takes a while.
+    known: Vec<Known>,
     dbs: Vec<Db>,
     view: View,
     fields: Vec<(Field, TextField)>,
@@ -282,7 +292,8 @@ impl Window {
         let mut w = Window {
             dir: dir.to_owned(),
             directories,
-            accounts: Account::all(dir),
+            accounts: Vec::new(),
+            known: Vec::new(),
             dbs: Vec::new(),
             view: View::All,
             fields: Vec::new(),
@@ -310,8 +321,17 @@ impl Window {
         }
     }
 
-    fn get(&self, w: Which) -> Option<&Account> {
-        self.accounts.iter().find(|a| which(a) == w)
+    fn reload(&mut self) {
+        self.accounts = Account::all(&self.dir);
+        let now = unix();
+        let known = self.accounts.iter().map(|a| Known {
+            pilot: a.pilot(now),
+            open: a.open_requests(now),
+            is_in: a.is_in(now),
+            must_tell: a.must_tell(),
+            flown: account(&self.dir, &a.book).is_some_and(|f| f.id == a.id),
+        });
+        self.known = known.collect();
     }
 
     fn go(&mut self, v: View) {
@@ -320,7 +340,7 @@ impl Window {
         self.wrong = None;
         self.made = false;
         self.words.clear();
-        self.accounts = Account::all(&self.dir);
+        self.reload();
         use Field::*;
         let fields: &[Field] = match v {
             View::All | View::One(_) => &[],
@@ -432,7 +452,7 @@ impl Window {
             }
             Ok(Done::Computers(w, all)) => {
                 self.computers = Some((w, all));
-                self.accounts = Account::all(&self.dir);
+                self.reload();
             }
             Err(e) => self.wrong = Some(e),
         }
@@ -467,10 +487,12 @@ impl Window {
             }
             Hit::Fly((book, id)) => {
                 chosen(&self.dir, &book, Some(&id));
+                self.reload();
                 self.note = Some("You fly this pilot now.".into());
             }
             Hit::Without(book) => {
                 chosen(&self.dir, &book, None);
+                self.reload();
                 self.note = Some("You play without a pilot now, with ^ before your name.".into());
             }
             Hit::Close => self.done = true,
@@ -574,16 +596,24 @@ impl Window {
                     said("That computer is off your list.", View::One(w))
                 }
                 View::Stop(w, ask) => {
-                    match open(&dir, w)?.stop(talk(&all, &w.0), &password, ask)? {
-                        None => said(
-                            "Stopped. Think about a new password, if somebody could know yours.",
-                            View::One(w),
-                        ),
-                        Some(_) => said(
-                            "Stopped here and in the zones you enter. The database doesn't know yet.",
-                            View::One(w),
-                        ),
-                    }
+                    use accounts::pilot::Stopped::*;
+                    let did = open(&dir, w)?.stop(talk(&all, &w.0), &password, ask)?;
+                    let what = match did {
+                        Everywhere => {
+                            "Stopped. Think about a new password, if somebody could know yours."
+                        }
+                        NotThereYet => {
+                            "Stopped here and in the zones you enter. The database doesn't know yet."
+                        }
+                        TooLate => {
+                            return Err("This came too late: it counts at the database already. Only \
+                                        zones that heard of it lately still take you. To get your \
+                                        pilot back, use your 12 recovery words or a code by email: \
+                                        \"Your pilot\", [Name and password...]."
+                                .into())
+                        }
+                    };
+                    said(what, View::One(w))
                 }
             }
         });
@@ -655,12 +685,12 @@ impl Window {
             )),
             Line::default(),
         ];
-        for a in &self.accounts {
+        for (a, k) in self.accounts.iter().zip(&self.known) {
             let at = self.directory_of(&a.book);
             let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
-            let line = if a.is_in(unix()) {
+            let line = if k.is_in {
                 line
-            } else if a.open_requests(unix()).is_empty() {
+            } else if k.open.is_empty() {
                 line.and(bad("not on this computer any more"))
             } else {
                 line.and(grey("waiting"))
@@ -705,11 +735,11 @@ impl Window {
     }
 
     fn one_lines(&self, w: Which) -> Vec<Line> {
-        let Some(a) = self.get(w) else {
+        let at = self.accounts.iter().position(|a| which(a) == w);
+        let Some((a, k)) = at.map(|i| (&self.accounts[i], &self.known[i])) else {
             return vec![Line::from(bad("That pilot isn't on this computer."))];
         };
-        let now = unix();
-        let Some(p) = a.pilot(now) else {
+        let Some(p) = &k.pilot else {
             return vec![Line::from(bad(
                 "What this computer knows of him can't be read.",
             ))];
@@ -717,7 +747,7 @@ impl Window {
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
         let here = p.state.devices.contains(&a.key.id());
         let mut out = Vec::new();
-        for o in a.open_requests(now) {
+        for o in &k.open {
             let own = matches!(&o.deed, Deed::Ask { device, .. } if *device == a.key.id());
             let since = day(o.due.saturating_sub(WAIT));
             let due = day(o.due);
@@ -743,7 +773,7 @@ impl Window {
             );
             out.push(Line::default());
         }
-        let flown = account(&self.dir, &w.0).is_some_and(|f| f.id == w.1);
+        let flown = k.flown;
         let line = label("Name:").and(text(a.name.clone()));
         out.push(match (here, flown) {
             (true, true) => line
@@ -752,7 +782,7 @@ impl Window {
             (true, false) => line.end(button("[Fly this one]", Hit::Fly(w))),
             _ => line,
         });
-        if a.must_tell() {
+        if k.must_tell {
             out.push(Line::from(bad(
                 "The database doesn't know yet that you stopped a request. Your game tells it as \
                  soon as it answers: let it run within the 7 days.",
@@ -763,7 +793,11 @@ impl Window {
             out.push(label("Database:").and(text(at)));
         }
         if !here {
-            let waits = !a.open_requests(now).is_empty();
+            // (By the database: what only we still doubt helps nobody here.)
+            let waits = p
+                .open
+                .iter()
+                .any(|o| matches!(&o.deed, Deed::Ask { device, .. } if *device == a.key.id()));
             out.push(Line::default());
             out.push(Line::from(grey(if waits {
                 "This computer can't fly him until then."

@@ -130,8 +130,9 @@ impl Tally {
             self.swept = now;
             self.all.retain(|_, (since, w, _)| now < *since + *w);
         }
-        if self.all.len() > 500_000 {
-            return true;
+        if self.all.len() > 500_000 && !self.all.contains_key(&what) {
+            // (Whatever strangers do, a pilot can still see to his own.)
+            return !(what.starts_with("deed|") || what.starts_with("ask|"));
         }
         let e = self.all.entry(what).or_insert((now, within, 0));
         if now >= e.0 + within {
@@ -525,13 +526,16 @@ impl Desk {
                 if self.home_over("login", v.from, 15 * MINUTE, LOGINS, now) {
                     return Err(SLOWLY.into());
                 }
-                let known = self.right.contains(&(low.clone(), v.from));
-                // (Behind a relay all are one home.)
-                let most = if self.relay { 10 * TRIES } else { TRIES };
-                if (self.tally).over(format!("try|{low}|{}", v.from), 15 * MINUTE, most, now)
-                    || !known && (self.tally).over(format!("try|{low}"), DAY, TRIES_A_DAY, now)
-                {
-                    return Err(SLOWLY.into());
+                // (Of names nobody has, nothing is kept.)
+                if self.book.named(&name).is_some() {
+                    let known = self.right.contains(&(low.clone(), v.from));
+                    // (Behind a relay all are one home.)
+                    let most = if self.relay { 10 * TRIES } else { TRIES };
+                    if (self.tally).over(format!("try|{low}|{}", v.from), 15 * MINUTE, most, now)
+                        || !known && (self.tally).over(format!("try|{low}"), DAY, TRIES_A_DAY, now)
+                    {
+                        return Err(SLOWLY.into());
+                    }
                 }
                 let id = self.book.named(&name);
                 let p = id.and_then(|id| self.book.pilot(&id, now));
@@ -588,8 +592,8 @@ impl Desk {
                 }
                 // (Junk doesn't use up a code.)
                 self.book.check(&signed, now)?;
-                let many = if self.relay { 10 } else { 1 } * CODE_TRIES;
-                if (self.tally).over(format!("code|{}", v.from), CODE_LASTS, many, now) {
+                let over = self.home_over("code", v.from, CODE_LASTS, CODE_TRIES, now);
+                if over {
                     return Err(SLOWLY.into());
                 }
                 let c = self.codes.get_mut(&id).ok_or(wrong)?;

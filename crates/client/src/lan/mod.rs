@@ -127,6 +127,7 @@ const GOODBYE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What belongs to online play is kept apart in this folder.
 const ONLINE: &str = "online";
+const GUEST: &str = "guest.key";
 
 const UNREADABLE: &str = "The zone answered something this game can't read.";
 
@@ -202,6 +203,9 @@ pub struct Lan {
     account: Option<accounts::pilot::Account>,
     /// Books of zones he wants to play in without one.
     without: HashSet<net::player::Id>,
+    /// We play without the pilot this computer has, and with another key
+    /// than his: or the zone would know us all the same.
+    guest: bool,
     /// Names of the pilots on this computer, for the list.
     pilots: Vec<String>,
     /// Looks for requests about them.
@@ -336,6 +340,7 @@ impl Lan {
             pilots: pilot_names(&dir),
             account: None,
             without: HashSet::new(),
+            guest: false,
             news: None,
             news_at: None,
             news_wait: PILOT_NEWS,
@@ -1515,6 +1520,9 @@ impl Lan {
 
     fn set_online(&mut self, online: bool) {
         self.account = None;
+        if std::mem::take(&mut self.guest) {
+            self.key = None;
+        }
         if self.online != online {
             self.online = online;
             self.key = None;
@@ -1761,6 +1769,13 @@ impl Lan {
                         // (He knows why.)
                         return Err(String::new());
                     }
+                    let own = self.key.as_ref().map(Key::id);
+                    let his = accounts::pilot::Account::all(&self.dir.join(ONLINE));
+                    let his = |id| his.iter().any(|a| a.book == book && a.id == id);
+                    if self.account.is_none() && own.is_some_and(his) {
+                        self.guest = true;
+                        self.key = Key::at(&self.folder().join(GUEST)).ok();
+                    }
                 }
                 self.zone_name = server::name::clean(&zone_name);
                 event(format_args!(
@@ -1870,6 +1885,10 @@ impl Lan {
                     self.account = pilots::account(&folder, &a.book);
                     Ok((a.key, me))
                 }
+                None if self.guest => Key::at(&folder.join(GUEST)).map(|k| {
+                    let me = k.id();
+                    (k, me)
+                }),
                 None => Key::load_or_make(&folder).map(|k| {
                     let me = k.id();
                     (k, me)
@@ -2929,6 +2948,30 @@ mod tests {
         let lines = lines.join("\n");
         assert!(!lines.contains("WARNING"), "{lines}");
         g.leave();
+        // A brother plays without: nobody takes him for Ann.
+        for (hit, name) in [
+            (Hit::Without(known), "^Ann"),
+            (Hit::Fly((known, a.id)), "Ann"),
+        ] {
+            g.open_pilots(View::One((known, a.id)));
+            let Some(Dialog::Pilot(w)) = g.dialog.take() else {
+                panic!()
+            };
+            let mut w = w.0.borrow_mut();
+            settle(&mut w);
+            assert!(look::panel::Pages::lines(&*w).iter().any(|l| {
+                let mut p = l.left.iter().chain(&l.right);
+                p.any(|p| p.hit == Some(hit))
+            }));
+            w.press(hit);
+            let w = wait(|| {
+                g.join(to.into(), None, Way::Typed, ship).unwrap();
+                wait(|| g.poll_joining()).ok()
+            });
+            assert_eq!(w.name, name);
+            g.enter(w, ship).unwrap();
+            g.leave();
+        }
         // On a second computer: the same pilot, and nothing looks wrong.
         let mut l = lan("pilotlaptop");
         l.profile.name = "Someone".into();

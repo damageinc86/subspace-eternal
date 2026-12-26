@@ -279,7 +279,9 @@ that it still happens before fixing it.
   3. A zone without a database: the first Dave there doesn't keep the name yet (approved design).
   4. If the database's clock was ahead once, requests made afterwards wait longer by that much.
   5. The game doesn't tell by itself that recovery words were set for a pilot; zones do.
-  6. Sending through Gmail wasn't tried with a real account yet: the owner's test will show.
+  6. Behind a relay all players look like one home, so there one stranger can use up a day's recovery
+     emails for everybody.
+  7. Sending through Gmail wasn't tried with a real account yet: the owner's test will show.
 
 ## Settled
 

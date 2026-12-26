@@ -208,6 +208,8 @@ pub struct Account {
 
 /// Files of an account the database hasn't confirmed begin so.
 const NEW: &str = "new-";
+/// Locked master keys kept: the one now, those asked for, some before.
+const MOST_LOCKED: usize = 8;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
@@ -216,6 +218,17 @@ fn hex(b: &[u8]) -> String {
 /// Where the accounts of one book are, in the folder of online play.
 fn folder(dir: &Path, book: &Id) -> PathBuf {
     dir.join("pilots").join(hex(&book[..8]))
+}
+
+/// What came of [`Account::stop`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    Everywhere,
+    /// The database doesn't know yet.
+    NotThereYet,
+    /// It counts there already: only zones that heard of it late still take
+    /// him.
+    TooLate,
 }
 
 /// What a zone is given at its door.
@@ -321,6 +334,8 @@ impl Account {
                 }
             }
         }
+        let old = self.locked.len().saturating_sub(MOST_LOCKED);
+        self.locked.drain(..old);
         write_whole(&at, &self.bytes())
     }
 
@@ -422,6 +437,13 @@ impl Account {
         !self.untold(unix()).is_empty()
     }
 
+    /// Whether the database has this computer on his list.
+    pub fn is_listed(&self, now: u64) -> bool {
+        let me = self.key.id();
+        self.pilot(now)
+            .is_some_and(|p| p.state.devices.contains(&me))
+    }
+
     /// Whether this computer may fly him, now.
     pub fn is_in(&self, now: u64) -> bool {
         matches!(self.copy(now).who(&self.key.id(), now), Who::Pilot { .. })
@@ -503,20 +525,22 @@ impl Account {
     /// while it was away. `Ok(true)`: something is new.
     pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
         let news = self.learn(t)?;
+        if news {
+            self.save()?;
+        }
         let mut told = false;
         for s in self.untold(unix()) {
+            // (If it is refused, it stays untold: [`Account::must_tell`].)
             let e = t.done(&Say::Do {
                 signed: s,
                 secret: None,
                 mark: None,
                 label: String::new(),
-            })?;
-            told |= !self.entries.contains(&e);
+            });
+            told |= e.is_ok();
         }
         if told {
             self.learn(t)?;
-        }
-        if news || told {
             self.save()?;
         }
         Ok(news || told)
@@ -579,7 +603,7 @@ impl Account {
     fn keep(&mut self, master: Id, locked: Vec<u8>) {
         self.locked.retain(|l| l.0 != master);
         self.locked.push((master, locked));
-        let old = self.locked.len().saturating_sub(6);
+        let old = self.locked.len().saturating_sub(MOST_LOCKED);
         self.locked.drain(..old);
     }
 
@@ -687,13 +711,13 @@ impl Account {
 
     /// "That wasn't me." Works without the database too: his game tells
     /// every zone he enters, and the database as soon as it can
-    /// ([`Account::refresh`]). `Some`: why the database doesn't know yet.
+    /// ([`Account::refresh`]).
     pub fn stop(
         &mut self,
         t: Result<Talk, String>,
         password: &str,
         ask: Hash,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Stopped, String> {
         let mut t = t;
         let m = match self.master_here(password) {
             Ok(m) => m,
@@ -707,14 +731,18 @@ impl Account {
             self.stops.push(s);
         }
         self.save()?;
-        match t {
-            Ok(mut t) => match self.refresh(&mut t) {
-                Ok(_) if !self.must_tell() => Ok(None),
-                Ok(_) => Ok(Some("The database took no notice.".into())),
-                Err(why) => Ok(Some(why)),
-            },
-            Err(why) => Ok(Some(why)),
-        }
+        let known = match t {
+            Ok(mut t) => self.refresh(&mut t).is_ok(),
+            Err(_) => false,
+        };
+        let through = self.pilot(unix()).map_or(Vec::new(), |p| p.turns);
+        Ok(if through.iter().any(|t| t.was.ask == ask) {
+            Stopped::TooLate
+        } else if known && !self.must_tell() {
+            Stopped::Everywhere
+        } else {
+            Stopped::NotThereYet
+        })
     }
 }
 
@@ -797,7 +825,7 @@ pub fn make(
 /// The account of this pilot that is here already and works.
 fn here(dir: &Path, book: &Id, id: &Id) -> Option<Account> {
     let mut all = Account::all(dir).into_iter();
-    all.find(|a| a.book == *book && a.id == *id && a.is_in(unix()))
+    all.find(|a| a.book == *book && a.id == *id && a.is_listed(unix()))
 }
 
 const HERE: &str = "This pilot is on this computer already.";
