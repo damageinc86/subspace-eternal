@@ -2113,3 +2113,17 @@ moment later and only keeps a score, was discussed; he keeps to the plan as it i
 
 Next: his yes to the design of step 4,
 `docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Nothing of it is built.
+
+## 2026-12-26 — Internet play, step 4a: chats between zones
+
+Done: standing lines between games, zones and the pilot database (`accounts::{talk, board, line}`);
+the Chats window; `?find ?usage ?message ?messages ?chat ?zone ?cheater ?getnews`; zones sign and keep
+how long pilots were there. Protocol 16, `accounts::say::SPEAKS` 2: everybody needs this build.
+Measured with 1,000 pilots on the database: all come in within 0.4 s, 1,000 letters 0.6 s, a line
+to a channel of 1,000 under 1 ms. Tried with the real programs: chat, database and reader off and on.
+
+Owner's decisions: step 3 tested, "it worked"; the window as sketched; names never become free;
+spares that take over and merging of databases (step 5), players' games confirm results online (4c).
+
+Next: his test (`docs/CHATS-TEST-GUIDE.md`); 4b squads; 4c records of all zones with confirmed results;
+step 5 with spares and merging.

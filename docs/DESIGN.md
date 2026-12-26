@@ -3005,3 +3005,27 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 
 Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
 `zonehost::app::far`.
+
+### Chats between zones (owner, 2026-12-26; step 4a)
+
+Design: `docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Test:
+`docs/CHATS-TEST-GUIDE.md`.
+
+- **The Chats window** (owner's sketch): the button right of "Game mode details"; from the right
+  edge, under the numbers and above the radar, slightly see-through. Items at the edge stay on top.
+  The zone's own chat is as it was. `client::chats::{store, window}`.
+- **Private messages** go from game to game over the pilot database, which can't read them: locked for
+  each computer of the reader (`accounts::talk::seal`), signed inside by the writer's. They wait there
+  until each computer has them. The writer's game keeps every message and asks what became of it
+  (`Up::Fates`); what a database doesn't know is sent again, so they survive its loss.
+  Kept on the players' computers until deleted (owner). Never in a log.
+- `/` and `:name:` between pilots take this way. To bots and guests, in LAN games and for commands
+  (`/?stats`) the zone's way, as before.
+- **Where somebody is** counts only if his own game and the zone both say so.
+- **`?usage`** adds up stays in zones. The zone signs each and keeps them all (`server::played`,
+  `pilots/played.bin`): a new database gets them again. They count only for zones the pilot's own game
+  named; time in two zones at once counts once.
+- `?cheater TEXT` goes to the owners in all arenas and into the zone's log. `?getnews` tells the "News"
+  line of Zone Host.
+- Names that nobody uses never become free (owner).
+- Not from Halloy or HexChat: only looked at, no code taken.
