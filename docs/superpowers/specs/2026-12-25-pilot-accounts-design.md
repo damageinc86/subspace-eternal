@@ -119,6 +119,14 @@ for somebody who has an account.
 
 # Part 2: for the builder
 
+## Changed while building (2026-12-26)
+
+- The pilot's id is his first computer's key, so old records and owners carry over.
+- The game scrambles the email address itself: the database sees it only when a code must be sent.
+- What a pilot brings to a zone is kept apart from the zone's book, and a zone hands requests about
+  a pilot to his game. (A reviewer broke the first version in both places.)
+- The game counts 7 days itself too, and repeats a stop until the database knows it.
+
 ## Keys and entries
 
 - **Pilot id:** the fingerprint of the first master public key. Never changes.

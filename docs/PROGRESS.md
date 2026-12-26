@@ -2064,3 +2064,18 @@ Next: his test with his friend and the log (L33), his word on L32, then step 2b,
 Later that day the owner said yes to L32 (shots only to those near: built, protocol still 13) and to
 starting the accounts design: `docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`, waiting
 for his yes. Nothing of it is built.
+
+## 2026-12-26 — Internet play, step 2b: pilot accounts
+
+The owner approved the design and the `^`. Built as planned
+(`docs/superpowers/plans/2026-12-25-internet-step2b-accounts.md`); guide:
+`docs/PILOTS-TEST-GUIDE.md`. Protocol 14: everybody needs this build.
+
+- Directory Host keeps pilots; Zone Host shows how many a zone knows; the game has "Your pilot".
+- An independent reviewer tried to steal pilots and found 5 critical and 13 important faults. Among
+  them: a stop made while the database was away never reached it; a dishonest database could backdate
+  a request so that nobody was warned; one pilot could keep a zone from learning anything new. All
+  are fixed, with tests.
+- Left open: L36.
+
+Next: the owner's test. Then step 3 (headless and VPS), or L36.1 first.

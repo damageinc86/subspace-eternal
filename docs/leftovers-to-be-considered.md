@@ -249,8 +249,7 @@ that it still happens before fixing it.
 - **L27. Zone Host, small things** from the review of step 1 (2026-12-25). None loses anything:
   1. An owner can only be taken off the list while he is in the zone; a list of owners by name
      with [Remove] would be better. (Best with accounts, step 2.)
-  2. [Make owner] goes by the player's number in the arena: if he leaves and somebody else comes
-     in within the same half second, that one is made owner. Send the name along.
+  2. (done with accounts, 2026-12-26)
   3. "Another place" takes plain letters only and no pasting; a path with "ü" can't be typed.
      Dropping the file on the window works.
   4. A very long list of arenas is cut off on the Zone page.
@@ -268,12 +267,19 @@ that it still happens before fixing it.
   far ships less often, as ASSS does (look up its rule first and raise it with the owner in the
   usual words); how the original spread people over public arenas; then a test with 1,000 simulated
   players that measures traffic and time per tick, and set the limit by that.
-- **L31. Records from before accounts** (2026-12-25): when a pilot makes his account (step 2b), his
-  records in public zones, kept under his `online/player.key`, should go on under it. Work it out
-  in the design of 2b; the owner was told it is hoped for, not promised.
 - **L33. His friend's connection** (2026-12-25). Choppy over playit.gg at 140 ms. Wanted: his
   friend's newest session log, or the "ping" lines in Zone Host's log after a game with the build
   of 2026-12-25. That tells whether packets get lost or come unevenly.
+
+- **L36. Accounts, small things** (2026-12-25, from building step 2b):
+  1. "Chosen pilots" for who may change an arena's bots (approved design) isn't there yet: only
+     "Owner only" and "Everyone".
+  2. A pilot signs records only with his first computer: with others his results have one
+     confirmation less.
+  3. A zone without a database: the first Dave there doesn't keep the name yet (approved design).
+  4. If the database's clock was ahead once, requests made afterwards wait longer by that much.
+  5. The game doesn't tell by itself that recovery words were set for a pilot; zones do.
+  6. Sending through Gmail wasn't tried with a real account yet: the owner's test will show.
 
 ## Settled
 

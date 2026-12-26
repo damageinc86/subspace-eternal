@@ -2957,3 +2957,20 @@ Code: `net::directory`, `server::listing`, `directory::list`, `directoryhost::ap
 - **A zone gets every arena ready when it starts** (`Runner::prepare`): the first bots used to
   stop their arena for up to half a second.
 - **Zone Host shows each player's ping and loss**, and writes them down once a minute.
+
+### Pilot accounts (owner, 2026-12-25)
+
+Design with the attacks and the rules:
+`docs/superpowers/specs/2026-12-25-pilot-accounts-design.md`. The one rule: with the password
+everything counts at once; without it everything takes 7 days, the pilot is warned, and his password
+stops it. Twelve optional words stand above the password.
+
+- Players without an account get `^` before the name and no staff powers, as in the original (ASSS
+  `core/billing_ssc.c`, `core/capman.c`). Owner: yes. A zone may keep them out.
+- Unlike the original, `?password` and `?login` open the window "Your pilot": a password is never
+  typed in the chat line. Owner: yes.
+- Libraries: `opaque-ke` 4 (the password is proved, never sent; an early release was audited for
+  WhatsApp, version 4 not as far as we know), `argon2`, `bip39`, `lettre` (mail). All MIT or
+  Apache-2.0.
+
+Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::pilots`.
