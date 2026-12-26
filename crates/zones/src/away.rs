@@ -220,12 +220,13 @@ fn read_me(m: &Made, sys: System, port: u16) -> String {
     };
     let start = match sys {
         System::Linux => {
-            "1. Copy this whole folder to the server. (WinSCP does that from a Windows PC: it shows\n   \
-             your PC on the left and the server on the right.)\n2. Open the server's command line \
-             (WinSCP: Commands, Open Terminal; or your provider's\n   \"Console\"), and go into the \
-             folder:      cd FOLDER\n   (type FOLDER as it is called there)\n3. Type:                 \
-             \x20                     sh start.sh\n   It starts now, and by itself whenever the server \
-             starts.\n"
+            "1. Copy this whole folder to the server. (On a Windows PC the free program WinSCP does\n   \
+             that: it shows your PC on the left and the server on the right.)\n2. Open the server's \
+             command line: on your PC press the Windows key, type cmd, press\n   Enter, and type:  \
+             \x20                   ssh root@ADDRESS\n   (the server's address; it asks for the \
+             server's password, which doesn't show)\n3. Go into the folder, as it is called there:  \
+             \x20cd FOLDER\n   and start it:                           sh start.sh\n   It starts \
+             now, and by itself whenever the server starts.\n"
         }
         System::Windows => {
             "1. Copy this whole folder to the other computer.\n2. There, double-click start.cmd and \
@@ -422,7 +423,11 @@ pub fn take_in(root: &Path, m: &Made) -> Result<PathBuf, String> {
         std::fs::create_dir_all(&part).map_err(fail)?;
         for f in &files {
             let data = std::fs::read(from.join(f)).map_err(fail)?;
-            write_whole(&part.join(f), &data)?;
+            if f.ends_with(".key") || f == "mail.txt" {
+                net::files::write_private(&part.join(f), &data)?;
+            } else {
+                write_whole(&part.join(f), &data)?;
+            }
         }
         if dir.exists() {
             put_aside(&dir, &root.join("data").join("old"))?;

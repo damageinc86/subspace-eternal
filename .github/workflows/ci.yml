@@ -6,6 +6,90 @@ on:
   pull_request:
 
 jobs:
+  # The server programs, for Linux and Windows: Zone Host of either system
+  # brings both along. The Linux one is a single file that needs nothing.
+  server:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            exe: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: ".exe"
+    runs-on: ${{ matrix.os }}
+    env:
+      # (No runtime library of Microsoft's needed either.)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Static Linux tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release -p headless --target ${{ matrix.target }}
+      - name: Put it aside
+        shell: bash
+        run: mkdir files && cp "target/${{ matrix.target }}/release/subspace-eternal-server${{ matrix.exe }}" files/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ runner.os }}
+          path: files/*
+          retention-days: 5
+      - name: Runs on old and tiny Linux systems
+        if: runner.os == 'Linux'
+        run: |
+          file files/subspace-eternal-server
+          file files/subspace-eternal-server | grep -E "statically|static-pie"
+          for i in alpine:3.12 debian:9 ubuntu:16.04 rockylinux:8 busybox; do
+            echo "== $i"
+            docker run --rm -v "$PWD/files:/s:ro" "$i" /s/subspace-eternal-server --version
+          done
+      # A folder as Zone Host makes it: started with its own script, reached
+      # over the network, killed, and stopped again. (With a space in its path.)
+      - name: The folder on a real computer
+        shell: bash
+        run: |
+          repo=$PWD
+          if [ "${{ runner.os }}" = Windows ]; then here=$(pwd -W); else here=$PWD; fi
+          none() { if "$@"; then echo "Still there: $*"; exit 1; fi; }
+          export SSR_TRY="$here/a server"
+          export SSR_PROGRAM="$here/files/subspace-eternal-server${{ matrix.exe }}"
+          cargo test --release -p headless --target ${{ matrix.target }} real_1_make -- --ignored
+          try() { (cd "$repo" && cargo test --release -p headless --target ${{ matrix.target }} real_2_reach -- --ignored); }
+          cd "$(cat "$SSR_TRY/where.txt")"
+          if [ "${{ runner.os }}" = Linux ]; then
+            sh start.sh
+            try
+            systemctl list-units --no-pager 'subspace-eternal-*'
+            systemctl show "$(basename /etc/systemd/system/subspace-eternal-*.service)" -p User -p MainPID
+            sudo pkill -9 -x subspace-eterna
+            sleep 8
+            try
+            sh start.sh
+            try
+            sh stop.sh
+            cat status.txt
+            grep -q Stopped status.txt
+            none pgrep -x subspace-eterna
+            none ls /etc/systemd/system/subspace-eternal-*
+          else
+            export SSR_NO_PAUSE=1
+            cmd //c start.cmd
+            try
+            cmd //c start.cmd
+            try
+            powershell -Command "Get-ScheduledTask 'Subspace*' | Format-List TaskName,State; Get-NetFirewallRule -DisplayName 'Subspace*' | Format-List DisplayName,Enabled"
+            cmd //c stop.cmd
+            cat status.txt
+            grep -q Stopped status.txt
+            tasklist > tasks.txt
+            none grep -i subspace-eternal-server tasks.txt
+          fi
+
   # Checks on Windows and Linux (macOS paused with the Mac downloads,
   # owner 2026-12-01).
   test:
@@ -49,7 +133,7 @@ jobs:
       # What runs a zone must work on a server without a screen.
       - name: No screen in the zone's parts
         shell: bash
-        run: '! cargo tree -p zones -p directory -e normal | grep -i macroquad'
+        run: if cargo tree -p headless -e normal | grep -i macroquad; then exit 1; fi
       # Every push to main or the isolated freeze investigation also builds the downloadable zips (kept 30 days),
       # so Claude can hand them to the owner directly.
       - name: Build test zip
@@ -70,15 +154,47 @@ jobs:
           printf 'Place each graphics pack in its own folder. BMP and BM2 files replace matching game effects.\\n' > "$dir/graphicpacks/README.txt"
           mkdir -p "$dir/shipsets"
           printf 'Place each shipset in its own folder with ships.bmp or ships.bm2.\\n' > "$dir/shipsets/README.txt"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            7z a "$dir.zip" "$dir"
-          else
-            zip -r "$dir.zip" "$dir"
-          fi
-          echo "ZIP=$dir" >> "$GITHUB_ENV"
+          mkdir parts && mv "$dir" parts/
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer'
         with:
-          name: ${{ env.ZIP }}
-          path: ${{ env.ZIP }}.zip
+          name: part-${{ matrix.name }}
+          path: parts
+          retention-days: 1
+
+  # The downloads: with both server programs in them.
+  package:
+    needs: [server, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-*"
+          path: got
+      - name: Zip
+        run: |
+          ls got
+          if ! ls -d got/part-* >/dev/null 2>&1; then echo "No download of this branch."; exit 0; fi
+          mkdir zips
+          for p in got/part-*; do
+            dir=$(ls "$p")
+            mkdir -p "$p/$dir/server files"
+            cp got/server-*/* "$p/$dir/server files/"
+            case "$dir" in *linux*) chmod +x "$p/$dir"/subspace-eternal*;; esac
+            chmod +x "$p/$dir/server files"/*
+            (cd "$p" && zip -qr "../../zips/$dir.zip" "$dir")
+            unzip -l "zips/$dir.zip" | tail -25
+            case "$dir" in *windows*) echo "WIN=$dir" >> "$GITHUB_ENV";; *) echo "LIN=$dir" >> "$GITHUB_ENV";; esac
+          done
+      - uses: actions/upload-artifact@v4
+        if: env.WIN != ''
+        with:
+          name: ${{ env.WIN }}
+          path: zips/*windows*.zip
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: env.LIN != ''
+        with:
+          name: ${{ env.LIN }}
+          path: zips/*linux*.zip
           retention-days: 30

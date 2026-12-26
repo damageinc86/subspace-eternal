@@ -10,6 +10,7 @@ use net::directory::{State, MAX_ADDRESS, MAX_NAME, PORT};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
+use zones::away::{self, Away, Kind, Made, System};
 use zones::freeze_log::event;
 
 type Line = panel::Line<Hit>;
@@ -59,6 +60,9 @@ pub enum Hit {
     MailHelp,
     MailTest,
     NoMail,
+    /// A folder for a server; which kind of server.
+    ServerVersion,
+    For(System),
     /// Of a question.
     Yes,
     No,
@@ -76,6 +80,10 @@ pub enum Ask {
     Stop,
     Quit,
     NoPilots,
+    /// Which kind of server?
+    System,
+    /// It runs on a server: start it here?
+    TwoPlaces,
 }
 
 pub struct App {
@@ -96,6 +104,12 @@ pub struct App {
     /// A line under the page, and since when.
     note: Option<(String, Instant)>,
     done: bool,
+    /// It runs on a server.
+    away: Option<Away>,
+    /// Server folders are made in here.
+    servers: PathBuf,
+    program: fn(System) -> Result<PathBuf, String>,
+    show: fn(&std::path::Path),
 }
 
 fn many(n: usize, what: &str) -> String {
@@ -130,6 +144,18 @@ impl App {
             log: VecDeque::new(),
             note: None,
             done: false,
+            away: None,
+            servers: zones::bot_files::program_dir().join(away::SERVERS),
+            program: System::find_program,
+            show: away::show_folder,
+        }
+        .looked_up()
+    }
+
+    fn looked_up(self) -> App {
+        App {
+            away: Away::open(&self.dir()),
+            ..self
         }
     }
 
@@ -166,7 +192,7 @@ impl App {
             let note = matches!(a, Ask::Note { .. });
             let firewall = *a == Ask::Firewall;
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No)) => self.press(h),
+                Some(h @ (Hit::Yes | Hit::No | Hit::For(_))) => self.press(h),
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && firewall => self.press(Hit::Yes),
                 _ => {}
@@ -228,6 +254,50 @@ impl App {
                     .into(),
             });
         }
+    }
+
+    /// Make the folder for a server. The directory here ends for it.
+    fn make_server(&mut self, sys: System) {
+        self.put_down();
+        self.settings = Settings::open(&self.dir());
+        let (dir, s) = (self.dir(), &self.settings);
+        let made = (self.program)(sys).and_then(|program| {
+            directory::prepare(&dir, s)?;
+            let m = Made::new(Kind::Directory, "directory", &s.name, None)?;
+            let at = away::make(&self.servers, sys, &program, &m, &dir, s.port)?;
+            let away = Away {
+                system: sys.name().into(),
+                ..Away::default()
+            };
+            away.save(&dir)?;
+            Ok((at, away))
+        });
+        let text = match made {
+            Ok((at, away)) => {
+                self.away = Some(away);
+                (self.show)(&at);
+                format!(
+                    "It is here, and opens in a window now:\n\n{}\n\nCopy all of it to the server \
+                     and start it there: \"START HERE.txt\" in it says how, step by step. The \
+                     directory's address is the server's address then: tell the zone owners and \
+                     players.\n\nIt holds this directory's own key{}, so give it to nobody.",
+                    at.display(),
+                    if self.mail.is_set() {
+                        " and the password for sending emails"
+                    } else {
+                        ""
+                    }
+                )
+            }
+            Err(e) => {
+                event(format_args!("ERROR no server folder: {e}"));
+                e
+            }
+        };
+        self.ask = Some(Ask::Note {
+            title: "Create headless server version".into(),
+            text,
+        });
     }
 
     fn put_down(&mut self) {
@@ -362,6 +432,7 @@ impl App {
                 self.typing = Some((f, field));
             }
             Hit::Start if self.running.is_some() => {}
+            Hit::Start if self.away.is_some() => self.ask = Some(Ask::TwoPlaces),
             Hit::Start if self.firewall_told() => self.start(),
             Hit::Start => self.ask = Some(Ask::Firewall),
             Hit::Stop => self.ask = Some(Ask::Stop),
@@ -453,7 +524,20 @@ impl App {
                     )
                 }));
             }
+            Hit::ServerVersion => self.ask = Some(Ask::System),
+            Hit::For(sys) => {
+                self.ask = None;
+                self.make_server(sys);
+            }
             Hit::Yes => match self.ask.take() {
+                Some(Ask::System) => {}
+                Some(Ask::TwoPlaces) => match Away::clear(&self.dir()) {
+                    Ok(()) => {
+                        self.away = None;
+                        self.press(Hit::Start);
+                    }
+                    Err(e) => self.tell(e),
+                },
                 Some(Ask::NoPilots) => self.change(|s| s.pilots = Pilots::Off),
                 Some(Ask::Firewall) => {
                     let _ = zones::hosted::write_whole(&self.told_file(), here().as_bytes());
@@ -521,11 +605,27 @@ impl App {
                 .end(button("[Change]", Hit::Relay)),
         );
         out.push(Line::default());
+        let server = |label| Line::from(button(label, Hit::ServerVersion));
+        if let Some(a) = self.away.as_ref().filter(|_| !on) {
+            out.extend([
+                head(format!("This directory runs on a server ({})", a.system)),
+                Line::from(grey(
+                    "What you change here counts there once you make the folder again and copy it \
+                     over the old one. The pilots on the server stay.",
+                )),
+                server("[Create server version again...]"),
+                Line::default(),
+                Line::from(button("[Run it on this computer after all...]", Hit::Start)),
+            ]);
+            return out;
+        }
         if !on {
             out.push(Line::from(button("[Start the directory]", Hit::Start)));
+            out.push(server("[Create headless server version...]"));
             return out;
         }
         out.push(Line::from(button("[Shut down the directory]", Hit::Stop)));
+        out.push(server("[Create headless server version...]"));
         out.push(Line::default());
         let listed = self.shown.zones.iter().filter(|z| z.state.is_listed());
         let players: usize = listed.clone().map(|z| usize::from(z.card.players)).sum();
@@ -792,6 +892,35 @@ impl Pages for App {
                 ),
                 yes_no(),
             ),
+            Ask::System => (
+                "Create headless server version",
+                format!(
+                    "This makes a folder with everything a server needs to run this directory \
+                     without a window: your settings, its pilots, the account for emails, and a \
+                     page with plain steps.{}\n\nWhich system does the server have? Rented ones \
+                     mostly have Linux. For another PC of yours, take Windows.",
+                    if self.running.is_some() {
+                        " The directory on this computer is shut down for that: it runs in one place."
+                    } else {
+                        ""
+                    }
+                ),
+                vec![
+                    ("[Linux]".to_owned(), Hit::For(System::Linux)),
+                    ("[Windows]".to_owned(), Hit::For(System::Windows)),
+                    ("[Cancel]".to_owned(), Hit::No),
+                ],
+            ),
+            Ask::TwoPlaces => (
+                "Run it on this computer?",
+                "This directory lives on your server. Pilots made there aren't known here, and two \
+                 directories with the same pilots drift apart. To move it back, stop it on the \
+                 server first and copy the server's folder \"data/directory\" over this \
+                 computer's.\n\nRun it here anyway, with the pilots as they were when it went to \
+                 the server?"
+                    .into(),
+                yes_no(),
+            ),
             Ask::NoPilots => (
                 "Turn off the pilot database?",
                 "New pilots can't be made, and nobody can enter from another computer. Zones that \
@@ -875,6 +1004,35 @@ mod tests {
             enter: true,
             ..Default::default()
         });
+    }
+
+    #[test]
+    fn a_folder_for_a_server_is_made() {
+        let mut a = app("server");
+        a.servers = a.data.join("servers");
+        a.show = |_| {};
+        a.program = |_| Err("missing".into());
+        press(&mut a, Hit::ServerVersion);
+        press(&mut a, Hit::For(System::Linux));
+        assert_eq!(a.question().unwrap().text, "missing");
+        assert!(a.away.is_none());
+        press(&mut a, Hit::No);
+        a.program = |_| {
+            let p = std::env::temp_dir().join("sse-directory-program");
+            std::fs::write(&p, b"program").map_err(|e| e.to_string())?;
+            Ok(p)
+        };
+        press(&mut a, Hit::ServerVersion);
+        press(&mut a, Hit::For(System::Windows));
+        assert!(a.servers.join("my-directory-windows/start.cmd").is_file());
+        press(&mut a, Hit::No);
+        // It is remembered; here it only starts if he insists.
+        let mut a = App::new(a.data.clone());
+        assert!(all_text(&a).contains("runs on a server (Windows)"));
+        press(&mut a, Hit::Start);
+        assert!(a.question().unwrap().text.contains("lives on your server"));
+        press(&mut a, Hit::No);
+        assert!(a.running.is_none());
     }
 
     #[test]

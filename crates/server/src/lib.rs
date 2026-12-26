@@ -592,6 +592,7 @@ mod tests {
             description: String::new(),
             listed: Default::default(),
             roll: None,
+            grounds: None,
         };
         let beacon = Beacon::start_public(about, &id, vec![one(), one()], None, p).unwrap();
         Zone {

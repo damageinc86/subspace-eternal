@@ -2169,7 +2169,7 @@ mod tests {
         assert!(a.question().unwrap().1.contains("status.txt"));
         press(&mut a, Hit::No);
         let s = server();
-        let ready = |a: &App| a.there.as_ref().is_some_and(|t| t.ever) && a.connected();
+        let ready = |a: &App| a.connected() && a.there.is_some() && a.far_lines().is_none();
         let end = Instant::now() + Duration::from_secs(20);
         while !ready(&a) {
             assert!(Instant::now() < end);

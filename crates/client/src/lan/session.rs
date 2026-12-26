@@ -3454,6 +3454,7 @@ mod tests {
         let rule = zones::rights::Rule {
             who,
             sets: vec![sets[0].name.clone()],
+            pilots: Vec::new(),
             most,
         };
         l.host

@@ -410,3 +410,50 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+/// For the automatic checks, which start the folder with its own scripts
+/// (`.github/workflows/ci.yml`): make one in SSR_TRY with SSR_PROGRAM.
+#[test]
+#[ignore = "only with its scripts"]
+fn real_1_make() {
+    let at = PathBuf::from(std::env::var_os("SSR_TRY").unwrap());
+    let program = PathBuf::from(std::env::var_os("SSR_PROGRAM").unwrap());
+    let pc = Pc::new("headless-real", 49390);
+    let folder = pc.dir.file_name().unwrap().to_string_lossy();
+    let owner = Some(pc.key().id());
+    let m = Made::new(Kind::Zone, &folder, "Real Night", owner).unwrap();
+    let sys = if cfg!(windows) {
+        System::Windows
+    } else {
+        System::Linux
+    };
+    let made = away::make(&at, sys, &program, &m, &pc.dir, pc.port).unwrap();
+    // What the owner keeps at home, for the next test.
+    let keep = at.join("pc");
+    std::fs::create_dir_all(&keep).unwrap();
+    std::fs::copy(pc.data.join(hosted::CONTROL_KEY), keep.join("key")).unwrap();
+    std::fs::copy(pc.dir.join("server.cert"), keep.join("server.cert")).unwrap();
+    let made = made.to_string_lossy().replace('\\', "/");
+    std::fs::write(at.join("where.txt"), made).unwrap();
+}
+
+#[test]
+#[ignore = "only with its scripts"]
+fn real_2_reach() {
+    let keep = PathBuf::from(std::env::var_os("SSR_TRY").unwrap()).join("pc");
+    let who = away::identity(&keep).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let to = std::net::SocketAddr::from(([127, 0, 0, 1], 49390));
+        let mut r = Remote::connect(to, Some(who), Key::at(&keep.join("key")).unwrap()).unwrap();
+        while r.poll().is_ok() && Instant::now() < end {
+            if r.ready() {
+                assert_eq!(r.name, "Warzone Night");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(Instant::now() < end, "can't be reached");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

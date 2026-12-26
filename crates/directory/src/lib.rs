@@ -227,6 +227,16 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
     })
 }
 
+/// The folder of a directory that is to run somewhere else first.
+pub fn prepare(dir: &Path, settings: &Settings) -> Result<(), String> {
+    let _lock = lock(dir).map_err(ours)?;
+    Identity::load_or_make(dir)?;
+    if !dir.join("server.key").is_file() {
+        return Err("The directory's folder can't be written to.".into());
+    }
+    settings.write(dir)
+}
+
 pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let lock = lock(dir).map_err(ours)?;
     let id = Identity::load_or_make(dir)?;
