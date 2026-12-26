@@ -1,0 +1,71 @@
+//! A book in a file that only grows.
+
+use crate::book::{Book, Entry, MAX_ENTRY};
+use net::msg::{R, W};
+use net::player::Id;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+pub struct Shelf(File);
+
+/// The entries in these bytes, and how many bytes they take: what was cut
+/// off in the middle of writing is left out.
+fn read(b: &[u8]) -> (Vec<Entry>, Vec<usize>) {
+    let mut r = R(b);
+    let (mut all, mut ends) = (Vec::new(), Vec::new());
+    while let Some(one) = r.bytes(MAX_ENTRY) {
+        let mut o = R(&one);
+        let Some(e) = Entry::read(&mut o).filter(|_| o.0.is_empty()) else {
+            break;
+        };
+        all.push(e);
+        ends.push(b.len() - r.0.len());
+    }
+    (all, ends)
+}
+
+impl Shelf {
+    /// The book in `path`, or a new one; also its entries, and what was
+    /// wrong with the file.
+    pub fn open(path: &Path, id: Id) -> Result<(Shelf, Book, Vec<Entry>, Option<String>), String> {
+        let fail = |e: std::io::Error| format!("{} can't be opened ({e})", path.display());
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(fail)?;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(fail(e)),
+        };
+        let (mut all, ends) = read(&bytes);
+        let (book, good) = Book::load(id, &all);
+        all.truncate(good);
+        let end = good.checked_sub(1).map_or(0, |i| ends[i]);
+        let mut wrong = None;
+        if end < bytes.len() {
+            // Nothing is thrown away.
+            let aside = path.with_extension("damaged");
+            std::fs::write(&aside, &bytes).map_err(fail)?;
+            wrong = Some(format!(
+                "ERROR the book of pilots was damaged after entry {good}; the file as it was is \
+                 kept as {}",
+                aside.display()
+            ));
+        }
+        let mut open = OpenOptions::new();
+        let f = open.create(true).append(true).open(path).map_err(fail)?;
+        f.set_len(end as u64).map_err(fail)?;
+        Ok((Shelf(f), book, all, wrong))
+    }
+
+    /// It is on the disk when this returns.
+    pub fn add(&mut self, all: &[Entry]) -> Result<(), String> {
+        let w = W(Vec::new());
+        let w = all
+            .iter()
+            .fold(w, |w, e| w.bytes(&e.write(W(Vec::new())).0));
+        (self.0.write_all(&w.0).and_then(|()| self.0.sync_data()))
+            .map_err(|e| format!("The book of pilots can't be saved ({e})."))
+    }
+}

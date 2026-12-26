@@ -10,6 +10,7 @@ name = "subspace-eternal-directory-host"
 path = "src/main.rs"
 
 [dependencies]
+accounts = { path = "../accounts" }
 directory = { path = "../directory" }
 look = { path = "../look" }
 macroquad = { version = "0.4", default-features = false }

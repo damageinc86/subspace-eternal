@@ -10,6 +10,7 @@ pub mod clock;
 pub mod control;
 pub mod directory;
 pub mod discovery;
+pub mod files;
 pub mod link;
 pub mod memory;
 pub mod msg;

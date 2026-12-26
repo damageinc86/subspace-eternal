@@ -296,6 +296,8 @@ pub struct Book {
     names: HashMap<String, Id>,
     /// Every computer there ever was, and whose.
     devices: HashMap<Id, Id>,
+    /// It comes from our own file, which was checked before.
+    trusting: bool,
     /// Entries a pilot brought along before the database told of them.
     early: HashMap<u32, Hash>,
 }
@@ -310,7 +312,21 @@ impl Book {
             pilots: HashMap::new(),
             names: HashMap::new(),
             devices: HashMap::new(),
+            trusting: false,
             early: HashMap::new(),
+        }
+    }
+
+    /// The book from our own file: the entries' fingerprints hang together,
+    /// so the signature of the last one stands for all. How many are good.
+    pub fn load(id: Id, all: &[Entry]) -> (Book, usize) {
+        let mut b = Book::new(id);
+        b.trusting = true;
+        let good = all.iter().take_while(|e| b.add(e).is_ok()).count();
+        b.trusting = false;
+        match all[..good].last() {
+            Some(e) if !e.is_real(&id) => (Book::new(id), 0),
+            _ => (b, good),
         }
     }
 
@@ -353,7 +369,7 @@ impl Book {
     /// is then.
     fn judge(&self, s: &Signed, time: u64, hash: Hash) -> Result<Pilot, String> {
         let by = |keys: &[Id]| {
-            if s.by(&self.id, keys) {
+            if self.trusting || s.by(&self.id, keys) {
                 Ok(())
             } else {
                 Err(REFUSED.to_owned())
@@ -476,7 +492,7 @@ impl Book {
             Deed::Stop(ask) => {
                 let i = p.open.iter().position(|o| o.ask == *ask);
                 let i = i.ok_or("There is no such request any more.")?;
-                if !may_stop(&self.id, s, &p.state) {
+                if !self.trusting && !may_stop(&self.id, s, &p.state) {
                     return Err(REFUSED.into());
                 }
                 p.open.remove(i);
@@ -492,6 +508,11 @@ impl Book {
         }
         p.last = hash;
         Ok(p)
+    }
+
+    /// Whether this may be written now.
+    pub fn check(&self, s: &Signed, now: u64) -> Result<(), String> {
+        self.judge(s, now.max(self.time), [0; 32]).map(|_| ())
     }
 
     fn put(&mut self, p: Pilot) {
@@ -533,7 +554,7 @@ impl Book {
             }
             Some(_) => return Err("The database told two stories about one pilot.".into()),
             None => {
-                if !e.is_real(&self.id) {
+                if !self.trusting && !e.is_real(&self.id) {
                     return Err("That entry isn't signed by the database.".into());
                 }
                 let p = self.judge(&e.signed, e.time, hash)?;

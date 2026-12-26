@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 net = { path = "../net" }
+accounts = { path = "../accounts" }
 zones = { path = "../zones" }
 
 [dev-dependencies]

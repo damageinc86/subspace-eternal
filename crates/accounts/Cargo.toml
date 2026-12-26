@@ -7,3 +7,14 @@ repository.workspace = true
 
 [dependencies]
 net = { path = "../net" }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+bip39 = { version = "3", default-features = false, features = ["alloc"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
+opaque-ke = { version = "4", default-features = false, features = ["ristretto255", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+ring = "0.17"
+sha2 = "0.10"
+zeroize = "1"
+
+[dev-dependencies]
+net = { path = "../net" }
