@@ -102,6 +102,8 @@ pub enum ZoneRow {
 /// A zone on the internet as the Zones list shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OnlineEntry {
+    /// Which zone: the list sorts itself anew all the time.
+    pub id: [u8; 32],
     pub name: String,
     /// "45", in milliseconds; empty if it isn't known.
     pub ping: String,
@@ -510,6 +512,25 @@ impl BarState {
             }
             _ => {}
         }
+    }
+
+    /// The zones on the internet as they are now; the chosen line stays with
+    /// its zone.
+    pub fn set_online(&mut self, now: Vec<OnlineEntry>) {
+        let row = self.zone_rows().get(self.zone_line).copied();
+        let chosen = match row {
+            Some(ZoneRow::OnlineZone(i)) => Some(self.online[i].id),
+            _ => None,
+        };
+        self.online = now;
+        if let Some(id) = chosen {
+            let first = self.zone_rows().len() - self.online.len();
+            let at = self.online.iter().position(|z| z.id == id);
+            // (Gone: the line with the directories.)
+            self.zone_line = at.map_or(first - 1, |i| first + i);
+        }
+        self.zone_line = self.zone_line.min(self.zone_rows().len() - 1);
+        self.follow_zone_line();
     }
 
     /// The lines of the zone list as shown.
@@ -1884,11 +1905,18 @@ mod tests {
         assert_eq!(enter(&mut b, 4), Some(Action::OpenOnline));
         assert_eq!(enter(&mut b, 5), Some(Action::EnterOnline(0)));
         assert_eq!(enter(&mut b, 6), None, "another version");
-        // One goes while its line is chosen.
-        b.online.clear();
-        b.zone_line = 6;
-        assert_eq!(b.removable_zone(), None);
-        assert_eq!(enter(&mut b, 6), None);
+        // They change places while one is chosen; then it goes.
+        let named = |id| OnlineEntry {
+            id: [id; 32],
+            on: true,
+            ..Default::default()
+        };
+        b.set_online(vec![named(1), named(2)]);
+        b.zone_line = 5;
+        b.set_online(vec![named(3), named(2), named(1)]);
+        assert_eq!(b.zone_line, 7);
+        b.set_online(vec![named(3)]);
+        assert_eq!(b.zone_rows()[b.zone_line], ZoneRow::Online);
         assert!(!BarState::new(BarMode::Game)
             .zone_rows()
             .contains(&ZoneRow::Online));

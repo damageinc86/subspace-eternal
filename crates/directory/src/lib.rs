@@ -25,6 +25,8 @@ pub struct Settings {
     pub port: u16,
     /// Zones he doesn't show.
     pub hidden: Vec<Fingerprint>,
+    /// Others reach it through a relay.
+    pub relay: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             name: "My directory".into(),
             port: PORT,
             hidden: Vec::new(),
+            relay: false,
         }
     }
 }
@@ -59,6 +62,9 @@ impl Settings {
             plain(&self.name, MAX_NAME),
             self.port
         );
+        if self.relay {
+            out += "relay = yes\n";
+        }
         for h in &self.hidden {
             out += &format!("hidden = {}\n", hex(h));
         }
@@ -73,6 +79,7 @@ impl Settings {
             match k.trim() {
                 "name" if !v.is_empty() => s.name = plain(v, MAX_NAME),
                 "port" => s.port = v.parse().ok().filter(|p| *p >= 1024).unwrap_or(s.port),
+                "relay" => s.relay = v == "yes",
                 "hidden" => s.hidden.extend(unhex(v)),
                 _ => {}
             }
@@ -139,6 +146,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let port = server.port();
     let mut list = List::new(Box::new(server), id.fingerprint(), &settings.name);
     list.hidden.clone_from(&settings.hidden);
+    list.relay = settings.relay;
     let settings = Arc::new(Mutex::new(settings.clone()));
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
     let stop = Arc::<AtomicBool>::default();
@@ -155,6 +163,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         if list.hidden != s.hidden {
                             list.hidden.clone_from(&s.hidden);
                         }
+                        list.relay = s.relay;
                         if list.name != s.name {
                             list.name.clone_from(&s.name);
                         }

@@ -415,12 +415,18 @@ pub struct Server {
 impl Server {
     /// Listen on the first free port from `first` on.
     pub fn start(id: &Identity, first: u16) -> Result<Server, String> {
-        Server::start_for(id, first, MOST_CONNECTIONS)
+        Server::run(id, first, MOST_CONNECTIONS, true)
     }
 
     /// The same, for so many connections at most.
+    /// Whose address changes has to connect again: `Link::from` holds.
     pub fn start_for(id: &Identity, first: u16, most: usize) -> Result<Server, String> {
-        let config = server_config(id)?;
+        Server::run(id, first, most, false)
+    }
+
+    fn run(id: &Identity, first: u16, most: usize, moves: bool) -> Result<Server, String> {
+        let mut config = server_config(id)?;
+        config.migration(moves);
         let mut last = String::new();
         let mut found = None;
         for port in first..=first.saturating_add(PORTS - 1) {
@@ -545,6 +551,12 @@ async fn serve(
             Some(_) = carrying.join_next() => {}
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
+                // First he shows that he is where he says: a made-up
+                // address must not take anybody's place.
+                if !incoming.remote_address_validated() {
+                    let _ = incoming.retry();
+                    continue;
+                }
                 let Some(place) = Places::take(&places, incoming.remote_address().ip()) else {
                     incoming.refuse();
                     continue;
@@ -586,7 +598,7 @@ async fn serve(
 }
 
 /// Where to connect: an address, or a computer's name to look up.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     At(SocketAddr),
     Name(String, u16),
@@ -689,11 +701,17 @@ pub fn connect_to(
     let rt = runtime().map_err(|e| e.to_string())?;
     let (server, queued) = (l.server.clone(), (l.queued.clone(), l.end.clone()));
     let number = l.connection.clone();
+    let end = l.end.clone();
     std::thread::Builder::new()
         .name("lan-client".into())
         .spawn(move || {
             rt.block_on(async {
-                match open(to, config, reach).await {
+                // (Nobody waits for it any more: no need to go on trying.)
+                let opened = tokio::select! {
+                    o = open(to, config, reach) => o,
+                    () = end.now.notified() => return,
+                };
+                match opened {
                     Ok((endpoint, conn, tx, rx)) => {
                         if let Some(n) = number_of(&conn) {
                             let _ = number.set(n);
@@ -1006,6 +1024,18 @@ mod tests {
             assert!(e.contains("into a home"), "{e}");
         }
         assert!(s.accept().is_none());
+    }
+
+    /// Given up before it stood: nothing goes on in the background.
+    #[test]
+    fn a_dropped_try_ends_at_once() {
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let c = connect(at(silent.local_addr().unwrap().port()), None).unwrap();
+        let there = c.queued.clone();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        // (Its thread holds the other end of this.)
+        wait("the end", || (Arc::strong_count(&there) == 1).then_some(()));
     }
 
     #[test]

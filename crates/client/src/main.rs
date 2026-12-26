@@ -1387,7 +1387,8 @@ async fn main() {
                         h.lists = lan.lists(own_crates(&library));
                     }
                     if menu.open == Some(ui::Menu::Zones) {
-                        lan.list_online(&mut menu.state.online);
+                        let zones = lan.list_online();
+                        menu.state.set_online(zones);
                     }
                     match h.update(&input, &mut menu.state) {
                         Some(hangar::HangarEvent::EnterOnline(i)) => {

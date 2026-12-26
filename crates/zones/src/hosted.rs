@@ -169,7 +169,10 @@ impl Settings {
                     let d = d.filter(|d| !s.directories.contains(d));
                     s.directories.extend(d);
                 }
-                ("address", _) => s.address = players_address(v).unwrap_or_default(),
+                ("address", _) => {
+                    // (One that can't be read isn't "none": see `Listing`.)
+                    s.address = players_address(v).unwrap_or_else(|_| plain(v, 200));
+                }
                 ("owner", _) => s.owners.extend(id_of(v)),
                 _ => {}
             }

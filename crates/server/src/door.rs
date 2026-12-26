@@ -118,8 +118,8 @@ impl Door {
         if let Some(d) = &mut self.desk {
             self.log.extend(d.tick());
             if let Some(l) = &mut self.listing {
-                if let Some((seat, directories, address)) = d.wanted.take() {
-                    if let Err(why) = l.change(&directories, &address) {
+                for (seat, wish) in std::mem::take(&mut d.wanted) {
+                    if let Err(why) = l.wish(&wish) {
                         d.no(seat, why);
                     }
                 }

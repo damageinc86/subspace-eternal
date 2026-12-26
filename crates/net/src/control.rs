@@ -44,12 +44,17 @@ pub enum Order {
     /// To everybody in the zone.
     Say(String),
     ShutDown,
-    /// The directories the zone is listed in, as typed, and the address
-    /// players are to use (empty: where it is).
-    Listing {
-        directories: Vec<String>,
-        address: String,
-    },
+    Listing(Wish),
+}
+
+/// One change of how the zone is listed: two at once don't undo each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// A directory, as typed.
+    Add(String),
+    Remove(String),
+    /// The address players are to use (empty: where the zone is).
+    Address(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,12 +113,14 @@ impl Order {
             }
             Order::Say(t) => W::new(6).text(cut(t, MAX_TEXT)),
             Order::ShutDown => W::new(7),
-            Order::Listing {
-                directories,
-                address,
-            } => W::new(8)
-                .list(directories, |w, d| w.text(cut(d, MAX_ADDRESS)))
-                .text(cut(address, MAX_ADDRESS)),
+            Order::Listing(w) => {
+                let (kind, text) = match w {
+                    Wish::Add(d) => (0, d),
+                    Wish::Remove(d) => (1, d),
+                    Wish::Address(a) => (2, a),
+                };
+                W::new(8).u8(kind).text(cut(text, MAX_ADDRESS))
+            }
         }
         .0
     }
@@ -139,10 +146,16 @@ impl Order {
             },
             6 => Order::Say(r.text(MAX_TEXT)?),
             7 => Order::ShutDown,
-            8 => Order::Listing {
-                directories: r.list(|r| r.text(MAX_ADDRESS))?,
-                address: r.text(MAX_ADDRESS)?,
-            },
+            8 => {
+                let kind = r.u8()?;
+                let text = r.text(MAX_ADDRESS)?;
+                Order::Listing(match kind {
+                    0 => Wish::Add(text),
+                    1 => Wish::Remove(text),
+                    2 => Wish::Address(text),
+                    _ => return None,
+                })
+            }
             _ => return None,
         };
         r.0.is_empty().then_some(o)
@@ -156,7 +169,7 @@ impl Order {
             | Order::KeepBots { arena }
             | Order::StartingBots { arena }
             | Order::Owner { arena, .. } => Some(*arena),
-            Order::Say(_) | Order::ShutDown | Order::Listing { .. } => None,
+            Order::Say(_) | Order::ShutDown | Order::Listing(_) => None,
         }
     }
 }
@@ -417,10 +430,9 @@ mod tests {
             },
             Order::Say("Hello".into()),
             Order::ShutDown,
-            Order::Listing {
-                directories: vec!["dir.example.com".into(), "192.0.2.7:7700".into()],
-                address: "a.ply.gg:41000".into(),
-            },
+            Order::Listing(Wish::Add("dir.example.com".into())),
+            Order::Listing(Wish::Remove("192.0.2.7:7700".into())),
+            Order::Listing(Wish::Address("a.ply.gg:41000".into())),
         ]
     }
 

@@ -6,14 +6,15 @@ use net::cert::Fingerprint;
 use net::directory::{plain, Answer, Ask, Card, Listed, MAX_ADDRESS, MAX_NAME, PORT};
 use net::link::{Link, LinkEvent};
 use net::msg::{ToServer, PROTOCOL};
-use net::quic::{connect, Target};
+use net::quic::{connect, connect_to, is_outside, Reach, Target};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FILE: &str = "directories.txt";
 pub const MOST_DIRECTORIES: usize = 20;
 /// Zones shown at most, whatever a directory says.
-const MOST_ZONES: usize = 2000;
+const MOST_ZONES: usize = 1000;
 /// The list is asked for again.
 const EVERY: Duration = Duration::from_secs(10);
 /// A directory that doesn't answer is tried again.
@@ -61,15 +62,17 @@ impl Directory {
     }
 }
 
+/// One zone at one address: directories may name several for it.
+type Place = (Fingerprint, Target);
+
 struct Ping {
-    zone: Fingerprint,
     /// Milliseconds; none: it didn't answer.
     ms: Option<u32>,
     at: Instant,
 }
 
 struct Probe {
-    zone: Fingerprint,
+    place: Place,
     link: Box<dyn Link>,
     began: Instant,
     /// When it was asked.
@@ -83,6 +86,8 @@ pub struct Found {
     pub fingerprint: Fingerprint,
     pub card: Card,
     pub ping: Option<u32>,
+    /// Where going there may lead.
+    pub reach: Reach,
 }
 
 /// A directory for the window.
@@ -100,8 +105,14 @@ pub struct Shown {
 pub struct Online {
     file: PathBuf,
     all: Vec<Directory>,
-    pings: Vec<Ping>,
+    pings: HashMap<Place, Ping>,
     probes: Vec<Probe>,
+    /// The zones as last put together; none: something changed.
+    shown: Option<Vec<Found>>,
+    /// Names of directories to keep, and since when.
+    unsaved: Option<Instant>,
+    /// When we looked last which zones are due for a ping.
+    looked: Option<Instant>,
 }
 
 fn hex(f: &Fingerprint) -> String {
@@ -158,8 +169,11 @@ impl Online {
         Online {
             file,
             all: known.map(Directory::new).collect(),
-            pings: Vec::new(),
+            pings: HashMap::new(),
             probes: Vec::new(),
+            shown: None,
+            unsaved: None,
+            looked: None,
         }
     }
 
@@ -173,7 +187,8 @@ impl Online {
         zones::hosted::write_whole(&self.file, t.as_bytes())
     }
 
-    fn keep(&self) {
+    fn keep(&mut self) {
+        self.unsaved = None;
         if let Err(e) = self.save() {
             crate::freeze_log::event(format_args!("ERROR online: {e}"));
         }
@@ -199,16 +214,16 @@ impl Online {
         self.save()
     }
 
-    pub fn remove(&mut self, i: usize) {
-        if i < self.all.len() {
-            self.all.remove(i);
-            self.keep();
-        }
+    pub fn remove(&mut self, address: &str) {
+        self.all.retain(|d| d.known.address != address);
+        self.shown = None;
+        self.keep();
     }
 
     /// The one that answers now is the right one.
-    pub fn trust(&mut self, i: usize) {
-        let Some(d) = self.all.get_mut(i) else { return };
+    pub fn trust(&mut self, address: &str) {
+        let d = self.all.iter_mut().find(|d| d.known.address == address);
+        let Some(d) = d else { return };
         if let Some(f) = d.other.take() {
             d.known.fingerprint = Some(f);
             (d.wrong, d.asked, d.link) = (None, None, None);
@@ -224,45 +239,100 @@ impl Online {
             }
             (d.link, d.asked) = (None, None);
             d.coming.clear();
+            // (The one we know may be back next time.)
+            if d.other.take().is_some() {
+                d.wrong = None;
+            }
         }
         self.probes.clear();
+        if self.unsaved.is_some() {
+            self.keep();
+        }
     }
 
     /// Every frame while the window is open.
     pub fn tick(&mut self) {
         let now = Instant::now();
-        let mut changed = false;
         for d in &mut self.all {
-            changed |= d.tick(now);
+            let news = d.tick(now);
+            if news.zones {
+                self.shown = None;
+            }
+            if news.kept {
+                self.unsaved.get_or_insert(now);
+            }
         }
-        if changed {
+        // (A directory that changes its name all the time can't keep the
+        // disk busy.)
+        if self.unsaved.is_some_and(|t| now - t >= EVERY) {
             self.keep();
         }
         self.ping(now);
     }
 
     /// The zones of all directories, each once, most players first.
-    pub fn zones(&self) -> Vec<Found> {
-        let mut out: Vec<Found> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+    pub fn zones(&mut self) -> Vec<Found> {
+        if let Some(z) = &self.shown {
+            return z.clone();
+        }
+        let z = self.put_together();
+        self.shown = Some(z.clone());
+        z
+    }
+
+    /// Every zone at every address it is said to have.
+    fn places(&self) -> Vec<Found> {
+        let mut out = Vec::new();
         for d in &self.all {
             let Ok(at) = Target::read(&d.known.address, PORT) else {
                 continue;
             };
+            // A directory out there has no say about this home's network.
+            let reach = if super::is_home(&at) {
+                Reach::Anywhere
+            } else {
+                Reach::Outside
+            };
             for z in &d.zones {
-                if !seen.insert(z.fingerprint) {
-                    continue;
-                }
                 let Some(target) = target(z, &at) else {
                     continue;
                 };
-                let ping = self.pings.iter().find(|p| p.zone == z.fingerprint);
+                let inside = matches!(&target, Target::At(a) if !is_outside(a.ip()));
+                if reach == Reach::Outside && inside && !z.address.is_empty() {
+                    continue;
+                }
+                let place = (z.fingerprint, target);
+                let ping = self.pings.get(&place).and_then(|p| p.ms);
                 out.push(Found {
-                    target,
+                    target: place.1,
                     fingerprint: z.fingerprint,
                     card: z.card.clone(),
-                    ping: ping.and_then(|p| p.ms),
+                    ping,
+                    // (Its own address the player typed himself.)
+                    reach: if z.address.is_empty() {
+                        Reach::Anywhere
+                    } else {
+                        reach
+                    },
                 });
+            }
+        }
+        out.truncate(4 * MOST_ZONES);
+        out
+    }
+
+    fn put_together(&self) -> Vec<Found> {
+        // Of several places of a zone, the first that answers.
+        let mut at: HashMap<Fingerprint, usize> = HashMap::new();
+        let mut out: Vec<Found> = Vec::new();
+        for z in self.places() {
+            match at.get(&z.fingerprint) {
+                Some(i) if out[*i].ping.is_none() && z.ping.is_some() => out[*i] = z,
+                Some(_) => {}
+                None => {
+                    at.insert(z.fingerprint, out.len());
+                    out.push(z);
+                }
             }
         }
         out.sort_by_key(|z| {
@@ -295,6 +365,7 @@ impl Online {
     /// How far away the zones are: a few at a time.
     fn ping(&mut self, now: Instant) {
         let mut probes = std::mem::take(&mut self.probes);
+        let mut news = false;
         probes.retain_mut(|p| {
             if p.asked.is_none() && p.link.connection().is_some() {
                 let m = ToServer::Look {
@@ -311,42 +382,64 @@ impl Online {
                 (None, _) => None,
             };
             p.link.close("");
-            self.pings.retain(|x| x.zone != p.zone);
-            self.pings.push(Ping {
-                zone: p.zone,
-                ms,
-                at: now,
-            });
+            self.pings.insert(p.place.clone(), Ping { ms, at: now });
+            news = true;
             false
         });
         self.probes = probes;
+        if news {
+            self.shown = None;
+        }
         if self.probes.len() >= PINGS_AT_ONCE {
             return;
         }
-        let due = |z: &Found| {
+        // Looked for now and then only: it can be a long list.
+        if !news
+            && self
+                .looked
+                .is_some_and(|t| now - t < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.looked = Some(now);
+        self.pings.retain(|_, p| now - p.at < 5 * PING_EVERY);
+        let places = self.places();
+        let due = places.into_iter().filter(|z| {
+            let place = (z.fingerprint, z.target.clone());
             z.card.protocol == PROTOCOL
-                && !self.probes.iter().any(|p| p.zone == z.fingerprint)
-                && !(self.pings.iter()).any(|p| p.zone == z.fingerprint && now - p.at < PING_EVERY)
-        };
-        let next: Vec<Found> = (self.zones().into_iter().filter(due))
-            .take(PINGS_AT_ONCE - self.probes.len())
-            .collect();
+                && !self.probes.iter().any(|p| p.place == place)
+                && (self.pings.get(&place)).is_none_or(|p| now - p.at >= PING_EVERY)
+        });
+        let next: Vec<Found> = due.take(PINGS_AT_ONCE - self.probes.len()).collect();
         for z in next {
-            if let Ok(l) = connect(z.target, Some(z.fingerprint)) {
-                self.probes.push(Probe {
-                    zone: z.fingerprint,
+            let place = (z.fingerprint, z.target.clone());
+            match connect_to(z.target, Some(z.fingerprint), z.reach) {
+                Ok(l) => self.probes.push(Probe {
+                    place,
                     link: Box::new(l),
                     began: now,
                     asked: None,
-                });
+                }),
+                Err(_) => {
+                    self.pings.insert(place, Ping { ms: None, at: now });
+                }
             }
         }
     }
 }
 
+/// What came of a look at a directory.
+#[derive(Default)]
+struct News {
+    /// Its zones changed.
+    zones: bool,
+    /// Something that is kept did.
+    kept: bool,
+}
+
 impl Directory {
-    /// Whether something changed that is kept.
-    fn tick(&mut self, now: Instant) -> bool {
+    fn tick(&mut self, now: Instant) -> News {
+        let mut news = News::default();
         let since = self.asked.map(|t| now - t);
         let Some(l) = &mut self.link else {
             if self.other.is_none() && since.is_none_or(|s| s >= AGAIN) {
@@ -361,7 +454,7 @@ impl Directory {
                     Err(e) => self.wrong = Some(e),
                 }
             }
-            return false;
+            return news;
         };
         for _ in 0..20 {
             let m = match l.poll() {
@@ -376,7 +469,8 @@ impl Directory {
                     self.link = None;
                     // (What it said last is old: those zones may be gone.)
                     self.zones.clear();
-                    return false;
+                    news.zones = true;
+                    return news;
                 }
             };
             // Who is it? The first one there is remembered.
@@ -385,9 +479,10 @@ impl Directory {
                 l.close("");
                 self.link = None;
                 self.zones.clear();
+                news.zones = true;
                 self.other = who;
                 self.wrong = Some("another directory answers there than before".into());
-                return false;
+                return news;
             }
             let Some(Answer::Zones {
                 directory,
@@ -405,19 +500,21 @@ impl Directory {
                 self.coming.extend(zones);
             }
             if last {
-                self.zones = std::mem::take(&mut self.coming);
+                let zones = std::mem::take(&mut self.coming);
+                news.zones |= zones != self.zones;
+                self.zones = zones;
                 (self.answered, self.wrong) = (true, None);
             }
             if self.known.fingerprint != who || self.known.name != directory {
                 (self.known.fingerprint, self.known.name) = (who, directory);
-                return true;
+                news.kept = true;
             }
         }
         if since.is_none_or(|s| s >= EVERY) {
             l.send(true, Ask::List.encode());
             self.asked = Some(now);
         }
-        false
+        news
     }
 }
 
@@ -452,7 +549,7 @@ mod tests {
         assert!(o.add("192.0.2.1:7700").unwrap_err().contains("already"));
         assert!(o.add("1.2").is_err());
         assert_eq!(Online::new(&d).directories()[0].address, "192.0.2.1:7700");
-        o.remove(0);
+        o.remove("192.0.2.1:7700");
         assert!(Online::new(&d).all.is_empty());
     }
 
@@ -478,6 +575,59 @@ mod tests {
             ..z
         };
         assert_eq!(target(&z, &at("192.0.2.1")), None);
+    }
+
+    /// What one directory says wrongly doesn't hide what another says
+    /// rightly, and none leads into the player's home.
+    #[test]
+    fn a_bad_directory_does_little_harm() {
+        let mut o = Online::new(&folder("online-bad"));
+        o.add("192.0.2.1").unwrap();
+        o.add("192.0.2.2").unwrap();
+        let z = |f: u8, address: &str| Listed {
+            address: address.into(),
+            port: 7650,
+            fingerprint: [f; 32],
+            card: Card {
+                protocol: PROTOCOL,
+                ..Default::default()
+            },
+        };
+        o.all[0].zones = vec![
+            z(1, "no good"),
+            z(2, "198.51.100.66:7650"),
+            z(3, "192.168.1.1:7650"),
+            z(4, "router.lan:7650"),
+        ];
+        o.all[1].zones = vec![z(1, "203.0.113.1:7650"), z(2, "203.0.113.2:7650")];
+        let at = |o: &mut Online, f: u8| {
+            let all = o.zones().into_iter();
+            let mut all = all.filter(|z| z.fingerprint == [f; 32]);
+            all.next().map(|z| (z.target.text(), z.reach))
+        };
+        let out = |t: &str| Some((t.to_owned(), Reach::Outside));
+        assert_eq!(at(&mut o, 1), out("203.0.113.1:7650"));
+        assert_eq!(at(&mut o, 2), out("198.51.100.66:7650"));
+        assert_eq!(at(&mut o, 3), None);
+        assert_eq!(
+            at(&mut o, 4),
+            out("router.lan:7650"),
+            "looked up, then refused"
+        );
+        // The one that answers is taken.
+        let real = Target::read("203.0.113.2:7650", 1).unwrap();
+        let ping = Ping {
+            ms: Some(20),
+            at: Instant::now(),
+        };
+        o.pings.insert(([2; 32], real), ping);
+        o.shown = None;
+        assert_eq!(at(&mut o, 2), out("203.0.113.2:7650"));
+        // At home it may.
+        let mut o = Online::new(&folder("online-home"));
+        o.add("192.168.1.5").unwrap();
+        o.all[0].zones = vec![z(3, "192.168.1.30:7650")];
+        assert_eq!(at(&mut o, 3).unwrap().1, Reach::Anywhere);
     }
 
     /// A real directory with a zone in it; then another directory in its
@@ -508,7 +658,7 @@ mod tests {
         o.add("localhost:49250").unwrap();
         let began = Instant::now();
         let mut doors: Vec<Box<dyn Link>> = Vec::new();
-        let mut run = |o: &mut Online, done: &dyn Fn(&Online) -> bool| loop {
+        let mut run = |o: &mut Online, done: &dyn Fn(&mut Online) -> bool| loop {
             if done(o) {
                 break;
             }
@@ -545,7 +695,7 @@ mod tests {
         let mut o = Online::new(&d.join("game"));
         run(&mut o, &|o| o.directories()[0].changed);
         assert!(o.zones().is_empty());
-        o.trust(0);
+        o.trust("localhost:49250");
         run(&mut o, &|o| o.directories()[0].state == Ok(true));
         let o = Online::new(&d.join("game"));
         assert_eq!(o.all[0].known.fingerprint, Some(_dir.fingerprint));

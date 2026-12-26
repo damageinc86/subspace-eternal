@@ -23,14 +23,14 @@ pub use zones::lan::{files, host, orders, wire, zone, BUILT_IN};
 
 use crate::freeze_log::event;
 use crate::hangar::panels::{Lists, Row};
-use dialog::{Answer, Dialog, Then};
+use dialog::{Answer, Dialog, Then, Way};
 use download::Download;
 use net::cert::{short, Identity};
 use net::discovery::{Finder, Notice, Responder};
 use net::link::{Link, LinkEvent};
 use net::msg::{FileInfo, ToClient, ToServer, Who, PROTOCOL};
 use net::player::Key;
-use net::quic::Target;
+use net::quic::{Reach, Target};
 use place::From;
 use profile::Profile;
 use server::{About, Beacon, Book};
@@ -70,12 +70,10 @@ struct Deployed {
 /// What a line of the Local VS. or the Online Zones window does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
-    /// One more directory; that one goes; that one may be another now.
+    /// One more directory; what its buttons do with that one.
     AddDirectory,
-    RemoveDirectory(usize),
-    TrustDirectory(usize),
-    /// `bool`: our own beacon.
-    Join(Target, net::cert::Fingerprint, bool),
+    Directory(usize),
+    Join(Target, net::cert::Fingerprint, Way),
     Address,
     Name,
     Nothing,
@@ -367,7 +365,8 @@ impl Lan {
         let to = read_address(&var("SSR_LAN_JOIN")?).ok()?;
         // With SSR_LAN_DEPLOY it is our own beacon: we are its host.
         let own = !self.beacons.is_empty();
-        self.go(Then::Join(to, None, own, ship))
+        let way = if own { Way::Own } else { Way::Typed };
+        self.go(Then::Join(to, None, way, ship))
     }
 
     /// This computer's clock, in hundredths of a second.
@@ -499,8 +498,11 @@ impl Lan {
             if n.protocol == PROTOCOL {
                 text += &format!("  {} ms", f.ping);
                 local.push(Row::on(text));
-                self.picks
-                    .push(Pick::Join(f.address.into(), n.fingerprint, own));
+                self.picks.push(Pick::Join(
+                    f.address.into(),
+                    n.fingerprint,
+                    if own { Way::Own } else { Way::Lan },
+                ));
             } else {
                 local.push(Row::off(format!(
                     "{text}  Different version: {}",
@@ -627,7 +629,11 @@ impl Lan {
             let text = format!("{:<32} {count:>7} {ping:>7}  {about}", c.name);
             if c.protocol == PROTOCOL {
                 rows.push(Row::on(text.trim_end().into()));
-                picks.push(Pick::Join(z.target.clone(), z.fingerprint, false));
+                picks.push(Pick::Join(
+                    z.target.clone(),
+                    z.fingerprint,
+                    Way::Online(z.reach),
+                ));
             } else {
                 rows.push(Row::off(text));
                 picks.push(Pick::Nothing);
@@ -656,14 +662,12 @@ impl Lan {
                 format!("{} ({})", d.name, d.address)
             };
             let mut row = Row::on(format!("Directory {name}: {state}"));
-            let (button, pick) = if d.changed {
-                ("[Use the new one]", Pick::TrustDirectory(i))
-            } else {
-                ("[Remove]", Pick::RemoveDirectory(i))
-            };
-            row.buttons = vec![button];
+            row.buttons = vec!["[Remove]"];
+            if d.changed {
+                row.buttons.push("[Use the new one]");
+            }
             rows.push(row);
-            picks.push(pick);
+            picks.push(Pick::Directory(i));
         }
         rows.push(Row::on("Add a directory...".into()));
         picks.push(Pick::AddDirectory);
@@ -673,22 +677,23 @@ impl Lan {
     }
 
     /// The same zones for the menu bar's Zones list.
-    pub fn list_online(&mut self, out: &mut Vec<crate::ui::OnlineEntry>) {
+    pub fn list_online(&mut self) -> Vec<crate::ui::OnlineEntry> {
         self.in_menu = self.directories.zones();
-        *out = (self.in_menu.iter())
+        (self.in_menu.iter())
             .map(|z| crate::ui::OnlineEntry {
+                id: z.fingerprint,
                 name: z.card.name.clone(),
                 ping: z.ping.map_or(String::new(), |p| p.to_string()),
                 players: z.card.players.to_string(),
                 on: z.card.protocol == PROTOCOL,
             })
-            .collect();
+            .collect()
     }
 
     /// Zone `i` of that list was chosen, flying `ship`.
     pub fn enter_online(&mut self, i: usize, ship: ShipKind) -> Option<Next> {
         let z = self.in_menu.get(i)?;
-        let to = Pick::Join(z.target.clone(), z.fingerprint, false);
+        let to = Pick::Join(z.target.clone(), z.fingerprint, Way::Online(z.reach));
         self.choose(to, ship)
     }
 
@@ -703,7 +708,17 @@ impl Lan {
 
     /// A line of Online Zones was chosen, flying `ship`.
     pub fn choose_online(&mut self, line: usize, ship: ShipKind) -> Option<Next> {
-        let p = self.online_picks.get(line)?.clone();
+        // (Second buttons count on after the lines.)
+        let n = self.online_picks.len().max(1);
+        let p = self.online_picks.get(line % n)?.clone();
+        if let Pick::Directory(i) = p {
+            let d = self.directories.directories().into_iter().nth(i)?;
+            self.dialog = Some(Dialog::AboutDirectory {
+                address: d.address,
+                trust: line >= n,
+            });
+            return None;
+        }
         self.choose(p, ship)
     }
 
@@ -1038,14 +1053,8 @@ impl Lan {
                 self.dialog = Some(Dialog::directory());
                 None
             }
-            Pick::RemoveDirectory(i) => {
-                self.directories.remove(i);
-                None
-            }
-            Pick::TrustDirectory(i) => {
-                self.directories.trust(i);
-                None
-            }
+            // (Its buttons: [`Lan::choose_online`].)
+            Pick::Directory(_) => None,
             Pick::Name => {
                 self.dialog = Some(Dialog::name(&self.profile.name, Then::Nothing));
                 None
@@ -1054,8 +1063,8 @@ impl Lan {
                 self.dialog = Some(Dialog::address());
                 None
             }
-            Pick::Join(to, print, own) => {
-                self.ask_name_then(Then::Join(to, Some(print), own, ship))
+            Pick::Join(to, print, way) => {
+                self.ask_name_then(Then::Join(to, Some(print), way, ship))
             }
         }
     }
@@ -1092,7 +1101,7 @@ impl Lan {
                     }
                 }
             }
-            Then::Join(to, print, own, ship) => match self.join(to, print, own, ship) {
+            Then::Join(to, print, way, ship) => match self.join(to, print, way, ship) {
                 Ok(()) => Some(Next::Fly),
                 Err(e) => {
                     self.dialog = Some(Dialog::note("Local VS.", &e));
@@ -1124,12 +1133,20 @@ impl Lan {
                 self.go(then)
             }
             (Dialog::Address { text }, Answer::Yes) => match read_address(&text) {
-                Ok(to) => self.ask_name_then(Then::Join(to, None, false, ship)),
+                Ok(to) => self.ask_name_then(Then::Join(to, None, Way::Typed, ship)),
                 Err(e) => {
                     self.dialog = Some(Dialog::note("Local VS.", &e));
                     None
                 }
             },
+            (Dialog::AboutDirectory { address, trust }, Answer::Yes) => {
+                if trust {
+                    self.directories.trust(&address);
+                } else {
+                    self.directories.remove(&address);
+                }
+                None
+            }
             (Dialog::Directory { text }, Answer::Yes) => {
                 match self.directories.add(&text) {
                     Ok(()) => event("online: a directory was added"),
@@ -1301,7 +1318,7 @@ impl Lan {
         &mut self,
         to: Target,
         print: Option<net::cert::Fingerprint>,
-        own: bool,
+        way: Way,
         ship: ShipKind,
     ) -> Result<(), String> {
         self.leave();
@@ -1313,9 +1330,14 @@ impl Lan {
             Target::At(a) => a.port(),
             Target::Name(_, p) => *p,
         };
-        // (One that showed itself on this network has a fingerprint.)
-        let home = own || print.is_some() || is_home(&to);
-        let mut link: Box<dyn Link> = Box::new(net::quic::connect(to, print)?);
+        // (What a directory names is never home, whatever it says of itself.)
+        let (own, home, reach) = match way {
+            Way::Own => (true, true, Reach::Anywhere),
+            Way::Lan => (false, true, Reach::Anywhere),
+            Way::Typed => (false, is_home(&to), Reach::Anywhere),
+            Way::Online(reach) => (false, false, reach),
+        };
+        let mut link: Box<dyn Link> = Box::new(net::quic::connect_to(to, print, reach)?);
         // We have our own beacon's zone.
         let mine = self.beacons.iter().find(|d| d.beacon.port() == port);
         self.zone = mine.filter(|_| own).map(|d| d.zone.clone());
@@ -1816,7 +1838,7 @@ mod tests {
             let i = l
                 .picks
                 .iter()
-                .position(|p| matches!(p, Pick::Join(_, _, true)));
+                .position(|p| matches!(p, Pick::Join(_, _, Way::Own)));
             if let Some(i) = i {
                 assert!(lists.local[i].text.contains("Dave (you)"));
                 break i;
@@ -1961,7 +1983,7 @@ mod tests {
         assert_eq!(host.choose_deploy(0), Some(Next::Beacons));
         let to: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, host.beacons[0].beacon.port()).into();
         let ship = ShipKind::Warbird;
-        host.join(to.into(), None, false, ship).unwrap();
+        host.join(to.into(), None, Way::Typed, ship).unwrap();
         let end = Instant::now() + std::time::Duration::from_secs(60);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
         let let_in = |l: &mut Lan| loop {
@@ -1978,7 +2000,7 @@ mod tests {
         for i in 0..100 {
             let mut b = lan(&format!("guest{i}"));
             b.profile.name = "Guest".into();
-            b.join(to.into(), None, false, ship).unwrap();
+            b.join(to.into(), None, Way::Typed, ship).unwrap();
             let r = loop {
                 assert!(Instant::now() < end);
                 // The host flies on meanwhile.
@@ -2053,7 +2075,7 @@ mod tests {
         // The host's own player needs no download and says so with his
         // secret.
         let to = Target::At(([127, 0, 0, 1], port).into());
-        assert_eq!(h.go(Then::Join(to, None, true, ship)), Some(Next::Fly));
+        assert_eq!(h.go(Then::Join(to, None, Way::Own, ship)), Some(Next::Fly));
         let w = wait(|| h.poll_joining().map(Result::unwrap));
         assert!(w.host && w.name == "Dave" && !h.take_new_files());
         let mut his = h.enter(w, ship).unwrap();
@@ -2087,7 +2109,10 @@ mod tests {
         // Coming back: nothing to download.
         g.leave();
         let to = Target::At(([127, 0, 0, 1], port).into());
-        assert_eq!(g.go(Then::Join(to, None, false, ship)), Some(Next::Fly));
+        assert_eq!(
+            g.go(Then::Join(to, None, Way::Typed, ship)),
+            Some(Next::Fly)
+        );
         wait(|| g.poll_joining().map(Result::unwrap));
         assert_eq!(g.take_said(), [""; 0]);
         for l in [h, g] {
@@ -2199,7 +2224,8 @@ mod tests {
         let join = |h: &Lan, l: &mut Lan, own: bool| {
             let port = h.beacons[0].beacon.port();
             let to = Target::At(([127, 0, 0, 1], port).into());
-            l.join(to, None, own, ship).unwrap();
+            l.join(to, None, if own { Way::Own } else { Way::Typed }, ship)
+                .unwrap();
         };
         let enter = |l: &mut Lan| {
             let w = wait(|| l.poll_joining().map(Result::unwrap));
@@ -2224,7 +2250,7 @@ mod tests {
         let mut h = start(&base);
         let port = h.beacons[0].beacon.port();
         let to = Target::At(([127, 0, 0, 1], port).into());
-        h.join(to, None, true, ship).unwrap();
+        h.join(to, None, Way::Own, ship).unwrap();
         let mut his = enter(&mut h);
         let mut g = ann();
         join(&h, &mut g, false);
@@ -2298,7 +2324,7 @@ mod tests {
                     .into(),
             );
             if own {
-                l.join(to, None, true, ship).unwrap();
+                l.join(to, None, Way::Own, ship).unwrap();
             } else {
                 join(&h, &mut other, false);
             }
@@ -2444,6 +2470,38 @@ mod tests {
         assert_eq!(key_shown(&mut l, true, false), lan_key, "home again");
     }
 
+    /// However a zone from a directory is chosen, it doesn't pass for a
+    /// home's beacon.
+    #[test]
+    fn listed_zones_are_never_home() {
+        let mut l = lan("listed");
+        l.profile.name = "Dave".into();
+        let ship = ShipKind::Warbird;
+        let to = Target::read("127.0.0.1:47990", 1).unwrap();
+        let zone = online::Found {
+            target: to.clone(),
+            fingerprint: [7; 32],
+            card: Default::default(),
+            ping: None,
+            reach: Reach::Anywhere,
+        };
+        let home = |l: &mut Lan| l.joining.take().unwrap().home;
+        l.in_menu = vec![zone.clone()];
+        assert_eq!(l.enter_online(0, ship), Some(Next::Fly));
+        assert!(!home(&mut l));
+        l.online_picks = vec![Pick::Join(to.clone(), [7; 32], Way::Online(zone.reach))];
+        assert_eq!(l.choose_online(0, ship), Some(Next::Fly));
+        assert!(!home(&mut l));
+        // As it was for the others.
+        for (way, is) in [(Way::Lan, true), (Way::Own, true), (Way::Typed, true)] {
+            l.join(to.clone(), Some([7; 32]), way, ship).unwrap();
+            assert_eq!(home(&mut l), is, "{way:?}");
+        }
+        let far = Target::read("192.0.2.1", 1).unwrap();
+        l.join(far, None, Way::Typed, ship).unwrap();
+        assert!(!home(&mut l));
+    }
+
     /// A zone on the internet, over the real network code: it asks before
     /// anything is downloaded, and nothing of it gets among the LAN records.
     #[test]
@@ -2486,7 +2544,7 @@ mod tests {
         g.profile.name = "Ann".into();
         let ship = ShipKind::Warbird;
         let asked = |g: &mut Lan| {
-            g.join(to.into(), None, false, ship).unwrap();
+            g.join(to.into(), None, Way::Typed, ship).unwrap();
             wait(|| {
                 assert!(g.poll_joining().is_none());
                 g.dialog.clone()
@@ -2525,7 +2583,7 @@ mod tests {
         );
         assert!(there.iter().all(|p| p.starts_with("online/")), "{there:?}");
         // The second time there is nothing to ask.
-        g.join(to.into(), None, false, ship).unwrap();
+        g.join(to.into(), None, Way::Typed, ship).unwrap();
         assert!(wait(|| g.poll_joining()).is_ok());
         assert_eq!(g.dialog, None);
     }

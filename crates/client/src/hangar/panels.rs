@@ -436,7 +436,9 @@ impl Panel {
                 yes: false,
             }),
             Some(&crate::lan::dialog::PUT_BACK_BUTTON) => PanelResult::PutBack(line),
-            Some(_) if kind == ListKind::Online => PanelResult::Pick(kind, line),
+            Some(_) if kind == ListKind::Online => {
+                PanelResult::Pick(kind, line + button * lists.rows(kind).len())
+            }
             Some(_) => PanelResult::Show(Panel::Shutdown {
                 beacon: line,
                 yes: false,

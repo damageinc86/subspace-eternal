@@ -6,6 +6,7 @@ use net::directory::{
 };
 use net::link::{Acceptor, Link, LinkEvent};
 use net::quic::{connect_to, is_outside, one_home, Reach, Target};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
 /// Zones in all, and from one address.
@@ -25,6 +26,11 @@ const RETRY: u64 = 20_000;
 const LONGEST: u64 = 600_000;
 /// Whether it can still be reached.
 const RECHECK: u64 = 600_000;
+/// In one minute from one home: looks for its zones, and lines in the log.
+const MOST_LOOKS: u32 = 30;
+const MOST_LINES: u32 = 20;
+/// So many bytes wait for somebody who doesn't take them: he goes.
+const STUCK: usize = 1 << 20;
 /// Messages from one of them in ten seconds.
 const MOST_MESSAGES: u32 = 40;
 
@@ -68,6 +74,16 @@ struct Visitor {
     kind: Kind,
     /// When he got the list last.
     listed: Option<u64>,
+    /// Another connection took his place.
+    over: bool,
+}
+
+/// What came from one home within a minute.
+#[derive(Clone, Copy, Default)]
+struct Home {
+    since: u64,
+    looks: u32,
+    lines: u32,
 }
 
 /// A zone as the directory's owner sees it.
@@ -90,6 +106,9 @@ pub struct List {
     pub hidden: Vec<Fingerprint>,
     visitors: Vec<Visitor>,
     connect: Connect,
+    /// Everybody comes to us by way of a relay: nobody's address is known.
+    pub relay: bool,
+    homes: HashMap<IpAddr, Home>,
     pub log: Vec<String>,
 }
 
@@ -130,7 +149,29 @@ impl List {
             hidden: Vec::new(),
             visitors: Vec::new(),
             connect: Box::new(|to, f, reach| Ok(Box::new(connect_to(to, Some(f), reach)?))),
+            relay: false,
+            homes: HashMap::new(),
             log: Vec::new(),
+        }
+    }
+
+    fn home(&mut self, a: IpAddr, now: u64) -> &mut Home {
+        let h = self.homes.entry(one_home(a)).or_default();
+        if now.saturating_sub(h.since) >= 60_000 {
+            *h = Home {
+                since: now,
+                ..Default::default()
+            };
+        }
+        h
+    }
+
+    /// (Nobody can fill the log.)
+    fn note(&mut self, from: IpAddr, now: u64, line: String) {
+        let h = self.home(from, now);
+        h.lines += 1;
+        if h.lines <= MOST_LINES {
+            self.log.push(line);
         }
     }
 
@@ -172,6 +213,7 @@ impl List {
                 count: (now, 0),
                 kind: Kind::New,
                 listed: None,
+                over: false,
             });
         }
         for i in (0..self.visitors.len()).rev() {
@@ -179,7 +221,7 @@ impl List {
                 let mut v = self.visitors.swap_remove(i);
                 v.link.close(&why);
                 if let Kind::Zone(z) = v.kind {
-                    self.log.push(format!(
+                    let line = format!(
                         "zone \"{}\" is gone{}",
                         z.card.name,
                         if why.is_empty() {
@@ -187,12 +229,17 @@ impl List {
                         } else {
                             format!(": {why}")
                         }
-                    ));
+                    );
+                    self.note(v.from.ip(), now, line);
                 }
             }
         }
         for i in 0..self.visitors.len() {
             self.look_for(i, now);
+        }
+        if self.homes.len() > 5000 {
+            self.homes
+                .retain(|_, h| now.saturating_sub(h.since) < 60_000);
         }
     }
 
@@ -200,6 +247,9 @@ impl List {
     fn hear(&mut self, i: usize, now: u64) -> Result<(), String> {
         loop {
             let v = &mut self.visitors[i];
+            if v.over || v.link.queued() > STUCK {
+                return Err(String::new());
+            }
             let patience = match v.kind {
                 Kind::New => PATIENCE,
                 Kind::Game => LOOKING,
@@ -262,10 +312,18 @@ impl List {
         mut card: Card,
         now: u64,
     ) -> Result<(), String> {
+        if self.relay && address.is_empty() {
+            return Err(
+                "This directory is behind a relay, so it can't see where your zone is. \
+                        Set \"Address players use\" on the Zone page."
+                    .into(),
+            );
+        }
         let from = self.visitors[i].from;
+        let shared = self.relay && from.ip().to_canonical().is_loopback();
         let home = one_home(from.ip());
-        let same = self.zones().filter(|z| one_home(z.from.ip()) == home);
-        if same.count() >= FROM_ONE || self.zones().count() >= MOST_ZONES {
+        let same = (self.zones().filter(|z| one_home(z.from.ip()) == home)).count();
+        if !shared && same >= FROM_ONE || self.zones().count() >= MOST_ZONES {
             return Err("This directory is full.".into());
         }
         let address = match address {
@@ -282,10 +340,10 @@ impl List {
         let v = &mut self.visitors[i];
         v.link.send(true, Answer::Token(token).encode());
         v.link.send(true, Answer::State(State::Checking).encode());
-        self.log.push(format!(
+        let line = format!(
             "zone \"{}\" wants to be listed ({} players, version {})",
             card.name, card.players, card.version
-        ));
+        );
         v.kind = Kind::Zone(Box::new(Zone {
             from,
             port,
@@ -300,6 +358,7 @@ impl List {
             wait: RETRY,
             missed: false,
         }));
+        self.note(from.ip(), now, line);
         Ok(())
     }
 
@@ -307,11 +366,24 @@ impl List {
     fn look_for(&mut self, i: usize, now: u64) {
         let busy = self.zones().filter(|z| z.check.is_some()).count();
         let ours = self.fingerprint;
+        let from = self.visitors[i].from.ip();
+        let shared = self.relay && from.to_canonical().is_loopback();
+        let starts =
+            matches!(&self.visitors[i].kind, Kind::Zone(z) if z.check.is_none() && now >= z.due);
+        let tired = starts && busy < CHECKS && {
+            let h = self.home(from, now);
+            h.looks += 1;
+            !shared && h.looks > MOST_LOOKS
+        };
         let Kind::Zone(z) = &mut self.visitors[i].kind else {
             return;
         };
         let Some(c) = &mut z.check else {
             if now < z.due || busy >= CHECKS {
+                return;
+            }
+            if tired {
+                z.due = now + 10_000;
                 return;
             }
             // A stranger's word must not lead us into our own home.
@@ -349,12 +421,17 @@ impl List {
         let Kind::Zone(z) = &self.visitors[i].kind else {
             return;
         };
-        // The same zone is here already, over another connection.
-        let print = z.fingerprint;
-        let twice = (self.visitors.iter().enumerate()).any(|(j, v)| {
-            matches!(&v.kind, Kind::Zone(o)
-                if j != i && o.fingerprint == print && o.state.is_listed())
-        });
+        // The same zone is here already, over another connection. If at the
+        // same address it came back after a crash, and the old one is over.
+        let (print, target) = (z.fingerprint, z.target());
+        let mut twice = false;
+        for (j, v) in self.visitors.iter_mut().enumerate() {
+            let Kind::Zone(o) = &v.kind else { continue };
+            if j != i && !v.over && o.fingerprint == print && o.state.is_listed() && said.is_ok() {
+                v.over = o.target() == target;
+                twice |= !v.over;
+            }
+        }
         let v = &mut self.visitors[i];
         let Kind::Zone(z) = &mut v.kind else { return };
         let was = z.state.clone();
@@ -380,6 +457,12 @@ impl List {
                     &why
                 }
             )),
+            Err(why) if why.starts_with("Too many") => State::No(
+                "Your zone is full, so the directory couldn't look at it. It tries again.".into(),
+            ),
+            Err(why) if why.starts_with("The network can't") => State::No(
+                "The directory couldn't look for your zone just now. It tries again.".into(),
+            ),
             Err(why) if why.starts_with("Something else") || why.starts_with("Another server") => {
                 State::No(
                     "Another zone answers at your address and port. Is that port open to another \
@@ -402,13 +485,15 @@ impl List {
                 State::No(why) => format!("not listed: {why}"),
                 _ => "listed".into(),
             };
-            self.log.push(format!("zone \"{}\" is {how}", z.card.name));
+            let (line, from) = (format!("zone \"{}\" is {how}", z.card.name), v.from.ip());
+            self.note(from, now, line);
         }
     }
 
     fn show(&mut self, i: usize) {
         let asker = self.visitors[i].from.ip();
         let mut all: Vec<Listed> = (self.zones())
+            .filter(|z| !self.relay || z.address.is_some())
             .filter(|z| z.state.is_listed() && !self.hidden.contains(&z.fingerprint))
             .map(|z| {
                 let (address, port) = z.for_asker(asker);
@@ -748,6 +833,60 @@ mod tests {
             .filter_map(end)
             .filter(|w| w.contains("full"));
         assert_eq!(full.count(), 30 - FROM_ONE);
+    }
+
+    /// Back after a crash, before the old connection is given up.
+    #[test]
+    fn a_zone_that_comes_back_takes_its_own_place() {
+        let mut t = Test::new();
+        let mut a = t.zone("Night", "203.0.113.1:5", "203.0.113.1:7650", "", 1);
+        assert_eq!(last(&mut a), State::Listed);
+        // (The same address: the first entry answers for both.)
+        let mut b = t.come("203.0.113.1:6", &announce("Night", "", 1));
+        let Some(Answer::Token(token)) = next(&mut b) else {
+            panic!()
+        };
+        t.there.lock().unwrap()[0].2.push((token, OURS));
+        t.run(500);
+        assert_eq!(last(&mut b), State::Listed);
+        assert!(end(&mut a).is_some());
+        assert_eq!(t.seen(OUT).len(), 1);
+    }
+
+    /// Behind a relay everybody seems to come from this very computer.
+    #[test]
+    fn behind_a_relay_no_address_is_guessed_or_told() {
+        let mut t = Test::new();
+        let _lan = t.zone("Lan", "192.168.1.30:5", "192.168.1.30:7650", "", 1);
+        assert_eq!(t.seen("127.0.0.1:9").len(), 1);
+        t.list.relay = true;
+        assert!(t.seen("127.0.0.1:9").is_empty());
+        let mut z = t.come("127.0.0.1:7", &announce("Night", "", 2));
+        assert!(end(&mut z).unwrap().contains("behind a relay"));
+        for i in 0..25u8 {
+            let at = format!("z{i}.ply.gg:41000");
+            let mut z = t.zone("Night", "127.0.0.1:7", &at, &at, 10 + i);
+            assert_eq!(last(&mut z), State::Listed, "{i}");
+            std::mem::forget(z);
+        }
+        assert_eq!(t.seen("127.0.0.1:9").len(), 25);
+    }
+
+    /// Coming and going all the time: few looks at others, and few lines.
+    #[test]
+    fn one_home_cant_wear_it_out() {
+        let mut t = Test::new();
+        for i in 0..150 {
+            let at = format!("198.51.100.{}:7650", i);
+            let mut z = t.come("203.0.113.1:5", &announce("Pest", &at, 1));
+            t.run(200);
+            z.close("");
+        }
+        assert!(t.now < 60_000, "{}", t.now);
+        assert!(t.tried.lock().unwrap().len() <= MOST_LOOKS as usize);
+        assert!(t.list.log.len() <= MOST_LINES as usize);
+        let mut z = t.zone("Good", "203.0.113.2:5", "203.0.113.2:7650", "", 2);
+        assert_eq!(last(&mut z), State::Listed);
     }
 
     #[test]

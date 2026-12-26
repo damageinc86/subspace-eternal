@@ -261,7 +261,8 @@ that it still happens before fixing it.
 - **L28. Troublemakers in a public zone** (2026-12-25), before zones are open to strangers
   (step 6): leaving and coming back gets round the three seconds between two changes of the
   bots, and floods the chat; one player going in and out all the time makes others wait at the
-  door ("Too many are coming in at once"). Count both by connection.- **L30. Zones of 500 to 1,000 players** (owner, 2026-12-25: usual in the early days). Now 128 in a
+  door ("Too many are coming in at once"). Count both by connection.
+- **L30. Zones of 500 to 1,000 players** (owner, 2026-12-25: usual in the early days). Now 128 in a
   whole zone (`room::MOST_PLAYERS`, `quic::MOST_CONNECTIONS`, Zone Host's field), my limit from LAN
   play. To do as a job of its own: count the limit per arena, not per zone; send the positions of
   far ships less often, as ASSS does (look up its rule first and raise it with the owner in the

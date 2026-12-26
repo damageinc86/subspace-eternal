@@ -1,7 +1,7 @@
 //! The zone's side of its owner's controls ([`net::control`]): one [`Desk`]
 //! for the zone, at the door, and a [`Wire`] from it to each arena.
 
-use net::control::{log_messages, ArenaNow, Order, Told};
+use net::control::{log_messages, ArenaNow, Order, Told, Wish};
 use net::directory::State;
 use net::link::{Link, LinkEvent};
 use net::player::{proven_owner, Id, Proof};
@@ -124,9 +124,8 @@ pub struct Desk {
     latest: VecDeque<String>,
     /// How it stands with the directories, by a number for each change.
     listing: (u32, Vec<(String, State)>),
-    /// What an owner wants of that, not taken yet: who, where, and the
-    /// address players use.
-    pub wanted: Option<(u32, Vec<String>, String)>,
+    /// What owners want of that, not taken yet, and who.
+    pub wanted: Vec<(u32, Wish)>,
     /// Set to end the zone.
     stop: Arc<AtomicBool>,
 }
@@ -148,7 +147,7 @@ impl Desk {
             count: 0,
             latest: VecDeque::new(),
             listing: (0, Vec::new()),
-            wanted: None,
+            wanted: Vec::new(),
             stop,
         }
     }
@@ -250,17 +249,12 @@ impl Desk {
                         )
                     }
                     // (An address may be somebody's home.)
-                    Order::Listing { directories, .. } => {
-                        format!("order: {} directories", directories.len())
-                    }
+                    Order::Listing(Wish::Address(_)) => "order: another address for players".into(),
+                    Order::Listing(_) => "order: other directories".into(),
                     o => format!("order: {o:?}"),
                 });
-                if let Order::Listing {
-                    directories,
-                    address,
-                } = o
-                {
-                    *wanted = Some((s.number, directories, address));
+                if let Order::Listing(w) = o {
+                    wanted.push((s.number, w));
                     continue;
                 }
                 match o.arena() {

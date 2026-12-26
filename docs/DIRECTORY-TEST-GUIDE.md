@@ -63,14 +63,15 @@ address; he types it at **Add a directory...**, without a port.
 ## Part C: with playit.gg (your address stays hidden from players)
 
 1. Make a tunnel for the **zone**: Custom UDP, local address `127.0.0.1`, local port `7650`.
-2. In Zone Host, behind "Address players use", click **[Change]** and type the address playit
-   gives you, with its number after the colon. Press Enter.
+2. Before you add a directory on the internet: in Zone Host, behind "Address players use", click
+   **[Change]** and type the address playit gives you, with its number after the colon. Press
+   Enter. (A directory you add before that lists your home's address until then.)
 3. The directory tests it, and lists only that address. If playit isn't running it says "not
    listed" and why; your real address is never listed instead.
 
 A second tunnel for the directory (local port `7700`) hides that address as well. Then friends type
-the directory's playit address with its number. In that case every zone in this directory needs an
-"Address players use", also your own.
+the directory's playit address with its number. In Directory Host set "Behind a relay" to yes. Then
+every zone in this directory needs an "Address players use", also your own.
 
 ## What to tell me
 

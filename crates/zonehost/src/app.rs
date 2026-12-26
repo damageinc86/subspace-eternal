@@ -9,7 +9,7 @@
 use bots::lineup::{BringIn, Lineup, Teams};
 use look::panel::{self, button, grey, head, text, Pages, Question};
 use look::text::TextColour;
-use net::control::{Order, Remote};
+use net::control::{Order, Remote, Wish};
 use net::directory::State;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -489,13 +489,10 @@ impl App {
             return;
         }
         if matches!(field, Field::Directory | Field::Address) {
-            let (mut all, address) = self.listing();
             if field == Field::Address {
-                return self.list_in(all, t);
-            }
-            if !t.is_empty() {
-                all.push(t);
-                self.list_in(all, address);
+                self.wish(Wish::Address(t));
+            } else if !t.is_empty() {
+                self.wish(Wish::Add(t));
             }
             return;
         }
@@ -544,38 +541,39 @@ impl App {
         (s.directories, s.address)
     }
 
-    /// Other ones, at once and from now on.
-    fn list_in(&mut self, directories: Vec<String>, address: String) {
+    /// One change of that, at once and from now on.
+    fn wish(&mut self, w: Wish) {
         use server::listing::{directory_address, players_address, MOST_DIRECTORIES};
-        let mut all: Vec<String> = Vec::new();
-        for d in &directories {
-            match directory_address(d) {
-                Ok(d) if !all.contains(&d) => all.push(d),
-                Ok(_) => {}
-                Err(e) => return self.tell(e),
-            }
-        }
-        let address = match players_address(&address) {
-            Ok(a) => a,
+        let checked = match &w {
+            Wish::Add(d) => directory_address(d).map(Wish::Add),
+            Wish::Address(a) => players_address(a).map(Wish::Address),
+            Wish::Remove(_) => Ok(w),
+        };
+        let w = match checked {
+            Ok(w) => w,
             Err(e) => return self.tell(e),
         };
-        if all.len() > MOST_DIRECTORIES {
+        let full = self.listing().0.len() >= MOST_DIRECTORIES;
+        if full && matches!(w, Wish::Add(_)) {
             return self.tell(format!(
                 "A zone is in {MOST_DIRECTORIES} directories at most."
             ));
         }
         if self.zone.is_some() {
             if let Some(r) = self.controls() {
-                r.order(&Order::Listing {
-                    directories: all,
-                    address,
-                });
+                r.order(&Order::Listing(w));
             }
             return;
         }
         self.refresh();
         if let Some(l) = &mut self.loaded {
-            (l.settings.directories, l.settings.address) = (all, address);
+            let s = &mut l.settings;
+            match w {
+                Wish::Add(d) if s.directories.contains(&d) => {}
+                Wish::Add(d) => s.directories.push(d),
+                Wish::Remove(d) => s.directories.retain(|x| *x != d),
+                Wish::Address(a) => s.address = a,
+            }
         }
         self.save();
     }
@@ -810,10 +808,8 @@ impl App {
                 ));
             }
             Hit::RemoveDirectory(i) => {
-                let (mut all, address) = self.listing();
-                if i < all.len() {
-                    all.remove(i);
-                    self.list_in(all, address);
+                if let Some(d) = self.listing().0.get(i).cloned() {
+                    self.wish(Wish::Remove(d));
                 }
             }
             Hit::Owner(arena, player, is) => {
@@ -1176,7 +1172,7 @@ impl App {
             line.and(button("[Add a directory...]", Hit::Type(Field::Directory)))
         });
         let shown = if address.is_empty() {
-            "(where this zone is)".to_owned()
+            "(where this zone is: at home, your internet address)".to_owned()
         } else {
             address
         };
@@ -1743,6 +1739,20 @@ mod tests {
         // Where nothing passes it on: not listed, and it is said why.
         write(&mut a, Field::Address, "localhost:49050");
         until(&mut a, |a| a.listing().1 == "localhost:49050");
+        write(&mut a, Field::Directory, &at);
+        until(&mut a, |a| all_text(a).contains("not listed"));
+        // Typed, and at once something else pressed: neither is lost.
+        a.press(Hit::Type(Field::Address));
+        a.update(Input {
+            back: 200,
+            letters: "localhost:49051".chars().collect(),
+            press: Some(Hit::RemoveDirectory(0)),
+            ..Default::default()
+        });
+        until(&mut a, |a| {
+            a.listing() == (vec![], "localhost:49051".into())
+        });
+        write(&mut a, Field::Address, "localhost:49050");
         write(&mut a, Field::Directory, &at);
         until(&mut a, |a| all_text(a).contains("not listed"));
         assert!(all_text(&a).contains("address players use"));

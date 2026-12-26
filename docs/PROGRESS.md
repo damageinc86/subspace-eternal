@@ -2037,4 +2037,12 @@ guide: `docs/DIRECTORY-TEST-GUIDE.md`.
 
 He asked why 128 players at most: L30, a job of its own.
 
+A second reviewer found one critical fault: a zone from a directory passed for a home's beacon,
+because it had a fingerprint as LAN beacons do, and would have got the LAN key and skipped the
+download question. Now it is written down how a zone was found (`dialog::Way`). Also fixed: a
+home whose internet address changes dropped off the list; an "Address players use" could get
+lost or turn into "none"; a directory behind a relay told home addresses ("Behind a relay" in
+Directory Host); one stranger could wear a directory out; removing a directory didn't ask; and ten
+small ones.
+
 Next: the owner's test, then step 2b, pilot accounts.

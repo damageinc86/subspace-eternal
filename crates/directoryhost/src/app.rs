@@ -39,6 +39,7 @@ pub enum Hit {
     Start,
     Stop,
     Router,
+    Relay,
     /// Not on the list, or on it again.
     Hide(Fingerprint, bool),
     /// Of a question.
@@ -295,6 +296,19 @@ impl App {
                     ),
                 });
             }
+            Hit::Relay => {
+                self.change(|s| s.relay = !s.relay);
+                if self.settings.relay {
+                    self.ask = Some(Ask::Note {
+                        title: "Behind a relay".into(),
+                        text: "A relay (such as playit.gg) hides your address, but it also hides \
+                               from your directory where everybody comes from. So every zone here \
+                               must have an \"Address players use\" (in Zone Host), also your own. \
+                               Zones without one aren't listed."
+                            .into(),
+                    });
+                }
+            }
             Hit::Hide(z, hide) => self.change(|s| {
                 s.hidden.retain(|h| *h != z);
                 if hide {
@@ -355,6 +369,15 @@ impl App {
         } else {
             port.end(button("[Change]", Hit::Type(Field::Port)))
         });
+        let relay = if s.relay { "yes" } else { "no" };
+        out.push(
+            Line::from(grey(format!("{:<18}", "Behind a relay:")))
+                .and(text(relay))
+                .and(grey(
+                    "  (yes, if others reach it through playit.gg or the like)",
+                ))
+                .end(button("[Change]", Hit::Relay)),
+        );
         out.push(Line::default());
         if !on {
             out.push(Line::from(button("[Start the directory]", Hit::Start)));
@@ -571,6 +594,12 @@ mod tests {
         write(&mut a, Field::Port, "80");
         assert!(a.note().unwrap().contains("1024"));
         write(&mut a, Field::Port, "49150");
+        press(&mut a, Hit::Relay);
+        assert!(a.question().unwrap().text.contains("must have"));
+        press(&mut a, Hit::No);
+        assert!(App::new(a.data.clone()).settings.relay);
+        press(&mut a, Hit::Relay);
+        assert!(a.ask.is_none() && !a.settings.relay);
         press(&mut a, Hit::Start);
         if a.ask == Some(Ask::Firewall) {
             press(&mut a, Hit::Yes);

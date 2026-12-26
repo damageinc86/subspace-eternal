@@ -20,8 +20,21 @@ pub const RESET_QUESTION: &str = "Do you really want to reset all scores of this
 pub enum Then {
     Nothing,
     Deploy(String),
-    /// Address, fingerprint, whether it is our own beacon, the ship flown.
-    Join(net::quic::Target, Option<Fingerprint>, bool, ShipKind),
+    /// Address, fingerprint, how we found it, the ship flown.
+    Join(net::quic::Target, Option<Fingerprint>, Way, ShipKind),
+}
+
+/// How we came to a zone. Only one at home may learn our LAN key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Our own beacon.
+    Own,
+    /// It showed itself on this home's network.
+    Lan,
+    /// Its address was typed.
+    Typed,
+    /// A directory named it.
+    Online(net::quic::Reach),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +49,11 @@ pub enum Dialog {
     /// One more directory of online zones.
     Directory {
         text: String,
+    },
+    /// Take that directory off the list, or accept who answers there now?
+    AboutDirectory {
+        address: String,
+        trust: bool,
     },
     Note {
         title: String,
@@ -122,6 +140,8 @@ impl Dialog {
             Dialog::Name { .. } => "Your player name",
             Dialog::Address { .. } => "Enter an address",
             Dialog::Directory { .. } => "Add a directory",
+            Dialog::AboutDirectory { trust: false, .. } => "Remove this directory?",
+            Dialog::AboutDirectory { trust: true, .. } => "Use the new directory?",
             Dialog::Note { title, .. } => title,
             Dialog::Firewall { .. } => "Windows may ask you something now",
             Dialog::Quit { .. } => "Quit game?",
@@ -140,6 +160,14 @@ impl Dialog {
                                        under Deployment, \"Currently deployed LAN beacons\", the \
                                        owner of a public zone in Zone Host."
                 .to_owned(),
+            Dialog::AboutDirectory {
+                address,
+                trust: false,
+            } => format!("{address} goes off your list, and the zones it lists with it."),
+            Dialog::AboutDirectory { address, .. } => format!(
+                "Another directory answers at {address} than the one you know. That is normal if \
+                 its owner set it up anew. If you don't know why, ask him first. Use the new one?"
+            ),
             Dialog::Directory { .. } => {
                 "A directory lists zones on the internet. Type its address \
                                          or name, as the one who runs it gave it to you."
@@ -188,9 +216,10 @@ impl Dialog {
             Dialog::Note { .. } => &[(Answer::Yes, "[OK]")],
             Dialog::Download { .. } => &[(Answer::Yes, "[Download]"), (Answer::No, "[Cancel]")],
             Dialog::Exported { .. } => &[(Answer::No, "[OK]"), (Answer::Yes, "[Open folder]")],
-            Dialog::OverwriteBeacon | Dialog::Quit { .. } | Dialog::PutBack { .. } => {
-                &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")]
-            }
+            Dialog::OverwriteBeacon
+            | Dialog::Quit { .. }
+            | Dialog::PutBack { .. }
+            | Dialog::AboutDirectory { .. } => &[(Answer::Yes, "[Yes]"), (Answer::No, "[No]")],
             _ => &[(Answer::Yes, "[OK]"), (Answer::No, "[Cancel]")],
         }
     }
@@ -210,7 +239,10 @@ impl Dialog {
         match self {
             _ if esc => Some(Answer::No),
             // Enter must not quit a game others are in by accident.
-            Dialog::Quit { .. } | Dialog::PutBack { .. } | Dialog::OverwriteBeacon => None,
+            Dialog::Quit { .. }
+            | Dialog::PutBack { .. }
+            | Dialog::OverwriteBeacon
+            | Dialog::AboutDirectory { .. } => None,
             Dialog::Exported { .. } if enter => Some(Answer::No),
             _ if enter => Some(Answer::Yes),
             _ => None,

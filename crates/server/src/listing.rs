@@ -1,6 +1,7 @@
 //! A public zone in the directories its owner named: it connects to each,
 //! says who it is, and stays connected as long as it runs.
 
+use net::control::Wish;
 use net::directory::{held, plain, Answer, Ask, Card, State, Token, MAX_ADDRESS, PORT};
 use net::link::{Link, LinkEvent};
 use net::quic::{connect, Target};
@@ -75,10 +76,16 @@ pub struct Listing {
 
 /// As it is kept: `Err` if it can't be an address.
 pub fn directory_address(t: &str) -> Result<String, String> {
-    if t.trim().len() > MAX_ADDRESS {
+    whole(t, PORT)
+}
+
+/// With its port, as it is told to others.
+fn whole(t: &str, port: u16) -> Result<String, String> {
+    let t = Target::read(t, port)?.text();
+    if t.len() > MAX_ADDRESS {
         return Err("That address is too long.".into());
     }
-    Target::read(t, PORT).map(|t| t.text())
+    Ok(t)
 }
 
 /// The address players are to use; empty is good too.
@@ -86,10 +93,7 @@ pub fn players_address(t: &str) -> Result<String, String> {
     if t.trim().is_empty() {
         return Ok(String::new());
     }
-    if t.trim().len() > MAX_ADDRESS {
-        return Err("That address is too long.".into());
-    }
-    Target::read(t, crate::FIRST_PORT).map(|t| t.text())
+    whole(t, crate::FIRST_PORT)
 }
 
 impl Listing {
@@ -104,13 +108,12 @@ impl Listing {
             fingerprint,
             card,
             players,
-            address: String::new(),
+            address: l.address,
             changed: l.changed,
             all: Vec::new(),
             log: Vec::new(),
         };
         // (What an older program kept and this one can't read is left out.)
-        new.address = players_address(&l.address).unwrap_or_default();
         let good = l
             .directories
             .iter()
@@ -119,10 +122,26 @@ impl Listing {
         new
     }
 
+    /// One change, on top of how it is now.
+    pub fn wish(&mut self, w: &Wish) -> Result<(), String> {
+        let mut all: Vec<String> = self.all.iter().map(|a| a.name.clone()).collect();
+        let mut address = self.address.clone();
+        match w {
+            Wish::Add(d) => all.push(d.clone()),
+            Wish::Remove(d) => all.retain(|x| x != d),
+            Wish::Address(a) => address.clone_from(a),
+        }
+        self.change(&all, &address)
+    }
+
     /// Other directories, or another address for players: from now on, and
     /// kept.
-    pub fn change(&mut self, directories: &[String], address: &str) -> Result<(), String> {
-        let address = players_address(address)?;
+    fn change(&mut self, directories: &[String], address: &str) -> Result<(), String> {
+        // (One that is kept and can't be read stays until it is set anew.)
+        let address = match players_address(address) {
+            Err(_) if address == self.address => self.address.clone(),
+            a => a?,
+        };
         let mut all: Vec<String> = Vec::new();
         for d in directories {
             let d = directory_address(d)?;
@@ -195,6 +214,13 @@ impl Listing {
     }
 
     fn one(&mut self, i: usize, now: u32) {
+        if players_address(&self.address).is_err() {
+            // Without it the real address would be listed.
+            self.all[i].state = State::No(
+                "\"Address players use\" can't be read. Set it again, or make it empty.".into(),
+            );
+            return;
+        }
         let a = &mut self.all[i];
         let due = |t: Option<u32>| t.is_none_or(|t| now.wrapping_sub(t) as i32 >= 0);
         if a.link.is_none() {
@@ -259,6 +285,26 @@ impl Listing {
 mod tests {
     use super::*;
 
+    /// A kept address that can't be read must not mean "none": then the
+    /// real one would be listed.
+    #[test]
+    fn an_unreadable_address_isnt_no_address() {
+        let listed = Listed {
+            directories: vec!["127.0.0.1:1025".into()],
+            address: "a ply gg".into(),
+            ..Default::default()
+        };
+        let mut l = Listing::new((7650, [1; 32]), Card::default(), Box::new(|| 0), listed);
+        for now in 0..1000 {
+            l.tick(now);
+        }
+        assert!(l.all[0].link.is_none());
+        assert!(matches!(&l.states()[0].1, State::No(w) if w.contains("Set it again")));
+        l.wish(&Wish::Address(String::new())).unwrap();
+        l.tick(1001);
+        assert!(l.all[0].link.is_some());
+    }
+
     #[test]
     fn what_is_typed_is_checked_and_kept() {
         let kept = std::sync::Arc::<std::sync::Mutex<Vec<(Vec<String>, String)>>>::default();
@@ -292,6 +338,18 @@ mod tests {
         let many: Vec<String> = (0..9).map(|i| format!("d{i}.example.com")).collect();
         assert!(l.change(&many, "").is_err());
         assert_eq!(l.states().len(), 1, "as it was");
+        // Two wishes at once, one after the other.
+        l.wish(&Wish::Address("b.ply.gg:1024".into())).unwrap();
+        l.wish(&Wish::Add("192.0.2.9".into())).unwrap();
+        l.wish(&Wish::Remove("dir.example.com:7700".into()))
+            .unwrap();
+        assert_eq!(
+            kept.lock().unwrap().last().unwrap(),
+            &(d(&["192.0.2.9:7700"]), "b.ply.gg:1024".into())
+        );
+        // With its port it would be too long to be read again.
+        let long = "x".repeat(MAX_ADDRESS - 3);
+        assert!(l.wish(&Wish::Address(long)).is_err());
         assert_eq!(l.answer(&[0; 32]), [0; 32]);
     }
 }
