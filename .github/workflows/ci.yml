@@ -171,8 +171,13 @@ jobs:
   # The Mac download (owner, 2026-12-25): one file for both kinds of Macs.
   mac:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer'
-    # (macos-latest, with Apple's processors, had no machine free twice.)
-    runs-on: macos-15-intel
+    # (Often no Mac is free: several kinds are asked for, and any one of them
+    # builds the whole download.)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     env:
       ART_TOKEN: ${{ secrets.ART_TOKEN }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -208,7 +213,7 @@ jobs:
           echo 'Place each shipset in its own folder with ships.bmp or ships.bm2.' > "$dir/shipsets/README.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: part-macos
+          name: mac-part-${{ matrix.os }}
           path: parts
           retention-days: 1
       # Each program really opens a window and draws. These machines have no
@@ -257,6 +262,8 @@ jobs:
           ls got
           if ! ls -d got/part-* >/dev/null 2>&1; then echo "No download of this branch."; exit 0; fi
           mkdir zips
+          one=$(ls -d got/mac-part-* 2>/dev/null | head -1)
+          if [ -n "$one" ]; then mv "$one" got/part-macos; else echo "No Mac was free."; fi
           for p in got/part-*; do
             dir=$(ls "$p")
             mkdir -p "$p/$dir/server files"
@@ -291,10 +298,10 @@ jobs:
       # (The owner asked which of six downloads he needs.)
       # Not without a Mac download: that job can then be run again alone.
       - name: Leave only the downloads in the list
-        if: needs.mac.result == 'success'
+        if: env.MAC != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           at="repos/${{ github.repository }}/actions"
-          gh api "$at/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name | test("^(part|server)-")) | .id' |
+          gh api "$at/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name | test("^(part|server|mac-part)-")) | .id' |
             while read -r id; do gh api -X DELETE "$at/artifacts/$id"; done
