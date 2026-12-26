@@ -2567,6 +2567,8 @@ mod tests {
         assert!(g.base.join("crates/Warzone Night.crate").is_file());
         let mut game = g.enter(w, ship).unwrap();
         let mut chat = crate::chat::Chat::default();
+        let watching = g.session.as_ref().unwrap().witness.as_ref().unwrap();
+        assert!(!watching.keeps_copies(), "LAN only");
         for _ in 0..300 {
             let now = g.now();
             let s = g.session.as_mut().unwrap();

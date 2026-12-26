@@ -306,6 +306,13 @@ pub struct Witness {
 }
 
 impl Witness {
+    /// Whether a copy of the record will be kept (some seconds after we
+    /// came).
+    #[cfg(test)]
+    pub fn keeps_copies(&self) -> bool {
+        self.keeps.copies.is_some()
+    }
+
     /// This is a public zone, and here we are an owner of it or not.
     pub fn owner(&mut self, is: bool) {
         self.public = true;
