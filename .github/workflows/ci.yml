@@ -169,6 +169,81 @@ jobs:
           retention-days: 1
 
   # The Mac download (owner, 2026-12-25): one file for both kinds of Macs.
+  # For rented Windows servers: they mostly have no graphics card, and our
+  # windows need one. Mesa (MIT licence) draws with the processor; Windows
+  # takes its opengl32.dll because it lies next to the program.
+  # (This machine has no graphics card either: the right place to try it.)
+  no-graphics-card:
+    needs: server
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      MESA: "26.2.4"
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: cargo build --release -p directoryhost -p zonehost --target x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: got
+      - name: Put it together
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          name="subspace-eternal-v${version}-windows-server-no-graphics-card"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          mkdir -p "out/$name/server files"
+          for b in directory-host zone-host; do
+            cp target/x86_64-pc-windows-msvc/release/subspace-eternal-$b.exe "out/$name/"
+          done
+          cp got/server-*/* "out/$name/server files/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "out/$name/"
+      - name: Without help
+        run: |
+          mkdir bare && cp "out/$NAME/subspace-eternal-directory-host.exe" bare/
+          cd bare
+          SSR_NO_PAUSE=1 SSR_DATA_DIR="$(pwd -W)/data" SSR_SCREENSHOT="$(pwd -W)/shot.png,30" timeout 60 ./subspace-eternal-directory-host.exe || echo "RESULT: it ended with $?"
+          ls -l; head -30 logs/*
+      - name: Mesa
+        run: |
+          gh api repos/pal1000/mesa-dist-win/releases/tags/$MESA --jq '.assets[] | "\(.name) \(.size) \(.digest)"'
+          curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA/mesa3d-$MESA-release-msvc.7z"
+          sha256sum mesa.7z
+          7z x -omesa mesa.7z > /dev/null
+          ls mesa mesa/x64
+          cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll "out/$NAME/"
+          ls -l "out/$NAME"
+      - name: They start
+        run: |
+          here=$(pwd -W); cd "out/$NAME"; bad=0
+          for b in directory-host zone-host; do
+            SSR_NO_PAUSE=1 SSR_DATA_DIR="$here/data" SSR_HOST_START=1 SSR_SCREENSHOT="$here/$b.png,30" timeout 90 ./subspace-eternal-$b.exe || echo "ended with $?"
+            grep -h "graphics\|PANIC\|directory runs" logs/* || true
+            if [ -s "$here/$b.png" ]; then echo "RESULT $b: drew"; base64 -w0 "$here/$b.png"; echo; else echo "RESULT $b: NOTHING DRAWN"; bad=1; fi
+            rm -rf logs
+          done
+          # How much of the processor does it need while nobody looks?
+          SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory-host.exe &
+          sleep 40
+          powershell -Command "Get-Process subspace-eternal-directory-host | Format-List Id,CPU,WorkingSet64; (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors"
+          sleep 20
+          powershell -Command "Get-Process subspace-eternal-directory-host | Format-List CPU"
+          taskkill //F //IM subspace-eternal-directory-host.exe
+          sleep 1; rm -rf logs
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: out
+          retention-days: 30
+          overwrite: true
+
   mac:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/set-banner-window' || github.ref == 'refs/heads/video-freeze-issue-investigation' || github.ref == 'refs/heads/video-freeze-issue-investigation-2' || github.ref == 'refs/heads/video-freeze-issue-investigation-3' || github.ref == 'refs/heads/feature/shipset-selector' || github.ref == 'refs/heads/feature/graphics-pack-selector' || github.ref == 'refs/heads/ship-settings-live-arena' || github.ref == 'refs/heads/game-mode-editor' || github.ref == 'refs/heads/arena-builder' || github.ref == 'refs/heads/add-zone' || github.ref == 'refs/heads/game-mode-builder-base-duel' || github.ref == 'refs/heads/sniper-1996-game-mode' || github.ref == 'refs/heads/storage-depot-zone-crate-builder' || github.ref == 'refs/heads/arena-builder-menu-edit' || github.ref == 'refs/heads/editor-builders-housekeeping' || github.ref == 'refs/heads/base-duel-game-mode-timer' || github.ref == 'refs/heads/extended-graphics-new-attempt' || github.ref == 'refs/heads/base-duel-bots-behavior-test' || github.ref == 'refs/heads/pack-extended-graphics' || github.ref == 'refs/heads/arena-builder-overwrite-flag-wait' || github.ref == 'refs/heads/warzone-flagging-bots-v1' || github.ref == 'refs/heads/LAN-functionality-test' || github.ref == 'refs/heads/internet-multiplayer'
     # (Often no Mac is free: several kinds are asked for, and any one of them

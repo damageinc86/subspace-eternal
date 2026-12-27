@@ -482,6 +482,8 @@ pub async fn run<P: Pages>(app: &mut P) {
     let shown_now = |app: &P| app.tabs().iter().position(|t| t.2);
     let (mut list, mut page, mut back) = (List::default(), None, KeyRepeat::default());
     let mut frame = 0;
+    let slow = drawn_by_processor();
+    let mut moved = (mouse_position(), get_time());
     while !app.done() {
         let scale = view::auto_ui_scale(screen_height());
         view::set(1.0, scale);
@@ -520,6 +522,55 @@ pub async fn run<P: Pages>(app: &mut P) {
             get_screen_data().export_png(path);
             break;
         }
+        if slow {
+            // The processor draws, and a server has other things to do: only
+            // whoever uses the window needs it smooth.
+            let mouse = mouse_position();
+            if mouse != moved.0 || wheel != 0.0 || press_or_key() {
+                moved = (mouse, get_time());
+            }
+            let used = get_time() - moved.1 < 2.0;
+            std::thread::sleep(std::time::Duration::from_millis(if used {
+                30
+            } else {
+                200
+            }));
+        }
         next_frame().await;
+    }
+}
+
+fn press_or_key() -> bool {
+    get_last_key_pressed().is_some() || is_mouse_button_down(MouseButton::Left)
+}
+
+/// No graphics card: Mesa draws with the processor (the Windows download for
+/// servers brings it along).
+fn drawn_by_processor() -> bool {
+    cfg!(windows) && graphics().contains("Mesa")
+}
+
+/// What draws here, for the log.
+pub fn graphics() -> String {
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_context.info().gl_version_string
+}
+
+/// Runs a program's window. If this computer can't open one, the player is
+/// told why. (The log must be open before: it says more.)
+pub fn open(conf: Conf, main: impl std::future::Future<Output = ()> + 'static) {
+    let name = conf.window_title.clone();
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        macroquad::Window::from_config(conf, main);
+    }));
+    if done.is_err() {
+        crate::window::say(
+            &name,
+            "This program had to stop.\n\nIf its window never opened, this computer has no graphics \
+             support, as many rented servers. Use the download for Windows servers instead (its name \
+             ends with \"no-graphics-card\"): it brings its own.\n\nThe newest file in the folder \
+             \"logs\" next to the program says more.",
+        );
+        std::process::exit(1);
     }
 }

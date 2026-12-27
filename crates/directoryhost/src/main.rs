@@ -38,10 +38,15 @@ fn dev(app: &mut App) {
     }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
-    accounts::official::only();
+fn main() {
+    // (Before the window: it may be what doesn't work.)
     let _log = zones::freeze_log::Log::plain("directory-host");
+    accounts::official::only();
+    look::panel::open(window_conf(), run());
+}
+
+async fn run() {
+    event(format_args!("graphics: {}", look::panel::graphics()));
     let program = zones::bot_files::program_dir();
     let data = zones::hosted::data_dir().unwrap_or_else(|| program.join("directory host"));
     let mut app = App::new(data);
