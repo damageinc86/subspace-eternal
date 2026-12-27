@@ -76,6 +76,20 @@ pub enum Deed {
         /// He was no spare: everybody was gone.
         revived: bool,
     },
+    // From here on only in a pilot's story ([`crate::story`]).
+    /// This request of his has waited long enough, and counts.
+    Count(Hash),
+    /// Another name: somebody else had his where groups of directories
+    /// joined. `work`: as for a new pilot.
+    Rename {
+        name: String,
+        work: u64,
+    },
+    /// These directories may say that he asked by email. None: nobody may.
+    Vouch(Vec<Id>),
+    /// Two ends of his story, made where directories couldn't reach each
+    /// other: this one counts, not the one that ended so.
+    Unite(Hash),
 }
 
 /// Somebody who goes on with the book if its keeper is gone.
@@ -133,6 +147,10 @@ impl Deed {
                 (w.u8(9).text(address)).list(spares, |w, s| w.raw(&s.key).text(&s.address))
             }
             Deed::Take { address, revived } => w.u8(10).text(address).u8(u8::from(*revived)),
+            Deed::Count(h) => w.u8(11).raw(h),
+            Deed::Rename { name, work } => w.u8(12).text(name).u64(*work),
+            Deed::Vouch(all) => w.u8(13).list(all, |w, k| w.raw(k)),
+            Deed::Unite(h) => w.u8(14).raw(h),
         }
     }
 
@@ -174,6 +192,13 @@ impl Deed {
                 address: address(r)?,
                 revived: r.flag()?,
             },
+            11 => Deed::Count(r.take()?),
+            12 => Deed::Rename {
+                name: r.text(LONGEST_NAME)?,
+                work: r.u64()?,
+            },
+            13 => Deed::Vouch((r.list(|r| r.take())).filter(|k| k.len() <= 2)?),
+            14 => Deed::Unite(r.take()?),
             _ => return None,
         })
     }
@@ -204,7 +229,7 @@ impl Signed {
     }
 
     /// What is signed: for this book, pilot and moment only.
-    fn words(book: &Id, pilot: &Id, after: &Hash, deed: &Deed) -> Vec<u8> {
+    pub(crate) fn words(book: &Id, pilot: &Id, after: &Hash, deed: &Deed) -> Vec<u8> {
         let head = b"subspace-eternal: my pilot in the book\0";
         let w = W(head.to_vec()).raw(book).raw(pilot).raw(after);
         deed.write(w).0
@@ -792,8 +817,13 @@ impl Book {
         };
         match &s.deed {
             Deed::Register { .. } => unreachable!("seen above"),
-            // (Not a pilot's.)
-            Deed::Keep { .. } | Deed::Take { .. } => return Err(REFUSED.into()),
+            // (Not a pilot's, or not for a book.)
+            Deed::Keep { .. }
+            | Deed::Take { .. }
+            | Deed::Count(_)
+            | Deed::Rename { .. }
+            | Deed::Vouch(_)
+            | Deed::Unite(_) => return Err(REFUSED.into()),
             Deed::Device(d) => {
                 new(d)?;
                 by(&[p.state.master, *d])?;

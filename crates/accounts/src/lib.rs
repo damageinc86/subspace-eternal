@@ -15,4 +15,5 @@ pub mod official;
 pub mod pilot;
 pub mod say;
 pub mod shelf;
+pub mod story;
 pub mod talk;
