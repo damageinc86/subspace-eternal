@@ -463,6 +463,8 @@ pub struct Story {
     /// When each of them was first known here.
     seen: Vec<u64>,
     face: Face,
+    /// An end with another name in it gave way.
+    lost_names: bool,
 }
 
 /// What came of steps from elsewhere.
@@ -497,6 +499,7 @@ impl Story {
             steps: vec![one.clone()],
             seen: vec![told.and_then(|t| t.first()).map_or(now, |t| now.min(*t))],
             face: n.face,
+            lost_names: false,
         };
         s.show_work(work);
         let mut t = s.go_on(&steps[1..], told.and_then(|t| t.get(1..)), now);
@@ -643,6 +646,9 @@ impl Story {
             return no("Another change was here first.");
         }
         let lost = self.steps[k..].to_vec();
+        s.lost_names |= self.face.before.len() > s.face.before.len()
+            || !self.face.before.iter().all(|n| s.face.before.contains(n))
+            || self.face.name != s.face.name;
         *self = s;
         Took { lost, ..t }
     }
@@ -657,17 +663,48 @@ impl Story {
         })
     }
 
-    /// `times`: with what this computer knows of when.
-    pub fn write(&self, w: W, times: bool) -> W {
-        let w = w.raw(&self.mark).u64(self.work);
-        let mut w = w.u8(u8::from(times)).u32(self.steps.len() as u32);
-        for (s, t) in self.steps.iter().zip(&self.seen) {
-            w = s.write(w);
-            if times {
-                w = w.u64(*t);
-            }
+    /// From our own file: it was looked at when it was written.
+    pub(crate) fn again(&mut self, s: &Step, seen: u64) -> bool {
+        let Ok(n) = next(&self.mark, Some(&self.face), s) else {
+            return false;
+        };
+        self.face = n.face;
+        self.steps.push(s.clone());
+        self.seen.push(seen);
+        true
+    }
+
+    /// Only the first `n` steps stay.
+    pub(crate) fn cut(&mut self, n: usize) -> bool {
+        let Some(face) = (1..=self.steps.len())
+            .contains(&n)
+            .then(|| self.at(n))
+            .flatten()
+        else {
+            return false;
+        };
+        self.steps.truncate(n);
+        self.seen.truncate(n);
+        self.lost_names |= self.face.before != face.before;
+        self.face = face;
+        true
+    }
+
+    pub(crate) fn lost_names(&self) -> bool {
+        self.lost_names
+    }
+
+    pub(crate) fn names_told(&mut self) {
+        self.lost_names = false;
+    }
+
+    pub fn told(&self) -> Told {
+        Told {
+            mark: self.mark,
+            work: self.work,
+            steps: self.steps.clone(),
+            seen: Some(self.seen.clone()),
         }
-        w
     }
 }
 
@@ -681,6 +718,19 @@ pub struct Told {
 }
 
 impl Told {
+    pub fn write(&self, w: W) -> W {
+        let w = w.raw(&self.mark).u64(self.work);
+        let w = w.u8(u8::from(self.seen.is_some()));
+        let mut w = w.u32(self.steps.len() as u32);
+        for (i, s) in self.steps.iter().enumerate() {
+            w = s.write(w);
+            if let Some(t) = &self.seen {
+                w = w.u64(t.get(i).copied().unwrap_or(0));
+            }
+        }
+        w
+    }
+
     pub fn read(r: &mut R) -> Option<Told> {
         let (mark, work, times) = (r.take()?, r.u64()?, r.flag()?);
         let n = r.u32()? as usize;

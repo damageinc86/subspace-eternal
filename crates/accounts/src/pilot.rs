@@ -542,12 +542,22 @@ impl Account {
         all
     }
 
-    /// Off this computer. (In the database nothing changes.)
-    pub fn forget(self) {
-        let _ = std::fs::remove_file(self.file.with_extension("box"));
-        for e in ["pilot", "key"] {
-            let _ = std::fs::remove_file(self.file.with_extension(e));
+    /// Off this computer, his chats too. (In the database nothing changes.)
+    pub fn forget(self) -> Result<(), String> {
+        let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = |r: std::io::Result<()>| match r {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("The pilot's files can't be deleted ({e})."))
+            }
+            _ => Ok(()),
+        };
+        // (What makes him a pilot here goes last: should something fail, he
+        // is still in the list, and it can be tried again.)
+        gone(std::fs::remove_dir_all(self.chats()))?;
+        for e in ["box", "key", "pilot"] {
+            gone(std::fs::remove_file(self.file.with_extension(e)))?;
         }
+        Ok(())
     }
 
     /// What letters to this computer are opened with; made on first use.
@@ -1151,7 +1161,7 @@ pub fn make(
     match e {
         Ok(e) => (a.add(t, e).and_then(|()| a.move_in())).map(|()| coming.arrived(a)),
         Err(e) => {
-            a.forget();
+            let _ = a.forget();
             Err(e)
         }
     }
@@ -1258,7 +1268,7 @@ fn finish(t: &mut Talk, mut a: Account, s: &Say) -> Result<Account, String> {
         Ok(e) => a.add(t, e).map(|()| a),
         Err(e) => {
             if a.is_new() {
-                a.forget();
+                let _ = a.forget();
             }
             Err(e)
         }
@@ -1328,7 +1338,7 @@ pub fn recover_by_words(
     };
     if a.pilot(unix()).and_then(|p| p.state.words) != Some(w.id()) {
         if a.is_new() {
-            a.forget();
+            let _ = a.forget();
         }
         return Err("These aren't the words of that pilot.".into());
     }

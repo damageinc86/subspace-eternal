@@ -1,0 +1,573 @@
+//! All pilots one directory, zone or game knows: their stories
+//! ([`crate::story`]), what their passwords are proven with, and who has
+//! which name here.
+
+use crate::book::MAX_ENTRY;
+use crate::say::Secret;
+use crate::story::{Asked, Face, Step, Story, Told, Took};
+use net::cert::sha256;
+use net::msg::{R, W};
+use net::player::{signed_words, Id, Key, Proof};
+use net::veil::{Growing, Lock};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Longest upload and locked key (both far shorter).
+const MOST_SECRET: usize = 1024;
+
+/// What a password is proven with, in the hand of the master key it opens:
+/// so nobody can put another in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    pub master: Id,
+    pub secret: Secret,
+    sig: Proof,
+}
+
+fn sealed_words(pilot: &Id, s: &Secret) -> Vec<u8> {
+    let w = W(b"subspace-eternal: my password is proven with this\0".to_vec());
+    let w = w.raw(pilot).bytes(&s.upload).bytes(&s.locked);
+    w.u8(u8::from(s.coded)).0
+}
+
+impl Sealed {
+    pub fn new(pilot: &Id, master: &Key, secret: Secret) -> Sealed {
+        Sealed {
+            master: master.id(),
+            sig: master.sign_words(&sealed_words(pilot, &secret)),
+            secret,
+        }
+    }
+
+    pub fn is_real(&self, pilot: &Id) -> bool {
+        signed_words(&self.master, &sealed_words(pilot, &self.secret), &self.sig)
+    }
+
+    pub fn write(&self, w: W) -> W {
+        let w = w.raw(&self.master).bytes(&self.secret.upload);
+        (w.bytes(&self.secret.locked).u8(u8::from(self.secret.coded))).raw(&self.sig)
+    }
+
+    pub fn read(r: &mut R) -> Option<Sealed> {
+        Some(Sealed {
+            master: r.take()?,
+            secret: Secret {
+                upload: r.bytes(MOST_SECRET)?,
+                locked: r.bytes(MOST_SECRET)?,
+                coded: r.flag()?,
+            },
+            sig: r.take()?,
+        })
+    }
+
+    fn hash(&self) -> [u8; 32] {
+        sha256(&self.write(W(Vec::new())).0)
+    }
+}
+
+/// Everything about one pilot that directories hand each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parcel {
+    pub told: Told,
+    pub sealed: Vec<Sealed>,
+}
+
+/// Sealed things of one pilot at most: one for each password that counts or
+/// is asked for.
+const MOST_SEALED: usize = 24;
+
+impl Parcel {
+    pub fn write(&self) -> Vec<u8> {
+        let w = W(Vec::new()).list(&self.sealed, |w, s| s.write(w));
+        self.told.write(w).0
+    }
+
+    pub fn read(b: &[u8]) -> Option<Parcel> {
+        let mut r = R(b);
+        let sealed = r.list(Sealed::read).filter(|s| s.len() <= MOST_SEALED)?;
+        let told = Told::read(&mut r)?;
+        r.0.is_empty().then_some(Parcel { told, sealed })
+    }
+
+    pub fn id(&self) -> Option<Id> {
+        self.told.steps.first().map(|s| s.signed.pilot)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct One {
+    story: Story,
+    sealed: Vec<Sealed>,
+}
+
+impl One {
+    /// Whether this password matters: it counts, or may one day.
+    fn matters(f: &Face, master: &Id) -> bool {
+        let asks = |o: &Asked| match &o.deed {
+            crate::book::Deed::Ask { master: m, .. } => m == master,
+            _ => false,
+        };
+        f.master == *master || f.open.iter().any(asks)
+    }
+
+    /// The same wherever the same is known of him.
+    fn print(&self) -> [u8; 16] {
+        let f = self.story.face();
+        let mut all = f.last.to_vec();
+        all.push(u8::from(self.story.has_work()));
+        let mut s: Vec<_> = self.sealed.iter().map(Sealed::hash).collect();
+        s.sort();
+        all.extend(s.concat());
+        let h = sha256(&[&f.id[..], &all].concat());
+        h[..16].try_into().expect("16 of 32")
+    }
+}
+
+/// How long ago stories may have been known, by somebody whose word counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// What he says of times is nothing to us: all is seen now.
+    None,
+    /// His word counts for pilots we never heard of, and for what happened
+    /// between these two moments, when we were switched off.
+    Good { from: u64, to: u64 },
+}
+
+/// What came of a parcel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Change {
+    /// Something of him is new here: others may want it.
+    pub news: bool,
+    pub took: Took,
+}
+
+/// 256 heaps, by the first byte of the pilots' ids.
+pub type Sums = Vec<[u8; 16]>;
+
+#[derive(Debug)]
+pub struct People {
+    all: HashMap<Id, One>,
+    /// Who has or had a name, in the order it was first known here.
+    names: HashMap<String, Vec<Id>>,
+    sums: Sums,
+    file: Option<Growing>,
+    /// It couldn't be written: nothing is taken any more.
+    pub broken: Option<String>,
+}
+
+const BEGIN: u8 = 1;
+const STEP: u8 = 2;
+const CUT: u8 = 3;
+const WORK: u8 = 4;
+const SEALED: u8 = 5;
+
+/// Several of these are one piece in the file: all of them are on the disk,
+/// or none.
+fn record(out: &mut Vec<u8>, w: W) {
+    let all = W(std::mem::take(out)).bytes(&w.0);
+    *out = all.0;
+}
+
+fn low(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+impl Default for People {
+    fn default() -> Self {
+        People::new()
+    }
+}
+
+impl People {
+    /// Only in memory.
+    pub fn new() -> People {
+        People {
+            all: HashMap::new(),
+            names: HashMap::new(),
+            sums: vec![[0; 16]; 256],
+            file: None,
+            broken: None,
+        }
+    }
+
+    /// Those in this file, or a new one. Also what was wrong with it: what
+    /// can't be read other directories bring back.
+    pub fn open(path: &Path) -> Result<(People, Option<String>), String> {
+        let fail = |e: std::io::Error| format!("{} can't be opened ({e})", path.display());
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(fail)?;
+        }
+        let aside = path.with_extension("damaged");
+        let (file, found) = Growing::open(path, Lock::default(), Some(&aside)).map_err(fail)?;
+        let mut p = People::new();
+        let mut odd = 0;
+        for piece in &found.pieces {
+            let mut r = R(piece);
+            let mut whom = Vec::new();
+            while !r.0.is_empty() {
+                let one = r.bytes(usize::from(u16::MAX));
+                let Some(id) = one.and_then(|one| p.replay(&one)) else {
+                    odd += 1;
+                    break;
+                };
+                if !whom.contains(&id) {
+                    whom.push(id);
+                }
+            }
+            // (Not after each step: what a piece holds happened at once.)
+            for id in whom {
+                p.claim(&id);
+            }
+        }
+        p.file = Some(file);
+        let wrong = (found.damaged || odd > 0).then(|| {
+            format!(
+                "ERROR some pilots in {} can't be read. Another directory brings them back; the \
+                 file as it was is kept as {}",
+                path.display(),
+                aside.display()
+            )
+        });
+        Ok((p, wrong))
+    }
+
+    fn replay(&mut self, b: &[u8]) -> Option<Id> {
+        let mut r = R(b);
+        let kind = r.u8()?;
+        let id = match kind {
+            BEGIN => {
+                let (mark, work) = (r.take()?, r.u64()?);
+                let (step, seen) = (Step::read(&mut r)?, r.u64()?);
+                let (s, _) = Story::new(mark, work, &[step], Some(&[seen]), u64::MAX).ok()?;
+                let id = s.id();
+                if self.all.contains_key(&id) {
+                    return None;
+                }
+                let one = One {
+                    story: s,
+                    sealed: Vec::new(),
+                };
+                self.all.insert(id, one);
+                self.sum(&id);
+                id
+            }
+            _ => {
+                let id = r.take()?;
+                self.sum(&id);
+                let one = self.all.get_mut(&id)?;
+                let ok = match kind {
+                    STEP => {
+                        let (step, seen) = (Step::read(&mut r)?, r.u64()?);
+                        one.story.again(&step, seen)
+                    }
+                    CUT => one.story.cut(r.u32()? as usize),
+                    WORK => one.story.show_work(r.u64()?),
+                    SEALED => {
+                        let s = Sealed::read(&mut r)?;
+                        one.sealed.retain(|x| x.master != s.master);
+                        one.sealed.push(s);
+                        true
+                    }
+                    _ => false,
+                };
+                if ok {
+                    let f = one.story.face().clone();
+                    one.sealed.retain(|s| One::matters(&f, &s.master));
+                }
+                self.sum(&id);
+                if !ok {
+                    return None;
+                }
+                id
+            }
+        };
+        Some(id)
+    }
+
+    /// Into the sum of his heap, or out of it again. (Without the work he is
+    /// only ours.)
+    fn sum(&mut self, id: &Id) {
+        if let Some(o) = self.all.get(id).filter(|o| o.story.has_work()) {
+            let p = o.print();
+            let s = &mut self.sums[usize::from(id[0])];
+            s.iter_mut().zip(p).for_each(|(a, b)| *a ^= b);
+        }
+    }
+
+    /// The names he has and had are spoken for; others (of an end that didn't
+    /// count) aren't any more.
+    fn claim(&mut self, id: &Id) {
+        let Some(o) = self.all.get(id) else { return };
+        let f = o.story.face();
+        let mut his: Vec<String> = f.before.iter().map(|n| low(n)).collect();
+        his.push(low(&f.name));
+        if o.story.lost_names() {
+            self.names.retain(|n, all| {
+                if !his.contains(n) {
+                    all.retain(|x| x != id);
+                }
+                !all.is_empty()
+            });
+        }
+        for n in his {
+            let all = self.names.entry(n).or_default();
+            if !all.contains(id) {
+                all.push(*id);
+            }
+        }
+        if let Some(o) = self.all.get_mut(id) {
+            o.story.names_told();
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    pub fn story(&self, id: &Id) -> Option<&Story> {
+        self.all.get(id).map(|o| &o.story)
+    }
+
+    pub fn sealed(&self, id: &Id) -> &[Sealed] {
+        self.all.get(id).map_or(&[], |o| &o.sealed)
+    }
+
+    /// Those who are called so now, in the order they were known here.
+    fn called(&self, name: &str) -> impl Iterator<Item = &Id> {
+        let name = low(name);
+        let all = self.names.get(&name).into_iter().flatten();
+        let now = move |id: &&Id| {
+            let o = self.all.get(*id);
+            o.is_some_and(|o| low(&o.story.face().name) == name)
+        };
+        all.filter(now)
+    }
+
+    /// Whose name it is here: his who had it first. If nobody is called so
+    /// any more, his who was: it isn't free.
+    pub fn named(&self, name: &str) -> Option<Id> {
+        let was = || self.names.get(&low(name)).and_then(|all| all.first());
+        self.called(name).next().or_else(was).copied()
+    }
+
+    /// How he is called here: somebody else with his name may have been known
+    /// first.
+    pub fn shown(&self, id: &Id) -> Option<String> {
+        let f = self.all.get(id)?.story.face();
+        let n = self.place(id)?;
+        Some(match n {
+            0 => f.name.clone(),
+            n => format!("{}~{}", f.name, n + 1),
+        })
+    }
+
+    /// He should take another name.
+    pub fn clashes(&self, id: &Id) -> bool {
+        self.place(id).is_some_and(|n| n > 0)
+    }
+
+    fn place(&self, id: &Id) -> Option<usize> {
+        let f = self.all.get(id)?.story.face();
+        self.called(&f.name).position(|x| x == id)
+    }
+
+    /// Names that begin so, in their order.
+    pub fn names_like(&self, start: &str, most: usize) -> Vec<Id> {
+        let start = low(start);
+        let mut all: Vec<_> = (self.names.iter())
+            .filter(|n| n.0.starts_with(&start))
+            .collect();
+        all.sort();
+        (all.into_iter().take(most))
+            .filter_map(|n| n.1.first())
+            .copied()
+            .collect()
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &Id> {
+        self.all.keys()
+    }
+
+    pub fn sums(&self) -> &Sums {
+        &self.sums
+    }
+
+    /// Of all in this heap that others take: who, and what is known of them.
+    pub fn heap(&self, n: u8) -> Vec<(Id, [u8; 16])> {
+        let of = (self.all.iter()).filter(|o| o.0[0] == n && o.1.story.has_work());
+        of.map(|(id, o)| (*id, o.print())).collect()
+    }
+
+    pub fn print(&self, id: &Id) -> Option<[u8; 16]> {
+        self.all.get(id).map(One::print)
+    }
+
+    /// To hand on; `None`: nobody would take him yet, or he isn't here.
+    pub fn parcel(&self, id: &Id) -> Option<Parcel> {
+        let o = self.all.get(id).filter(|o| o.story.has_work())?;
+        Some(Parcel {
+            told: o.story.told(),
+            sealed: o.sealed.clone(),
+        })
+    }
+
+    fn save(&mut self, b: &[u8]) -> Result<(), String> {
+        if b.is_empty() {
+            return Ok(());
+        }
+        let Some(f) = &mut self.file else {
+            return Ok(());
+        };
+        f.add(b, true).map_err(|e| {
+            let why = format!("The pilots can't be saved ({e}).");
+            self.broken = Some(why.clone());
+            why
+        })
+    }
+
+    /// A step of his own, made here. A new pilot begins with one
+    /// (`mark` and `work` are for him).
+    pub fn add(&mut self, mark: Id, work: u64, step: &Step, now: u64) -> Result<(), String> {
+        let id = step.signed.pilot;
+        let steps = match self.all.get(&id) {
+            None => vec![step.clone()],
+            Some(o) => {
+                let mut s = o.story.clone();
+                s.add(step, now)?;
+                s.steps().to_vec()
+            }
+        };
+        let told = Told {
+            mark: self.story(&id).map_or(mark, |s| s.mark),
+            work,
+            steps,
+            seen: None,
+        };
+        let sealed = Vec::new();
+        // (His own directory knows whether the work was asked for.)
+        let c = self.put(&Parcel { told, sealed }, Word::None, now, true)?;
+        match c.took.why {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// What this password is proven with.
+    pub fn seal(&mut self, id: &Id, s: Sealed, now: u64) -> Result<bool, String> {
+        let Some(o) = self.all.get(id) else {
+            return Ok(false);
+        };
+        let p = Parcel {
+            told: o.story.told(),
+            sealed: vec![s],
+        };
+        self.put(&p, Word::None, now, true).map(|c| c.news)
+    }
+
+    /// What another directory has of a pilot.
+    pub fn take(&mut self, p: &Parcel, word: Word, now: u64) -> Result<Change, String> {
+        self.put(p, word, now, false)
+    }
+
+    /// `home`: also a new pilot without the work for his name.
+    fn put(&mut self, p: &Parcel, word: Word, now: u64, home: bool) -> Result<Change, String> {
+        if let Some(why) = &self.broken {
+            return Err(why.clone());
+        }
+        let id = p.id().ok_or("There is no such pilot.")?;
+        let t = &p.told;
+        let old = self.all.get(&id);
+        // (Before anything is counted: this costs next to nothing.)
+        let mut out = Vec::new();
+        let (story, took) = match old {
+            None => {
+                let seen = t.seen.as_deref().filter(|_| word != Word::None);
+                let (s, took) = Story::new(t.mark, t.work, &t.steps, seen, now)?;
+                if !home && !s.has_work() {
+                    return Err("The work for that pilot's name wasn't done.".into());
+                }
+                let one =
+                    (s.steps()[0].write(W(vec![BEGIN]).raw(&t.mark).u64(s.work))).u64(s.seen()[0]);
+                record(&mut out, one);
+                s.record_from(1, &mut out);
+                (s, took)
+            }
+            Some(o) if o.story.mark != t.mark => {
+                return Err("Another pilot has that number here.".into());
+            }
+            Some(o) => {
+                let mut s = o.story.clone();
+                let seen: Option<Vec<u64>> = match (word, &t.seen) {
+                    (Word::Good { from, to }, Some(seen)) => {
+                        let off = |t: &u64| (from..=to).contains(t);
+                        Some(seen.iter().map(|t| if off(t) { *t } else { now }).collect())
+                    }
+                    _ => None,
+                };
+                let was = s.steps().len();
+                let took = s.take(&t.steps, seen.as_deref(), now);
+                if took.news > 0 {
+                    let from = was - took.lost.len();
+                    if from < was {
+                        record(&mut out, W(vec![CUT]).raw(&id).u32(from as u32));
+                    }
+                    s.record_from(from, &mut out);
+                }
+                if s.show_work(t.work) {
+                    record(&mut out, W(vec![WORK]).raw(&id).u64(t.work));
+                }
+                (s, took)
+            }
+        };
+        let was = old.map(|o| o.sealed.clone()).unwrap_or_default();
+        let mut sealed = was.clone();
+        for x in &p.sealed {
+            if !One::matters(story.face(), &x.master) || !x.secret.coded {
+                continue;
+            }
+            let i = sealed.iter().position(|s| s.master == x.master);
+            // (Of two in the same hand, the same one everywhere.)
+            let better = i.is_none_or(|i| x.hash() < sealed[i].hash());
+            if !better || !x.is_real(&id) {
+                continue;
+            }
+            match i {
+                Some(i) => sealed[i] = x.clone(),
+                None => sealed.push(x.clone()),
+            }
+            record(&mut out, x.write(W(vec![SEALED]).raw(&id)));
+        }
+        sealed.retain(|s| One::matters(story.face(), &s.master));
+        let change = Change {
+            news: !out.is_empty(),
+            took,
+        };
+        if change.news {
+            self.save(&out)?;
+            self.sum(&id);
+            self.all.insert(id, One { story, sealed });
+            self.sum(&id);
+            self.claim(&id);
+        }
+        Ok(change)
+    }
+}
+
+/// So long a record with a step may be.
+const _: () = assert!(MAX_ENTRY + 200 < u16::MAX as usize);
+
+impl Story {
+    /// Its steps from there on, for the file.
+    fn record_from(&self, from: usize, out: &mut Vec<u8>) {
+        for (s, seen) in self.steps().iter().zip(self.seen()).skip(from) {
+            record(out, s.write(W(vec![STEP]).raw(&self.id())).u64(*seen));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -262,7 +262,11 @@ fn written_and_read() {
     let s = more(&s, &renew(&s, &me.master, &key(), Some(&me.pc)), T + 5);
     let s = more(&s, &ask(&s, &me.pc, &key()), T + 9);
     for times in [true, false] {
-        let b = s.write(W(Vec::new()), times).0;
+        let mut b = s.told();
+        if !times {
+            b.seen = None;
+        }
+        let b = b.write(W(Vec::new())).0;
         let mut r = R(&b);
         let t = Told::read(&mut r).unwrap();
         assert!(r.0.is_empty());

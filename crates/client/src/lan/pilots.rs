@@ -45,6 +45,8 @@ pub enum View {
     Words(Which),
     Remove(Which, Id),
     Stop(Which, Hash),
+    /// Off this computer.
+    Delete(Which),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,7 @@ pub enum Hit {
     /// Fly this one, or none, where this book is used.
     Fly(Which),
     Without(Id),
+    Delete(Which),
     Look,
     Close,
     Ok,
@@ -426,7 +429,7 @@ impl Window {
         self.reload();
         use Field::*;
         let fields: &[Field] = match v {
-            View::All | View::One(_) => &[],
+            View::All | View::One(_) | View::Delete(_) => &[],
             View::Make(_) => &[Name, New, Again, Email, Label],
             View::Enter(_) => &[Name, Password, Pilot, Label],
             View::Forgot(_) => &[Name, Email],
@@ -591,11 +594,74 @@ impl Window {
                 self.reload();
                 self.note = Some("You play without a pilot now, with ^ before your name.".into());
             }
+            Hit::Delete(w) => self.delete(w),
             Hit::Close => self.done = true,
             Hit::Ok => self.wrong = None,
             Hit::Do => self.act(false),
             Hit::EmailOff => self.act(true),
         }
+    }
+
+    fn delete(&mut self, w: Which) {
+        if (self.playing.as_ref()).is_some_and(|p| p.0 == w.0 && p.1 == Some(w.1)) {
+            self.wrong = Some("You are flying this pilot now. Leave the zone first.".into());
+            return;
+        }
+        let Some(a) = self.accounts.iter().position(|a| which(a) == w) else {
+            return self.go(View::All);
+        };
+        let a = self.accounts.remove(a);
+        let name = a.name.clone();
+        if last(&self.dir, &w.0) == hex(&w.1) {
+            let _ = std::fs::remove_file(last_file(&self.dir, &w.0));
+        }
+        let gone = a.forget();
+        self.go(View::All);
+        match gone {
+            Ok(()) => {
+                event(format_args!("a pilot was deleted from this computer"));
+                self.note = Some(format!("{name} is off this computer."));
+            }
+            Err(e) => self.wrong = Some(e),
+        }
+    }
+
+    fn delete_lines(&self, w: Which) -> Vec<Line> {
+        let at = self.accounts.iter().position(|a| which(a) == w);
+        let Some((a, k)) = at.map(|i| (&self.accounts[i], &self.known[i])) else {
+            return vec![Line::from(bad("That pilot isn't on this computer."))];
+        };
+        let from = match &self.directory_of(&w.0)[..] {
+            "" => "a directory that isn't in your list, or doesn't answer".to_owned(),
+            d => format!("the directory {d}"),
+        };
+        let mut out = vec![
+            Line::from(bright(a.name.clone())).and(grey(format!("   of {from}"))),
+            Line::default(),
+            Line::from(text(
+                "This takes the pilot off this computer, with his private chats that are kept here. \
+                 It can't be undone.",
+            )),
+            Line::default(),
+            Line::from(grey(
+                "In the pilot database he stays, with his name and record: nobody else can take the \
+                 name. To fly him here again you need his password, and his pilot code if he has one.",
+            )),
+        ];
+        let devices = k.pilot.as_ref().map_or(0, |p| p.state.devices.len());
+        if devices <= 1 {
+            out.push(Line::default());
+            out.push(Line::from(bad(
+                "No other computer knows him. If you have forgotten the password, he is lost for good.",
+            )));
+        }
+        out.push(Line::default());
+        out.push(Line::from(button(
+            "[Delete from this computer]",
+            Hit::Delete(w),
+        )));
+        out.push(Line::from(button("[Keep him]", Hit::Go(View::All))));
+        out
     }
 
     fn act(&mut self, off: bool) {
@@ -629,7 +695,7 @@ impl Window {
             let said = |t: &str, v| Ok(Done::Said(t.into(), v));
             let week = "It counts in 7 days.";
             match v {
-                View::All | View::One(_) => Err("Nothing to do here.".into()),
+                View::All | View::One(_) | View::Delete(_) => Err("Nothing to do here.".into()),
                 View::Make(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let who = (&name[..], &new[..], &email[..]);
@@ -820,7 +886,11 @@ impl Window {
             Line::default(),
         ];
         for (a, k) in self.accounts.iter().zip(&self.known) {
-            let at = self.directory_of(&a.book);
+            let at = match self.directory_of(&a.book) {
+                // (While they are being asked nobody knows.)
+                at if at.is_empty() && self.looking.is_none() => "no directory of yours".into(),
+                at => at,
+            };
             let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
             let line = if k.is_in {
                 line
@@ -829,7 +899,10 @@ impl Window {
             } else {
                 line.and(grey("waiting"))
             };
-            out.push(line.end(button("[Open]", Hit::Go(View::One(which(a))))));
+            out.push(
+                line.end(button("[Open]", Hit::Go(View::One(which(a)))))
+                    .end(button("[Delete...]", Hit::Go(View::Delete(which(a))))),
+            );
         }
         if !self.accounts.is_empty() {
             out.push(Line::default());
@@ -1063,7 +1136,7 @@ impl Window {
                  computers, or can read your email: see to that too.",
                 "[Stop this]",
             ),
-            View::All | View::One(_) => ("", ""),
+            View::All | View::One(_) | View::Delete(_) => ("", ""),
         };
         let mut out = vec![Line::from(grey(about)), Line::default()];
         if !self.words.is_empty() {
@@ -1169,6 +1242,7 @@ impl Pages for Window {
             View::Words(_) => "12 recovery words",
             View::Remove(..) => "Remove a computer",
             View::Stop(..) => "Stop this request",
+            View::Delete(_) => "Delete a pilot",
         }
     }
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
@@ -1189,6 +1263,7 @@ impl Pages for Window {
         let all = match self.view {
             View::All => self.all_lines(),
             View::One(w) => self.one_lines(w),
+            View::Delete(w) => return self.delete_lines(w),
             _ => return self.form(),
         };
         let not_yet = self.not_yet().into_iter();

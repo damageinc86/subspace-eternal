@@ -3030,6 +3030,9 @@ mod tests {
         w.0.borrow_mut().press(Hit::Fly((known, a.id)));
         assert!(!text_of(&w.0.borrow()).contains("you are still"));
         settle(&mut w.0.borrow_mut());
+        // Whom he flies he can't delete.
+        w.0.borrow_mut().press(Hit::Delete((known, a.id)));
+        assert!(text_of(&w.0.borrow()).contains("You are flying this pilot"));
         g.leave();
         // A brother plays without: nobody takes him for Ann.
         for (hit, name) in [
@@ -3098,6 +3101,36 @@ mod tests {
         let lines = lines.join("\n");
         assert!(!lines.contains("WARNING"), "{lines}");
         l.leave();
+        // Taken off the laptop, he is only gone there; back with his password.
+        {
+            let folder = l.dir.join(ONLINE);
+            let on = || accounts::pilot::Account::all(&folder);
+            let chats = on()[0].chats();
+            std::fs::create_dir_all(&chats).unwrap();
+            std::fs::write(chats.join("x.chat"), "x").unwrap();
+            let all = l.directories.addresses();
+            let mut w = pilots::Window::new(&folder, all, "", View::All);
+            settle(&mut w);
+            assert!(text_of(&w).contains("[Delete...]"));
+            w.press(Hit::Go(View::Delete((known, a.id))));
+            assert!(text_of(&w).contains("can't be undone"), "{}", text_of(&w));
+            assert_eq!(on().len(), 1);
+            w.press(Hit::Delete((known, a.id)));
+            assert_eq!(
+                look::panel::Pages::note(&w),
+                Some("Ann is off this computer.")
+            );
+            assert!(on().is_empty() && !chats.exists());
+            w.press(Hit::Go(View::Enter(known)));
+            let code = a.code().to_owned();
+            let who = [
+                (Field::Name, "Ann"),
+                (Field::Password, "seven red tigers"),
+                (Field::Pilot, &code[..]),
+            ];
+            fill(&mut w, &who);
+            assert_eq!(on().len(), 1, "{}", text_of(&w));
+        }
         // Somebody at the laptop wants a new password: the first is warned.
         let which = (known, a.id);
         let all = l.directories.addresses();

@@ -1,6 +1,7 @@
 # Internet play: directories as equals
 
-**Idea by the owner, 2026-12-27; "proceed" the same day. This design waits for his yes.** It replaces "directories take
+**Idea by the owner, 2026-12-27. Approved the same day, with the changed rule for names; "any caveats or edge cases, I
+will leave that up to you".** It replaces "directories take
 turns" (Q38) and most of `2026-12-26-keepers-design.md` (one keeper, backups, [Accept], [Hand over], 30 days).
 
 ## Why
@@ -32,18 +33,21 @@ It would be a failure if a directory could change a pilot, or if a pilot were lo
 - With the story travel, each checked by itself: the **work** done for a new pilot; the **password data** (OPAQUE record and
   locked master key), now signed by the master key so that nobody can swap it; the mark's `passwords.key`.
   Password data from before pilot codes stays where it is, as now.
-- **Waiting times** (7 days): every directory, zone and game counts from when *it* first saw the request, by its own clock.
-  Who copies a pilot for the first time takes the middle one of the times the directories it reaches tell.
+- **Waiting times** (7 days): a request takes effect by a step of its own (`Count`), signed by the computer it was made for.
+  Whether a step is *right* depends on the steps before it alone, never on a clock (else two directories could judge the same
+  later step differently for ever). The clock only decides when a `Count` is let in: 7 days after the request was first seen
+  *here*. The times another directory tells count only from an address the owner typed, and only for pilots never heard
+  of, or for the time this one was switched off.
 
 ### Two different next steps after the same one
 
 Only possible when he did things at two directories that couldn't reach each other, or if somebody has an old password.
 
-1. A branch known here for 7 days is not replaced by one of the same or lower standing. (Else an old, stolen password
+1. A branch known here for 7 days is not replaced any more, whatever the other's standing. (Else an old, stolen password
    could undo the change that made it useless.)
 2. Otherwise the higher standing wins: recovery words, then password, then requests without a password.
 3. Same standing: the branch signed on the computer that is longer on his list. For this, changes with the password are
-   also signed by the computer they are made on.
+   also signed by the computer they are made on, and all signatures cover that, so it can't be taken away.
 4. Same computer: the smaller fingerprint.
 
 What loses is kept in `lost.bin`. Should two directories stay with different branches, the pilot ends it with an entry
@@ -69,6 +73,7 @@ on from it, so nobody can sell an old state to a directory, zone or game that kn
   offers it. As most directories of the bigger group knew theirs first, it comes out as agreed with the owner ("who is
   known to more directories keeps the name").
   - *Changed from what he said yes to:* counting directories would let somebody start twenty of them to take a name.
+- When one of two takes another name, the other has the plain name everywhere, also where he was second.
 - New entry `Rename`, with the password, only while the name clashes. The old name stays taken. (Free renaming is Q36.)
 - **Names in bulk:** the work for a new pilot rises to about 20 seconds of a normal computer, once, while the game shows it.
   Everybody can check it, no directory judges another, and a joining group isn't held up. Pilots from before do the work the
@@ -123,6 +128,29 @@ He can't refuse a directory that comes, and can't choose pilots. Limits on load 
 
 Refuse service; hide news from those who know no other directory; know the emails given to it, scrambled; see who is
 where; puff up time played. It can't fly a pilot, change him, take his name where he is known, or guess his password.
+
+## Pinch points found, and what is done about them
+
+| What could go wrong | Answer | Step |
+|---|---|---|
+| A stolen computer makes endless requests until the story is full and its owner can't change the password | 20 without the password in a row at most; the password starts the count again | 1, done |
+| The folder of a directory is copied to a second computer: both have the same key and take each other for themselves | The key no longer means the group. Who meets his own key on a link makes a new one, unless the group mark is made with it: then that computer keeps it which had it first | 3 |
+| A directory points at itself, directly or by another name | Same key and same run: the link is dropped and the owner told | 3 |
+| Three directories in a ring send the same news round for ever | Only what was new *here* is passed on | 1, done |
+| A line breaks in the middle of a story | Stories are taken whole or not at all, and all is compared again on the next link | 1, done |
+| The power goes while something is written | One change is one piece in the file: all of it or nothing | 1, done |
+| A damaged file | What is good is used, the file is kept, the rest comes back from other directories | 1, done |
+| The disk is full | It takes nothing more and says so; the others go on | 2 |
+| A computer's clock is years off | It can't say when a request counts: with links it compares the time with the others', warns, and lets no request count while it is more than an hour off | 3 |
+| Somebody sends a flood of false stories | False ones cost him the signing, us one check; so many a minute per link, then it waits | 3 |
+| Passwords are proven under the pilot's *name* | A new name comes with a new password entry (he types his password for it anyway) | 4 |
+| `passwords.key` of a group comes from a stranger, who made it up | Signed by the directory that began the group; an unsigned one only from today's folders | 2 |
+| Pilots from before have no work done | His directory keeps him; his game does the work once and he goes to all | 5 |
+| A game is told an old state by a directory that was away | Longer goes before shorter; the game hands the directory what it lacks | 5 |
+| Zone and game know the same two Daves in another order | Letters, records and squads go by the pilot's number, never by the name. The game shows the name the zone shows | 5, 6 |
+| A message goes over two ways and arrives twice | Every line has a number; each is shown once | 6 |
+| Someone is in two zones at two directories at once | As now with one directory: the newest place counts | 6 |
+| One of the two email directories is gone | Told on "Your pilot"; turned on again with the password. The 12 words always work | 7 |
 
 ## Order of building
 

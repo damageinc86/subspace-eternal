@@ -2161,5 +2161,12 @@ Next:
 - After an independent review: copies follow whoever keeps the pilots now; a file says itself whether anything was left
   out of it, so a removed backup keeps what it had; strangers who copy get less of the computer's time; carrying on
   from a copy that was never accepted needs "Its address"; a pilot whose code is on another computer can type it.
-- Guide: `docs/BACKUP-TEST-GUIDE.md`. Next: directories as equals (Q39; the design waits
-  for the owner's yes), then kick and ban, squads.
+- Guide: `docs/BACKUP-TEST-GUIDE.md`. Then kick and ban, squads.
+- "Your pilot": [Delete...] takes a pilot off this computer (`Window::delete`, `Account::forget`).
+- **Directories as equals** (approved; design `specs/2026-12-27-equal-directories-design.md`, its order of building, step
+  numbers from there). **Done:** the rules, `accounts::story` (step 1); all pilots of a directory, on disk, with names and signed
+  password data, `accounts::people` (heart of 2, and clashes of 4); two directories compare and swap, `accounts::swap`
+  (heart of 3). All tested apart; **no program uses them yet**, so today's builds work as before.
+  **Next:** `desk.rs` on `People` in place of `Book` (old folder taken over, kept as `pilots-before`; `Say`/`Tell` speak 5;
+  `desk/keep.rs` goes); then links between directories with `swap::Mate` on them; then games and zones (`pilot.rs`,
+  `server/src/pilots.rs`), chats (`board.rs`), email by two, Directory Host's page.

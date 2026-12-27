@@ -58,10 +58,11 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   writing; recovery by email needs two directories; kick and ban in Zone Host. Then squads.
   Small: a directory that carried on by itself doesn't step back when the old main one returns. After carrying on from
   an open copy pilots still show "Email recovery: on", though it must be turned on again.
-- **Q39. Directories as equals instead of turns** (owner, 2026-12-27): yes, and his yes to the rule for names. Design:
-  `docs/superpowers/specs/2026-12-27-equal-directories-design.md`. **Waits for his yes to the design**, which changes the rule
-  for names: each directory stays with the pilot it knew first (counting directories could be cheated).
-  Replaces "turns" and "email by two" of Q38, and Q37.
+- **Q39. Directories as equals instead of turns.** Settled 2026-12-27: yes, with the rule that each directory stays with the
+  pilot it knew first. Being built (`docs/superpowers/specs/2026-12-27-equal-directories-design.md`). Replaces "turns" and
+  "email by two" of Q38, and Q37.
+- **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
+  many thousand pilots; pack it one day at a start.
 - **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
   set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
   **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;
@@ -340,8 +341,8 @@ that it still happens before fixing it.
   tests sometimes fail on GitHub's slow Windows machine only (`two_pilots_chat_across_zones`,
   `deploy_find_join_and_shut_down`): give them more time.
 
-- **Q34. Chats after "remove this pilot"** (2026-12-26). If somebody takes a pilot off a computer, his
-  chats stay readable there in the folder. Delete them too, keep them, or ask each time?
+- **Q34.** Settled by building it (owner asked for the button 2026-12-27): [Delete...] on "Your pilot" takes a pilot off the
+  computer with his chats, after a page that says so. In the database he stays.
 
 ## Settled
 
