@@ -5,7 +5,7 @@
 
 /// Raised whenever the messages change; other versions are refused.
 use crate::player::Note;
-pub const PROTOCOL: u16 = 16;
+pub const PROTOCOL: u16 = 17;
 
 /// Longest name and chat line accepted, in bytes.
 pub const MAX_NAME: usize = 64;

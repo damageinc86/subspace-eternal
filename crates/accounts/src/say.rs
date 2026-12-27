@@ -169,6 +169,8 @@ pub enum Tell {
         marks: Vec<Id>,
         mail: bool,
         pilots: u32,
+        /// Other directories: should this one be gone.
+        known: Vec<String>,
     },
     /// This directory's zones use the pilots of another.
     Elsewhere(String),
@@ -436,10 +438,12 @@ impl Tell {
                 marks,
                 mail,
                 pilots,
+                known,
             } => (head(1).raw(key).raw(proof).raw(mark))
                 .list(marks, |w, m| w.raw(m))
                 .u8(u8::from(*mail))
-                .u32(*pilots),
+                .u32(*pilots)
+                .list(known, |w, a| w.text(a)),
             Tell::Elsewhere(a) => head(2).text(a),
             Tell::Story { data, last } => head(3).bytes(data).u8(u8::from(*last)),
             Tell::Are(all) => head(4).list(all, |w, n| {
@@ -476,6 +480,7 @@ impl Tell {
                 marks: r.list(|r| r.take())?,
                 mail: r.flag()?,
                 pilots: r.u32()?,
+                known: r.list(address).filter(|k| k.len() <= MOST_KNOWN)?,
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
             3 => Tell::Story {

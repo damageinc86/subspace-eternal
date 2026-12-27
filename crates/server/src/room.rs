@@ -1317,9 +1317,9 @@ impl Room {
                 id,
                 name,
                 warnings,
-                asks,
+                story,
             } => {
-                told = (warnings, asks);
+                told = (warnings, story);
                 (id, name, true, false)
             }
         };
@@ -1463,9 +1463,8 @@ impl Room {
         self.players.push(new);
         self.tell_book(self.players.len() - 1);
         if !told.1.is_empty() {
-            let w = net::msg::W(Vec::new()).list(&told.1, |w, e| e.write(w));
             let last = self.players.len() - 1;
-            let m = ToClient::PilotAsks(w.0).encode();
+            let m = ToClient::PilotAsks(told.1).encode();
             self.players[last].link.send(true, m);
         }
         for w in told.0 {

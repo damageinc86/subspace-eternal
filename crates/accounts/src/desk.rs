@@ -663,7 +663,16 @@ impl Desk {
             Say::Swap(b) => {
                 // (A zone, or a game: they may bring pilots back that were
                 // lost here.)
-                let mate = v.mate.get_or_insert_with(|| Mate::new(Word::None));
+                let lodges = &self.lodges;
+                let mate = v.mate.get_or_insert_with(|| {
+                    // (In every copy: with it passwords go on working when
+                    // all directories are gone.)
+                    let mut m = Mate::new(Word::None);
+                    for (mark, l) in lodges {
+                        m.lodge(*mark, l.bytes.clone(), l.sig);
+                    }
+                    m
+                });
                 let done = mate.hear(&b, &mut self.people, self.links.clock(now));
                 let fine = self.swapped(v, done);
                 self.about_names(v);
@@ -733,6 +742,7 @@ impl Desk {
                 marks: self.lodges.keys().copied().collect(),
                 mail: self.mails,
                 pilots: self.people.len() as u32,
+                known: self.links.known(),
             },
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)
@@ -1221,6 +1231,27 @@ fn write_lodges(dir: &Path, all: &HashMap<Id, Lodging>) -> Result<(), String> {
     let all: Vec<_> = all.iter().collect();
     let w = W(Vec::new()).list(&all, |w, (m, l)| w.raw(*m).bytes(&l.bytes).raw(&l.sig));
     veil::write(&dir.join("lodges.bin"), Lock::default(), &w.0)
+}
+
+/// What another directory told of passwords, beside a copy of its pilots.
+pub fn keep_lodges(dir: &Path, new: Vec<(Id, Vec<u8>, Proof)>) {
+    let b = veil::read(&dir.join("lodges.bin"), Lock::default()).unwrap_or_default();
+    let mut all = read_lodges(&b).unwrap_or_default();
+    let n = all.len();
+    for (mark, bytes, sig) in new {
+        if let Some(lodge) = Lodge::from_bytes(&bytes).filter(|_| all.len() < 64) {
+            all.entry(mark).or_insert(Lodging { lodge, bytes, sig });
+        }
+    }
+    if all.len() > n {
+        let _ = write_lodges(dir, &all);
+    }
+}
+
+/// Nobody has it any more: passwords of this group are proven with a new one
+/// (each player's once he has set another password).
+pub fn fresh_lodge(dir: &Path, mark: Id) {
+    keep_lodges(dir, vec![(mark, Lodge::default().bytes(), [0; 64])]);
 }
 
 fn open_lodges(

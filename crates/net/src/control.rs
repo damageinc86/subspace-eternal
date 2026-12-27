@@ -145,8 +145,6 @@ pub enum Wish {
     Address(String),
     /// May players without an account come in?
     Guests(bool),
-    /// The pilot database that answers now is the right one.
-    OtherPilots,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,8 +168,6 @@ pub struct PilotsNow {
     pub knows: bool,
     pub pilots: u32,
     pub state: String,
-    /// Another database answers at its directory now.
-    pub changed: bool,
     /// Players without an account may come in.
     pub guests: bool,
 }
@@ -241,7 +237,6 @@ impl Order {
                     Wish::Address(a) => (2, &a[..]),
                     Wish::Guests(true) => (3, "yes"),
                     Wish::Guests(false) => (3, ""),
-                    Wish::OtherPilots => (4, ""),
                 };
                 W::new(8).u8(kind).text(cut(text, MAX_ADDRESS))
             }
@@ -285,7 +280,6 @@ impl Order {
                     1 => Wish::Remove(text),
                     2 => Wish::Address(text),
                     3 => Wish::Guests(!text.is_empty()),
-                    4 => Wish::OtherPilots,
                     _ => return None,
                 })
             }
@@ -351,7 +345,6 @@ impl Told {
                 .u8(u8::from(p.knows))
                 .u32(p.pilots)
                 .text(cut(&p.state, MAX_TEXT))
-                .u8(u8::from(p.changed))
                 .u8(u8::from(p.guests)),
             Told::Files { beacon, settings } => W::new(7).raw(beacon).raw(settings),
             Told::Part(p) => p.write(W::new(8)),
@@ -396,7 +389,6 @@ impl Told {
                 knows: r.flag()?,
                 pilots: r.u32()?,
                 state: r.text(MAX_TEXT)?,
-                changed: r.flag()?,
                 guests: r.flag()?,
             }),
             7 => Told::Files {
@@ -769,7 +761,6 @@ mod tests {
             Order::Listing(Wish::Address("a.ply.gg:41000".into())),
             Order::Listing(Wish::Guests(false)),
             Order::Listing(Wish::Guests(true)),
-            Order::Listing(Wish::OtherPilots),
             Order::Settings("name = Night".into()),
             Order::Restart,
             Order::GoHome,
@@ -791,7 +782,6 @@ mod tests {
                 knows: true,
                 pilots: 70_000,
                 state: "in use".into(),
-                changed: true,
                 guests: false,
             }),
             Told::Zone {

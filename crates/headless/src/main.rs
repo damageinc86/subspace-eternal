@@ -11,7 +11,6 @@ use std::sync::Arc;
 use zones::freeze_log::event;
 
 fn main() -> std::process::ExitCode {
-    accounts::official::only();
     let root = zones::bot_files::program_dir();
     match std::env::args().nth(1).as_deref() {
         None => serve(&root),

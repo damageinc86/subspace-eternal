@@ -72,8 +72,6 @@ pub enum Hit {
     RemoveDirectory(usize),
     /// May players without an account come in?
     Guests(bool),
-    /// The zone's directory has another pilot database now: use it.
-    OtherPilots,
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
     /// Of the page Bots.
@@ -124,7 +122,6 @@ pub enum Ask {
     Firewall,
     Stop,
     Quit,
-    OtherPilots,
     SaveIntoBeacon(PathBuf),
     /// Which kind of server?
     System,
@@ -154,7 +151,6 @@ impl Ask {
             Ask::Firewall => "Windows may ask you something now",
             Ask::Stop => "Shut down this zone?",
             Ask::Quit => "Quit Zone Host?",
-            Ask::OtherPilots => "Use the new pilot database?",
             Ask::SaveIntoBeacon(_) => "Save into beacon file",
             Ask::System => "Create headless server version",
             Ask::TwoPlaces => "Run it on this computer?",
@@ -684,7 +680,7 @@ impl App {
         let checked = match &w {
             Wish::Add(d) => directory_address(d).map(Wish::Add),
             Wish::Address(a) => players_address(a).map(Wish::Address),
-            Wish::Remove(_) | Wish::Guests(_) | Wish::OtherPilots => Ok(w),
+            Wish::Remove(_) | Wish::Guests(_) => Ok(w),
         };
         let w = match checked {
             Ok(w) => w,
@@ -711,8 +707,6 @@ impl App {
                 Wish::Remove(d) => s.directories.retain(|x| *x != d),
                 Wish::Address(a) => s.address = a,
                 Wish::Guests(may) => s.guests = may,
-                // (Only a running zone sees one.)
-                Wish::OtherPilots => {}
             }
         }
         self.save();
@@ -965,9 +959,6 @@ impl App {
                 }
             }
             Hit::Guests(may) => self.wish(Wish::Guests(may)),
-            Hit::OtherPilots => {
-                self.ask = Some(Ask::OtherPilots);
-            }
             Hit::Owner(arena, player, is) => {
                 if let Some(r) = self.controls() {
                     let there = r.arenas.get(arena as usize).map(|a| &a.1.people);
@@ -1142,7 +1133,6 @@ impl App {
                     self.start();
                 }
                 Some(Ask::Stop) => self.put_down(),
-                Some(Ask::OtherPilots) => self.wish(Wish::OtherPilots),
                 Some(Ask::Quit) => {
                     self.put_down();
                     self.done = true;
@@ -1170,11 +1160,6 @@ impl App {
             Ask::Firewall => "Windows asks once whether this program may use your network. Press \
                               \"Allow access\" (or \"Allow\"), or nobody can join your zone. If \
                               it shows boxes for Private and Public networks, tick both."
-                .into(),
-            Ask::OtherPilots => "Another pilot database answers at your directory than the one this \
-                                 zone knows. If its owner had to start anew, that is normal: ask him. If \
-                                 not, somebody may be trying to give your pilots' names away. With the \
-                                 new one, pilots of the old one count as unknown here. Use it?"
                 .into(),
             Ask::System => {
                 let on = if self.zone.is_some() {
@@ -1375,11 +1360,7 @@ impl App {
                 _ => line.and(bad("not reached yet")),
             });
             if p.knows && p.state != "in use" {
-                let mut line = Line::from(bad(format!("    {}", p.state)));
-                if p.changed {
-                    line = line.end(button("[Use the new one...]", Hit::OtherPilots));
-                }
-                out.push(line);
+                out.push(Line::from(bad(format!("    {}", p.state))));
             }
         }
         let (word, other) = if guests {
@@ -2399,6 +2380,7 @@ mod tests {
     fn a_zone_knows_its_directorys_pilots() {
         use accounts::pilot::{make, Found, Talk};
         use net::msg::Who;
+        accounts::lock::light_work();
         let (mut a, base) = app("app-pilots");
         a.load(&a.found[0].path.clone());
         write(&mut a, Field::Port, "29210");
@@ -2414,10 +2396,7 @@ mod tests {
         a.start();
         until(&mut a, |a| a.connected() && all_text(a).contains("0 known"));
         let to = net::quic::Target::read("127.0.0.1", d.port()).unwrap();
-        let talk = || match Talk::begin(
-            Box::new(net::quic::connect(to.clone(), None).unwrap()),
-            None,
-        ) {
+        let talk = || match Talk::begin(Box::new(net::quic::connect(to.clone(), None).unwrap())) {
             Ok(Found::Here(t)) => t,
             _ => panic!(),
         };

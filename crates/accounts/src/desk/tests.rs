@@ -633,3 +633,45 @@ pub(super) fn enter(
 ) -> Result<Account, String> {
     crate::pilot::enter(dir, t, (name, password, "test-code"), label)
 }
+
+/// Folders the build before made: `SSE_OLD` (a directory's `pilots`) and
+/// `SSE_GAME` (a game's folder of online play).
+#[test]
+#[ignore = "needs such folders"]
+fn folders_from_before() {
+    let w = std::env::temp_dir().join(format!("sse-before-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&w);
+    copy_all(
+        Path::new(&std::env::var("SSE_OLD").unwrap()),
+        &w.join("pilots"),
+    )
+    .unwrap();
+    let d = Desk::open(&w.join("pilots"), Box::new(|_, _, _| Ok(())), unix()).unwrap();
+    println!("{:?}", d.log);
+    for id in d.people.ids() {
+        let s = d.people.story(id).unwrap();
+        println!(
+            "{:?} {} steps, {:?}",
+            d.people.shown(id),
+            s.steps().len(),
+            s.face().open
+        );
+    }
+    assert!(!d.people.is_empty() && w.join("pilots-before/book.bin").is_file());
+    let n = d.people.len();
+    drop(d);
+    let d = Desk::open(&w.join("pilots"), Box::new(|_, _, _| Ok(())), unix()).unwrap();
+    assert_eq!((d.people.len(), d.lodges.len()), (n, 1));
+    for a in Account::all(Path::new(&std::env::var("SSE_GAME").unwrap())) {
+        let his = d.people.story(&a.id).map(|s| s.face().last);
+        println!(
+            "{} code {}, there {}",
+            a.name,
+            !a.code().is_empty(),
+            his.is_some()
+        );
+        assert!(a.is_in(unix()));
+        assert!(his.is_none_or(|l| l == a.story().face().last));
+    }
+    let _ = std::fs::remove_dir_all(&w);
+}

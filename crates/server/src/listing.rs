@@ -140,7 +140,7 @@ impl Listing {
             Wish::Remove(d) => all.retain(|x| x != d),
             Wish::Address(a) => address.clone_from(a),
             // (The door sees to those.)
-            Wish::Guests(_) | Wish::OtherPilots => return Ok(()),
+            Wish::Guests(_) => return Ok(()),
         }
         self.change(&all, &address)
     }
@@ -237,8 +237,9 @@ impl Listing {
     }
 
     /// The first: its pilots are the zone's.
-    pub fn first(&self) -> Option<&str> {
-        self.all.first().map(|a| &a.name[..])
+    /// Those its owner chose.
+    pub fn names(&self) -> Vec<String> {
+        self.all.iter().map(|a| a.name.clone()).collect()
     }
 
     pub fn states(&self) -> Vec<(String, State)> {

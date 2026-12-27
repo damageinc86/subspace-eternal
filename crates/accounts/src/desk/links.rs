@@ -144,6 +144,12 @@ impl Links {
         self.calls.push(Call::new(a, false));
     }
 
+    /// Those we reached.
+    pub fn known(&self) -> Vec<String> {
+        let good = self.calls.iter().filter(|c| c.reached).take(MOST_KNOWN);
+        good.map(|c| c.address.clone()).collect()
+    }
+
     fn save(&self) {
         let good = self.calls.iter().filter(|c| c.reached && !c.typed);
         let all: Vec<&str> = good.map(|c| &c.address[..]).collect();
@@ -343,7 +349,6 @@ impl Desk {
     fn card(&self, link: &dyn Link, now: u64) -> Box<Card> {
         let l = &self.links;
         let c = link.connection().unwrap_or_default();
-        let known = l.calls.iter().filter(|c| c.reached);
         Box::new(Card {
             key: self.key.id(),
             proof: prove_directory(&self.key, &c),
@@ -356,9 +361,7 @@ impl Desk {
             lodges: (self.lodges.iter())
                 .map(|(m, l)| (*m, l.bytes.clone(), l.sig))
                 .collect(),
-            known: (known.take(MOST_KNOWN))
-                .map(|c| c.address.clone())
-                .collect(),
+            known: l.known(),
         })
     }
 

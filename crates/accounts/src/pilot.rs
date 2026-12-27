@@ -58,6 +58,8 @@ pub struct Talk {
     pub marks: Vec<Id>,
     /// It can send recovery codes.
     pub mail: bool,
+    /// Other directories it knows.
+    pub known: Vec<String>,
 }
 
 /// What answers at a directory.
@@ -96,6 +98,7 @@ impl Talk {
                 mark,
                 marks,
                 mail,
+                known,
                 ..
             } => {
                 let c = link.connection().ok_or(ODD)?;
@@ -108,6 +111,7 @@ impl Talk {
                     mark,
                     marks,
                     mail,
+                    known,
                 }))
             }
             Tell::Elsewhere(address) => {
@@ -283,6 +287,9 @@ pub fn keep_copy(at: &Path, t: &mut Talk) -> Result<usize, String> {
         }
         // (One round is enough: what is still different it can't use.)
         if mate.heard_all() && !mate.busy() {
+            if let Some(d) = at.parent() {
+                crate::desk::keep_lodges(d, std::mem::take(&mut mate.lodges));
+            }
             return Ok(all.len());
         }
         if heard.elapsed() > QUIET {

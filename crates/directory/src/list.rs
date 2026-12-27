@@ -121,7 +121,7 @@ impl Keeper {
 
     pub fn shown(&self) -> Option<accounts::desk::Shown> {
         match self {
-            Keeper::Here(d) => Some(d.shown()),
+            Keeper::Here(d) => Some(d.shown(accounts::pilot::unix())),
             _ => None,
         }
     }
@@ -131,27 +131,8 @@ impl Keeper {
         let Keeper::Here(d) = self else {
             return Vec::new();
         };
-        let now = accounts::pilot::unix();
-        let all = d.book.names_like(start, 50).into_iter();
-        all.filter_map(|id| Some(d.book.pilot(&id, now)?.name))
-            .collect()
-    }
-
-    pub fn obey(&mut self, o: crate::Order) -> Result<(), String> {
-        let Keeper::Here(d) = self else {
-            return Err("There is no pilot database here.".into());
-        };
-        let now = accounts::pilot::unix();
-        match o {
-            crate::Order::Accept(k) => d.accept(&k, now),
-            crate::Order::Refuse(k) => {
-                d.refuse(&k);
-                Ok(())
-            }
-            crate::Order::Remove(k) => d.remove(&k, now),
-            crate::Order::HandOver(k) => d.hand_over(&k, now),
-            crate::Order::CarryOn => d.carry_on(now),
-        }
+        let all = d.people.names_like(start, 50).into_iter();
+        all.filter_map(|id| d.people.shown(&id)).collect()
     }
 
     pub fn take_log(&mut self, log: &mut Vec<String>) {

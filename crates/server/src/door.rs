@@ -134,7 +134,6 @@ impl Door {
                             c.roll.set_guests(*may);
                             (self.keep_guests.as_mut()).map_or(Ok(()), |k| k(*may))
                         }
-                        (Wish::OtherPilots, Some(c)) => c.roll.accept_other(),
                         _ => l.wish(&wish),
                     };
                     if let Err(why) = done {
@@ -145,11 +144,9 @@ impl Door {
                 d.listing(l.states());
                 self.log.extend(l.take_log());
                 if let Some(c) = &mut self.clerk {
-                    c.tick(now, l.first());
+                    c.tick(now, &l.names());
                     if now.is_multiple_of(1000) {
-                        let first = l.first().is_some();
-                        let more = c.places().split_off(1);
-                        l.also(if first { more } else { Vec::new() }, c.reach());
+                        l.also(c.others(), c.reach());
                     }
                     self.log.append(&mut c.log);
                     d.pilots(c.roll.now());
