@@ -205,6 +205,8 @@ pub struct Board {
     saved: u64,
     /// Whose files are written next, one at a time.
     unsaved: Vec<Id>,
+    /// Files written since last time, for the database's spares.
+    pub written: Vec<String>,
     pub log: Vec<String>,
 }
 
@@ -232,6 +234,16 @@ pub fn zone_line(
         sig: id.sign(&zone_words(connection))?,
         name: name.to_owned(),
     })
+}
+
+/// Which zone says this, if it does.
+pub fn zone_of_line(up: &Up, connection: &[u8; 32]) -> Option<Fingerprint> {
+    match up {
+        Up::Zone { cert, sig, .. } if signed_by(cert, &zone_words(connection), sig) => {
+            Some(fingerprint_of(cert))
+        }
+        _ => None,
+    }
 }
 
 /// "12:34:56", hours first, as `?usage` had it.
@@ -281,6 +293,7 @@ impl Board {
             counted: HashMap::new(),
             saved: 0,
             unsaved: Vec::new(),
+            written: Vec::new(),
             log: Vec::new(),
         };
         let bytes = veil::read(&b.dir.join("zones.bin"), Lock::default()).unwrap_or_default();
@@ -325,6 +338,7 @@ impl Board {
         let p = self.person(id)?;
         veil::write(&at, Lock::default(), &p.bytes())?;
         p.changed = false;
+        self.written.push(format!("talk/{}", hex(id)));
         Ok(())
     }
 
@@ -354,13 +368,15 @@ impl Board {
         }
     }
 
-    fn save_counted(&self) -> Result<(), String> {
+    fn save_counted(&mut self) -> Result<(), String> {
         if self.counted.is_empty() {
             return Ok(());
         }
         let all = self.counted.iter();
         let w = all.fold(W(Vec::new()), |w, (z, n)| w.raw(z).u64(*n));
-        veil::write(&self.dir.join("zones.bin"), Lock::default(), &w.0)
+        veil::write(&self.dir.join("zones.bin"), Lock::default(), &w.0)?;
+        self.written.push("talk/zones.bin".into());
+        Ok(())
     }
 
     /// Too often within 10 seconds?
@@ -374,6 +390,11 @@ impl Board {
         }
         r.1 += 1;
         r.1 > most
+    }
+
+    /// Zones on the line now.
+    pub fn zones(&self) -> Vec<Id> {
+        self.zones.keys().copied().collect()
     }
 
     pub fn online(&self) -> usize {

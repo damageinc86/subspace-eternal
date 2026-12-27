@@ -3,7 +3,8 @@
 //! slow arithmetic, so they belong on a thread of their own.
 
 use crate::book::{
-    good_name, Book, By, Copy, Deed, Entry, Hash, Open, Pilot, Signed, Who, NAME_TAKEN,
+    good_name, Against, Book, By, Copy, Deed, Entry, Hash, Keepers, Open, Pilot, Signed, Who,
+    NAME_TAKEN,
 };
 use crate::desk::effort_for;
 use crate::lock::{key_of_words, new_seed, stretch, weak, work, Seed, Stretched};
@@ -47,6 +48,8 @@ thread_local! {
 pub struct Talk {
     link: Box<dyn Link>,
     pub book: Id,
+    /// Who keeps it, as it told and proved.
+    pub keepers: Keepers,
     /// It can send recovery codes.
     pub mail: bool,
 }
@@ -78,24 +81,87 @@ fn ask(link: &mut Box<dyn Link>, s: &Say) -> Result<Tell, String> {
     }
 }
 
+/// The book it must be: who keeps it as far as we know, and when we heard of
+/// him last.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub keepers: Keepers,
+    pub heard: u64,
+}
+
+impl Wanted {
+    /// Only which book, and nothing of who keeps it.
+    pub fn new(book: Id) -> Wanted {
+        Wanted {
+            keepers: Keepers::new(book),
+            heard: 0,
+        }
+    }
+}
+
+/// So long nobody heard of any keeper: then anybody may carry on.
+pub const GONE: u64 = 30 * 24 * 3600;
+
+const ANOTHER: &str = "Another pilot database answers there than the one your pilot is in.";
+pub const WAITS: &str =
+    "The pilot database can't be reached, and its backup takes over in a few minutes. Try \
+                     again then.";
+
+/// Whether whoever answers may be believed to keep the book.
+pub fn believed(wanted: &Wanted, now: &Keepers, time: u64) -> Result<(), String> {
+    match wanted.keepers.against(now) {
+        Against::Same | Against::Newer(_) => Ok(()),
+        Against::Revived(_) if time >= wanted.heard.saturating_add(GONE) => Ok(()),
+        Against::Revived(_) => Err(
+            "Somebody new carries on the pilot database there. That counts once \
+                                    the old one was away for 30 days."
+                .into(),
+        ),
+        Against::Older => {
+            Err("An older pilot database answers there: another has taken its place.".into())
+        }
+        Against::No if wanted.keepers.book != now.book => Err(ANOTHER.into()),
+        Against::No => {
+            Err("ERROR The pilot database there contradicts what is known of it here.".into())
+        }
+    }
+}
+
 impl Talk {
     /// `wanted`: the book it must be.
-    pub fn begin(mut link: Box<dyn Link>, wanted: Option<&Id>) -> Result<Found, String> {
+    pub fn begin(mut link: Box<dyn Link>, wanted: Option<&Wanted>) -> Result<Found, String> {
         match ask(&mut link, &Say::Which)? {
-            Tell::Book { id, proof, mail } => {
+            Tell::Book {
+                id,
+                key,
+                proof,
+                mail,
+                spare,
+                keepers,
+            } => {
                 let c = link.connection().ok_or(ODD)?;
-                if !proven_book(&id, &c, &proof) {
+                let k = Keepers::read(&id, &keepers).ok_or(ODD)?;
+                if !proven_book(&key, &c, &proof) {
                     return Err(ODD.into());
                 }
-                if wanted.is_some_and(|w| *w != id) {
-                    return Err(
-                        "Another pilot database answers there than the one your pilot is in."
-                            .into(),
-                    );
+                if let Some(w) = wanted {
+                    if w.keepers.book != id {
+                        return Err(ANOTHER.into());
+                    }
+                }
+                if spare {
+                    return Err(WAITS.into());
+                }
+                if k.keeper() != key {
+                    return Err(ODD.into());
+                }
+                if let Some(w) = wanted {
+                    believed(w, &k, unix())?;
                 }
                 Ok(Found::Here(Talk {
                     link,
                     book: id,
+                    keepers: k,
                     mail,
                 }))
             }
@@ -134,6 +200,23 @@ impl Talk {
                     let end = !more || all.is_empty();
                     out.extend(all);
                     if end || out.len() > 100_000 {
+                        return Ok(out);
+                    }
+                }
+                _ => return Err(ODD.into()),
+            }
+        }
+    }
+
+    /// The whole book from entry `from` on, as every game and zone may have it.
+    pub fn book(&mut self, from: u32) -> Result<Vec<Entry>, String> {
+        let mut out: Vec<Entry> = Vec::new();
+        loop {
+            match self.ask(&Say::Entries(from + out.len() as u32))? {
+                Tell::Entries { all, more } => {
+                    let end = !more || all.is_empty();
+                    out.extend(all);
+                    if end {
                         return Ok(out);
                     }
                 }
@@ -211,6 +294,9 @@ pub struct Account {
     seen: Vec<(Hash, u64)>,
     /// Requests a zone told us of. The database may not have.
     heard: Vec<Entry>,
+    /// Who keeps the book, and when we heard of him last.
+    keepers: Keepers,
+    keeper_at: u64,
 }
 
 /// Files of an account the database hasn't confirmed begin so.
@@ -241,6 +327,8 @@ pub enum Stopped {
 /// What a zone is given at its door.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pass {
+    /// Who keeps the book, as far as his game knows.
+    pub keepers: Vec<Entry>,
     /// His name, for a zone that doesn't know pilots.
     pub name: String,
     pub entries: Vec<Entry>,
@@ -249,18 +337,20 @@ pub struct Pass {
 
 impl Pass {
     pub fn encode(&self) -> Vec<u8> {
-        let w = W::new(1).text(&self.name);
+        let w = W::new(2).text(&self.name);
+        let w = w.list(&self.keepers, |w, e| e.write(w));
         let w = w.list(&self.stops, |w, s| s.write(w));
         w.list(&self.entries, |w, e| e.write(w)).0
     }
 
     pub fn decode(b: &[u8]) -> Option<Pass> {
         let mut r = R(b);
-        if r.u8()? != 1 {
+        if r.u8()? != 2 {
             return None;
         }
         Some(Pass {
             name: r.text(64)?,
+            keepers: r.list(Entry::read)?,
             stops: r.list(Signed::read)?,
             entries: r.list(Entry::read)?,
         })
@@ -281,6 +371,8 @@ impl Account {
             stops: Vec::new(),
             seen: Vec::new(),
             heard: Vec::new(),
+            keepers: Keepers::new(book),
+            keeper_at: 0,
         }
     }
 
@@ -302,11 +394,13 @@ impl Account {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(2).raw(&self.book).raw(&self.id).text(&self.name);
+        let w = W::new(3).raw(&self.book).raw(&self.id).text(&self.name);
         let w = w.list(&self.locked, |w, (m, l)| w.raw(m).bytes(l));
         let w = w.list(&self.stops, |w, s| s.write(w));
         let w = w.list(&self.seen, |w, (h, t)| w.raw(h).u64(*t));
         let w = w.list(&self.heard, |w, e| e.write(w));
+        let w = w.list(self.keepers.entries(), |w, e| e.write(w));
+        let w = w.u64(self.keeper_at);
         // (These can be many.)
         let w = w.u32(self.entries.len() as u32);
         self.entries.iter().fold(w, |w, e| e.write(w)).0
@@ -317,9 +411,17 @@ impl Account {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("pilot");
         if let Some(o) = Account::open(&at).filter(|o| o.key.id() == self.key.id()) {
-            if o.entries.len() > self.entries.len() {
+            let mine = self.keepers.takes();
+            if o.keepers.takes() > mine {
+                self.entries.clone_from(&o.entries);
+            } else if o.keepers.takes() == mine && o.entries.len() > self.entries.len() {
                 self.entries = o.entries;
             }
+            if o.keepers.entries().len() > self.keepers.entries().len() && o.keepers.takes() >= mine
+            {
+                self.keepers = o.keepers;
+            }
+            self.keeper_at = self.keeper_at.max(o.keeper_at);
             for l in o.locked {
                 if !self.locked.iter().any(|x| x.0 == l.0) {
                     self.locked.insert(0, l);
@@ -349,7 +451,8 @@ impl Account {
     fn open(file: &Path) -> Option<Account> {
         let b = veil::read(file, Lock::default()).ok()?;
         let mut r = R(&b);
-        if r.u8()? != 2 {
+        let kind = r.u8()?;
+        if !(2..=3).contains(&kind) {
             return None;
         }
         let key = Key::read(&file.with_extension("key"))?;
@@ -364,7 +467,14 @@ impl Account {
             seen: r.list(|r| Some((r.take()?, r.u64()?)))?,
             heard: r.list(Entry::read)?,
             entries: Vec::new(),
+            keepers: Keepers::new([0; 32]),
+            keeper_at: 0,
         };
+        a.keepers = Keepers::new(a.book);
+        if kind == 3 {
+            a.keepers = Keepers::read(&a.book, &r.list(Entry::read)?)?;
+            a.keeper_at = r.u64()?;
+        }
         for _ in 0..r.u32()? {
             a.entries.push(Entry::read(&mut r)?);
         }
@@ -431,7 +541,7 @@ impl Account {
 
     /// How he stands, by what the database told this computer.
     pub fn pilot(&self, now: u64) -> Option<Pilot> {
-        let mut b = Book::new(self.book);
+        let mut b = self.empty();
         b.chain(&self.entries);
         b.pilot(&self.id, now)
     }
@@ -439,7 +549,7 @@ impl Account {
     /// The same as a zone sees it: this computer counts 7 days by itself,
     /// and knows what he stopped.
     fn copy(&self, now: u64) -> Copy {
-        let mut b = Book::new(self.book);
+        let mut b = self.empty();
         b.chain(&self.entries);
         Copy::of_one(b, &self.entries, &self.seen, &self.stops, now)
     }
@@ -497,7 +607,7 @@ impl Account {
         for e in asks.iter().take(8) {
             let his = e.signed.pilot == self.id && matches!(e.signed.deed, Deed::Ask { .. });
             let known = self.entries.contains(e) || self.heard.contains(e);
-            if his && !known && self.heard.len() < 50 && e.is_real(&self.book) {
+            if his && !known && self.heard.len() < 50 && e.is_by(&self.keepers.at(e.number)) {
                 self.seen.push((e.hash(), now));
                 self.heard.push(e.clone());
                 news = true;
@@ -521,6 +631,7 @@ impl Account {
             .collect();
         entries.reverse();
         Pass {
+            keepers: self.keepers.entries().to_vec(),
             name: self.name.clone(),
             entries,
             stops,
@@ -550,10 +661,35 @@ impl Account {
         }
     }
 
+    /// The book without anybody in it.
+    fn empty(&self) -> Book {
+        let mut b = Book::new(self.book);
+        b.keepers = self.keepers.clone();
+        b
+    }
+
+    /// Whom his game may believe to keep the book.
+    pub fn wanted(&self) -> Wanted {
+        Wanted {
+            keepers: self.keepers.clone(),
+            heard: self.keeper_at,
+        }
+    }
+
+    /// Another keeper goes on, perhaps from before what we have.
+    fn follow(&mut self, k: &Keepers) {
+        if let Against::Newer(from) | Against::Revived(from) = self.keepers.against(k) {
+            self.entries.retain(|e| e.number < from);
+        }
+        self.keepers = k.clone();
+        self.keeper_at = unix();
+    }
+
     fn learn(&mut self, t: &mut Talk) -> Result<bool, String> {
+        self.follow(&t.keepers);
         let more = t.own(&self.id, self.entries.len())?;
         // Nothing the book didn't sign, or that doesn't follow.
-        let mut b = Book::new(self.book);
+        let mut b = self.empty();
         b.chain(&self.entries);
         let good = b.chain(&more);
         let news = good > 0;
@@ -564,8 +700,10 @@ impl Account {
     /// What is new about him; and the database hears of what he stopped
     /// while it was away. `Ok(true)`: something is new.
     pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
+        let before = (self.keepers.clone(), self.keeper_at);
         let news = self.learn(t)?;
-        if news {
+        // (Of when the keeper was heard, the day is enough.)
+        if news || before.0 != self.keepers || self.keeper_at >= before.1 + 24 * 3600 {
             self.save()?;
         }
         let mut told = false;
@@ -832,6 +970,7 @@ pub fn make(
     let key = device(dir, &t.book, None, first)?;
     let id = key.id();
     let mut a = Account::new(dir, t.book, id, name, key);
+    a.follow(&t.keepers);
     let (seed, secret) = t.new_secret(name, &id, password)?;
     let m = Key::from_seed(&seed);
     let deed = Deed::Register {
@@ -901,6 +1040,7 @@ fn fresh(dir: &Path, t: &mut Talk, id: Id, name: &str) -> Result<Account, String
     let entries = t.own(&id, 0)?;
     let key = device(dir, &t.book, Some(&id), None)?;
     let mut a = Account::new(dir, t.book, id, name, key);
+    a.follow(&t.keepers);
     a.take(entries);
     match a.pilot(unix()) {
         Some(p) => a.name = p.name,

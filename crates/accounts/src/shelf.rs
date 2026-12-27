@@ -85,6 +85,15 @@ impl Shelf {
         Ok((Shelf(f), book, all, wrong))
     }
 
+    /// The file holds only these from now on.
+    pub fn rewrite(path: &Path, all: &[Entry]) -> Result<(), String> {
+        let w = all
+            .iter()
+            .fold(W(Vec::new()), |w, e| w.bytes(&e.write(W(Vec::new())).0));
+        net::veil::write_growing(path, Lock::default(), &w.0)
+            .map_err(|e| format!("The book of pilots can't be saved ({e})."))
+    }
+
     /// It is on the disk when this returns.
     pub fn add(&mut self, all: &[Entry]) -> Result<(), String> {
         let w = W(Vec::new());

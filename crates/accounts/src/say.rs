@@ -8,12 +8,14 @@ use net::player::{signed_words, Id, Key, Proof};
 /// Unlike the first byte of any other message there.
 const OURS: u8 = 0xa7;
 /// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 2;
+pub const SPEAKS: u16 = 3;
 /// Longest label of a computer.
 pub const MAX_LABEL: usize = 24;
 pub const MAX_EMAIL: usize = 120;
 const MAX_NAME: usize = 64;
 const MAX_WHY: usize = 300;
+/// Longest name of a file a spare fetches.
+const MAX_FILE: usize = 80;
 /// Longest part of the password's messages, or of what is locked.
 const MAX_PART: usize = 1024;
 /// Entries of one message weigh this much at most.
@@ -94,6 +96,38 @@ pub enum Say {
     },
     /// On a standing line ([`crate::talk::Up`]).
     Line(Vec<u8>),
+    /// "May I be a spare?" With where I am, and my proof.
+    Offer {
+        key: Id,
+        proof: Proof,
+        /// Empty: where it connects from, with that port.
+        address: String,
+        port: u16,
+        /// Where it found the keeper.
+        you: String,
+        name: String,
+    },
+    /// A spare: which files changed since then? (`run`, `since`: as we told
+    /// last.)
+    Changed {
+        key: Id,
+        proof: Proof,
+        run: u64,
+        since: u64,
+    },
+    /// This file, from there on.
+    File {
+        name: String,
+        from: u32,
+    },
+    /// A keeper from before: what was written while two kept the book.
+    Again {
+        key: Id,
+        proof: Proof,
+        signed: Signed,
+        /// The pilot's own file here.
+        private: Vec<u8>,
+    },
 }
 
 /// A computer of a pilot, for himself.
@@ -107,12 +141,17 @@ pub struct Computer {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Tell {
-    /// This one, with the proof that its owner is at this connection.
+    /// This one, with the proof that its keeper is at this connection.
     /// `mail`: it can send recovery codes.
     Book {
         id: Id,
+        /// Whoever proves it: the keeper, or (`spare`) one who only waits.
+        key: Id,
         proof: Proof,
         mail: bool,
+        spare: bool,
+        /// Who keeps the book: [`crate::book::Keepers`].
+        keepers: Vec<Entry>,
     },
     /// This directory's zones use the book of another.
     Elsewhere(String),
@@ -141,6 +180,20 @@ pub enum Tell {
     Computers(Vec<Computer>),
     /// On a standing line ([`crate::talk::Down`]).
     Line(Vec<u8>),
+    /// `names`: files to fetch. `yours`: the keeper hands the book over.
+    /// `zones`: those that report to it.
+    Changed {
+        run: u64,
+        since: u64,
+        names: Vec<String>,
+        more: bool,
+        yours: bool,
+        zones: Vec<Id>,
+    },
+    File {
+        data: Vec<u8>,
+        last: bool,
+    },
     No(String),
 }
 
@@ -168,6 +221,20 @@ fn here(connection: &[u8; 32]) -> Vec<u8> {
 /// The database's proof for [`Tell::Book`].
 pub fn prove_book(key: &Key, connection: &[u8; 32]) -> Proof {
     key.sign_words(&here(connection))
+}
+
+/// The proof of a spare, or of one who wants to be: to this connection only.
+pub fn prove_spare(key: &Key, connection: &[u8; 32]) -> Proof {
+    key.sign_words(&spare_words(connection))
+}
+
+pub fn proven_spare(key: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
+    signed_words(key, &spare_words(connection), proof)
+}
+
+fn spare_words(connection: &[u8; 32]) -> Vec<u8> {
+    let head = b"subspace-eternal: I am a spare of this book\0";
+    [&head[..], connection].concat()
 }
 
 pub fn proven_book(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
@@ -275,6 +342,29 @@ impl Say {
             Say::Computers { device, proof } => head(12).raw(device).raw(proof),
             Say::Who(n) => head(13).text(n),
             Say::Line(b) => head(14).raw(b),
+            Say::Offer {
+                key,
+                proof,
+                address,
+                port,
+                you,
+                name,
+            } => (head(15).raw(key).raw(proof).text(address).u16(*port))
+                .text(you)
+                .text(name),
+            Say::Changed {
+                key,
+                proof,
+                run,
+                since,
+            } => head(16).raw(key).raw(proof).u64(*run).u64(*since),
+            Say::File { name, from } => head(17).text(name).u32(*from),
+            Say::Again {
+                key,
+                proof,
+                signed,
+                private,
+            } => (signed.write(head(18).raw(key).raw(proof))).bytes(private),
         }
         .0
     }
@@ -328,6 +418,30 @@ impl Say {
             },
             13 => Say::Who(r.text(MAX_NAME)?),
             14 => Say::Line(std::mem::take(&mut r.0).to_vec()),
+            15 => Say::Offer {
+                key: r.take()?,
+                proof: r.take()?,
+                address: r.text(net::directory::MAX_ADDRESS)?,
+                port: r.u16()?,
+                you: r.text(net::directory::MAX_ADDRESS)?,
+                name: net::directory::plain(&r.text(MAX_NAME)?, MAX_NAME),
+            },
+            16 => Say::Changed {
+                key: r.take()?,
+                proof: r.take()?,
+                run: r.u64()?,
+                since: r.u64()?,
+            },
+            17 => Say::File {
+                name: r.text(MAX_FILE)?,
+                from: r.u32()?,
+            },
+            18 => Say::Again {
+                key: r.take()?,
+                proof: r.take()?,
+                signed: Signed::read(r)?,
+                private: r.bytes(PAGE)?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(s)
@@ -337,7 +451,17 @@ impl Say {
 impl Tell {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Tell::Book { id, proof, mail } => head(1).raw(id).raw(proof).u8(u8::from(*mail)),
+            Tell::Book {
+                id,
+                key,
+                proof,
+                mail,
+                spare,
+                keepers,
+            } => (head(1).raw(id).raw(key).raw(proof))
+                .u8(u8::from(*mail))
+                .u8(u8::from(*spare))
+                .list(keepers, |w, e| e.write(w)),
             Tell::Elsewhere(address) => head(2).text(address),
             Tell::Entries { all, more } => {
                 (head(3).list(all, |w, e| e.write(w))).u8(u8::from(*more))
@@ -358,6 +482,19 @@ impl Tell {
             }
             Tell::Is(id) => head(13).raw(id),
             Tell::Line(b) => head(14).raw(b),
+            Tell::Changed {
+                run,
+                since,
+                names,
+                more,
+                yours,
+                zones,
+            } => (head(15).u64(*run).u64(*since))
+                .list(names, |w, n| w.text(n))
+                .u8(u8::from(*more))
+                .u8(u8::from(*yours))
+                .list(zones, |w, z| w.raw(z)),
+            Tell::File { data, last } => head(16).bytes(data).u8(u8::from(*last)),
             Tell::No(why) => head(12).text(net::msg::cut(why, MAX_WHY)),
         }
         .0
@@ -369,8 +506,11 @@ impl Tell {
         let t = match kind {
             1 => Tell::Book {
                 id: r.take()?,
+                key: r.take()?,
                 proof: r.take()?,
                 mail: r.flag()?,
+                spare: r.flag()?,
+                keepers: r.list(Entry::read)?,
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
             3 => Tell::Entries {
@@ -401,6 +541,18 @@ impl Tell {
             12 => Tell::No(net::directory::plain(&r.text(MAX_WHY)?, MAX_WHY)),
             13 => Tell::Is(r.take()?),
             14 => Tell::Line(std::mem::take(&mut r.0).to_vec()),
+            15 => Tell::Changed {
+                run: r.u64()?,
+                since: r.u64()?,
+                names: r.list(|r| r.text(MAX_FILE))?,
+                more: r.flag()?,
+                yours: r.flag()?,
+                zones: r.list(|r| r.take())?,
+            },
+            16 => Tell::File {
+                data: r.bytes(PAGE)?,
+                last: r.flag()?,
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(t)

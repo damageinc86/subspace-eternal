@@ -23,6 +23,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+mod keep;
+pub use keep::{code_of, prepare_spare, revive, Backup, Connect, Offer, State};
+
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 3600;
 /// Seconds without a word; zones ask more often.
@@ -153,8 +156,12 @@ struct Visitor {
     number: u64,
     /// He stays on the line ([`Board`]).
     line: bool,
+    /// A backup of ours, proven.
+    spare: bool,
     link: Box<dyn Link>,
     from: IpAddr,
+    /// The same, whole.
+    at: SocketAddr,
     heard: u64,
     count: (u64, u32),
     /// Is proving the password of this pilot.
@@ -234,6 +241,14 @@ pub struct Shown {
     pub mail_trouble: Option<String>,
     /// It can't save anything any more, and why.
     pub trouble: Option<String>,
+    /// Whether it keeps the book or waits as a backup.
+    pub state: State,
+    pub offers: Vec<Offer>,
+    pub backups: Vec<Backup>,
+    /// Which book it is, for all to see; and this computer's code.
+    pub book: Id,
+    pub code: String,
+    pub address: String,
 }
 
 pub struct Desk {
@@ -264,6 +279,7 @@ pub struct Desk {
     mail_day: u64,
     /// Something couldn't be written: nothing more is, until a new start.
     broken: Option<String>,
+    keep: keep::Keep,
     pub log: Vec<String>,
 }
 
@@ -290,19 +306,27 @@ impl Desk {
         } else {
             Key::at(&dir.join("book.key"))?
         };
+        let id = keep::which(dir).map_err(|()| gone("which.bin"))?;
+        let id = id.unwrap_or(key.id());
+        let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), id, Some(&key))?;
+        let keeping = keep::Keep::open(dir, &book, &key);
+        let ours = book.keepers.keeper() == key.id();
         let lodge = match veil::read(&at, Lock::default()) {
             Ok(b) => Lodge::from_bytes(&b).ok_or_else(|| gone("passwords.key"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !old => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !old && ours => {
                 let new = Lodge::default();
                 veil::write(&at, Lock::default(), &new.bytes())?;
                 new
             }
+            // (It comes from the one that keeps the book.)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !ours => Lodge::default(),
             Err(_) => return Err(gone("passwords.key")),
         };
-        let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), key.id(), Some(&key))?;
         let mut own: HashMap<Id, Vec<u32>> = HashMap::new();
         for e in &all {
-            own.entry(e.signed.pilot).or_default().push(e.number);
+            if !e.signed.deed.is_of_keepers() {
+                own.entry(e.signed.pilot).or_default().push(e.number);
+            }
         }
         let (jobs, todo) = channel();
         let (tell, done) = channel();
@@ -331,6 +355,7 @@ impl Desk {
             shown: Shown::default(),
             mail_day: 0,
             broken: None,
+            keep: keeping,
             log: wrong.into_iter().collect(),
             book,
         })
@@ -341,6 +366,12 @@ impl Desk {
             pilots: self.book.pilots(),
             online: self.board.online(),
             entries: self.book.count(),
+            state: self.state(),
+            offers: self.offers(),
+            backups: self.backups(),
+            book: self.book.id,
+            code: code_of(&self.key.id()),
+            address: self.book.keepers.address.clone(),
             ..self.shown.clone()
         }
     }
@@ -375,17 +406,25 @@ impl Desk {
         let b = self.private(id)?.bytes();
         veil::write(&self.file(id), Lock::default(), &b).inspect_err(|_| {
             self.private.remove(id);
-        })
+        })?;
+        self.keep.changes.note(format!("pilots/{}", hex(id)));
+        Ok(())
     }
 
     /// Somebody whose first message was for us.
     pub fn meet(&mut self, link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
+        if self.is_checking() {
+            self.keep.early.push((link, from, first.to_vec()));
+            return;
+        }
         self.came += 1;
         let mut v = Visitor {
             number: self.came,
             line: false,
+            spare: false,
             link,
             from: one_home(from.ip()),
+            at: from,
             heard: now,
             count: (now, 0),
             asked: None,
@@ -399,6 +438,11 @@ impl Desk {
 
     /// `now`: seconds since 1970.
     pub fn tick(&mut self, now: u64) {
+        self.see_to_keeping(now);
+        if self.is_checking() {
+            // (Whoever comes waits: we may not be the one.)
+            return;
+        }
         while let Ok(d) = self.done.try_recv() {
             self.did(d, now);
         }
@@ -423,6 +467,9 @@ impl Desk {
             }
         }
         self.log.append(&mut self.board.log);
+        for f in self.board.written.drain(..) {
+            self.keep.changes.note(f);
+        }
     }
 
     pub fn shut_down(&mut self, why: &str) {
@@ -503,6 +550,9 @@ impl Desk {
         };
         if let Say::Line(b) = &say {
             let connection = v.link.connection().unwrap_or_default();
+            if !self.may_write() {
+                return self.waits_with_us(v, b, &connection, now);
+            }
             let (up, relay, home) = (Up::decode(b), self.relay, v.from);
             let (all, own) = (&self.all, &self.own);
             let own = |id: &Id| {
@@ -510,7 +560,7 @@ impl Desk {
                 n.filter_map(|n| all.get(*n as usize).cloned()).collect()
             };
             let books = Books {
-                id: self.key.id(),
+                id: self.book.id,
                 book: &self.book,
                 own: &own,
             };
@@ -542,12 +592,29 @@ impl Desk {
     }
 
     fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Tell, String> {
+        if !self.may_write() {
+            self.keep.visited(now);
+            if !matches!(
+                say,
+                Say::Which | Say::Entries(_) | Say::Own(..) | Say::Changed { .. }
+            ) && !matches!(say, Say::File { .. })
+            {
+                return Err(crate::pilot::WAITS.into());
+            }
+        }
         match say {
             Say::Which => Ok(Tell::Book {
-                id: self.key.id(),
+                id: self.book.id,
+                key: self.key.id(),
                 proof: prove_book(&self.key, &v.link.connection().unwrap_or_default()),
                 mail: self.mails,
+                spare: self.is_spare(),
+                keepers: self.book.keepers.entries().to_vec(),
             }),
+            s
+            @ (Say::Offer { .. } | Say::Changed { .. } | Say::File { .. } | Say::Again { .. }) => {
+                self.answer_spare(v, s, now)
+            }
             Say::Entries(from) => {
                 let mut size = 0;
                 let rest = self.all.get(from as usize..).unwrap_or_default();
@@ -745,7 +812,7 @@ impl Desk {
         else {
             return Err(JUNK.into());
         };
-        if !worked(&effort_for(&self.key.id(), &signed.pilot, name), work)
+        if !worked(&effort_for(&self.book.id, &signed.pilot, name), work)
             || mark.is_some() != *recovery
         {
             return Err(JUNK.into());
@@ -948,3 +1015,5 @@ mod tests;
 
 #[cfg(test)]
 mod lines;
+#[cfg(test)]
+mod moves;

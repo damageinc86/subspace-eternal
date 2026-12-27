@@ -361,8 +361,14 @@ fn a_pilot_brings_what_the_zone_lacks() {
     let own = &w.all[1..];
     let mut forged = own.to_vec();
     forged[0].time += 5;
-    assert_eq!(z.clone().bring(&forged, w.now), 0);
-    assert_eq!((z.bring(own, w.now), z.bring(own, w.now)), (2, 0));
+    assert_eq!(z.clone().bring(&forged, &w.book.keepers, w.now), 0);
+    assert_eq!(
+        (
+            z.bring(own, &w.book.keepers, w.now),
+            z.bring(own, &w.book.keepers, w.now)
+        ),
+        (2, 0)
+    );
     assert!(is(&z, &laptop, w.now));
     for e in own {
         z.add(e, w.now).unwrap();
@@ -467,7 +473,11 @@ fn what_a_pilot_brings_cant_get_in_the_books_way() {
     w.act(d.id, Deed::Recovery(false), &[&d.master]).unwrap();
     w.act(d.id, Deed::Stop(ask), &[&d.master]).unwrap();
     let o = w.dave("Other");
-    z.bring(&[w.all[1].clone(), w.all[3].clone()], w.now);
+    z.bring(
+        &[w.all[1].clone(), w.all[3].clone()],
+        &w.book.keepers,
+        w.now,
+    );
     for e in &w.all[1..] {
         z.add(e, w.now).unwrap();
     }
@@ -481,7 +491,7 @@ fn what_a_pilot_brings_cant_get_in_the_books_way() {
             ..e.clone()
         })
         .collect();
-    assert_eq!(z.bring(&junk, w.now), 0);
+    assert_eq!(z.bring(&junk, &w.book.keepers, w.now), 0);
 }
 
 #[test]
@@ -563,4 +573,100 @@ fn after_a_late_stop_email_still_helps() {
     w.now += WAIT;
     assert!(is(&z, &pc, w.now) && !is(&z, &d.pc, w.now));
     assert!(is(&y, &d.pc, w.now) && !is(&y, &pc, w.now));
+}
+
+fn nth(n: u8) -> Key {
+    Key::from_seed(&[n; 32])
+}
+
+/// A book by its first keeper, and what is written about keepers in it.
+struct Line(Book, Vec<Entry>, u64);
+
+impl Line {
+    fn new() -> Line {
+        Line(Book::new(nth(1).id()), vec![], 1000)
+    }
+
+    fn keep(&mut self, by: u8, spares: &[u8]) -> Result<(), String> {
+        let spares = spares.iter().map(|n| Spare {
+            key: nth(*n).id(),
+            address: format!("at{n}:7400"),
+        });
+        let address = format!("at{by}:7400");
+        let spares = spares.collect();
+        self.write(by, Deed::Keep { address, spares })
+    }
+
+    fn take(&mut self, by: u8, revived: bool) -> Result<(), String> {
+        let address = format!("at{by}:7400");
+        self.write(by, Deed::Take { address, revived })
+    }
+
+    fn write(&mut self, by: u8, d: Deed) -> Result<(), String> {
+        self.2 += 1;
+        let e = self.0.write_keepers(&nth(by), d, self.2)?;
+        self.1.push(e);
+        Ok(())
+    }
+
+    fn copy(&self) -> Line {
+        Line(self.0.clone(), self.1.clone(), self.2 + 100)
+    }
+
+    fn sees(&self, o: &Line) -> Against {
+        self.0.keepers.against(&o.0.keepers)
+    }
+}
+
+#[test]
+fn only_a_named_spare_goes_on_and_only_from_what_is_known() {
+    let mut a = Line::new();
+    assert!(a.take(2, false).is_err());
+    a.keep(1, &[2, 3]).unwrap();
+    // Neither a stranger, nor a spare as if it were none, nor the wrong hand.
+    assert!(a.take(4, false).is_err());
+    assert!(a.take(2, true).is_err());
+    assert!(a.keep(2, &[4]).is_err());
+    let old = a.copy();
+    a.take(2, false).unwrap();
+    assert_eq!(a.0.keepers.keeper(), nth(2).id());
+    let left: Vec<Id> = a.0.keepers.spares.iter().map(|s| s.key).collect();
+    assert_eq!(left, [nth(1).id(), nth(3).id()]);
+    assert!(a.keep(1, &[]).is_err());
+    assert_eq!(old.sees(&a), Against::Newer(1));
+    assert_eq!(a.sees(&old), Against::Older);
+    assert_eq!(a.sees(&a.copy()), Against::Same);
+    // The old one went on writing: what it wrote is over.
+    let mut on = old.copy();
+    on.keep(1, &[2, 3, 5]).unwrap();
+    assert_eq!(on.sees(&a), Against::Newer(1));
+    // It had taken the spare off the list before.
+    let mut off = old.copy();
+    off.keep(1, &[3]).unwrap();
+    assert_eq!(off.sees(&a), Against::No);
+    // Two went on at once: whom we followed first counts.
+    let mut b = old.copy();
+    b.take(3, false).unwrap();
+    assert_eq!((a.sees(&b), b.sees(&a)), (Against::No, Against::No));
+    // What a game reads is the same; a changed one is nothing.
+    let read = |l: &Line| Keepers::read(&nth(1).id(), &l.1);
+    assert_eq!(read(&a).as_ref(), Some(&a.0.keepers));
+    let mut bad = a.copy();
+    bad.1[0].time += 1;
+    assert_eq!(read(&bad), None);
+    assert_eq!(Keepers::read(&nth(2).id(), &a.1), None);
+}
+
+#[test]
+fn a_book_carried_on_by_a_stranger_says_so() {
+    let mut a = Line::new();
+    a.keep(1, &[2]).unwrap();
+    let mut b = a.copy();
+    b.take(9, true).unwrap();
+    assert_eq!(a.sees(&b), Against::Revived(1));
+    assert!(b.0.keepers.spares.is_empty());
+    // Hidden behind an honest looking one it still shows.
+    b.keep(9, &[8]).unwrap();
+    b.take(8, false).unwrap();
+    assert_eq!(a.sees(&b), Against::Revived(1));
 }

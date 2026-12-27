@@ -65,7 +65,29 @@ pub enum Deed {
         master: Id,
         device: Id,
     },
+    /// By who keeps the book: where he is, and who goes on without him.
+    Keep {
+        address: String,
+        spares: Vec<Spare>,
+    },
+    /// Another keeper from here on. (`pilot`: his key. He signs it.)
+    Take {
+        address: String,
+        /// He was no spare: everybody was gone.
+        revived: bool,
+    },
 }
+
+/// Somebody who goes on with the book if its keeper is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spare {
+    pub key: Id,
+    pub address: String,
+}
+
+/// Spares of one book.
+pub const MOST_SPARES: usize = 8;
+const LONGEST_ADDRESS: usize = 120;
 
 /// What a pilot did, in his own hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +129,10 @@ impl Deed {
             Deed::Words(k) => w.u8(6).raw(k),
             Deed::Stop(h) => w.u8(7).raw(h),
             Deed::ByWords { master, device } => w.u8(8).raw(master).raw(device),
+            Deed::Keep { address, spares } => {
+                (w.u8(9).text(address)).list(spares, |w, s| w.raw(&s.key).text(&s.address))
+            }
+            Deed::Take { address, revived } => w.u8(10).text(address).u8(u8::from(*revived)),
         }
     }
 
@@ -134,12 +160,49 @@ impl Deed {
                 master: r.take()?,
                 device: r.take()?,
             },
+            9 => Deed::Keep {
+                address: address(r)?,
+                spares: (r.list(|r| {
+                    Some(Spare {
+                        key: r.take()?,
+                        address: address(r)?,
+                    })
+                }))
+                .filter(|s| s.len() <= MOST_SPARES)?,
+            },
+            10 => Deed::Take {
+                address: address(r)?,
+                revived: r.flag()?,
+            },
             _ => return None,
         })
     }
 }
 
+/// (It is shown to people.)
+fn address(r: &mut R) -> Option<String> {
+    let t = r.text(LONGEST_ADDRESS)?;
+    t.bytes().all(|b| (b'!'..=b'~').contains(&b)).then_some(t)
+}
+
+impl Deed {
+    /// It is about who keeps the book, not about a pilot.
+    pub fn is_of_keepers(&self) -> bool {
+        matches!(self, Deed::Keep { .. } | Deed::Take { .. })
+    }
+}
+
 impl Signed {
+    /// Something of the keeper's: signed as the entry it is in.
+    fn of_keeper(key: Id, deed: Deed) -> Signed {
+        Signed {
+            pilot: key,
+            after: [0; 32],
+            deed,
+            sigs: Vec::new(),
+        }
+    }
+
     /// What is signed: for this book, pilot and moment only.
     fn words(book: &Id, pilot: &Id, after: &Hash, deed: &Deed) -> Vec<u8> {
         let head = b"subspace-eternal: my pilot in the book\0";
@@ -205,9 +268,187 @@ impl Entry {
         })
     }
 
-    /// The database signed it.
-    pub fn is_real(&self, book: &Id) -> bool {
-        signed_words(book, &self.body(), &self.sig)
+    /// The keeper with this key signed it.
+    pub fn is_by(&self, keeper: &Id) -> bool {
+        signed_words(keeper, &self.body(), &self.sig)
+    }
+}
+
+/// Who keeps the book, and who kept it before: told by its entries of that
+/// kind alone, which anybody can check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keepers {
+    /// The book: the first keeper's key.
+    pub book: Id,
+    entries: Vec<Entry>,
+    /// From which entry on, and who.
+    since: Vec<(u32, Id)>,
+    pub address: String,
+    pub spares: Vec<Spare>,
+}
+
+/// What another's [`Keepers`] is to ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Against {
+    Same,
+    /// It knows less than we do.
+    Older,
+    /// It goes on from ours. What we have from this entry on isn't in it, if
+    /// we have that many.
+    Newer(u32),
+    /// Everybody was gone, and somebody carries on: only if we heard nothing
+    /// for long.
+    Revived(u32),
+    /// It contradicts ours.
+    No,
+}
+
+impl Keepers {
+    pub fn new(book: Id) -> Keepers {
+        Keepers {
+            book,
+            entries: Vec::new(),
+            since: vec![(0, book)],
+            address: String::new(),
+            spares: Vec::new(),
+        }
+    }
+
+    pub fn keeper(&self) -> Id {
+        self.since.last().expect("there is always one").1
+    }
+
+    /// How often another took over.
+    pub fn takes(&self) -> usize {
+        self.since.len() - 1
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Who signed the entry of this number.
+    pub fn at(&self, number: u32) -> Id {
+        let mut all = self.since.iter().rev();
+        all.find(|k| k.0 <= number).map_or(self.book, |k| k.1)
+    }
+
+    pub fn is_spare(&self, key: &Id) -> bool {
+        self.spares.iter().any(|s| s.key == *key)
+    }
+
+    /// Where the book may be found, the keeper first.
+    pub fn addresses(&self) -> Vec<String> {
+        let all = std::iter::once(&self.address).chain(self.spares.iter().map(|s| &s.address));
+        all.filter(|a| !a.is_empty()).cloned().collect()
+    }
+
+    /// The next entry about keepers. `sure`: its signature was checked.
+    fn add(&mut self, e: &Entry, sure: bool) -> Result<(), String> {
+        let no = || REFUSED.to_owned();
+        if self.entries.last().is_some_and(|l| e.number <= l.number) {
+            return Err(no());
+        }
+        let by = e.signed.pilot;
+        if !sure && !e.is_by(&by) {
+            return Err(no());
+        }
+        match &e.signed.deed {
+            Deed::Keep { address, spares } => {
+                if by != self.keeper() || spares.iter().any(|s| s.key == by) {
+                    return Err(no());
+                }
+                self.address.clone_from(address);
+                self.spares.clone_from(spares);
+            }
+            Deed::Take { address, revived } => {
+                if by == self.keeper() || *revived == self.is_spare(&by) {
+                    return Err(no());
+                }
+                let old = Spare {
+                    key: self.keeper(),
+                    address: std::mem::replace(&mut self.address, address.clone()),
+                };
+                self.spares.retain(|s| s.key != by);
+                if *revived {
+                    // (They are all gone.)
+                    self.spares.clear();
+                } else {
+                    self.spares.insert(0, old);
+                    self.spares.truncate(MOST_SPARES);
+                }
+                self.since.push((e.number, by));
+            }
+            _ => return Err(no()),
+        }
+        self.entries.push(e.clone());
+        Ok(())
+    }
+
+    /// What these entries tell. `None`: they aren't that book's.
+    pub fn read(book: &Id, all: &[Entry]) -> Option<Keepers> {
+        let mut l = Keepers::new(*book);
+        for e in all {
+            l.add(e, false).ok()?;
+        }
+        Some(l)
+    }
+
+    /// `other` beside ours.
+    pub fn against(&self, other: &Keepers) -> Against {
+        if self.book != other.book {
+            return Against::No;
+        }
+        let same = (self.entries.iter().zip(&other.entries))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let (ours, theirs) = (&self.entries[same..], &other.entries[same..]);
+        let takes = |all: &[Entry]| {
+            let t = |e: &&Entry| matches!(e.signed.deed, Deed::Take { .. });
+            all.iter().filter(t).count()
+        };
+        let Some(first) = theirs.first() else {
+            return if ours.is_empty() {
+                Against::Same
+            } else {
+                Against::Older
+            };
+        };
+        if ours.is_empty() && takes(theirs) == 0 {
+            return Against::Newer(u32::MAX);
+        }
+        if takes(theirs) <= takes(ours) {
+            return if takes(theirs) < takes(ours) {
+                Against::Older
+            } else {
+                Against::No
+            };
+        }
+        // Whoever we were told is no spare any more can't go on from before
+        // that.
+        let by = first.signed.pilot;
+        let off = |e: &Entry| match &e.signed.deed {
+            Deed::Keep { spares, .. } => !spares.iter().any(|s| s.key == by),
+            _ => false,
+        };
+        let revived = |e: &Entry| matches!(e.signed.deed, Deed::Take { revived: true, .. });
+        if theirs.iter().any(revived) {
+            return Against::Revived(first.number);
+        }
+        if ours.iter().any(off) {
+            return Against::No;
+        }
+        let cut = if ours.is_empty() && !matches!(first.signed.deed, Deed::Take { .. }) {
+            // (First something of the same keeper: only his next is a new
+            // one's.)
+            let take = theirs
+                .iter()
+                .find(|e| matches!(e.signed.deed, Deed::Take { .. }));
+            take.map_or(u32::MAX, |e| e.number)
+        } else {
+            first.number
+        };
+        Against::Newer(cut)
     }
 }
 
@@ -297,8 +538,9 @@ pub const NAME_TAKEN: &str = "Somebody else has that name already.";
 
 #[derive(Clone, Debug)]
 pub struct Book {
-    /// The database's own key: which book this is.
+    /// The first keeper's key: which book this is.
     pub id: Id,
+    pub keepers: Keepers,
     head: Hash,
     count: u32,
     time: u64,
@@ -314,6 +556,7 @@ impl Book {
     pub fn new(id: Id) -> Book {
         Book {
             id,
+            keepers: Keepers::new(id),
             head: sha256(&id),
             count: 0,
             time: 0,
@@ -331,8 +574,14 @@ impl Book {
         let mut n = all.len();
         if let Some(k) = key {
             // (Only what the entry after it confirms.)
+            let mut keepers = Keepers::new(id);
             for i in 1..all.len() {
-                if !all[i - 1].is_real(&id) && all[i].before == all[i - 1].hash() {
+                let e = &all[i - 1];
+                if e.signed.deed.is_of_keepers() {
+                    let _ = keepers.add(e, true);
+                }
+                let own = keepers.keeper() == k.id();
+                if own && !all[i - 1].is_by(&k.id()) && all[i].before == all[i - 1].hash() {
                     all[i - 1].sig = k.sign_words(&all[i - 1].body());
                 }
             }
@@ -363,7 +612,7 @@ impl Book {
     pub fn chain(&mut self, own: &[Entry]) -> usize {
         let mut good = 0;
         for e in own {
-            if !e.is_real(&self.id) {
+            if !e.is_by(&self.keepers.at(e.number)) || e.signed.deed.is_of_keepers() {
                 break;
             }
             let known = self.pilots.get(&e.signed.pilot);
@@ -486,6 +735,8 @@ impl Book {
         };
         match &s.deed {
             Deed::Register { .. } => unreachable!("seen above"),
+            // (Not a pilot's.)
+            Deed::Keep { .. } | Deed::Take { .. } => return Err(REFUSED.into()),
             Deed::Device(d) => {
                 new(d)?;
                 by(&[p.state.master, *d])?;
@@ -604,13 +855,23 @@ impl Book {
         Ok(e)
     }
 
+    /// Who keeps it, and its spares; or somebody goes on with it.
+    pub fn write_keepers(&mut self, key: &Key, deed: Deed, now: u64) -> Result<Entry, String> {
+        self.write(key, Signed::of_keeper(key.id(), deed), now)
+    }
+
     /// The next entry, from the database or a file.
     pub fn add(&mut self, e: &Entry) -> Result<(), String> {
         if e.number != self.count || e.before != self.head || e.time < self.time {
             return Err("That entry doesn't follow on the book.".into());
         }
         let hash = e.hash();
-        if !self.trusting && !e.is_real(&self.id) {
+        if e.signed.deed.is_of_keepers() {
+            self.keepers.add(e, self.trusting)?;
+            (self.head, self.count, self.time) = (hash, self.count + 1, e.time);
+            return Ok(());
+        }
+        if !self.trusting && !e.is_by(&self.keepers.keeper()) {
             return Err("That entry isn't signed by the database.".into());
         }
         let known = self.pilots.get(&e.signed.pilot);
@@ -771,7 +1032,13 @@ impl Copy {
 
     /// Entries a pilot brings along: those of his own the book may lack yet.
     /// How many were news.
-    pub fn bring(&mut self, own: &[Entry], now: u64) -> usize {
+    /// `keepers`: who keeps the book, as far as he knows; ours, if that isn't
+    /// newer.
+    pub fn bring(&mut self, own: &[Entry], keepers: &Keepers, now: u64) -> usize {
+        let keepers = match self.book.keepers.against(keepers) {
+            Against::Newer(_) => keepers.clone(),
+            _ => self.book.keepers.clone(),
+        };
         let lacks = own.iter().filter(|e| e.number >= self.book.count);
         let lacks: Vec<&Entry> = lacks.take(MOST_BROUGHT).collect();
         let (Some(first), Some(last)) = (lacks.first(), lacks.last()) else {
@@ -786,7 +1053,7 @@ impl Copy {
         let mut good = 0;
         for e in &lacks {
             let news = p.as_ref().is_none_or(|p| p.last != e.hash());
-            let fits = e.signed.pilot == id && e.is_real(&self.book.id);
+            let fits = e.signed.pilot == id && e.is_by(&keepers.at(e.number));
             // (One that is not real, and nothing after it is looked at.)
             if !news || !fits {
                 break;

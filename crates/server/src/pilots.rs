@@ -4,8 +4,8 @@
 use crate::arena::House;
 use crate::played::Played;
 use accounts::board::zone_line;
-use accounts::book::{Copy, Deed, Entry, Who, WAIT};
-use accounts::pilot::{unix, Pass};
+use accounts::book::{Against, Copy, Deed, Entry, Keepers, Who, WAIT};
+use accounts::pilot::{believed, unix, Pass, Wanted};
 use accounts::say::{proven_book, Say, Tell};
 use accounts::shelf::Shelf;
 use accounts::talk::{Down, Up};
@@ -26,10 +26,17 @@ const AGAIN: u32 = 3000;
 /// For one answer.
 const PATIENCE: u32 = 1500;
 
+/// So long a backup that waits is told of us, before the next is tried.
+const HELLO: u32 = 1000;
+/// Between two addresses of the same book.
+const NEXT: u32 = 200;
+
 /// How often the zone is looked at for who is in it.
 const LOOK: u32 = 100;
 /// Lines of time played sent at once.
 const AT_ONCE: usize = accounts::board::SESSIONS;
+
+const WAITS: &str = "The pilot database is away. Its backup takes over soon.";
 
 pub use net::control::PilotsNow;
 
@@ -40,6 +47,8 @@ struct Inner {
     now: PilotsNow,
     /// Another database than ours answers there.
     other: Option<Id>,
+    /// When whoever keeps the book was heard last.
+    heard: u64,
 }
 
 pub struct Roll {
@@ -162,6 +171,9 @@ impl Roll {
             pilots: copy.as_ref().map_or(0, |c| c.book.pilots() as u32),
             ..Default::default()
         };
+        let heard = veil::read_text(&dir.join("heard.txt"), Lock::default());
+        // (Unknown: as if it were just now.)
+        let heard = heard.ok().and_then(|t| t.trim().parse().ok());
         let roll = Roll {
             dir: dir.to_owned(),
             inner: Mutex::new(Inner {
@@ -169,6 +181,7 @@ impl Roll {
                 changed: mended,
                 now,
                 other: None,
+                heard: heard.unwrap_or_else(unix),
             }),
             shelf: Mutex::new(file),
             guests: AtomicBool::new(guests),
@@ -208,7 +221,9 @@ impl Roll {
         };
         let mut stopped = false;
         if let Some(p) = pass {
-            c.bring(&p.entries, now);
+            if let Some(k) = Keepers::read(&c.book.id, &p.keepers) {
+                c.bring(&p.entries, &k, now);
+            }
             // (The game sends no more.)
             for s in p.stops.iter().take(8) {
                 stopped |= c.stop(s, now);
@@ -327,6 +342,43 @@ impl Roll {
         Ok(())
     }
 
+    /// Whoever keeps the book was heard just now.
+    fn hears(&self) {
+        let now = unix();
+        let mut i = self.inner();
+        if now < i.heard + 3600 && now >= i.heard && self.dir.join("heard.txt").exists() {
+            return;
+        }
+        i.heard = now;
+        drop(i);
+        let at = self.dir.join("heard.txt");
+        let _ = veil::write(&at, Lock::default(), now.to_string().as_bytes());
+    }
+
+    /// Another goes on with the book from this entry: ours after it go.
+    fn cut(&self, from: u32) -> Result<(), String> {
+        let mut i = self.inner();
+        let Some(c) = &mut i.copy else {
+            return Ok(());
+        };
+        if from >= c.book.count() {
+            return Ok(());
+        }
+        let (id, whole, memory) = (c.book.id, c.caught_up, c.memory());
+        let mut file = self.shelf();
+        *file = None;
+        let at = self.dir.join("pilots.bin");
+        let (_, _, all, _) = Shelf::open(&at, id, None)?;
+        Shelf::rewrite(&at, &all[..all.len().min(from as usize)])?;
+        let (shelf, book, all, _) = Shelf::open(&at, id, None)?;
+        *file = Some(shelf);
+        let (mut new, _) = Copy::load(book, &all, &memory, unix());
+        new.caught_up = whole;
+        *c = new;
+        i.changed = true;
+        Ok(())
+    }
+
     /// The database that answers now is the right one.
     pub fn accept_other(&self) -> Result<(), String> {
         let other = self.inner().other;
@@ -336,6 +388,8 @@ impl Roll {
 
 enum Step {
     Which,
+    /// A backup answered: it knows of us until then.
+    Hello(u32),
     Entries,
     /// Until then nothing is asked.
     Rest(u32),
@@ -348,6 +402,9 @@ pub struct Clerk {
     /// Whom the link leads to: the directory, or the one it sent us to.
     to: String,
     sent: Option<String>,
+    /// The zone's directory, and which of the addresses is tried.
+    directory: String,
+    turn: usize,
     step: Step,
     since: u32,
     again: Option<u32>,
@@ -388,6 +445,8 @@ impl Clerk {
             link: None,
             to: String::new(),
             sent: None,
+            directory: String::new(),
+            turn: 0,
             step: Step::Which,
             since: 0,
             again: None,
@@ -411,8 +470,10 @@ impl Clerk {
             self.roll.inner().now.state = String::new();
             return;
         };
-        if self.link.is_some() && self.sent.is_none() && self.to != directory {
+        if self.directory != directory {
             self.hang_up();
+            (self.sent, self.turn) = (None, 0);
+            directory.clone_into(&mut self.directory);
         }
         if self.roll.now.swap(false, Relaxed) {
             self.again = None;
@@ -421,14 +482,37 @@ impl Clerk {
             if self.again.is_some_and(|t| (now.wrapping_sub(t) as i32) < 0) {
                 return;
             }
-            self.begin(directory, now);
+            let all = self.places();
+            self.begin(&all[self.turn % all.len()], now);
             return;
         }
         if let Err(why) = self.hear(now) {
             self.hang_up();
             self.sent = None;
-            self.again = Some(now.wrapping_add(AGAIN));
+            let wait = self.next();
+            self.again = Some(now.wrapping_add(wait));
             self.tell(&why);
+        }
+    }
+
+    /// Where the book may be: the zone's directory first, then whoever keeps
+    /// it or waits to, as the book says.
+    fn places(&self) -> Vec<String> {
+        let mut all = vec![self.directory.clone()];
+        let i = self.roll.inner();
+        let more = i.copy.iter().flat_map(|c| c.book.keepers.addresses());
+        all.extend(more.filter(|a| *a != self.directory));
+        all
+    }
+
+    /// The next one; how long until then.
+    fn next(&mut self) -> u32 {
+        let n = self.places().len();
+        self.turn = (self.turn + 1) % n;
+        if self.turn == 0 {
+            AGAIN
+        } else {
+            NEXT
         }
     }
 
@@ -527,7 +611,8 @@ impl Clerk {
             }
             Err(e) => {
                 self.sent = None;
-                self.again = Some(now.wrapping_add(AGAIN));
+                let wait = self.next();
+                self.again = Some(now.wrapping_add(wait));
                 self.tell(&e);
             }
         }
@@ -550,7 +635,10 @@ impl Clerk {
                         let n = self.count();
                         self.ask(&Say::Entries(n), Step::Entries, now);
                     }
-                    Step::Rest(_) => {}
+                    Step::Hello(until) if now.wrapping_sub(until) as i32 >= 0 => {
+                        return Err(WAITS.into());
+                    }
+                    Step::Rest(_) | Step::Hello(_) => {}
                     _ if now.wrapping_sub(self.since) >= PATIENCE => return Err(silent.into()),
                     _ => {}
                 }
@@ -578,11 +666,23 @@ impl Clerk {
             return Ok(());
         }
         match (m, &self.step) {
-            (Some(Tell::Book { id, proof, .. }), Step::Which) => {
+            (
+                Some(Tell::Book {
+                    id,
+                    key,
+                    proof,
+                    spare,
+                    keepers,
+                    ..
+                }),
+                Step::Which,
+            ) => {
                 let c = l.connection().unwrap_or_default();
-                if !proven_book(&id, &c, &proof) {
+                let line = Keepers::read(&id, &keepers);
+                let line = line.filter(|k| spare || k.keeper() == key);
+                let Some(line) = line.filter(|_| proven_book(&key, &c, &proof)) else {
                     return Err("The pilot database couldn't prove which one it is.".into());
-                }
+                };
                 let known = self.roll.about().0;
                 match known {
                     Some(k) if k != id => {
@@ -598,12 +698,20 @@ impl Clerk {
                         let mut i = self.roll.inner();
                         (i.other, i.now.changed) = (None, false);
                     }
+                    None if spare => {}
                     None => {
                         self.roll.follow(id)?;
                         self.log
                             .push("pilots: this zone has a pilot database".into());
                     }
                 }
+                if spare {
+                    let hello = zone_line(&self.id, &c, &self.name)?;
+                    self.say(&hello);
+                    self.step = Step::Hello(now.wrapping_add(HELLO));
+                    return Ok(());
+                }
+                self.goes_on(&line)?;
                 let n = self.count();
                 self.ask(&Say::Entries(n), Step::Entries, now);
             }
@@ -618,6 +726,7 @@ impl Clerk {
                     Step::Rest(now.wrapping_add(EVERY))
                 };
                 self.put(&all, !more)?;
+                self.roll.hears();
                 if matches!(step, Step::Entries) {
                     let n = self.count();
                     self.ask(&Say::Entries(n), Step::Entries, now);
@@ -633,6 +742,28 @@ impl Clerk {
             }
             (Some(Tell::No(why)), _) => return Err(why),
             _ => return Err("The pilot database answered something this zone can't read.".into()),
+        }
+        Ok(())
+    }
+
+    /// May this one keep the book? Then we follow.
+    fn goes_on(&mut self, line: &Keepers) -> Result<(), String> {
+        let i = self.roll.inner();
+        let Some(c) = &i.copy else {
+            return Ok(());
+        };
+        let ours = Wanted {
+            keepers: c.book.keepers.clone(),
+            heard: i.heard,
+        };
+        drop(i);
+        believed(&ours, line, unix())?;
+        if let Against::Newer(cut) | Against::Revived(cut) = ours.keepers.against(line) {
+            if ours.keepers.takes() < line.takes() {
+                self.log
+                    .push("pilots: another computer keeps the pilot database now".into());
+            }
+            self.roll.cut(cut)?;
         }
         Ok(())
     }

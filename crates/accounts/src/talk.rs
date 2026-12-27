@@ -6,7 +6,7 @@
 //! the writer's. So neither the database nor a zone can read, change or
 //! invent one.
 
-use crate::book::{Book, Entry};
+use crate::book::{Book, Entry, Keepers};
 use net::cert::{fingerprint_of, sha256, signed_by, Fingerprint, Identity};
 use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
@@ -173,13 +173,15 @@ pub struct Known {
 impl Known {
     /// `None`: these entries aren't a pilot of that book.
     pub fn check(
-        book: &Id,
+        keepers: &Keepers,
         id: &Id,
         entries: &[Entry],
         keys: Vec<BoxKey>,
         now: u64,
     ) -> Option<Known> {
+        let book = &keepers.book;
         let mut b = Book::new(*book);
+        b.keepers = keepers.clone();
         if b.chain(entries) != entries.len() {
             return None;
         }

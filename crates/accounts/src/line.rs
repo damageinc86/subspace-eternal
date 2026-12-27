@@ -1,6 +1,7 @@
 //! A game's standing line to the pilot database: letters, channels, where
 //! others are.
 
+use crate::book::Keepers;
 use crate::pilot::{Account, Talk};
 use crate::say::{prove_computer, Say, Tell};
 use crate::talk::{open, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, Up, MOST_ASKED};
@@ -83,6 +84,7 @@ struct Unchecked {
 pub struct Line {
     link: Box<dyn Link>,
     book: Id,
+    keepers: Keepers,
     pub me: Id,
     key: Key,
     secret: StaticSecret,
@@ -102,7 +104,7 @@ pub struct Line {
 impl Line {
     /// `been`: zones he was in lately.
     pub fn begin(t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
-        let book = t.book;
+        let (book, keepers) = (t.book, t.keepers.clone());
         let link = t.into_link();
         let secret = a.letter_key()?;
         let c = (link.connection()).ok_or("The connection isn't there yet.")?;
@@ -114,6 +116,7 @@ impl Line {
         let mut l = Line {
             link,
             book,
+            keepers,
             me: a.id,
             key: a.key.again(),
             secret,
@@ -320,7 +323,7 @@ impl Line {
                 keys,
             } => {
                 self.asked.retain(|a| a.0 != id);
-                let Some(k) = Known::check(&self.book, &id, &entries, keys, now) else {
+                let Some(k) = Known::check(&self.keepers, &id, &entries, keys, now) else {
                     return;
                 };
                 if !name.is_empty() && k.name.eq_ignore_ascii_case(name.trim()) {
