@@ -148,6 +148,27 @@ pub struct App {
     show: fn(&std::path::Path),
 }
 
+/// Players and zones must find a backup too.
+fn where_it_is(address: &str, reached: bool) -> Line {
+    use net::quic::{is_home, Target};
+    let home = match Target::read(address, PORT) {
+        Ok(Target::At(a)) => is_home(a.ip()),
+        _ => false,
+    };
+    Line::from(if !reached {
+        bad(format!(
+            "    Nobody answers at {address} (yet). Its port must be open."
+        ))
+    } else if home {
+        grey(format!(
+            "    at {address}: found only inside your home. For players outside set \"Its \
+             address\" there."
+        ))
+    } else {
+        grey(format!("    at {address}"))
+    })
+}
+
 fn many(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
@@ -815,6 +836,7 @@ impl App {
                     .end(button("[Accept]", Hit::Accept(o.key)))
                     .end(button("[Refuse]", Hit::Refuse(o.key))),
             );
+            out.push(where_it_is(&o.address, o.reached));
         }
         for b in &p.backups {
             let state = match b.ago {
@@ -828,6 +850,7 @@ impl App {
                     .end(button("[Hand over]", Hit::HandOver(b.key)))
                     .end(button("[Remove]", Hit::Remove(b.key))),
             );
+            out.push(where_it_is(&b.address, b.reached || b.ago.is_none()));
         }
         if p.offers.is_empty() && p.backups.is_empty() {
             out.push(Line::from(bad(
@@ -1314,8 +1337,8 @@ impl Pages for App {
             Ask::Lost(c) => (
                 "Carry on a lost directory?",
                 format!(
-                    "Only if the main directory and all its backups are gone for good.\n\nThis \
-                     computer has a copy with {}, up to {}. Zones and games take this directory for \
+                    "Only if the main directory and all its backups are gone for good.\n\nPilots \
+                     that are on this computer's directory now are put aside. This computer has a copy with {}, up to {}. Zones and games take this directory for \
                      the new main one once they heard nothing from the old ones for 30 days. Players \
                      stay signed in, but passwords aren't in the copy: each player presses [Change \
                      password] once, with his old one, before he can enter on another computer. \
@@ -1663,6 +1686,7 @@ mod tests {
         press(&mut b, Hit::Yes);
         assert!(b.data.join("directory/pilots-old-1/book.bin").exists());
         until(&mut [&mut a, &mut b], 0, "wants to be a backup");
+        until(&mut [&mut a, &mut b], 0, "found only inside your home");
         until(&mut [&mut a, &mut b], 1, "waiting for [Accept]");
         let code = b.shown.pilots.as_ref().unwrap().code.clone();
         let k = a.shown.pilots.as_ref().unwrap().offers[0].key;
@@ -1735,7 +1759,8 @@ mod tests {
             let one = |i| accounts::desk::Backup {
                 key: [i; 32],
                 address: "x".repeat(120),
-                code: "ABCD-EF01".into(),
+                reached: i % 3 == 0,
+                code: "ABCD-EF01-2345".into(),
                 ago: (i % 2 == 0).then_some(500),
             };
             a.shown.pilots = Some(accounts::desk::Shown {

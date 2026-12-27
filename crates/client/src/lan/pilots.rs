@@ -209,19 +209,37 @@ pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, Strin
                    zone's directory, and add it under Zones, \"Directories...\"."
         .to_owned();
     // (Of several accounts, the one that knows most.)
-    let known = Account::all(dir).into_iter().filter(|a| a.book == *book);
-    let known = known.map(|a| a.wanted());
-    let wanted = known.max_by_key(|w| (w.keepers.takes(), w.keepers.entries().len(), w.heard));
+    let mine = || Account::all(dir).into_iter().filter(|a| a.book == *book);
+    let wanted = mine().map(|a| a.wanted());
+    let wanted = wanted.max_by_key(|w| (w.keepers.takes(), w.keepers.entries().len()));
+    let new = wanted.is_none();
     let wanted = wanted.unwrap_or_else(|| Wanted::new(*book));
     let more = wanted.keepers.addresses();
-    let more = more.iter().filter(|a| !directories.contains(a));
+    let more = more.into_iter().filter(|a| !directories.contains(a));
     let more = more.map(|a| (a, reach(directories)));
-    let own = directories.iter().map(|d| (d, Reach::Anywhere));
-    for (d, reach) in own.chain(more) {
-        match talk_by(d, Some(&wanted), reach) {
-            Ok(t) => return Ok(t),
-            Err(e) if e.contains("Another pilot database") => {}
-            Err(e) => why = e,
+    let own = directories.iter().map(|d| (d.clone(), Reach::Anywhere));
+    let all: Vec<_> = own.chain(more).collect();
+    // First everywhere those we know; who only carries on what was lost comes
+    // after all of them.
+    let known = Wanted {
+        missing: None,
+        ..wanted.clone()
+    };
+    for w in [known, wanted.clone()] {
+        for (d, reach) in &all {
+            match talk_by(d, Some(&w), *reach) {
+                Ok(t) => return Ok(t),
+                Err(e) if e.contains("Another pilot database") => {}
+                Err(e) => why = e,
+            }
+        }
+        if !wanted.is_gone(unix()) {
+            break;
+        }
+    }
+    if !new {
+        for mut a in mine() {
+            let _ = a.missed();
         }
     }
     Err(why)

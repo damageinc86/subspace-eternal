@@ -2,6 +2,7 @@
 use super::*;
 use crate::board::zone_line;
 use crate::pilot::{enter, make, unix, Account, Found, Talk, Wanted, LATER};
+use crate::say::prove_spare;
 use net::cert::Identity;
 use net::memory::Net;
 use std::sync::{Arc, Mutex};
@@ -187,11 +188,25 @@ impl World {
         let book = self.with(0, |d| d.book.id);
         prepare_spare(&self.at(i), &book).unwrap();
         self.start(i);
-        let o = until("an offer", || self.with(0, |d| d.shown().offers.pop()));
+        let o = self.offer(0);
         assert_eq!(o.code, self.with(i, |d| d.shown().code));
         let now = self.now();
         self.with(0, |d| d.accept(&o.key, now)).unwrap();
         self.settled(i);
+    }
+
+    fn offer(&self, i: usize) -> Offer {
+        let mut n = 0;
+        until("an offer", || {
+            n += 1;
+            if n % 20 == 0 {
+                self.pass(2);
+            }
+            let o = self.with(i, |d| d.shown().offers.pop())?;
+            // (By the clock of the world, not the real one.)
+            let there = self.with(i, |d| d.keep.reached.contains_key(&o.key));
+            there.then_some(o)
+        })
     }
 
     /// It has all the main one has.
@@ -421,7 +436,7 @@ fn whoever_isnt_accepted_gets_nothing_and_whoever_is_removed_no_more() {
     let book = w.with(0, |d| d.book.id);
     prepare_spare(&w.at(1), &book).unwrap();
     w.start(1);
-    let o = until("an offer", || w.with(0, |d| d.shown().offers.pop()));
+    let o = w.offer(0);
     w.pass(20);
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!w.at(1).join("passwords.key").exists());
@@ -456,6 +471,7 @@ fn anybody_carries_on_after_thirty_days() {
     w.becomes(1, State::Keeper);
     let e = w.talk(1, Some(&dave.wanted())).err().unwrap();
     assert!(e.contains("30 days"), "{e}");
+    dave.missed().unwrap();
     w.pass(31 * 24 * 3600);
     let mut t = w.talk(1, Some(&dave.wanted())).unwrap();
     dave.refresh(&mut t).unwrap();
@@ -467,4 +483,203 @@ fn anybody_carries_on_after_thirty_days() {
     assert!(e.contains("fit"), "{e}");
     dave.change(&mut t, PASSWORD, "eight blue tigers").unwrap();
     enter(&w.dir.join("x"), &mut t, ("Dave", "eight blue tigers"), "L").unwrap();
+}
+
+/// What was signed on the wrong side of a gap counts, all of it, though the
+/// old one hands the book over at the same moment.
+#[test]
+fn several_changes_of_one_pilot_come_through() {
+    let w = World::new("several", 2);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    w.all.lock().unwrap()[0].cut = true;
+    let mut rex = w.pilot(0, "Rex");
+    let mut t = w.talk(0, None).unwrap();
+    rex.change(&mut t, PASSWORD, "eight blue tigers").unwrap();
+    rex.change(&mut t, "eight blue tigers", "nine pink tigers")
+        .unwrap();
+    enter(
+        &w.dir.join("r2"),
+        &mut t,
+        ("Rex", "nine pink tigers"),
+        "Two",
+    )
+    .unwrap();
+    w.pass(700);
+    let _ = w.talk(1, None);
+    w.becomes(1, State::Keeper);
+    w.all.lock().unwrap()[0].cut = false;
+    w.is_spare(0);
+    until("four changes", || {
+        w.pass(1);
+        (w.with(1, |d| d.book.named("Rex").map_or(0, |id| d.own[&id].len())) == 4).then_some(())
+    });
+    w.settled(0);
+    assert!(!w.at(0).join("lost.bin").exists());
+    let mut t = w.talk(1, None).unwrap();
+    let who = ("Rex", "nine pink tigers");
+    enter(&w.dir.join("r3"), &mut t, who, "Three").unwrap();
+    // His first computer goes on too, and changes something.
+    rex.refresh(&mut t).unwrap();
+    rex.change(&mut t, "nine pink tigers", PASSWORD).unwrap();
+}
+
+/// The main one's folder is an old copy: the backup has more, and goes on.
+#[test]
+fn an_old_folder_put_back_loses_nothing() {
+    let w = World::new("oldfolder", 2);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    w.stop(0);
+    let keep = w.dir.join("copy");
+    copy_all(&w.at(0), &keep);
+    w.start(0);
+    until("the main one", || {
+        (w.state(0) == State::Keeper).then_some(())
+    });
+    let rex = w.pilot(0, "Rex");
+    w.settled(1);
+    w.stop(0);
+    std::fs::remove_dir_all(w.at(0)).unwrap();
+    copy_all(&keep, &w.at(0));
+    w.start(0);
+    w.becomes(1, State::Keeper);
+    w.is_spare(0);
+    w.settled(0);
+    for i in 0..2 {
+        assert_eq!(w.with(i, |d| d.book.named("Rex")), Some(rex.id));
+    }
+}
+
+/// The same, but the backup was away then: both went their own way.
+#[test]
+fn two_ways_become_one() {
+    let w = World::new("ways", 2);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    w.stop(0);
+    let keep = w.dir.join("copy");
+    copy_all(&w.at(0), &keep);
+    w.start(0);
+    until("the main one", || {
+        (w.state(0) == State::Keeper).then_some(())
+    });
+    let rex = w.pilot(0, "Rex");
+    w.settled(1);
+    w.stop(0);
+    std::fs::remove_dir_all(w.at(0)).unwrap();
+    copy_all(&keep, &w.at(0));
+    w.all.lock().unwrap()[1].cut = true;
+    w.start(0);
+    w.becomes(0, State::Keeper);
+    let zed = w.pilot(0, "Zed");
+    w.all.lock().unwrap()[1].cut = false;
+    let mut n = 0;
+    until("both pilots on both", || {
+        n += 1;
+        if n % 20 == 0 {
+            w.pass(5);
+        }
+        let all = (0..2).all(|i| {
+            let ids = w.with(i, |d| [d.book.named("Rex"), d.book.named("Zed")]);
+            ids == [Some(rex.id), Some(zed.id)]
+        });
+        all.then_some(())
+    });
+    w.settled(1);
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let to = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_all(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+/// It was off when it was removed, and doesn't know.
+#[test]
+fn a_removed_backup_that_went_on_gives_way_again() {
+    let w = World::new("removed", 2);
+    w.start(0);
+    let mut dave = w.pilot(0, "Dave");
+    w.backup(1);
+    w.stop(1);
+    let (k, now) = (w.with(0, |d| d.book.keepers.spares[0].key), w.now());
+    w.with(0, |d| d.remove(&k, now)).unwrap();
+    dave.refresh(&mut w.talk(0, None).unwrap()).unwrap();
+    w.stop(0);
+    w.start(1);
+    for _ in 0..40 {
+        w.pass(60);
+        let _ = w.talk(1, None);
+    }
+    w.becomes(1, State::Keeper);
+    // Who knows better doesn't follow.
+    let e = w.talk(1, Some(&dave.wanted())).err().unwrap();
+    assert!(e.contains("older"), "{e}");
+    w.start(0);
+    w.is_spare(1);
+    w.becomes(0, State::Keeper);
+    assert!(w.talk(0, Some(&dave.wanted())).is_ok());
+}
+
+/// What it was allowed to read it may not once it is removed, also on the
+/// line it has.
+#[test]
+fn a_removed_backup_reads_nothing_more() {
+    let w = World::new("reads", 2);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    let mut l = w.connect(0);
+    let c = until("a connection", || l.connection());
+    let (key, proof) = w.with(1, |d| (d.key.id(), prove_spare(&d.key, &c)));
+    let mut ask = |s: &Say| {
+        l.send(true, s.encode());
+        until("an answer", || match l.poll()? {
+            LinkEvent::Message(m) => Tell::decode(&m),
+            LinkEvent::Closed(w) => panic!("{w}"),
+        })
+    };
+    let changed = Say::Changed {
+        key,
+        proof,
+        run: 0,
+        since: 0,
+    };
+    let file = Say::File {
+        name: "passwords.key".into(),
+        from: 0,
+    };
+    assert!(matches!(ask(&file), Tell::No(_)));
+    assert!(matches!(ask(&changed), Tell::Changed { .. }));
+    assert!(matches!(ask(&file), Tell::File { .. }));
+    let now = w.now();
+    w.with(0, |d| d.remove(&key, now)).unwrap();
+    assert!(matches!(ask(&file), Tell::No(_)));
+    assert!(matches!(ask(&changed), Tell::No(_)));
+}
+
+#[test]
+fn nobody_is_accepted_who_cant_be_reached() {
+    let w = World::new("unreached", 2);
+    w.start(0);
+    let book = w.with(0, |d| d.book.id);
+    prepare_spare(&w.at(1), &book).unwrap();
+    w.start(1);
+    w.with(1, |d| d.is_at("place7.org:7400", 7400, "D"));
+    let o = until("an offer", || w.with(0, |d| d.shown().offers.pop()));
+    w.pass(30);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let now = w.now();
+    let e = w.with(0, |d| d.accept(&o.key, now)).unwrap_err();
+    assert!(e.contains("place7.org") && e.contains("port"), "{e}");
 }

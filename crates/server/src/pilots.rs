@@ -47,8 +47,8 @@ struct Inner {
     now: PilotsNow,
     /// Another database than ours answers there.
     other: Option<Id>,
-    /// When whoever keeps the book was heard last.
-    heard: u64,
+    /// Since when nobody who keeps the book is found.
+    missing: Option<u64>,
 }
 
 pub struct Roll {
@@ -171,9 +171,8 @@ impl Roll {
             pilots: copy.as_ref().map_or(0, |c| c.book.pilots() as u32),
             ..Default::default()
         };
-        let heard = veil::read_text(&dir.join("heard.txt"), Lock::default());
-        // (Unknown: as if it were just now.)
-        let heard = heard.ok().and_then(|t| t.trim().parse().ok());
+        let missing = veil::read_text(&dir.join("missing.txt"), Lock::default());
+        let missing = missing.ok().and_then(|t| t.trim().parse().ok());
         let roll = Roll {
             dir: dir.to_owned(),
             inner: Mutex::new(Inner {
@@ -181,7 +180,7 @@ impl Roll {
                 changed: mended,
                 now,
                 other: None,
-                heard: heard.unwrap_or_else(unix),
+                missing,
             }),
             shelf: Mutex::new(file),
             guests: AtomicBool::new(guests),
@@ -342,21 +341,30 @@ impl Roll {
         Ok(())
     }
 
-    /// Whoever keeps the book was heard just now.
-    fn hears(&self) {
-        let now = unix();
+    /// Whoever keeps the book was heard just now; or he was looked for in
+    /// vain everywhere.
+    fn hears(&self, there: bool) {
         let mut i = self.inner();
-        if now < i.heard + 3600 && now >= i.heard && self.dir.join("heard.txt").exists() {
-            return;
+        match (there, i.missing) {
+            (true, Some(_)) => i.missing = None,
+            (false, None) => i.missing = Some(unix()),
+            _ => return,
         }
-        i.heard = now;
+        let t = i.missing;
         drop(i);
-        let at = self.dir.join("heard.txt");
-        let _ = veil::write(&at, Lock::default(), now.to_string().as_bytes());
+        let at = self.dir.join("missing.txt");
+        match t {
+            Some(t) => {
+                let _ = veil::write(&at, Lock::default(), t.to_string().as_bytes());
+            }
+            None => {
+                let _ = std::fs::remove_file(&at);
+            }
+        }
     }
 
     /// Another goes on with the book from this entry: ours after it go.
-    fn cut(&self, from: u32) -> Result<(), String> {
+    fn cut(&self, line: &Keepers, from: u32) -> Result<(), String> {
         let mut i = self.inner();
         let Some(c) = &mut i.copy else {
             return Ok(());
@@ -369,7 +377,7 @@ impl Roll {
         *file = None;
         let at = self.dir.join("pilots.bin");
         let (_, _, all, _) = Shelf::open(&at, id, None)?;
-        Shelf::rewrite(&at, &all[..all.len().min(from as usize)])?;
+        Shelf::rewrite(&at, &all[..line.cut_of(&all, from)])?;
         let (shelf, book, all, _) = Shelf::open(&at, id, None)?;
         *file = Some(shelf);
         let (mut new, _) = Copy::load(book, &all, &memory, unix());
@@ -518,6 +526,7 @@ impl Clerk {
         let n = self.places().len();
         self.turn = (self.turn + 1) % n;
         if self.turn == 0 {
+            self.roll.hears(false);
             AGAIN
         } else {
             NEXT
@@ -738,7 +747,7 @@ impl Clerk {
                     Step::Rest(now.wrapping_add(EVERY))
                 };
                 self.put(&all, !more)?;
-                self.roll.hears();
+                self.roll.hears(true);
                 if matches!(step, Step::Entries) {
                     let n = self.count();
                     self.ask(&Say::Entries(n), Step::Entries, now);
@@ -766,7 +775,7 @@ impl Clerk {
         };
         let ours = Wanted {
             keepers: c.book.keepers.clone(),
-            heard: i.heard,
+            missing: i.missing,
         };
         drop(i);
         believed(&ours, line, unix())?;
@@ -775,7 +784,7 @@ impl Clerk {
                 self.log
                     .push("pilots: another computer keeps the pilot database now".into());
             }
-            self.roll.cut(cut)?;
+            self.roll.cut(line, cut)?;
         }
         Ok(())
     }

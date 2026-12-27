@@ -40,7 +40,7 @@ impl World {
     fn put(&mut self, s: Signed) -> Result<Hash, String> {
         let e = self.book.write(&self.db, s, self.now)?;
         self.all.push(e.clone());
-        Ok(e.hash())
+        Ok(e.signed.link())
     }
     fn act(&mut self, p: Id, deed: Deed, keys: &[&Key]) -> Result<Hash, String> {
         self.put(self.sign(p, deed, keys))
@@ -643,11 +643,25 @@ fn only_a_named_spare_goes_on_and_only_from_what_is_known() {
     // It had taken the spare off the list before.
     let mut off = old.copy();
     off.keep(1, &[3]).unwrap();
-    assert_eq!(off.sees(&a), Against::No);
-    // Two went on at once: whom we followed first counts.
+    assert_eq!(
+        (off.sees(&a), a.sees(&off)),
+        (Against::Older, Against::Newer(1))
+    );
+    // Two went on at once: the first in the list counts, for everybody.
     let mut b = old.copy();
     b.take(3, false).unwrap();
-    assert_eq!((a.sees(&b), b.sees(&a)), (Against::No, Against::No));
+    assert_eq!(
+        (a.sees(&b), b.sees(&a)),
+        (Against::Older, Against::Newer(1))
+    );
+    // One who was taken off the list doesn't win by an old one.
+    let mut c = old.copy();
+    c.keep(1, &[3]).unwrap();
+    c.take(3, false).unwrap();
+    assert_eq!(
+        (a.sees(&c), c.sees(&a)),
+        (Against::Newer(1), Against::Older)
+    );
     // What a game reads is the same; a changed one is nothing.
     let read = |l: &Line| Keepers::read(&nth(1).id(), &l.1);
     assert_eq!(read(&a).as_ref(), Some(&a.0.keepers));
@@ -669,4 +683,36 @@ fn a_book_carried_on_by_a_stranger_says_so() {
     b.keep(9, &[8]).unwrap();
     b.take(8, false).unwrap();
     assert_eq!(a.sees(&b), Against::Revived(1));
+}
+
+#[test]
+fn an_address_that_changes_every_day_doesnt_make_it_long() {
+    let mut a = Line::new();
+    a.keep(1, &[2, 3]).unwrap();
+    let old = a.copy();
+    for _ in 0..1000 {
+        a.keep(1, &[2, 3]).unwrap();
+    }
+    assert_eq!(a.0.keepers.entries().len(), 1);
+    assert_eq!(
+        (old.sees(&a), a.sees(&old)),
+        (Against::Newer(u32::MAX), Against::Older)
+    );
+    a.take(2, false).unwrap();
+    let k = Keepers::read(&nth(1).id(), a.0.keepers.entries()).unwrap();
+    assert_eq!((k.clone(), k.keeper()), (a.0.keepers.clone(), nth(2).id()));
+    assert_eq!(old.sees(&a), Against::Newer(1001));
+}
+
+#[test]
+fn what_cant_be_read_again_isnt_written() {
+    let mut a = Line::new();
+    let deed = |address: String| Deed::Keep {
+        address,
+        spares: vec![],
+    };
+    assert!(a.write(1, deed("x".repeat(121))).is_err());
+    assert!(a.write(1, deed("a b".into())).is_err());
+    assert_eq!(a.0.count(), 0);
+    a.write(1, deed("x".repeat(120))).unwrap();
 }

@@ -1,11 +1,16 @@
 //! Who keeps the book: this computer, or another one whose backup it is.
 //! A backup copies everything, goes on when the keeper is gone, and a keeper
 //! that finds another in its place becomes its backup.
+//!
+//! What somebody has signed counts for ever, but where it stands in the book
+//! may change when two kept it at the same time.
 
 use super::{hex, Desk, Private, Visitor, JUNK};
 use crate::board::{zone_of_line, Board};
+use crate::book::LONGEST_ADDRESS;
 use crate::book::{Against, Book, Deed, Entry, Keepers, Signed, Spare, MOST_SPARES};
 use crate::login::Lodge;
+use crate::pilot::unix;
 use crate::say::{prove_spare, proven_book, proven_spare, Say, Tell, PAGE};
 use crate::shelf::Shelf;
 use crate::talk::{Down, Up};
@@ -46,13 +51,22 @@ const PIECE: usize = PAGE / 2;
 /// An address that changes by itself is written at most so often.
 const MOVES: u64 = 6 * 3600;
 
+/// An offer that isn't renewed goes.
+const OFFER_LASTS: u64 = 600;
+/// How often we look whether one that offers can be reached.
+const PROBE: u64 = 10;
+/// A copy older than this goes on only after so long without the keeper.
+const OLD: u64 = 24 * 3600;
+/// How often it is written down that all was copied.
+const STAMP: u64 = 600;
+
 /// How another database is reached.
 pub type Connect = Box<dyn Fn(&str) -> Result<Box<dyn Link>, String> + Send>;
 
 /// For the owner's eyes: the same on both computers.
 pub fn code_of(key: &Id) -> String {
-    let h = hex(&sha256(&[b"backup", &key[..]].concat())[..4]).to_uppercase();
-    format!("{}-{}", &h[..4], &h[4..])
+    let h = hex(&sha256(&[b"backup", &key[..]].concat())[..6]).to_uppercase();
+    format!("{}-{}-{}", &h[..4], &h[4..8], &h[8..])
 }
 
 /// How this database is.
@@ -80,7 +94,11 @@ pub struct Offer {
     pub name: String,
     pub address: String,
     pub code: String,
+    /// We reach it there too: without that it is no use.
+    pub reached: bool,
     you: String,
+    /// It asked last.
+    seen: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +108,8 @@ pub struct Backup {
     pub code: String,
     /// Seconds since it asked for news last.
     pub ago: Option<u64>,
+    /// We reach it at its address.
+    pub reached: bool,
 }
 
 /// Which files changed, in which order.
@@ -140,6 +160,9 @@ impl Changes {
     }
 }
 
+const OTHER_BUILD: &str = "ERROR the main directory is another build of Subspace Eternal: update \
+                           both. Until then this backup copies nothing";
+
 /// Only these go from one to the other: no word of anybody leads elsewhere.
 fn is_file(n: &str) -> bool {
     let id = |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
@@ -164,7 +187,9 @@ fn is_empty(dir: &Path) -> bool {
 /// This folder is to be a backup of that book.
 pub fn prepare_spare(dir: &Path, book: &Id) -> Result<(), String> {
     if !is_empty(dir) {
-        return match which(dir) {
+        // (Also the computer that kept it first, back again.)
+        let own = Key::read(&dir.join("book.key")).map(|k| k.id());
+        return match which(dir).map(|w| w.or(own)) {
             Ok(Some(b)) if b == *book => Ok(()),
             _ => Err("This directory has a pilot database of its own already.".into()),
         };
@@ -206,6 +231,7 @@ pub fn revive(dir: &Path, book: &Id, all: &[Entry], address: &str, now: u64) -> 
 struct Look {
     link: Box<dyn Link>,
     until: u64,
+    address: String,
 }
 
 enum Step {
@@ -242,6 +268,13 @@ pub(super) struct Mirror {
     told: u64,
     names: VecDeque<String>,
     more: bool,
+    /// Entries that aren't in our book yet: first come the files that belong
+    /// to them.
+    held: Vec<Entry>,
+    /// Our last entries aren't the keeper's: so far we look back.
+    back: u32,
+    /// Everything was copied since we started.
+    synced: bool,
     /// The keeper stands still for us: once more round, then we go on.
     yours: bool,
     ready: bool,
@@ -260,14 +293,23 @@ pub(super) enum Role {
 pub(super) struct Keep {
     pub(super) role: Role,
     pub(super) changes: Changes,
-    /// Everything was copied once.
-    whole: bool,
+    /// When everything was copied last; 0: never.
+    whole: u64,
     pub(super) early: Vec<(Box<dyn Link>, SocketAddr, Vec<u8>)>,
     looks: Vec<Look>,
     looked: u64,
     offers: Vec<Offer>,
     asked: HashMap<Id, u64>,
     handing: Option<(Id, u64)>,
+    /// Where each of the others was reached, and when.
+    pub(super) reached: HashMap<Id, (String, u64)>,
+    /// Told something, and to be closed then.
+    closing: Vec<(Box<dyn Link>, u64)>,
+    /// Somebody showed us that another keeps the book.
+    follow: Option<u32>,
+    /// Some backup has more than we do.
+    behind: bool,
+    probed: u64,
     moved: u64,
     /// Written here while another went on: he is to have it.
     orphans: VecDeque<(Signed, Vec<u8>)>,
@@ -302,13 +344,19 @@ impl Keep {
         Keep {
             role,
             changes: Changes::open(dir),
-            whole: dir.join("complete").exists(),
+            whole: std::fs::read_to_string(dir.join("complete"))
+                .map_or(0, |t| t.trim().parse().unwrap_or(1)),
             early: Vec::new(),
             looks: Vec::new(),
             looked: 0,
             offers: Vec::new(),
             asked: HashMap::new(),
             handing: None,
+            reached: HashMap::new(),
+            closing: Vec::new(),
+            follow: None,
+            behind: false,
+            probed: 0,
             moved: 0,
             orphans,
             said: None,
@@ -368,24 +416,35 @@ impl Desk {
             Role::Keeper => State::Keeper,
             Role::Spare(m) => State::Spare {
                 accepted: m.accepted,
-                whole: self.keep.whole,
-                silent: crate::pilot::unix().saturating_sub(m.heard),
+                whole: self.keep.whole > 0,
+                silent: unix().saturating_sub(m.heard),
             },
         }
     }
 
     pub(super) fn offers(&self) -> Vec<Offer> {
-        self.keep.offers.clone()
+        let mut all = self.keep.offers.clone();
+        for o in &mut all {
+            o.reached = self.is_reached(&o.key, &o.address, OFFER_LASTS);
+        }
+        all
+    }
+
+    /// Within that time, at that address.
+    fn is_reached(&self, key: &Id, address: &str, within: u64) -> bool {
+        let r = self.keep.reached.get(key);
+        r.is_some_and(|r| r.0 == address && unix() < r.1.saturating_add(within))
     }
 
     pub(super) fn backups(&self) -> Vec<Backup> {
-        let now = crate::pilot::unix();
+        let now = unix();
         (self.book.keepers.spares.iter())
             .map(|s| Backup {
                 key: s.key,
                 address: s.address.clone(),
                 code: code_of(&s.key),
                 ago: self.keep.asked.get(&s.key).map(|t| now.saturating_sub(*t)),
+                reached: self.is_reached(&s.key, &s.address, 3 * WATCH),
             })
             .collect()
     }
@@ -438,6 +497,10 @@ impl Desk {
         let i = self.keep.offers.iter().position(|o| o.key == *key);
         let o = i.map(|i| self.keep.offers[i].clone());
         let o = o.ok_or("That computer doesn't ask any more.")?;
+        let reached = self.keep.reached.get(key);
+        if !reached.is_some_and(|r| r.0 == o.address) {
+            return Err(unreached(&o.address));
+        }
         let mut spares = self.book.keepers.spares.clone();
         spares.retain(|s| s.key != *key);
         if spares.len() >= MOST_SPARES {
@@ -468,6 +531,11 @@ impl Desk {
         let mut spares = self.book.keepers.spares.clone();
         spares.retain(|s| s.key != *key);
         self.set_spares(self.book.keepers.address.clone(), spares, now)?;
+        // (It reads nothing more, also on the line it has.)
+        for v in self.visitors.iter_mut().filter(|v| v.spare == Some(*key)) {
+            v.spare = None;
+        }
+        self.keep.asked.remove(key);
         self.log
             .push(format!("backup {} was removed", code_of(key)));
         Ok(())
@@ -482,6 +550,12 @@ impl Desk {
         if !self.book.keepers.is_spare(key) || !self.keep.asked.get(key).is_some_and(lately) {
             return Err("That backup isn't there just now.".into());
         }
+        let to = self.book.keepers.spares.iter().find(|s| s.key == *key);
+        let to = to.map_or(String::new(), |s| s.address.clone());
+        let reached = self.keep.reached.get(key);
+        if !reached.is_some_and(|r| r.0 == to && now < r.1 + 3 * WATCH) {
+            return Err(unreached(&to));
+        }
         self.hang_up_all("The pilot database moves to another computer.");
         self.keep.handing = Some((*key, now + HANDING));
         self.log
@@ -495,7 +569,7 @@ impl Desk {
             if v.line {
                 let mut v = v;
                 v.link.close(why);
-                self.board.gone(v.number, crate::pilot::unix());
+                self.board.gone(v.number, unix());
             } else {
                 self.visitors.push(v);
             }
@@ -507,6 +581,18 @@ impl Desk {
     }
 
     pub(super) fn see_to_keeping(&mut self, now: u64) {
+        (self.keep.closing).retain_mut(|(l, t)| {
+            let stays = now < *t && !matches!(l.poll(), Some(LinkEvent::Closed(_)));
+            if !stays {
+                l.close("");
+            }
+            stays
+        });
+        if let Some(cut) = self.keep.follow.take() {
+            if !self.is_spare() {
+                self.give_way_or_say(cut, now);
+            }
+        }
         match &mut self.keep.role {
             Role::Checking(until) => {
                 if until.is_none() {
@@ -517,7 +603,14 @@ impl Desk {
                 let Role::Checking(Some(until)) = &self.keep.role else {
                     return;
                 };
-                if self.keep.looks.is_empty() || now >= *until {
+                // (A backup that has more than we was told to go on: we look
+                // again.)
+                let until = *until;
+                if self.keep.looks.is_empty() && self.keep.behind && now < until {
+                    if now >= self.keep.looked + 2 {
+                        self.look_around(now);
+                    }
+                } else if self.keep.looks.is_empty() || now >= until {
                     self.keep.role = Role::Keeper;
                     self.keep.looked = now;
                     self.let_in(now);
@@ -538,6 +631,9 @@ impl Desk {
                     self.look_around(now);
                 }
                 self.hear_looks(now);
+                if !self.is_spare() {
+                    self.probe(now);
+                }
                 let k = &self.keep;
                 if self.may_write()
                     && !k.address.is_empty()
@@ -564,52 +660,105 @@ impl Desk {
         }
     }
 
-    /// Does any backup go on with the book?
-    fn look_around(&mut self, now: u64) {
-        self.keep.looked = now;
+    fn look(&mut self, address: &str, now: u64) {
         let Some(connect) = &self.keep.connect else {
             return;
         };
-        for s in &self.book.keepers.spares {
-            if s.address.is_empty() || s.address == self.book.keepers.address {
-                continue;
+        if let Ok(mut link) = connect(address) {
+            link.send(true, Say::Look.encode());
+            self.keep.looks.push(Look {
+                link,
+                until: now + CHECKING,
+                address: address.to_owned(),
+            });
+        }
+    }
+
+    /// Does any backup go on with the book?
+    fn look_around(&mut self, now: u64) {
+        self.keep.looked = now;
+        for s in self.book.keepers.spares.clone() {
+            if !s.address.is_empty() && s.address != self.book.keepers.address {
+                self.look(&s.address, now);
             }
-            if let Ok(mut link) = connect(&s.address) {
-                link.send(true, Say::Which.encode());
-                let until = now + CHECKING;
-                self.keep.looks.push(Look { link, until });
+        }
+    }
+
+    /// Those that offer: is there anybody at their address?
+    fn probe(&mut self, now: u64) {
+        (self.keep.offers).retain(|o| now < o.seen.saturating_add(OFFER_LASTS));
+        if now < self.keep.probed + PROBE {
+            return;
+        }
+        self.keep.probed = now;
+        for o in self.keep.offers.clone() {
+            if !(self.keep.reached.get(&o.key)).is_some_and(|r| r.0 == o.address) {
+                self.look(&o.address, now);
             }
         }
     }
 
     fn hear_looks(&mut self, now: u64) {
         for mut l in std::mem::take(&mut self.keep.looks) {
-            match l.link.poll() {
-                None if now < l.until => self.keep.looks.push(l),
-                Some(LinkEvent::Message(m)) => {
-                    let c = l.link.connection().unwrap_or_default();
+            let m = match l.link.poll() {
+                None if now < l.until => {
+                    self.keep.looks.push(l);
+                    continue;
+                }
+                Some(LinkEvent::Message(m)) => m,
+                _ => {
                     l.link.close("");
-                    let Some((k, _)) = whose(&m, &c, &self.book.id) else {
-                        continue;
-                    };
-                    match self.book.keepers.against(&k) {
-                        Against::Newer(cut) if k.keeper() != self.key.id() => {
-                            if let Err(e) = self.give_way(cut, now) {
-                                self.say_once(format!("ERROR {e}"));
-                            }
-                            self.keep.looks.clear();
-                            return;
-                        }
-                        Against::No | Against::Revived(_) => self.say_once(
-                            "ERROR another computer goes on with these pilots, and what it says \
-                             contradicts what we know"
-                                .into(),
-                        ),
-                        _ => {}
+                    continue;
+                }
+            };
+            let c = l.link.connection().unwrap_or_default();
+            let o = whose(&m, &c, &self.book.id);
+            let Some(o) = o.filter(|o| o.key != self.key.id()) else {
+                l.link.close("");
+                continue;
+            };
+            self.keep.reached.insert(o.key, (l.address, now));
+            let mut say = None;
+            match self.book.keepers.against(&o.keepers) {
+                Against::Newer(cut) if o.keepers.keeper() != self.key.id() => {
+                    l.link.close("");
+                    self.keep.looks.clear();
+                    self.give_way_or_say(cut, now);
+                    return;
+                }
+                Against::Older if !o.spare => {
+                    say = Some(Say::Follow(self.book.keepers.entries().to_vec()));
+                }
+                Against::Same if o.spare && self.book.keepers.is_spare(&o.key) => {
+                    let behind = o.count > self.book.count();
+                    self.keep.behind |= behind;
+                    if behind {
+                        say = Some(Say::GoOn {
+                            key: self.key.id(),
+                            proof: prove_spare(&self.key, &c),
+                        });
                     }
                 }
-                _ => l.link.close(""),
+                Against::No | Against::Revived(_) => self.say_once(
+                    "ERROR another computer goes on with these pilots, and what it says \
+                     contradicts what we know"
+                        .into(),
+                ),
+                _ => {}
             }
+            match say {
+                Some(s) => {
+                    l.link.send(true, s.encode());
+                    self.keep.closing.push((l.link, now + 5));
+                }
+                None => l.link.close(""),
+            }
+        }
+    }
+
+    fn give_way_or_say(&mut self, cut: u32, now: u64) {
+        if let Err(e) = self.give_way(cut, now) {
+            self.say_once(format!("ERROR {e}"));
         }
     }
 
@@ -619,8 +768,9 @@ impl Desk {
         self.log
             .push("another computer keeps the pilots now; this one is its backup".into());
         self.hang_up_all("The pilot database moved to another computer.");
-        self.cut(cut)?;
+        self.cut_at(cut as usize)?;
         self.keep.handing = None;
+        self.keep.behind = false;
         self.keep.offers.clear();
         self.keep.role = Role::Spare(Box::new(Mirror {
             heard: now,
@@ -630,24 +780,23 @@ impl Desk {
     }
 
     /// Only the entries before this one stay; the others are kept to be
-    /// handed on.
-    fn cut(&mut self, cut: u32) -> Result<(), String> {
-        let cut = cut as usize;
+    /// handed on. (Somebody else may do that too: twice does no harm.)
+    fn cut_at(&mut self, cut: usize) -> Result<(), String> {
         if cut >= self.all.len() {
             return Ok(());
         }
-        // (Of a backup's copy nothing is its own: the old keeper hands it on.)
-        if !self.is_spare() {
-            let late: Vec<Signed> = (self.all[cut..].iter())
-                .filter(|e| !e.signed.deed.is_of_keepers())
-                .map(|e| e.signed.clone())
-                .collect();
-            for s in late {
-                let p = self.private(&s.pilot)?.bytes();
-                self.keep.orphans.push_back((s, p));
+        let late: Vec<Signed> = (self.all[cut..].iter())
+            .filter(|e| !e.signed.deed.is_of_keepers())
+            .map(|e| e.signed.clone())
+            .collect();
+        for s in late {
+            // (Without his file his change still counts.)
+            let p = self.private(&s.pilot).map(|p| p.bytes());
+            if !self.keep.orphans.iter().any(|o| o.0 == s) {
+                self.keep.orphans.push_back((s, p.unwrap_or_default()));
             }
-            self.save_orphans()?;
         }
+        self.save_orphans()?;
         let at = self.dir.join("book.bin");
         // (As it was, for whoever wants to look.)
         let _ = std::fs::copy(&at, at.with_extension("before"));
@@ -675,23 +824,56 @@ impl Desk {
     }
 }
 
-/// Who keeps the book by this answer, and whether the one who gives it only
-/// waits. (Proven.)
-fn whose(m: &[u8], connection: &[u8; 32], book: &Id) -> Option<(Keepers, bool)> {
+/// What another database says of itself.
+struct Other {
+    keepers: Keepers,
+    key: Id,
+    /// It only waits.
+    spare: bool,
+    count: u32,
+    head: [u8; 32],
+}
+
+/// (Proven.)
+fn whose(m: &[u8], connection: &[u8; 32], book: &Id) -> Option<Other> {
     let Tell::Book {
         id,
         key,
         proof,
         spare,
         keepers,
+        count,
+        head,
         ..
     } = Tell::decode(m)?
     else {
         return None;
     };
-    let k = Keepers::read(&id, &keepers)?;
+    let keepers = Keepers::read(&id, &keepers)?;
     let good = id == *book && proven_book(&key, connection, &proof);
-    (good && (spare || k.keeper() == key)).then_some((k, spare))
+    (good && (spare || keepers.keeper() == key)).then_some(Other {
+        keepers,
+        key,
+        spare,
+        count,
+        head,
+    })
+}
+
+fn unreached(address: &str) -> String {
+    format!(
+        "Nobody answers at {address}, where players and zones would look for that backup. Is its \
+         port open on its router? Set \"Its address\" there, wait a minute, and try again."
+    )
+}
+
+/// An address as it may stand in the book.
+fn written(address: &str, port: u16) -> Result<String, String> {
+    let a = net::quic::Target::read(address, port)?.text();
+    if a.len() > LONGEST_ADDRESS {
+        return Err("That address is too long.".into());
+    }
+    Ok(a)
 }
 
 /// The keeper's side: what a backup asks.
@@ -725,7 +907,7 @@ impl Desk {
                     );
                 }
                 let address = if given {
-                    net::quic::Target::read(&address, port)?.text()
+                    written(&address, port)?
                 } else {
                     SocketAddr::from((ip, port)).to_string()
                 };
@@ -740,7 +922,13 @@ impl Desk {
                     }
                     return Ok(Tell::Sent);
                 }
+                let you = match &you[..] {
+                    "" => you,
+                    y => written(y, net::directory::PORT)?,
+                };
                 let o = Offer {
+                    reached: false,
+                    seen: now,
                     key,
                     name,
                     address,
@@ -769,6 +957,9 @@ impl Desk {
                 run,
                 since,
             } => {
+                if let Some(o) = self.keep.offers.iter_mut().find(|o| o.key == key) {
+                    o.seen = now;
+                }
                 if self.is_spare()
                     || !self.book.keepers.is_spare(&key)
                     || !proven_spare(&key, &c, &proof)
@@ -776,7 +967,7 @@ impl Desk {
                     return Err("The main directory hasn't accepted this backup.".into());
                 }
                 self.keep.asked.insert(key, now);
-                v.spare = true;
+                v.spare = Some(key);
                 let ch = &self.keep.changes;
                 let since = if run == ch.run { since } else { 0 };
                 let (names, since, more) = ch.after(since);
@@ -792,7 +983,8 @@ impl Desk {
                 })
             }
             Say::File { name, from } => {
-                if !v.spare || !is_file(&name) {
+                let known = |k: &Id| self.book.keepers.is_spare(k);
+                if !v.spare.as_ref().is_some_and(known) || !is_file(&name) {
                     return Err(JUNK.into());
                 }
                 // (What isn't there any more is empty.)
@@ -817,25 +1009,53 @@ impl Desk {
                 if !self.book.keepers.is_spare(&key) || !proven_spare(&key, &c, &proof) {
                     return Err(JUNK.into());
                 }
-                self.again(signed, &private, now).map(Tell::Done)
+                // (Also while we hand the book over: he who gets it asks
+                // until nothing new comes.)
+                if !matches!(self.keep.role, Role::Keeper) {
+                    return Err(crate::pilot::WAITS.into());
+                }
+                self.again(signed, &private, now)
+            }
+            Say::GoOn { key, proof } => {
+                let keeper = key == self.book.keepers.keeper() && proven_spare(&key, &c, &proof);
+                let listed = self.book.keepers.is_spare(&self.key.id());
+                if !keeper || !self.is_spare() || !listed || self.keep.whole == 0 {
+                    return Err(JUNK.into());
+                }
+                self.log
+                    .push("the main directory has an older copy than this one".into());
+                self.take_over(now)?;
+                Ok(Tell::Sent)
+            }
+            Say::Follow(all) => {
+                let k = Keepers::read(&self.book.id, &all).ok_or(JUNK)?;
+                if let Against::Newer(cut) = self.book.keepers.against(&k) {
+                    if !self.is_spare() && k.keeper() != self.key.id() {
+                        self.keep.follow = Some(cut);
+                    }
+                }
+                Ok(Tell::Sent)
             }
             _ => Err(JUNK.into()),
         }
     }
 
-    /// Something a former keeper wrote while we did, into our book.
-    fn again(&mut self, s: Signed, private: &[u8], now: u64) -> Result<Entry, String> {
+    /// Something a former keeper wrote while we did, into our book. `Err`:
+    /// not now.
+    fn again(&mut self, s: Signed, private: &[u8], now: u64) -> Result<Tell, String> {
         let id = s.pilot;
         if s.deed.is_of_keepers() {
-            return Err(JUNK.into());
+            return Ok(Tell::Never(JUNK.into()));
         }
-        // (Asked twice: the answer got lost.)
+        // (Asked twice: the answer got lost, or two hand it on.)
         let n = self.own.get(&id).into_iter().flatten();
         if let Some(e) = n.map(|n| &self.all[*n as usize]).find(|e| e.signed == s) {
-            return Ok(e.clone());
+            return Ok(Tell::Done(e.clone()));
         }
-        self.book.check(&s, now)?;
-        let theirs = Private::read(private).ok_or(JUNK)?;
+        if let Err(why) = self.book.check(&s, now) {
+            return Ok(Tell::Never(why));
+        }
+        let theirs = Private::read(private).unwrap_or_default();
         let p = self.private(&id)?;
         for x in theirs.secrets {
             if !p.secrets.iter().any(|y| y.0 == x.0) {
@@ -850,7 +1070,27 @@ impl Desk {
         if matches!(&s.deed, Deed::Recovery(true) | Deed::Register { .. }) {
             p.mark = theirs.mark;
         }
-        self.write_marked(s, None, None, "", now)
+        // (Nothing is thrown out: his next change, which needs it, may be on
+        // its way.)
+        self.enter(s, None, None, "", false, now).map(Tell::Done)
+    }
+
+    /// It can't be put in again: kept for whoever wants to look.
+    fn lose(&mut self, s: &Signed, p: &[u8], why: &str) {
+        let name = self.book.pilot(&s.pilot, 0).map(|p| p.name);
+        let name = match (&s.deed, name) {
+            (Deed::Register { name, .. }, _) => name.clone(),
+            (_, Some(n)) => n,
+            _ => "?".into(),
+        };
+        self.log.push(format!(
+            "ERROR a change to \"{}\", made while two kept the pilots, doesn't fit any more: {why}",
+            net::directory::plain(&name, 40)
+        ));
+        let at = self.dir.join("lost.bin");
+        let mut b = veil::read(&at, Lock::default()).unwrap_or_default();
+        b.extend(s.write(W(Vec::new())).bytes(p).0);
+        let _ = veil::write(&at, Lock::default(), &b);
     }
 
     /// A line to a backup: only zones are heard, and only that they came.
@@ -904,6 +1144,8 @@ impl Desk {
                         p.link.close("");
                     }
                     m.names.clear();
+                    m.held.clear();
+                    m.back = 0;
                     (m.again, m.yours, m.ready) = (now + AGAIN, false, false);
                 }
             }
@@ -941,7 +1183,7 @@ impl Desk {
                 m.tried += 1;
                 String::new()
             })?;
-            link.send(true, Say::Which.encode());
+            link.send(true, Say::Look.encode());
             m.peer = Some(Peer {
                 link,
                 address,
@@ -955,13 +1197,21 @@ impl Desk {
             };
             match p.link.poll() {
                 Some(LinkEvent::Message(b)) => {
-                    let t = Tell::decode(&b).ok_or("the main directory has another version")?;
+                    let Some(t) = Tell::decode(&b) else {
+                        m.heard = now;
+                        return Err(OTHER_BUILD.into());
+                    };
                     p.since = now;
                     if self.told(m, t, &b, now)? {
                         return Ok(true);
                     }
                 }
-                Some(LinkEvent::Closed(_)) => {
+                Some(LinkEvent::Closed(why)) => {
+                    // (It lives, but one of us is older.)
+                    if why.contains("another version") {
+                        m.heard = now;
+                        return Err(OTHER_BUILD.into());
+                    }
                     m.tried += 1;
                     return Err(String::new());
                 }
@@ -989,8 +1239,12 @@ impl Desk {
         let Some(rank) = k.spares.iter().position(|s| s.key == me) else {
             return false;
         };
-        if !self.keep.whole || m.tried < k.addresses().len().max(1) {
+        if self.keep.whole == 0 || m.tried < k.addresses().len().max(1) {
             return false;
+        }
+        // An old copy waits long: perhaps the main one is only being started.
+        if !m.synced && now.saturating_sub(self.keep.whole) >= OLD {
+            return now.saturating_sub(m.heard) >= OLD && now < m.visited + LATELY;
         }
         let silent = now
             .saturating_sub(m.heard)
@@ -1035,9 +1289,10 @@ impl Desk {
             .push("the main directory is gone: this one keeps the pilots now".into());
         // What we once wrote ourselves and could hand to nobody.
         for (s, p) in std::mem::take(&mut self.keep.orphans) {
-            if let Err(e) = self.again(s, &p, now) {
-                self.log
-                    .push(format!("ERROR a change from before was lost: {e}"));
+            match self.again(s.clone(), &p, now) {
+                Ok(Tell::Never(why)) => self.lose(&s, &p, &why),
+                Ok(_) => {}
+                Err(_) => self.keep.orphans.push_back((s, p)),
             }
         }
         self.save_orphans()
@@ -1051,7 +1306,11 @@ impl Desk {
     }
 
     fn ask_entries(&self, m: &mut Mirror) {
-        Self::send(m, &Say::Entries(self.book.count()), Step::Entries);
+        let from = match m.back {
+            0 => self.book.count() + m.held.len() as u32,
+            b => self.book.count().saturating_sub(b),
+        };
+        Self::send(m, &Say::Entries(from), Step::Entries);
     }
 
     /// Our proof on this connection.
@@ -1070,7 +1329,7 @@ impl Desk {
         Self::send(m, &s, Step::Changed);
     }
 
-    /// The next orphan, or what changed.
+    /// The next orphan, or the next round.
     fn ask_next(&self, m: &mut Mirror) {
         match self.keep.orphans.front() {
             Some((s, p)) if m.accepted => {
@@ -1082,11 +1341,12 @@ impl Desk {
                 };
                 Self::send(m, &s, Step::Again);
             }
-            _ => self.ask_changed(m),
+            // (What was handed on, or came meanwhile.)
+            _ => self.ask_entries(m),
         }
     }
 
-    fn ask_file(&self, m: &mut Mirror) {
+    fn ask_file(&mut self, m: &mut Mirror, now: u64) -> Result<(), String> {
         match m.names.pop_front() {
             Some(n) => {
                 let s = Say::File {
@@ -1099,11 +1359,61 @@ impl Desk {
                 m.have = m.told;
                 if m.more {
                     self.ask_changed(m);
-                } else {
-                    self.ask_entries(m);
+                    return Ok(());
                 }
+                self.put_held(m, now)?;
+                self.ask_next(m);
             }
         }
+        Ok(())
+    }
+
+    /// The files that belong to them are here: now the entries.
+    fn put_held(&mut self, m: &mut Mirror, now: u64) -> Result<(), String> {
+        let all = std::mem::take(&mut m.held);
+        for (i, e) in all.iter().enumerate() {
+            if let Err(why) = self.book.add(e) {
+                self.shelve(&all[..i])?;
+                return Err(format!("ERROR the main directory's book is wrong: {why}"));
+            }
+        }
+        if !all.is_empty() {
+            self.shelve(&all)?;
+        }
+        if !m.accepted {
+            return Ok(());
+        }
+        m.synced = true;
+        if now >= self.keep.whole.saturating_add(STAMP) || now < self.keep.whole {
+            std::fs::write(self.dir.join("complete"), now.to_string())
+                .map_err(|e| e.to_string())?;
+            if self.keep.whole == 0 {
+                self.log.push("this backup has everything now".into());
+            }
+            self.keep.whole = now;
+        }
+        Ok(())
+    }
+
+    /// The keeper's entries from `from` on, beside ours: ours go from the
+    /// first other one.
+    fn find_common(&mut self, m: &mut Mirror, from: usize, all: &[Entry]) -> Result<(), String> {
+        let ours = &self.all[from.min(self.all.len())..];
+        let same = ours.iter().zip(all).take_while(|(a, b)| a == b).count();
+        if same == 0 && from > 0 {
+            let fits = match (all.first(), self.all.get(from - 1)) {
+                (Some(e), Some(l)) => e.before == l.hash(),
+                _ => false,
+            };
+            if !fits {
+                m.back = m.back.saturating_mul(8).max(8);
+                return Ok(());
+            }
+        }
+        m.back = 0;
+        self.log
+            .push("this copy went another way than the main one: it follows".into());
+        self.cut_at(from + same)
     }
 
     fn told(&mut self, m: &mut Mirror, t: Tell, raw: &[u8], now: u64) -> Result<bool, String> {
@@ -1114,15 +1424,22 @@ impl Desk {
             (Tell::Book { .. }, Step::Which) => {
                 let c = p.link.connection().unwrap_or_default();
                 let you = p.address.clone();
-                let (k, spare) = whose(raw, &c, &self.book.id)
+                let o = whose(raw, &c, &self.book.id)
                     .ok_or("ERROR that directory doesn't keep the pilots this is a backup of")?;
-                if spare || k.keeper() == self.key.id() {
+                let k = o.keepers;
+                if o.spare || o.key == self.key.id() {
                     m.tried += 1;
                     return Err(String::new());
                 }
                 match self.book.keepers.against(&k) {
                     Against::Same => {}
-                    Against::Newer(cut) => self.cut(cut)?,
+                    Against::Newer(cut) => {
+                        let cut = k.cut_of(&self.all, cut);
+                        // (0: not even before that. We look where, below.)
+                        if cut > 0 {
+                            self.cut_at(cut)?;
+                        }
+                    }
                     Against::Older => {
                         // (It finds out by itself.)
                         m.tried += 1;
@@ -1136,6 +1453,10 @@ impl Desk {
                                 .into(),
                         );
                     }
+                }
+                let ours = self.book.count();
+                if ours > o.count || ours == o.count && self.book.head() != o.head {
+                    m.back = ours - o.count + 1;
                 }
                 let s = Say::Offer {
                     key: self.key.id(),
@@ -1151,37 +1472,49 @@ impl Desk {
             (Tell::Sent, Step::Offer) => self.ask_entries(m),
             (Tell::Entries { all, more }, Step::Entries) => {
                 (m.heard, m.tried) = (now, 0);
-                for (i, e) in all.iter().enumerate() {
-                    if let Err(why) = self.book.add(e) {
-                        self.shelve(&all[..i])?;
-                        return Err(format!("ERROR the main directory's book is wrong: {why}"));
+                if m.back > 0 {
+                    let from = self.book.count().saturating_sub(m.back) as usize;
+                    self.find_common(m, from, &all)?;
+                    self.ask_entries(m);
+                    return Ok(false);
+                }
+                if let Some(e) = all.first() {
+                    let before = m.held.last().map_or(self.book.head(), Entry::hash);
+                    if e.before != before {
+                        if m.held.is_empty() {
+                            m.back = 1;
+                            self.ask_entries(m);
+                            return Ok(false);
+                        }
+                        return Err("ERROR the main directory's book doesn't hang together".into());
                     }
                 }
-                self.shelve(&all)?;
                 m.ready &= all.is_empty();
-                if self.book.keepers.keeper() == self.key.id() {
-                    return Err(String::new());
-                }
-                if more && !all.is_empty() {
-                    self.ask_entries(m);
+                let end = !more || all.is_empty();
+                m.held.extend(all);
+                if end {
+                    self.ask_changed(m);
                 } else {
-                    self.ask_next(m);
+                    self.ask_entries(m);
                 }
             }
-            (t @ (Tell::Done(_) | Tell::No(_)), Step::Again) => {
-                if let Tell::No(why) = t {
-                    self.log.push(format!(
-                        "ERROR a change made here meanwhile doesn't fit any more and is lost: {why}"
-                    ));
+            // (Later: he is just handing the book on, say.)
+            (Tell::No(_), Step::Again) => p.step = Step::Rest(now + NEWS),
+            (t @ (Tell::Done(_) | Tell::Never(_)), Step::Again) => {
+                if let Some((s, b)) = self.keep.orphans.pop_front() {
+                    if let Tell::Never(why) = t {
+                        self.lose(&s, &b, &why);
+                    }
                 }
-                self.keep.orphans.pop_front();
                 self.save_orphans()?;
+                m.ready = false;
                 self.ask_next(m);
             }
             (Tell::No(_), Step::Changed) => {
                 // Not accepted (yet).
                 m.accepted = false;
                 p.step = Step::Rest(now + NEWS);
+                self.put_held(m, now)?;
             }
             (
                 Tell::Changed {
@@ -1195,23 +1528,19 @@ impl Desk {
                 Step::Changed,
             ) => {
                 m.heard = now;
-                let first = !std::mem::replace(&mut m.accepted, true);
+                m.accepted = true;
                 (m.run, m.told, m.more, m.zones) = (run, since, more, zones);
                 if !names.is_empty() {
                     m.ready = false;
                     m.names = names.into_iter().filter(|n| is_file(n)).collect();
-                    self.ask_file(m);
+                    self.ask_file(m, now)?;
                     return Ok(false);
                 }
                 m.have = since;
-                if first && !self.keep.orphans.is_empty() {
+                self.put_held(m, now)?;
+                if !self.keep.orphans.is_empty() {
                     self.ask_next(m);
                     return Ok(false);
-                }
-                if !self.keep.whole {
-                    std::fs::write(self.dir.join("complete"), b"").map_err(|e| e.to_string())?;
-                    self.keep.whole = true;
-                    self.log.push("this backup has everything now".into());
                 }
                 m.yours = yours;
                 if yours && m.ready {
@@ -1239,7 +1568,7 @@ impl Desk {
                     veil::write(&self.dir.join(&*name), Lock::default(), got)?;
                 }
                 self.private.clear();
-                self.ask_file(m);
+                self.ask_file(m, now)?;
             }
             (Tell::Elsewhere(_), _) => {
                 m.tried += 1;

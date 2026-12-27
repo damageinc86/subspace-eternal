@@ -96,6 +96,16 @@ pub enum Say {
     },
     /// On a standing line ([`crate::talk::Up`]).
     Line(Vec<u8>),
+    /// [`Say::Which`], asked by another database.
+    Look,
+    /// The keeper to a backup that has more than he: "go on with it". (His
+    /// folder is an old one.)
+    GoOn {
+        key: Id,
+        proof: Proof,
+    },
+    /// To somebody who thinks he keeps the book: who does. It proves itself.
+    Follow(Vec<Entry>),
     /// "May I be a spare?" With where I am, and my proof.
     Offer {
         key: Id,
@@ -152,6 +162,9 @@ pub enum Tell {
         spare: bool,
         /// Who keeps the book: [`crate::book::Keepers`].
         keepers: Vec<Entry>,
+        /// How long the book is there, and the hash of its last entry.
+        count: u32,
+        head: Hash,
     },
     /// This directory's zones use the book of another.
     Elsewhere(String),
@@ -195,6 +208,8 @@ pub enum Tell {
         last: bool,
     },
     No(String),
+    /// Not now, not later: it doesn't fit.
+    Never(String),
 }
 
 /// (Nothing of what is inside is ever printed.)
@@ -342,6 +357,9 @@ impl Say {
             Say::Computers { device, proof } => head(12).raw(device).raw(proof),
             Say::Who(n) => head(13).text(n),
             Say::Line(b) => head(14).raw(b),
+            Say::Look => head(19),
+            Say::GoOn { key, proof } => head(20).raw(key).raw(proof),
+            Say::Follow(k) => head(21).list(k, |w, e| e.write(w)),
             Say::Offer {
                 key,
                 proof,
@@ -418,6 +436,12 @@ impl Say {
             },
             13 => Say::Who(r.text(MAX_NAME)?),
             14 => Say::Line(std::mem::take(&mut r.0).to_vec()),
+            19 => Say::Look,
+            20 => Say::GoOn {
+                key: r.take()?,
+                proof: r.take()?,
+            },
+            21 => Say::Follow(r.list(Entry::read)?),
             15 => Say::Offer {
                 key: r.take()?,
                 proof: r.take()?,
@@ -458,10 +482,14 @@ impl Tell {
                 mail,
                 spare,
                 keepers,
+                count,
+                head: h,
             } => (head(1).raw(id).raw(key).raw(proof))
                 .u8(u8::from(*mail))
                 .u8(u8::from(*spare))
-                .list(keepers, |w, e| e.write(w)),
+                .list(keepers, |w, e| e.write(w))
+                .u32(*count)
+                .raw(h),
             Tell::Elsewhere(address) => head(2).text(address),
             Tell::Entries { all, more } => {
                 (head(3).list(all, |w, e| e.write(w))).u8(u8::from(*more))
@@ -496,6 +524,7 @@ impl Tell {
                 .list(zones, |w, z| w.raw(z)),
             Tell::File { data, last } => head(16).bytes(data).u8(u8::from(*last)),
             Tell::No(why) => head(12).text(net::msg::cut(why, MAX_WHY)),
+            Tell::Never(why) => head(17).text(net::msg::cut(why, MAX_WHY)),
         }
         .0
     }
@@ -511,6 +540,8 @@ impl Tell {
                 mail: r.flag()?,
                 spare: r.flag()?,
                 keepers: r.list(Entry::read)?,
+                count: r.u32()?,
+                head: r.take()?,
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
             3 => Tell::Entries {
@@ -549,6 +580,7 @@ impl Tell {
                 yours: r.flag()?,
                 zones: r.list(|r| r.take())?,
             },
+            17 => Tell::Never(net::directory::plain(&r.text(MAX_WHY)?, MAX_WHY)),
             16 => Tell::File {
                 data: r.bytes(PAGE)?,
                 last: r.flag()?,

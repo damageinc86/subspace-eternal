@@ -35,8 +35,9 @@ pub fn keep_copy(dir: &Path, t: &mut Talk) -> Result<u32, String> {
     }
     let (mut shelf, mut book, mut all, _) = Shelf::open(&at, t.book, None)?;
     if let Against::Newer(cut) | Against::Revived(cut) = book.keepers.against(&t.keepers) {
-        if (cut as usize) < all.len() {
-            all.truncate(cut as usize);
+        let cut = t.keepers.cut_of(&all, cut);
+        if cut < all.len() {
+            all.truncate(cut);
             drop(shelf);
             Shelf::rewrite(&at, &all)?;
             (shelf, book, _, _) = Shelf::open(&at, t.book, None)?;

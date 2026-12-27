@@ -81,12 +81,12 @@ fn ask(link: &mut Box<dyn Link>, s: &Say) -> Result<Tell, String> {
     }
 }
 
-/// The book it must be: who keeps it as far as we know, and when we heard of
-/// him last.
+/// The book it must be: who keeps it as far as we know, and since when nobody
+/// who does could be reached.
 #[derive(Clone, Debug)]
 pub struct Wanted {
     pub keepers: Keepers,
-    pub heard: u64,
+    pub missing: Option<u64>,
 }
 
 impl Wanted {
@@ -94,8 +94,15 @@ impl Wanted {
     pub fn new(book: Id) -> Wanted {
         Wanted {
             keepers: Keepers::new(book),
-            heard: 0,
+            missing: Some(0),
         }
+    }
+}
+
+impl Wanted {
+    /// Everybody who kept it was looked for in vain for long enough.
+    pub fn is_gone(&self, now: u64) -> bool {
+        self.missing.is_some_and(|t| now >= t.saturating_add(GONE))
     }
 }
 
@@ -113,7 +120,7 @@ pub const WAITS: &str =
 pub fn believed(wanted: &Wanted, now: &Keepers, time: u64) -> Result<(), String> {
     match wanted.keepers.against(now) {
         Against::Same | Against::Newer(_) => Ok(()),
-        Against::Revived(_) if time >= wanted.heard.saturating_add(GONE) => Ok(()),
+        Against::Revived(_) if wanted.is_gone(time) => Ok(()),
         Against::Revived(_) => Err(
             "Somebody new carries on the pilot database there. That counts once \
                                     the old one was away for 30 days."
@@ -140,6 +147,7 @@ impl Talk {
                 mail,
                 spare,
                 keepers,
+                ..
             } => {
                 let c = link.connection().ok_or(ODD)?;
                 let k = Keepers::read(&id, &keepers).ok_or(ODD)?;
@@ -299,9 +307,10 @@ pub struct Account {
     seen: Vec<(Hash, u64)>,
     /// Requests a zone told us of. The database may not have.
     heard: Vec<Entry>,
-    /// Who keeps the book, and when we heard of him last.
+    /// Who keeps the book, and since when he is looked for in vain (0: he
+    /// isn't).
     keepers: Keepers,
-    keeper_at: u64,
+    missing: u64,
 }
 
 /// Files of an account the database hasn't confirmed begin so.
@@ -378,7 +387,7 @@ impl Account {
             seen: Vec::new(),
             heard: Vec::new(),
             keepers: Keepers::new(book),
-            keeper_at: 0,
+            missing: 0,
         }
     }
 
@@ -406,7 +415,7 @@ impl Account {
         let w = w.list(&self.seen, |w, (h, t)| w.raw(h).u64(*t));
         let w = w.list(&self.heard, |w, e| e.write(w));
         let w = w.list(self.keepers.entries(), |w, e| e.write(w));
-        let w = w.u64(self.keeper_at);
+        let w = w.u64(self.missing);
         // (These can be many.)
         let w = w.u32(self.entries.len() as u32);
         self.entries.iter().fold(w, |w, e| e.write(w)).0
@@ -427,7 +436,6 @@ impl Account {
             {
                 self.keepers = o.keepers;
             }
-            self.keeper_at = self.keeper_at.max(o.keeper_at);
             for l in o.locked {
                 if !self.locked.iter().any(|x| x.0 == l.0) {
                     self.locked.insert(0, l);
@@ -474,12 +482,12 @@ impl Account {
             heard: r.list(Entry::read)?,
             entries: Vec::new(),
             keepers: Keepers::new([0; 32]),
-            keeper_at: 0,
+            missing: 0,
         };
         a.keepers = Keepers::new(a.book);
         if kind == 3 {
             a.keepers = Keepers::read(&a.book, &r.list(Entry::read)?)?;
-            a.keeper_at = r.u64()?;
+            a.missing = r.u64()?;
         }
         for _ in 0..r.u32()? {
             a.entries.push(Entry::read(&mut r)?);
@@ -565,13 +573,14 @@ impl Account {
         let c = self.copy(now);
         let mut open = c.open(&self.id, now);
         for e in &self.heard {
-            let ask = e.hash();
+            let ask = e.signed.link();
             let since = self.seen.iter().find(|s| s.0 == ask).map_or(now, |s| s.1);
             let due = since.max(e.time).saturating_add(crate::book::WAIT);
             let known = open.iter().any(|o| o.ask == ask) || self.entries.contains(e);
             if !known && !c.is_stopped(&ask) && now < due {
                 open.push(Open {
                     ask,
+                    entry: e.hash(),
                     due,
                     deed: e.signed.deed.clone(),
                 });
@@ -614,7 +623,7 @@ impl Account {
             let his = e.signed.pilot == self.id && matches!(e.signed.deed, Deed::Ask { .. });
             let known = self.entries.contains(e) || self.heard.contains(e);
             if his && !known && self.heard.len() < 50 && e.is_by(&self.keepers.at(e.number)) {
-                self.seen.push((e.hash(), now));
+                self.seen.push((e.signed.link(), now));
                 self.heard.push(e.clone());
                 news = true;
             }
@@ -646,10 +655,28 @@ impl Account {
 
     /// The database wrote this for him.
     fn add(&mut self, t: &mut Talk, e: Entry) -> Result<(), String> {
-        if self.learn(t).is_err() && self.pilot(0).map_or([0; 32], |p| p.last) == e.signed.after {
+        if self.learn(t).is_err()
+            && self
+                .pilot(0)
+                .is_some_and(|p| [p.last, p.last_entry].contains(&e.signed.after))
+        {
             self.take(vec![e]);
         }
         self.save()
+    }
+
+    /// Anew, though he was known here before.
+    fn take_known(&mut self, all: Vec<Entry>, old: &[Entry]) {
+        let now = unix();
+        for e in &all {
+            let link = e.signed.link();
+            let ask = matches!(e.signed.deed, Deed::Ask { .. });
+            if ask && !self.seen.iter().any(|s| s.0 == link) {
+                self.seen
+                    .push((link, if old.is_empty() { e.time } else { now }));
+            }
+        }
+        self.entries = all;
     }
 
     fn take(&mut self, more: Vec<Entry>) {
@@ -658,7 +685,7 @@ impl Account {
         let new = self.entries.is_empty();
         for e in more {
             if matches!(e.signed.deed, Deed::Ask { .. }) {
-                let hash = e.hash();
+                let hash = e.signed.link();
                 if !self.seen.iter().any(|s| s.0 == hash) {
                     self.seen.push((hash, if new { e.time } else { now }));
                 }
@@ -678,7 +705,7 @@ impl Account {
     pub fn wanted(&self) -> Wanted {
         Wanted {
             keepers: self.keepers.clone(),
-            heard: self.keeper_at,
+            missing: (self.missing > 0).then_some(self.missing),
         }
     }
 
@@ -688,11 +715,41 @@ impl Account {
             self.entries.retain(|e| e.number < from);
         }
         self.keepers = k.clone();
-        self.keeper_at = unix();
+        self.missing = 0;
+    }
+
+    /// Nobody who keeps the book could be reached.
+    pub fn missed(&mut self) -> Result<(), String> {
+        if self.missing > 0 {
+            return Ok(());
+        }
+        self.missing = unix();
+        self.save()
     }
 
     fn learn(&mut self, t: &mut Talk) -> Result<bool, String> {
+        let takes = self.keepers.takes();
+        let old = (self.keepers.clone(), self.entries.clone());
         self.follow(&t.keepers);
+        if takes != self.keepers.takes() {
+            // (What he did while two kept the book stands elsewhere now.)
+            let all = t.own(&self.id, 0)?;
+            let lost = all.is_empty() && !old.1.is_empty();
+            if lost || self.empty().chain(&all) < all.len() {
+                (self.keepers, self.entries) = old;
+                return Err(if lost {
+                    "The pilot database doesn't know this pilot (yet): another computer keeps it \
+                     now. If that stays so, somebody else took the name at the same time."
+                        .into()
+                } else {
+                    ODD.into()
+                });
+            }
+            let news = all != old.1;
+            self.entries.clear();
+            self.take_known(all, &old.1);
+            return Ok(news);
+        }
         let more = t.own(&self.id, self.entries.len())?;
         // Nothing the book didn't sign, or that doesn't follow.
         let mut b = self.empty();
@@ -706,10 +763,9 @@ impl Account {
     /// What is new about him; and the database hears of what he stopped
     /// while it was away. `Ok(true)`: something is new.
     pub fn refresh(&mut self, t: &mut Talk) -> Result<bool, String> {
-        let before = (self.keepers.clone(), self.keeper_at);
+        let before = (self.keepers.clone(), self.missing);
         let news = self.learn(t)?;
-        // (Of when the keeper was heard, the day is enough.)
-        if news || before.0 != self.keepers || self.keeper_at >= before.1 + 24 * 3600 {
+        if news || before != (self.keepers.clone(), self.missing) {
             self.save()?;
         }
         let mut told = false;

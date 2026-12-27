@@ -157,7 +157,7 @@ struct Visitor {
     /// He stays on the line ([`Board`]).
     line: bool,
     /// A backup of ours, proven.
-    spare: bool,
+    spare: Option<Id>,
     link: Box<dyn Link>,
     from: IpAddr,
     /// The same, whole.
@@ -421,7 +421,7 @@ impl Desk {
         let mut v = Visitor {
             number: self.came,
             line: false,
-            spare: false,
+            spare: None,
             link,
             from: one_home(from.ip()),
             at: from,
@@ -592,29 +592,36 @@ impl Desk {
     }
 
     fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Tell, String> {
-        if !self.may_write() {
+        if matches!(say, Say::Which) {
             self.keep.visited(now);
-            if !matches!(
-                say,
-                Say::Which | Say::Entries(_) | Say::Own(..) | Say::Changed { .. }
-            ) && !matches!(say, Say::File { .. })
-            {
-                return Err(crate::pilot::WAITS.into());
-            }
+        }
+        let reads = matches!(
+            say,
+            Say::Which | Say::Look | Say::Entries(_) | Say::Own(..) | Say::Changed { .. }
+        ) || matches!(
+            say,
+            Say::File { .. } | Say::GoOn { .. } | Say::Follow(_) | Say::Again { .. }
+        );
+        if !reads && !self.may_write() {
+            return Err(crate::pilot::WAITS.into());
         }
         match say {
-            Say::Which => Ok(Tell::Book {
+            Say::Which | Say::Look => Ok(Tell::Book {
                 id: self.book.id,
                 key: self.key.id(),
                 proof: prove_book(&self.key, &v.link.connection().unwrap_or_default()),
                 mail: self.mails,
                 spare: self.is_spare(),
                 keepers: self.book.keepers.entries().to_vec(),
+                count: self.book.count(),
+                head: self.book.head(),
             }),
-            s
-            @ (Say::Offer { .. } | Say::Changed { .. } | Say::File { .. } | Say::Again { .. }) => {
-                self.answer_spare(v, s, now)
-            }
+            s @ (Say::Offer { .. }
+            | Say::Changed { .. }
+            | Say::File { .. }
+            | Say::GoOn { .. }
+            | Say::Follow(_)
+            | Say::Again { .. }) => self.answer_spare(v, s, now),
             Say::Entries(from) => {
                 let mut size = 0;
                 let rest = self.all.get(from as usize..).unwrap_or_default();
@@ -885,6 +892,20 @@ impl Desk {
         label: &str,
         now: u64,
     ) -> Result<Entry, String> {
+        self.enter(signed, secret, mark, label, true, now)
+    }
+
+    /// `tidy`: what he can't use any more goes.
+    #[allow(clippy::too_many_arguments)]
+    fn enter(
+        &mut self,
+        signed: Signed,
+        secret: Option<Secret>,
+        mark: Option<Mark>,
+        label: &str,
+        tidy: bool,
+        now: u64,
+    ) -> Result<Entry, String> {
         if self.broken.is_some() {
             return Err("The pilot database can't save anything just now.".into());
         }
@@ -949,7 +970,7 @@ impl Desk {
         self.own.entry(id).or_default().push(e.number);
         self.all.push(e.clone());
         // What no password or computer of his needs any more goes.
-        if let Some(now) = self.book.pilot(&id, now) {
+        if let Some(now) = self.book.pilot(&id, now).filter(|_| tidy) {
             let mut masters = vec![now.state.master];
             let mut devices = now.state.devices.clone();
             for o in &now.open {

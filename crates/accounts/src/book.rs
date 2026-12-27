@@ -87,7 +87,7 @@ pub struct Spare {
 
 /// Spares of one book.
 pub const MOST_SPARES: usize = 8;
-const LONGEST_ADDRESS: usize = 120;
+pub const LONGEST_ADDRESS: usize = 120;
 
 /// What a pilot did, in his own hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +218,13 @@ impl Signed {
             sigs: keys.iter().map(|k| k.sign_words(&words)).collect(),
             deed,
         }
+    }
+
+    /// What the next thing he signs follows on, and what a [`Deed::Stop`]
+    /// names. (Not the entry's hash: put into the book again in another
+    /// place, it must still fit.)
+    pub fn link(&self) -> Hash {
+        sha256(&self.write(W(Vec::new())).0)
     }
 
     fn by(&self, book: &Id, keys: &[Id]) -> bool {
@@ -381,6 +388,12 @@ impl Keepers {
             }
             _ => return Err(no()),
         }
+        // (Only the last word before another took over proves anything: a home
+        // whose address changes every day must not make this long.)
+        let keep = |e: &Entry| matches!(e.signed.deed, Deed::Keep { .. });
+        if keep(e) && self.entries.last().is_some_and(keep) {
+            self.entries.pop();
+        }
         self.entries.push(e.clone());
         Ok(())
     }
@@ -394,68 +407,104 @@ impl Keepers {
         Some(l)
     }
 
-    /// `other` beside ours.
+    /// Each time another took over: what was said of the spares before, and
+    /// his entry; then what is said now.
+    fn parts(&self) -> (Vec<(Option<&Entry>, &Entry)>, Option<&Entry>) {
+        let (mut takes, mut keep) = (Vec::new(), None);
+        for e in &self.entries {
+            match e.signed.deed {
+                Deed::Take { .. } => takes.push((keep.take(), e)),
+                _ => keep = Some(e),
+            }
+        }
+        (takes, keep)
+    }
+
+    /// `other` beside ours. Whoever asks this comes to the same end, so all
+    /// follow the same one:
+    /// - who took over goes before the one before him;
+    /// - unless that one had taken him off the list (perhaps he didn't know);
+    /// - of two that took over at once, the first in the list.
     pub fn against(&self, other: &Keepers) -> Against {
         if self.book != other.book {
             return Against::No;
         }
-        let same = (self.entries.iter().zip(&other.entries))
-            .take_while(|(a, b)| a == b)
-            .count();
-        let (ours, theirs) = (&self.entries[same..], &other.entries[same..]);
-        let takes = |all: &[Entry]| {
-            let t = |e: &&Entry| matches!(e.signed.deed, Deed::Take { .. });
-            all.iter().filter(t).count()
+        let ((a, a_now), (b, b_now)) = (self.parts(), other.parts());
+        let same = (a.iter().zip(&b)).take_while(|(x, y)| x.1 == y.1).count();
+        let revived = |all: &[(Option<&Entry>, &Entry)]| {
+            let r = |e: &Entry| matches!(e.signed.deed, Deed::Take { revived: true, .. });
+            all.iter().any(|t| r(t.1))
         };
-        let Some(first) = theirs.first() else {
-            return if ours.is_empty() {
-                Against::Same
-            } else {
-                Against::Older
+        // Was he who made `t` taken off the list, by `now`?
+        let off = |t: &(Option<&Entry>, &Entry), now: Option<&Entry>, line: &Keepers| {
+            let Some(now) = now else { return false };
+            let Deed::Keep { spares, .. } = &now.signed.deed else {
+                return false;
             };
+            let by = t.1.signed.pilot;
+            // (Whoever keeps the book after him can end that right.)
+            now.number > t.0.map_or(0, |k| k.number)
+                && !spares.iter().any(|s| s.key == by)
+                && line.is_spare(&now.signed.pilot)
         };
-        if ours.is_empty() && takes(theirs) == 0 {
-            return Against::Newer(u32::MAX);
+        match (a.get(same), b.get(same)) {
+            (None, None) => match (a_now, b_now) {
+                (x, y) if x == y => Against::Same,
+                (Some(_), None) => Against::Older,
+                (Some(x), Some(y)) if x.number > y.number => Against::Older,
+                (Some(x), Some(y)) if x.number == y.number => Against::No,
+                _ => Against::Newer(u32::MAX),
+            },
+            (None, Some(t)) if revived(&b[same..]) => Against::Revived(t.1.number),
+            (None, Some(t)) if off(t, a_now, other) => Against::Older,
+            (None, Some(t)) => Against::Newer(t.1.number),
+            (Some(t), None) if revived(&a[same..]) || !off(t, b_now, self) => Against::Older,
+            (Some(t), None) => Against::Newer(t.1.number),
+            (Some(x), Some(y)) => {
+                let from = x.1.number.min(y.1.number);
+                match (revived(&a[same..]), revived(&b[same..])) {
+                    (true, true) => return Against::No,
+                    (true, false) => return Against::Newer(from),
+                    (false, true) => return Against::Older,
+                    _ => {}
+                }
+                let list = [x.0, y.0].into_iter().flatten().max_by_key(|k| k.number);
+                let place = |by: &Id| {
+                    let i = list.and_then(|k| match &k.signed.deed {
+                        Deed::Keep { spares, .. } => spares.iter().position(|s| s.key == *by),
+                        _ => None,
+                    });
+                    (i.unwrap_or(usize::MAX), *by)
+                };
+                if place(&x.1.signed.pilot) <= place(&y.1.signed.pilot) {
+                    Against::Older
+                } else {
+                    Against::Newer(from)
+                }
+            }
         }
-        if takes(theirs) <= takes(ours) {
-            return if takes(theirs) < takes(ours) {
-                Against::Older
-            } else {
-                Against::No
-            };
+    }
+
+    /// Where these entries end to be the same as in a book of `self`, if it
+    /// goes on from `cut`: there, or (they are others before that) nowhere.
+    pub fn cut_of(&self, all: &[Entry], cut: u32) -> usize {
+        let take = self.entries.iter().find(|e| e.number == cut);
+        let cut = cut as usize;
+        let last = cut.checked_sub(1).and_then(|i| all.get(i));
+        match (take, last) {
+            (Some(t), Some(l)) if l.hash() != t.before => 0,
+            _ => cut.min(all.len()),
         }
-        // Whoever we were told is no spare any more can't go on from before
-        // that.
-        let by = first.signed.pilot;
-        let off = |e: &Entry| match &e.signed.deed {
-            Deed::Keep { spares, .. } => !spares.iter().any(|s| s.key == by),
-            _ => false,
-        };
-        let revived = |e: &Entry| matches!(e.signed.deed, Deed::Take { revived: true, .. });
-        if theirs.iter().any(revived) {
-            return Against::Revived(first.number);
-        }
-        if ours.iter().any(off) {
-            return Against::No;
-        }
-        let cut = if ours.is_empty() && !matches!(first.signed.deed, Deed::Take { .. }) {
-            // (First something of the same keeper: only his next is a new
-            // one's.)
-            let take = theirs
-                .iter()
-                .find(|e| matches!(e.signed.deed, Deed::Take { .. }));
-            take.map_or(u32::MAX, |e| e.number)
-        } else {
-            first.number
-        };
-        Against::Newer(cut)
     }
 }
 
 /// A request that waits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
+    /// [`Signed::link`] of it.
     pub ask: Hash,
+    /// The entry's hash: older games named that.
+    pub entry: Hash,
     /// It counts from then on.
     pub due: u64,
     pub deed: Deed,
@@ -476,8 +525,9 @@ pub struct Pilot {
     pub name: String,
     pub state: State,
     pub open: Vec<Open>,
-    /// His newest entry.
+    /// His newest entry: [`Signed::link`], and the entry's hash.
     pub last: Hash,
+    pub last_entry: Hash,
     /// Requests that went through.
     pub turns: Vec<Turn>,
 }
@@ -627,6 +677,11 @@ impl Book {
         good
     }
 
+    /// The hash of the last entry.
+    pub fn head(&self) -> Hash {
+        self.head
+    }
+
     /// Entries in it.
     pub fn count(&self) -> u32 {
         self.count
@@ -711,13 +766,14 @@ impl Book {
                     words: None,
                 },
                 open: Vec::new(),
-                last: hash,
+                last: s.link(),
+                last_entry: hash,
                 turns: Vec::new(),
             });
         }
         let mut p = known.ok_or("There is no such pilot.")?.clone();
         p.settle(time);
-        if s.after != p.last && !matches!(s.deed, Deed::Stop(_)) {
+        if s.after != p.last && s.after != p.last_entry && !matches!(s.deed, Deed::Stop(_)) {
             return Err("Something changed meanwhile. Try again.".into());
         }
         // One of his own again, or one never seen.
@@ -729,7 +785,8 @@ impl Book {
             }
         };
         let open = Open {
-            ask: hash,
+            ask: s.link(),
+            entry: hash,
             due: time.saturating_add(WAIT),
             deed: s.deed.clone(),
         };
@@ -798,7 +855,7 @@ impl Book {
                 }
             },
             Deed::Stop(ask) => {
-                let i = p.open.iter().position(|o| o.ask == *ask);
+                let i = p.open.iter().position(|o| o.ask == *ask || o.entry == *ask);
                 let i = i.ok_or("There is no such request any more.")?;
                 if !self.trusting && !may_stop(&self.id, s, &p.state) {
                     return Err(REFUSED.into());
@@ -817,7 +874,7 @@ impl Book {
                 p.turns.retain(|t| t.before.words != Some(words));
             }
         }
-        p.last = hash;
+        (p.last, p.last_entry) = (s.link(), hash);
         Ok(p)
     }
 
@@ -851,6 +908,11 @@ impl Book {
             sig: [0; 64],
         };
         e.sig = key.sign_words(&e.body());
+        // (What can't be read again would damage the file.)
+        let b = e.write(W(Vec::new())).0;
+        if b.len() > MAX_ENTRY || Entry::read(&mut R(&b)).as_ref() != Some(&e) {
+            return Err("That can't be written into the book.".into());
+        }
         self.add(&e)?;
         Ok(e)
     }
@@ -963,7 +1025,7 @@ impl Copy {
         }
         for e in all {
             if let Deed::Ask { .. } = e.signed.deed {
-                let hash = e.hash();
+                let hash = e.signed.link();
                 // It was lost when we stopped: 7 days begin now.
                 mended |= !c.seen.contains_key(&hash);
                 let first = if c.caught_up { now } else { e.time };
@@ -1004,7 +1066,7 @@ impl Copy {
     fn see(&mut self, e: &Entry, now: u64) {
         if let Deed::Ask { .. } = e.signed.deed {
             let since = if self.caught_up { now } else { e.time };
-            let hash = e.hash();
+            let hash = e.signed.link();
             let since = *self.seen.entry(hash).or_insert(since);
             // (By our own clock: the database's may be anything.)
             let seen = &self.seen;
@@ -1052,7 +1114,7 @@ impl Copy {
         let mut p = self.book.pilots.get(&id).cloned();
         let mut good = 0;
         for e in &lacks {
-            let news = p.as_ref().is_none_or(|p| p.last != e.hash());
+            let news = p.as_ref().is_none_or(|p| p.last_entry != e.hash());
             let fits = e.signed.pilot == id && e.is_by(&keepers.at(e.number));
             // (One that is not real, and nothing after it is looked at.)
             if !news || !fits {
