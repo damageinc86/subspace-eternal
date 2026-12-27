@@ -36,6 +36,9 @@ owner (damageinc86). Keep it up to date when decisions change.
   troubleshooting.
 - Every list in every menu moves with the mouse wheel (owner,
   2026-12-09): any new menu or list gets wheel scrolling from the start.
+- Whatever takes longer than a few seconds shows a progress bar (owner,
+  2026-12-27), the one of the Base Duel map scan: `look::widgets::progress_bar`,
+  or `panel::bar` / `Pages::progress` in a window of pages.
 - Leftovers (owner, 2026-12-22): every question he hasn't answered, and
   every fix or idea put off, goes in `docs/leftovers-to-be-considered.md`
   in the same session. When he says "work on leftovers", read that file,

@@ -723,8 +723,7 @@ impl Window {
                     chosen(&dir, Some(&a.id));
                     said(
                         &format!(
-                            "Your pilot is made. Write down your pilot code: {}. On another computer \
-                             you need it beside your password.",
+                            "Your pilot is made. Write down your pilot code: {}",
                             a.code()
                         ),
                         View::One(which(&a)),
@@ -1136,7 +1135,7 @@ impl Window {
     fn form(&self) -> Vec<Line> {
         let (about, label): (&str, &str) = match self.view {
             View::Make(_) => (
-                "The name is yours in every zone of this directory. The password never leaves this \
+                "The name is yours in every zone of this directory, and of all that share its pilots. The password never leaves this \
                  computer, not even to the database; take several words. You also get a pilot code to \
                  write down, for other computers. The email address is only \
                  to get your pilot back, and the database keeps just a scrambled mark of it. You \

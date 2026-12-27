@@ -2166,7 +2166,11 @@ Next:
 - **Directories as equals** (approved; design `specs/2026-12-27-equal-directories-design.md`, its order of building, step
   numbers from there). **Done:** the rules, `accounts::story` (step 1); all pilots of a directory, on disk, with names and signed
   password data, `accounts::people` (heart of 2, and clashes of 4); two directories compare and swap, `accounts::swap`
-  (heart of 3). All tested apart; **no program uses them yet**, so today's builds work as before.
-  **Next:** `desk.rs` on `People` in place of `Book` (old folder taken over, kept as `pilots-before`; `Say`/`Tell` speak 5;
-  `desk/keep.rs` goes); then links between directories with `swap::Mate` on them; then games and zones (`pilot.rs`,
-  `server/src/pilots.rs`), chats (`board.rs`), email by two, Directory Host's page.
+  (heart of 3). All tested apart.
+  Steps 4 to 7: directory (`desk.rs`, `desk/links.rs`), zones and games on it; the old folder is taken over and kept as
+  `pilots-before`; names asked at the other directories; email by two; chats, whereabouts, letters and time played go
+  between directories (`far.rs`). Accounts `SPEAKS` 5, `PROTOCOL` 17: everybody needs the new build.
+- Tried with the real programs on folders of the older build: three directories in a row, each with one address typed,
+  have the same pilots. Found and fixed: pilots of older builds stayed at their first directory until their owner played
+  again; now that directory does the work for them. The work was 10 times lighter than meant: 27 bits now.
+- Progress bars (owner's wish) for all that takes longer than a few seconds.
