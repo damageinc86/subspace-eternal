@@ -3,7 +3,10 @@
 
 use crate::pilot::{Account, Talk};
 use crate::say::{prove_computer, Say, Tell};
-use crate::talk::{open, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, Up, MOST_ASKED};
+use crate::talk::{
+    got_words, open, read_words, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, There,
+    Up, MOST_ASKED,
+};
 use net::cert::Fingerprint;
 use net::link::{Link, LinkEvent};
 use net::msg::cut;
@@ -80,6 +83,9 @@ struct Unchecked {
     need: Vec<Id>,
 }
 
+/// It is said again that we are there: seconds.
+const VOW: u64 = 3600;
+
 /// (Two pilots may be of different groups of directories.)
 const LETTERS: Id = [0; 32];
 
@@ -87,6 +93,10 @@ pub struct Line {
     link: Box<dyn Link>,
     pub me: Id,
     key: Key,
+    /// The directory at the other end; and when it was told last that we
+    /// are there.
+    place: Id,
+    vowed: u64,
     secret: StaticSecret,
     known: HashMap<Id, Known>,
     /// Being asked for.
@@ -104,18 +114,22 @@ pub struct Line {
 impl Line {
     /// `been`: zones he was in lately.
     pub fn begin(t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
+        let (place, vowed) = (t.key, crate::pilot::unix());
         let link = t.into_link();
         let (secret, made) = a.letter_box()?;
         let c = (link.connection()).ok_or("The connection isn't there yet.")?;
         let me = Up::Me {
             key: BoxKey::new(&a.book, &a.id, &a.key, (&secret, made)),
             proof: prove_computer(&a.key, &c),
+            there: There::new(&place, &a.id, &a.key, vowed).into(),
             been,
         };
         let mut l = Line {
             link,
             me: a.id,
             key: a.key.again(),
+            place,
+            vowed,
             secret,
             known: HashMap::new(),
             asked: Vec::new(),
@@ -195,12 +209,14 @@ impl Line {
     }
 
     pub fn read(&mut self, with: Id, until: u64) {
-        self.say(&Up::Read { with, until });
+        let sig = self.key.sign_words(&read_words(&self.me, &with, until));
+        self.say(&Up::Read { with, until, sig });
     }
 
     /// These are kept here now.
     pub fn got(&mut self, all: Vec<LetterId>) {
-        self.say(&Up::Got(all));
+        let sig = self.key.sign_words(&got_words(&self.me, &all));
+        self.say(&Up::Got { all, sig });
     }
 
     /// What became of these, and to whom they were? [`Fate::Again`]: the
@@ -300,6 +316,11 @@ impl Line {
         }
         if self.ready && self.out.iter().any(|o| !o.left) {
             self.push_on();
+        }
+        if now >= self.vowed + VOW || now + VOW < self.vowed {
+            self.vowed = now;
+            let t = There::new(&self.place, &self.me, &self.key, now);
+            self.say(&Up::There(t));
         }
         if self.said.elapsed() >= ALIVE {
             self.say(&Up::Alive);

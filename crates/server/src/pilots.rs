@@ -164,7 +164,8 @@ impl Roll {
             let _ = veil::write(&dir.join("mark.txt"), Lock::default(), hex(&old).as_bytes());
         }
         let last = veil::read_text(&dir.join("on.txt"), Lock::default());
-        let last = last.ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        // (Unknown: then nobody's word counts for the time before.)
+        let last = last.ok().and_then(|t| t.trim().parse().ok()).unwrap_or(now);
         let state = PilotsNow {
             guests,
             knows: mark.is_some(),

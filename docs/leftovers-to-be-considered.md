@@ -315,6 +315,15 @@ that it still happens before fixing it.
      more than 500 waiting. Your other computers have them.
 - **L40. Directories as equals, small things** (2026-12-27): a computer added to a pilot at one directory is "(unknown)" in
   the list of computers at another, as names of computers aren't swapped.
+  - **Two settled ends.** If two directories can't reach each other for more than 7 days, and a pilot's password is changed
+    differently at both meanwhile, each stays with its own ("the same pilots but for 1"). The rule to settle it exists
+    (`Deed::Unite`, with both passwords); his game has no button for it yet.
+  - One player who changes his game can make one pilot number in two groups; directories then stay different for him alone.
+  - "Your pilot" doesn't say when one of the two directories for email recovery is gone for ever. (Turn it on again.)
+  - Whoever runs a directory can try common channel names against the marks channels travel under. Channels were never secret
+    (their names are the only key, as in the original).
+  - A pilot's time played counts only what zones report to directories that still know him or did; a stranger's claim gives way
+    to that of directories the owner chose.
 - **L41. Windows servers without a graphics card** (2026-12-26: Directory Host closed at once on his friend's VM).
   A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. His
   friend found it used 25% of the processor (2026-12-27): it draws once a second now while nobody touches it. Rest: two client

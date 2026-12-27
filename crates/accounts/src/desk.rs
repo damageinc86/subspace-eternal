@@ -14,7 +14,7 @@ use crate::say::{
     lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Secret, Tell,
     PAGE, SPEAKS,
 };
-use crate::story::{Step, Told, TOO_EARLY};
+use crate::story::{not_numbered, Step, Told, TOO_EARLY};
 use crate::swap::Mate;
 use crate::talk::Up;
 use net::directory::plain;
@@ -257,6 +257,8 @@ pub struct Shown {
     pub trouble: Option<String>,
     /// Other directories.
     pub links: Vec<links::Shown>,
+    /// One of them has the same folder as this one ([`Desk::is_the_copy`]).
+    pub copied: bool,
     /// Pilots of older builds: those made ready for other directories, and all
     /// there were.
     pub ready: Option<(usize, usize)>,
@@ -268,6 +270,9 @@ struct Lodging {
     bytes: Vec<u8>,
     /// Of whoever began the group (zeros: he never said it).
     sig: Proof,
+    /// Whose word it is: 2 his who began it, 1 ours or a directory's our owner
+    /// chose, 0 a stranger's.
+    trust: u8,
 }
 
 /// Somebody waits for his name: other directories are asked for it.
@@ -318,6 +323,8 @@ pub struct Desk {
     late: Vec<(u64, Tell)>,
     /// Groups heard of just now: the other directories are told.
     learned: Vec<(Id, Vec<u8>, Proof)>,
+    /// Lines to other directories that just ended.
+    ended: Vec<u64>,
     /// Whose time played is to be told, not before.
     playing: HashMap<Id, u64>,
     far: links::Ways,
@@ -328,12 +335,6 @@ pub struct Desk {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// (Such an ending tells two with one name apart.)
-fn is_numbered(name: &str) -> bool {
-    let end = name.rsplit_once('~').map(|n| n.1);
-    end.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The folder as it was before directories were equals is kept beside it.
@@ -356,6 +357,10 @@ fn from_before(dir: &Path, mark: Id, now: u64, log: &mut Vec<String>) -> Result<
     let (mut p, _) = People::open(&half)?;
     let came = crate::old::take_over(&book, mark, &mut p, now);
     let (came, cut) = came.ok_or("The pilots from before can't be read.")?;
+    if let Some(why) = p.broken.take() {
+        // (A full disk: all is as it was, and the next start tries again.)
+        return Err(why);
+    }
     drop(p);
     std::fs::rename(&half, &at).map_err(fail)?;
     log.push(format!(
@@ -419,7 +424,8 @@ impl Desk {
             }
             Err(e) => return Err(format!("{}: {e}", dir.display())),
         };
-        let people = from_before(dir, mark, now, &mut log)?;
+        let mut people = from_before(dir, mark, now, &mut log)?;
+        people.near.insert(key.id(), 3);
         let lodges = open_lodges(dir, mark, &key, &people)?;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
@@ -455,6 +461,7 @@ impl Desk {
             news: Vec::new(),
             late: Vec::new(),
             learned: Vec::new(),
+            ended: Vec::new(),
             playing: HashMap::new(),
             far: links::Ways::new(now),
             passing: Vec::new(),
@@ -467,6 +474,7 @@ impl Desk {
             pilots: self.people.len(),
             online: self.board.online(),
             links: self.links_shown(now),
+            copied: self.links.copied(),
             trouble: (self.people.broken.clone()).or_else(|| self.links.clock_trouble()),
             ..self.shown.clone()
         }
@@ -537,7 +545,7 @@ impl Desk {
             if t == 0 {
                 continue;
             }
-            let p = Played::new(&self.key, &id, t, first);
+            let p = Played::new(&self.key, &id, t, first, now);
             if self.people.beside(&id, Vec::new(), vec![p], now) == Ok(true) {
                 self.news.push((id, 0));
             }
@@ -575,12 +583,14 @@ impl Desk {
             self.board.gone(v.number, now);
         }
         if v.peer.is_some() {
-            self.link_ended(v.number, now);
+            // (Not while the others are being served.)
+            self.ended.push(v.number);
         }
     }
 
     /// `now`: seconds since 1970.
     pub fn tick(&mut self, now: u64) {
+        self.people.doubt = self.links.clock_trouble().is_some();
         while let Ok(d) = self.done.try_recv() {
             self.did(d, now);
         }
@@ -591,6 +601,10 @@ impl Desk {
             } else {
                 self.left(&v, now);
             }
+        }
+        self.one_line_each();
+        for n in std::mem::take(&mut self.ended) {
+            self.link_ended(n, now);
         }
         self.see_to_names(now);
         for (to, t) in std::mem::take(&mut self.late) {
@@ -762,7 +776,7 @@ impl Desk {
                     }
                     m
                 });
-                let done = mate.hear(&b, &mut self.people, self.links.clock(now));
+                let done = mate.hear(&b, &mut self.people, now);
                 let fine = self.swapped(v, done);
                 self.about_names(v, now);
                 return fine;
@@ -1014,9 +1028,7 @@ impl Desk {
 
     fn is_free(&self, name: &str) -> Result<(), String> {
         good_name(name)?;
-        if is_numbered(name) {
-            return Err("A name can't end with ~ and a number.".into());
-        }
+        not_numbered(name)?;
         match self.people.named(name) {
             Some(_) => Err(NAME_TAKEN.into()),
             None => Ok(()),
@@ -1072,6 +1084,7 @@ impl Desk {
             return Err(JUNK.into());
         };
         let id = signed.pilot;
+        n.until = 0;
         if !worked(&effort_for(&n.mark, &id, name), n.work)
             || n.sealed.master != *master
             || !n.sealed.is_real(&id)
@@ -1101,10 +1114,7 @@ impl Desk {
             return Err(NAME_TAKEN.into());
         }
         // The other directories may have it, or be giving it out just now.
-        self.ask_for_name(&mut n, id, now);
-        if n.waits.is_empty() {
-            return self.is_named(n, now).map(Some);
-        }
+        // (When all have been served: then every line is known.)
         self.naming.push(n);
         Ok(None)
     }
@@ -1134,6 +1144,12 @@ impl Desk {
     }
 
     fn see_to_names(&mut self, now: u64) {
+        for mut n in std::mem::take(&mut self.naming) {
+            if n.until == 0 {
+                self.ask_for_name(&mut n, now);
+            }
+            self.naming.push(n);
+        }
         for i in (0..self.naming.len()).rev() {
             let n = &self.naming[i];
             if !n.waits.is_empty() && now < n.until {
@@ -1215,7 +1231,7 @@ impl Desk {
             .ok_or("There is no such pilot.")?
             .clone();
         let asks = |s: &Step| matches!(s.signed.deed, Deed::Ask { .. });
-        let mut clock = self.links.clock(now);
+        s.frozen = self.people.doubt;
         for x in &steps {
             // (Whoever is made here is asked for.)
             if matches!(x.signed.deed, Deed::Register { .. }) {
@@ -1224,7 +1240,7 @@ impl Desk {
             if let Deed::Rename { name, .. } = &x.signed.deed {
                 self.is_free(name)?;
             }
-            s.add(x, clock)?;
+            s.add(x, now)?;
         }
         // A new password without what proves it would lock him out.
         let needs = steps.iter().any(|s| {
@@ -1253,8 +1269,7 @@ impl Desk {
                 seen: None,
             })
         };
-        clock = clock.max(1);
-        let c = self.people.bring(&p, Word::None, clock)?;
+        let c = self.people.bring(&p, Word::None, now)?;
         if c.took.waits.is_some() {
             return Err(TOO_EARLY.into());
         }
@@ -1317,30 +1332,72 @@ fn low(name: &str) -> String {
 fn read_lodges(b: &[u8]) -> Option<HashMap<Id, Lodging>> {
     let mut r = R(b);
     let all = r.list(|r| {
-        let (mark, bytes, sig) = (r.take()?, r.bytes(1024)?, r.take()?);
+        let (mark, bytes, sig, trust) = (r.take()?, r.bytes(1024)?, r.take()?, r.u8()?);
         let lodge = Lodge::from_bytes(&bytes)?;
-        Some((mark, Lodging { lodge, bytes, sig }))
+        let l = Lodging {
+            lodge,
+            bytes,
+            sig,
+            trust,
+        };
+        Some((mark, l))
     })?;
     Some(all.into_iter().collect())
 }
 
 fn write_lodges(dir: &Path, all: &HashMap<Id, Lodging>) -> Result<(), String> {
     let all: Vec<_> = all.iter().collect();
-    let w = W(Vec::new()).list(&all, |w, (m, l)| w.raw(*m).bytes(&l.bytes).raw(&l.sig));
+    let w = W(Vec::new()).list(&all, |w, (m, l)| {
+        (w.raw(*m).bytes(&l.bytes)).raw(&l.sig).u8(l.trust)
+    });
     veil::write(&dir.join("lodges.bin"), Lock::default(), &w.0)
+}
+
+/// Into those we know, if it is better than what we have. Whether it is.
+fn learn(
+    all: &mut HashMap<Id, Lodging>,
+    (mark, bytes, sig): (Id, Vec<u8>, Proof),
+    chosen: bool,
+    needed: impl Fn(&Id) -> bool,
+) -> bool {
+    let real = signed_words(&mark, &lodge_words(&mark, &bytes), &sig);
+    let trust = if real { 2 } else { u8::from(chosen) };
+    if all.get(&mark).is_some_and(|l| trust <= l.trust) {
+        return false;
+    }
+    let Some(lodge) = Lodge::from_bytes(&bytes) else {
+        return false;
+    };
+    if all.len() >= crate::say::MOST_MARKS && !all.contains_key(&mark) {
+        // (A group nobody here is of makes room.)
+        let Some(m) = all.keys().find(|m| !needed(m)).copied() else {
+            return false;
+        };
+        all.remove(&m);
+    }
+    let l = Lodging {
+        lodge,
+        bytes,
+        sig: if real { sig } else { [0; 64] },
+        trust,
+    };
+    all.insert(mark, l);
+    true
 }
 
 /// What another directory told of passwords, beside a copy of its pilots.
 pub fn keep_lodges(dir: &Path, new: Vec<(Id, Vec<u8>, Proof)>) {
+    keep(dir, new, false);
+}
+
+fn keep(dir: &Path, new: Vec<(Id, Vec<u8>, Proof)>, chosen: bool) {
     let b = veil::read(&dir.join("lodges.bin"), Lock::default()).unwrap_or_default();
     let mut all = read_lodges(&b).unwrap_or_default();
-    let n = all.len();
-    for (mark, bytes, sig) in new {
-        if let Some(lodge) = Lodge::from_bytes(&bytes).filter(|_| all.len() < 64) {
-            all.entry(mark).or_insert(Lodging { lodge, bytes, sig });
-        }
+    let mut news = false;
+    for l in new {
+        news |= learn(&mut all, l, chosen, |_| true);
     }
-    if all.len() > n {
+    if news {
         let _ = write_lodges(dir, &all);
     }
 }
@@ -1348,7 +1405,11 @@ pub fn keep_lodges(dir: &Path, new: Vec<(Id, Vec<u8>, Proof)>) {
 /// Nobody has it any more: passwords of this group are proven with a new one
 /// (each player's once he has set another password).
 pub fn fresh_lodge(dir: &Path, mark: Id) {
-    keep_lodges(dir, vec![(mark, Lodge::default().bytes(), [0; 64])]);
+    let b = veil::read(&dir.join("lodges.bin"), Lock::default()).unwrap_or_default();
+    if read_lodges(&b).is_some_and(|all| all.contains_key(&mark)) {
+        return;
+    }
+    keep(dir, vec![(mark, Lodge::default().bytes(), [0; 64])], true);
 }
 
 fn open_lodges(
@@ -1384,7 +1445,14 @@ fn open_lodges(
             false => [0; 64],
         };
         let lodge = Lodge::from_bytes(&bytes).ok_or_else(gone)?;
-        all.insert(mark, Lodging { lodge, bytes, sig });
+        let trust = if sig == [0; 64] { 1 } else { 2 };
+        let l = Lodging {
+            lodge,
+            bytes,
+            sig,
+            trust,
+        };
+        all.insert(mark, l);
     }
     write_lodges(dir, &all)?;
     Ok(all)
@@ -1392,19 +1460,18 @@ fn open_lodges(
 
 impl Desk {
     /// What passwords of a group are proven with, from another directory.
-    fn learn_lodge(&mut self, mark: Id, bytes: Vec<u8>, sig: Proof) {
-        let real = signed_words(&mark, &lodge_words(&mark, &bytes), &sig);
-        // (The word of whoever began it goes before anybody's.)
-        let better = match self.lodges.get(&mark) {
-            None => self.lodges.len() < crate::say::MOST_MARKS,
-            Some(l) => real && l.sig == [0; 64],
+    fn learn_lodge(&mut self, l: (Id, Vec<u8>, Proof), chosen: bool) {
+        let (mark, ours) = (l.0, self.mark);
+        let people = &self.people;
+        let needed = |m: &Id| {
+            let of = |id| people.story(id).is_some_and(|s| s.mark == *m);
+            *m == ours || people.ids().any(of)
         };
-        let Some(lodge) = Lodge::from_bytes(&bytes).filter(|_| better) else {
+        if !learn(&mut self.lodges, l, chosen, needed) {
             return;
-        };
-        let sig = if real { sig } else { [0; 64] };
-        self.learned.push((mark, bytes.clone(), sig));
-        self.lodges.insert(mark, Lodging { lodge, bytes, sig });
+        }
+        let l = &self.lodges[&mark];
+        self.learned.push((mark, l.bytes.clone(), l.sig));
         if let Err(e) = write_lodges(&self.dir, &self.lodges) {
             self.log.push(format!("ERROR {e}"));
         }

@@ -2,7 +2,9 @@
 //! ([`crate::story`]), what their passwords are proven with, and who has
 //! which name here.
 
-use crate::book::{MAX_ENTRY, MOST_DEVICES};
+use crate::book::{Deed, MAX_ENTRY, MOST_DEVICES};
+use crate::desk::effort_for;
+use crate::lock::worked;
 use crate::say::Secret;
 use crate::story::{Asked, Face, Step, Story, Told, Took};
 use crate::talk::BoxKey;
@@ -82,50 +84,78 @@ pub struct Played {
     pub seconds: u64,
     /// Since when he was known there.
     pub first: u64,
+    /// When it was said, by that directory's clock.
+    pub at: u64,
     sig: Proof,
 }
 
-fn played_words(pilot: &Id, seconds: u64, first: u64) -> Vec<u8> {
+fn played_words(pilot: &Id, seconds: u64, first: u64, at: u64) -> Vec<u8> {
     let w = W(b"subspace-eternal: so long he played here\0".to_vec());
-    w.raw(pilot).u64(seconds).u64(first).0
+    w.raw(pilot).u64(seconds).u64(first).u64(at).0
 }
 
 impl Played {
-    pub fn new(by: &Key, pilot: &Id, seconds: u64, first: u64) -> Played {
+    pub fn new(by: &Key, pilot: &Id, seconds: u64, first: u64, at: u64) -> Played {
         Played {
             by: by.id(),
             seconds,
             first,
-            sig: by.sign_words(&played_words(pilot, seconds, first)),
+            at,
+            sig: by.sign_words(&played_words(pilot, seconds, first, at)),
         }
     }
 
     fn is_real(&self, pilot: &Id) -> bool {
         signed_words(
             &self.by,
-            &played_words(pilot, self.seconds, self.first),
+            &played_words(pilot, self.seconds, self.first, self.at),
             &self.sig,
         )
     }
 
-    fn write(&self, w: W) -> W {
+    pub fn write(&self, w: W) -> W {
         (w.raw(&self.by).u64(self.seconds))
             .u64(self.first)
+            .u64(self.at)
             .raw(&self.sig)
     }
 
-    fn read(r: &mut R) -> Option<Played> {
+    pub fn read(r: &mut R) -> Option<Played> {
         Some(Played {
             by: r.take()?,
             seconds: r.u64()?,
             first: r.u64()?,
+            at: r.u64()?,
             sig: r.take()?,
         })
     }
 }
 
-/// Directories one pilot's time played is kept of.
+/// Directories one pilot's time played is kept of; and of all pilots.
 const MOST_PLAYED: usize = 32;
+const MOST_TIMES: usize = 500;
+
+const NO_WORK: &str = "The work for that pilot's name wasn't done.";
+
+fn begins_with_work(t: &Told) -> bool {
+    t.steps.first().is_some_and(|s| match &s.signed.deed {
+        Deed::Register { name, .. } => worked(&effort_for(&t.mark, &s.signed.pilot, name), t.work),
+        _ => false,
+    })
+}
+
+/// Whether somebody really has this name ([`People::proof_of_name`]).
+pub fn has_name(proof: &[u8], name: &str, now: u64) -> bool {
+    let mut r = R(proof);
+    let Some(t) = Told::read(&mut r).filter(|t| r.0.is_empty() && begins_with_work(t)) else {
+        return false;
+    };
+    let Ok((s, _)) = t.story(now) else {
+        return false;
+    };
+    let f = s.face();
+    low(&f.name) == low(name) || f.before.iter().any(|n| low(n) == low(name))
+}
 
 /// Everything about one pilot that directories hand each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,7 +220,7 @@ impl One {
     /// Whether this password matters: it counts, or may one day.
     fn matters(f: &Face, master: &Id) -> bool {
         let asks = |o: &Asked| match &o.deed {
-            crate::book::Deed::Ask { master: m, .. } => m == master,
+            Deed::Ask { master: m, .. } => m == master,
             _ => false,
         };
         f.master == *master || f.open.iter().any(asks)
@@ -211,13 +241,7 @@ impl One {
             .collect();
         b.sort();
         all.extend(b.concat());
-        let mut p: Vec<_> = self
-            .played
-            .iter()
-            .map(|p| p.write(W(Vec::new())).0)
-            .collect();
-        p.sort();
-        all.extend(p.concat());
+        // (Not the time played: of that each keeps what it can.)
         let h = sha256(&[&f.id[..], &all].concat());
         h[..16].try_into().expect("16 of 32")
     }
@@ -255,6 +279,11 @@ pub struct People {
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
     pub broken: Option<String>,
+    /// This computer's clock is wrong, or another's: no request counts.
+    pub doubt: bool,
+    /// Directories whose word on time played goes before strangers', and how
+    /// far. (Of so many only the time of [`MOST_PLAYED`] is kept.)
+    pub near: HashMap<Id, u8>,
 }
 
 const BEGIN: u8 = 1;
@@ -292,6 +321,8 @@ impl People {
             sums: vec![[0; 16]; 256],
             file: None,
             broken: None,
+            doubt: false,
+            near: HashMap::new(),
         }
     }
 
@@ -382,8 +413,8 @@ impl People {
                         true
                     }
                     PLAYED => {
-                        let p = Played::read(&mut r)?;
-                        one.played.retain(|x| x.by != p.by);
+                        let (p, gone): (Played, Id) = (Played::read(&mut r)?, r.take()?);
+                        one.played.retain(|x| x.by != p.by && x.by != gone);
                         one.played.push(p);
                         true
                     }
@@ -460,7 +491,10 @@ impl People {
 
     /// How he is now.
     pub fn view(&self, id: &Id, now: u64) -> Option<Face> {
-        self.story(id).map(|s| s.view(now))
+        self.story(id).map(|s| match self.doubt {
+            true => s.face().clone(),
+            false => s.view(now),
+        })
     }
 
     /// Whose computer this is now; else whose it was, or may be soon.
@@ -540,6 +574,104 @@ impl People {
     fn place(&self, id: &Id) -> Option<usize> {
         let f = self.all.get(id)?.story.face();
         self.called(&f.name).position(|x| x == id)
+    }
+
+    fn nearness(&self, by: &Id, mark: &Id) -> u8 {
+        let near = self.near.get(by).copied().unwrap_or(0);
+        near.max(if by == mark { 3 } else { 0 })
+    }
+
+    /// Whether it is taken; then, whose word made room (or nobody's).
+    fn merge(&self, all: &mut Vec<Played>, x: &Played, (id, mark): (&Id, &Id)) -> Option<Id> {
+        let more = |y: &Played| {
+            (x.seconds, std::cmp::Reverse(x.first)) > (y.seconds, std::cmp::Reverse(y.first))
+        };
+        let mut gone = [0; 32];
+        let i = all.iter().position(|y| y.by == x.by);
+        if i.is_some_and(|i| !more(&all[i])) {
+            return None;
+        }
+        let room = i.or_else(|| {
+            let least = (0..all.len()).min_by_key(|i| self.nearness(&all[*i].by, mark))?;
+            let farther = self.nearness(&all[least].by, mark) < self.nearness(&x.by, mark);
+            (all.len() >= MOST_PLAYED && farther).then_some(least)
+        });
+        if room.is_none() && all.len() >= MOST_PLAYED || !x.is_real(id) {
+            return None;
+        }
+        match room {
+            Some(i) => {
+                gone = all[i].by;
+                all[i] = x.clone();
+            }
+            None => all.push(x.clone()),
+        }
+        Some(gone)
+    }
+
+    /// Up to when we have what each directory said of time played.
+    pub fn times(&self) -> Vec<(Id, u64)> {
+        let mut all: HashMap<Id, u64> = HashMap::new();
+        for p in self.all.values().flat_map(|o| &o.played) {
+            let t = all.entry(p.by).or_default();
+            *t = p.at.max(*t);
+        }
+        let mut all: Vec<_> = all.into_iter().collect();
+        // (Ours and our friends' first, if there are too many.)
+        all.sort_by_key(|t| (std::cmp::Reverse(self.near.get(&t.0).copied()), t.0));
+        all.truncate(MOST_TIMES);
+        all
+    }
+
+    /// What is newer than that, the oldest first.
+    pub fn played_since(&self, theirs: &[(Id, u64)]) -> Vec<(Id, Played)> {
+        let theirs: HashMap<Id, u64> = theirs.iter().copied().collect();
+        let mut all = Vec::new();
+        for (id, o) in self.all.iter().filter(|o| o.1.story.has_work()) {
+            for p in &o.played {
+                if theirs.get(&p.by).is_none_or(|t| p.at > *t) {
+                    all.push((*id, p.clone()));
+                }
+            }
+        }
+        all.sort_by_key(|p| p.1.at);
+        all
+    }
+
+    /// Time played, as another tells it. Whether any of it is news.
+    pub fn take_played(&mut self, all: Vec<(Id, Played)>, now: u64) -> Result<bool, String> {
+        let mut out = Vec::new();
+        for (id, p) in all {
+            // (A clock far ahead would hide all that comes later.)
+            let Some(o) = self.all.get(&id).filter(|_| p.at <= now + 2 * 86_400) else {
+                continue;
+            };
+            let mut his = o.played.clone();
+            if let Some(gone) = self.merge(&mut his, &p, (&id, &o.story.mark)) {
+                record(&mut out, p.write(W(vec![PLAYED]).raw(&id)).raw(&gone));
+                self.all.get_mut(&id).expect("just seen").played = his;
+            }
+        }
+        self.save(&out).map(|()| !out.is_empty())
+    }
+
+    /// Steps that show, with the work, that somebody has this name.
+    pub fn proof_of_name(&self, id: &Id, name: &str) -> Vec<u8> {
+        let Some(s) = self.story(id).filter(|s| s.has_work()) else {
+            return Vec::new();
+        };
+        let told = |steps: &[Step]| Told {
+            mark: s.mark,
+            work: s.work,
+            steps: steps.to_vec(),
+            seen: None,
+        };
+        let is = |s: &Step| {
+            matches!(&s.signed.deed,
+                Deed::Register { name: n, .. } | Deed::Rename { name: n, .. } if low(n) == low(name))
+        };
+        let n = s.steps().iter().position(is).map_or(0, |i| i + 1);
+        told(&s.steps()[..n]).write(W(Vec::new())).0
     }
 
     /// Names that begin so, in their order.
@@ -705,10 +837,14 @@ impl People {
         let mut out = Vec::new();
         let (story, took) = match old {
             None => {
+                // (Next to nothing to look at; the signatures cost more.)
+                if !home && !begins_with_work(t) {
+                    return Err(NO_WORK.into());
+                }
                 let seen = t.seen.as_deref().filter(|_| word != Word::None);
                 let (s, took) = Story::new(t.mark, t.work, &t.steps, seen, now)?;
                 if !home && !s.has_work() {
-                    return Err("The work for that pilot's name wasn't done.".into());
+                    return Err(NO_WORK.into());
                 }
                 let one =
                     (s.steps()[0].write(W(vec![BEGIN]).raw(&t.mark).u64(s.work))).u64(s.seen()[0]);
@@ -721,6 +857,7 @@ impl People {
             }
             Some(o) => {
                 let mut s = o.story.clone();
+                s.frozen = self.doubt;
                 let seen: Option<Vec<u64>> = match (word, &t.seen) {
                     (Word::Good { from, to }, Some(seen)) => {
                         let off = |t: &u64| (from..=to).contains(t);
@@ -730,6 +867,7 @@ impl People {
                 };
                 let was = s.steps().len();
                 let took = s.take(&t.steps, seen.as_deref(), now);
+                s.frozen = false;
                 if took.news > 0 {
                     let from = was - took.lost.len();
                     if from < was {
@@ -779,22 +917,9 @@ impl People {
         boxes.retain(|b| story.face().devices.contains(&b.device));
         let mut played = old.map(|o| o.played.clone()).unwrap_or_default();
         for x in &p.played {
-            let i = played.iter().position(|y| y.by == x.by);
-            let more = |y: &Played| {
-                (x.seconds, std::cmp::Reverse(x.first)) > (y.seconds, std::cmp::Reverse(y.first))
-            };
-            let better = match i {
-                Some(i) => more(&played[i]),
-                None => played.len() < MOST_PLAYED,
-            };
-            if !better || !x.is_real(&id) {
-                continue;
+            if let Some(gone) = self.merge(&mut played, x, (&id, &story.mark)) {
+                record(&mut out, x.write(W(vec![PLAYED]).raw(&id)).raw(&gone));
             }
-            match i {
-                Some(i) => played[i] = x.clone(),
-                None => played.push(x.clone()),
-            }
-            record(&mut out, x.write(W(vec![PLAYED]).raw(&id)));
         }
         let change = Change {
             news: !out.is_empty(),

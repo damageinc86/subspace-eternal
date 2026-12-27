@@ -209,6 +209,17 @@ impl Face {
     }
 }
 
+/// Such an ending tells two with one name apart, here or there: whoever had
+/// it for a name could pass for another.
+pub fn not_numbered(name: &str) -> Result<(), &'static str> {
+    let end = name.rsplit_once('~').map(|n| n.1);
+    let is = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    match end.is_some_and(is) {
+        true => Err("A name can't end with ~ and a number."),
+        false => Ok(()),
+    }
+}
+
 fn first(mark: &Id, s: &Step) -> Result<Next, String> {
     let Deed::Register {
         name,
@@ -219,6 +230,7 @@ fn first(mark: &Id, s: &Step) -> Result<Next, String> {
         return Err("There is no such pilot.".into());
     };
     good_name(name)?;
+    not_numbered(name)?;
     let id = s.signed.pilot;
     if s.signed.after != [0; 32] || s.hand.is_some() || !s.by(mark, &[*master, id]) {
         return Err(REFUSED.into());
@@ -421,6 +433,7 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
         Deed::Rename { name, work } => {
             by(&[f.master])?;
             good_name(name)?;
+            not_numbered(name)?;
             if !worked(&effort_for(mark, &f.id, name), *work) {
                 return Err("The work for that name wasn't done.".into());
             }
@@ -474,6 +487,8 @@ pub struct Story {
     face: Face,
     /// An end with another name in it gave way.
     lost_names: bool,
+    /// The clock can't be trusted: no request counts for now.
+    pub(crate) frozen: bool,
 }
 
 /// What came of steps from elsewhere.
@@ -509,6 +524,7 @@ impl Story {
             seen: vec![told.and_then(|t| t.first()).map_or(now, |t| now.min(*t))],
             face: n.face,
             lost_names: false,
+            frozen: false,
         };
         s.show_work(work);
         let mut t = s.go_on(&steps[1..], told.and_then(|t| t.get(1..)), now);
@@ -589,7 +605,7 @@ impl Story {
                 }
             };
             let due = n.counts.iter().map(|a| self.seen[*a].saturating_add(WAIT));
-            if let Some(due) = due.max().filter(|d| now < *d) {
+            if let Some(due) = due.max().filter(|d| self.frozen || now < *d) {
                 t.waits = Some(due);
                 break;
             }
@@ -682,8 +698,23 @@ impl Story {
         Took { lost, ..t }
     }
 
+    /// How much the steps from `k` on count at most.
+    fn standing(&self, k: usize) -> u8 {
+        let mut f = self.at(k);
+        let mut most = 0;
+        for s in &self.steps[k..] {
+            let Ok(n) = next(&self.mark, f.as_ref(), s) else {
+                break;
+            };
+            most = most.max(n.rank.standing);
+            f = Some(n.face);
+        }
+        most
+    }
+
     /// Our own directory stays with another end, which is there longer than
-    /// 7 days: then that is how it is, unless ours is as old.
+    /// 7 days (it says): then that is how it is, unless ours is as old. What
+    /// was done here with the password isn't given up for less.
     pub fn follow(&mut self, told: &Told, now: u64) -> bool {
         let same = |(a, b): &(&Step, &Step)| a == b;
         let all = self.steps.iter().zip(&told.steps);
@@ -698,7 +729,11 @@ impl Story {
         let Ok((s, _)) = told.story(now) else {
             return false;
         };
-        if s.steps.len() <= k {
+        let old = |t: &u64| now >= t.saturating_add(WAIT);
+        if s.steps.len() <= k
+            || !told.seen.as_ref().and_then(|t| t.get(k)).is_some_and(old)
+            || s.standing(k) < self.standing(k)
+        {
             return false;
         }
         let work = self.work;

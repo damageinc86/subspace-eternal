@@ -4,10 +4,11 @@
 //! every story proves itself.
 
 use crate::book::LONGEST_NAME;
-use crate::people::{Parcel, People, Sums, Word};
+use crate::people::{Parcel, People, Played, Sums, Word};
 use net::msg::{R, W};
 use net::player::{Id, Proof};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 /// All is compared again this often, in seconds: should ever something not
 /// have arrived.
@@ -24,6 +25,16 @@ const PIECE: usize = 48 * 1024;
 const MOST_PARCEL: usize = 4 * 1024 * 1024;
 /// What brought nothing isn't asked for again so long.
 const BARREN: u64 = 3600;
+/// Pilots to ask for at most; the next comparing brings the rest.
+const MOST_WANTS: usize = 200_000;
+/// All heaps aren't told anew sooner.
+const REST: u64 = 3;
+/// So much work for what is of no use, within so many seconds: then no more
+/// of it is looked at for a while.
+const WASTE: Duration = Duration::from_secs(5);
+const SPAN: u64 = 60;
+/// Times played in one message.
+const PLAYS: usize = 250;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Say {
@@ -48,9 +59,18 @@ pub enum Say {
         name: String,
         id: Id,
     },
+    /// Nothing: free. Else what shows that somebody has it
+    /// ([`People::proof_of_name`]).
     Named {
         number: u32,
-        taken: bool,
+        proof: Vec<u8>,
+    },
+    /// Up to when we know what each directory said of time played.
+    Times(Vec<(Id, u64)>),
+    /// What is newer.
+    Played {
+        last: bool,
+        all: Vec<(Id, Played)>,
     },
     /// [`crate::far::Far`]: who is where, and what is said.
     Far(Vec<u8>),
@@ -73,7 +93,12 @@ impl Say {
             }
             Say::Want(all) => W(vec![3]).list(all, |w, id| w.raw(id)).0,
             Say::Name { number, name, id } => W(vec![5]).u32(*number).text(name).raw(id).0,
-            Say::Named { number, taken } => W(vec![6]).u32(*number).u8(u8::from(*taken)).0,
+            Say::Named { number, proof } => W(vec![6]).u32(*number).bytes(proof).0,
+            Say::Times(all) => W(vec![9]).list(all, |w, (id, t)| w.raw(id).u64(*t)).0,
+            Say::Played { last, all } => {
+                let w = W(vec![10]).u8(u8::from(*last));
+                w.list(all, |w, (id, p)| p.write(w.raw(id))).0
+            }
             Say::Far(b) => W(vec![8]).raw(b).0,
             Say::Lodge { mark, lodge, sig } => W(vec![7]).raw(mark).bytes(lodge).raw(sig).0,
             Say::Part { id, last, data } => (W(vec![4]).raw(id).u8(u8::from(*last))).bytes(data).0,
@@ -102,7 +127,12 @@ impl Say {
             },
             6 => Say::Named {
                 number: r.u32()?,
-                taken: r.flag()?,
+                proof: r.bytes(PIECE)?,
+            },
+            9 => Say::Times(r.list(|r| Some((r.take()?, r.u64()?)))?),
+            10 => Say::Played {
+                last: r.flag()?,
+                all: r.list(|r| Some((r.take()?, Played::read(r)?)))?,
             },
             8 => Say::Far(std::mem::take(&mut r.0).to_vec()),
             7 => Say::Lodge {
@@ -128,6 +158,7 @@ pub struct Mate {
     rest: Option<(Id, Vec<u8>)>,
     /// To be asked for, and asked for already.
     wants: VecDeque<(Id, [u8; 16])>,
+    waits: HashSet<Id>,
     asked: HashMap<Id, [u8; 16]>,
     part: Option<(Id, Vec<u8>)>,
     /// Lines of the heap that is arriving.
@@ -139,7 +170,7 @@ pub struct Mate {
     moved: bool,
     /// Names the other end asked for, and its answers about ours.
     pub asks: Vec<(u32, String, Id)>,
-    pub answers: Vec<(u32, bool)>,
+    pub answers: Vec<(u32, Vec<u8>)>,
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     pub far: Vec<Vec<u8>>,
     /// When the other had the same as we for the last time.
@@ -147,6 +178,17 @@ pub struct Mate {
     /// His heaps that differ from ours, still to come.
     coming: HashSet<u8>,
     heard: bool,
+    /// When he told his last.
+    told: Option<u64>,
+    /// Pilots that differ, and stay so.
+    pub differ: usize,
+    /// Time played: to be asked for; what he wants, still to go; all of his
+    /// came once.
+    ask_times: bool,
+    plays: Option<VecDeque<(Id, Played)>>,
+    all_played: bool,
+    /// Since when, and how much, was of no use.
+    waste: (u64, Duration),
     /// Heaps that differed at the last comparing, and pilots that came since.
     heaps_then: usize,
     came: usize,
@@ -163,6 +205,7 @@ impl Mate {
             due: VecDeque::new(),
             rest: None,
             wants: VecDeque::new(),
+            waits: HashSet::new(),
             asked: HashMap::new(),
             part: None,
             heap: Vec::new(),
@@ -176,6 +219,12 @@ impl Mate {
             same: None,
             coming: HashSet::new(),
             heard: false,
+            told: None,
+            differ: 0,
+            ask_times: false,
+            plays: None,
+            all_played: false,
+            waste: (0, Duration::ZERO),
             heaps_then: 0,
             came: 0,
         }
@@ -188,7 +237,13 @@ impl Mate {
             && self.heaps.is_empty()
             && self.due.is_empty()
             && self.rest.is_none()
+            && self.plays.is_none()
             && self.out.is_empty())
+    }
+
+    /// Our owner chose the other one.
+    pub fn is_chosen(&self) -> bool {
+        self.word != Word::None
     }
 
     /// How much of what differs is here, from 0 to 1.
@@ -199,6 +254,14 @@ impl Mate {
         }
         let heaps = 1.0 - self.coming.len() as f32 / self.heaps_then as f32;
         Some(heaps * self.came as f32 / (self.came + waits).max(1) as f32)
+    }
+
+    /// He gave us too much that is of no use.
+    fn is_wasting(&mut self, now: u64) -> bool {
+        if !(self.waste.0..self.waste.0 + SPAN).contains(&now) {
+            self.waste = (now, Duration::ZERO);
+        }
+        self.waste.1 >= WASTE
     }
 
     pub fn far(&mut self, b: Vec<u8>) {
@@ -215,12 +278,21 @@ impl Mate {
         self.out.push_front(Say::Name { number, name, id }.encode());
     }
 
-    pub fn answer(&mut self, number: u32, taken: bool) {
-        self.out.push_front(Say::Named { number, taken }.encode());
+    /// `proof`: nothing if it is free.
+    pub fn answer(&mut self, number: u32, proof: Vec<u8>) {
+        // (Too long to tell: then he doesn't hear of it.)
+        let proof = Some(proof).filter(|p| p.len() <= PIECE).unwrap_or_default();
+        self.out.push_front(Say::Named { number, proof }.encode());
     }
 
-    /// The other end told all its heaps once, and those that differ came.
+    /// The other end told all its heaps once, and those that differ came; and
+    /// time played.
     pub fn heard_all(&self) -> bool {
+        self.heard && self.all_played
+    }
+
+    /// Its heaps at least.
+    pub fn compared(&self) -> bool {
         self.heard
     }
 
@@ -237,7 +309,7 @@ impl Mate {
         let soon = self.moved && !self.busy();
         let wait = if soon { SOON } else { COMPARE };
         if self.compared.is_none_or(|t| now >= t + wait || now < t) {
-            (self.compared, self.moved) = (Some(now), false);
+            (self.compared, self.moved, self.ask_times) = (Some(now), false, true);
             self.barren.retain(|_, until| now < *until);
             return Some(Say::Sums(p.sums().clone()).encode());
         }
@@ -250,6 +322,7 @@ impl Mate {
                 let Some((id, print)) = self.wants.pop_front() else {
                     break;
                 };
+                self.waits.remove(&id);
                 // (Perhaps he came from somebody else meanwhile.)
                 if p.print(&id) != Some(print) && self.asked.insert(id, print).is_none() {
                     ids.push(id);
@@ -274,6 +347,21 @@ impl Mate {
             self.moved = true;
             return Some(Say::Part { id, last, data: b }.encode());
         }
+        if let Some(mut all) = self.plays.take() {
+            let rest = all.split_off(all.len().min(PLAYS));
+            let last = rest.is_empty();
+            if !last {
+                self.plays = Some(rest);
+            }
+            let all = all.into();
+            return Some(Say::Played { last, all }.encode());
+        }
+        let nothing = self.heaps.is_empty() && self.asked.is_empty();
+        // (Now all pilots are here whose time may come.)
+        if self.ask_times && self.heard && nothing {
+            self.ask_times = false;
+            return Some(Say::Times(p.times()).encode());
+        }
         let heap = self.heaps.pop_front()?;
         let all = p.heap(heap);
         let n = all.chunks(LINES).count().max(1);
@@ -290,6 +378,11 @@ impl Mate {
     pub fn hear(&mut self, m: &[u8], p: &mut People, now: u64) -> Result<Option<Id>, String> {
         match Say::decode(m).ok_or(JUNK)? {
             Say::Sums(theirs) => {
+                if self.told.is_some_and(|t| (t..t + REST).contains(&now)) {
+                    return Ok(None);
+                }
+                (self.told, self.differ) = (Some(now), 0);
+                self.heap.clear();
                 let ours = p.sums();
                 let other = (0..=255u8).filter(|n| {
                     let n = usize::from(*n);
@@ -311,6 +404,9 @@ impl Mate {
                 }
             }
             Say::Heap { heap, last, all } => {
+                if !self.coming.contains(&heap) {
+                    return Ok(None);
+                }
                 if all.iter().any(|a| a.0[0] != heap) || self.heap.len() + all.len() > MOST_HEAP {
                     return Err(JUNK.into());
                 }
@@ -318,12 +414,13 @@ impl Mate {
                 if last {
                     self.heard |= self.coming.remove(&heap) && self.coming.is_empty();
                     let all = std::mem::take(&mut self.heap);
-                    let waits: HashSet<Id> = self.wants.iter().map(|w| w.0).collect();
                     for (id, print) in all {
-                        let known = p.print(&id) == Some(print) || waits.contains(&id);
+                        let known = p.print(&id) == Some(print) || self.waits.contains(&id);
                         let barren = self.barren.get(&(id, print)).is_some_and(|t| now < *t);
-                        if !known && !barren {
+                        self.differ += usize::from(!known && barren);
+                        if !known && !barren && self.wants.len() < MOST_WANTS {
                             self.wants.push_back((id, print));
+                            self.waits.insert(id);
                         }
                     }
                 }
@@ -333,10 +430,25 @@ impl Mate {
                     self.asks.push((number, name, id));
                 }
             }
-            Say::Named { number, taken } => {
-                if self.answers.len() < LINES {
-                    self.answers.push((number, taken));
+            Say::Named { number, proof } => {
+                if self.answers.len() < 50 {
+                    self.answers.push((number, proof));
                 }
+            }
+            Say::Times(theirs) => {
+                if self.plays.is_none() {
+                    self.plays = Some(p.played_since(&theirs).into());
+                }
+            }
+            Say::Played { last, all } => {
+                if !self.is_wasting(now) {
+                    let began = Instant::now();
+                    let news = p.take_played(all, now)?;
+                    if !news {
+                        self.waste.1 += began.elapsed();
+                    }
+                }
+                self.all_played |= last;
             }
             Say::Far(b) => self.far.push(b),
             Say::Lodge { mark, lodge, sig } => {
@@ -367,7 +479,16 @@ impl Mate {
                     return Ok(None);
                 }
                 let parcel = Parcel::read(&all).filter(|p| p.id() == Some(id));
-                let done = p.take(&parcel.ok_or(JUNK)?, self.word, now);
+                let parcel = parcel.ok_or(JUNK)?;
+                if self.is_wasting(now) {
+                    return Ok(None);
+                }
+                let began = Instant::now();
+                let done = p.take(&parcel, self.word, now);
+                let good = |c: &crate::people::Change| c.news && c.took.lost.is_empty();
+                if !done.as_ref().is_ok_and(good) {
+                    self.waste.1 += began.elapsed();
+                }
 
                 if let Some(why) = &p.broken {
                     return Err(why.clone());

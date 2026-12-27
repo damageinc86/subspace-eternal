@@ -86,7 +86,13 @@ fn a_thousand_lines() {
         keys.push(key.clone());
         let proof = prove_computer(k, &c);
         let been = vec![];
-        let me = Up::Me { key, proof, been };
+        let there = There::new(&b.key, &k.id(), k, now).into();
+        let me = Up::Me {
+            key,
+            proof,
+            there,
+            been,
+        };
         board.hear(i as u64, me, &c, &b, now).unwrap();
     }
     took("1,000 come in", t, board.take());

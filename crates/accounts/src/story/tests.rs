@@ -120,6 +120,41 @@ fn a_no_that_came_late_somewhere_still_counts() {
 }
 
 /// Somebody has a password from before, and it is no use to him.
+/// Else a directory that lies about times could make his game forget his no.
+#[test]
+fn his_game_gives_up_its_end_only_for_as_much() {
+    let (me, s) = Me::new();
+    let (new, thief) = (key(), key());
+    let mine = more(&s, &renew(&s, &me.master, &new, None), T + 1);
+    let theirs = more(&s, &ask(&s, &me.pc, &thief), T);
+    let mut told = theirs.told();
+    let mut a = mine.clone();
+    assert!(!a.follow(&told, T + 8 * DAY - 1) && a == mine);
+    told.seen = Some(vec![T, T - 30 * DAY]);
+    assert!(
+        !a.follow(&told, T + 2) && a == mine,
+        "the password goes before"
+    );
+    // The other way round it may, once it is old there.
+    let mut b = theirs.clone();
+    assert!(!b.follow(&mine.told(), T + 2));
+    let mut told = mine.told();
+    told.seen = Some(vec![T - 30 * DAY; 2]);
+    assert!(b.follow(&told, T + 2));
+}
+
+#[test]
+fn no_name_looks_like_the_second_of_two() {
+    for (n, good) in [
+        ("Dave~2", false),
+        ("a~12", false),
+        ("Dave~", true),
+        ("~x2", true),
+    ] {
+        assert_eq!(not_numbered(n).is_ok(), good, "{n}");
+    }
+}
+
 #[test]
 fn an_old_password_undoes_nothing() {
     let (me, s) = Me::new();

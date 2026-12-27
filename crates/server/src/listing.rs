@@ -270,8 +270,10 @@ impl Listing {
             self.one(i, now);
             let a = &self.all[i];
             if a.state != before && a.extra.is_some() {
-                self.log
-                    .push(format!("directory of the pilots' backup: {:?}", a.state));
+                self.log.push(format!(
+                    "another directory with the same pilots: {:?}",
+                    a.state
+                ));
             } else if a.state != before {
                 // (Not where it is: that may be somebody's home.)
                 self.log.push(format!("directory {}: {:?}", i + 1, a.state));

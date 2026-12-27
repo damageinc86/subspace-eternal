@@ -65,6 +65,8 @@ pub enum Hit {
     Lost,
     /// Not with that directory any more.
     Unlink(usize),
+    /// This folder was copied from the other's.
+    IsCopy,
     AboutLinks,
     /// Our pilots and those there: all together, or ours aside.
     Join(bool),
@@ -100,6 +102,7 @@ pub enum Ask {
     /// The directory there has other pilots than ours.
     Link(String),
     Unlink(String),
+    IsCopy,
     /// Go on with this copy.
     Lost(lost::Copy),
     NoPilots,
@@ -584,6 +587,7 @@ impl App {
                     self.link(at, !together);
                 }
             }
+            Hit::IsCopy => self.ask = Some(Ask::IsCopy),
             Hit::AboutLinks => {
                 self.ask = Some(Ask::Note {
                     title: "Other directories".into(),
@@ -678,6 +682,12 @@ impl App {
                     });
                 }
                 Some(Ask::Link(at)) => self.link(at, false),
+                Some(Ask::IsCopy) => {
+                    if let Some(r) = &self.running {
+                        r.is_the_copy();
+                        self.tell("It is a directory of its own now, with the same pilots.");
+                    }
+                }
                 Some(Ask::Unlink(at)) => self.change(|s| s.links.retain(|l| *l != at)),
                 Some(Ask::Lost(c)) => self.carry_on(&c),
                 Some(Ask::NoPilots) => self.change(|s| s.pilots = Pilots::Off),
@@ -758,6 +768,7 @@ impl App {
             let state = match (l.linked, l.same) {
                 (Linked::Same, _) => bright("the same pilots"),
                 (Linked::Busy, _) => text("catching up..."),
+                (Linked::But(n), _) => bright(format!("the same pilots but for {n}")),
                 (Linked::No, Some(t)) => bad(format!("away; the same {} ago", ago(t))),
                 (Linked::No, None) => bad("not reached yet"),
             };
@@ -787,6 +798,12 @@ impl App {
                 "  Pilots of the older version made ready for other directories: {n} of {all}"
             ))));
             out.push(Line::from(text("  ")).and(panel::bar((n as f32 + now) / all as f32)));
+        }
+        if p.copied {
+            out.push(Line::from(bad(
+                "  Another directory runs with a copy of this folder. One of the two has to change:",
+            )));
+            out.push(Line::from(text("  ")).and(button("[This is the copy]", Hit::IsCopy)));
         }
         if p.links.is_empty() {
             out.push(Line::from(grey(
@@ -1245,6 +1262,14 @@ impl Pages for App {
                     ("[Cancel]".to_owned(), Hit::No),
                 ],
             ),
+            Ask::IsCopy => (
+                "Is this the copy?",
+                "Press [Yes] on the computer the folder was copied TO, not on the one that had it \
+                 first. This one becomes a directory of its own then, with the same pilots.\n\nIs \
+                 this the copy?"
+                    .into(),
+                yes_no(),
+            ),
             Ask::Unlink(at) => (
                 "Remove this address?",
                 format!(
@@ -1664,6 +1689,7 @@ mod tests {
             a.shown.pilots = Some(accounts::desk::Shown {
                 links: (0..8).map(one).collect(),
                 ready: Some((3, 12)),
+                copied: true,
                 ..Default::default()
             });
             for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {

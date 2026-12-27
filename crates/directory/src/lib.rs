@@ -224,6 +224,7 @@ pub struct Running {
     settings: Arc<Mutex<Settings>>,
     mail: Arc<Mutex<Sender>>,
     look: Arc<Mutex<String>>,
+    copy: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
     log: Arc<Mutex<Vec<String>>>,
@@ -263,9 +264,10 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
 }
 
 /// For a server without a window: addresses of other directories, one a line,
-/// in `directories.txt` beside the settings ("remove ..." takes one away). It
+/// in `directories.txt` beside the settings ("remove ..." takes one away; "this
+/// is the copy" gives a copied folder a key of its own). It
 /// is deleted once read.
-fn written(dir: &Path, s: &mut Settings, log: &mut Vec<String>) -> bool {
+fn written(dir: &Path, s: &mut Settings, copy: &AtomicBool, log: &mut Vec<String>) -> bool {
     let at = dir.join("directories.txt");
     let Ok(t) = std::fs::read_to_string(&at) else {
         return false;
@@ -275,6 +277,10 @@ fn written(dir: &Path, s: &mut Settings, log: &mut Vec<String>) -> bool {
     }
     let was = s.clone();
     for l in t.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if l.eq_ignore_ascii_case("this is the copy") {
+            copy.store(true, Relaxed);
+            continue;
+        }
         let gone = l.strip_prefix("remove ");
         match (Target::read(gone.unwrap_or(l).trim(), PORT), gone) {
             (Ok(a), Some(_)) => s.links.retain(|x| *x != a.text()),
@@ -355,11 +361,12 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
     let stop = Arc::<AtomicBool>::default();
     let look = Arc::<Mutex<String>>::default();
+    let copy = Arc::<AtomicBool>::default();
     let failed = Arc::<Mutex<Option<String>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
-        let (look, failed) = (look.clone(), failed.clone());
+        let (look, failed, copy) = (look.clone(), failed.clone(), copy.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         std::thread::Builder::new()
             .name(format!("directory-{port}"))
@@ -389,6 +396,11 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     if let Keeper::Here(d) = &mut list.pilots {
                         let s = held(&settings);
                         d.is_at(&s.address, port, &s.name);
+                        if copy.swap(false, Relaxed) {
+                            if let Err(e) = d.is_the_copy() {
+                                *held(&failed) = Some(e);
+                            }
+                        }
                         if linked.as_ref() != Some(&s.links) {
                             d.link_to(&s.links);
                             linked = Some(s.links.clone());
@@ -397,7 +409,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     if looked.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                         looked = Some(Instant::now());
                         let mut s = held(&settings);
-                        if written(&dir, &mut s, &mut list.log) {
+                        if written(&dir, &mut s, &copy, &mut list.log) {
                             let _ = s.write(&dir);
                         }
                     }
@@ -431,6 +443,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         settings,
         mail,
         look,
+        copy,
         failed,
         shown,
         log,
@@ -465,6 +478,12 @@ impl Running {
         new.write(&self.dir)?;
         *s = new;
         Ok(())
+    }
+
+    /// This folder was copied from another directory's: it becomes one of its
+    /// own.
+    pub fn is_the_copy(&self) {
+        self.copy.store(true, Relaxed);
     }
 
     /// What the database couldn't do, once.

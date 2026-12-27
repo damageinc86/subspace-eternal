@@ -117,6 +117,60 @@ impl Letter {
     }
 }
 
+/// "I am on the line at this directory now", in the hand of a pilot's
+/// computer: other directories believe nobody else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct There {
+    pub device: Id,
+    /// By the pilot's clock: the newest counts.
+    pub time: u64,
+    sig: Proof,
+}
+
+fn there_words(directory: &Id, pilot: &Id, time: u64) -> Vec<u8> {
+    let head = b"subspace-eternal: I am at this directory\0";
+    W(head.to_vec()).raw(directory).raw(pilot).u64(time).0
+}
+
+impl There {
+    pub fn new(directory: &Id, pilot: &Id, device: &Key, time: u64) -> There {
+        There {
+            device: device.id(),
+            time,
+            sig: device.sign_words(&there_words(directory, pilot, time)),
+        }
+    }
+
+    pub fn is_real(&self, directory: &Id, pilot: &Id) -> bool {
+        let w = there_words(directory, pilot, self.time);
+        signed_words(&self.device, &w, &self.sig)
+    }
+
+    pub fn write(&self, w: W) -> W {
+        w.raw(&self.device).u64(self.time).raw(&self.sig)
+    }
+
+    pub fn read(r: &mut R) -> Option<There> {
+        Some(There {
+            device: r.take()?,
+            time: r.u64()?,
+            sig: r.take()?,
+        })
+    }
+}
+
+/// "I have these letters."
+pub fn got_words(pilot: &Id, all: &[LetterId]) -> Vec<u8> {
+    let head = b"subspace-eternal: I have these letters\0";
+    W(head.to_vec()).raw(pilot).list(all, |w, l| w.raw(l)).0
+}
+
+/// "I read what he wrote up to then."
+pub fn read_words(pilot: &Id, with: &Id, until: u64) -> Vec<u8> {
+    let head = b"subspace-eternal: I read his letters\0";
+    W(head.to_vec()).raw(pilot).raw(with).u64(until).0
+}
+
 fn lock(shared: &[u8; 32], once: &[u8; 32], to: &[u8; 32]) -> Option<LessSafeKey> {
     let head = b"subspace-eternal: a letter's lock\0";
     let k = sha256(&[&head[..], shared, once, to].concat());
@@ -314,6 +368,7 @@ pub enum Up {
     Me {
         key: BoxKey,
         proof: Proof,
+        there: Box<There>,
         /// Zones he was in lately.
         been: Vec<Fingerprint>,
     },
@@ -329,12 +384,19 @@ pub enum Up {
         to: Id,
         copies: Vec<Copy>,
     },
-    /// These are kept on this computer now.
-    Got(Vec<LetterId>),
-    /// Read on this computer, up to this time: his others are told.
+    /// Still on the line.
+    There(There),
+    /// These are kept on this computer now ([`got_words`]).
+    Got {
+        all: Vec<LetterId>,
+        sig: Proof,
+    },
+    /// Read on this computer, up to this time: his others are told
+    /// ([`read_words`]).
     Read {
         with: Id,
         until: u64,
+        sig: Proof,
     },
     Channels(Vec<String>),
     Speak {
@@ -454,7 +516,13 @@ impl Up {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             Up::Alive => W::new(1),
-            Up::Me { key, proof, been } => ids(key.write(W::new(2)).raw(proof), been),
+            Up::Me {
+                key,
+                proof,
+                there,
+                been,
+            } => ids(there.write(key.write(W::new(2)).raw(proof)), been),
+            Up::There(t) => t.write(W::new(18)),
             Up::At(z) => W::new(3)
                 .u8(u8::from(z.is_some()))
                 .raw(&z.unwrap_or_default()),
@@ -462,8 +530,8 @@ impl Up {
             Up::Letter { id, to, copies } => (W::new(5).raw(id).raw(to)).list(copies, |w, c| {
                 w.raw(&c.pilot).raw(&c.device).bytes(&c.sealed)
             }),
-            Up::Got(all) => W::new(6).list(all, |w, i| w.raw(i)),
-            Up::Read { with, until } => W::new(7).raw(with).u64(*until),
+            Up::Got { all, sig } => W::new(6).list(all, |w, i| w.raw(i)).raw(sig),
+            Up::Read { with, until, sig } => W::new(7).raw(with).u64(*until).raw(sig),
             Up::Channels(all) => W::new(8).list(all, |w, c| w.text(c)),
             Up::Speak { channel, text } => W::new(9).text(channel).text(cut(text, MOST_TEXT)),
             Up::Find(n) => W::new(10).text(n),
@@ -487,6 +555,7 @@ impl Up {
             2 => Up::Me {
                 key: BoxKey::read(&mut r)?,
                 proof: r.take()?,
+                there: There::read(&mut r)?.into(),
                 been: read_ids(&mut r)?,
             },
             3 => {
@@ -510,10 +579,14 @@ impl Up {
                 }))
                 .filter(|c| c.len() <= MOST_PARTS)?,
             },
-            6 => Up::Got(r.list(|r| r.take())?),
+            6 => Up::Got {
+                all: r.list(|r| r.take())?,
+                sig: r.take()?,
+            },
             7 => Up::Read {
                 with: r.take()?,
                 until: r.u64()?,
+                sig: r.take()?,
             },
             8 => Up::Channels(
                 (r.list(|r| r.text(LONGEST_CHANNEL))).filter(|c| c.len() <= MOST_CHANNELS)?,
@@ -541,6 +614,7 @@ impl Up {
                     .filter(|a| a.len() <= MOST_ASKED)?,
             ),
             17 => Up::Members,
+            18 => Up::There(There::read(&mut r)?),
             _ => return None,
         };
         r.0.is_empty().then_some(u)
@@ -694,8 +768,10 @@ mod tests {
             Up::Me {
                 key: k.clone(),
                 proof: [4; 64],
+                there: There::new(&[1; 32], &[2; 32], &key(3), 4).into(),
                 been: vec![[1; 32]],
             },
+            Up::There(There::new(&[1; 32], &[2; 32], &key(3), 4)),
             Up::At(None),
             Up::At(Some([7; 32])),
             Up::Look {
@@ -711,10 +787,14 @@ mod tests {
                     sealed: vec![9; 300],
                 }],
             },
-            Up::Got(vec![[1; 16], [2; 16]]),
+            Up::Got {
+                all: vec![[1; 16], [2; 16]],
+                sig: [1; 64],
+            },
             Up::Read {
                 with: [1; 32],
                 until: 5,
+                sig: [1; 64],
             },
             Up::Channels(vec!["mates".into()]),
             Up::Speak {

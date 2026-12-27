@@ -134,14 +134,17 @@ where; puff up time played. It can't fly a pilot, change him, take his name wher
 | What could go wrong | Answer | Step |
 |---|---|---|
 | A stolen computer makes endless requests until the story is full and its owner can't change the password | 20 without the password in a row at most; the password starts the count again | 1, done |
-| The folder of a directory is copied to a second computer: both have the same key and take each other for themselves | The key no longer means the group. Who meets his own key on a link makes a new one, unless the group mark is made with it: then that computer keeps it which had it first | 3 |
+| The folder of a directory is copied to a second computer: both have the same key and take each other for themselves | Neither gives its key up by itself: both say so, and the owner clicks [This is the copy] on the one it was copied to | 3 |
 | A directory points at itself, directly or by another name | Same key and same run: the link is dropped and the owner told | 3 |
 | Three directories in a ring send the same news round for ever | Only what was new *here* is passed on | 1, done |
 | A line breaks in the middle of a story | Stories are taken whole or not at all, and all is compared again on the next link | 1, done |
 | The power goes while something is written | One change is one piece in the file: all of it or nothing | 1, done |
 | A damaged file | What is good is used, the file is kept, the rest comes back from other directories | 1, done |
 | The disk is full | It takes nothing more and says so; the others go on | 2 |
-| A computer's clock is years off | It can't say when a request counts: with links it compares the time with the others', warns, and lets no request count while it is more than an hour off | 3 |
+| A computer's clock is years off | While it is more than an hour from that of a directory its owner chose, no request without the password counts there, and it says so. Another's clock never moves ours | 3 |
+| A changed directory says "that name is taken" to everybody | It has to show the pilot who has it, with his work; its word alone counts for nothing | 4 |
+| A changed directory says a pilot is online there, or has his letters, and they are gone | Only what the pilot's own computer signed counts (`There`, `Got`, `Read`), for that directory and for 2 days | 6 |
+| A flood of invented directories, stories or times played | So much work for useless things a minute and line, then it waits; so many origins a line; times played of chosen directories go first, and are no part of the comparing | 3, 6 |
 | Somebody sends a flood of false stories | False ones cost him the signing, us one check; so many a minute per link, then it waits | 3 |
 | Passwords are proven under the pilot's *name* | A new name comes with a new password entry (he types his password for it anyway) | 4 |
 | `passwords.key` of a group comes from a stranger, who made it up | Signed by the directory that began the group; an unsigned one only from today's folders | 2 |

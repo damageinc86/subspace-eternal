@@ -1,10 +1,14 @@
 //! Several directories: each with a clock and folder of its own, and lines
 //! between them that can be cut.
+use super::links::Ways;
 use super::tests::until;
 use super::*;
 use crate::board::zone_line;
+use crate::far::Far;
 use crate::line::{Event, Line};
+use crate::people::Played;
 use crate::pilot::{self, make, recover, unix, Account, Found, Talk, LATER};
+use crate::say::Card;
 use crate::talk::{Down, Fate, Letter, Session};
 use net::cert::Identity;
 use net::memory::Net;
@@ -439,10 +443,17 @@ fn a_copied_folder_becomes_another_directory() {
     super::copy_all(&w.at(0), &w.at(1)).unwrap();
     w.start(0, &[]);
     w.start(1, &[0]);
+    // Which one is the copy only their owner knows.
     until(|| {
         w.pass(1);
-        (w.with(0, |d| d.key()) != w.with(1, |d| d.key())).then_some(())
+        let now = w.now();
+        w.with(1, |d| d.shown(now).copied).then_some(())
     });
+    assert_eq!(w.with(0, |d| d.key()), w.with(1, |d| d.key()));
+    let first = w.with(0, |d| d.key());
+    w.with(1, |d| d.is_the_copy().unwrap());
+    assert_eq!(w.with(0, |d| d.key()), first);
+    w.even(&[0, 1]);
     w.pilot(1, "b", "Zed");
     w.even(&[0, 1]);
     assert_eq!(w.with(0, |d| d.people.len()), 2);
@@ -475,6 +486,207 @@ fn a_clock_years_ahead_lets_nothing_through() {
     let now = w.now();
     let t = w.with(1, |d| d.shown(now).trouble);
     assert!(t.unwrap().contains("clock"));
+    // Not even after a week, as long as the two don't agree.
+    let week = crate::book::WAIT + 1;
+    w.with(1, |d| {
+        let open = |d: &Desk| d.people.view(&dave.id, unix() + week).unwrap().open.len();
+        assert_eq!(open(d), 1);
+        d.people.doubt = false;
+        assert_eq!(open(d), 0);
+    });
+}
+
+/// Somebody who runs a changed directory: it joins as any other.
+struct Fake {
+    link: Box<dyn Link>,
+    key: Key,
+    number: u64,
+}
+
+impl Fake {
+    fn new(w: &World, i: usize) -> Fake {
+        let mut f = Fake {
+            link: Box::new(w.all.lock().unwrap()[i].net.connect()),
+            key: Key::from_seed(&random().unwrap()),
+            number: 1,
+        };
+        let c = until(|| f.link.connection());
+        let card = Card {
+            key: f.key.id(),
+            proof: prove_directory(&f.key, &c),
+            run: 1,
+            address: String::new(),
+            port: 0,
+            name: "Fake".into(),
+            time: unix(),
+            mark: f.key.id(),
+            lodges: vec![],
+            known: vec![],
+        };
+        f.link.send(true, Say::Join(Box::new(card)).encode());
+        until(|| match f.link.poll()? {
+            LinkEvent::Message(m) => {
+                matches!(Tell::decode(&m), Some(Tell::Joined(_))).then_some(())
+            }
+            LinkEvent::Closed(why) => panic!("{why}"),
+        });
+        f
+    }
+
+    fn say(&mut self, s: &crate::swap::Say) {
+        self.link.send(true, Say::Swap(s.encode()).encode());
+    }
+
+    fn far(&mut self, b: &crate::far::Body) {
+        self.number += 1;
+        let f = Far::new(&self.key, None, self.number, b);
+        self.say(&crate::swap::Say::Far(f.encode()));
+    }
+
+    /// What came since.
+    fn heard(&mut self) -> Vec<crate::swap::Say> {
+        let mut all = Vec::new();
+        while let Some(e) = self.link.poll() {
+            match e {
+                LinkEvent::Message(m) => {
+                    if let Some(Tell::Swap(b)) = Tell::decode(&m) {
+                        all.extend(crate::swap::Say::decode(&b));
+                    }
+                }
+                LinkEvent::Closed(why) => panic!("{why}"),
+            }
+        }
+        all
+    }
+}
+
+/// Its "taken" is worth nothing without the pilot who has the name.
+#[test]
+fn nobody_keeps_new_pilots_out_by_a_word() {
+    use crate::swap::Say as S;
+    let w = World::new("taken", 1);
+    w.start(0, &[]);
+    let dave = w.pilot(0, "a", "Dave");
+    let mut f = Fake::new(&w, 0);
+    let (t, at) = (w.talk(0), w.pc("b"));
+    let new = std::thread::spawn(move || {
+        let mut t = t;
+        make(&at, &mut t, ("Newbie", PASSWORD, ""), "", None).map(|a| a.id)
+    });
+    let number = until(|| {
+        f.heard().into_iter().find_map(|s| match s {
+            S::Name { number, .. } => Some(number),
+            _ => None,
+        })
+    });
+    // Another's name proves nothing either.
+    let proof = w.with(0, |d| d.people.proof_of_name(&dave.id, "Dave"));
+    assert!(crate::people::has_name(&proof, "dave", unix()));
+    f.say(&S::Named { number, proof });
+    new.join().unwrap().unwrap();
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+}
+
+/// It says somebody is there, and that he has his letters.
+#[test]
+fn nobody_takes_letters_by_a_word() {
+    use crate::far::Body;
+    let w = World::new("letters", 1);
+    w.start(0, &[]);
+    let (dave, zed) = (w.pilot(0, "a", "Dave"), w.pilot(0, "b", "Zed"));
+    line(&w, 0, &zed).close();
+    let mut d = line(&w, 0, &dave);
+    d.send(letter(1, &dave, &zed, "hello"));
+    assert_eq!(fate(&mut d), Fate::Waits);
+    let mut f = Fake::new(&w, 0);
+    // (A real one of his, but for another directory; and one of another's.)
+    let place = w.with(0, |d| d.key());
+    for there in [
+        crate::talk::There::new(&place, &zed.id, &zed.key, unix()),
+        crate::talk::There::new(&f.key.id(), &zed.id, &dave.key, unix()),
+    ] {
+        f.far(&Body::On {
+            pilot: zed.id,
+            there,
+            at: None,
+            tags: vec![],
+        });
+    }
+    let all = vec![[1; 16]];
+    let sig = f.key.sign_words(&crate::talk::got_words(&zed.id, &all));
+    f.far(&Body::Got {
+        pilot: zed.id,
+        device: zed.id,
+        all,
+        sig,
+    });
+    d.find("Zed");
+    assert!(said(&mut d)[0].contains("not online"));
+    let mut z = line(&w, 0, &zed);
+    assert_eq!(heard(&mut z), "hello");
+}
+
+/// Invented directories fill nothing up for the real ones.
+#[test]
+fn invented_directories_keep_no_room() {
+    let mut w = Ways::new(1);
+    let far = |i: u32| {
+        let mut seed = [0; 32];
+        seed[..4].copy_from_slice(&i.to_le_bytes());
+        let b = crate::far::Body::Speak {
+            tag: [0; 8],
+            sealed: vec![],
+        };
+        Far::new(&Key::from_seed(&seed), None, 5, &b)
+    };
+    let friend = far(9999);
+    assert!(w.is_new(&friend, 1, 10));
+    for i in 0..1500 {
+        assert!(w.is_new(&far(i), 2, 11));
+    }
+    assert!(!w.is_new(&friend, 2, 12), "still known");
+    assert!(w.is_new(&far(8888), 3, 12));
+}
+
+/// Of time played, and of what passwords are proven with.
+#[test]
+fn a_strangers_word_gives_way() {
+    let w = World::new("strangers", 2);
+    w.start(0, &[]);
+    let dave = w.pilot(0, "a", "Dave");
+    let now = unix();
+    let play = |k: &Key| (dave.id, Played::new(k, &dave.id, 3600, now, now));
+    let friend = Key::from_seed(&[9; 32]);
+    let (all, one) = w.with(0, |d| {
+        let any: Vec<_> = (0..50)
+            .map(|i| play(&Key::from_seed(&[i + 100; 32])))
+            .collect();
+        d.people.take_played(any, now).unwrap();
+        d.people.near.insert(friend.id(), 2);
+        d.people.take_played(vec![play(&friend)], now).unwrap();
+        let p = d.people.played(&dave.id);
+        (p.len(), p.iter().any(|p| p.by == friend.id()))
+    });
+    assert_eq!((all, one), (32, true));
+    let mark = [77; 32];
+    let of = |d: &Desk| d.lodges.get(&mark).map(|l| l.bytes.clone());
+    let (bad, good, other) = [0; 3].map(|_| Lodge::default().bytes()).into();
+    w.with(0, |d| {
+        d.learn_lodge((mark, bad.clone(), [0; 64]), false);
+        assert_eq!(of(d), Some(bad.clone()));
+        d.learn_lodge((mark, good.clone(), [0; 64]), true);
+        d.learn_lodge((mark, other.clone(), [0; 64]), false);
+        assert_eq!(of(d), Some(good.clone()));
+    });
+}
+
+/// A folder without the note when it was on last.
+#[test]
+fn without_a_note_nobodys_times_count() {
+    let dir = std::env::temp_dir().join(format!("sse-note-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(links::Links::open(&dir, 500).unwrap().off, (500, 500));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn line(w: &World, i: usize, a: &Account) -> Line {

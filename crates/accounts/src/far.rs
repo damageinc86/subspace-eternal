@@ -6,7 +6,7 @@
 //! locked with that name; letters are locked for their reader anyway, and go
 //! only where he is.
 
-use crate::talk::{LetterId, LONGEST_CHANNEL, MOST_TEXT};
+use crate::talk::{LetterId, There, LONGEST_CHANNEL, MOST_TEXT};
 use net::cert::{sha256, Fingerprint};
 use net::msg::{cut, R, W};
 use net::player::{random, signed_words, Id, Key, Proof};
@@ -66,7 +66,7 @@ pub enum Body {
     /// in.
     On {
         pilot: Id,
-        device: Id,
+        there: There,
         at: Option<Fingerprint>,
         tags: Vec<Tag>,
     },
@@ -99,12 +99,16 @@ pub enum Body {
         pilot: Id,
         device: Id,
         all: Vec<LetterId>,
+        /// The computer's own.
+        sig: Proof,
     },
     /// Read on one of his computers.
     Read {
         pilot: Id,
+        device: Id,
         with: Id,
         until: u64,
+        sig: Proof,
     },
 }
 
@@ -114,10 +118,10 @@ impl Body {
         match self {
             Body::On {
                 pilot,
-                device,
+                there,
                 at,
                 tags,
-            } => (W(vec![1]).raw(pilot).raw(device))
+            } => (there.write(W(vec![1]).raw(pilot)))
                 .u8(u8::from(at.is_some()))
                 .raw(&at.unwrap_or_default())
                 .list(tags, |w, t| w.raw(t)),
@@ -139,10 +143,23 @@ impl Body {
                 id,
                 sealed,
             } => (W(vec![5]).raw(pilot).raw(device)).raw(id).bytes(sealed),
-            Body::Got { pilot, device, all } => {
-                (W(vec![6]).raw(pilot).raw(device)).list(all, |w, l| w.raw(l))
-            }
-            Body::Read { pilot, with, until } => W(vec![7]).raw(pilot).raw(with).u64(*until),
+            Body::Got {
+                pilot,
+                device,
+                all,
+                sig,
+            } => (W(vec![6]).raw(pilot).raw(device))
+                .list(all, |w, l| w.raw(l))
+                .raw(sig),
+            Body::Read {
+                pilot,
+                device,
+                with,
+                until,
+                sig,
+            } => (W(vec![7]).raw(pilot).raw(device).raw(with))
+                .u64(*until)
+                .raw(sig),
         }
         .0
     }
@@ -152,7 +169,7 @@ impl Body {
         let b = match r.u8()? {
             1 => Body::On {
                 pilot: r.take()?,
-                device: r.take()?,
+                there: There::read(&mut r)?,
                 at: {
                     let (is, at) = (r.flag()?, r.take()?);
                     is.then_some(at)
@@ -184,11 +201,14 @@ impl Body {
                 pilot: r.take()?,
                 device: r.take()?,
                 all: r.list(|r| r.take())?,
+                sig: r.take()?,
             },
             7 => Body::Read {
                 pilot: r.take()?,
+                device: r.take()?,
                 with: r.take()?,
                 until: r.u64()?,
+                sig: r.take()?,
             },
             _ => return None,
         };
@@ -261,7 +281,7 @@ mod tests {
         let all = [
             Body::On {
                 pilot: [1; 32],
-                device: [2; 32],
+                there: There::new(&[1; 32], &[1; 32], &k, 5),
                 at: Some([3; 32]),
                 tags: vec![tag("mates")],
             },
@@ -290,11 +310,14 @@ mod tests {
                 pilot: [1; 32],
                 device: [2; 32],
                 all: vec![[3; 16]],
+                sig: [1; 64],
             },
             Body::Read {
                 pilot: [1; 32],
+                device: [3; 32],
                 with: [2; 32],
                 until: 9,
+                sig: [1; 64],
             },
         ];
         for b in all {

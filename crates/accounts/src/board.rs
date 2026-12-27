@@ -5,10 +5,12 @@
 use crate::far::{self, Body, Tag};
 use crate::people::People;
 use crate::say::{proven_computer, PAGE};
-use crate::talk::{channel_name, BoxKey, Down, Fate, LetterId, Session, Up};
+use crate::talk::{
+    channel_name, got_words, read_words, BoxKey, Down, Fate, LetterId, Session, There, Up,
+};
 use net::cert::{fingerprint_of, signed_by, Fingerprint};
 use net::msg::{R, W};
-use net::player::Id;
+use net::player::{signed_words, Id, Proof};
 use net::veil::{self, Lock};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -175,6 +177,7 @@ struct Game {
     pilot: Id,
     name: String,
     device: Id,
+    there: There,
     at: Option<Fingerprint>,
     channels: Vec<String>,
 }
@@ -189,8 +192,9 @@ struct Zone {
 
 /// Somebody's game at another directory.
 struct Away {
-    /// That directory.
+    /// That directory, and when his computer said so.
     by: Id,
+    time: u64,
     at: Option<Fingerprint>,
     tags: Vec<Tag>,
     until: u64,
@@ -208,6 +212,8 @@ struct FarZone {
 /// again so often.
 const LASTS: u64 = 300;
 const AGAIN: u64 = 120;
+/// So old (or new, by another clock) may be what his computer said itself.
+const OLD: u64 = 2 * DAY;
 /// Of all others together.
 const MOST_FAR: usize = 50_000;
 
@@ -654,16 +660,28 @@ impl Board {
         now: u64,
     ) -> Result<(), String> {
         match (self.lines.get(&l), up) {
-            (None, Up::Me { key, proof, been }) => {
+            (
+                None,
+                Up::Me {
+                    key,
+                    proof,
+                    there,
+                    been,
+                },
+            ) => {
                 let not = "This computer isn't on that pilot's list.";
                 let his = b.people.whose(&key.device, now).filter(|w| w.1);
                 let id = his.ok_or(not)?.0;
                 let mark = b.people.story(&id).ok_or(not)?.mark;
-                if !proven_computer(&key.device, connection, &proof) || !key.is_real(&mark, &id) {
+                if !proven_computer(&key.device, connection, &proof)
+                    || !key.is_real(&mark, &id)
+                    || there.device != key.device
+                    || !there.is_real(&b.key, &id)
+                {
                     return Err(not.into());
                 }
                 let (name, devices) = b.pilot(&id, now).ok_or(not)?;
-                self.enter(l, id, name, &devices, key, been, b, now)
+                self.enter(l, id, name, &devices, (key, *there), been, b, now)
             }
             (None, Up::Zone { cert, sig, name }) => {
                 if !signed_by(&cert, &zone_words(connection), &sig) {
@@ -708,7 +726,7 @@ impl Board {
         id: Id,
         name: String,
         devices: &[Id],
-        key: BoxKey,
+        (key, there): (BoxKey, There),
         been: Vec<Fingerprint>,
         b: &Books,
         now: u64,
@@ -759,6 +777,7 @@ impl Board {
                 pilot: id,
                 name,
                 device,
+                there,
                 at: None,
                 channels: Vec::new(),
                 watching: Vec::new(),
@@ -924,18 +943,27 @@ impl Board {
                 };
                 self.out.push((l, Down::Fate { id, fate }));
             }
-            Up::Got(all) => {
+            Up::There(t) => {
+                if t.device != device || !t.is_real(&b.key, &me) {
+                    return Err(FIRST.into());
+                }
+                if let Some(Line::Game(g)) = self.lines.get_mut(&l) {
+                    g.there = t;
+                }
+                self.say_on(l);
+            }
+            Up::Got { all, sig } => {
                 self.got(me, device, &all)?;
-                for id in all {
-                    // (It was another directory's to keep.)
-                    if let Some(by) = self.lent.remove(&id) {
-                        let got = Body::Got {
-                            pilot: me,
-                            device,
-                            all: vec![id],
-                        };
-                        self.to_far.push((Some(by), got));
-                    }
+                // (Some were another directory's to keep.)
+                let to: HashSet<Id> = all.iter().filter_map(|i| self.lent.remove(i)).collect();
+                for by in to {
+                    let got = Body::Got {
+                        pilot: me,
+                        device,
+                        all: all.clone(),
+                        sig,
+                    };
+                    self.to_far.push((Some(by), got));
                 }
             }
             Up::Fates(all) => {
@@ -959,13 +987,19 @@ impl Board {
                     self.out.push((l, Down::Fate { id, fate }));
                 }
             }
-            Up::Read { with, until } => {
+            Up::Read { with, until, sig } => {
                 self.send_all(&me, Some(l), &Down::Read { with, until });
                 let there = self.far.get(&me).into_iter().flatten();
                 let there: HashSet<Id> = there.map(|f| f.1.by).collect();
                 let read = |by| {
-                    let pilot = me;
-                    (Some(by), Body::Read { pilot, with, until })
+                    let b = Body::Read {
+                        pilot: me,
+                        device,
+                        with,
+                        until,
+                        sig,
+                    };
+                    (Some(by), b)
                 };
                 self.to_far.extend(there.into_iter().map(read));
             }
@@ -1339,7 +1373,7 @@ impl Board {
         };
         Some(Body::On {
             pilot: g.pilot,
-            device: g.device,
+            there: g.there.clone(),
             at: g.at,
             tags: g.channels.iter().map(|c| far::tag(c)).collect(),
         })
@@ -1428,17 +1462,30 @@ impl Board {
         match body {
             Body::On {
                 pilot,
-                device,
+                there,
                 at,
                 tags,
             } => {
+                let (device, time) = (there.device, there.time);
                 let his = b.pilot(&pilot, now).is_some_and(|p| p.1.contains(&device));
-                if !his || self.far.len() >= MOST_FAR && !self.far.contains_key(&pilot) {
+                // (He went on since, and a directory says he is still there?)
+                let newer = |a: &Away| a.by != by && now < a.until && a.time > time;
+                let gone = (self.far.get(&pilot).and_then(|f| f.get(&device))).is_some_and(newer)
+                    || (self.games.get(&pilot).into_iter().flatten()).any(|l| {
+                        let g = self.lines.get(l);
+                        matches!(g, Some(Line::Game(g)) if g.device == device && g.there.time > time)
+                    });
+                let old = time.saturating_add(OLD) < now || time > now.saturating_add(OLD);
+                if !his || gone || old || !there.is_real(&by, &pilot) {
+                    return;
+                }
+                if self.far.len() >= MOST_FAR && !self.far.contains_key(&pilot) {
                     return;
                 }
                 let all = self.far.entry(pilot).or_default();
                 let new = Away {
                     by,
+                    time,
                     at,
                     tags,
                     until: now + LASTS,
@@ -1566,19 +1613,44 @@ impl Board {
                     }
                 }
             }
-            Body::Got { pilot, device, all } => {
-                // (Only from where he is.)
-                let there = self.far.get(&pilot).and_then(|f| f.get(&device));
-                if there.is_some_and(|a| a.by == by) {
+            Body::Got {
+                pilot,
+                device,
+                all,
+                sig,
+            } => {
+                if self.says(b, now, (&pilot, &device), &got_words(&pilot, &all), &sig) {
                     if let Err(e) = self.got(pilot, device, &all) {
                         self.log.push(format!("ERROR {e}"));
                     }
                 }
             }
-            Body::Read { pilot, with, until } => {
-                self.send_all(&pilot, None, &Down::Read { with, until });
+            Body::Read {
+                pilot,
+                device,
+                with,
+                until,
+                sig,
+            } => {
+                let w = read_words(&pilot, &with, until);
+                if self.says(b, now, (&pilot, &device), &w, &sig) {
+                    self.send_all(&pilot, None, &Down::Read { with, until });
+                }
             }
         }
+    }
+
+    /// Whether a computer of this pilot said that itself.
+    fn says(
+        &self,
+        b: &Books,
+        now: u64,
+        (pilot, device): (&Id, &Id),
+        words: &[u8],
+        sig: &Proof,
+    ) -> bool {
+        let his = b.pilot(pilot, now).is_some_and(|p| p.1.contains(device));
+        his && signed_words(device, words, sig)
     }
 
     /// Channels with other people in them than before.

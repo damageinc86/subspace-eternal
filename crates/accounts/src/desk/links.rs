@@ -5,8 +5,9 @@
 use super::{low, Desk, Naming, Visitor, JUNK};
 use crate::board::Books;
 use crate::far::Far;
-use crate::people::Word;
+use crate::people::{has_name, Word};
 use crate::say::{prove_directory, proven_directory, Card, Say, Tell, MOST_KNOWN};
+use crate::story::Told;
 use crate::swap::Mate;
 use net::directory::plain;
 use net::link::Link;
@@ -28,6 +29,9 @@ const OURSELVES: u64 = 3600;
 const PATIENCE: u64 = 20;
 /// Addresses heard of are called only while fewer directories are there.
 const ENOUGH: usize = 3;
+/// Both have the same key.
+const COPIED: &str = "One of the two folders is a copy of the other. On the computer it was \
+                      copied to, click [This is the copy] on page Pilots.";
 /// How often it is written down that we are on.
 const STAMP: u64 = 60;
 /// For the others' answers about a name.
@@ -44,6 +48,8 @@ pub struct Peer {
     /// The address we called.
     called: Option<String>,
     since: u64,
+    /// Messages for others lately.
+    far: (u64, u32),
 }
 
 impl Peer {
@@ -56,13 +62,25 @@ impl Peer {
 /// directories.
 const NUMBERS: usize = 1000;
 const ORIGINS: usize = 1000;
+/// Of them by one line at most: so nobody can fill it with invented ones.
+const BY_ONE: usize = 200;
+/// Messages for others by one line within 10 seconds; more are dropped.
+const MOST_FAR: u32 = 2000;
 
 /// How to reach directories, also those we have no line to.
 pub struct Ways {
     /// Of our own last message.
     number: u64,
-    /// Which line its newest message came by first, and those we had.
-    all: HashMap<Id, (u64, VecDeque<u64>)>,
+    /// Of each directory.
+    all: HashMap<Id, Way>,
+}
+
+struct Way {
+    /// Which line its newest message came by first, and when.
+    line: u64,
+    at: u64,
+    /// Those we had.
+    had: VecDeque<u64>,
 }
 
 impl Ways {
@@ -75,21 +93,48 @@ impl Ways {
     }
 
     /// Whether it is the first time that we hear this.
-    fn is_new(&mut self, f: &Far, line: u64) -> bool {
-        if self.all.len() >= ORIGINS && !self.all.contains_key(&f.origin) {
+    pub(super) fn is_new(&mut self, f: &Far, line: u64, now: u64) -> bool {
+        if !self.all.contains_key(&f.origin) {
+            self.make_room(line);
+        }
+        let w = self.all.entry(f.origin).or_insert(Way {
+            line,
+            at: now,
+            had: VecDeque::new(),
+        });
+        let old = w.had.len() >= NUMBERS && w.had.front().is_some_and(|n| f.number < *n);
+        if old || w.had.contains(&f.number) {
             return false;
         }
-        let (by, had) = self.all.entry(f.origin).or_insert((line, VecDeque::new()));
-        let old = had.len() >= NUMBERS && had.front().is_some_and(|n| f.number < *n);
-        if old || had.contains(&f.number) {
-            return false;
-        }
-        *by = line;
-        had.push_back(f.number);
-        if had.len() > NUMBERS {
-            had.pop_front();
+        (w.line, w.at) = (line, now);
+        w.had.push_back(f.number);
+        if w.had.len() > NUMBERS {
+            w.had.pop_front();
         }
         true
+    }
+
+    /// For one more by this line: the line that has the most gives up the one
+    /// that was silent longest.
+    fn make_room(&mut self, line: u64) {
+        let mut each: HashMap<u64, usize> = HashMap::new();
+        for w in self.all.values() {
+            *each.entry(w.line).or_default() += 1;
+        }
+        let from = if each.get(&line).is_some_and(|n| *n >= BY_ONE) {
+            line
+        } else if self.all.len() >= ORIGINS {
+            match each.iter().max_by_key(|e| e.1) {
+                Some(e) => *e.0,
+                None => return,
+            }
+        } else {
+            return;
+        };
+        let old = self.all.iter().filter(|w| w.1.line == from);
+        if let Some(id) = old.min_by_key(|w| w.1.at).map(|w| *w.0) {
+            self.all.remove(&id);
+        }
     }
 }
 
@@ -115,6 +160,8 @@ pub enum Linked {
     /// Pilots are on their way.
     Busy,
     Same,
+    /// All but this many, which each of the two keeps in its own way.
+    But(usize),
 }
 
 /// For the directory's owner.
@@ -140,7 +187,7 @@ pub struct Links {
     /// Of this start.
     run: u64,
     /// When we were on last, before this start; and the start.
-    off: (u64, u64),
+    pub(super) off: (u64, u64),
     stamped: u64,
     /// How we can be reached, and are called.
     port: u16,
@@ -149,12 +196,14 @@ pub struct Links {
     /// So far another's clock, whose address was typed, is behind ours.
     slow: Vec<(Id, i64)>,
     asks: u32,
+    /// When we met one with our own key.
+    copied: Option<u64>,
 }
 
 impl Links {
     pub fn open(dir: &Path, now: u64) -> Result<Links, String> {
         let read = |f: &str| veil::read_text(&dir.join(f), Lock::default()).unwrap_or_default();
-        let last = read("on.txt").trim().parse().unwrap_or(0);
+        let last = read("on.txt").trim().parse().unwrap_or(now);
         let mut l = Links {
             dir: dir.to_owned(),
             connect: None,
@@ -167,6 +216,7 @@ impl Links {
             name: String::new(),
             slow: Vec::new(),
             asks: 0,
+            copied: None,
         };
         for a in read("known.txt").lines().take(MOST_KNOWN) {
             l.hear_of(a.trim());
@@ -192,7 +242,10 @@ impl Links {
 
     /// Those we reached.
     pub fn known(&self) -> Vec<String> {
-        let good = self.calls.iter().filter(|c| c.reached).take(MOST_KNOWN);
+        // (Not those in our own home: nobody else gets there.)
+        let good = (self.calls.iter())
+            .filter(|c| c.reached && is_public(&c.address))
+            .take(MOST_KNOWN);
         good.map(|c| c.address.clone()).collect()
     }
 
@@ -206,25 +259,30 @@ impl Links {
         );
     }
 
-    /// The time requests count by. Never later than it is at a directory the
-    /// owner chose: a clock that is years ahead must not let everything
-    /// through.
-    pub fn clock(&self, now: u64) -> u64 {
-        let ahead = self.slow.iter().map(|s| s.1).max().unwrap_or(0);
-        match ahead > APART as i64 {
-            true => now.saturating_sub(ahead as u64),
-            false => now,
-        }
-    }
-
     pub fn clock_trouble(&self) -> Option<String> {
         let far = self.slow.iter().find(|s| s.1.unsigned_abs() > APART)?;
         let way = if far.1 > 0 { "ahead of" } else { "behind" };
         Some(format!(
             "This computer's clock is {} hours {way} another directory's. Set the right date and \
-             time in Windows.",
+             time on the one that is wrong. Until then no request made without the password counts \
+             here.",
             (far.1.unsigned_abs() + 1800) / 3600
         ))
+    }
+}
+
+/// Whether others get there too, as far as the address says.
+fn is_public(a: &str) -> bool {
+    match a.parse::<std::net::SocketAddr>() {
+        Ok(a) => net::quic::is_outside(a.ip()),
+        Err(_) => !a.starts_with("localhost"),
+    }
+}
+
+impl Links {
+    /// Somebody with our own key is there, or was a while ago.
+    pub fn copied(&self) -> bool {
+        self.copied.is_some()
     }
 }
 
@@ -295,9 +353,10 @@ impl Desk {
             None => (Linked::No, None, None),
             Some(m) => {
                 let same = m.same.map(|t| now.saturating_sub(t));
-                let l = match m.busy() || m.same.is_none() {
-                    true => Linked::Busy,
-                    false => Linked::Same,
+                let l = match (m.busy() || !m.compared(), m.differ) {
+                    (true, _) => Linked::Busy,
+                    (_, 0) => Linked::Same,
+                    (_, n) => Linked::But(n),
                 };
                 (l, same, m.so_far().map(|f| (f * 100.0) as u8))
             }
@@ -387,6 +446,7 @@ impl Desk {
                         name: String::new(),
                         called: Some(address),
                         since: now,
+                        far: (now, 0),
                     });
                     self.visitors.push(v);
                 }
@@ -432,11 +492,10 @@ impl Desk {
                 Err(why) => why,
             },
             Some(Tell::Swap(b)) => {
-                let clock = self.links.clock(now);
                 let Some(mate) = &mut v.mate else {
                     return false;
                 };
-                let done = mate.hear(&b, &mut self.people, clock);
+                let done = mate.hear(&b, &mut self.people, now);
                 let same = mate.same;
                 if let Some(c) = self.call(&address) {
                     c.same = same.or(c.same);
@@ -476,6 +535,7 @@ impl Desk {
             name: String::new(),
             called: None,
             since: now,
+            far: (now, 0),
         });
         // (Our card first: it has to know who we are even if we hang up.)
         let card = self.card(&*v.link, now);
@@ -512,17 +572,13 @@ impl Desk {
                 }
                 return Err("That address is this directory itself.".into());
             }
-            // The folder was copied: two can't be the same one.
-            if called.is_some() {
-                self.key = Key::from_seed(&random()?);
-                let at = self.dir.join("book.key");
-                std::fs::remove_file(&at).map_err(|e| e.to_string())?;
-                self.key = Key::at(&at)?;
-                self.log.push(
-                    "this folder is a copy of another directory's: it has its own key now".into(),
-                );
+            // The folder was copied: two can't be the same one. Which of
+            // them is the copy only their owner knows.
+            if self.links.copied.replace(now).is_none() {
+                self.log
+                    .push("another directory has a copy of this one's folder".into());
             }
-            return Err("This directory's folder is a copy of the other's.".into());
+            return Err(COPIED.into());
         }
         // Two lines between the same two: that of the smaller key stays.
         let ours = self.key.id();
@@ -562,13 +618,14 @@ impl Desk {
             self.links.slow.retain(|s| s.0 != c.key);
             self.links.slow.push((c.key, apart));
         }
+        self.people.near.insert(c.key, if chosen { 2 } else { 1 });
         // We are new: our pilots are of his group.
         if chosen && self.people.is_empty() && self.mark != c.mark {
             self.mark = c.mark;
             veil::write(&self.dir.join("which.bin"), Lock::default(), &c.mark)?;
         }
         for (mark, bytes, sig) in c.lodges {
-            self.learn_lodge(mark, bytes, sig);
+            self.learn_lodge((mark, bytes, sig), chosen);
         }
         for a in &c.known {
             self.links.hear_of(a);
@@ -586,6 +643,7 @@ impl Desk {
             name: c.name.clone(),
             called,
             since: now,
+            far: (now, 0),
         });
         // (He is to know who is here.)
         self.board.announce(now);
@@ -607,13 +665,21 @@ impl Desk {
     }
 
     pub(super) fn link_ended(&mut self, number: u64, now: u64) {
-        let gone = self.far.all.iter().filter(|w| w.1 .0 == number);
+        let gone = self.far.all.iter().filter(|w| w.1.line == number);
         for id in gone.map(|w| *w.0).collect::<Vec<_>>() {
             self.board.lost_far(&id);
         }
         for n in &mut self.naming {
             n.waits.remove(&number);
         }
+        // (What nobody is there to say counts no more.)
+        let here: Vec<Id> = (self.visitors.iter())
+            .filter_map(|v| v.peer.as_ref()?.key)
+            .collect();
+        self.links.slow.retain(|s| here.contains(&s.0));
+        self.people
+            .near
+            .retain(|k, near| *near > 1 || here.contains(k));
         let live: Vec<String> = (self.visitors.iter())
             .filter_map(|v| v.peer.as_ref()?.called.clone())
             .collect();
@@ -630,7 +696,8 @@ impl Desk {
     }
 
     /// Does any of the others know this name, or gives it out just now?
-    pub(super) fn ask_for_name(&mut self, n: &mut Naming, id: Id, now: u64) {
+    pub(super) fn ask_for_name(&mut self, n: &mut Naming, now: u64) {
+        let id = n.steps[0].signed.pilot;
         self.links.asks = self.links.asks.wrapping_add(1);
         n.number = self.links.asks;
         n.until = now + NAMES;
@@ -640,6 +707,60 @@ impl Desk {
                 m.ask(n.number, &n.name, id);
                 n.waits.insert(v.number);
             }
+        }
+    }
+
+    /// Its owner says that this folder is the copy: it becomes a directory of
+    /// its own, with the same pilots.
+    pub fn is_the_copy(&mut self) -> Result<(), String> {
+        // (Written first: whatever happens, there is a whole key.)
+        let at = self.dir.join("book.key");
+        let old = self.dir.join("book.before.key");
+        let fail = |e: std::io::Error| e.to_string();
+        std::fs::rename(&at, &old).map_err(fail)?;
+        match Key::at(&at) {
+            Ok(k) => self.key = k,
+            Err(e) => {
+                std::fs::rename(&old, &at).map_err(fail)?;
+                return Err(e);
+            }
+        }
+        self.people.near.insert(self.key.id(), 3);
+        self.links.copied = None;
+        for c in &mut self.links.calls {
+            c.again = 0;
+        }
+        self.log
+            .push("this folder is a copy: it has its own key now".into());
+        Ok(())
+    }
+
+    /// Two lines between the same two, both begun at the same moment: that of
+    /// the smaller key stays.
+    pub(super) fn one_line_each(&mut self) {
+        let ours = self.key.id();
+        let mut seen: HashMap<Id, (usize, bool)> = HashMap::new();
+        let mut close = Vec::new();
+        for (i, v) in self.visitors.iter().enumerate() {
+            let Some((p, k)) = v.peer.as_ref().and_then(|p| Some((p, p.key?))) else {
+                continue;
+            };
+            let good = p.we_called() == (ours < k);
+            match seen.get(&k) {
+                Some((_, true)) => close.push(i),
+                Some((j, false)) if good => {
+                    close.push(*j);
+                    seen.insert(k, (i, good));
+                }
+                Some(_) => close.push(i),
+                None => {
+                    seen.insert(k, (i, good));
+                }
+            }
+        }
+        for i in close {
+            self.visitors[i].link.close("");
+            self.visitors[i].heard = 0;
         }
     }
 
@@ -654,7 +775,7 @@ impl Desk {
 
     /// To its goal, or to everybody but where it came from.
     pub(super) fn pass_on(&mut self, f: &Far, from: u64) {
-        let way = f.to.map(|to| self.far.all.get(&to).map_or(0, |w| w.0));
+        let way = f.to.map(|to| self.far.all.get(&to).map_or(0, |w| w.line));
         for v in &mut self.visitors {
             let goes = match way {
                 Some(w) => v.number == w,
@@ -667,15 +788,21 @@ impl Desk {
     }
 
     /// From other directories. (While all are being served.)
-    fn hear_far(&mut self, line: u64, all: Vec<Vec<u8>>, now: u64) {
-        let me = self.key.id();
+    fn hear_far(&mut self, v: &mut Visitor, mut all: Vec<Vec<u8>>, now: u64) {
+        let (me, line) = (self.key.id(), v.number);
+        let Some(p) = &mut v.peer else { return };
+        if now >= p.far.0 + 10 || now < p.far.0 {
+            p.far = (now, 0);
+        }
+        all.truncate(MOST_FAR.saturating_sub(p.far.1) as usize);
+        p.far.1 += all.len() as u32;
         for f in all.iter().filter_map(|b| Far::decode(b)) {
             // (Its own hand is looked at before it changes anything.)
             if f.origin == me {
                 continue;
             }
             let Some(body) = f.body() else { continue };
-            if !self.far.is_new(&f, line) {
+            if !self.far.is_new(&f, line, now) {
                 continue;
             }
             if f.to.is_none_or(|t| t == me) {
@@ -695,32 +822,48 @@ impl Desk {
     pub(super) fn about_names(&mut self, v: &mut Visitor, now: u64) {
         let Some(m) = &mut v.mate else { return };
         let far = std::mem::take(&mut m.far);
-        if v.peer.is_some() {
-            self.hear_far(v.number, far, now);
-        }
+        self.hear_far(v, far, now);
         let Some(m) = &mut v.mate else { return };
+        let chosen = m.is_chosen();
         let lodges = match v.peer {
             Some(_) => std::mem::take(&mut m.lodges),
             None => Vec::new(),
         };
         for (number, name, id) in std::mem::take(&mut m.asks) {
-            let known = self.people.named(&name).is_some_and(|x| x != id);
+            let known = self.people.named(&name).filter(|x| *x != id);
             // (Two at the same moment: the smaller number has it.)
-            let soon = self.naming.iter().any(|n| {
+            let soon = self.naming.iter().find(|n| {
                 let other = n.steps[0].signed.pilot;
                 low(&n.name) == low(&name) && other < id
             });
-            m.answer(number, known || soon);
+            let proof = match (known, soon) {
+                (Some(x), _) => self.people.proof_of_name(&x, &name),
+                (None, Some(n)) => {
+                    let t = Told {
+                        mark: n.mark,
+                        work: n.work,
+                        steps: n.steps[..1].to_vec(),
+                        seen: None,
+                    };
+                    t.write(net::msg::W(Vec::new())).0
+                }
+                (None, None) => Vec::new(),
+            };
+            m.answer(number, proof);
         }
         let answers = std::mem::take(&mut m.answers);
         for (mark, bytes, sig) in lodges {
-            self.learn_lodge(mark, bytes, sig);
+            self.learn_lodge((mark, bytes, sig), chosen);
         }
-        for (number, taken) in answers {
+        for (number, proof) in answers {
             let Some(i) = self.naming.iter().position(|n| n.number == number) else {
                 continue;
             };
-            if !self.naming[i].waits.remove(&v.number) || !taken {
+            // (Only a word would let anybody keep all new pilots out.)
+            if !self.naming[i].waits.remove(&v.number)
+                || proof.is_empty()
+                || !has_name(&proof, &self.naming[i].name, now)
+            {
                 continue;
             }
             let n = self.naming.remove(i);

@@ -1,5 +1,6 @@
 use super::*;
 use crate::people::tests::{Me, MARK, T};
+use net::player::Key;
 
 /// Directories, and the lines that stand between them.
 struct World {
@@ -115,7 +116,7 @@ fn a_copy_and_news_both_ways() {
     // Nothing new: next to nothing is said.
     w.sent = 0;
     w.run(1000, T + 3 + COMPARE);
-    assert_eq!(w.sent, 4 * (3 + 256 * 16));
+    assert_eq!(w.sent, 4 * (3 + 256 * 16 + 3 + 4));
 }
 
 #[test]
@@ -214,7 +215,52 @@ fn junk_and_lies() {
         last: true,
         all: vec![([2; 32], [0; 16])],
     };
+    // (Nobody asked for it.)
+    assert_eq!(m.hear(&wrong.encode(), &mut other, T), Ok(None));
+    assert!(m.wants.is_empty() && m.heap.is_empty());
+    let mut sums = vec![[0; 16]; 256];
+    sums[1] = [1; 16];
+    m.hear(&Say::Sums(sums).encode(), &mut other, T).unwrap();
     assert!(m.hear(&wrong.encode(), &mut other, T).is_err());
+}
+
+/// Whoever brings only what is of no use keeps nobody busy for long.
+#[test]
+fn useless_things_are_looked_at_only_so_long() {
+    let mut m = Mate::new(Word::None);
+    m.waste = (T, WASTE);
+    let mut p = People::new();
+    let me = Me::new(MARK, "Dave");
+    let mut at = People::new();
+    me.begin(&mut at, T);
+    let part = Say::Part {
+        id: me.id(),
+        last: true,
+        data: at.parcel(&me.id()).unwrap().write(),
+    };
+    assert_eq!(m.hear(&part.encode(), &mut p, T + 1), Ok(None));
+    let done = m.hear(&part.encode(), &mut p, T + SPAN);
+    assert_eq!(done, Ok(Some(me.id())), "a minute later again");
+}
+
+/// Of a pilot who didn't change since, too; and also after a break.
+#[test]
+fn time_played_reaches_every_copy() {
+    let mut w = World::new(3);
+    let me = Me::new(MARK, "Dave");
+    me.begin(&mut w.all[0], T);
+    w.join(0, 1);
+    w.join(1, 2);
+    w.run(1000, T);
+    let by = Key::from_seed(&[7; 32]);
+    let p = Played::new(&by, &me.id(), 3600, T, T + 1);
+    w.all[0]
+        .take_played(vec![(me.id(), p.clone())], T + 1)
+        .unwrap();
+    assert_eq!(w.all[0].sums(), w.all[2].sums());
+    w.run(1000, T + COMPARE);
+    w.run(1000, T + 2 * COMPARE);
+    assert_eq!(w.all[2].played(&me.id()), [p]);
 }
 
 #[test]
