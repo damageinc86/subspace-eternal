@@ -6,15 +6,16 @@
 //! window or change a word in it.
 
 use crate::freeze_log::event;
-use accounts::book::{By, Deed, Hash, Open, WAIT};
+use accounts::book::{By, Deed, Hash, WAIT};
 use accounts::lock::{make_password, make_words};
-use accounts::pilot::{self, unix, Account, Found, Talk, Wanted};
+use accounts::pilot::{self, unix, Account, Found, Open, Talk};
 use accounts::say::Computer;
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::{List, TextField};
 use net::directory::PORT;
 use net::player::{Id, Key};
 use net::quic::{connect_to, Reach, Target};
+use net::veil::{self, Lock};
 use server::pilots::day;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -45,6 +46,8 @@ pub enum View {
     Words(Which),
     Remove(Which, Id),
     Stop(Which, Hash),
+    /// Another name: somebody else has his where he plays.
+    Rename(Which),
     /// Off this computer.
     Delete(Which),
 }
@@ -83,7 +86,9 @@ pub enum Hit {
 /// A pilot database, and the directory it is found by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Db {
+    /// The group its new pilots are of, and all it knows.
     pub book: Id,
+    pub marks: Vec<Id>,
     pub directory: String,
     pub mail: bool,
 }
@@ -96,7 +101,7 @@ enum Done {
 }
 
 struct Known {
-    pilot: Option<accounts::book::Pilot>,
+    pilot: Option<pilot::Pilot>,
     open: Vec<Open>,
     is_in: bool,
     must_tell: bool,
@@ -161,8 +166,8 @@ pub fn is_command(line: &str) -> bool {
     ["?password", "?login", "?changepassword"].contains(&&w[..])
 }
 
-/// The database a directory names, connected.
-fn talk_by(directory: &str, wanted: Option<&Wanted>, first: Reach) -> Result<Talk, String> {
+/// A directory, or the one it sends us to.
+fn talk_by(directory: &str, first: Reach) -> Result<Talk, String> {
     let to = Target::read(directory, PORT)?;
     // A stranger's word must not lead us into our own home.
     let reach = if super::is_home(&to) {
@@ -171,11 +176,11 @@ fn talk_by(directory: &str, wanted: Option<&Wanted>, first: Reach) -> Result<Tal
         Reach::Outside
     };
     let link = connect_to(to, None, first)?;
-    match Talk::begin(Box::new(link), wanted)? {
+    match Talk::begin(Box::new(link))? {
         Found::Here(t) => Ok(t),
         Found::Elsewhere(a) => {
             let link = connect_to(Target::read(&a, PORT)?, None, reach)?;
-            match Talk::begin(Box::new(link), wanted)? {
+            match Talk::begin(Box::new(link))? {
                 Found::Here(t) => Ok(t),
                 Found::Elsewhere(_) => Err("That directory leads nowhere.".into()),
             }
@@ -183,7 +188,7 @@ fn talk_by(directory: &str, wanted: Option<&Wanted>, first: Reach) -> Result<Tal
     }
 }
 
-/// May an address from a book lead into our home? Only if one of our own
+/// May an address we were told lead into our home? Only if one of our own
 /// directories is there.
 fn reach(directories: &[String]) -> Reach {
     let home = |d: &String| Target::read(d, PORT).is_ok_and(|t| super::is_home(&t));
@@ -194,87 +199,95 @@ fn reach(directories: &[String]) -> Reach {
     }
 }
 
-/// Where the books of the accounts here are kept, or would go on.
-pub fn places(dir: &Path) -> Vec<String> {
-    let mut all = Vec::new();
-    for a in Account::all(dir) {
-        for p in a.wanted().keepers.addresses() {
-            if !all.contains(&p) {
-                all.push(p);
-            }
-        }
-    }
-    all
+fn known_file(dir: &Path) -> PathBuf {
+    dir.join("pilots").join("known.txt")
 }
 
-/// Whichever of the player's directories leads to this book, or, if they are
-/// gone, whoever goes on with it by what we know of it.
-pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, String> {
-    let mut why = "None of your directories has that pilot database. Ask for the address of the \
-                   zone's directory, and add it under Zones, \"Directories...\"."
-        .to_owned();
-    // (Of several accounts, the one that knows most.)
-    let mine = || Account::all(dir).into_iter().filter(|a| a.book == *book);
-    let wanted = mine().map(|a| a.wanted());
-    let wanted = wanted.max_by_key(|w| (w.keepers.takes(), w.keepers.entries().len()));
-    let new = wanted.is_none();
-    let wanted = wanted.unwrap_or_else(|| Wanted::new(*book));
-    let more = wanted.keepers.addresses();
+/// Other directories that ours know: should ours be gone.
+pub fn places(dir: &Path) -> Vec<String> {
+    let t = veil::read_text(&known_file(dir), Lock::default()).unwrap_or_default();
+    t.lines().map(str::to_owned).collect()
+}
+
+/// Every directory we know and that answers, those the player named first;
+/// all are asked at the same time.
+fn talks(dir: &Path, directories: &[String]) -> (Vec<(String, Talk)>, Option<String>) {
+    let more = places(dir);
     let more = more.into_iter().filter(|a| !directories.contains(a));
     let more = more.map(|a| (a, reach(directories)));
     let own = directories.iter().map(|d| (d.clone(), Reach::Anywhere));
-    let all: Vec<_> = own.chain(more).collect();
-    // First everywhere those we know; who only carries on what was lost comes
-    // after all of them.
-    let known = Wanted {
-        missing: None,
-        ..wanted.clone()
+    let ask = |(d, reach): (String, Reach)| {
+        std::thread::spawn(move || talk_by(&d, reach).map(|t| (d, t)))
     };
-    for w in [known, wanted.clone()] {
-        for (d, reach) in &all {
-            match talk_by(d, Some(&w), *reach) {
-                Ok(t) => return Ok(t),
-                Err(e) if e.contains("Another pilot database") => {}
-                Err(e) => why = e,
-            }
-        }
-        if !wanted.is_gone(unix()) {
-            break;
-        }
-    }
-    if !new {
-        for mut a in mine() {
-            let _ = a.missed();
-        }
-    }
-    Err(why)
-}
-
-/// Every directory is asked at the same time.
-fn look_up(directories: &[String]) -> (Vec<Db>, Option<String>) {
-    let all: Vec<_> = directories
-        .iter()
-        .map(|d| {
-            let d = d.clone();
-            std::thread::spawn(move || {
-                let r = talk_by(&d, None, Reach::Anywhere);
-                r.map(|t| Db {
-                    book: t.book,
-                    mail: t.mail,
-                    directory: d,
-                })
-            })
-        })
-        .collect();
-    let (mut found, mut wrong) = (Vec::<Db>::new(), None);
-    for t in all {
+    let all: Vec<_> = own.chain(more).map(ask).collect();
+    let (mut found, mut why) = (Vec::<(String, Talk)>::new(), None);
+    for (i, t) in all.into_iter().enumerate() {
         match t.join() {
-            Ok(Ok(db)) if !found.iter().any(|f| f.book == db.book) => found.push(db),
-            Ok(Err(e)) => wrong = Some(e),
+            Ok(Ok(t)) if !found.iter().any(|f| f.1.key == t.1.key) => found.push(t),
+            Ok(Err(e)) if i < directories.len() => why = Some(e),
             _ => {}
         }
     }
-    (found, wrong)
+    // (Only what our own directories say counts.)
+    let own = found.iter().filter(|f| directories.contains(&f.0));
+    let mut known: Vec<String> = own.flat_map(|f| f.1.known.clone()).collect();
+    known.sort();
+    known.dedup();
+    known.truncate(accounts::say::MOST_KNOWN);
+    if !known.is_empty() && known != places(dir) {
+        let _ = veil::write(
+            &known_file(dir),
+            Lock::default(),
+            known.join("\n").as_bytes(),
+        );
+    }
+    (found, why)
+}
+
+/// All directories that have pilots of this group.
+fn all_talks(dir: &Path, directories: &[String], book: &Id) -> Result<Vec<Talk>, String> {
+    let (all, why) = talks(dir, directories);
+    let good = |t: &Talk| t.marks.contains(book);
+    let all: Vec<Talk> = all.into_iter().map(|t| t.1).filter(good).collect();
+    if all.is_empty() {
+        return Err(why.unwrap_or_else(|| {
+            "None of your directories knows these pilots. Ask for the address of the zone's \
+             directory, and add it under Zones, \"Directories...\"."
+                .into()
+        }));
+    }
+    Ok(all)
+}
+
+/// Whichever of the directories has pilots of this group.
+pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, String> {
+    // (One after the other, the player's first: mostly it is that one.)
+    for d in directories {
+        if let Ok(t) = talk_by(d, Reach::Anywhere) {
+            if t.marks.contains(book) {
+                return Ok(t);
+            }
+        }
+    }
+    all_talks(dir, directories, book).map(|mut all| all.swap_remove(0))
+}
+
+/// The player's directories.
+fn look_up(dir: &Path, directories: &[String]) -> (Vec<Db>, Option<String>) {
+    let (all, why) = talks(dir, directories);
+    let mut found = Vec::<Db>::new();
+    for (directory, t) in all {
+        // (Of several with the same pilots one is enough here.)
+        if directories.contains(&directory) && !found.iter().any(|f| f.marks.contains(&t.mark)) {
+            found.push(Db {
+                book: t.mark,
+                marks: t.marks.clone(),
+                mail: t.mail,
+                directory,
+            });
+        }
+    }
+    (found, why)
 }
 
 pub struct News {
@@ -292,14 +305,14 @@ pub fn news(dir: &Path, directories: &[String]) -> News {
     let mut copied = Vec::new();
     for mut a in Account::all(dir) {
         if let Ok(mut t) = talk(dir, directories, &a.book) {
-            let _ = a.refresh(&mut t);
-            if !copied.contains(&a.book) {
-                copied.push(a.book);
-                let to = accounts::pilot::folder(dir, &a.book);
-                match accounts::shelf::keep_copy(&to, &mut t) {
-                    Ok(n) => event(format_args!(
-                        "online: our copy of the pilots has {n} entries"
-                    )),
+            if let Err(e) = a.refresh(&mut t) {
+                event(format_args!("ERROR online: news about a pilot: {e}"));
+            }
+            if !copied.contains(&t.key) {
+                copied.push(t.key);
+                let to = dir.join("pilots").join("people.bin");
+                match pilot::keep_copy(&to, &mut t) {
+                    Ok(n) => event(format_args!("online: our copy has {n} pilots")),
                     Err(e) => event(format_args!("ERROR online: our copy of the pilots: {e}")),
                 }
             }
@@ -322,37 +335,39 @@ pub fn news(dir: &Path, directories: &[String]) -> News {
 }
 
 /// A zone told of requests about our pilot. Whether one is news.
-pub fn heard(dir: &Path, w: Which, asks: &[u8]) -> bool {
-    let mut r = net::msg::R(asks);
-    let asks = r.list(accounts::book::Entry::read).unwrap_or_default();
-    open(dir, w).is_ok_and(|mut a| a.hear(&asks).unwrap_or(false))
+pub fn heard(dir: &Path, w: Which, story: &[u8]) -> bool {
+    open(dir, w).is_ok_and(|mut a| a.hear(story).unwrap_or(false))
 }
 
 /// The account to enter a zone with that uses this book.
 pub fn account(dir: &Path, book: &Id) -> Option<Account> {
     let mut all: Vec<Account> = Account::all(dir)
         .into_iter()
-        .filter(|a| a.book == *book && a.is_in(unix()))
+        .filter(|a| a.is_in(unix()))
         .collect();
     let last = last(dir, book);
     if last == NONE {
         return None;
     }
+    // (A zone takes pilots of any group: they prove themselves.)
     let i = all.iter().position(|a| last == hex(&a.id));
+    let i = i.or_else(|| all.iter().position(|a| a.book == *book));
     (!all.is_empty()).then(|| all.swap_remove(i.unwrap_or(0)))
 }
 
-/// He wants to play without a pilot where this book is used.
+/// He wants to play without a pilot.
 const NONE: &str = "none";
 
-fn last_file(dir: &Path, book: &Id) -> PathBuf {
-    let f = format!("last-{}.txt", hex(&book[..8]));
-    dir.join("pilots").join(f)
+fn last_file(dir: &Path) -> PathBuf {
+    dir.join("pilots").join("last.txt")
 }
 
-/// Whom he flew last there.
+/// Whom he flew last. (Before, one for each group.)
 fn last(dir: &Path, book: &Id) -> String {
-    let t = std::fs::read_to_string(last_file(dir, book));
+    let old = dir
+        .join("pilots")
+        .join(format!("last-{}.txt", hex(&book[..8])));
+    let t = std::fs::read_to_string(last_file(dir)).or_else(|_| std::fs::read_to_string(old));
     t.unwrap_or_default().trim().to_owned()
 }
 
@@ -430,6 +445,7 @@ impl Window {
         use Field::*;
         let fields: &[Field] = match v {
             View::All | View::One(_) | View::Delete(_) => &[],
+            View::Rename(_) => &[Name, Password],
             View::Make(_) => &[Name, New, Again, Email, Label],
             View::Enter(_) => &[Name, Password, Pilot, Label],
             View::Forgot(_) => &[Name, Email],
@@ -446,6 +462,7 @@ impl Window {
             | View::Email(w)
             | View::Words(w)
             | View::Remove(w, _)
+            | View::Rename(w)
             | View::Stop(w, _) => self.accounts.iter().find(|a| which(a) == w),
             _ => None,
         };
@@ -464,7 +481,9 @@ impl Window {
                     Name => TextField::new(&name, accounts::book::LONGEST_NAME),
                     Label => TextField::new(&own_label(), accounts::say::MAX_LABEL),
                     Words => TextField::new("", 140),
-                    Code | Pilot => TextField::new("", 12),
+                    // (Two codes, if two directories sent one.)
+                    Code => TextField::new("", 24),
+                    Pilot => TextField::new("", 12),
                     Email => TextField::new("", accounts::say::MAX_EMAIL),
                     Password | New | Again => TextField::new("", accounts::lock::LONGEST),
                 };
@@ -580,17 +599,17 @@ impl Window {
             },
             Hit::Look => {
                 if self.looking.is_none() {
-                    let all = self.directories.clone();
-                    self.looking = Some(std::thread::spawn(move || look_up(&all)));
+                    let (dir, all) = (self.dir.clone(), self.directories.clone());
+                    self.looking = Some(std::thread::spawn(move || look_up(&dir, &all)));
                 }
             }
-            Hit::Fly((book, id)) => {
-                chosen(&self.dir, &book, Some(&id));
+            Hit::Fly((_, id)) => {
+                chosen(&self.dir, Some(&id));
                 self.reload();
                 self.note = Some("You fly this pilot now.".into());
             }
-            Hit::Without(book) => {
-                chosen(&self.dir, &book, None);
+            Hit::Without(_) => {
+                chosen(&self.dir, None);
                 self.reload();
                 self.note = Some("You play without a pilot now, with ^ before your name.".into());
             }
@@ -613,7 +632,7 @@ impl Window {
         let a = self.accounts.remove(a);
         let name = a.name.clone();
         if last(&self.dir, &w.0) == hex(&w.1) {
-            let _ = std::fs::remove_file(last_file(&self.dir, &w.0));
+            let _ = std::fs::remove_file(last_file(&self.dir));
         }
         let gone = a.forget();
         self.go(View::All);
@@ -701,7 +720,7 @@ impl Window {
                     let mut t = talk(&dir, &all, &book)?;
                     let who = (&name[..], &new[..], &email[..]);
                     let a = pilot::make(&dir, &mut t, who, &label, first.as_deref())?;
-                    chosen(&dir, &a.book, Some(&a.id));
+                    chosen(&dir, Some(&a.id));
                     said(
                         &format!(
                             "Your pilot is made. Write down your pilot code: {}. On another computer \
@@ -714,18 +733,23 @@ impl Window {
                 View::Enter(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let a = pilot::enter(&dir, &mut t, (&name, &password, &pilot_code), &label)?;
-                    chosen(&dir, &a.book, Some(&a.id));
+                    chosen(&dir, Some(&a.id));
                     said("This computer knows you from now on.", View::One(which(&a)))
                 }
                 View::Forgot(book) => {
-                    pilot::mail(&mut talk(&dir, &all, &book)?, &name, &email)?;
+                    let n = pilot::mail(&mut all_talks(&dir, &all, &book)?, &name, &email)?;
                     said(
-                        "If name and address fit, a code is on its way. Look into spam too.",
+                        if n > 1 {
+                            "If name and address fit, two codes are on their way, one from each of \
+                             two directories. Look into spam too, and type both."
+                        } else {
+                            "If name and address fit, a code is on its way. Look into spam too."
+                        },
                         View::Code(book),
                     )
                 }
                 View::Code(book) => {
-                    let mut t = talk(&dir, &all, &book)?;
+                    let mut t = all_talks(&dir, &all, &book)?;
                     let a = pilot::recover(&dir, &mut t, (&name, &code, &new), &label)?;
                     said(
                         &format!("{week} Write down your new pilot code: {}.", a.code()),
@@ -735,7 +759,7 @@ impl Window {
                 View::ByWords(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let a = pilot::recover_by_words(&dir, &mut t, (&name, &words, &new), &label)?;
-                    chosen(&dir, &a.book, Some(&a.id));
+                    chosen(&dir, Some(&a.id));
                     said(
                         &format!(
                             "You have your pilot back. Write down your new pilot code: {}.",
@@ -761,15 +785,37 @@ impl Window {
                 }
                 View::Email(w) => {
                     let to = (!off).then_some(&email[..]);
-                    open_with(&dir, w, &pilot_code)?.email(&mut talk(&dir, &all, &w.0)?, &password, to)?;
+                    let mut a = open_with(&dir, w, &pilot_code)?;
+                    let mut both = all_talks(&dir, &all, &w.0)?;
+                    if to.is_some() {
+                        // (Those that can send emails.)
+                        both.retain(|t| t.mail);
+                    }
+                    let none = "No directory of yours sends recovery emails.";
+                    let mut both = both.iter_mut();
+                    let first = both.next().ok_or(none)?;
+                    let second = both.next();
+                    let two = second.is_some();
+                    a.email(first, second, &password, to)?;
                     said(
-                        if off {
-                            "Recovery by email is off."
-                        } else {
-                            "Recovery by email is on."
+                        match (off, two) {
+                            (true, _) => "Recovery by email is off.",
+                            (_, true) => {
+                                "Recovery by email is on. Two directories have to confirm it, so \
+                                 neither can do it alone."
+                            }
+                            _ => {
+                                "Recovery by email is on. Only one directory confirms it. Do this \
+                                 again once you know a second one: then neither can do it alone."
+                            }
                         },
                         View::One(w),
                     )
+                }
+                View::Rename(w) => {
+                    let mut a = open_with(&dir, w, &pilot_code)?;
+                    a.rename(&mut talk(&dir, &all, &w.0)?, &password, &name)?;
+                    said("That is your name from now on.", View::One(w))
                 }
                 View::Words(w) => {
                     open_with(&dir, w, &pilot_code)?.words(&mut talk(&dir, &all, &w.0)?, &password, &new_words)?;
@@ -816,6 +862,7 @@ impl Window {
     /// A line to type into.
     fn row(&self, f: Field) -> Line {
         let label = match f {
+            Field::Name if matches!(self.view, View::Rename(_)) => "New name:",
             Field::Name => "Name:",
             Field::Password => "Password:",
             Field::Pilot => "Pilot code:",
@@ -854,19 +901,19 @@ impl Window {
     }
 
     fn directory_of(&self, book: &Id) -> String {
-        let d = self.dbs.iter().find(|d| d.book == *book);
+        let d = self.dbs.iter().find(|d| d.marks.contains(book));
         d.map_or(String::new(), |d| d.directory.clone())
     }
 
     fn mails(&self, book: &Id) -> bool {
-        self.dbs.iter().any(|d| d.book == *book && d.mail)
+        self.dbs.iter().any(|d| d.marks.contains(book) && d.mail)
     }
 
     /// Another pilot was chosen than the one we are here.
     fn not_yet(&self) -> Option<Line> {
-        let (book, id, name) = self.playing.as_ref()?;
+        let (_, id, name) = self.playing.as_ref()?;
         let next = (self.accounts.iter().zip(&self.known))
-            .find(|(a, k)| a.book == *book && k.flown)
+            .find(|(_, k)| k.flown)
             .map(|(a, _)| a);
         if next.map(|a| a.id) == *id {
             return None;
@@ -992,6 +1039,16 @@ impl Window {
             (true, false) => line.end(button("[Fly this one]", Hit::Fly(w))),
             _ => line,
         });
+        if a.clash {
+            out.push(Line::from(bad(
+                "Another pilot had this name first in your directory. There you are shown with a \
+                 number behind it. Take another name: password, record and chats stay.",
+            )));
+            out.push(Line::from(button(
+                "[Take another name...]",
+                Hit::Go(View::Rename(w)),
+            )));
+        }
         if k.must_tell {
             out.push(Line::from(bad(
                 "The database doesn't know yet that you stopped a request. Your game tells it as \
@@ -1139,6 +1196,10 @@ impl Window {
                  computers, or can read your email: see to that too.",
                 "[Stop this]",
             ),
+            View::Rename(_) => (
+                "Your old name stays taken, so nobody can pass for you with it.",
+                "[Take this name]",
+            ),
             View::All | View::One(_) | View::Delete(_) => ("", ""),
         };
         let mut out = vec![Line::from(grey(about)), Line::default()];
@@ -1219,16 +1280,16 @@ fn directory_without() -> &'static str {
     "This directory has no pilot database."
 }
 
-fn open(dir: &Path, w: Which) -> Result<Account, String> {
+pub fn open(dir: &Path, w: Which) -> Result<Account, String> {
     let mut all = Account::all(dir).into_iter();
     all.find(|a| which(a) == w)
         .ok_or_else(|| "That pilot isn't on this computer.".into())
 }
 
 /// This one is flown from now on; `None`: play without.
-fn chosen(dir: &Path, book: &Id, id: Option<&Id>) {
+fn chosen(dir: &Path, id: Option<&Id>) {
     let t = id.map_or(NONE.to_owned(), |i| hex(i));
-    let _ = net::files::write_whole(&last_file(dir, book), t.as_bytes());
+    let _ = net::files::write_whole(&last_file(dir), t.as_bytes());
 }
 
 impl Pages for Window {
@@ -1246,13 +1307,14 @@ impl Pages for Window {
             View::Remove(..) => "Remove a computer",
             View::Stop(..) => "Stop this request",
             View::Delete(_) => "Delete a pilot",
+            View::Rename(_) => "Another name",
         }
     }
     fn tabs(&self) -> Vec<(&'static str, Hit, bool)> {
         let back = match self.view {
             View::All => None,
             View::Change(w) | View::Email(w) | View::Words(w) | View::Here(w) => Some(View::One(w)),
-            View::Remove(w, _) | View::Stop(w, _) => Some(View::One(w)),
+            View::Remove(w, _) | View::Stop(w, _) | View::Rename(w) => Some(View::One(w)),
             _ => Some(View::All),
         };
         let mut all = Vec::new();

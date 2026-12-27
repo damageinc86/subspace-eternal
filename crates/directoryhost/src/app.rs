@@ -228,7 +228,9 @@ impl App {
             let note = matches!(a, Ask::Note { .. });
             let firewall = *a == Ask::Firewall;
             match i.press {
-                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_))) => self.press(h),
+                Some(h @ (Hit::Yes | Hit::No | Hit::For(_) | Hit::Records(_) | Hit::Join(_))) => {
+                    self.press(h)
+                }
                 _ if i.esc || i.enter && note => self.press(Hit::No),
                 _ if i.enter && firewall => self.press(Hit::Yes),
                 _ => {}

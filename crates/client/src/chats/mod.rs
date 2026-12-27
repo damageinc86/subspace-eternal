@@ -118,8 +118,7 @@ fn random_id() -> [u8; 16] {
 fn connect(f: &Flown, been: Vec<Fingerprint>) -> JoinHandle<Result<Line, String>> {
     let f = f.clone();
     std::thread::spawn(move || {
-        let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1);
-        let a = a.ok_or("This pilot isn't on this computer any more.")?;
+        let a = pilots::open(&f.folder, f.who)?;
         Line::begin(pilots::talk(&f.folder, &f.directories, &f.who.0)?, &a, been)
     })
 }
@@ -153,7 +152,7 @@ impl Chats {
     /// Where his chats are, and what they are locked with.
     fn folder(&self) -> Option<(PathBuf, store::Secret)> {
         let f = self.flown.as_ref()?;
-        let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1)?;
+        let a = pilots::open(&f.folder, f.who).ok()?;
         let lock = a
             .file_lock()
             .map_err(|e| event(format_args!("ERROR chats: {e}")));
@@ -370,7 +369,6 @@ impl Chats {
 
     fn happened(&mut self, e: Event, chat: &mut Chat) {
         match e {
-            Event::Keepers => self.keepers = true,
             Event::Ready => {
                 event("chats: the line to the pilot database stands");
                 self.keepers = true;
@@ -830,6 +828,7 @@ mod tests {
 
     #[test]
     fn two_pilots_chat_across_zones() {
+        accounts::lock::light_work();
         let base = std::env::temp_dir().join(format!("sse-chatting-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let set = directory::Settings {
@@ -844,11 +843,11 @@ mod tests {
             None,
             net::quic::Reach::Anywhere,
         );
-        let t = accounts::pilot::Talk::begin(Box::new(link.unwrap()), None).unwrap();
+        let t = accounts::pilot::Talk::begin(Box::new(link.unwrap())).unwrap();
         let accounts::pilot::Found::Here(t) = t else {
             panic!()
         };
-        let book = t.book;
+        let book = t.mark;
         let (mut a, mut b) = (
             Seat::new(&base, &at, book, "Dave"),
             Seat::new(&base, &at, book, "Zed"),

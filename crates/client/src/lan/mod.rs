@@ -1279,8 +1279,7 @@ impl Lan {
             }
             (Dialog::NoPilot { book, .. }, Answer::Yes) => {
                 let has = accounts::pilot::Account::all(&self.dir.join(ONLINE));
-                let has = has.iter().any(|a| a.book == book);
-                self.open_pilots(if has {
+                self.open_pilots(if !has.is_empty() {
                     pilots::View::All
                 } else {
                     pilots::View::Make(book)
@@ -1817,7 +1816,7 @@ impl Lan {
                     }
                     let own = self.key.as_ref().map(Key::id);
                     let his = accounts::pilot::Account::all(&self.dir.join(ONLINE));
-                    let his = |id| his.iter().any(|a| a.book == book && a.id == id);
+                    let his = |id| his.iter().any(|a| a.id == id);
                     if self.account.is_none() && own.is_some_and(his) {
                         self.guest = true;
                         self.key = Key::at(&self.folder().join(GUEST)).ok();
@@ -1928,7 +1927,7 @@ impl Lan {
                 Some(a) => {
                     let me = a.id;
                     self.flown = Some((a.book, a.id));
-                    self.account = pilots::account(&folder, &a.book);
+                    self.account = pilots::open(&folder, (a.book, a.id)).ok();
                     Ok((a.key, me))
                 }
                 None if self.guest => Key::at(&folder.join(GUEST)).map(|k| {
@@ -2886,6 +2885,7 @@ mod tests {
     /// thief, and stopped; each through the real network code.
     #[test]
     fn a_pilot_of_his_own() {
+        accounts::lock::light_work();
         use pilots::{Field, Hit, View};
         let _alone = alone();
         let h = lan("pilothost");

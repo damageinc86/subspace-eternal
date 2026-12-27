@@ -31,7 +31,7 @@ const NEXT: u32 = 200;
 /// How often it is written down that we are on.
 const STAMP: u32 = 6000;
 /// Longest story a game is handed.
-const STORY: usize = 40_000;
+const STORY: usize = 15_000;
 
 /// How often the zone is looked at for who is in it.
 const LOOK: u32 = 100;

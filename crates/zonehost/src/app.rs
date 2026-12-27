@@ -2467,15 +2467,12 @@ mod tests {
         a.start();
         until(&mut a, |a| a.connected());
         assert_eq!(as_dave(&dave).unwrap(), "Dave");
-        // Another directory at the same place, with other pilots.
+        // An empty directory at the same place gets its pilots back from the
+        // zone.
         std::fs::remove_dir_all(base.join("dir/pilots")).unwrap();
         let d = directory::start(&base.join("dir"), &set).unwrap();
-        until(&mut a, |a| all_text(a).contains("Another pilot database"));
-        assert_eq!(as_dave(&dave).unwrap(), "Dave", "that changes nothing");
-        press(&mut a, Hit::OtherPilots);
-        press(&mut a, Hit::Yes);
-        until(&mut a, |a| all_text(a).contains("0 known"));
-        assert!(as_dave(&dave).is_err());
+        until(&mut a, |_| d.shown().pilots.is_some_and(|p| p.pilots == 1));
+        assert_eq!(as_dave(&dave).unwrap(), "Dave");
         let log = a.log.iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(!log.contains("127.0.0.1"), "{log}");
         drop(d);
