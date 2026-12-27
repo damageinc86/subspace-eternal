@@ -550,10 +550,13 @@ fn drawn_by_processor() -> bool {
     cfg!(windows) && graphics().contains("Mesa")
 }
 
+/// (miniquad has no name for it.)
+const GL_RENDERER: u32 = 0x1F01;
+
 /// What draws here, for the log.
 pub fn graphics() -> String {
     let name = unsafe {
-        let p = miniquad::gl::glGetString(miniquad::gl::GL_RENDERER);
+        let p = miniquad::gl::glGetString(GL_RENDERER);
         if p.is_null() {
             String::new()
         } else {
