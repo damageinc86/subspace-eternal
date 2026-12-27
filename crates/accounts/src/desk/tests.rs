@@ -2,9 +2,7 @@ use super::*;
 use crate::book::{Copy, Who, WAIT};
 use crate::lock::make_words;
 use crate::pilot::Stopped;
-use crate::pilot::{
-    self, enter, make, recover, recover_by_words, unix, Account, Found, Talk, LATER,
-};
+use crate::pilot::{self, make, recover, recover_by_words, unix, Account, Found, Talk, LATER};
 use net::memory::Net;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -183,9 +181,9 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     let e = make(&w.pc("x"), &mut w.talk(), ("Eve", "eve", ""), "", None);
     assert!(e.err().unwrap().contains("10 letters"));
     let e = enter(&w.pc("x"), &mut w.talk(), ("Dave", "seven red tigerz"), "");
-    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
+    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
     let e = enter(&w.pc("x"), &mut w.talk(), ("Nobody", PASSWORD), "");
-    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
+    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
     assert!(
         Account::all(&w.pc("x")).is_empty(),
         "nothing is left behind"
@@ -218,7 +216,7 @@ fn a_pilot_is_made_and_enters_from_another_computer() {
     d.change(&mut w.talk(), PASSWORD, "eight blue whales")
         .unwrap();
     let e = enter(&w.pc("pc3"), &mut w.talk(), ("Dave", PASSWORD), "");
-    assert_eq!(e.err().unwrap(), "Name and password don't fit.");
+    assert_eq!(e.err().unwrap(), "Name, password and pilot code don't fit.");
     assert!(enter(
         &w.pc("pc3"),
         &mut w.talk(),
@@ -507,7 +505,7 @@ fn a_long_history_is_no_trouble() {
 }
 
 fn open_master(a: &Account) -> [u8; 32] {
-    let s = crate::lock::stretch(&a.book, &a.name, PASSWORD).unwrap();
+    let s = crate::lock::stretch_with(&a.book, &a.name, PASSWORD, a.code()).unwrap();
     *a.open_with(&s).unwrap()
 }
 
@@ -517,8 +515,13 @@ fn making_a_pilot_twice_is_once() {
     let w = World::new("twice");
     w.dave();
     let who = ("Dave", PASSWORD, "");
+    let home2 = crate::pilot::folder(&w.pc("home2"), &w.talk().book);
+    std::fs::create_dir_all(&home2).unwrap();
+    // (As it was when the answer got lost: only his code is on the disk.)
+    let at = home2.join(format!("{}.code", hex(&net::cert::sha256(b"dave")[..8])));
+    veil::write(&at, Lock::default(), b"TEST-C0DE").unwrap();
     let again = make(&w.pc("home2"), &mut w.talk(), who, "", None).unwrap();
-    assert!(again.is_in(unix()));
+    assert!(again.is_in(unix()) && again.code() == "TEST-C0DE" && !at.exists());
     let e = make(
         &w.pc("x"),
         &mut w.talk(),
@@ -569,4 +572,34 @@ fn a_computer_that_was_away_isnt_stuck() {
     let l = enter(&w.pc("lap"), &mut w.talk(), ("Dave", new), "").unwrap();
     assert!(l.is_in(unix()) && is(&w.zone(), &l));
     assert_eq!(Account::all(&w.pc("lap")).len(), 1);
+}
+
+/// Without the code the password is worth nothing, also with all the
+/// database's files. A new password keeps the code.
+#[test]
+fn the_pilot_code_is_needed_on_a_new_computer() {
+    let w = World::new("code");
+    let mut d = w.dave();
+    assert_eq!(d.code(), "TEST-C0DE");
+    for code in ["", "K7QF-29XM", "junk"] {
+        let who = ("Dave", PASSWORD, code);
+        let e = crate::pilot::enter(&w.pc("x"), &mut w.talk(), who, "");
+        let e = e.err().unwrap();
+        assert!(e.contains("code"), "{e}");
+    }
+    let new = "eight blue tigers";
+    d.change(&mut w.talk(), PASSWORD, new).unwrap();
+    assert_eq!(d.code(), "TEST-C0DE");
+    let l = enter(&w.pc("l"), &mut w.talk(), ("Dave", new), "").unwrap();
+    assert_eq!(l.code(), "TEST-C0DE");
+}
+
+/// With the code every pilot has in these tests.
+pub(super) fn enter(
+    dir: &Path,
+    t: &mut Talk,
+    (name, password): (&str, &str),
+    label: &str,
+) -> Result<Account, String> {
+    crate::pilot::enter(dir, t, (name, password, "test-code"), label)
 }

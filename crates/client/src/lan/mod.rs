@@ -3069,6 +3069,9 @@ mod tests {
             &mut w,
             &[(Field::Name, "ann"), (Field::Password, "seven red tigers")],
         );
+        assert!(text_of(&w).contains("pilot code"), "{}", text_of(&w));
+        w.press(Hit::Ok);
+        fill(&mut w, &[(Field::Pilot, &a.code().to_lowercase())]);
         assert!(
             text_of(&w).contains("Computers he is on"),
             "{}",

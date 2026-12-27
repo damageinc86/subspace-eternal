@@ -3006,6 +3006,23 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
 `zonehost::app::far`.
 
+### Nobody has power over the pilots (owner, 2026-12-27)
+
+A directory's owner may start it and set technical things, "nothing else". Kicks and bans belong to each zone. (On the old
+billing server operators shut people out of every zone, and all is lost if it goes offline.) A changed program can't be
+prevented, so cheating has to be useless.
+
+Built:
+- **Pilot code** (`lock::make_code`, e.g. K7QF-29XM): 40 bits by chance, mixed into the password; asked for on a new
+  computer only, shown on "Your pilot". With it a database's files are no use for guessing passwords.
+- **Anybody may copy the pilots without asking** (`desk::keep::for_all`), also behind a closed port, and carry on from
+  that copy. Not in it: marks of email addresses, names of computers, letters that wait, passwords from before pilot codes.
+- [Hide] is gone from Directory Host.
+
+To build: directories take turns writing (no main one, no [Accept], no [Hand over]); recovery by email needs two directories
+(today `By::Email` is only the host's word); kick and ban in Zone Host. **Don't accept backups by themselves before the
+turns exist:** who is on the list may take the book over at any time.
+
 ### Light hosts (owner, 2026-12-27)
 
 Directory Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn

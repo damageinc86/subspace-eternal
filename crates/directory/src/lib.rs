@@ -56,6 +56,8 @@ pub enum Order {
     Refuse(Id),
     Remove(Id),
     HandOver(Id),
+    /// Go on without the main one.
+    CarryOn,
 }
 
 /// What its owner chose.
@@ -64,7 +66,6 @@ pub struct Settings {
     pub name: String,
     pub port: u16,
     /// Zones he doesn't show.
-    pub hidden: Vec<Fingerprint>,
     /// Others reach it through a relay.
     pub relay: bool,
     /// Where others reach it; empty: they see it themselves.
@@ -77,16 +78,11 @@ impl Default for Settings {
         Settings {
             name: "My directory".into(),
             port: PORT,
-            hidden: Vec::new(),
             relay: false,
             address: String::new(),
             pilots: Pilots::Off,
         }
     }
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn unhex(t: &str) -> Option<Fingerprint> {
@@ -119,9 +115,6 @@ impl Settings {
             Pilots::At(a) => out += &format!("pilots = {a}\n"),
             Pilots::Backup(a) => out += &format!("pilots = backup of {a}\n"),
         }
-        for h in &self.hidden {
-            out += &format!("hidden = {}\n", hex(h));
-        }
         out
     }
 
@@ -148,7 +141,6 @@ impl Settings {
                     let a = Target::read(v, PORT);
                     s.address = a.map_or(String::new(), |a| a.text());
                 }
-                "hidden" => s.hidden.extend(unhex(v)),
                 _ => {}
             }
         }
@@ -309,6 +301,7 @@ fn written(dir: &Path, k: &Keeper, log: &mut Vec<String>) -> Vec<Order> {
             "ACCEPT" => offer.map(Order::Accept),
             "REMOVE" => backup.map(Order::Remove),
             "HAND OVER" => backup.map(Order::HandOver),
+            "CARRY" => (code == "ON").then_some(Order::CarryOn),
             _ => None,
         };
         match o {
@@ -377,7 +370,6 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let server = Server::start_for(&id, settings.port, MOST)?;
     let port = server.port();
     let mut list = List::new(Box::new(server), id.fingerprint(), &settings.name);
-    list.hidden.clone_from(&settings.hidden);
     list.relay = settings.relay;
     let mail = Arc::new(Mutex::new(mail_account(dir)));
     list.pilots = keeper(dir, &settings.pilots, &mail)?;
@@ -436,9 +428,6 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                     list.pilots.tick(mails);
                     {
                         let s = held(&settings);
-                        if list.hidden != s.hidden {
-                            list.hidden.clone_from(&s.hidden);
-                        }
                         list.relay = s.relay;
                         if list.name != s.name {
                             list.name.clone_from(&s.name);

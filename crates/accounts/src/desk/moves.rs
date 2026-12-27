@@ -1,7 +1,7 @@
 //! Several databases of one book: copying, taking over, giving way.
 use super::*;
 use crate::board::zone_line;
-use crate::pilot::{enter, make, unix, Account, Found, Talk, Wanted, LATER};
+use crate::pilot::{make, unix, Account, Found, Talk, Wanted, LATER};
 use crate::say::prove_spare;
 use net::cert::Identity;
 use net::memory::Net;
@@ -428,29 +428,86 @@ fn nobody_there_nobody_goes_on() {
     assert!(matches!(w.state(1), State::Spare { .. }));
 }
 
+/// Files of the database at `i`, as it has them.
+fn private(w: &World, i: usize, id: &Id) -> Private {
+    let at = w.at(i).join("pilots").join(hex(id));
+    Private::read(&veil::read(&at, Lock::default()).unwrap()).unwrap()
+}
+
+/// Anybody may copy the pilots, and go on with them if all else is gone. What
+/// isn't for everybody isn't in his copy.
 #[test]
-fn whoever_isnt_accepted_gets_nothing_and_whoever_is_removed_no_more() {
-    let w = World::new("strangers", 2);
+fn a_stranger_copies_the_pilots_and_can_carry_on() {
+    let w = World::new("stranger", 2);
     w.start(0);
-    w.pilot(0, "Dave");
+    let mut dave = w.pilot(0, "Dave");
+    let old = w.pilot(0, "Old");
+    // One whose password has no pilot code in it.
+    w.with(0, |d| {
+        d.private(&old.id).unwrap().secrets[0].1.coded = false;
+        d.save(&old.id).unwrap();
+    });
     let book = w.with(0, |d| d.book.id);
     prepare_spare(&w.at(1), &book).unwrap();
     w.start(1);
-    let o = w.offer(0);
-    w.pass(20);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(!w.at(1).join("passwords.key").exists());
-    assert!(!w.at(1).join("pilots").exists());
+    let mut n = 0;
+    until("a whole copy", || {
+        n += 1;
+        if n % 20 == 0 {
+            w.pass(6);
+        }
+        matches!(w.state(1), State::Spare { whole: true, .. }).then_some(())
+    });
+    assert!(matches!(
+        w.state(1),
+        State::Spare {
+            accepted: false,
+            ..
+        }
+    ));
+    let (full, open) = (private(&w, 0, &dave.id), private(&w, 1, &dave.id));
+    assert!(full.mark.is_some() && !full.computers.is_empty());
+    assert!(open.mark.is_none() && open.computers.is_empty());
+    assert!(open.secrets == full.secrets && open.secrets.len() == 1);
+    assert!(private(&w, 1, &old.id).secrets.is_empty());
+    // While the main one is there he can't.
     let now = w.now();
-    w.with(0, |d| d.accept(&o.key, now)).unwrap();
-    w.settled(1);
-    assert!(w.at(1).join("passwords.key").exists());
-    w.with(0, |d| d.remove(&o.key, now)).unwrap();
+    assert!(w.with(1, |d| d.carry_on(now)).is_err());
+    w.stop(0);
+    for _ in 0..40 {
+        w.pass(60);
+        let _ = w.talk(1, None);
+    }
+    assert!(matches!(w.state(1), State::Spare { .. }), "not by itself");
+    let now = w.now();
+    w.with(1, |d| d.carry_on(now)).unwrap();
+    // Dave's game waits 30 days; then all goes on, with the old password.
+    assert!(w.talk(1, Some(&dave.wanted())).is_err());
+    dave.missed().unwrap();
+    w.pass(31 * 24 * 3600);
+    let mut t = w.talk(1, Some(&dave.wanted())).unwrap();
+    dave.refresh(&mut t).unwrap();
+    enter(&w.dir.join("x"), &mut t, ("Dave", PASSWORD), "Laptop").unwrap();
+}
+
+/// Once accepted, a copy gets the rest too, and goes on by itself; once
+/// removed, it is one like any other.
+#[test]
+fn a_removed_backup_doesnt_go_on() {
+    let w = World::new("strangers", 2);
+    w.start(0);
+    let dave = w.pilot(0, "Dave");
+    w.backup(1);
+    until("the rest", || {
+        w.pass(1);
+        private(&w, 1, &dave.id).mark.map(|_| ())
+    });
+    let (k, now) = (w.with(1, |d| d.key.id()), w.now());
+    w.with(0, |d| d.remove(&k, now)).unwrap();
     // (One that doesn't know yet is another test.)
     until("it knows", || {
         w.pass(1);
-        w.with(1, |d| !d.book.keepers.is_spare(&o.key))
-            .then_some(())
+        w.with(1, |d| !d.book.keepers.is_spare(&k)).then_some(())
     });
     w.stop(0);
     for _ in 0..40 {
@@ -635,13 +692,13 @@ fn a_removed_backup_that_went_on_gives_way_again() {
     assert!(w.talk(0, Some(&dave.wanted())).is_ok());
 }
 
-/// What it was allowed to read it may not once it is removed, also on the
-/// line it has.
+/// Once it is removed it reads only what everybody may, also on the line it
+/// has.
 #[test]
 fn a_removed_backup_reads_nothing_more() {
     let w = World::new("reads", 2);
     w.start(0);
-    w.pilot(0, "Dave");
+    let dave = w.pilot(0, "Dave");
     w.backup(1);
     let mut l = w.connect(0);
     let c = until("a connection", || l.connection());
@@ -660,16 +717,32 @@ fn a_removed_backup_reads_nothing_more() {
         since: 0,
     };
     let file = Say::File {
-        name: "passwords.key".into(),
+        name: format!("pilots/{}", hex(&dave.id)),
         from: 0,
     };
     assert!(matches!(ask(&file), Tell::No(_)));
     assert!(matches!(ask(&changed), Tell::Changed { .. }));
-    assert!(matches!(ask(&file), Tell::File { .. }));
+    let mark = |t: Tell| match t {
+        Tell::File { data, .. } => Private::read(&data).unwrap().mark.is_some(),
+        t => panic!("{t:?}"),
+    };
+    assert!(mark(ask(&file)));
     let now = w.now();
     w.with(0, |d| d.remove(&key, now)).unwrap();
-    assert!(matches!(ask(&file), Tell::No(_)));
-    assert!(matches!(ask(&changed), Tell::No(_)));
+    assert!(!mark(ask(&file)));
+    // Nothing leads out of the folder.
+    for name in [
+        "mail.txt",
+        "book.key",
+        "../directory.txt",
+        "pilots/../book.key",
+    ] {
+        let f = Say::File {
+            name: name.into(),
+            from: 0,
+        };
+        assert!(matches!(ask(&f), Tell::No(_)), "{name}");
+    }
 }
 
 #[test]
@@ -686,4 +759,14 @@ fn nobody_is_accepted_who_cant_be_reached() {
     let now = w.now();
     let e = w.with(0, |d| d.accept(&o.key, now)).unwrap_err();
     assert!(e.contains("place7.org") && e.contains("port"), "{e}");
+}
+
+/// With the code every pilot has in these tests.
+pub(super) fn enter(
+    dir: &Path,
+    t: &mut Talk,
+    (name, password): (&str, &str),
+    label: &str,
+) -> Result<Account, String> {
+    crate::pilot::enter(dir, t, (name, password, "test-code"), label)
 }

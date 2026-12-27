@@ -8,7 +8,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// Unlike the first byte of any other message there.
 const OURS: u8 = 0xa7;
 /// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 3;
+pub const SPEAKS: u16 = 4;
 /// Longest label of a computer.
 pub const MAX_LABEL: usize = 24;
 pub const MAX_EMAIL: usize = 120;
@@ -27,6 +27,8 @@ pub const PAGE: usize = 40_000;
 pub struct Secret {
     pub upload: Vec<u8>,
     pub locked: Vec<u8>,
+    /// A pilot code is in the password: anybody may have this.
+    pub coded: bool,
 }
 
 impl std::fmt::Debug for Secret {
@@ -283,13 +285,14 @@ pub fn speaks(m: &[u8]) -> Option<u16> {
 }
 
 fn secret(w: W, s: &Secret) -> W {
-    w.bytes(&s.upload).bytes(&s.locked)
+    (w.bytes(&s.upload).bytes(&s.locked)).u8(u8::from(s.coded))
 }
 
 fn read_secret(r: &mut R) -> Option<Secret> {
     Some(Secret {
         upload: r.bytes(MAX_PART)?,
         locked: r.bytes(MAX_PART)?,
+        coded: r.flag()?,
     })
 }
 

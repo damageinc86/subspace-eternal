@@ -2,11 +2,16 @@
 //! A backup copies everything, goes on when the keeper is gone, and a keeper
 //! that finds another in its place becomes its backup.
 //!
+//! Anybody may copy the pilots, without asking (owner, 2026-12-27: the old
+//! billing server was closed, and with it everything would have been lost).
+//! What only the keeper and backups he accepted may know is left out
+//! ([`for_all`]).
+//!
 //! What somebody has signed counts for ever, but where it stands in the book
 //! may change when two kept it at the same time.
 
 use super::{hex, Desk, Private, Visitor, JUNK};
-use crate::board::{zone_of_line, Board};
+use crate::board::{without_letters, zone_of_line, Board};
 use crate::book::LONGEST_ADDRESS;
 use crate::book::{Against, Book, Deed, Entry, Keepers, Signed, Spare, MOST_SPARES};
 use crate::login::Lodge;
@@ -78,7 +83,7 @@ pub enum State {
     Keeper,
     /// It hands the book to a backup.
     Handing,
-    /// A backup. `whole`: it has everything. `accepted`: its keeper knows it.
+    /// A copy. `whole`: it has everything. `accepted`: it goes on by itself.
     Spare {
         accepted: bool,
         whole: bool,
@@ -169,6 +174,23 @@ fn is_file(n: &str) -> bool {
     matches!(n, "passwords.key" | "talk/zones.bin")
         || n.strip_prefix("pilots/").is_some_and(id)
         || n.strip_prefix("talk/").is_some_and(id)
+}
+
+/// A file as anybody may have it: no marks of email addresses, no names of
+/// computers, no letters, and no password without a pilot code in it (that
+/// could be guessed). `None`: it can't be read.
+fn for_all(name: &str, b: Vec<u8>) -> Option<Vec<u8>> {
+    if name.starts_with("pilots/") && !b.is_empty() {
+        let mut p = Private::read(&b)?;
+        p.mark = None;
+        p.computers.clear();
+        p.secrets.retain(|s| s.1.coded);
+        return Some(p.bytes());
+    }
+    if name.starts_with("talk/") && name != "talk/zones.bin" && !b.is_empty() {
+        return without_letters(&b);
+    }
+    Some(b)
 }
 
 /// Which book is in this folder, if it isn't that of its own key.
@@ -538,10 +560,6 @@ impl Desk {
         let mut spares = self.book.keepers.spares.clone();
         spares.retain(|s| s.key != *key);
         self.set_spares(self.book.keepers.address.clone(), spares, now)?;
-        // (It reads nothing more, also on the line it has.)
-        for v in self.visitors.iter_mut().filter(|v| v.spare == Some(*key)) {
-            v.spare = None;
-        }
         self.keep.asked.remove(key);
         self.log
             .push(format!("backup {} was removed", code_of(key)));
@@ -972,11 +990,8 @@ impl Desk {
                 if let Some(o) = self.keep.offers.iter_mut().find(|o| o.key == key) {
                     o.seen = now;
                 }
-                if self.is_spare()
-                    || !self.book.keepers.is_spare(&key)
-                    || !proven_spare(&key, &c, &proof)
-                {
-                    return Err("The main directory hasn't accepted this backup.".into());
+                if self.is_spare() || !proven_spare(&key, &c, &proof) {
+                    return Err(JUNK.into());
                 }
                 self.keep.asked.insert(key, now);
                 v.spare = Some(key);
@@ -995,15 +1010,20 @@ impl Desk {
                 })
             }
             Say::File { name, from } => {
-                let known = |k: &Id| self.book.keepers.is_spare(k);
-                if !v.spare.as_ref().is_some_and(known) || !is_file(&name) {
+                let Some(who) = v.spare.filter(|_| is_file(&name)) else {
                     return Err(JUNK.into());
-                }
+                };
+                let trusted = self.book.keepers.is_spare(&who);
                 // (What isn't there any more is empty.)
                 let b = match veil::read(&self.dir.join(&name), Lock::default()) {
                     Ok(b) => b,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                     Err(_) => return Err(format!("The file {name} can't be read there.")),
+                };
+                let b = if trusted {
+                    b
+                } else {
+                    for_all(&name, b).ok_or("That file can't be read there.")?
                 };
                 let rest = b.get(from as usize..).unwrap_or_default();
                 let data = rest[..rest.len().min(PIECE)].to_vec();
@@ -1036,7 +1056,7 @@ impl Desk {
                 }
                 self.log
                     .push("the main directory has an older copy than this one".into());
-                self.take_over(now)?;
+                self.take_over(false, now)?;
                 Ok(Tell::Sent)
             }
             Say::Follow(all) => {
@@ -1143,7 +1163,7 @@ impl Desk {
         match r {
             Ok(false) => {}
             Ok(true) => {
-                if let Err(e) = self.take_over(now) {
+                if let Err(e) = self.take_over(false, now) {
                     self.say_once(format!("ERROR {e}"));
                 }
             }
@@ -1270,7 +1290,24 @@ impl Desk {
             || silent >= SILENT_LONG && lately(&m.visited)
     }
 
-    fn take_over(&mut self, now: u64) -> Result<(), String> {
+    /// Its owner doesn't wait any longer for the main one. Not accepted by
+    /// that one, it is believed once the others are looked for in vain for
+    /// 30 days.
+    pub fn carry_on(&mut self, now: u64) -> Result<(), String> {
+        let State::Spare { whole, silent, .. } = self.state() else {
+            return Err("This directory is the main one already.".into());
+        };
+        if !whole {
+            return Err("This copy isn't whole: it can't go on.".into());
+        }
+        if silent < SILENT_LONG {
+            return Err("The main directory was there a moment ago.".into());
+        }
+        let revived = !self.book.keepers.is_spare(&self.key.id());
+        self.take_over(revived, now)
+    }
+
+    fn take_over(&mut self, revived: bool, now: u64) -> Result<(), String> {
         let b = veil::read(&self.dir.join("passwords.key"), Lock::default());
         let b = b.ok().and_then(|b| Lodge::from_bytes(&b));
         self.lodge = b.ok_or("this backup has no whole copy: it can't go on")?;
@@ -1280,10 +1317,7 @@ impl Desk {
             Some(s) if self.keep.address.is_empty() => s.address.clone(),
             _ => self.keep.address.clone(),
         };
-        let deed = Deed::Take {
-            address,
-            revived: false,
-        };
+        let deed = Deed::Take { address, revived };
         self.write_deed(deed, now)?;
         self.private.clear();
         self.board = Board::open(&self.dir);
@@ -1392,15 +1426,18 @@ impl Desk {
         if !all.is_empty() {
             self.shelve(&all)?;
         }
-        if !m.accepted {
-            return Ok(());
+        let listed = self.book.keepers.is_spare(&self.key.id());
+        if listed && !m.accepted {
+            // (Now also what isn't for everybody: all files again.)
+            (m.run, m.have) = (0, 0);
         }
+        m.accepted = listed;
         m.synced = true;
         if now >= self.keep.whole.saturating_add(STAMP) || now < self.keep.whole {
             std::fs::write(self.dir.join("complete"), now.to_string())
                 .map_err(|e| e.to_string())?;
             if self.keep.whole == 0 {
-                self.log.push("this backup has everything now".into());
+                self.log.push("this copy has everything now".into());
             }
             self.keep.whole = now;
         }
@@ -1480,7 +1517,11 @@ impl Desk {
                 };
                 Self::send(m, &s, Step::Offer);
             }
-            (Tell::No(why), Step::Offer) => return Err(why),
+            // (It may copy all the same.)
+            (Tell::No(why), Step::Offer) => {
+                self.say_once(format!("ERROR {why}"));
+                self.ask_entries(m);
+            }
             (Tell::Sent, Step::Offer) => self.ask_entries(m),
             (Tell::Entries { all, more }, Step::Entries) => {
                 (m.heard, m.tried) = (now, 0);
@@ -1523,8 +1564,6 @@ impl Desk {
                 self.ask_next(m);
             }
             (Tell::No(_), Step::Changed) => {
-                // Not accepted (yet).
-                m.accepted = false;
                 p.step = Step::Rest(now + NEWS);
                 self.put_held(m, now)?;
             }
@@ -1540,8 +1579,6 @@ impl Desk {
                 Step::Changed,
             ) => {
                 m.heard = now;
-                m.accepted = true;
-                self.keep.said = None;
                 (m.run, m.told, m.more, m.zones) = (run, since, more, zones);
                 if !names.is_empty() {
                     m.ready = false;
@@ -1551,6 +1588,9 @@ impl Desk {
                 }
                 m.have = since;
                 self.put_held(m, now)?;
+                if m.accepted {
+                    self.keep.said = None;
+                }
                 if !self.keep.orphans.is_empty() {
                     self.ask_next(m);
                     return Ok(false);

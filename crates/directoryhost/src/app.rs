@@ -6,7 +6,6 @@ use accounts::mail::{Sender, GMAIL};
 use directory::{lost, Order, Pilots, Running, Settings, Shown};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::TextField;
-use net::cert::Fingerprint;
 use net::directory::{State, MAX_ADDRESS, MAX_NAME, PORT};
 use net::player::Id;
 use std::collections::VecDeque;
@@ -58,8 +57,6 @@ pub enum Hit {
     Stop,
     Router,
     Relay,
-    /// Not on the list, or on it again.
-    Hide(Fingerprint, bool),
     /// A pilot database of its own, or none.
     Database(bool),
     /// Go on with a copy.
@@ -68,6 +65,8 @@ pub enum Hit {
     Refuse(Id),
     Remove(Id),
     HandOver(Id),
+    /// Without the main one.
+    CarryOn,
     AboutBackups,
     Gmail,
     MailHelp,
@@ -102,6 +101,7 @@ pub enum Ask {
     Accept(Id, String),
     Remove(Id, String),
     HandOver(Id, String),
+    CarryOn,
     /// A backup of the directory there. `aside`: there are other pilots here.
     Backup {
         book: Id,
@@ -577,12 +577,6 @@ impl App {
                     });
                 }
             }
-            Hit::Hide(z, hide) => self.change(|s| {
-                s.hidden.retain(|h| *h != z);
-                if hide {
-                    s.hidden.push(z);
-                }
-            }),
             Hit::Lost => {
                 self.ask = Some(match lost::copies(&self.data).into_iter().next() {
                     Some(c) => Ask::Lost(c),
@@ -599,6 +593,7 @@ impl App {
             Hit::Refuse(k) => self.order(Order::Refuse(k)),
             Hit::Remove(k) => self.ask = self.backup_code(&k).map(|c| Ask::Remove(k, c)),
             Hit::HandOver(k) => self.ask = self.backup_code(&k).map(|c| Ask::HandOver(k, c)),
+            Hit::CarryOn => self.ask = Some(Ask::CarryOn),
             Hit::AboutBackups => {
                 self.ask = Some(Ask::Note {
                     title: "Backups".into(),
@@ -609,8 +604,7 @@ impl App {
                          becomes the backup of the other.\n\n1. On the other computer start \
                          Directory Host and start its directory.\n2. There open Pilots, press [Be a \
                          backup of another directory...] and type this directory's address (here in \
-                         your home: {}).\n3. Here on this page a line appears with a code. If the \
-                         other computer shows the same code, press [Accept].\n\nBoth must be \
+                         your home: {}).\nThe copying begins at once; nobody has to allow it.\n3. Here on this page a line appears with a code. If the other computer shows the same code, press [Accept]: then it goes on by itself.\n\nBoth must be \
                          reachable from outside if your players are outside.",
                         own_address()
                     ),
@@ -694,6 +688,7 @@ impl App {
                 }
                 Some(Ask::Accept(k, _)) => self.order(Order::Accept(k)),
                 Some(Ask::Remove(k, _)) => self.order(Order::Remove(k)),
+                Some(Ask::CarryOn) => self.order(Order::CarryOn),
                 Some(Ask::HandOver(k, _)) => self.order(Order::HandOver(k)),
                 Some(Ask::Backup { book, at, aside }) => self.be_backup(&book, at, aside),
                 Some(Ask::Lost(c)) => self.carry_on(&c),
@@ -783,6 +778,7 @@ impl App {
         let label = |t: &str| Line::from(grey(format!("{t:<18}")));
         let mut out = Vec::new();
         let mut main = false;
+        let copied = matches!(p.state, Role::Spare { whole: true, .. });
         out.push(label("This computer:").and(match &p.state {
             Role::Checking => grey("looking whether another one goes on with the pilots..."),
             Role::Keeper => {
@@ -794,10 +790,16 @@ impl App {
                 accepted: false,
                 silent,
                 ..
-            } if *silent < 60 => grey("a backup: waiting for [Accept] on the main one"),
+            } if *silent < 60 => {
+                if copied {
+                    bright("a copy, with everything needed to carry on")
+                } else {
+                    grey("copying the pilots...")
+                }
+            }
             Role::Spare {
                 accepted: false, ..
-            } => bad("a backup: the main one doesn't answer"),
+            } => bad("a copy: the main one doesn't answer"),
             Role::Spare { whole: false, .. } => grey("a backup: copying the pilots..."),
             Role::Spare { silent, .. } if *silent >= 60 => bad(format!(
                 "a backup: the main one is silent for {} min; this one goes on soon",
@@ -807,6 +809,13 @@ impl App {
                 bright("a backup, with everything: it goes on if the main one is gone")
             }
         }));
+        if matches!(p.state, Role::Spare { whole: true, silent, .. } if silent >= 600) {
+            out.push(
+                label("")
+                    .and(grey("Is the main one gone for good?"))
+                    .end(button("[Carry on without it...]", Hit::CarryOn)),
+            );
+        }
         if let Some(why) = &p.why {
             out.push(label("").and(bad(why.clone())));
         }
@@ -835,9 +844,9 @@ impl App {
         for o in &p.offers {
             out.push(
                 Line::from(bright(format!("  {}  {}", o.code, o.name)))
-                    .and(grey("  wants to be a backup"))
+                    .and(grey("  copies the pilots"))
                     .end(button("[Accept]", Hit::Accept(o.key)))
-                    .end(button("[Refuse]", Hit::Refuse(o.key))),
+                    .end(button("[Not now]", Hit::Refuse(o.key))),
             );
             out.push(where_it_is(&o.address, o.reached));
         }
@@ -1142,20 +1151,11 @@ impl App {
             let c = &z.card;
             let line = Line::from(text(format!("{:<34}", c.name)));
             let state = match &z.state {
-                _ if z.hidden => bad("hidden by you"),
                 State::Listed | State::AtHome => bright("listed"),
                 State::No(_) => bad("not listed"),
                 _ => grey("being checked"),
             };
-            let (label, hide) = if z.hidden {
-                ("[Show]", false)
-            } else {
-                ("[Hide]", true)
-            };
-            out.push(
-                line.and(state)
-                    .end(button(label, Hit::Hide(z.fingerprint, hide))),
-            );
+            out.push(line.and(state));
             out.push(Line::from(grey(format!(
                 "    {} of {}   {}   version {}   {}",
                 c.players,
@@ -1298,9 +1298,7 @@ impl Pages for App {
                 "Accept this backup?",
                 format!(
                     "Does the other computer show the code {code} too? Only then is it the right \
-                     one.\n\nIt gets everything: all pilots, what is needed to check their \
-                     passwords, and letters that wait (locked). Accept only a computer of your own or \
-                     of somebody you trust fully.\n\nThe account for recovery emails isn't copied: \
+                     one.\n\nIt copies the pilots already, as anybody can. If you accept it, it goes on by itself some minutes after this one is gone. It also gets letters that wait (locked) and scrambled marks of email addresses. Accept a computer of your own, or of somebody you trust to be the main one.\n\nThe account for recovery emails isn't copied: \
                      set it on the other computer too, under Emails.\n\nAccept it?"
                 ),
                 yes_no(),
@@ -1322,11 +1320,20 @@ impl Pages for App {
                 ),
                 yes_no(),
             ),
+            Ask::CarryOn => (
+                "Carry on without the main one?",
+                "Only if the main directory is gone for good.\n\nThis computer keeps the pilots from \
+                 then on. If the main one had accepted it as a backup, zones and games follow at \
+                 once. If not, they follow after they looked for the old one in vain for 30 days. \
+                 Passwords with a pilot code go on working; recovery by email must be turned on \
+                 again.\n\nCarry on?"
+                    .into(),
+                yes_no(),
+            ),
             Ask::Backup { at, aside, .. } => (
                 "Be a backup?",
                 format!(
-                    "This computer copies all pilots of the directory at {at}, once its owner has \
-                     pressed [Accept] there. If that one is gone, this one goes on by itself.{}\n\nDo \
+                    "This computer copies all pilots of the directory at {at}, and keeps the copy up to date. If its owner presses [Accept] there, this one also goes on by itself when that one is gone.{}\n\nDo \
                      you want that?",
                     if *aside {
                         "\n\nThe other pilots that are on this computer now are put aside (kept in a \
@@ -1466,7 +1473,7 @@ mod tests {
     }
 
     #[test]
-    fn it_runs_shows_its_zones_and_hides_one() {
+    fn it_runs_and_shows_its_zones() {
         let mut a = app("runs");
         write(&mut a, Field::Name, "Dave's zones");
         write(&mut a, Field::Port, "80");
@@ -1516,16 +1523,6 @@ mod tests {
             a.update(Input::default());
             std::thread::sleep(Duration::from_millis(5));
         }
-        press(&mut a, Hit::Hide([1; 32], true));
-        let until = |a: &mut App, t: &str| {
-            let began = Instant::now();
-            while !all_text(a).contains(t) {
-                assert!(began.elapsed() < Duration::from_secs(5), "{}", all_text(a));
-                a.update(Input::default());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        until(&mut a, "hidden by you");
         press(&mut a, Hit::Go(Page::Log));
         assert!(all_text(&a).contains("Night"));
         // Closing asks; Enter alone does nothing.
@@ -1541,7 +1538,7 @@ mod tests {
         press(&mut a, Hit::Yes);
         assert!(a.done && a.running.is_none());
         let b = App::new(a.data.clone());
-        assert_eq!((b.settings.hidden.len(), b.settings.port), (1, 29150));
+        assert_eq!(b.settings.port, 29150);
     }
 
     fn talk(port: u16) -> Result<accounts::pilot::Found, String> {
@@ -1578,7 +1575,8 @@ mod tests {
         assert!(!t.mail);
         let who = ("Dave", "seven red tigers");
         let (home, other) = (a.data.join("home"), a.data.join("other"));
-        make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        let d = make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        let who = (who.0, who.1, d.code());
         enter(&other, &mut t, who, "Laptop").unwrap();
         std::thread::sleep(Duration::from_millis(60));
         a.update(Input::default());
@@ -1669,7 +1667,8 @@ mod tests {
         };
         let who = ("Dave", "seven red tigers");
         let home = a.data.join("online");
-        make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        let d = make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        let who = (who.0, who.1, d.code());
         // The other had pilots of its own, from a test.
         press(&mut b, Hit::Database(true));
         press(&mut b, Hit::Yes);
@@ -1688,9 +1687,13 @@ mod tests {
         assert!(q.contains("pilots-old"), "{q}");
         press(&mut b, Hit::Yes);
         assert!(b.data.join("directory/pilots-old-1/book.bin").exists());
-        until(&mut [&mut a, &mut b], 0, "wants to be a backup");
+        until(&mut [&mut a, &mut b], 0, "copies the pilots");
         until(&mut [&mut a, &mut b], 0, "found only inside your home");
-        until(&mut [&mut a, &mut b], 1, "waiting for [Accept]");
+        until(
+            &mut [&mut a, &mut b],
+            1,
+            "a copy, with everything needed to carry on",
+        );
         let code = b.shown.pilots.as_ref().unwrap().code.clone();
         let k = a.shown.pilots.as_ref().unwrap().offers[0].key;
         press(&mut a, Hit::Accept(k));
@@ -1752,7 +1755,6 @@ mod tests {
                 fingerprint: [i; 32],
                 state: State::No("why ".repeat(60)),
                 address: "x".repeat(120),
-                hidden: i % 2 == 0,
             })
             .collect();
         for size in [(800.0, 600.0), (1920.0, 1080.0)] {
@@ -1775,7 +1777,6 @@ mod tests {
             for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {
                 a.page = p;
                 let mut list = List::default();
-                let mut hides = std::collections::BTreeSet::new();
                 for _ in 0..200 {
                     let f = frame(size);
                     for d in page(&a, &mut list, size) {
@@ -1784,13 +1785,9 @@ mod tests {
                         let Some(h) = d.hit else { continue };
                         let c = r.center();
                         assert_eq!(under(&a, &mut list, size, (c.x, c.y)), Some(h));
-                        if let Hit::Hide(z, _) = h {
-                            hides.insert(z);
-                        }
                     }
                     list.wheel(3, count(&a, size), rows(size));
                 }
-                assert_eq!(hides.len(), if p == Page::Zones { 40 } else { 0 });
             }
         }
     }

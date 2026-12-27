@@ -99,7 +99,6 @@ pub struct Info {
     pub state: State,
     /// Where players are sent.
     pub address: String,
-    pub hidden: bool,
 }
 
 type Connect = Box<dyn Fn(Target, Fingerprint, Reach) -> Result<Box<dyn Link>, String> + Send>;
@@ -151,6 +150,7 @@ impl Keeper {
             }
             crate::Order::Remove(k) => d.remove(&k, now),
             crate::Order::HandOver(k) => d.hand_over(&k, now),
+            crate::Order::CarryOn => d.carry_on(now),
         }
     }
 
@@ -176,7 +176,6 @@ pub struct List {
     outside: Box<dyn Acceptor>,
     fingerprint: Fingerprint,
     pub name: String,
-    pub hidden: Vec<Fingerprint>,
     visitors: Vec<Visitor>,
     connect: Connect,
     /// Everybody comes to us by way of a relay: nobody's address is known.
@@ -222,7 +221,6 @@ impl List {
             outside,
             fingerprint,
             name: name.to_owned(),
-            hidden: Vec::new(),
             visitors: Vec::new(),
             connect: Box::new(|to, f, reach| Ok(Box::new(connect_to(to, Some(f), reach)?))),
             relay: false,
@@ -272,7 +270,6 @@ impl List {
                 fingerprint: z.fingerprint,
                 state: z.state.clone(),
                 address: z.target().text(),
-                hidden: self.hidden.contains(&z.fingerprint),
             })
             .collect();
         all.sort_by_key(|i| (i.card.name.to_lowercase(), i.fingerprint));
@@ -594,7 +591,7 @@ impl List {
         let asker = self.visitors[i].from.ip();
         let mut all: Vec<Listed> = (self.zones())
             .filter(|z| !self.relay || z.address.is_some())
-            .filter(|z| z.state.is_listed() && !self.hidden.contains(&z.fingerprint))
+            .filter(|z| z.state.is_listed())
             .map(|z| {
                 let (address, port) = z.for_asker(asker);
                 Listed {
@@ -823,10 +820,6 @@ mod tests {
         z.send(true, Ask::Card(card("Day")).encode());
         t.run(100);
         assert_eq!(t.seen(OUT)[0].0, "Day");
-        // Hidden by the directory's owner, and shown again.
-        t.list.hidden.push([1; 32]);
-        assert!(t.seen(OUT).is_empty() && t.list.infos()[0].hidden);
-        t.list.hidden.clear();
         z.close("");
         t.run(100);
         assert!(t.seen(OUT).is_empty());
@@ -1105,8 +1098,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         assert_eq!((got[0].address.as_str(), got[0].port), ("", outside.port()));
-        d.change(|s| s.hidden.push(id.fingerprint())).unwrap();
-        assert_eq!(crate::Settings::open(&dir).hidden, [id.fingerprint()]);
         assert_eq!(d.shown().zones.len(), 1);
         drop(d);
         let _ = std::fs::remove_dir_all(&dir);

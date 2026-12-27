@@ -51,6 +51,8 @@ pub enum View {
 pub enum Field {
     Name,
     Password,
+    /// The pilot code.
+    Pilot,
     New,
     Again,
     Email,
@@ -419,7 +421,7 @@ impl Window {
         let fields: &[Field] = match v {
             View::All | View::One(_) => &[],
             View::Make(_) => &[Name, New, Again, Email, Label],
-            View::Enter(_) => &[Name, Password, Label],
+            View::Enter(_) => &[Name, Password, Pilot, Label],
             View::Forgot(_) => &[Name, Email],
             View::Code(_) => &[Name, Code, New, Again, Label],
             View::ByWords(_) => &[Name, Words, New, Again, Label],
@@ -439,7 +441,7 @@ impl Window {
                     Name => TextField::new(&name, accounts::book::LONGEST_NAME),
                     Label => TextField::new(&own_label(), accounts::say::MAX_LABEL),
                     Words => TextField::new("", 140),
-                    Code => TextField::new("", 12),
+                    Code | Pilot => TextField::new("", 12),
                     Email => TextField::new("", accounts::say::MAX_EMAIL),
                     Password | New | Again => TextField::new("", accounts::lock::LONGEST),
                 };
@@ -600,6 +602,7 @@ impl Window {
         };
         let (name, password, new) = (get(Name).trim().to_owned(), get(Password), get(New));
         let (email, code, words, label) = (get(Email), get(Code), get(Words), get(Label));
+        let pilot_code = get(Pilot);
         let new_words = self.words.clone();
         let first = self.first_key(&v);
         self.job(move || {
@@ -613,13 +616,17 @@ impl Window {
                     let a = pilot::make(&dir, &mut t, who, &label, first.as_deref())?;
                     chosen(&dir, &a.book, Some(&a.id));
                     said(
-                        "Your pilot is made. This computer knows you from now on.",
+                        &format!(
+                            "Your pilot is made. Write down your pilot code: {}. On another computer \
+                             you need it beside your password.",
+                            a.code()
+                        ),
                         View::One(which(&a)),
                     )
                 }
                 View::Enter(book) => {
                     let mut t = talk(&dir, &all, &book)?;
-                    let a = pilot::enter(&dir, &mut t, (&name, &password), &label)?;
+                    let a = pilot::enter(&dir, &mut t, (&name, &password, &pilot_code), &label)?;
                     chosen(&dir, &a.book, Some(&a.id));
                     said("This computer knows you from now on.", View::One(which(&a)))
                 }
@@ -633,13 +640,22 @@ impl Window {
                 View::Code(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let a = pilot::recover(&dir, &mut t, (&name, &code, &new), &label)?;
-                    said(week, View::One(which(&a)))
+                    said(
+                        &format!("{week} Write down your new pilot code: {}.", a.code()),
+                        View::One(which(&a)),
+                    )
                 }
                 View::ByWords(book) => {
                     let mut t = talk(&dir, &all, &book)?;
                     let a = pilot::recover_by_words(&dir, &mut t, (&name, &words, &new), &label)?;
                     chosen(&dir, &a.book, Some(&a.id));
-                    said("You have your pilot back.", View::One(which(&a)))
+                    said(
+                        &format!(
+                            "You have your pilot back. Write down your new pilot code: {}.",
+                            a.code()
+                        ),
+                        View::One(which(&a)),
+                    )
                 }
                 View::Here(w) => {
                     open(&dir, w)?.ask_here(&mut talk(&dir, &all, &w.0)?, &new)?;
@@ -708,6 +724,7 @@ impl Window {
         let label = match f {
             Field::Name => "Name:",
             Field::Password => "Password:",
+            Field::Pilot => "Pilot code:",
             Field::New if self.fields.iter().any(|x| x.0 == Field::Password) => "New password:",
             Field::New => match self.view {
                 View::Make(_) => "Password:",
@@ -906,6 +923,15 @@ impl Window {
                 .end(button("[Change]", Hit::Go(View::Change(w))))
                 .end(button("[I forgot it...]", Hit::Go(View::Here(w)))),
         );
+        out.push(label("Pilot code:").and(match a.code() {
+            "" => grey("none yet: change the password, and he gets one"),
+            c => bright(c.to_owned()),
+        }));
+        if !a.code().is_empty() {
+            out.push(label("").and(grey(
+                "Write it down: a new computer asks for it beside the password.",
+            )));
+        }
         let on = p.state.recovery;
         let line = label("Email recovery:").and(if on {
             text("on")
@@ -947,13 +973,15 @@ impl Window {
         let (about, label): (&str, &str) = match self.view {
             View::Make(_) => (
                 "The name is yours in every zone of this directory. The password never leaves this \
-                 computer, not even to the database; take several words. The email address is only \
+                 computer, not even to the database; take several words. You also get a pilot code to \
+                 write down, for other computers. The email address is only \
                  to get your pilot back, and the database keeps just a scrambled mark of it. You \
                  can leave it empty.",
                 "[Make this pilot]",
             ),
             View::Enter(_) => (
-                "Name and password of your pilot. From then on this computer knows you.",
+                "Name, password and pilot code of your pilot. From then on this computer knows you. The \
+                 code stands on the page \"Your pilot\" of a computer that knows you already.",
                 "[Enter]",
             ),
             View::Forgot(_) => (

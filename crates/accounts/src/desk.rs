@@ -79,10 +79,10 @@ struct Private {
 
 impl Private {
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(1).u8(u8::from(self.mark.is_some()));
+        let w = W::new(2).u8(u8::from(self.mark.is_some()));
         let w = w.raw(&self.mark.unwrap_or_default());
         let w = w.list(&self.secrets, |w, (m, s)| {
-            w.raw(m).bytes(&s.upload).bytes(&s.locked)
+            (w.raw(m).bytes(&s.upload).bytes(&s.locked)).u8(u8::from(s.coded))
         });
         w.list(&self.computers, |w, c| {
             w.raw(&c.key).text(&c.label).u64(c.seen)
@@ -92,7 +92,8 @@ impl Private {
 
     fn read(b: &[u8]) -> Option<Private> {
         let mut r = R(b);
-        if r.u8()? != 1 {
+        let kind = r.u8()?;
+        if !(1..=2).contains(&kind) {
             return None;
         }
         let has = r.flag()?;
@@ -106,6 +107,7 @@ impl Private {
                     Secret {
                         upload: s(r)?,
                         locked: s(r)?,
+                        coded: kind == 2 && r.flag()?,
                     },
                 ))
             })?,
@@ -539,7 +541,9 @@ impl Desk {
             v.count = (now, 0);
         }
         v.count.1 += 1;
-        if v.count.1 > MOST_MESSAGES {
+        // (Somebody who copies the pilots asks for each file.)
+        let most = MOST_MESSAGES * if v.spare.is_some() { 20 } else { 1 };
+        if v.count.1 > most {
             v.link.close("Too many messages.");
             return false;
         }
@@ -930,6 +934,7 @@ impl Desk {
             Some(s) => Some(Secret {
                 upload: keep(&s.upload).ok_or(JUNK)?,
                 locked: s.locked,
+                coded: s.coded,
             }),
             None => None,
         };

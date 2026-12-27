@@ -2153,3 +2153,9 @@ Next:
 - Then squads (4b), then records of all zones (4c).
 - 2026-12-26, evening: a download for Windows servers without a graphics card (CI job `no-graphics-card`), and the hosts'
   logs start before their window opens.
+
+## 2026-12-27 — Pilot codes, open copies
+
+- Pilot codes; anybody copies the pilots without asking and can carry on from the copy; [Hide] removed. Everybody needs
+  this build (accounts `SPEAKS` 4). Pilots from before get a code when their password is changed.
+- Guide: `docs/BACKUP-TEST-GUIDE.md`. Next: turns (Q38), then email by two, kick and ban, squads.

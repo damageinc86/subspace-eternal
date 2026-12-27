@@ -246,6 +246,16 @@ pub fn zone_of_line(up: &Up, connection: &[u8; 32]) -> Option<Fingerprint> {
     }
 }
 
+/// A person's file for whoever copies the pilots: without the letters that
+/// wait, which would tell who writes to whom. (Whoever wrote them sends them
+/// again.)
+pub fn without_letters(b: &[u8]) -> Option<Vec<u8>> {
+    let mut p = Person::read(b)?;
+    p.waiting.clear();
+    p.arrived.clear();
+    Some(p.bytes())
+}
+
 /// "12:34:56", hours first, as `?usage` had it.
 fn clock(secs: u64) -> String {
     let m = secs / 60;
