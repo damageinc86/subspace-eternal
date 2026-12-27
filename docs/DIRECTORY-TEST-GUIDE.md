@@ -49,8 +49,6 @@ There are no pilot accounts yet; players still choose a name themselves. That is
 ### Try this
 
 - Change the zone's bots or let somebody join: the number of players follows within seconds.
-- In Directory Host, **Zones**, press **[Hide]** beside the zone: it goes from the list, but whoever
-  is inside plays on.
 - Shut the zone down: it goes from the list at once. Close Directory Host: the game says "no
   answer", and people in the zone play on.
 

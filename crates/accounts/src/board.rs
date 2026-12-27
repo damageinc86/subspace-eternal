@@ -253,6 +253,17 @@ pub fn without_letters(b: &[u8]) -> Option<Vec<u8>> {
     let mut p = Person::read(b)?;
     p.waiting.clear();
     p.arrived.clear();
+    // (How long he played, not when.)
+    p.folded = p.total(None);
+    p.spans.clear();
+    p.maybe.clear();
+    Some(p.bytes())
+}
+
+/// Such a file over our own, whole one: the letters we keep stay.
+pub fn with_our_letters(theirs: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+    let (mut p, o) = (Person::read(theirs)?, Person::read(ours)?);
+    (p.waiting, p.arrived) = (o.waiting, o.arrived);
     Some(p.bytes())
 }
 

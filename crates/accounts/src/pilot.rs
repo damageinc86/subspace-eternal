@@ -325,6 +325,8 @@ pub struct Account {
     /// isn't).
     keepers: Keepers,
     missing: u64,
+    /// The pilot code as he types it, if this computer doesn't know it.
+    typed: String,
 }
 
 /// Files of an account the database hasn't confirmed begin so.
@@ -402,6 +404,7 @@ impl Account {
             heard: Vec::new(),
             keepers: Keepers::new(book),
             missing: 0,
+            typed: String::new(),
         }
     }
 
@@ -508,6 +511,7 @@ impl Account {
             entries: Vec::new(),
             keepers: Keepers::new([0; 32]),
             missing: 0,
+            typed: String::new(),
         };
         a.keepers = Keepers::new(a.book);
         if kind >= 3 {
@@ -837,7 +841,10 @@ impl Account {
         if self.locked.iter().any(|l| l.0 == now) {
             return self.master_here(password);
         }
-        let code = self.code().to_owned();
+        let code = match self.code_is_unknown() {
+            true => self.typed.clone(),
+            false => self.code().to_owned(),
+        };
         let (id, locked, seed) = t.log_in(&self.name, (password, &code))?;
         let k = Key::from_seed(&seed);
         if id != self.id || now != k.id() {
@@ -876,12 +883,45 @@ impl Account {
         l.map_or("", |l| &l.2)
     }
 
+    /// He got his first one on another computer: only there it is shown.
+    pub fn code_is_unknown(&self) -> bool {
+        let now = self.pilot(unix()).map(|p| p.state.master);
+        let here = now.is_none_or(|m| self.locked.iter().any(|l| l.0 == m));
+        !here && self.code().is_empty()
+    }
+
+    /// Then he types it.
+    pub fn type_code(&mut self, typed: &str) -> Result<(), String> {
+        self.typed = read_code(typed)?;
+        Ok(())
+    }
+
+    /// The code of a new password that doesn't count yet, if it is another.
+    pub fn next_code(&self) -> Option<&str> {
+        let l = self.locked.last().map(|l| &l.2[..])?;
+        (l != self.code()).then_some(l)
+    }
+
     /// The same for a new password; a new one if he has none.
     fn code_or_new(&self) -> Result<String, String> {
         match self.code() {
             "" => make_code(),
             c => Ok(c.to_owned()),
         }
+    }
+
+    /// As a pilot was before there were codes.
+    #[cfg(test)]
+    pub fn drop_code(&mut self, t: &mut Talk, password: &str) -> Result<(), String> {
+        let m = self.master(t, password)?;
+        let (seed, secret) = t.new_secret(&self.name, &self.id, (password, ""))?;
+        let k = Key::from_seed(&seed);
+        let (master, keep) = (k.id(), self.pilot(unix()).ok_or(ODD)?.state.devices);
+        let deed = Deed::Renew { master, keep };
+        self.act_anew(t, (master, secret, String::new()), deed, &[&m, &k], "")?;
+        self.locked.retain(|l| l.0 == master);
+        std::fs::remove_file(self.file.with_extension("pilot")).map_err(|e| e.to_string())?;
+        self.save()
     }
 
     #[cfg(test)]
@@ -1166,11 +1206,19 @@ pub fn enter(
 ) -> Result<Account, String> {
     let mut code = read_code(code)?;
     let coming = Coming::of(dir, &t.book, name);
-    if code.is_empty() {
-        // (Given to him, but the answer that he has it got lost.)
-        code.clone_from(&coming.code);
+    let mut first = None;
+    if code.is_empty() && !coming.code.is_empty() {
+        // (Given to him, but the answer that he has it got lost; or it never
+        // was.)
+        first = t.log_in(name, (password, &coming.code)).ok();
+        if first.is_some() {
+            code.clone_from(&coming.code);
+        }
     }
-    let (id, locked, seed) = t.log_in(name, (password, &code))?;
+    let (id, locked, seed) = match first {
+        Some(f) => f,
+        None => t.log_in(name, (password, &code))?,
+    };
     let m = Key::from_seed(&seed);
     if here(dir, &t.book, &id).is_some() {
         return Err(HERE.into());

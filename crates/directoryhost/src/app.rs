@@ -817,7 +817,7 @@ impl App {
             );
         }
         if let Some(why) = &p.why {
-            out.push(label("").and(bad(why.clone())));
+            out.push(Line::from(bad(why.clone())));
         }
         out.push(label("Its code:").and(text(p.code.clone())));
         let address = if self.settings.address.is_empty() {
@@ -1324,7 +1324,7 @@ impl Pages for App {
                 "Carry on without the main one?",
                 "Only if the main directory is gone for good.\n\nThis computer keeps the pilots from \
                  then on. If the main one had accepted it as a backup, zones and games follow at \
-                 once. If not, they follow after they looked for the old one in vain for 30 days. \
+                 once. If not, players and zone owners must add this directory's address to their list, and games and zones take it once they looked for the old one in vain for 30 days. \
                  Passwords with a pilot code go on working; recovery by email must be turned on \
                  again.\n\nCarry on?"
                     .into(),

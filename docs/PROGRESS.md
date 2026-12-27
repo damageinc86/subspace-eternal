@@ -2158,4 +2158,7 @@ Next:
 
 - Pilot codes; anybody copies the pilots without asking and can carry on from the copy; [Hide] removed. Everybody needs
   this build (accounts `SPEAKS` 4). Pilots from before get a code when their password is changed.
+- After an independent review: copies follow whoever keeps the pilots now; a file says itself whether anything was left
+  out of it, so a removed backup keeps what it had; strangers who copy get less of the computer's time; carrying on
+  from a copy that was never accepted needs "Its address"; a pilot whose code is on another computer can type it.
 - Guide: `docs/BACKUP-TEST-GUIDE.md`. Next: turns (Q38), then email by two, kick and ban, squads.

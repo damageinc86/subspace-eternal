@@ -56,7 +56,8 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). He said yes to the pilot code and to backups that
   copy without asking; both are built (see `docs/DESIGN.md`). [Hide] is gone. Rest, in this order: directories take turns
   writing; recovery by email needs two directories; kick and ban in Zone Host. Then squads.
-  Small: a directory that carried on by itself doesn't step back when the old main one returns.
+  Small: a directory that carried on by itself doesn't step back when the old main one returns. After carrying on from
+  an open copy pilots still show "Email recovery: on", though it must be turned on again.
 - **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
   set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
   **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;

@@ -65,7 +65,6 @@ pub enum Order {
 pub struct Settings {
     pub name: String,
     pub port: u16,
-    /// Zones he doesn't show.
     /// Others reach it through a relay.
     pub relay: bool,
     /// Where others reach it; empty: they see it themselves.

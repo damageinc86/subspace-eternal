@@ -158,8 +158,10 @@ struct Visitor {
     number: u64,
     /// He stays on the line ([`Board`]).
     line: bool,
-    /// A backup of ours, proven.
+    /// Somebody who copies the pilots, proven.
     spare: Option<Id>,
+    /// The file he is getting in pieces; is it for a backup, all of it?
+    file: Option<(String, Vec<u8>, bool)>,
     link: Box<dyn Link>,
     from: IpAddr,
     /// The same, whole.
@@ -430,6 +432,7 @@ impl Desk {
             number: self.came,
             line: false,
             spare: None,
+            file: None,
             link,
             from: one_home(from.ip()),
             at: from,
@@ -542,7 +545,11 @@ impl Desk {
         }
         v.count.1 += 1;
         // (Somebody who copies the pilots asks for each file.)
-        let most = MOST_MESSAGES * if v.spare.is_some() { 20 } else { 1 };
+        let most = match &v.spare {
+            Some(k) if self.book.keepers.is_spare(k) => MOST_MESSAGES * 20,
+            Some(_) => MOST_MESSAGES * 3,
+            None => MOST_MESSAGES,
+        };
         if v.count.1 > most {
             v.link.close("Too many messages.");
             return false;

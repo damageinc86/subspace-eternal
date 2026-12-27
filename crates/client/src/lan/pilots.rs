@@ -361,6 +361,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// With the pilot code, where this computer doesn't know it.
+fn open_with(dir: &Path, w: Which, code: &str) -> Result<Account, String> {
+    let mut a = open(dir, w)?;
+    a.type_code(code)?;
+    Ok(a)
+}
+
 impl Window {
     /// `name`: the player's so far. `view`: what he wants, if we know.
     pub fn new(dir: &Path, directories: Vec<String>, name: &str, view: View) -> Window {
@@ -430,6 +437,19 @@ impl Window {
             View::Email(_) => &[Password, Email],
             View::Words(_) | View::Remove(..) | View::Stop(..) => &[Password],
         };
+        // Where the password was changed on another computer.
+        let of = match v {
+            View::Change(w)
+            | View::Email(w)
+            | View::Words(w)
+            | View::Remove(w, _)
+            | View::Stop(w, _) => self.accounts.iter().find(|a| which(a) == w),
+            _ => None,
+        };
+        let mut fields = fields.to_vec();
+        if of.is_some_and(Account::code_is_unknown) {
+            fields.insert(1, Pilot);
+        }
         let name = match (self.value(Name), v) {
             // (From one page to the next about the same pilot.)
             (n, View::Code(_) | View::Forgot(_) | View::ByWords(_)) if !n.is_empty() => n,
@@ -658,16 +678,23 @@ impl Window {
                     )
                 }
                 View::Here(w) => {
-                    open(&dir, w)?.ask_here(&mut talk(&dir, &all, &w.0)?, &new)?;
-                    said(&format!("{week} You can play all the while."), View::One(w))
+                    let mut a = open(&dir, w)?;
+                    a.ask_here(&mut talk(&dir, &all, &w.0)?, &new)?;
+                    let code = a.next_code().map_or(String::new(), |c| {
+                        format!(" Write down your new pilot code: {c}.")
+                    });
+                    said(
+                        &format!("{week} You can play all the while.{code}"),
+                        View::One(w),
+                    )
                 }
                 View::Change(w) => {
-                    open(&dir, w)?.change(&mut talk(&dir, &all, &w.0)?, &password, &new)?;
+                    open_with(&dir, w, &pilot_code)?.change(&mut talk(&dir, &all, &w.0)?, &password, &new)?;
                     said("You have a new password.", View::One(w))
                 }
                 View::Email(w) => {
                     let to = (!off).then_some(&email[..]);
-                    open(&dir, w)?.email(&mut talk(&dir, &all, &w.0)?, &password, to)?;
+                    open_with(&dir, w, &pilot_code)?.email(&mut talk(&dir, &all, &w.0)?, &password, to)?;
                     said(
                         if off {
                             "Recovery by email is off."
@@ -678,16 +705,16 @@ impl Window {
                     )
                 }
                 View::Words(w) => {
-                    open(&dir, w)?.words(&mut talk(&dir, &all, &w.0)?, &password, &new_words)?;
+                    open_with(&dir, w, &pilot_code)?.words(&mut talk(&dir, &all, &w.0)?, &password, &new_words)?;
                     said(&format!("Keep the words safe. {week}"), View::One(w))
                 }
                 View::Remove(w, device) => {
-                    open(&dir, w)?.remove(&mut talk(&dir, &all, &w.0)?, &password, &device)?;
+                    open_with(&dir, w, &pilot_code)?.remove(&mut talk(&dir, &all, &w.0)?, &password, &device)?;
                     said("That computer is off your list.", View::One(w))
                 }
                 View::Stop(w, ask) => {
                     use accounts::pilot::Stopped::*;
-                    let did = open(&dir, w)?.stop(talk(&dir, &all, &w.0), &password, ask)?;
+                    let did = open_with(&dir, w, &pilot_code)?.stop(talk(&dir, &all, &w.0), &password, ask)?;
                     let what = match did {
                         Everywhere => {
                             "Stopped. Think about a new password, if somebody could know yours."
@@ -924,6 +951,10 @@ impl Window {
                 .end(button("[I forgot it...]", Hit::Go(View::Here(w)))),
         );
         out.push(label("Pilot code:").and(match a.code() {
+            "" if a.code_is_unknown() => {
+                grey("changed on another computer of yours: it is shown there")
+            }
+            "" if a.next_code().is_some() => grey("none until your new password counts"),
             "" => grey("none yet: change the password, and he gets one"),
             c => bright(c.to_owned()),
         }));

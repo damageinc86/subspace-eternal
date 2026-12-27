@@ -52,7 +52,8 @@ Below, **A** is the computer your directory runs on now, **B** the other one.
 ## If the first one never comes back
 
 On the computer with the copy, page Pilots, **[Carry on without it...]** appears once the first one was silent for ten
-minutes. Without an [Accept] from before, zones and games follow after they looked for the old one for 30 days.
+minutes. Without an [Accept] from before, set "Its address" first, and give that address to zone owners and players: they
+add it to their list, and it counts once they looked for the old one in vain for 30 days.
 
 ## One set of pilots for everybody
 

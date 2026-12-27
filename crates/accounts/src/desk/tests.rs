@@ -594,6 +594,32 @@ fn the_pilot_code_is_needed_on_a_new_computer() {
     assert_eq!(l.code(), "TEST-C0DE");
 }
 
+/// A pilot from before there were codes gets one with his next password, and
+/// his other computer can say so.
+#[test]
+fn an_old_pilot_gets_his_code_on_one_of_two_computers() {
+    let w = World::new("nocode");
+    let mut pc = w.dave();
+    pc.drop_code(&mut w.talk(), PASSWORD).unwrap();
+    let who = ("Dave", PASSWORD, "");
+    // On this one something went wrong before: a code nobody has is left.
+    let there = crate::pilot::folder(&w.pc("lap"), &pc.book);
+    std::fs::create_dir_all(&there).unwrap();
+    let left = there.join(format!("{}.code", hex(&net::cert::sha256(b"dave")[..8])));
+    veil::write(&left, Lock::default(), b"K7QF-29XM").unwrap();
+    let mut lap = crate::pilot::enter(&w.pc("lap"), &mut w.talk(), who, "").unwrap();
+    assert!(lap.code().is_empty() && !lap.code_is_unknown());
+    let (b, c) = ("eight blue tigers", "nine pink tigers");
+    pc.change(&mut w.talk(), PASSWORD, b).unwrap();
+    assert_eq!(pc.code(), "TEST-C0DE");
+    let e = lap.change(&mut w.talk(), b, c).unwrap_err();
+    assert!(e.contains("pilot code"), "{e}");
+    assert!(lap.code_is_unknown());
+    lap.type_code("test c0de").unwrap();
+    lap.change(&mut w.talk(), b, c).unwrap();
+    assert_eq!(lap.code(), "TEST-C0DE");
+}
+
 /// With the code every pilot has in these tests.
 pub(super) fn enter(
     dir: &Path,

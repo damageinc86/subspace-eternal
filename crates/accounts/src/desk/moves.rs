@@ -770,3 +770,105 @@ pub(super) fn enter(
 ) -> Result<Account, String> {
     crate::pilot::enter(dir, t, (name, password, "test-code"), label)
 }
+
+fn copied(w: &World, i: usize) {
+    let mut n = 0;
+    until("a whole copy", || {
+        n += 1;
+        if n % 20 == 0 {
+            w.pass(6);
+        }
+        matches!(w.state(i), State::Spare { whole: true, .. }).then_some(())
+    });
+}
+
+/// Somebody copies while the book moves: he follows, and gets the files too.
+#[test]
+fn a_copy_follows_whoever_keeps_the_pilots() {
+    let w = World::new("follows", 3);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    prepare_spare(&w.at(2), &w.with(0, |d| d.book.id)).unwrap();
+    w.start(2);
+    copied(&w, 2);
+    w.pass(6);
+    w.settled(1);
+    let (k, now) = (w.with(1, |d| d.key.id()), w.now());
+    w.with(0, |d| d.hand_over(&k, now)).unwrap();
+    w.becomes(1, State::Keeper);
+    let zed = w.pilot(1, "Zed");
+    until("Zed's file", || {
+        w.pass(1);
+        let at = w.at(2).join("pilots").join(hex(&zed.id));
+        at.exists().then_some(())
+    });
+    assert_eq!(private(&w, 2, &zed.id).secrets.len(), 1);
+}
+
+/// It has the last entries of the main one, which its backup hasn't. It isn't
+/// its place to hand them on, and it keeps quiet.
+#[test]
+fn a_copy_that_knew_more_rests() {
+    let w = World::new("rests", 3);
+    w.start(0);
+    w.pilot(0, "Dave");
+    w.backup(1);
+    prepare_spare(&w.at(2), &w.with(0, |d| d.book.id)).unwrap();
+    w.start(2);
+    copied(&w, 2);
+    w.all.lock().unwrap()[1].cut = true;
+    w.pilot(0, "Rex");
+    until("Rex in the copy", || {
+        w.pass(1);
+        w.with(2, |d| d.book.named("Rex")).map(|_| ())
+    });
+    w.stop(0);
+    w.all.lock().unwrap()[1].cut = false;
+    for _ in 0..12 {
+        w.pass(60);
+        let _ = w.talk(1, None);
+    }
+    w.becomes(1, State::Keeper);
+    until("it follows", || {
+        w.pass(1);
+        w.with(2, |d| d.book.named("Rex").is_none()).then_some(())
+    });
+    w.pass(6);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    w.with(2, |d| {
+        assert!(d.keep.orphans.is_empty());
+        let keep::Role::Spare(m) = &d.keep.role else {
+            panic!()
+        };
+        assert!(m.rests());
+    });
+}
+
+/// What it had while it was accepted a copy doesn't lose.
+#[test]
+fn a_removed_backup_keeps_what_it_has() {
+    let w = World::new("keeps", 2);
+    w.start(0);
+    let mut dave = w.pilot(0, "Dave");
+    w.backup(1);
+    until("the rest", || {
+        w.pass(1);
+        private(&w, 1, &dave.id).mark.map(|_| ())
+    });
+    let (k, now) = (w.with(1, |d| d.key.id()), w.now());
+    w.with(0, |d| d.remove(&k, now)).unwrap();
+    w.stop(0);
+    w.start(0);
+    let new = "eight blue tigers";
+    dave.change(&mut w.talk(0, None).unwrap(), PASSWORD, new)
+        .unwrap();
+    let master = private(&w, 0, &dave.id).secrets.last().unwrap().0;
+    until("the new password", || {
+        w.pass(1);
+        let p = private(&w, 1, &dave.id);
+        p.secrets.iter().any(|s| s.0 == master).then_some(())
+    });
+    let p = private(&w, 1, &dave.id);
+    assert!(p.mark.is_some() && !p.computers.is_empty());
+}

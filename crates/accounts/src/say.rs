@@ -208,6 +208,8 @@ pub enum Tell {
     File {
         data: Vec<u8>,
         last: bool,
+        /// Nothing left out: for an accepted backup.
+        full: bool,
     },
     No(String),
     /// Not now, not later: it doesn't fit.
@@ -525,7 +527,9 @@ impl Tell {
                 .u8(u8::from(*more))
                 .u8(u8::from(*yours))
                 .list(zones, |w, z| w.raw(z)),
-            Tell::File { data, last } => head(16).bytes(data).u8(u8::from(*last)),
+            Tell::File { data, last, full } => {
+                (head(16).bytes(data).u8(u8::from(*last))).u8(u8::from(*full))
+            }
             Tell::No(why) => head(12).text(net::msg::cut(why, MAX_WHY)),
             Tell::Never(why) => head(17).text(net::msg::cut(why, MAX_WHY)),
         }
@@ -587,6 +591,7 @@ impl Tell {
             16 => Tell::File {
                 data: r.bytes(PAGE)?,
                 last: r.flag()?,
+                full: r.flag()?,
             },
             _ => return None,
         };

@@ -11,7 +11,7 @@
 //! may change when two kept it at the same time.
 
 use super::{hex, Desk, Private, Visitor, JUNK};
-use crate::board::{without_letters, zone_of_line, Board};
+use crate::board::{with_our_letters, without_letters, zone_of_line, Board};
 use crate::book::LONGEST_ADDRESS;
 use crate::book::{Against, Book, Deed, Entry, Keepers, Signed, Spare, MOST_SPARES};
 use crate::login::Lodge;
@@ -52,6 +52,9 @@ const LATELY: u64 = 180;
 const OFFERS: usize = 20;
 const NAMES: usize = 200;
 const ZONES: usize = 200;
+/// What one home that isn't an accepted backup may read in ten seconds: files
+/// and pieces of 64 KB.
+const COPYING: u32 = 1200;
 const PIECE: usize = PAGE / 2;
 /// An address that changes by itself is written at most so often.
 const MOVES: u64 = 6 * 3600;
@@ -193,6 +196,27 @@ fn for_all(name: &str, b: Vec<u8>) -> Option<Vec<u8>> {
     Some(b)
 }
 
+/// Such a file for a copy that had more once: what isn't in it stays.
+fn over_ours(name: &str, theirs: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+    if name.starts_with("pilots/") {
+        let (mut p, o) = (Private::read(theirs)?, Private::read(ours)?);
+        p.mark = p.mark.or(o.mark);
+        if p.computers.is_empty() {
+            p.computers = o.computers;
+        }
+        for s in o.secrets {
+            if !p.secrets.iter().any(|x| x.0 == s.0) {
+                p.secrets.push(s);
+            }
+        }
+        return Some(p.bytes());
+    }
+    if name.starts_with("talk/") && name != "talk/zones.bin" {
+        return with_our_letters(theirs, ours);
+    }
+    None
+}
+
 /// Which book is in this folder, if it isn't that of its own key.
 pub fn which(dir: &Path) -> Result<Option<Id>, String> {
     match veil::read(&dir.join("which.bin"), Lock::default()) {
@@ -297,6 +321,10 @@ pub(super) struct Mirror {
     back: u32,
     /// Everything was copied since we started.
     synced: bool,
+    /// Accepted just now: what isn't for everybody is still coming.
+    filling: bool,
+    /// The main one can't take us as a backup, and told us why.
+    refused: bool,
     /// The keeper stands still for us: once more round, then we go on.
     yours: bool,
     ready: bool,
@@ -304,6 +332,14 @@ pub(super) struct Mirror {
     zones: Vec<Id>,
     came: HashMap<Id, u64>,
     visited: u64,
+}
+
+#[cfg(test)]
+impl Mirror {
+    /// It waits until there may be news.
+    pub(super) fn rests(&self) -> bool {
+        (self.peer.as_ref()).is_some_and(|p| matches!(p.step, Step::Rest(_)))
+    }
 }
 
 pub(super) enum Role {
@@ -334,7 +370,7 @@ pub(super) struct Keep {
     probed: u64,
     moved: u64,
     /// Written here while another went on: he is to have it.
-    orphans: VecDeque<(Signed, Vec<u8>)>,
+    pub(super) orphans: VecDeque<(Signed, Vec<u8>)>,
     said: Option<String>,
     connect: Option<Connect>,
     /// Where others reach this computer, if its owner says so; the port; the
@@ -793,6 +829,11 @@ impl Desk {
         self.log
             .push("another computer keeps the pilots now; this one is its backup".into());
         self.hang_up_all("The pilot database moved to another computer.");
+        for v in &mut self.visitors {
+            // (Also who copies from us: he is to find the other.)
+            v.link.close("");
+        }
+        self.visitors.clear();
         self.cut_at(cut as usize)?;
         self.keep.handing = None;
         self.keep.behind = false;
@@ -814,7 +855,9 @@ impl Desk {
             .filter(|e| !e.signed.deed.is_of_keepers())
             .map(|e| e.signed.clone())
             .collect();
-        for s in late {
+        // (Only a copy: it had them from a keeper, who hands them on himself.)
+        let ours = !self.is_spare() || self.book.keepers.is_spare(&self.key.id());
+        for s in late.into_iter().filter(|_| ours) {
             // (Without his file his change still counts.)
             let p = self.private(&s.pilot).map(|p| p.bytes());
             if !self.keep.orphans.iter().any(|o| o.0 == s) {
@@ -967,10 +1010,14 @@ impl Desk {
                 };
                 match self.keep.offers.iter().position(|o| o.key == key) {
                     Some(i) => self.keep.offers[i] = o,
-                    None if self.keep.offers.len() >= OFFERS => {
-                        return Err("Too many computers ask to be a backup there.".into())
-                    }
                     None => {
+                        if self.keep.offers.len() >= OFFERS {
+                            // (One nobody can reach makes room.)
+                            let there = |o: &Offer| self.keep.reached.contains_key(&o.key);
+                            let i = self.keep.offers.iter().position(|o| !there(o));
+                            let i = i.ok_or("Too many computers copy the pilots there.")?;
+                            self.keep.offers.remove(i);
+                        }
                         if self.home_over("offer", v.from, super::DAY, 20, now) {
                             return Err(super::SLOWLY.into());
                         }
@@ -993,7 +1040,9 @@ impl Desk {
                 if self.is_spare() || !proven_spare(&key, &c, &proof) {
                     return Err(JUNK.into());
                 }
-                self.keep.asked.insert(key, now);
+                if self.book.keepers.is_spare(&key) {
+                    self.keep.asked.insert(key, now);
+                }
                 v.spare = Some(key);
                 let ch = &self.keep.changes;
                 let since = if run == ch.run { since } else { 0 };
@@ -1014,23 +1063,35 @@ impl Desk {
                     return Err(JUNK.into());
                 };
                 let trusted = self.book.keepers.is_spare(&who);
-                // (What isn't there any more is empty.)
-                let b = match veil::read(&self.dir.join(&name), Lock::default()) {
-                    Ok(b) => b,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    Err(_) => return Err(format!("The file {name} can't be read there.")),
-                };
-                let b = if trusted {
-                    b
-                } else {
-                    for_all(&name, b).ok_or("That file can't be read there.")?
-                };
-                let rest = b.get(from as usize..).unwrap_or_default();
+                if from == 0 {
+                    // (What isn't there any more is empty.)
+                    let b = match veil::read(&self.dir.join(&name), Lock::default()) {
+                        Ok(b) => b,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                        Err(_) => return Err(format!("The file {name} can't be read there.")),
+                    };
+                    let work = 1 + b.len() / 65536;
+                    let slowly = |d: &mut Desk| d.home_over("copy", v.from, 10, COPYING, now);
+                    if !trusted && (0..work).any(|_| slowly(self)) {
+                        return Err(super::SLOWLY.into());
+                    }
+                    let b = if trusted {
+                        b
+                    } else {
+                        for_all(&name, b).ok_or("That file can't be read there.")?
+                    };
+                    v.file = Some((name, b, trusted));
+                } else if v.file.as_ref().is_none_or(|f| f.0 != name) {
+                    return Err(JUNK.into());
+                }
+                let (whole, full) = v.file.as_ref().map_or((&[][..], false), |f| (&f.1, f.2));
+                let rest = whole.get(from as usize..).ok_or(JUNK)?;
                 let data = rest[..rest.len().min(PIECE)].to_vec();
-                Ok(Tell::File {
-                    last: data.len() == rest.len(),
-                    data,
-                })
+                let last = data.len() == rest.len();
+                if last {
+                    v.file = None;
+                }
+                Ok(Tell::File { last, data, full })
             }
             Say::Again {
                 key,
@@ -1155,6 +1216,7 @@ impl Desk {
             return;
         };
         if m.heard == 0 {
+            m.accepted = self.book.keepers.is_spare(&self.key.id());
             m.heard = now;
         }
         self.keep.role = Role::Spare(Box::default());
@@ -1271,7 +1333,7 @@ impl Desk {
         let Some(rank) = k.spares.iter().position(|s| s.key == me) else {
             return false;
         };
-        if self.keep.whole == 0 || m.tried < k.addresses().len().max(1) {
+        if self.keep.whole == 0 || m.filling || m.tried < k.addresses().len().max(1) {
             return false;
         }
         // An old copy waits long: perhaps the main one is only being started.
@@ -1304,6 +1366,13 @@ impl Desk {
             return Err("The main directory was there a moment ago.".into());
         }
         let revived = !self.book.keepers.is_spare(&self.key.id());
+        if revived && self.keep.address.is_empty() {
+            return Err(
+                "First set \"Its address\": where players and zones reach this computer. \
+                        Nobody knows it yet."
+                    .into(),
+            );
+        }
         self.take_over(revived, now)
     }
 
@@ -1431,6 +1500,7 @@ impl Desk {
             // (Now also what isn't for everybody: all files again.)
             (m.run, m.have) = (0, 0);
         }
+        m.filling = listed && (!m.accepted || m.filling && m.have == 0);
         m.accepted = listed;
         m.synced = true;
         if now >= self.keep.whole.saturating_add(STAMP) || now < self.keep.whole {
@@ -1519,10 +1589,14 @@ impl Desk {
             }
             // (It may copy all the same.)
             (Tell::No(why), Step::Offer) => {
+                m.refused = true;
                 self.say_once(format!("ERROR {why}"));
                 self.ask_entries(m);
             }
-            (Tell::Sent, Step::Offer) => self.ask_entries(m),
+            (Tell::Sent, Step::Offer) => {
+                m.refused = false;
+                self.ask_entries(m);
+            }
             (Tell::Entries { all, more }, Step::Entries) => {
                 (m.heard, m.tried) = (now, 0);
                 if m.back > 0 {
@@ -1563,9 +1637,10 @@ impl Desk {
                 m.ready = false;
                 self.ask_next(m);
             }
+            // (It isn't the main one any more: who is?)
             (Tell::No(_), Step::Changed) => {
-                p.step = Step::Rest(now + NEWS);
-                self.put_held(m, now)?;
+                m.tried += 1;
+                return Err(String::new());
             }
             (
                 Tell::Changed {
@@ -1588,10 +1663,10 @@ impl Desk {
                 }
                 m.have = since;
                 self.put_held(m, now)?;
-                if m.accepted {
+                if m.accepted || !m.refused {
                     self.keep.said = None;
                 }
-                if !self.keep.orphans.is_empty() {
+                if m.accepted && !self.keep.orphans.is_empty() {
                     self.ask_next(m);
                     return Ok(false);
                 }
@@ -1606,7 +1681,7 @@ impl Desk {
                     p.step = Step::Rest(now + NEWS);
                 }
             }
-            (Tell::File { data, last }, Step::File(name, got)) => {
+            (Tell::File { data, last, full }, Step::File(name, got)) => {
                 m.heard = now;
                 got.extend(data);
                 if !last {
@@ -1618,7 +1693,12 @@ impl Desk {
                     return Ok(false);
                 }
                 if !got.is_empty() {
-                    veil::write(&self.dir.join(&*name), Lock::default(), got)?;
+                    let at = self.dir.join(&*name);
+                    // (Once accepted, we have more than everybody gets now. Our
+                    // book doesn't know it yet: its entries come after this.)
+                    let ours = veil::read(&at, Lock::default()).ok().filter(|_| !full);
+                    let both = ours.and_then(|o| over_ours(name, got, &o));
+                    veil::write(&at, Lock::default(), both.as_ref().unwrap_or(got))?;
                 }
                 self.private.clear();
                 self.ask_file(m, now)?;
