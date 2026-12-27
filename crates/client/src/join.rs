@@ -45,6 +45,8 @@ pub struct Join {
     lan: Option<bool>,
     /// Said instead of our own line (a LAN zone's download).
     pub line: Option<String>,
+    /// How far that is, from 0 to 1.
+    pub bar: Option<f32>,
     /// To another arena of the zone we're in.
     arena_change: bool,
     /// Time for the stars, which never wait.
@@ -68,6 +70,7 @@ impl Join {
             mode_workspace: None,
             lan: None,
             line: None,
+            bar: None,
             arena_change: false,
             sky: 0,
         }
@@ -313,6 +316,11 @@ impl Join {
         if let Some(t) = self.text() {
             let x = (w / 2.0 - t.len() as f32 * BitmapFont::W / 2.0).round();
             font.draw_faded(&t, x, (h * 0.8).round(), TextColour::Blue, fade);
+            if let Some(done) = self.bar {
+                use look::widgets::{progress_bar, BAR_BLOCKS, BAR_STEP};
+                let x = (w - BAR_BLOCKS as f32 * BAR_STEP) / 2.0;
+                progress_bar(x.round(), (h * 0.8).round() + 18.0, BAR_BLOCKS, done);
+            }
         }
     }
 }

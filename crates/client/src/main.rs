@@ -1600,6 +1600,7 @@ async fn main() {
                         }
                     }
                     j.line = lan.progress();
+                    j.bar = lan.downloaded();
                     let arrived = lan_over.is_none() && j.update(ticks);
                     let mut lan_game = None;
                     if arrived && j.is_lan() {

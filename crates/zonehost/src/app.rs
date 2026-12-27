@@ -1282,6 +1282,7 @@ impl App {
                 text: field.text.clone(),
                 hit: Some(Hit::Type(f)),
                 colour: TextColour::White,
+                bar: None,
             },
             _ => text(now),
         }

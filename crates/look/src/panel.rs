@@ -8,7 +8,7 @@
 
 use crate::repeat::KeyRepeat;
 use crate::text::{cursor_on, fit_text, input_tail, tallfont, wrap_text, BitmapFont, TextColour};
-use crate::widgets::{hover_fill, tube_frame, List, CHOSEN};
+use crate::widgets::{hover_fill, progress_bar, tube_frame, List, BAR_BLOCKS, BAR_STEP, CHOSEN};
 use crate::{stars, view};
 use macroquad::prelude::*;
 
@@ -18,6 +18,8 @@ pub struct Piece<H> {
     pub text: String,
     pub hit: Option<H>,
     pub colour: TextColour,
+    /// In place of the text: so many percent of a bar.
+    pub bar: Option<u8>,
 }
 
 /// Pieces beside each other, and those at the right end.
@@ -61,6 +63,16 @@ fn piece<H>(t: impl Into<String>, hit: Option<H>, colour: TextColour) -> Piece<H
         text: t.into(),
         hit,
         colour,
+        bar: None,
+    }
+}
+
+/// How far something is that takes more than a few seconds, from 0 to 1.
+pub fn bar<H>(done: f32) -> Piece<H> {
+    let wide = (BAR_BLOCKS as f32 * BAR_STEP / BitmapFont::W).ceil() as usize;
+    Piece {
+        bar: Some((done.clamp(0.0, 1.0) * 100.0) as u8),
+        ..piece(" ".repeat(wide), None, TextColour::Green)
     }
 }
 
@@ -137,6 +149,10 @@ pub trait Pages {
     fn question(&self) -> Option<Question<Self::Hit>>;
     /// The line under the page.
     fn note(&self) -> Option<&str>;
+    /// How far that is, from 0 to 1: a bar beside the note.
+    fn progress(&self) -> Option<f32> {
+        None
+    }
     /// Whether the page keeps to its end as lines are added (a log).
     fn follows(&self) -> bool;
     fn update(&mut self, i: Input<Self::Hit>);
@@ -160,6 +176,7 @@ pub struct Drawn<H> {
     pub hit: Option<H>,
     /// The page that is shown (among the names of all).
     chosen: bool,
+    bar: Option<u8>,
 }
 
 pub fn frame((w, h): (f32, f32)) -> Rect {
@@ -220,6 +237,7 @@ pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P
             hit: Some(to),
             text: t,
             chosen: on,
+            bar: None,
         });
         x += BitmapFont::width(label) + 72.0;
     }
@@ -238,6 +256,7 @@ pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P
                 colour: p.colour,
                 hit: p.hit,
                 chosen: false,
+                bar: p.bar,
             });
             right -= BitmapFont::W;
         }
@@ -258,6 +277,7 @@ pub fn page<P: Pages>(app: &P, list: &mut List, size: (f32, f32)) -> Vec<Drawn<P
                     hit: p.hit.filter(|_| !typed),
                     text,
                     chosen: false,
+                    bar: p.bar,
                 });
             }
             x += BitmapFont::width(&p.text);
@@ -287,6 +307,7 @@ pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Draw
         colour: TextColour::Crimson,
         hit: None,
         chosen: false,
+        bar: None,
     }];
     y += 2.0 * ROW;
     for l in lines {
@@ -296,6 +317,7 @@ pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Draw
             colour: TextColour::Green,
             hit: None,
             chosen: false,
+            bar: None,
         });
         y += ROW;
     }
@@ -309,6 +331,7 @@ pub fn question<P: Pages>(app: &P, (w, h): (f32, f32)) -> Option<(Rect, Vec<Draw
             colour: TextColour::Yellow,
             hit: Some(hit),
             chosen: false,
+            bar: None,
         });
     }
     Some((f, out))
@@ -345,7 +368,10 @@ fn put<H>(font: &BitmapFont, all: &[Drawn<H>], lit: bool) {
                 BitmapFont::H + 4.0,
             ));
         }
-        font.draw(&d.text, d.rect.x, d.rect.y + 1.0, d.colour);
+        match d.bar {
+            Some(b) => progress_bar(d.rect.x, d.rect.y + 3.0, BAR_BLOCKS, f32::from(b) / 100.0),
+            None => font.draw(&d.text, d.rect.x, d.rect.y + 1.0, d.colour),
+        }
     }
 }
 
@@ -414,6 +440,11 @@ pub fn draw_in_front<P: Pages>(
         let room = f.w - 2.0 * EDGE - 160.0;
         let note = fit_text(note, room);
         font.draw(note, f.x + EDGE, bottom, TextColour::Yellow);
+        if let Some(done) = app.progress() {
+            let x = f.x + EDGE + BitmapFont::width(note) + 12.0;
+            let blocks = ((f.x + f.w - EDGE - x) / BAR_STEP).max(0.0) as usize;
+            progress_bar(x, bottom + 2.0, blocks.min(BAR_BLOCKS), done);
+        }
     }
     if n > shown {
         let more = format!("{}-{} of {n}", list.first + 1, (list.first + shown).min(n));

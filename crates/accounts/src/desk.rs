@@ -257,6 +257,9 @@ pub struct Shown {
     pub trouble: Option<String>,
     /// Other directories.
     pub links: Vec<links::Shown>,
+    /// Pilots of older builds: those made ready for other directories, and all
+    /// there were.
+    pub ready: Option<(usize, usize)>,
 }
 
 /// What the passwords of one group are proven with.
@@ -379,11 +382,13 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Pilots from before have no work to show, and nobody else would take them.
 /// Their owners may never come again, so it is done here, one by one.
-fn see_to_work(people: &People, done: Sender<Did>) -> Result<(), String> {
+/// How many there are.
+fn see_to_work(people: &People, done: Sender<Did>) -> Result<usize, String> {
     let of = |id: Id| people.story(&id).map(|s| (id, s.what_work()));
     let all: Vec<_> = people.without_work().into_iter().filter_map(of).collect();
-    if all.is_empty() {
-        return Ok(());
+    let n = all.len();
+    if n == 0 {
+        return Ok(0);
     }
     let run = move || {
         for (id, what) in all {
@@ -396,7 +401,7 @@ fn see_to_work(people: &People, done: Sender<Did>) -> Result<(), String> {
         }
     };
     let t = std::thread::Builder::new().name("work".into()).spawn(run);
-    t.map(drop).map_err(|e| e.to_string())
+    t.map(|_| n).map_err(|e| e.to_string())
 }
 
 impl Desk {
@@ -418,7 +423,7 @@ impl Desk {
         let lodges = open_lodges(dir, mark, &key, &people)?;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
-        see_to_work(&people, tell.clone())?;
+        let old = see_to_work(&people, tell.clone())?;
         std::thread::Builder::new()
             .name("mail".into())
             .spawn(move || work(&todo, &tell, post))
@@ -441,7 +446,10 @@ impl Desk {
             done,
             mails: false,
             relay: false,
-            shown: Shown::default(),
+            shown: Shown {
+                ready: Some((0, old)).filter(|r| r.1 > 0),
+                ..Shown::default()
+            },
             mail_day: 0,
             naming: Vec::new(),
             news: Vec::new(),
@@ -670,7 +678,9 @@ impl Desk {
                 if self.people.show_work(&id, work, now) == Ok(true) {
                     self.news.push((id, 0));
                 }
-                if self.people.without_work().is_empty() {
+                let (n, all) = self.shown.ready.map_or((0, 0), |r| (r.0 + 1, r.1));
+                self.shown.ready = (n < all).then_some((n, all));
+                if n == all {
                     let line = "all pilots from before can go to other directories now";
                     self.log.push(line.into());
                 }

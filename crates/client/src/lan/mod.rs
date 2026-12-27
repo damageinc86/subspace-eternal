@@ -1661,6 +1661,18 @@ impl Lan {
         }
     }
 
+    /// How far the download is, from 0 to 1.
+    pub fn downloaded(&self) -> Option<f32> {
+        match &self.joining.as_ref()?.stage {
+            Stage::Getting(_, d) => {
+                let (got, all) = d.progress();
+                Some(got as f32 / all.max(1) as f32)
+            }
+            Stage::Placing(_) => Some(1.0),
+            _ => None,
+        }
+    }
+
     /// The zone we're in: its map and pictures aren't our library's.
     pub fn zone(&self) -> Option<&Zone> {
         self.zone.as_deref()

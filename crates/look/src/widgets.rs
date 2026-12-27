@@ -5,6 +5,25 @@ use crate::rgb;
 use macroquad::prelude::*;
 use std::ops::Range;
 
+/// The bar of blocks that shows how far something is that takes a while.
+pub const BAR_BLOCK: f32 = 8.0;
+pub const BAR_STEP: f32 = BAR_BLOCK + 2.0;
+pub const BAR_BLOCKS: usize = 30;
+
+/// With its top left there; `done` from 0 to 1.
+pub fn progress_bar(x: f32, y: f32, blocks: usize, done: f32) {
+    let filled = (blocks as f32 * done.clamp(0.0, 1.0)).round() as usize;
+    for i in 0..blocks {
+        let colour = if i < filled {
+            GREEN
+        } else {
+            Color::from_rgba(20, 48, 20, 255)
+        };
+        let x = x + i as f32 * BAR_STEP;
+        draw_rectangle(x, y, BAR_BLOCK, BAR_BLOCK, colour);
+    }
+}
+
 /// The 3-pixel frame "tube", outside to inside.
 pub const TUBE: [Color; 3] = [rgb(82, 82, 82), rgb(107, 99, 99), rgb(132, 132, 132)];
 

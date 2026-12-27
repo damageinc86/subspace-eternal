@@ -1349,9 +1349,17 @@ impl Pages for Window {
     }
     fn note(&self) -> Option<&str> {
         match &self.job {
+            Some(_) if matches!(self.view, View::Make(_) | View::Rename(_)) => {
+                Some("Your computer earns the name: this takes up to a minute...")
+            }
             Some(_) => Some("One moment..."),
             None => self.note.as_deref(),
         }
+    }
+    fn progress(&self) -> Option<f32> {
+        self.job
+            .as_ref()
+            .and_then(|_| accounts::lock::work_so_far())
     }
     fn follows(&self) -> bool {
         false

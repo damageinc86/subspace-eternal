@@ -3,7 +3,7 @@
 
 use net::player::{random, Id, Key};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use zeroize::{Zeroize, Zeroizing};
 
 /// A key's 32 bytes; wiped when done with.
@@ -259,7 +259,30 @@ fn effort(what: &[u8; 32], n: u64) -> u32 {
 /// The number that shows the work was done for `what`.
 pub fn work(what: &[u8; 32]) -> u64 {
     let bits = EFFORT.load(Relaxed);
-    (0..).find(|n| effort(what, *n) >= bits).unwrap_or(0)
+    TRIED.store(0, Relaxed);
+    let found = (0..).find(|n| {
+        if n % 0x1_0000 == 0 {
+            TRIED.store(*n, Relaxed);
+        }
+        effort(what, *n) >= bits
+    });
+    TRIED.store(u64::MAX, Relaxed);
+    found.unwrap_or(0)
+}
+
+/// Tries of the work going on in this program; the highest number: none.
+static TRIED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// How far it is, from 0 to 1. (It is luck: this is how probable it was to be
+/// done by now, so it always moves and never says more than is true.)
+pub fn work_so_far() -> Option<f32> {
+    let t = TRIED.load(Relaxed);
+    (t != u64::MAX).then(|| part(t))
+}
+
+fn part(tries: u64) -> f32 {
+    let usual = (1u64 << EFFORT.load(Relaxed)) as f32;
+    1.0 - (-(tries as f32) / usual).exp()
 }
 
 pub fn worked(what: &[u8; 32], n: u64) -> bool {
@@ -350,6 +373,12 @@ mod tests {
         assert!(key_of_words("one two").unwrap_err().contains("2 words"));
         let typo = w.replacen(w.split(' ').next().unwrap(), "xyzzy", 1);
         assert!(key_of_words(&typo).unwrap_err().contains("xyzzy"));
+    }
+
+    #[test]
+    fn the_bar_moves_and_never_says_too_much() {
+        let all: Vec<f32> = (0..20).map(|i| part(i << 10)).collect();
+        assert!(all[0] == 0.0 && all.windows(2).all(|w| w[0] < w[1]) && all[19] < 1.0);
     }
 
     #[test]

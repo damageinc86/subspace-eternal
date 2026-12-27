@@ -771,12 +771,22 @@ impl App {
                 Some(i) => line.end(button("[Remove]", Hit::Unlink(i))),
                 None => line,
             });
+            if let Some(part) = l.part.filter(|_| l.linked == Linked::Busy) {
+                out.push(Line::from(text("    ")).and(panel::bar(f32::from(part) / 100.0)));
+            }
             let more = match (l.linked, &l.name[..], &l.why[..]) {
                 (Linked::No, _, why) if !why.is_empty() => bad(format!("    {why}")),
                 (_, "", _) => continue,
                 (_, name, _) => grey(format!("    \"{name}\"")),
             };
             out.push(Line::from(more));
+        }
+        if let Some((n, all)) = p.ready {
+            let now = accounts::lock::work_so_far().unwrap_or(0.0);
+            out.push(Line::from(grey(format!(
+                "  Pilots of the older version made ready for other directories: {n} of {all}"
+            ))));
+            out.push(Line::from(text("  ")).and(panel::bar((n as f32 + now) / all as f32)));
         }
         if p.links.is_empty() {
             out.push(Line::from(grey(
@@ -1648,10 +1658,12 @@ mod tests {
                 linked: [Linked::No, Linked::Busy, Linked::Same][i % 3],
                 why: "why ".repeat(60),
                 same: i.is_multiple_of(2).then_some(500),
+                part: Some(50),
             };
             a.settings.links = vec!["x".repeat(120)];
             a.shown.pilots = Some(accounts::desk::Shown {
                 links: (0..8).map(one).collect(),
+                ready: Some((3, 12)),
                 ..Default::default()
             });
             for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {

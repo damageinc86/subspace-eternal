@@ -129,6 +129,8 @@ pub struct Shown {
     pub why: String,
     /// Seconds since both had the same.
     pub same: Option<u64>,
+    /// So many percent of what is missing here came.
+    pub part: Option<u8>,
 }
 
 pub struct Links {
@@ -290,20 +292,20 @@ impl Desk {
             (self.visitors.iter()).find(|v| v.peer.as_ref().is_some_and(|p| p.key == Some(*k)))
         };
         let state = |v: Option<&Visitor>| match v.and_then(|v| v.mate.as_ref()) {
-            None => (Linked::No, None),
+            None => (Linked::No, None, None),
             Some(m) => {
                 let same = m.same.map(|t| now.saturating_sub(t));
                 let l = match m.busy() || m.same.is_none() {
                     true => Linked::Busy,
                     false => Linked::Same,
                 };
-                (l, same)
+                (l, same, m.so_far().map(|f| (f * 100.0) as u8))
             }
         };
         let mut out = Vec::new();
         let mut seen = Vec::new();
         for c in &self.links.calls {
-            let (linked, same) = state(c.key.as_ref().and_then(live));
+            let (linked, same, part) = state(c.key.as_ref().and_then(live));
             if !c.typed && linked == Linked::No {
                 continue;
             }
@@ -315,6 +317,7 @@ impl Desk {
                 linked,
                 why: c.why.clone(),
                 same: same.or(c.same.map(|t| now.saturating_sub(t))),
+                part,
             });
         }
         for v in &self.visitors {
@@ -322,7 +325,7 @@ impl Desk {
             if p.key.is_none_or(|k| seen.contains(&k)) {
                 continue;
             }
-            let (linked, same) = state(Some(v));
+            let (linked, same, part) = state(Some(v));
             out.push(Shown {
                 address: String::new(),
                 name: p.name.clone(),
@@ -330,6 +333,7 @@ impl Desk {
                 linked,
                 why: String::new(),
                 same,
+                part,
             });
         }
         out

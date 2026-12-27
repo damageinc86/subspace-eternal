@@ -93,8 +93,7 @@ pub fn overwrite_lines(name: &str) -> [String; 2] {
         "Overwrite the current saved version? (this will update all arena packs that contain this game mode)".into(),
     ]
 }
-const SCAN_BLOCK: f32 = 8.0;
-const SCAN_STEP: f32 = SCAN_BLOCK + 2.0;
+const SCAN_STEP: f32 = look::widgets::BAR_STEP;
 
 /// The window's lines: (x, y, text, colour, click).
 pub(super) struct Line(
@@ -108,7 +107,7 @@ pub(super) struct Line(
 struct ScanBar {
     y: f32,
     blocks: usize,
-    filled: usize,
+    done: f32,
 }
 
 struct PickerRules {
@@ -489,7 +488,7 @@ fn layout_at(
         scan_bar = Some(ScanBar {
             y,
             blocks,
-            filled: (blocks as f32 * progress).round() as usize,
+            done: progress,
         });
         y += h;
     } else if let Some(scan) = &b.scan {
@@ -1157,20 +1156,7 @@ pub fn draw(b: &ModeBuilder, font: &BitmapFont) {
         }
     }
     if let Some(bar) = &layout.scan_bar {
-        for i in 0..bar.blocks {
-            let colour = if i < bar.filled {
-                GREEN
-            } else {
-                Color::from_rgba(20, 48, 20, 255)
-            };
-            draw_rectangle(
-                X + PAD + i as f32 * SCAN_STEP,
-                bar.y + 2.0,
-                SCAN_BLOCK,
-                SCAN_BLOCK,
-                colour,
-            );
-        }
+        look::widgets::progress_bar(X + PAD, bar.y + 2.0, bar.blocks, bar.done);
     }
     if let (Some((x, y, pw, ph)), Some(browser)) = (layout.graphic_preview, &b.graphics) {
         if let Some(graphic) = &browser.preview {
@@ -1660,7 +1646,7 @@ mod tests {
         let scanning = layout_at(&b, 1024.0, 768.0, started + duration / 2, false);
         let rules = scanning.rules.unwrap();
         let bar = scanning.scan_bar.unwrap();
-        assert_eq!((bar.filled, bar.blocks), (15, 30));
+        assert_eq!(((bar.done * 30.0).round(), bar.blocks), (15.0, 30));
         assert!(map.1 < rules.map_bottom && rules.map_bottom < bar.y && bar.y < rules.footer);
         assert!(!scanning
             .lines

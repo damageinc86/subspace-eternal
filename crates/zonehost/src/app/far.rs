@@ -440,6 +440,7 @@ impl App {
             let mut out = vec![
                 head("Bringing this zone home"),
                 Line::from(text(how)),
+                Line::from(panel::bar(got as f32 / size.max(1) as f32)),
                 Line::default(),
             ];
             if h.may_stop() {
@@ -459,11 +460,14 @@ impl App {
                 Line::from(text(why.clone())),
                 Line::from(text("Trying again... (The zone itself may run on.)")),
             ]),
-            (None, Some((got, size))) if size > 0 => out.push(Line::from(text(format!(
-                "Fetching its beacon: {} of {} MB",
-                mb(got),
-                mb(size)
-            )))),
+            (None, Some((got, size))) if size > 0 => out.extend([
+                Line::from(text(format!(
+                    "Fetching its beacon: {} of {} MB",
+                    mb(got),
+                    mb(size)
+                ))),
+                Line::from(panel::bar(got as f32 / size as f32)),
+            ]),
             _ => out.push(Line::from(text(format!(
                 "Connecting to {}...",
                 t.to.text()
@@ -529,6 +533,8 @@ impl App {
             out.push(Line::from(panel::bright(format!(
                 "              Sending the new beacon: {part} %"
             ))));
+            let done = panel::bar(at as f32 / size.max(1) as f32);
+            out.push(Line::from(text(" ".repeat(14))).and(done));
         }
         let version = self.remote.as_ref().map_or("", |r| &r.version[..]);
         out.push(

@@ -147,6 +147,9 @@ pub struct Mate {
     /// His heaps that differ from ours, still to come.
     coming: HashSet<u8>,
     heard: bool,
+    /// Heaps that differed at the last comparing, and pilots that came since.
+    heaps_then: usize,
+    came: usize,
 }
 
 const JUNK: &str = "That didn't look like a directory.";
@@ -173,6 +176,8 @@ impl Mate {
             same: None,
             coming: HashSet::new(),
             heard: false,
+            heaps_then: 0,
+            came: 0,
         }
     }
 
@@ -184,6 +189,16 @@ impl Mate {
             && self.due.is_empty()
             && self.rest.is_none()
             && self.out.is_empty())
+    }
+
+    /// How much of what differs is here, from 0 to 1.
+    pub fn so_far(&self) -> Option<f32> {
+        let waits = self.wants.len() + self.asked.len();
+        if self.heaps_then == 0 || (waits == 0 && self.coming.is_empty()) {
+            return None;
+        }
+        let heaps = 1.0 - self.coming.len() as f32 / self.heaps_then as f32;
+        Some(heaps * self.came as f32 / (self.came + waits).max(1) as f32)
     }
 
     pub fn far(&mut self, b: Vec<u8>) {
@@ -286,6 +301,9 @@ impl Mate {
                 }
                 self.coming = other.iter().copied().collect();
                 self.heard = other.is_empty();
+                if !self.busy() {
+                    (self.heaps_then, self.came) = (other.len(), 0);
+                }
                 for n in other {
                     if !self.heaps.contains(&n) {
                         self.heaps.push_back(n);
@@ -344,6 +362,7 @@ impl Mate {
                 let all = self.part.take().expect("just put in").1;
                 let print = self.asked.remove(&id);
                 self.moved = true;
+                self.came += 1;
                 if all.is_empty() {
                     return Ok(None);
                 }
