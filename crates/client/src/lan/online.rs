@@ -682,25 +682,25 @@ mod tests {
         let d = folder("online-real");
         let set = directory::Settings {
             name: "Dave's".into(),
-            port: 49250,
+            port: 29250,
             ..Default::default()
         };
         let dir = directory::start(&d.join("a"), &set).unwrap();
         let id = Identity::make().unwrap();
-        let mut outside = Server::start(&id, 49260).unwrap();
+        let mut outside = Server::start(&id, 29260).unwrap();
         let card = Card {
             name: "Night".into(),
             protocol: PROTOCOL,
             ..Default::default()
         };
         let wanted = Wanted {
-            directories: vec!["127.0.0.1:49250".into()],
+            directories: vec!["127.0.0.1:29250".into()],
             ..Default::default()
         };
         let who = (outside.port(), id.fingerprint());
         let mut z = Listing::new(who, card, Box::new(|| 5), wanted);
         let mut o = Online::new(&d.join("game"));
-        o.add("localhost:49250").unwrap();
+        o.add("localhost:29250").unwrap();
         let began = Instant::now();
         let mut doors: Vec<Box<dyn Link>> = Vec::new();
         let mut run = |o: &mut Online, done: &dyn Fn(&mut Online) -> bool| loop {
@@ -740,7 +740,7 @@ mod tests {
         let mut o = Online::new(&d.join("game"));
         run(&mut o, &|o| o.directories()[0].changed);
         assert!(o.zones().is_empty());
-        o.trust("localhost:49250");
+        o.trust("localhost:29250");
         run(&mut o, &|o| o.directories()[0].state == Ok(true));
         let o = Online::new(&d.join("game"));
         assert_eq!(o.all[0].known.fingerprint, Some(_dir.fingerprint));

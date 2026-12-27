@@ -175,6 +175,8 @@ jobs:
   # (This machine has no graphics card either: the right place to try it.)
   no-graphics-card:
     needs: server
+    # (Its files are there even if a try of them failed.)
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"

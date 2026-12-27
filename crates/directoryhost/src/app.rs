@@ -1471,7 +1471,7 @@ mod tests {
         write(&mut a, Field::Name, "Dave's zones");
         write(&mut a, Field::Port, "80");
         assert!(a.note().unwrap().contains("1024"));
-        write(&mut a, Field::Port, "49150");
+        write(&mut a, Field::Port, "29150");
         press(&mut a, Hit::Relay);
         assert!(a.question().unwrap().text.contains("must have"));
         press(&mut a, Hit::No);
@@ -1504,7 +1504,7 @@ mod tests {
             name: "Night".into(),
             ..Default::default()
         };
-        let mut z = Listing::new((49155, [1; 32]), card, Box::new(|| 2), wanted);
+        let mut z = Listing::new((29155, [1; 32]), card, Box::new(|| 2), wanted);
         let began = Instant::now();
         while !all_text(&a).contains("doesn't answer") {
             assert!(
@@ -1541,7 +1541,7 @@ mod tests {
         press(&mut a, Hit::Yes);
         assert!(a.done && a.running.is_none());
         let b = App::new(a.data.clone());
-        assert_eq!((b.settings.hidden.len(), b.settings.port), (1, 49150));
+        assert_eq!((b.settings.hidden.len(), b.settings.port), (1, 29150));
     }
 
     fn talk(port: u16) -> Result<accounts::pilot::Found, String> {
@@ -1554,7 +1554,7 @@ mod tests {
     fn it_keeps_pilots() {
         use accounts::pilot::{enter, make, Found};
         let mut a = app("pilots");
-        write(&mut a, Field::Port, "49170");
+        write(&mut a, Field::Port, "29170");
         press(&mut a, Hit::Start);
         if a.ask == Some(Ask::Firewall) {
             press(&mut a, Hit::Yes);
@@ -1739,7 +1739,7 @@ mod tests {
         use look::panel::{count, frame, page, rows, under};
         use look::widgets::List;
         let mut a = app("fits");
-        a.settings.port = 49160;
+        a.settings.port = 29160;
         a.settings.save(&a.dir()).unwrap();
         a.start();
         a.shown.zones = (0..40u8)

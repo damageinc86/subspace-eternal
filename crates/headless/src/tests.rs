@@ -185,10 +185,10 @@ fn arrive(mut h: Homecoming) -> Result<Home, String> {
 
 #[test]
 fn a_zone_lives_on_a_server_and_comes_home() {
-    let pc = Pc::new("headless-life", 49310);
+    let pc = Pc::new("headless-life", 29310);
     let made = pc.make();
     let text = std::fs::read_to_string(made.join("START HERE.txt")).unwrap();
-    assert!(text.contains("port 49310") && text.contains("sh start.sh"));
+    assert!(text.contains("port 29310") && text.contains("sh start.sh"));
     // The owner's own key isn't in it.
     let secret = std::fs::read(pc.data.join(hosted::CONTROL_KEY)).unwrap();
     for f in files(&made) {
@@ -201,7 +201,7 @@ fn a_zone_lives_on_a_server_and_comes_home() {
     assert_eq!(r.name, "Warzone Night");
     assert_eq!(r.beacon().unwrap(), &pc.bytes[..]);
     assert!(!vps.join("from home").exists(), "used up");
-    assert_eq!(port(&vps), 49310);
+    assert_eq!(port(&vps), 29310);
     // Bots that stay, and other settings, which wait for the next start.
     let mut l = bots::lineup::Lineup::default();
     l.add_set(&bots::set::builtin_sets()[0]);
@@ -449,7 +449,7 @@ fn the_pc_fails_at_the_last_moment() {
 /// Nobody comes for it, or he goes away halfway: it runs on where it is.
 #[test]
 fn a_zone_nobody_fetches_stays() {
-    let pc = Pc::new("headless-stays", 49330);
+    let pc = Pc::new("headless-stays", 29330);
     let vps = pc.base.join("vps");
     upload(&pc.make(), &vps);
     let m = Machine::start(&vps);
@@ -466,7 +466,7 @@ fn a_zone_nobody_fetches_stays() {
 
 #[test]
 fn half_an_upload_is_not_run() {
-    let pc = Pc::new("headless-half", 49350);
+    let pc = Pc::new("headless-half", 29350);
     let vps = pc.base.join("vps");
     let made = pc.make();
     upload(&made, &vps);
@@ -496,7 +496,7 @@ fn a_directory_on_a_server_keeps_its_pilots() {
     let home = base.join("directory");
     let mut s = directory::Settings {
         name: "First".into(),
-        port: 49370,
+        port: 29370,
         pilots: directory::Pilots::Here,
         ..Default::default()
     };
@@ -530,7 +530,7 @@ fn a_directory_on_a_server_keeps_its_pilots() {
         }
         m.pull_the_plug().unwrap();
     };
-    up("\"First\" runs on port 49370");
+    up("\"First\" runs on port 29370");
     let mark = vps.join("data/directory/pilots/mark");
     std::fs::write(&mark, b"x").unwrap();
     s.name = "Second".into();
@@ -559,7 +559,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 fn real_1_make() {
     let at = PathBuf::from(std::env::var_os("SSR_TRY").unwrap());
     let program = PathBuf::from(std::env::var_os("SSR_PROGRAM").unwrap());
-    let pc = Pc::new("headless-real", 49390);
+    let pc = Pc::new("headless-real", 29390);
     let folder = pc.dir.file_name().unwrap().to_string_lossy();
     let owner = Some(pc.key().id());
     let m = Made::new(Kind::Zone, &folder, "Real Night", owner).unwrap();
@@ -585,7 +585,7 @@ fn real_2_reach() {
     let who = away::identity(&keep).unwrap();
     let end = Instant::now() + Duration::from_secs(20);
     loop {
-        let to = std::net::SocketAddr::from(([127, 0, 0, 1], 49390));
+        let to = std::net::SocketAddr::from(([127, 0, 0, 1], 29390));
         let mut r = Remote::connect(to, Some(who), Key::at(&keep.join("key")).unwrap()).unwrap();
         while r.poll().is_ok() && Instant::now() < end {
             if r.ready() {

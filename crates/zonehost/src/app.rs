@@ -2143,11 +2143,11 @@ mod tests {
     fn a_zone_goes_into_a_directory() {
         let (mut a, base) = app("app-directory");
         a.load(&a.found[0].path.clone());
-        write(&mut a, Field::Port, "49050");
+        write(&mut a, Field::Port, "29050");
         write(&mut a, Field::Directory, "not an address");
         assert!(a.note().unwrap().contains("isn't an address"));
         let set = directory::Settings {
-            port: 49060,
+            port: 29060,
             ..Default::default()
         };
         let d = directory::start(&base.join("dir"), &set).unwrap();
@@ -2164,29 +2164,29 @@ mod tests {
         until(&mut a, |a| a.listing().0.is_empty());
         until(&mut a, |_| d.shown().zones.is_empty());
         // Where nothing passes it on: not listed, and it is said why.
-        write(&mut a, Field::Address, "localhost:49050");
-        until(&mut a, |a| a.listing().1 == "localhost:49050");
+        write(&mut a, Field::Address, "localhost:29050");
+        until(&mut a, |a| a.listing().1 == "localhost:29050");
         write(&mut a, Field::Directory, &at);
         until(&mut a, |a| all_text(a).contains("not listed"));
         // Typed, and at once something else pressed: neither is lost.
         a.press(Hit::Type(Field::Address));
         a.update(Input {
             back: 200,
-            letters: "localhost:49051".chars().collect(),
+            letters: "localhost:29051".chars().collect(),
             press: Some(Hit::RemoveDirectory(0)),
             ..Default::default()
         });
         until(&mut a, |a| {
-            a.listing() == (vec![], "localhost:49051".into())
+            a.listing() == (vec![], "localhost:29051".into())
         });
-        write(&mut a, Field::Address, "localhost:49050");
+        write(&mut a, Field::Address, "localhost:29050");
         write(&mut a, Field::Directory, &at);
         until(&mut a, |a| all_text(a).contains("not listed"));
         assert!(all_text(&a).contains("address players use"));
         a.put_down();
         let mut b = App::new(a.data.clone(), a.places.clone());
         b.load(&a.found[0].path.clone());
-        assert_eq!(b.listing(), (vec![at], "localhost:49050".into()));
+        assert_eq!(b.listing(), (vec![at], "localhost:29050".into()));
     }
 
     /// The whole way of a zone to a server and back, as its owner goes it.
@@ -2205,7 +2205,7 @@ mod tests {
         };
         let good = a.found[0].path.clone();
         a.load(&good);
-        write(&mut a, Field::Port, "49410");
+        write(&mut a, Field::Port, "29410");
         a.start();
         until(&mut a, |a| a.connected());
         press(&mut a, Hit::ServerVersion);
@@ -2306,7 +2306,7 @@ mod tests {
         assert!(all_text(&a).contains("Far Night"));
         press(&mut a, Hit::Disconnect);
         // Run here too, it doesn't forget the server, and asks which counts.
-        write(&mut a, Field::Port, "49414");
+        write(&mut a, Field::Port, "29414");
         press(&mut a, Hit::Start);
         press(&mut a, Hit::Yes);
         if a.ask == Some(Ask::Firewall) {
@@ -2320,7 +2320,7 @@ mod tests {
         press(&mut a, Hit::For(System::Linux));
         assert!(matches!(a.ask, Some(Ask::Records(_))));
         press(&mut a, Hit::No);
-        write(&mut a, Field::Port, "49410");
+        write(&mut a, Field::Port, "29410");
         press(&mut a, Hit::Connect);
         until(&mut a, ready);
         press(&mut a, Hit::GoHome);
@@ -2401,9 +2401,9 @@ mod tests {
         use net::msg::Who;
         let (mut a, base) = app("app-pilots");
         a.load(&a.found[0].path.clone());
-        write(&mut a, Field::Port, "49210");
+        write(&mut a, Field::Port, "29210");
         let set = directory::Settings {
-            port: 49220,
+            port: 29220,
             pilots: directory::Pilots::Here,
             ..Default::default()
         };
