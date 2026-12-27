@@ -53,12 +53,19 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   keep record, squad and chats, with the old one reserved for him?
 - **Q35.** Settled: backups with automatic succession, one set of pilots (step 5, built 2026-12-26; see `docs/DESIGN.md`).
   Several equal keepers were proposed and not chosen: he can't count on three people.
-- **Q38. A main directory whose owner won't accept backups** (asked by him 2026-12-27: "what if the person hosting the
-  first ever directory server gets an inflated sense of ego and doesn't click [accept]"). Today nothing helps: the 30 days
-  count only while the main one is away. Proposed, waiting for his answer: (1) every directory that shares the pilots
-  copies the public book by itself, with no click, and is in line to go on; (2) the click stays only for what checks
-  passwords; (3) most of the established zones can move the pilots away from a main one that is there but unfair;
-  (4) the founder can always take the pilots back; he starts the real set himself.
+- **Q38. Nobody may have power over the pilots** (owner, 2026-12-27): a directory's owner may start it and set technical
+  things, "nothing else". Pilots are made and kept by the programs alone; kicks and bans belong to each zone, and are
+  recorded there. (On the old billing server operators shut people out of every zone.) A weak password must not be worth
+  guessing for a corrupt host. Voting and a founder's right (proposed the same day) are dropped: they are powers too.
+  Proposed, waiting for his answer:
+  1. Directories take turns writing the book, by themselves. A change one of them doesn't write is written at the next
+     turn. No [Accept], [Hand over], main one or founder.
+  2. A pilot code made by the program is mixed into the password (needed only on a new computer): what a host has is then
+     no use for guessing, and every directory may have all of it.
+  3. Recovery by email needs two directories that agree. **Today a corrupt host can pretend a code was right** (`By::Email`
+     is only his word); the player has 7 days to stop it.
+  4. [Hide] for zones goes out of Directory Host.
+  5. Kick and ban in Zone Host (there is nothing yet).
 - **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
   set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
   **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;
