@@ -240,10 +240,10 @@ pub fn key_of_words(typed: &str) -> Result<Key, String> {
     Ok(Key::from_seed(&seed))
 }
 
-/// Bits that must be 0: about 20 seconds of a computer's time for every new
-/// pilot, so that nobody takes names by the thousand. All see it, whoever
+/// Bits that must be 0: 10 seconds (a new computer) to 30 (an old one; measured:
+/// 15 million tries a second with SHA instructions) for every new pilot, so that nobody takes names by the thousand. All see it, whoever
 /// made him.
-static EFFORT: AtomicU32 = AtomicU32::new(if cfg!(test) { 12 } else { 24 });
+static EFFORT: AtomicU32 = AtomicU32::new(if cfg!(test) { 12 } else { 27 });
 
 /// For tests of other parts, which make many.
 #[doc(hidden)]

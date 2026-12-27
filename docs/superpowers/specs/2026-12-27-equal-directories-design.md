@@ -75,7 +75,7 @@ on from it, so nobody can sell an old state to a directory, zone or game that kn
   - *Changed from what he said yes to:* counting directories would let somebody start twenty of them to take a name.
 - When one of two takes another name, the other has the plain name everywhere, also where he was second.
 - New entry `Rename`, with the password, only while the name clashes. The old name stays taken. (Free renaming is Q36.)
-- **Names in bulk:** the work for a new pilot rises to about 20 seconds of a normal computer, once, while the game shows it.
+- **Names in bulk:** the work for a new pilot rises to about 10 to 30 seconds of a computer's time, once, while the game shows it. For pilots of older builds their directory does it, once, in the background: their owner may never come again, and without it no other directory would take them.
   Everybody can check it, no directory judges another, and a joining group isn't held up. Pilots from before do the work the
   first time they are used with the new build; until then their directory keeps them, but others don't take them.
 
