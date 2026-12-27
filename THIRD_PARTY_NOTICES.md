@@ -117,3 +117,8 @@ Compiled into the game from crates.io, unchanged: `quinn`, `tokio`, `rcgen`,
 (BSD-3-Clause), `if-addrs` (MIT or BSD-3-Clause), and what they need under the
 same licences. `Cargo.lock` lists the versions; each one's notice is in its
 source on crates.io.
+
+## Mesa (only in the download for Windows servers without a graphics card)
+
+`opengl32.dll` and `libgallium_wgl.dll` of Mesa 26.2.4 (https://mesa3d.org, MIT licence), as built by
+https://github.com/pal1000/mesa-dist-win, unchanged. They contain LLVM (Apache-2.0 with LLVM exceptions).

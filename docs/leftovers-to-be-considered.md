@@ -325,6 +325,11 @@ that it still happens before fixing it.
   - After an old folder of a database *without* a backup is put back, zones refuse it if they know more.
   - A computer's clock set back by hours delays looking for each other by as long.
   - [Carry on a lost directory...] takes the longest copy without asking which.
+- **L41. Windows servers without a graphics card** (2026-12-26: Directory Host closed at once on his friend's VM).
+  A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. Rest:
+  it uses about a fifth of one processor core while nobody touches the window (draw less often then). Two client
+  tests sometimes fail on GitHub's slow Windows machine only (`two_pilots_chat_across_zones`,
+  `deploy_find_join_and_shut_down`): give them more time.
 
 - **Q34. Chats after "remove this pilot"** (2026-12-26). If somebody takes a pilot off a computer, his
   chats stay readable there in the folder. Delete them too, keep them, or ask each time?

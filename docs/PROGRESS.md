@@ -2151,3 +2151,5 @@ Done:
 Next:
 - His test. His database's number for `accounts/src/official.txt` (it is in Directory Host's log).
 - Then squads (4b), then records of all zones (4c).
+- 2026-12-26, evening: a download for Windows servers without a graphics card (CI job `no-graphics-card`), and the hosts'
+  logs start before their window opens.
