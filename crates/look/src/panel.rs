@@ -523,18 +523,14 @@ pub async fn run<P: Pages>(app: &mut P) {
             break;
         }
         if slow {
-            // The processor draws, and a server has other things to do: only
-            // whoever uses the window needs it smooth.
+            // The processor draws, and a server has other things to do: so
+            // it draws only once a second until somebody touches the window.
             let mouse = mouse_position();
             if mouse != moved.0 || wheel != 0.0 || press_or_key() {
                 moved = (mouse, get_time());
             }
-            let used = get_time() - moved.1 < 2.0;
-            std::thread::sleep(std::time::Duration::from_millis(if used {
-                30
-            } else {
-                200
-            }));
+            let used = get_time() - moved.1 < 1.0;
+            crate::window::rest(if used { 30 } else { 1000 }, !used);
         }
         next_frame().await;
     }
@@ -547,7 +543,7 @@ fn press_or_key() -> bool {
 /// No graphics card: Mesa draws with the processor (the Windows download for
 /// servers brings it along).
 fn drawn_by_processor() -> bool {
-    cfg!(windows) && graphics().contains("Mesa")
+    graphics().contains("llvmpipe")
 }
 
 /// (miniquad has no name for it.)
@@ -577,6 +573,8 @@ pub fn open(conf: Conf, main: impl std::future::Future<Output = ()> + 'static) {
     // picture (seen on a server, 2026-12-26).
     if cfg!(windows) && std::env::var_os("GALLIUM_DRIVER").is_none() {
         std::env::set_var("GALLIUM_DRIVER", "llvmpipe");
+        // (A window with some text needs no more, and sharing it out costs.)
+        std::env::set_var("LP_NUM_THREADS", "1");
     }
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         macroquad::Window::from_config(conf, main);

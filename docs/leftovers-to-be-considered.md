@@ -326,8 +326,8 @@ that it still happens before fixing it.
   - A computer's clock set back by hours delays looking for each other by as long.
   - [Carry on a lost directory...] takes the longest copy without asking which.
 - **L41. Windows servers without a graphics card** (2026-12-26: Directory Host closed at once on his friend's VM).
-  A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. Rest:
-  it uses about a fifth of one processor core while nobody touches the window (draw less often then). Two client
+  A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. His
+  friend found it used 25% of the processor (2026-12-27): it draws once a second now while nobody touches it. Rest: two client
   tests sometimes fail on GitHub's slow Windows machine only (`two_pilots_chat_across_zones`,
   `deploy_find_join_and_shut_down`): give them more time.
 

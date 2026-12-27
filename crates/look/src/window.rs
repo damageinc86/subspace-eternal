@@ -37,3 +37,27 @@ pub fn say(title: &str, text: &str) {
         unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
     }
 }
+
+/// Nothing for so many milliseconds; `wake`: or until the window is touched.
+pub fn rest(ms: u32, wake: bool) {
+    #[cfg(windows)]
+    if wake {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MsgWaitForMultipleObjectsEx(
+                count: u32,
+                handles: *const *mut std::ffi::c_void,
+                ms: u32,
+                wake: u32,
+                flags: u32,
+            ) -> u32;
+        }
+        // (Any input or message, also one that waits already; but never without
+        // a pause.)
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        unsafe { MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, 0x04FF, 0x0004) };
+        return;
+    }
+    let _ = wake;
+    std::thread::sleep(std::time::Duration::from_millis(ms.into()));
+}

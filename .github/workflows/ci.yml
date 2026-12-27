@@ -232,10 +232,8 @@ jobs:
           done
           # How much of the processor does it need while nobody looks?
           SSR_DATA_DIR="$here/data" SSR_HOST_START=1 ./subspace-eternal-directory-host.exe &
-          sleep 40
-          powershell -Command "Get-Process subspace-eternal-directory-host | Format-List Id,CPU,WorkingSet64; (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors"
           sleep 20
-          powershell -Command "Get-Process subspace-eternal-directory-host | Format-List CPU"
+          powershell -Command '$a = (Get-Process subspace-eternal-directory-host).CPU; Start-Sleep 30; $p = Get-Process subspace-eternal-directory-host; $u = 100 * ($p.CPU - $a) / 30; "RESULT at rest: $([math]::Round($u, 1)) percent of one core, $([int]($p.WorkingSet64 / 1MB)) MB"; if ($u -gt 10) { exit 1 }' || bad=1
           taskkill //F //IM subspace-eternal-directory-host.exe
           sleep 1; rm -rf logs
           exit $bad
