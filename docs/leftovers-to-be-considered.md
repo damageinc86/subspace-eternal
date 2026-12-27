@@ -58,6 +58,13 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   writing; recovery by email needs two directories; kick and ban in Zone Host. Then squads.
   Small: a directory that carried on by itself doesn't step back when the old main one returns. After carrying on from
   an open copy pilots still show "Email recovery: on", though it must be turned on again.
+- **Q39. Directories as equals instead of turns** (owner's idea, 2026-12-27): all directories that point at each other write
+  and sync both ways; players list several; private groups of directories are ok (before: "no islands"). Proposed to him:
+  yes, in place of turns. One link is enough for both ways, nobody approves; pilots stay valid because each change is
+  signed by the pilot (`Signed`, `after`). Waiting for his yes, and for: when two groups join and both have a name, who
+  keeps it? (Proposed: both keep pilot and record, one must choose another name; nothing is deleted.)
+  To solve in the design: the book is one chain now; two changes to one pilot at once; a changed program that grabs
+  names in bulk; two directories of one person as "two that agree" about an email; `official.txt` and private groups.
 - **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
   set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
   **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;
