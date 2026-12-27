@@ -1,6 +1,7 @@
 //! A book in a file that only grows.
 
-use crate::book::{Book, Entry, MAX_ENTRY};
+use crate::book::{Against, Book, Entry, MAX_ENTRY};
+use crate::pilot::Talk;
 use net::msg::{R, W};
 use net::player::{Id, Key};
 use net::veil::{Growing, Lock};
@@ -22,6 +23,36 @@ fn read(b: &[u8]) -> (Vec<Entry>, Vec<usize>) {
         ends.push(b.len() - r.0.len());
     }
     (all, ends)
+}
+
+/// Every game keeps the whole book too, in this folder: from any copy it can
+/// go on. (Nothing in it is secret.)
+pub fn keep_copy(dir: &Path, t: &mut Talk) -> Result<u32, String> {
+    let at = dir.join("book.bin");
+    let id = dir.join("book.id");
+    if net::veil::read(&id, Lock::default()).ok().as_deref() != Some(&t.book[..]) {
+        net::veil::write(&id, Lock::default(), &t.book)?;
+    }
+    let (mut shelf, mut book, mut all, _) = Shelf::open(&at, t.book, None)?;
+    if let Against::Newer(cut) | Against::Revived(cut) = book.keepers.against(&t.keepers) {
+        if (cut as usize) < all.len() {
+            all.truncate(cut as usize);
+            drop(shelf);
+            Shelf::rewrite(&at, &all)?;
+            (shelf, book, _, _) = Shelf::open(&at, t.book, None)?;
+        }
+    }
+    let more = t.book(book.count())?;
+    for (i, e) in more.iter().enumerate() {
+        if let Err(why) = book.add(e) {
+            shelf.add(&more[..i])?;
+            return Err(why);
+        }
+    }
+    if !more.is_empty() {
+        shelf.add(&more)?;
+    }
+    Ok(book.count())
 }
 
 impl Shelf {

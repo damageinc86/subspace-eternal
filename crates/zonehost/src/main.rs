@@ -46,6 +46,7 @@ fn dev(app: &mut App) {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    accounts::official::only();
     let _log = zones::freeze_log::Log::plain("zone-host");
     let program = zones::bot_files::program_dir();
     let data = zones::hosted::data_dir().unwrap_or_else(|| program.join("zone host"));

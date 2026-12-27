@@ -11,6 +11,7 @@ pub mod line;
 pub mod lock;
 pub mod login;
 pub mod mail;
+pub mod official;
 pub mod pilot;
 pub mod say;
 pub mod shelf;

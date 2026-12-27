@@ -138,6 +138,22 @@ impl Keeper {
             .collect()
     }
 
+    pub fn obey(&mut self, o: crate::Order) -> Result<(), String> {
+        let Keeper::Here(d) = self else {
+            return Err("There is no pilot database here.".into());
+        };
+        let now = accounts::pilot::unix();
+        match o {
+            crate::Order::Accept(k) => d.accept(&k, now),
+            crate::Order::Refuse(k) => {
+                d.refuse(&k);
+                Ok(())
+            }
+            crate::Order::Remove(k) => d.remove(&k, now),
+            crate::Order::HandOver(k) => d.hand_over(&k, now),
+        }
+    }
+
     pub fn take_log(&mut self, log: &mut Vec<String>) {
         if let Keeper::Here(d) = self {
             let new = d.log.drain(..).map(|l| match l.strip_prefix("ERROR ") {

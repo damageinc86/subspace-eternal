@@ -149,11 +149,11 @@ fn is_file(n: &str) -> bool {
 }
 
 /// Which book is in this folder, if it isn't that of its own key.
-pub(super) fn which(dir: &Path) -> Result<Option<Id>, ()> {
+pub fn which(dir: &Path) -> Result<Option<Id>, String> {
     match veil::read(&dir.join("which.bin"), Lock::default()) {
-        Ok(b) => b.try_into().map(Some).map_err(|_| ()),
+        Ok(b) => b.try_into().map(Some).map_err(|_| "which.bin".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(()),
+        Err(_) => Err("which.bin".into()),
     }
 }
 
@@ -636,11 +636,13 @@ impl Desk {
         }
         // (Of a backup's copy nothing is its own: the old keeper hands it on.)
         if !self.is_spare() {
-            for e in self.all[cut..].to_vec() {
-                if !e.signed.deed.is_of_keepers() {
-                    let p = self.private(&e.signed.pilot)?.bytes();
-                    self.keep.orphans.push_back((e.signed, p));
-                }
+            let late: Vec<Signed> = (self.all[cut..].iter())
+                .filter(|e| !e.signed.deed.is_of_keepers())
+                .map(|e| e.signed.clone())
+                .collect();
+            for s in late {
+                let p = self.private(&s.pilot)?.bytes();
+                self.keep.orphans.push_back((s, p));
             }
             self.save_orphans()?;
         }

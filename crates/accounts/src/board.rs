@@ -253,7 +253,7 @@ fn clock(secs: u64) -> String {
 }
 
 /// "2026-12-26"
-fn date(unix: u64) -> String {
+pub fn date(unix: u64) -> String {
     let z = unix / 86_400 + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;

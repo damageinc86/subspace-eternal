@@ -6,7 +6,7 @@ use net::cert::Fingerprint;
 use net::directory::{plain, Answer, Ask, Card, Listed, MAX_ADDRESS, MAX_NAME, PORT};
 use net::link::{Link, LinkEvent};
 use net::msg::{ToServer, PROTOCOL};
-use net::quic::{connect, connect_to, is_outside, Reach, Target};
+use net::quic::{connect_to, is_outside, Reach, Target};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -45,6 +45,9 @@ struct Directory {
     wrong: Option<String>,
     /// Another one answers than the one we know.
     other: Option<Fingerprint>,
+    /// Not in the player's list: the pilots' database is there, or would go
+    /// on there. (Where it may lead.)
+    extra: Option<Reach>,
 }
 
 impl Directory {
@@ -58,6 +61,7 @@ impl Directory {
             coming: Vec::new(),
             wrong: None,
             other: None,
+            extra: None,
         }
     }
 }
@@ -179,7 +183,7 @@ impl Online {
 
     fn save(&self) -> Result<(), String> {
         let mut t = String::from("; Directories of online zones: address | who it is | name\n");
-        for d in &self.all {
+        for d in self.all.iter().filter(|d| d.extra.is_none()) {
             let k = &d.known;
             let f = k.fingerprint.as_ref().map_or(String::new(), hex);
             t += &format!("{} | {f} | {}\n", k.address, k.name);
@@ -200,10 +204,12 @@ impl Online {
             return Err("That address is too long.".into());
         }
         let address = Target::read(typed, PORT)?.text();
+        self.all
+            .retain(|d| d.extra.is_none() || d.known.address != address);
         if self.all.iter().any(|d| d.known.address == address) {
             return Err("That directory is in your list already.".into());
         }
-        if self.all.len() >= MOST_DIRECTORIES {
+        if self.own().count() >= MOST_DIRECTORIES {
             return Err(format!("Up to {MOST_DIRECTORIES} directories."));
         }
         self.all.push(Directory::new(Known {
@@ -214,13 +220,47 @@ impl Online {
         self.save()
     }
 
+    fn own(&self) -> impl Iterator<Item = &Directory> {
+        self.all.iter().filter(|d| d.extra.is_none())
+    }
+
+    /// Where the pilots are kept or would go on: zones are looked for there
+    /// too, so that they are found when the player's directory is gone.
+    pub fn also(&mut self, places: &[String]) {
+        let home =
+            |d: &Directory| Target::read(&d.known.address, PORT).is_ok_and(|t| super::is_home(&t));
+        let reach = if self.own().any(home) {
+            Reach::Anywhere
+        } else {
+            Reach::Outside
+        };
+        let read = |p: &String| Target::read(p, PORT).ok().map(|t| t.text());
+        let places: Vec<String> = places.iter().filter_map(read).collect();
+        self.all.retain(|d| {
+            d.extra.is_none() || d.extra == Some(reach) && places.contains(&d.known.address)
+        });
+        for address in places.into_iter().take(MOST_DIRECTORIES) {
+            if !self.all.iter().any(|d| d.known.address == address) {
+                let mut d = Directory::new(Known {
+                    address,
+                    fingerprint: None,
+                    name: String::new(),
+                });
+                d.extra = Some(reach);
+                self.all.push(d);
+            }
+        }
+        self.shown = None;
+    }
+
     /// Where they are, for whoever asks them something else.
     pub fn addresses(&self) -> Vec<String> {
-        self.all.iter().map(|d| d.known.address.clone()).collect()
+        self.own().map(|d| d.known.address.clone()).collect()
     }
 
     pub fn remove(&mut self, address: &str) {
-        self.all.retain(|d| d.known.address != address);
+        self.all
+            .retain(|d| d.extra.is_some() || d.known.address != address);
         self.shown = None;
         self.keep();
     }
@@ -293,7 +333,7 @@ impl Online {
                 continue;
             };
             // A directory out there has no say about this home's network.
-            let reach = if super::is_home(&at) {
+            let reach = if d.extra.is_none_or(|r| r == Reach::Anywhere) && super::is_home(&at) {
                 Reach::Anywhere
             } else {
                 Reach::Outside
@@ -353,7 +393,7 @@ impl Online {
     }
 
     pub fn directories(&self) -> Vec<Shown> {
-        let all = self.all.iter();
+        let all = self.own();
         all.map(|d| Shown {
             address: d.known.address.clone(),
             name: d.known.name.clone(),
@@ -451,7 +491,7 @@ impl Directory {
                 self.asked = Some(now);
                 self.coming.clear();
                 let to = Target::read(&self.known.address, PORT);
-                match to.and_then(|t| connect(t, None)) {
+                match to.and_then(|t| connect_to(t, None, self.extra.unwrap_or(Reach::Anywhere))) {
                     Ok(mut l) => {
                         l.send(true, Ask::List.encode());
                         self.link = Some(Box::new(l));
@@ -512,7 +552,7 @@ impl Directory {
             }
             if self.known.fingerprint != who || self.known.name != directory {
                 (self.known.fingerprint, self.known.name) = (who, directory);
-                news.kept = true;
+                news.kept = self.extra.is_none();
             }
         }
         if since.is_none_or(|s| s >= EVERY) {

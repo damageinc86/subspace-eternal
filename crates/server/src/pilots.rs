@@ -495,9 +495,17 @@ impl Clerk {
         }
     }
 
+    /// An address in the book must not lead a zone out there into its home.
+    pub fn reach(&self) -> Reach {
+        match Target::read(&self.directory, PORT) {
+            Ok(Target::At(a)) if is_home(a.ip()) => Reach::Anywhere,
+            _ => Reach::Outside,
+        }
+    }
+
     /// Where the book may be: the zone's directory first, then whoever keeps
     /// it or waits to, as the book says.
-    fn places(&self) -> Vec<String> {
+    pub fn places(&self) -> Vec<String> {
         let mut all = vec![self.directory.clone()];
         let i = self.roll.inner();
         let more = i.copy.iter().flat_map(|c| c.book.keepers.addresses());
@@ -600,7 +608,8 @@ impl Clerk {
         let made = Target::read(directory, PORT).and_then(|d| match &self.sent {
             // A stranger's word must not lead us into our own home.
             Some(other) => connect_to(Target::read(other, PORT)?, None, reach(&d)),
-            None => connect_to(d, None, Reach::Anywhere),
+            None if directory == self.directory => connect_to(d, None, Reach::Anywhere),
+            None => connect_to(d, None, self.reach()),
         });
         match made {
             Ok(mut l) => {
@@ -683,6 +692,9 @@ impl Clerk {
                 let Some(line) = line.filter(|_| proven_book(&key, &c, &proof)) else {
                     return Err("The pilot database couldn't prove which one it is.".into());
                 };
+                if !accounts::official::is_good(&id) {
+                    return Err(accounts::pilot::STRANGE.into());
+                }
                 let known = self.roll.about().0;
                 match known {
                     Some(k) if k != id => {

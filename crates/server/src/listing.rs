@@ -4,7 +4,7 @@
 use net::control::Wish;
 use net::directory::{held, plain, Answer, Ask, Card, State, Token, MAX_ADDRESS, PORT};
 use net::link::{Link, LinkEvent};
-use net::quic::{connect, Target};
+use net::quic::{connect_to, Reach, Target};
 
 /// Directories one zone is in at most.
 pub const MOST_DIRECTORIES: usize = 8;
@@ -47,6 +47,10 @@ struct Announcer {
     /// When to try again, and how long to wait after that.
     again: Option<u32>,
     wait: u32,
+    /// Not named by the owner: where the pilots are, or would go on. (Where
+    /// it may lead.)
+    extra: Option<Reach>,
+    since: Option<u32>,
 }
 
 impl Announcer {
@@ -59,6 +63,8 @@ impl Announcer {
             told: None,
             again: None,
             wait: AGAIN,
+            extra: None,
+            since: None,
         }
     }
 }
@@ -71,6 +77,8 @@ pub struct Listing {
     address: String,
     changed: Changed,
     all: Vec<Announcer>,
+    /// See [`Listing::also`].
+    more: Vec<Announcer>,
     log: Vec<String>,
 }
 
@@ -111,6 +119,7 @@ impl Listing {
             address: l.address,
             changed: l.changed,
             all: Vec::new(),
+            more: Vec::new(),
             log: Vec::new(),
         };
         // (What an older program kept and this one can't read is left out.)
@@ -177,9 +186,52 @@ impl Listing {
         Ok(())
     }
 
+    /// The zone is listed there too: if its directory is gone, players find it
+    /// at the one that goes on with the pilots.
+    pub fn also(&mut self, all: Vec<String>, reach: Reach) {
+        let all: Vec<String> = (all.iter())
+            .filter_map(|d| directory_address(d).ok())
+            .filter(|d| !self.all.iter().any(|a| a.name == *d))
+            .take(MOST_DIRECTORIES)
+            .collect();
+        self.more.retain_mut(|a| {
+            let stays = all.contains(&a.name) && a.extra == Some(reach);
+            if let (false, Some(l)) = (stays, &mut a.link) {
+                l.close("");
+            }
+            stays
+        });
+        for d in all {
+            if !self.more.iter().any(|a| a.name == d) {
+                let mut a = Announcer::new(d);
+                a.extra = Some(reach);
+                self.more.push(a);
+            }
+        }
+    }
+
+    /// The same directory under two addresses gets the zone once.
+    fn once(&mut self) {
+        let who = |a: &Announcer| a.link.as_ref().and_then(|l| l.server());
+        let mut known: Vec<_> = self.all.iter().filter_map(who).collect();
+        for a in &mut self.more {
+            let Some(w) = who(a) else { continue };
+            if known.contains(&w) {
+                if let Some(mut l) = a.link.take() {
+                    l.close("");
+                }
+                (a.token, a.told) = (None, None);
+                // (Looked at again: the other may be gone then.)
+                a.again = Some(a.since.unwrap_or(0).wrapping_add(LONG));
+            }
+            known.push(w);
+        }
+    }
+
     /// Somebody at our door asks for a token: what we say.
     pub fn answer(&self, t: &Token) -> [u8; 32] {
-        let ours = self.all.iter().find(|a| a.token == Some(*t));
+        let ours = self.all.iter().chain(&self.more);
+        let ours = ours.into_iter().find(|a| a.token == Some(*t));
         let from = ours.and_then(|a| a.link.as_ref()?.server());
         from.map_or([0; 32], |f| held(t, &f))
     }
@@ -199,25 +251,33 @@ impl Listing {
     }
 
     pub fn leave(&mut self) {
-        for a in &mut self.all {
+        for a in self.all.iter_mut().chain(&mut self.more) {
             if let Some(l) = &mut a.link {
                 l.close("");
             }
         }
         self.all.clear();
+        self.more.clear();
     }
 
     pub fn tick(&mut self, now: u32) {
         self.card.players = (self.players)().min(9999) as u16;
+        let named = self.all.len();
+        self.all.append(&mut self.more);
         for i in 0..self.all.len() {
             let before = self.all[i].state.clone();
             self.one(i, now);
             let a = &self.all[i];
-            if a.state != before {
+            if a.state != before && a.extra.is_some() {
+                self.log
+                    .push(format!("directory of the pilots' backup: {:?}", a.state));
+            } else if a.state != before {
                 // (Not where it is: that may be somebody's home.)
                 self.log.push(format!("directory {}: {:?}", i + 1, a.state));
             }
         }
+        self.more = self.all.split_off(named);
+        self.once();
     }
 
     fn one(&mut self, i: usize, now: u32) {
@@ -234,17 +294,11 @@ impl Listing {
             if !due(a.again) {
                 return;
             }
-            let made = Target::read(&a.name, PORT).and_then(|t| connect(t, None));
+            let made = Target::read(&a.name, PORT)
+                .and_then(|t| connect_to(t, None, a.extra.unwrap_or(Reach::Anywhere)));
             match made {
-                Ok(mut l) => {
-                    let hello = Ask::Announce {
-                        port: self.port,
-                        fingerprint: self.fingerprint,
-                        address: self.address.clone(),
-                        card: self.card.clone(),
-                    };
-                    l.send(true, hello.encode());
-                    a.told = Some((self.card.clone(), now));
+                Ok(l) => {
+                    (a.told, a.since) = (None, Some(now));
                     a.link = Some(Box::new(l));
                 }
                 Err(e) => {
@@ -276,6 +330,22 @@ impl Listing {
                     return;
                 }
             }
+        }
+        if a.told.is_none() {
+            // (Of one the owner didn't name we first see whether it is one he
+            // did.)
+            let waits = a.extra.is_some() && due(a.since.map(|t| t.wrapping_add(SOON)));
+            if a.extra.is_none() || waits && l.server().is_some() {
+                let hello = Ask::Announce {
+                    port: self.port,
+                    fingerprint: self.fingerprint,
+                    address: self.address.clone(),
+                    card: self.card.clone(),
+                };
+                l.send(true, hello.encode());
+                a.told = Some((self.card.clone(), now));
+            }
+            return;
         }
         let news = a.told.as_ref().is_none_or(|(card, at)| {
             let since = now.wrapping_sub(*at);

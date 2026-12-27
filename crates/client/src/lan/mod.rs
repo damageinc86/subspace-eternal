@@ -337,7 +337,11 @@ impl Lan {
 
     fn with_dir(base: &Path, dir: PathBuf) -> Lan {
         Lan {
-            directories: online::Online::new(&dir.join(ONLINE)),
+            directories: {
+                let mut o = online::Online::new(&dir.join(ONLINE));
+                o.also(&pilots::places(&dir.join(ONLINE)));
+                o
+            },
             in_menu: Vec::new(),
             pilots: pilot_names(&dir),
             account: None,
@@ -1193,6 +1197,7 @@ impl Lan {
         let Some(news) = news.and_then(Result::ok) else {
             return;
         };
+        self.directories.also(&news.places);
         self.news_wait = if news.must { PILOT_MUST } else { PILOT_NEWS };
         for (which, name, o) in news.asks {
             if self.told.insert(o.ask) {

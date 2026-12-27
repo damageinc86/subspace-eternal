@@ -3,13 +3,17 @@
 //! `directoryhost`.
 
 pub mod list;
+pub mod lost;
 
 use accounts::desk::Desk;
 use accounts::mail::Sender;
+use accounts::pilot::{Found, Talk};
 use list::{Info, Keeper, List};
 use net::cert::{Fingerprint, Identity};
 use net::directory::{plain, MAX_NAME, PORT};
-use net::quic::Server;
+use net::link::Link;
+use net::player::Id;
+use net::quic::{connect_to, Reach, Server, Target};
 use net::veil::{self, Lock};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -33,6 +37,25 @@ pub enum Pilots {
     Here,
     /// In that of another directory.
     At(String),
+    /// Here too: a copy of that other directory's, which goes on when that
+    /// one is gone. (Which of the two is the main one, the book knows.)
+    Backup(String),
+}
+
+impl Pilots {
+    /// There is a database in this directory.
+    pub fn is_here(&self) -> bool {
+        matches!(self, Pilots::Here | Pilots::Backup(_))
+    }
+}
+
+/// What its owner wants of the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Accept(Id),
+    Refuse(Id),
+    Remove(Id),
+    HandOver(Id),
 }
 
 /// What its owner chose.
@@ -44,6 +67,8 @@ pub struct Settings {
     pub hidden: Vec<Fingerprint>,
     /// Others reach it through a relay.
     pub relay: bool,
+    /// Where others reach it; empty: they see it themselves.
+    pub address: String,
     pub pilots: Pilots,
 }
 
@@ -54,6 +79,7 @@ impl Default for Settings {
             port: PORT,
             hidden: Vec::new(),
             relay: false,
+            address: String::new(),
             pilots: Pilots::Off,
         }
     }
@@ -84,10 +110,14 @@ impl Settings {
         if self.relay {
             out += "relay = yes\n";
         }
+        if !self.address.is_empty() {
+            out += &format!("address = {}\n", self.address);
+        }
         match &self.pilots {
             Pilots::Off => {}
             Pilots::Here => out += "pilots = here\n",
             Pilots::At(a) => out += &format!("pilots = {a}\n"),
+            Pilots::Backup(a) => out += &format!("pilots = backup of {a}\n"),
         }
         for h in &self.hidden {
             out += &format!("hidden = {}\n", hex(h));
@@ -106,8 +136,17 @@ impl Settings {
                 "relay" => s.relay = v == "yes",
                 "pilots" if v == "here" => s.pilots = Pilots::Here,
                 "pilots" => {
-                    let a = net::quic::Target::read(v, PORT);
-                    s.pilots = a.map_or(Pilots::Off, |a| Pilots::At(a.text()));
+                    let backup = v.strip_prefix("backup of ");
+                    let a = Target::read(backup.unwrap_or(v), PORT).map(|a| a.text());
+                    s.pilots = match a {
+                        Err(_) => Pilots::Off,
+                        Ok(a) if backup.is_some() => Pilots::Backup(a),
+                        Ok(a) => Pilots::At(a),
+                    };
+                }
+                "address" => {
+                    let a = Target::read(v, PORT);
+                    s.address = a.map_or(String::new(), |a| a.text());
                 }
                 "hidden" => s.hidden.extend(unhex(v)),
                 _ => {}
@@ -118,7 +157,14 @@ impl Settings {
 
     pub fn open(dir: &Path) -> Settings {
         let b = veil::read(&dir.join(SETTINGS), Lock::default()).unwrap_or_default();
-        Settings::parse(&String::from_utf8_lossy(&b))
+        let mut s = Settings::parse(&String::from_utf8_lossy(&b));
+        // (There is one set of pilots for everybody.)
+        if let (Pilots::Off, Some((_, at))) = (&s.pilots, accounts::official::book()) {
+            if !at.is_empty() {
+                s.pilots = Pilots::At(at);
+            }
+        }
+        s
     }
 
     fn write(&self, dir: &Path) -> Result<(), String> {
@@ -201,6 +247,7 @@ pub struct Running {
     mail: Arc<Mutex<Sender>>,
     look: Arc<Mutex<String>>,
     failed: Arc<Mutex<Option<String>>>,
+    orders: Arc<Mutex<Vec<Order>>>,
     shown: Arc<Mutex<Shown>>,
     log: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -216,16 +263,98 @@ fn keeper(dir: &Path, p: &Pilots, mail: &Arc<Mutex<Sender>>) -> Result<Keeper, S
     Ok(match p {
         Pilots::Off => Keeper::Off,
         Pilots::At(a) => Keeper::At(a.clone()),
-        Pilots::Here => {
+        Pilots::Here | Pilots::Backup(_) => {
             let mail = mail.clone();
             let post = move |to: &str, subject: &str, text: &str| {
                 let s = held(&mail).clone();
                 s.send(to, subject, text)
             };
-            let desk = Desk::open(&dir.join("pilots"), Box::new(post))?;
+            let mut desk = Desk::open(&dir.join("pilots"), Box::new(post))?;
+            if !accounts::official::is_good(&desk.book.id) {
+                return Err(accounts::pilot::STRANGE.into());
+            }
+            desk.connect_by(Box::new(|a| {
+                let l = connect_to(Target::read(a, PORT)?, None, Reach::Anywhere)?;
+                Ok(Box::new(l) as Box<dyn Link>)
+            }));
+            if let Pilots::Backup(a) = p {
+                desk.look_at(a);
+            }
             Keeper::Here(Box::new(desk))
         }
     })
+}
+
+/// Orders in a file, for a server without a window: `backups.txt` beside the
+/// settings, with a line such as "accept 1A2B-3C4D", "remove 1A2B-3C4D" or
+/// "hand over 1A2B-3C4D". It is deleted once read.
+fn written(dir: &Path, k: &Keeper, log: &mut Vec<String>) -> Vec<Order> {
+    let at = dir.join("backups.txt");
+    let Ok(t) = std::fs::read_to_string(&at) else {
+        return Vec::new();
+    };
+    if std::fs::remove_file(&at).is_err() {
+        return Vec::new();
+    }
+    let Some(s) = k.shown() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for l in t.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let l = l.to_uppercase();
+        let (what, code) = l.rsplit_once(' ').unwrap_or((&l, ""));
+        let offer = s.offers.iter().find(|o| o.code == code).map(|o| o.key);
+        let backup = s.backups.iter().find(|b| b.code == code).map(|b| b.key);
+        let o = match what.trim() {
+            "ACCEPT" => offer.map(Order::Accept),
+            "REMOVE" => backup.map(Order::Remove),
+            "HAND OVER" => backup.map(Order::HandOver),
+            _ => None,
+        };
+        match o {
+            Some(o) => out.push(o),
+            None => log.push(format!(
+                "ERROR backups.txt: nothing to do for \"{}\"",
+                plain(&l, 60)
+            )),
+        }
+    }
+    out
+}
+
+/// Which book is kept at this address, and where exactly. (It waits for the
+/// answer.)
+pub fn book_at(address: &str) -> Result<(Id, String), String> {
+    let mut at = Target::read(address, PORT)?.text();
+    for _ in 0..2 {
+        let l = connect_to(Target::read(&at, PORT)?, None, Reach::Anywhere)?;
+        match Talk::begin(Box::new(l), None)? {
+            Found::Here(t) => return Ok((t.book, at)),
+            Found::Elsewhere(a) => at = Target::read(&a, PORT)?.text(),
+        }
+    }
+    Err("That directory leads nowhere.".into())
+}
+
+/// Does this directory's folder have pilots of its own? (Which?)
+pub fn own_book(dir: &Path) -> Option<Option<Id>> {
+    let d = dir.join("pilots");
+    if d.join("which.bin").exists() {
+        return Some(accounts::desk::which(&d).ok().flatten());
+    }
+    if !d.join("book.bin").exists() {
+        return None;
+    }
+    Some(net::player::Key::read(&d.join("book.key")).map(|k| k.id()))
+}
+
+/// The pilots that are in this folder are kept beside, and count no more.
+/// (The directory doesn't use them now.)
+pub fn put_aside(dir: &Path) -> Result<(), String> {
+    let from = dir.join("pilots");
+    let to = (1..).map(|n| dir.join(format!("pilots-old-{n}")));
+    let to = to.into_iter().find(|t| !t.exists()).expect("some number");
+    std::fs::rename(&from, &to).map_err(|e| format!("The old pilots can't be put aside ({e})."))
 }
 
 /// The folder of a directory that is to run somewhere else first.
@@ -258,15 +387,16 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let stop = Arc::<AtomicBool>::default();
     let look = Arc::<Mutex<String>>::default();
     let failed = Arc::<Mutex<Option<String>>>::default();
+    let orders = Arc::<Mutex<Vec<Order>>>::default();
     let thread = {
         let (settings, shown, stop) = (settings.clone(), shown.clone(), stop.clone());
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
-        let (look, failed) = (look.clone(), failed.clone());
+        let (look, failed, orders) = (look.clone(), failed.clone(), orders.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
         std::thread::Builder::new()
             .name(format!("directory-{port}"))
             .spawn(move || {
-                let began = Instant::now();
+                let (began, mut looked) = (Instant::now(), None);
                 while !stop.load(Relaxed) {
                     let wanted = held(&settings).pilots.clone();
                     if wanted != was {
@@ -288,6 +418,21 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         was = wanted;
                     }
                     let mails = held(&mail).is_set();
+                    if let Keeper::Here(d) = &mut list.pilots {
+                        let s = held(&settings);
+                        d.is_at(&s.address, port, &s.name);
+                    }
+                    let mut todo = std::mem::take(&mut *held(&orders));
+                    if looked.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3)) {
+                        looked = Some(Instant::now());
+                        todo.extend(written(&dir, &list.pilots, &mut list.log));
+                    }
+                    for o in todo {
+                        if let Err(e) = list.pilots.obey(o) {
+                            list.log.push(format!("ERROR {e}"));
+                            *held(&failed) = Some(e);
+                        }
+                    }
                     list.pilots.tick(mails);
                     {
                         let s = held(&settings);
@@ -322,6 +467,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         mail,
         look,
         failed,
+        orders,
         shown,
         log,
         stop,
@@ -357,7 +503,12 @@ impl Running {
         Ok(())
     }
 
-    /// Why the database couldn't be turned on, once.
+    /// To the database. What goes wrong: [`Running::take_failed`].
+    pub fn order(&self, o: Order) {
+        held(&self.orders).push(o);
+    }
+
+    /// What the database couldn't do, once.
     pub fn take_failed(&self) -> Option<String> {
         held(&self.failed).take()
     }

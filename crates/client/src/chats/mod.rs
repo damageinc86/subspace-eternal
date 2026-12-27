@@ -118,7 +118,7 @@ fn connect(f: &Flown, been: Vec<Fingerprint>) -> JoinHandle<Result<Line, String>
     std::thread::spawn(move || {
         let a = pilots::account(&f.folder, &f.who.0).filter(|a| a.id == f.who.1);
         let a = a.ok_or("This pilot isn't on this computer any more.")?;
-        Line::begin(pilots::talk(&f.directories, &f.who.0)?, &a, been)
+        Line::begin(pilots::talk(&f.folder, &f.directories, &f.who.0)?, &a, been)
     })
 }
 
@@ -779,7 +779,7 @@ mod tests {
     impl Seat {
         fn new(base: &std::path::Path, at: &str, book: Id, name: &str) -> Seat {
             let folder = base.join(name);
-            let mut t = pilots::talk(&[at.to_owned()], &book).unwrap();
+            let mut t = pilots::talk(std::path::Path::new(""), &[at.to_owned()], &book).unwrap();
             let who = (name, "seven red tigers", "");
             let a = accounts::pilot::make(&folder, &mut t, who, "PC", None).unwrap();
             Seat {

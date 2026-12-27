@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 mod keep;
-pub use keep::{code_of, prepare_spare, revive, Backup, Connect, Offer, State};
+pub use keep::{code_of, prepare_spare, revive, which, Backup, Connect, Offer, State};
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 3600;
@@ -306,7 +306,7 @@ impl Desk {
         } else {
             Key::at(&dir.join("book.key"))?
         };
-        let id = keep::which(dir).map_err(|()| gone("which.bin"))?;
+        let id = keep::which(dir).map_err(|f| gone(&f))?;
         let id = id.unwrap_or(key.id());
         let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), id, Some(&key))?;
         let keeping = keep::Keep::open(dir, &book, &key);

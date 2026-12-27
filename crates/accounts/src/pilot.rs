@@ -102,6 +102,8 @@ impl Wanted {
 /// So long nobody heard of any keeper: then anybody may carry on.
 pub const GONE: u64 = 30 * 24 * 3600;
 
+pub const STRANGE: &str =
+    "Other pilots than the game's are kept there. This game doesn't take them.";
 const ANOTHER: &str = "Another pilot database answers there than the one your pilot is in.";
 pub const WAITS: &str =
     "The pilot database can't be reached, and its backup takes over in a few minutes. Try \
@@ -143,6 +145,9 @@ impl Talk {
                 let k = Keepers::read(&id, &keepers).ok_or(ODD)?;
                 if !proven_book(&key, &c, &proof) {
                     return Err(ODD.into());
+                }
+                if !crate::official::is_good(&id) {
+                    return Err(STRANGE.into());
                 }
                 if let Some(w) = wanted {
                     if w.keepers.book != id {
@@ -309,7 +314,8 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// Where the accounts of one book are, in the folder of online play.
-fn folder(dir: &Path, book: &Id) -> PathBuf {
+/// Where a game keeps what belongs to this book.
+pub fn folder(dir: &Path, book: &Id) -> PathBuf {
     dir.join("pilots").join(hex(&book[..8]))
 }
 

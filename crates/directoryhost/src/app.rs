@@ -1,12 +1,14 @@
 //! What Directory Host shows and does, without drawing anything
 //! ([`look::panel`] does).
 
+use accounts::desk::State as Role;
 use accounts::mail::{Sender, GMAIL};
-use directory::{Pilots, Running, Settings, Shown};
+use directory::{lost, Order, Pilots, Running, Settings, Shown};
 use look::panel::{self, bad, bright, button, grey, head, text, Pages, Question};
 use look::widgets::TextField;
 use net::cert::Fingerprint;
 use net::directory::{State, MAX_ADDRESS, MAX_NAME, PORT};
+use net::player::Id;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -35,6 +37,10 @@ pub enum Field {
     Port,
     /// Another directory, whose pilots are ours.
     Database,
+    /// Another directory, whose backup this is to be.
+    BackupOf,
+    /// Where others reach this one.
+    Address,
     /// Names that begin so.
     Look,
     MailServer,
@@ -56,6 +62,13 @@ pub enum Hit {
     Hide(Fingerprint, bool),
     /// A pilot database of its own, or none.
     Database(bool),
+    /// Go on with a copy.
+    Lost,
+    Accept(Id),
+    Refuse(Id),
+    Remove(Id),
+    HandOver(Id),
+    AboutBackups,
     Gmail,
     MailHelp,
     MailTest,
@@ -83,6 +96,20 @@ pub enum Ask {
     Firewall,
     Stop,
     Quit,
+    /// New pilots, apart from all others?
+    NewPilots,
+    /// This backup (and its code) is to get everything?
+    Accept(Id, String),
+    Remove(Id, String),
+    HandOver(Id, String),
+    /// A backup of the directory there. `aside`: there are other pilots here.
+    Backup {
+        book: Id,
+        at: String,
+        aside: bool,
+    },
+    /// Go on with this copy.
+    Lost(lost::Copy),
     NoPilots,
     /// Which kind of server?
     System,
@@ -106,6 +133,8 @@ pub struct App {
     testing: Option<std::thread::JoinHandle<Result<(), String>>>,
     tested: Option<Result<(), String>>,
     typing: Option<(Field, TextField)>,
+    /// Asking a directory which pilots it has.
+    asking: Option<std::thread::JoinHandle<Result<(Id, String), String>>>,
     pub ask: Option<Ask>,
     log: VecDeque<String>,
     /// A line under the page, and since when.
@@ -147,6 +176,7 @@ impl App {
             running: None,
             shown: Shown::default(),
             typing: None,
+            asking: None,
             ask: None,
             log: VecDeque::new(),
             note: None,
@@ -236,12 +266,32 @@ impl App {
             }
             self.tested = r;
         }
+        if self.asking.as_ref().is_some_and(|t| t.is_finished()) {
+            let r = self.asking.take().map(|t| t.join());
+            match r {
+                Some(Ok(Ok((book, at)))) => {
+                    let own = directory::own_book(&self.dir());
+                    self.ask = Some(Ask::Backup {
+                        book,
+                        at,
+                        aside: own.is_some_and(|o| o != Some(book)),
+                    });
+                }
+                Some(Ok(Err(e))) => {
+                    self.ask = Some(Ask::Note {
+                        title: "No backup yet".into(),
+                        text: e,
+                    });
+                }
+                _ => self.tell("It failed."),
+            }
+        }
         let Some(r) = &self.running else { return };
         self.shown = r.shown();
         if let Some(why) = r.take_failed() {
             self.settings = r.settings();
             self.ask = Some(Ask::Note {
-                title: "The pilot database can't start".into(),
+                title: "The pilot database".into(),
                 text: why,
             });
         }
@@ -380,6 +430,22 @@ impl App {
                 Ok(a) => self.change(|s| s.pilots = Pilots::At(a.text())),
                 Err(e) => self.tell(e),
             },
+            Field::BackupOf => {
+                let at = f.text.trim().to_owned();
+                if let Err(e) = net::quic::Target::read(&at, PORT) {
+                    self.tell(e);
+                } else if self.asking.is_none() {
+                    self.tell("Asking that directory...");
+                    self.asking = Some(std::thread::spawn(move || directory::book_at(&at)));
+                }
+            }
+            Field::Address => match f.text.trim() {
+                "" => self.change(|s| s.address.clear()),
+                t => match net::quic::Target::read(t, self.port()) {
+                    Ok(a) => self.change(|s| s.address = a.text()),
+                    Err(e) => self.tell(e),
+                },
+            },
             Field::Look => {
                 self.look = f.text.trim().to_owned();
                 if let Some(r) = &self.running {
@@ -438,6 +504,8 @@ impl App {
                         Pilots::At(a) => TextField::new(a, MAX_ADDRESS),
                         _ => TextField::new("", MAX_ADDRESS),
                     },
+                    Field::BackupOf => TextField::new("", MAX_ADDRESS),
+                    Field::Address => TextField::new(&s.address, MAX_ADDRESS),
                     Field::Look => TextField::new("", 23),
                     Field::MailServer => TextField::new(&self.mail.server, 80),
                     Field::MailPort => TextField::new(&self.mail.port.to_string(), 5),
@@ -494,17 +562,44 @@ impl App {
                     s.hidden.push(z);
                 }
             }),
-            Hit::Database(true) => {
-                self.change(|s| s.pilots = Pilots::Here);
+            Hit::Lost => {
+                self.ask = Some(match lost::copies(&self.data).into_iter().next() {
+                    Some(c) => Ask::Lost(c),
+                    None => Ask::Note {
+                        title: "No copy here".into(),
+                        text: "This computer has no copy of the pilots. The game keeps one for \
+                               everybody who has a pilot, and Zone Host one for every zone: start \
+                               Directory Host on a computer where one of them was used."
+                            .into(),
+                    },
+                });
+            }
+            Hit::Accept(k) => self.ask = self.backup_code(&k).map(|c| Ask::Accept(k, c)),
+            Hit::Refuse(k) => self.order(Order::Refuse(k)),
+            Hit::Remove(k) => self.ask = self.backup_code(&k).map(|c| Ask::Remove(k, c)),
+            Hit::HandOver(k) => self.ask = self.backup_code(&k).map(|c| Ask::HandOver(k, c)),
+            Hit::AboutBackups => {
                 self.ask = Some(Ask::Note {
-                    title: "Your pilot database".into(),
+                    title: "Backups".into(),
                     text: format!(
-                        "Players can now make pilots here, and their names belong to them in every \
-                         zone of your directory. Copy this folder to another disk now and then, \
-                         and never give it to anybody: {}",
-                        self.dir().join("pilots").display()
+                        "A backup is a second Directory Host, on another computer, with a copy of \
+                         all pilots. If this one is gone, it goes on by itself after a few minutes; \
+                         players and zones find it without doing anything. When this one is back, it \
+                         becomes the backup of the other.\n\n1. On the other computer start \
+                         Directory Host and start its directory.\n2. There open Pilots, press [Be a \
+                         backup of another directory...] and type this directory's address (here in \
+                         your home: {}).\n3. Here on this page a line appears with a code. If the \
+                         other computer shows the same code, press [Accept].\n\nBoth must be \
+                         reachable from outside if your players are outside.",
+                        own_address()
                     ),
                 });
+            }
+            Hit::Database(true) if directory::own_book(&self.dir()).is_none() => {
+                self.ask = Some(Ask::NewPilots);
+            }
+            Hit::Database(true) => {
+                self.change(|s| s.pilots = Pilots::Here);
             }
             Hit::Database(false) => self.ask = Some(Ask::NoPilots),
             Hit::Gmail => self.change_mail(|m| {
@@ -564,6 +659,23 @@ impl App {
                     Ok(()) => self.away = None,
                     Err(e) => self.tell(e),
                 },
+                Some(Ask::NewPilots) => {
+                    self.change(|s| s.pilots = Pilots::Here);
+                    self.ask = Some(Ask::Note {
+                        title: "Your pilot database".into(),
+                        text: format!(
+                            "Players can now make pilots here, and their names belong to them in \
+                             every zone of your directory.\n\nMake a backup soon: [How do I make a \
+                             backup?] on this page says how. Never give this folder to anybody: {}",
+                            self.dir().join("pilots").display()
+                        ),
+                    });
+                }
+                Some(Ask::Accept(k, _)) => self.order(Order::Accept(k)),
+                Some(Ask::Remove(k, _)) => self.order(Order::Remove(k)),
+                Some(Ask::HandOver(k, _)) => self.order(Order::HandOver(k)),
+                Some(Ask::Backup { book, at, aside }) => self.be_backup(&book, at, aside),
+                Some(Ask::Lost(c)) => self.carry_on(&c),
                 Some(Ask::NoPilots) => self.change(|s| s.pilots = Pilots::Off),
                 Some(Ask::Firewall) => {
                     let _ = zones::hosted::write_whole(&self.told_file(), here().as_bytes());
@@ -581,6 +693,148 @@ impl App {
             },
             Hit::No => self.ask = None,
         }
+    }
+
+    fn order(&mut self, o: Order) {
+        if let Some(r) = &self.running {
+            r.order(o);
+        }
+    }
+
+    fn backup_code(&self, k: &Id) -> Option<String> {
+        let p = self.shown.pilots.as_ref()?;
+        let offer = p.offers.iter().find(|o| o.key == *k).map(|o| &o.code);
+        let backup = p.backups.iter().find(|b| b.key == *k).map(|b| &b.code);
+        offer.or(backup).cloned()
+    }
+
+    /// While the directory doesn't use its pilots.
+    fn be_backup(&mut self, book: &Id, at: String, aside: bool) {
+        let run = self.running.is_some();
+        self.put_down();
+        let dir = self.dir();
+        let done = if aside {
+            directory::put_aside(&dir)
+        } else {
+            Ok(())
+        };
+        let done = done.and_then(|()| accounts::desk::prepare_spare(&dir.join("pilots"), book));
+        match done {
+            Ok(()) => {
+                event("directory: it is to be a backup");
+                self.change(|s| s.pilots = Pilots::Backup(at));
+            }
+            Err(e) => self.tell(e),
+        }
+        if run {
+            self.start();
+        }
+        self.page = Page::Pilots;
+    }
+
+    fn carry_on(&mut self, c: &lost::Copy) {
+        let run = self.running.is_some();
+        self.put_down();
+        let dir = self.dir();
+        let done = match directory::own_book(&dir) {
+            Some(_) => directory::put_aside(&dir),
+            None => Ok(()),
+        };
+        let address = self.settings.address.clone();
+        match done.and_then(|()| lost::carry_on(&dir, c, &address)) {
+            Ok(()) => {
+                event("directory: it goes on with lost pilots");
+                self.change(|s| s.pilots = Pilots::Here);
+            }
+            Err(e) => {
+                event(format_args!("ERROR it can't go on with lost pilots: {e}"));
+                self.tell(e);
+            }
+        }
+        if run {
+            self.start();
+        }
+        self.page = Page::Pilots;
+    }
+
+    /// The database's place among its backups.
+    fn backups(&self, p: &accounts::desk::Shown) -> Vec<Line> {
+        let label = |t: &str| Line::from(grey(format!("{t:<18}")));
+        let mut out = Vec::new();
+        let mut main = false;
+        out.push(label("This computer:").and(match &p.state {
+            Role::Checking => grey("looking whether another one goes on with the pilots..."),
+            Role::Keeper => {
+                main = true;
+                bright("the main one")
+            }
+            Role::Handing => grey("handing the pilots to a backup..."),
+            Role::Spare {
+                accepted: false,
+                silent,
+                ..
+            } if *silent < 60 => grey("a backup: waiting for [Accept] on the main one"),
+            Role::Spare {
+                accepted: false, ..
+            } => bad("a backup: the main one doesn't answer"),
+            Role::Spare { whole: false, .. } => grey("a backup: copying the pilots..."),
+            Role::Spare { silent, .. } if *silent >= 60 => bad(format!(
+                "a backup: the main one is silent for {} min; this one goes on soon",
+                silent / 60
+            )),
+            Role::Spare { .. } => {
+                bright("a backup, with everything: it goes on if the main one is gone")
+            }
+        }));
+        out.push(label("Its code:").and(text(p.code.clone())));
+        let address = if self.settings.address.is_empty() {
+            grey("as others see it")
+        } else {
+            text(self.settings.address.clone())
+        };
+        let address = match &self.typing {
+            Some((Field::Address, _)) => self.value(Field::Address, String::new()),
+            _ => address,
+        };
+        out.push(
+            label("Its address:")
+                .and(address)
+                .end(button("[Change]", Hit::Type(Field::Address))),
+        );
+        if !main {
+            return out;
+        }
+        out.push(Line::default());
+        out.push(
+            Line::from(head("Backups")).end(button("[How do I make a backup?]", Hit::AboutBackups)),
+        );
+        for o in &p.offers {
+            out.push(
+                Line::from(bright(format!("  {}  {}", o.code, o.name)))
+                    .and(grey("  wants to be a backup"))
+                    .end(button("[Accept]", Hit::Accept(o.key)))
+                    .end(button("[Refuse]", Hit::Refuse(o.key))),
+            );
+        }
+        for b in &p.backups {
+            let state = match b.ago {
+                Some(t) if t < 60 => bright("  in touch"),
+                Some(t) => bad(format!("  silent for {} min", t / 60)),
+                None => bad("  not there"),
+            };
+            out.push(
+                Line::from(text(format!("  {}", b.code)))
+                    .and(state)
+                    .end(button("[Hand over]", Hit::HandOver(b.key)))
+                    .end(button("[Remove]", Hit::Remove(b.key))),
+            );
+        }
+        if p.offers.is_empty() && p.backups.is_empty() {
+            out.push(Line::from(bad(
+                "  None. If this computer breaks, nobody can make pilots or chat.",
+            )));
+        }
+        out
     }
 
     /// Being typed, or as it is.
@@ -693,15 +947,26 @@ impl App {
         ];
         let other = "[Use another directory's...]";
         match &self.settings.pilots {
-            Pilots::Off => out.extend([
-                label("Pilot database:").and(text("off")),
-                Line::default(),
-                Line::from(button("[Keep pilots here]", Hit::Database(true))),
-                Line::from(button(other, Hit::Type(Field::Database))),
-            ]),
+            Pilots::Off => {
+                out.extend([
+                    label("Pilot database:").and(text("none yet")),
+                    Line::default(),
+                    Line::from(grey(
+                        "Every player has one pilot for the whole game. So use the pilots that \
+                         are there already, or be a backup of them:",
+                    )),
+                    Line::default(),
+                    Line::from(button(other, Hit::Type(Field::Database))),
+                ]);
+            }
             Pilots::Here => out.push(
                 label("Pilot database:")
                     .and(bright("here"))
+                    .end(button("[Turn off]", Hit::Database(false))),
+            ),
+            Pilots::Backup(a) => out.push(
+                label("Pilot database:")
+                    .and(text(format!("here, beside the one at {a}")))
                     .end(button("[Turn off]", Hit::Database(false))),
             ),
             Pilots::At(a) => out.push(
@@ -711,10 +976,35 @@ impl App {
                     .end(button("[Turn off]", Hit::Database(false))),
             ),
         }
-        if self.typing.as_ref().is_some_and(|t| t.0 == Field::Database) {
-            out.push(label("Its address:").and(self.value(Field::Database, String::new())));
+        if !self.settings.pilots.is_here() {
+            out.push(Line::from(button(
+                "[Be a backup of another directory...]",
+                Hit::Type(Field::BackupOf),
+            )));
+            out.push(Line::from(button(
+                "[Carry on a lost directory...]",
+                Hit::Lost,
+            )));
+            let own = directory::own_book(&self.dir()).is_some();
+            if own {
+                out.push(Line::from(button(
+                    "[Use the pilots on this computer again]",
+                    Hit::Database(true),
+                )));
+            } else if accounts::official::book().is_none() {
+                out.push(Line::from(button(
+                    "[Start a new set of pilots...]",
+                    Hit::Database(true),
+                )));
+            }
         }
-        if self.settings.pilots != Pilots::Here {
+        for f in [Field::Database, Field::BackupOf] {
+            if self.typing.as_ref().is_some_and(|t| t.0 == f) {
+                out.push(Line::default());
+                out.push(label("Its address:").and(self.value(f, String::new())));
+            }
+        }
+        if !self.settings.pilots.is_here() {
             return out;
         }
         let mail = if self.mail.is_set() {
@@ -733,6 +1023,7 @@ impl App {
             return out;
         };
         out.push(label("Pilots:").and(text(p.pilots.to_string())));
+        out.extend(self.backups(p));
         if let Some(t) = &p.trouble {
             out.push(Line::from(bad(format!(
                 "{t} Nothing more is taken in until you make room and start the directory again."
@@ -870,7 +1161,7 @@ impl Pages for App {
             all.push(("Zones", Page::Zones));
         }
         all.push(("Pilots", Page::Pilots));
-        if self.settings.pilots == Pilots::Here {
+        if self.settings.pilots.is_here() {
             all.push(("Emails", Page::Emails));
         }
         if self.running.is_some() {
@@ -883,7 +1174,7 @@ impl Pages for App {
         match self.page {
             Page::Zones if self.running.is_some() => self.zones_page(),
             Page::Pilots => self.pilots_page(),
-            Page::Emails if self.settings.pilots == Pilots::Here => self.emails_page(),
+            Page::Emails if self.settings.pilots.is_here() => self.emails_page(),
             Page::Log if self.running.is_some() => (self.log.iter())
                 .map(|l| Line::from(grey(l.clone())))
                 .collect(),
@@ -966,6 +1257,72 @@ impl Pages for App {
                  computer's.\n\nRun it here anyway, with the pilots as they were when it went to \
                  the server?"
                     .into(),
+                yes_no(),
+            ),
+            Ask::NewPilots => (
+                "Start a new set of pilots?",
+                "Only do this for the very first directory of the game, or for a test.\n\nThese pilots \
+                 would be apart from all others: players would need another pilot, with another \
+                 password, for your zones. To use the pilots that are there already, press [No] and \
+                 then [Use another directory's...].\n\nStart a new set?"
+                    .into(),
+                yes_no(),
+            ),
+            Ask::Accept(_, code) => (
+                "Accept this backup?",
+                format!(
+                    "Does the other computer show the code {code} too? Only then is it the right \
+                     one.\n\nIt gets everything: all pilots, what is needed to check their \
+                     passwords, and letters that wait (locked). Accept only a computer of your own or \
+                     of somebody you trust fully.\n\nThe account for recovery emails isn't copied: \
+                     set it on the other computer too, under Emails.\n\nAccept it?"
+                ),
+                yes_no(),
+            ),
+            Ask::Remove(_, code) => (
+                "Remove this backup?",
+                format!(
+                    "The computer with the code {code} gets nothing new any more, and doesn't go on \
+                     if this one is gone. What it has already, it keeps.\n\nRemove it?"
+                ),
+                yes_no(),
+            ),
+            Ask::HandOver(_, code) => (
+                "Make it the main one?",
+                format!(
+                    "The computer with the code {code} keeps the pilots from then on, and this one \
+                     becomes its backup. Chats are cut for a moment; games in zones go on.\n\nDo \
+                     this before you move to another computer or a rented server. Hand over?"
+                ),
+                yes_no(),
+            ),
+            Ask::Backup { at, aside, .. } => (
+                "Be a backup?",
+                format!(
+                    "This computer copies all pilots of the directory at {at}, once its owner has \
+                     pressed [Accept] there. If that one is gone, this one goes on by itself.{}\n\nDo \
+                     you want that?",
+                    if *aside {
+                        "\n\nThe other pilots that are on this computer now are put aside (kept in a \
+                         folder \"pilots-old\"), and don't count any more."
+                    } else {
+                        ""
+                    }
+                ),
+                yes_no(),
+            ),
+            Ask::Lost(c) => (
+                "Carry on a lost directory?",
+                format!(
+                    "Only if the main directory and all its backups are gone for good.\n\nThis \
+                     computer has a copy with {}, up to {}. Zones and games take this directory for \
+                     the new main one once they heard nothing from the old ones for 30 days. Players \
+                     stay signed in, but passwords aren't in the copy: each player presses [Change \
+                     password] once, with his old one, before he can enter on another computer. \
+                     Letters that waited are lost.\n\nCarry on?",
+                    many(c.pilots, "pilot"),
+                    accounts::board::date(c.last)
+                ),
                 yes_no(),
             ),
             Ask::NoPilots => (
@@ -1181,7 +1538,9 @@ mod tests {
         assert_eq!(e, directory::list::NO_PILOTS);
         press(&mut a, Hit::Go(Page::Pilots));
         press(&mut a, Hit::Database(true));
-        assert!(a.question().unwrap().text.contains("Copy this folder"));
+        assert!(a.question().unwrap().text.contains("apart from all others"));
+        press(&mut a, Hit::Yes);
+        assert!(a.question().unwrap().text.contains("Make a backup"));
         press(&mut a, Hit::No);
         let mut t = loop {
             match talk(port) {
@@ -1241,6 +1600,113 @@ mod tests {
         assert_eq!(s.pilots, Pilots::At("dir.example.com:7700".into()));
     }
 
+    fn until(apps: &mut [&mut App], i: usize, t: &str) {
+        let began = Instant::now();
+        while !all_text(apps[i]).contains(t) {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "{t}: {}",
+                all_text(apps[i])
+            );
+            for a in apps.iter_mut() {
+                a.update(Input::default());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn started(name: &str, port: u16) -> App {
+        let mut a = app(name);
+        write(&mut a, Field::Port, &port.to_string());
+        a.change(|s| s.address = format!("127.0.0.1:{port}"));
+        press(&mut a, Hit::Start);
+        if a.ask == Some(Ask::Firewall) {
+            press(&mut a, Hit::Yes);
+        }
+        press(&mut a, Hit::Go(Page::Pilots));
+        a
+    }
+
+    #[test]
+    fn a_backup_is_accepted_and_becomes_the_main_one() {
+        use accounts::pilot::{enter, make, Account, Found};
+        let mut a = started("main", 29471);
+        let mut b = started("backup", 29472);
+        press(&mut a, Hit::Database(true));
+        press(&mut a, Hit::Yes);
+        press(&mut a, Hit::No);
+        let mut t = loop {
+            match talk(29471) {
+                Ok(Found::Here(t)) => break t,
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let who = ("Dave", "seven red tigers");
+        let home = a.data.join("online");
+        make(&home, &mut t, (who.0, who.1, ""), "PC", None).unwrap();
+        // The other had pilots of its own, from a test.
+        press(&mut b, Hit::Database(true));
+        press(&mut b, Hit::Yes);
+        press(&mut b, Hit::No);
+        until(&mut [&mut a, &mut b], 1, "the main one");
+        press(&mut b, Hit::Database(false));
+        press(&mut b, Hit::Yes);
+        write(&mut b, Field::BackupOf, "127.0.0.1:29471");
+        let began = Instant::now();
+        while b.ask.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            b.update(Input::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let q = b.question().unwrap().text;
+        assert!(q.contains("pilots-old"), "{q}");
+        press(&mut b, Hit::Yes);
+        assert!(b.data.join("directory/pilots-old-1/book.bin").exists());
+        until(&mut [&mut a, &mut b], 0, "wants to be a backup");
+        until(&mut [&mut a, &mut b], 1, "waiting for [Accept]");
+        let code = b.shown.pilots.as_ref().unwrap().code.clone();
+        let k = a.shown.pilots.as_ref().unwrap().offers[0].key;
+        press(&mut a, Hit::Accept(k));
+        assert!(a.question().unwrap().text.contains(&code));
+        press(&mut a, Hit::Yes);
+        until(&mut [&mut a, &mut b], 1, "with everything");
+        until(&mut [&mut a, &mut b], 0, "in touch");
+        press(&mut a, Hit::HandOver(k));
+        press(&mut a, Hit::Yes);
+        until(&mut [&mut a, &mut b], 1, "the main one");
+        until(&mut [&mut a, &mut b], 0, "a backup, with everything");
+        // The old one is gone: his game keeps a copy, and finds the new one.
+        let Ok(Found::Here(mut t)) = talk(29472) else {
+            panic!()
+        };
+        enter(&a.data.join("other"), &mut t, who, "Laptop").unwrap();
+        let mut dave = Account::all(&home).remove(0);
+        dave.refresh(&mut t).unwrap();
+        let at = dave.wanted().keepers.addresses();
+        assert_eq!(at, ["127.0.0.1:29472", "127.0.0.1:29471"]);
+        let to = accounts::pilot::folder(&home, &t.book);
+        assert_eq!(accounts::shelf::keep_copy(&to, &mut t).unwrap(), 5);
+        // All are gone: from that copy somebody goes on.
+        press(&mut a, Hit::Go(Page::Directory));
+        press(&mut a, Hit::Stop);
+        press(&mut a, Hit::Yes);
+        press(&mut b, Hit::Go(Page::Directory));
+        press(&mut b, Hit::Stop);
+        press(&mut b, Hit::Yes);
+        let mut c = started("third", 29473);
+        std::fs::create_dir_all(&c.data).unwrap();
+        std::fs::rename(&home, c.data.join("online")).unwrap();
+        press(&mut c, Hit::Lost);
+        assert!(c.question().unwrap().text.contains("1 pilot"));
+        press(&mut c, Hit::Yes);
+        until(&mut [&mut c], 0, "the main one");
+        assert_eq!(c.shown.pilots.as_ref().unwrap().pilots, 1);
+        let Ok(Found::Here(t)) = talk(29473) else {
+            panic!()
+        };
+        assert_eq!((t.book, t.keepers.takes()), (dave.book, 2));
+    }
+
     #[test]
     fn everything_fits_and_can_be_pressed() {
         use look::panel::{count, frame, page, rows, under};
@@ -1266,7 +1732,18 @@ mod tests {
             a.settings.pilots = Pilots::Here;
             a.mail.server = "s".repeat(80);
             a.shown.names = vec!["W".repeat(23); 50];
-            a.shown.pilots = Some(accounts::desk::Shown::default());
+            let one = |i| accounts::desk::Backup {
+                key: [i; 32],
+                address: "x".repeat(120),
+                code: "ABCD-EF01".into(),
+                ago: (i % 2 == 0).then_some(500),
+            };
+            a.shown.pilots = Some(accounts::desk::Shown {
+                state: Role::Keeper,
+                code: "ABCD-EF01".into(),
+                backups: (0..8).map(one).collect(),
+                ..Default::default()
+            });
             for p in [Page::Directory, Page::Zones, Page::Pilots, Page::Emails] {
                 a.page = p;
                 let mut list = List::default();

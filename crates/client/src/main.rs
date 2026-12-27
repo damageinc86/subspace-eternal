@@ -350,6 +350,7 @@ impl DevOptions {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    accounts::official::only();
     // The session log, first: a crash while loading is recorded too.
     let mut freeze_log = freeze_log::Log::new("session");
     let dev = DevOptions::from_env();
