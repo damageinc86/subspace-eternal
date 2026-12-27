@@ -15,6 +15,8 @@ use zones::away::{self, Away, Kind, Made, System};
 use zones::freeze_log::event;
 
 type Line = panel::Line<Hit>;
+/// Groups of pilots at a directory, and its address.
+type Asked = Result<(Vec<Id>, String), String>;
 type Piece = panel::Piece<Hit>;
 type Input = panel::Input<Hit>;
 
@@ -124,7 +126,7 @@ pub struct App {
     tested: Option<Result<(), String>>,
     typing: Option<(Field, TextField)>,
     /// Asking a directory which pilots it has.
-    asking: Option<std::thread::JoinHandle<Result<(Vec<Id>, String), String>>>,
+    asking: Option<std::thread::JoinHandle<Asked>>,
     pub ask: Option<Ask>,
     log: VecDeque<String>,
     /// A line under the page, and since when.
@@ -1645,7 +1647,7 @@ mod tests {
                 typed: true,
                 linked: [Linked::No, Linked::Busy, Linked::Same][i % 3],
                 why: "why ".repeat(60),
-                same: (i % 2 == 0).then_some(500),
+                same: i.is_multiple_of(2).then_some(500),
             };
             a.settings.links = vec!["x".repeat(120)];
             a.shown.pilots = Some(accounts::desk::Shown {

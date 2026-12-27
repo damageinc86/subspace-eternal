@@ -65,7 +65,10 @@ fn a_thousand_lines() {
         known.add(mark, 0, &s, now).unwrap();
         all.push((pc, StaticSecret::from(random().unwrap())));
     }
-    let b = Books { people: &known };
+    let b = Books {
+        people: &known,
+        key: [1; 32],
+    };
     let c = [5; 32];
     let mut board = Board::open(&dir);
     let took = |what: &str, t: Instant, out: Vec<(LineId, Down)>| {
@@ -79,7 +82,7 @@ fn a_thousand_lines() {
     let mut keys = Vec::new();
     let t = Instant::now();
     for (i, (k, s)) in all.iter().enumerate() {
-        let key = BoxKey::new(&mark, &k.id(), k, s);
+        let key = BoxKey::new(&mark, &k.id(), k, (s, 1));
         keys.push(key.clone());
         let proof = prove_computer(k, &c);
         let been = vec![];

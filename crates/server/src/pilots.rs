@@ -219,10 +219,7 @@ impl Roll {
         let mut his = None;
         if let Some(told) = told {
             // (It proves itself: also a pilot our directory never heard of.)
-            let p = Parcel {
-                told,
-                sealed: Vec::new(),
-            };
+            let p = Parcel::only(told);
             his = p.id();
             let _ = i.people.take(&p, Word::None, now);
             i.now.pilots = i.people.len() as u32;
@@ -372,6 +369,8 @@ pub struct Clerk {
     welcome: bool,
     /// Time played it has, up to this number; `None` while more is on its way.
     has: Option<u64>,
+    /// The most any directory had.
+    counted: u64,
     /// Why stays can't be written.
     unkept: Option<String>,
     pub log: Vec<String>,
@@ -389,6 +388,7 @@ impl Clerk {
         let played = played.map_err(|e| log.push(format!("ERROR {e}"))).ok();
         let known = veil::read_text(&roll.dir.join("known.txt"), Lock::default());
         let known = known.unwrap_or_default();
+        let counted = veil::read_text(&roll.dir.join("counted.txt"), Lock::default());
         Clerk {
             played,
             house,
@@ -396,6 +396,10 @@ impl Clerk {
             name: zone.1.to_owned(),
             welcome: false,
             has: None,
+            counted: counted
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(0),
             unkept: None,
             known: known.lines().map(str::to_owned).collect(),
             roll,
@@ -649,7 +653,14 @@ impl Clerk {
                     });
                 }
                 Some(Down::GotSessions(n)) => {
-                    self.has = Some(n);
+                    // (What one directory counted another must not count
+                    // again: they tell each other.)
+                    if n > self.counted {
+                        self.counted = n;
+                        let at = self.roll.dir.join("counted.txt");
+                        let _ = veil::write(&at, Lock::default(), n.to_string().as_bytes());
+                    }
+                    self.has = Some(self.counted);
                     self.send_played();
                 }
                 _ => {}

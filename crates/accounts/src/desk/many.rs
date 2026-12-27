@@ -2,7 +2,11 @@
 //! between them that can be cut.
 use super::tests::until;
 use super::*;
+use crate::board::zone_line;
+use crate::line::{Event, Line};
 use crate::pilot::{self, make, recover, unix, Account, Found, Talk, LATER};
+use crate::talk::{Down, Fate, Letter, Session};
+use net::cert::Identity;
 use net::memory::Net;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -445,4 +449,163 @@ fn a_clock_years_ahead_lets_nothing_through() {
     let now = w.now();
     let t = w.with(1, |d| d.shown(now).trouble);
     assert!(t.unwrap().contains("clock"));
+}
+
+fn line(w: &World, i: usize, a: &Account) -> Line {
+    let mut l = Line::begin(w.talk(i), a, vec![]).unwrap();
+    wait(&mut l, |e| (*e == Event::Ready).then_some(()));
+    l
+}
+
+fn wait<T>(l: &mut Line, f: impl Fn(&Event) -> Option<T>) -> T {
+    until(|| {
+        if let Some(why) = l.poll(unix()) {
+            panic!("{why}");
+        }
+        let i = l.events.iter().position(|e| f(e).is_some())?;
+        f(&l.events.remove(i))
+    })
+}
+
+fn letter(n: u8, a: &Account, to: &Account, text: &str) -> Letter {
+    Letter {
+        id: [n; 16],
+        from: a.id,
+        to: to.id,
+        time: unix(),
+        text: text.into(),
+    }
+}
+
+fn heard(l: &mut Line) -> String {
+    wait(l, |e| match e {
+        Event::Letter { letter, .. } => Some(letter.text.clone()),
+        Event::Heard { text, from, .. } => Some(format!("{from}: {text}")),
+        _ => None,
+    })
+}
+
+fn fate(l: &mut Line) -> Fate {
+    wait(l, |e| match e {
+        Event::Fate { fate, .. } => Some(fate.clone()),
+        _ => None,
+    })
+}
+
+fn said(l: &mut Line) -> Vec<String> {
+    wait(l, |e| match e {
+        Event::Say(t) => Some(t.clone()),
+        _ => None,
+    })
+}
+
+/// Three in a row: the ends only know the one in the middle.
+fn row(name: &str) -> (World, Account, Account) {
+    let w = World::new(name, 3);
+    w.start(1, &[]);
+    w.start(0, &[1]);
+    w.start(2, &[1]);
+    let dave = w.pilot(0, "a", "Dave");
+    w.even(&[0, 1, 2]);
+    let zed = w.pilot(2, "b", "Zed");
+    w.even(&[0, 1, 2]);
+    (w, dave, zed)
+}
+
+#[test]
+fn chats_reach_whoever_is_at_another_directory() {
+    let (w, dave, zed) = row("chats");
+    let (mut d, mut z) = (line(&w, 0, &dave), line(&w, 2, &zed));
+    w.even(&[0, 1, 2]);
+    d.send(letter(1, &dave, &zed, "hello"));
+    assert_eq!(fate(&mut d), Fate::Waits);
+    assert_eq!(heard(&mut z), "hello");
+    z.got(vec![[1; 16]]);
+    until(|| {
+        z.poll(unix());
+        (fate(&mut d) == Fate::Arrived).then_some(())
+    });
+    // A channel: under a mark in between, open only at its ends.
+    z.channels(vec!["mates".into()]);
+    d.channels(vec!["mates".into()]);
+    until(|| {
+        z.poll(unix());
+        let two = |e: &Event| matches!(e, Event::Channels(c) if c[0].1 == 2);
+        d.poll(unix());
+        d.events.iter().any(two).then_some(())
+    });
+    d.speak("mates", "hi all");
+    assert_eq!(heard(&mut z), "Dave: hi all");
+    z.members();
+    assert_eq!(said(&mut z), ["mates: Dave,Zed"]);
+    // Zed goes: letters wait, and find him wherever he turns up.
+    z.close();
+    until(|| {
+        d.find("Zed");
+        said(&mut d)[0].contains("not online").then_some(())
+    });
+    d.send(letter(2, &dave, &zed, "are you there"));
+    until(|| (fate(&mut d) == Fate::Waits).then_some(()));
+    let mut z = line(&w, 1, &zed);
+    assert_eq!(heard(&mut z), "are you there");
+}
+
+#[test]
+fn whereabouts_and_time_played_are_known_everywhere() {
+    let (w, dave, zed) = row("where");
+    // A zone that reports to one, a pilot in it whose game is at another.
+    let id = Identity::make().unwrap();
+    let mut zone = w.all.lock().unwrap()[1].net.connect();
+    until(|| zone.connection());
+    let hello = zone_line(&id, &zone.connection().unwrap(), "Night").unwrap();
+    let say = |z: &mut dyn Link, u: &Up| z.send(true, Say::Line(u.encode()).encode());
+    say(&mut zone, &hello);
+    say(
+        &mut zone,
+        &Up::People {
+            all: true,
+            here: vec![dave.id],
+            gone: vec![],
+        },
+    );
+    let mut d = line(&w, 0, &dave);
+    d.at(Some(id.fingerprint()));
+    let mut z = line(&w, 2, &zed);
+    until(|| {
+        d.poll(unix());
+        z.find("dave");
+        (said(&mut z)[0] == "Dave is in Night.").then_some(())
+    });
+    let now = unix();
+    let s = Session::new(&id, 1, dave.id, (now, now + 3600)).unwrap();
+    w.pass(3700);
+    // (Everything is said again in time.)
+    let mut d = line(&w, 0, &dave);
+    d.at(Some(id.fingerprint()));
+    say(&mut zone, &Up::Alive);
+    let mut zone = w.all.lock().unwrap()[1].net.connect();
+    until(|| zone.connection());
+    let hello = zone_line(&id, &zone.connection().unwrap(), "Night").unwrap();
+    say(&mut zone, &hello);
+    say(&mut zone, &Up::Sessions(vec![s]));
+    until(|| match zone.poll()? {
+        LinkEvent::Message(m) => match Tell::decode(&m)? {
+            Tell::Line(b) => (Down::decode(&b)? == Down::GotSessions(1)).then_some(()),
+            _ => None,
+        },
+        LinkEvent::Closed(why) => panic!("{why}"),
+    });
+    w.pass(TELL + 1);
+    // The one that counted it is gone for ever; the time isn't.
+    w.even(&[0, 1, 2]);
+    until(|| {
+        w.pass(1);
+        let there = |i| w.with(i, |d| d.people.played(&dave.id).len());
+        (there(0) == 1 && there(2) == 1).then_some(())
+    });
+    w.stop(1);
+    let mut z = line(&w, 2, &zed);
+    z.usage("Dave");
+    let t = said(&mut z);
+    assert!(t[2].contains("1:00:00"), "{t:?}");
 }

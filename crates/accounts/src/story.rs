@@ -678,6 +678,31 @@ impl Story {
         Took { lost, ..t }
     }
 
+    /// Our own directory stays with another end, which is there longer than
+    /// 7 days: then that is how it is, unless ours is as old.
+    pub fn follow(&mut self, told: &Told, now: u64) -> bool {
+        let same = |(a, b): &(&Step, &Step)| a == b;
+        let all = self.steps.iter().zip(&told.steps);
+        let k = all.take_while(same).count();
+        let firm = self
+            .seen
+            .get(k)
+            .is_some_and(|t| now >= t.saturating_add(WAIT));
+        if k == 0 || k == self.steps.len() || k == told.steps.len() || firm {
+            return false;
+        }
+        let Ok((s, _)) = told.story(now) else {
+            return false;
+        };
+        if s.steps.len() <= k {
+            return false;
+        }
+        let work = self.work;
+        *self = s;
+        self.show_work(work);
+        true
+    }
+
     /// He says himself, with both passwords, that this goes before the end
     /// `other`.
     fn unites(&self, from: usize, other: &Face) -> bool {

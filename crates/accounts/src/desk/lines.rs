@@ -426,10 +426,9 @@ fn a_new_database_gets_what_waited_again() {
     da.fates(&[([1; 16], b.id)]);
     assert_eq!(fate(&mut da), Fate::Again);
     da.send(letter(1, &a, &b, "hello"));
-    assert!(matches!(fate(&mut da), Fate::Later(_)));
-    let mut zed = line(&w, &b);
-    da.hurry();
+    // (What letters to him are locked with is in every copy of the pilots.)
     assert_eq!(fate(&mut da), Fate::Waits);
+    let mut zed = line(&w, &b);
     assert_eq!(mail(&mut zed).0.text, "hello");
 }
 
@@ -441,6 +440,7 @@ fn anothers_bad_file_and_silly_names_dont_cut_the_line() {
     line(&w, &b).close();
     w.halt();
     let hex: String = b.id.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(w.pc("db").join("talk")).unwrap();
     std::fs::write(w.pc("db").join("talk").join(hex), b"junk").unwrap();
     w.start();
     let mut da = line(&w, &a);

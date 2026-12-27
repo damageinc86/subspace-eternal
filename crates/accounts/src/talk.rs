@@ -35,36 +35,51 @@ pub type LetterId = [u8; 16];
 pub struct BoxKey {
     pub device: Id,
     pub key: [u8; 32],
+    /// When it was made: of two the newer one counts.
+    pub made: u64,
     pub sig: Proof,
 }
 
-fn box_words(book: &Id, pilot: &Id, key: &[u8; 32]) -> Vec<u8> {
+fn box_words(book: &Id, pilot: &Id, key: &[u8; 32], made: u64) -> Vec<u8> {
     let head = b"subspace-eternal: lock letters to me with this\0";
-    [&head[..], book, pilot, key].concat()
+    [&head[..], book, pilot, key, &made.to_le_bytes()].concat()
 }
 
 impl BoxKey {
-    pub fn new(book: &Id, pilot: &Id, device: &Key, secret: &StaticSecret) -> BoxKey {
+    pub fn new(
+        book: &Id,
+        pilot: &Id,
+        device: &Key,
+        (secret, made): (&StaticSecret, u64),
+    ) -> BoxKey {
         let key = *PublicKey::from(secret).as_bytes();
         BoxKey {
             device: device.id(),
             key,
-            sig: device.sign_words(&box_words(book, pilot, &key)),
+            made,
+            sig: device.sign_words(&box_words(book, pilot, &key, made)),
         }
     }
 
     pub fn is_real(&self, book: &Id, pilot: &Id) -> bool {
-        signed_words(&self.device, &box_words(book, pilot, &self.key), &self.sig)
+        signed_words(
+            &self.device,
+            &box_words(book, pilot, &self.key, self.made),
+            &self.sig,
+        )
     }
 
-    fn write(&self, w: W) -> W {
-        w.raw(&self.device).raw(&self.key).raw(&self.sig)
+    pub fn write(&self, w: W) -> W {
+        (w.raw(&self.device).raw(&self.key))
+            .u64(self.made)
+            .raw(&self.sig)
     }
 
-    fn read(r: &mut R) -> Option<BoxKey> {
+    pub fn read(r: &mut R) -> Option<BoxKey> {
         Some(BoxKey {
             device: r.take()?,
             key: r.take()?,
+            made: r.u64()?,
             sig: r.take()?,
         })
     }
@@ -639,7 +654,7 @@ mod tests {
     fn only_its_reader_opens_a_letter() {
         let (book, dave, ann) = ([9; 32], key(1), key(2));
         let (his, other) = (StaticSecret::from([5; 32]), StaticSecret::from([6; 32]));
-        let to = BoxKey::new(&book, &dave.id(), &dave, &his);
+        let to = BoxKey::new(&book, &dave.id(), &dave, (&his, 1));
         assert!(to.is_real(&book, &dave.id()) && !to.is_real(&[8; 32], &dave.id()));
         let l = Letter {
             id: [3; 16],
@@ -671,6 +686,7 @@ mod tests {
         let k = BoxKey {
             device: [1; 32],
             key: [2; 32],
+            made: 1,
             sig: [3; 64],
         };
         let ups = [

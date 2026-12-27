@@ -287,10 +287,7 @@ fn his_password_stops_a_thief_even_without_the_database() {
     let p = pilot::Pass::decode(&d.pass().encode()).unwrap();
     assert_eq!(p, d.pass());
     assert_eq!(z.view(&d.id, unix()).unwrap().open.len(), 1);
-    let p = Parcel {
-        told: p.told.unwrap(),
-        sealed: vec![],
-    };
+    let p = Parcel::only(p.told.unwrap());
     assert!(z.take(&p, Word::None, unix()).unwrap().news);
     assert!(z.view(&d.id, unix()).unwrap().open.is_empty());
     // The database hears of it as soon as it is back: gone for good.
@@ -536,10 +533,7 @@ fn a_zone_tells_what_the_database_hides() {
     let ask = d.open_requests(unix())[0].ask;
     d.stop(Err("away".into()), PASSWORD, ask).unwrap();
     assert!(d.open_requests(unix()).is_empty());
-    let p = Parcel {
-        told: d.pass().told.unwrap(),
-        sealed: vec![],
-    };
+    let p = Parcel::only(d.pass().told.unwrap());
     assert!(z.take(&p, Word::None, unix()).unwrap().news);
     // Kept, also by another part of the game with an older copy.
     thief.save().unwrap();
@@ -567,7 +561,7 @@ fn a_computer_that_was_away_isnt_stuck() {
     let mut old = Account::all(&w.pc("lap2")).pop().unwrap();
     let ask = old.story().face().open[0].ask;
     d.refresh(&mut w.talk()).unwrap();
-    w.pass(WAIT);
+    w.pass(WAIT + 5);
     let r = old.stop(Ok(w.talk()), PASSWORD, ask);
     assert_eq!(r, Ok(Stopped::TooLate));
 }

@@ -121,10 +121,7 @@ fn nobody_takes_names_without_the_work() {
     let work = std::mem::take(&mut me.work);
     me.begin(&mut a, T);
     assert!(a.parcel(&me.id()).is_none() && a.sums() == b.sums());
-    let mut p = Parcel {
-        told: a.story(&me.id()).unwrap().told(),
-        sealed: Vec::new(),
-    };
+    let mut p = Parcel::only(a.story(&me.id()).unwrap().told());
     assert!(b.take(&p, Word::None, T).is_err() && b.is_empty());
     p.told.work = work;
     assert!(b.take(&p, Word::None, T).unwrap().news);

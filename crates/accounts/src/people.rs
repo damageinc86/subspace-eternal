@@ -2,9 +2,10 @@
 //! ([`crate::story`]), what their passwords are proven with, and who has
 //! which name here.
 
-use crate::book::MAX_ENTRY;
+use crate::book::{MAX_ENTRY, MOST_DEVICES};
 use crate::say::Secret;
 use crate::story::{Asked, Face, Step, Story, Told, Took};
+use crate::talk::BoxKey;
 use net::cert::sha256;
 use net::msg::{R, W};
 use net::player::{signed_words, Id, Key, Proof};
@@ -74,11 +75,66 @@ impl Sealed {
     }
 }
 
+/// How long somebody played in the zones of one directory, in its hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Played {
+    pub by: Id,
+    pub seconds: u64,
+    /// Since when he was known there.
+    pub first: u64,
+    sig: Proof,
+}
+
+fn played_words(pilot: &Id, seconds: u64, first: u64) -> Vec<u8> {
+    let w = W(b"subspace-eternal: so long he played here\0".to_vec());
+    w.raw(pilot).u64(seconds).u64(first).0
+}
+
+impl Played {
+    pub fn new(by: &Key, pilot: &Id, seconds: u64, first: u64) -> Played {
+        Played {
+            by: by.id(),
+            seconds,
+            first,
+            sig: by.sign_words(&played_words(pilot, seconds, first)),
+        }
+    }
+
+    fn is_real(&self, pilot: &Id) -> bool {
+        signed_words(
+            &self.by,
+            &played_words(pilot, self.seconds, self.first),
+            &self.sig,
+        )
+    }
+
+    fn write(&self, w: W) -> W {
+        (w.raw(&self.by).u64(self.seconds))
+            .u64(self.first)
+            .raw(&self.sig)
+    }
+
+    fn read(r: &mut R) -> Option<Played> {
+        Some(Played {
+            by: r.take()?,
+            seconds: r.u64()?,
+            first: r.u64()?,
+            sig: r.take()?,
+        })
+    }
+}
+
+/// Directories one pilot's time played is kept of.
+const MOST_PLAYED: usize = 32;
+
 /// Everything about one pilot that directories hand each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parcel {
     pub told: Told,
     pub sealed: Vec<Sealed>,
+    /// What letters to his computers are locked with.
+    pub boxes: Vec<BoxKey>,
+    pub played: Vec<Played>,
 }
 
 /// Sealed things of one pilot at most: one for each password that counts or
@@ -88,14 +144,33 @@ const MOST_SEALED: usize = 24;
 impl Parcel {
     pub fn write(&self) -> Vec<u8> {
         let w = W(Vec::new()).list(&self.sealed, |w, s| s.write(w));
+        let w = w.list(&self.boxes, |w, b| b.write(w));
+        let w = w.list(&self.played, |w, p| p.write(w));
         self.told.write(w).0
     }
 
     pub fn read(b: &[u8]) -> Option<Parcel> {
         let mut r = R(b);
         let sealed = r.list(Sealed::read).filter(|s| s.len() <= MOST_SEALED)?;
+        let boxes = r.list(BoxKey::read).filter(|b| b.len() <= MOST_DEVICES)?;
+        let played = r.list(Played::read).filter(|p| p.len() <= MOST_PLAYED)?;
         let told = Told::read(&mut r)?;
-        r.0.is_empty().then_some(Parcel { told, sealed })
+        r.0.is_empty().then_some(Parcel {
+            told,
+            sealed,
+            boxes,
+            played,
+        })
+    }
+
+    /// Only his story.
+    pub fn only(told: Told) -> Parcel {
+        Parcel {
+            told,
+            sealed: Vec::new(),
+            boxes: Vec::new(),
+            played: Vec::new(),
+        }
     }
 
     pub fn id(&self) -> Option<Id> {
@@ -107,6 +182,8 @@ impl Parcel {
 struct One {
     story: Story,
     sealed: Vec<Sealed>,
+    boxes: Vec<BoxKey>,
+    played: Vec<Played>,
 }
 
 impl One {
@@ -127,6 +204,20 @@ impl One {
         let mut s: Vec<_> = self.sealed.iter().map(Sealed::hash).collect();
         s.sort();
         all.extend(s.concat());
+        let mut b: Vec<_> = self
+            .boxes
+            .iter()
+            .map(|b| b.write(W(Vec::new())).0)
+            .collect();
+        b.sort();
+        all.extend(b.concat());
+        let mut p: Vec<_> = self
+            .played
+            .iter()
+            .map(|p| p.write(W(Vec::new())).0)
+            .collect();
+        p.sort();
+        all.extend(p.concat());
         let h = sha256(&[&f.id[..], &all].concat());
         h[..16].try_into().expect("16 of 32")
     }
@@ -171,6 +262,8 @@ const STEP: u8 = 2;
 const CUT: u8 = 3;
 const WORK: u8 = 4;
 const SEALED: u8 = 5;
+const BOX: u8 = 6;
+const PLAYED: u8 = 7;
 
 /// Several of these are one piece in the file: all of them are on the disk,
 /// or none.
@@ -258,6 +351,8 @@ impl People {
                 let one = One {
                     story: s,
                     sealed: Vec::new(),
+                    boxes: Vec::new(),
+                    played: Vec::new(),
                 };
                 self.all.insert(id, one);
                 self.sum(&id);
@@ -280,11 +375,24 @@ impl People {
                         one.sealed.push(s);
                         true
                     }
+                    BOX => {
+                        let b = BoxKey::read(&mut r)?;
+                        one.boxes.retain(|x| x.device != b.device);
+                        one.boxes.push(b);
+                        true
+                    }
+                    PLAYED => {
+                        let p = Played::read(&mut r)?;
+                        one.played.retain(|x| x.by != p.by);
+                        one.played.push(p);
+                        true
+                    }
                     _ => false,
                 };
                 if ok {
                     let f = one.story.face().clone();
                     one.sealed.retain(|s| One::matters(&f, &s.master));
+                    one.boxes.retain(|b| f.devices.contains(&b.device));
                 }
                 self.sum(&id);
                 if !ok {
@@ -397,6 +505,16 @@ impl People {
         all.filter(now)
     }
 
+    /// What letters to him are locked with.
+    pub fn boxes(&self, id: &Id) -> &[BoxKey] {
+        self.all.get(id).map_or(&[], |o| &o.boxes)
+    }
+
+    /// Time played at each directory.
+    pub fn played(&self, id: &Id) -> &[Played] {
+        self.all.get(id).map_or(&[], |o| &o.played)
+    }
+
     /// Whose name it is here: his who had it first. If nobody is called so
     /// any more, his who was: it isn't free.
     pub fn named(&self, name: &str) -> Option<Id> {
@@ -461,6 +579,8 @@ impl People {
         Some(Parcel {
             told: o.story.told(),
             sealed: o.sealed.clone(),
+            boxes: o.boxes.clone(),
+            played: o.played.clone(),
         })
     }
 
@@ -470,6 +590,8 @@ impl People {
         Some(Parcel {
             told: o.story.told(),
             sealed: o.sealed.clone(),
+            boxes: o.boxes.clone(),
+            played: o.played.clone(),
         })
     }
 
@@ -505,9 +627,8 @@ impl People {
             steps,
             seen: None,
         };
-        let sealed = Vec::new();
         // (His own directory knows whether the work was asked for.)
-        let c = self.put(&Parcel { told, sealed }, Word::None, now, true)?;
+        let c = self.put(&Parcel::only(told), Word::None, now, true)?;
         match c.took.why {
             Some(why) => Err(why),
             None => Ok(()),
@@ -520,8 +641,8 @@ impl People {
             return Ok(false);
         };
         let p = Parcel {
-            told: o.story.told(),
             sealed: vec![s],
+            ..Parcel::only(o.story.told())
         };
         self.put(&p, Word::None, now, true).map(|c| c.news)
     }
@@ -534,6 +655,25 @@ impl People {
     /// The same from our own folder: also those without the work.
     pub fn bring(&mut self, p: &Parcel, word: Word, now: u64) -> Result<Change, String> {
         self.put(p, word, now, true)
+    }
+
+    /// Something beside his story. Whether it is news.
+    pub fn beside(
+        &mut self,
+        id: &Id,
+        boxes: Vec<BoxKey>,
+        played: Vec<Played>,
+        now: u64,
+    ) -> Result<bool, String> {
+        let Some(s) = self.story(id) else {
+            return Ok(false);
+        };
+        let p = Parcel {
+            boxes,
+            played,
+            ..Parcel::only(s.told())
+        };
+        self.put(&p, Word::None, now, true).map(|c| c.news)
     }
 
     /// `home`: also a new pilot without the work for his name.
@@ -605,6 +745,40 @@ impl People {
             record(&mut out, x.write(W(vec![SEALED]).raw(&id)));
         }
         sealed.retain(|s| One::matters(story.face(), &s.master));
+        let mut boxes = old.map(|o| o.boxes.clone()).unwrap_or_default();
+        for b in &p.boxes {
+            let i = boxes.iter().position(|x| x.device == b.device);
+            let better = i.is_none_or(|i| (b.made, b.key) > (boxes[i].made, boxes[i].key));
+            let his = story.face().devices.contains(&b.device);
+            if !better || !his || !b.is_real(&story.mark, &id) {
+                continue;
+            }
+            match i {
+                Some(i) => boxes[i] = b.clone(),
+                None => boxes.push(b.clone()),
+            }
+            record(&mut out, b.write(W(vec![BOX]).raw(&id)));
+        }
+        boxes.retain(|b| story.face().devices.contains(&b.device));
+        let mut played = old.map(|o| o.played.clone()).unwrap_or_default();
+        for x in &p.played {
+            let i = played.iter().position(|y| y.by == x.by);
+            let more = |y: &Played| {
+                (x.seconds, std::cmp::Reverse(x.first)) > (y.seconds, std::cmp::Reverse(y.first))
+            };
+            let better = match i {
+                Some(i) => more(&played[i]),
+                None => played.len() < MOST_PLAYED,
+            };
+            if !better || !x.is_real(&id) {
+                continue;
+            }
+            match i {
+                Some(i) => played[i] = x.clone(),
+                None => played.push(x.clone()),
+            }
+            record(&mut out, x.write(W(vec![PLAYED]).raw(&id)));
+        }
         let change = Change {
             news: !out.is_empty(),
             took,
@@ -612,7 +786,13 @@ impl People {
         if change.news {
             self.save(&out)?;
             self.sum(&id);
-            self.all.insert(id, One { story, sealed });
+            let one = One {
+                story,
+                sealed,
+                boxes,
+                played,
+            };
+            self.all.insert(id, one);
             self.sum(&id);
             self.claim(&id);
         }

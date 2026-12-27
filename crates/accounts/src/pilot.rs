@@ -599,21 +599,29 @@ impl Account {
 
     /// What letters to this computer are opened with; made on first use.
     pub fn letter_key(&self) -> Result<x25519_dalek::StaticSecret, String> {
+        self.letter_box().map(|b| b.0)
+    }
+
+    /// And when it was made.
+    pub fn letter_box(&self) -> Result<(x25519_dalek::StaticSecret, u64), String> {
         let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
         let at = self.file.with_extension("box");
         match veil::read(&at, Lock::default()) {
             Ok(b) => {
-                if let Ok(b) = <[u8; 32]>::try_from(&b[..]) {
-                    return Ok(b.into());
+                let mut r = R(&b);
+                if let Some(k) = r.take::<32>() {
+                    // (Of before, without it.)
+                    return Ok((k.into(), r.u64().unwrap_or(0)));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             // There is one: with another, letters that wait were lost.
             Err(e) => return Err(format!("{} can't be read ({e})", at.display())),
         }
-        let new = net::player::random()?;
-        veil::write(&at, Lock::default(), &new)?;
-        Ok(new.into())
+        let (new, made) = (net::player::random()?, unix());
+        let b = W(Vec::new()).raw(&new).u64(made).0;
+        veil::write(&at, Lock::default(), &b)?;
+        Ok((new.into(), made))
     }
 
     /// What his files on this computer are locked with.
@@ -719,8 +727,8 @@ impl Account {
     /// What we know of him, to be handed on.
     fn parcel(&self) -> Option<Parcel> {
         Some(Parcel {
-            told: self.story.as_ref()?.told(),
             sealed: self.sealed.clone(),
+            ..Parcel::only(self.story.as_ref()?.told())
         })
     }
 
@@ -780,6 +788,10 @@ impl Account {
                 // (It has a step more, which must wait a while here.)
                 if took.waits.is_some() && p.told.steps.starts_with(mine.steps()) {
                     lacks = false;
+                }
+                // (It heard ours, and stays with its own.)
+                if round > 0 {
+                    mine.follow(&p.told, now);
                 }
                 if p.told.steps == mine.steps() {
                     self.there = mine.face().last;

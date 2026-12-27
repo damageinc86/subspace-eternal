@@ -2,6 +2,7 @@
 //! letters that wait, channels, time played. No sockets here
 //! ([`crate::desk`] has them).
 
+use crate::far::{self, Body, Tag};
 use crate::people::People;
 use crate::say::{proven_computer, PAGE};
 use crate::talk::{channel_name, BoxKey, Down, Fate, LetterId, Session, Up};
@@ -43,6 +44,8 @@ pub type LineId = u64;
 /// What the board needs to know of pilots.
 pub struct Books<'a> {
     pub people: &'a People,
+    /// This directory.
+    pub key: Id,
 }
 
 impl Books<'_> {
@@ -53,7 +56,7 @@ impl Books<'_> {
     }
 
     /// Since when he is known here.
-    fn since(&self, id: &Id) -> Option<u64> {
+    pub fn since(&self, id: &Id) -> Option<u64> {
         self.people.story(id)?.seen().first().copied()
     }
 }
@@ -69,7 +72,6 @@ struct Waiting {
 /// What is kept of a pilot here.
 #[derive(Default)]
 struct Person {
-    keys: Vec<BoxKey>,
     waiting: Vec<Waiting>,
     /// Online last, and in which zone.
     seen: u64,
@@ -87,7 +89,7 @@ struct Person {
 
 impl Person {
     fn bytes(&self) -> Vec<u8> {
-        let w = W::new(1).list(&self.keys, |w, k| w.raw(&k.device).raw(&k.key).raw(&k.sig));
+        let w = W::new(2);
         let w = w.list(&self.waiting, |w, l| {
             let w = w.raw(&l.device).raw(&l.from).raw(&l.id);
             w.u64(l.time).bytes(&l.sealed)
@@ -101,17 +103,13 @@ impl Person {
 
     fn read(b: &[u8]) -> Option<Person> {
         let mut r = R(b);
-        if r.u8()? != 1 {
-            return None;
+        match r.u8()? {
+            // (What letters were locked with: kept elsewhere now.)
+            1 => drop(r.list(|r| r.take::<128>())?),
+            2 => {}
+            _ => return None,
         }
         Some(Person {
-            keys: r.list(|r| {
-                Some(BoxKey {
-                    device: r.take()?,
-                    key: r.take()?,
-                    sig: r.take()?,
-                })
-            })?,
             waiting: r.list(|r| {
                 Some(Waiting {
                     device: r.take()?,
@@ -189,6 +187,30 @@ struct Zone {
     here: HashMap<Id, u64>,
 }
 
+/// Somebody's game at another directory.
+struct Away {
+    /// That directory.
+    by: Id,
+    at: Option<Fingerprint>,
+    tags: Vec<Tag>,
+    until: u64,
+}
+
+/// A zone that reports to another directory.
+struct FarZone {
+    by: Id,
+    name: String,
+    here: HashMap<Id, u64>,
+    until: u64,
+}
+
+/// What another directory said counts so long; and all of ours is said
+/// again so often.
+const LASTS: u64 = 300;
+const AGAIN: u64 = 120;
+/// Of all others together.
+const MOST_FAR: usize = 50_000;
+
 enum Line {
     Game(Game),
     Zone(Zone),
@@ -215,8 +237,18 @@ pub struct Board {
     saved: u64,
     /// Whose files are written next, one at a time.
     unsaved: Vec<Id>,
-    /// Files written since last time, for the database's spares.
-    pub written: Vec<String>,
+    /// Who is on the line at other directories: pilot, computer.
+    far: HashMap<Id, HashMap<Id, Away>>,
+    far_zones: HashMap<Fingerprint, FarZone>,
+    /// Letters another directory gave us for somebody here, and which.
+    lent: HashMap<LetterId, Id>,
+    /// For other directories: one, or all.
+    pub to_far: Vec<(Option<Id>, Body)>,
+    /// All of ours was told to them last.
+    announced: u64,
+    /// What letters are locked with, as games just told it; and time played.
+    pub boxes: Vec<(Id, BoxKey)>,
+    pub played: Vec<Id>,
     pub log: Vec<String>,
 }
 
@@ -254,27 +286,6 @@ pub fn zone_of_line(up: &Up, connection: &[u8; 32]) -> Option<Fingerprint> {
         }
         _ => None,
     }
-}
-
-/// A person's file for whoever copies the pilots: without the letters that
-/// wait, which would tell who writes to whom. (Whoever wrote them sends them
-/// again.)
-pub fn without_letters(b: &[u8]) -> Option<Vec<u8>> {
-    let mut p = Person::read(b)?;
-    p.waiting.clear();
-    p.arrived.clear();
-    // (How long he played, not when.)
-    p.folded = p.total(None);
-    p.spans.clear();
-    p.maybe.clear();
-    Some(p.bytes())
-}
-
-/// Such a file over our own, whole one: the letters we keep stay.
-pub fn with_our_letters(theirs: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
-    let (mut p, o) = (Person::read(theirs)?, Person::read(ours)?);
-    (p.waiting, p.arrived) = (o.waiting, o.arrived);
-    Some(p.bytes())
 }
 
 /// "12:34:56", hours first, as `?usage` had it.
@@ -324,7 +335,13 @@ impl Board {
             counted: HashMap::new(),
             saved: 0,
             unsaved: Vec::new(),
-            written: Vec::new(),
+            far: HashMap::new(),
+            far_zones: HashMap::new(),
+            lent: HashMap::new(),
+            to_far: Vec::new(),
+            announced: 0,
+            boxes: Vec::new(),
+            played: Vec::new(),
             log: Vec::new(),
         };
         let bytes = veil::read(&b.dir.join("zones.bin"), Lock::default()).unwrap_or_default();
@@ -369,7 +386,6 @@ impl Board {
         let p = self.person(id)?;
         veil::write(&at, Lock::default(), &p.bytes())?;
         p.changed = false;
-        self.written.push(format!("talk/{}", hex(id)));
         Ok(())
     }
 
@@ -406,7 +422,6 @@ impl Board {
         let all = self.counted.iter();
         let w = all.fold(W(Vec::new()), |w, (z, n)| w.raw(z).u64(*n));
         veil::write(&self.dir.join("zones.bin"), Lock::default(), &w.0)?;
-        self.written.push("talk/zones.bin".into());
         Ok(())
     }
 
@@ -450,23 +465,31 @@ impl Board {
         }
     }
 
-    /// The zone he is in, if both say so, and since when.
-    fn zone_of(&self, id: &Id) -> Option<(&Zone, u64)> {
-        self.games.get(id)?.iter().find_map(|l| {
-            let Line::Game(g) = self.lines.get(l)? else {
-                return None;
+    /// The zone he is in, if he and the zone say so, and since when.
+    fn zone_of(&self, id: &Id) -> Option<(&str, u64)> {
+        let ours = self.games.get(id).into_iter().flatten();
+        let ours = ours.filter_map(|l| match self.lines.get(l)? {
+            Line::Game(g) => g.at,
+            Line::Zone(_) => None,
+        });
+        let far = self.far.get(id).into_iter().flatten();
+        let mut all = ours.chain(far.filter_map(|f| f.1.at));
+        all.find_map(|at| {
+            let near = self.zones.get(&at).and_then(|l| self.lines.get(l));
+            let (name, here) = match near {
+                Some(Line::Zone(z)) => (&z.name, &z.here),
+                _ => self.far_zones.get(&at).map(|z| (&z.name, &z.here))?,
             };
-            let Line::Zone(z) = self.lines.get(self.zones.get(&g.at?)?)? else {
-                return None;
-            };
-            z.here.get(id).map(|since| (z, *since))
+            here.get(id).map(|since| (&name[..], *since))
         })
     }
 
     /// `None`: not online; empty: in no zone.
     fn place(&self, id: &Id) -> Option<String> {
-        self.games.get(id)?;
-        Some(self.zone_of(id).map_or(String::new(), |z| z.0.name.clone()))
+        if !self.games.contains_key(id) && !self.far.contains_key(id) {
+            return None;
+        }
+        Some(self.zone_of(id).map_or(String::new(), |z| z.0.to_owned()))
     }
 
     /// What there is to send since last time.
@@ -475,6 +498,10 @@ impl Board {
     }
 
     pub fn tick(&mut self, now: u64) {
+        if now >= self.announced + AGAIN || now < self.announced {
+            self.announce(now);
+        }
+        self.forget_far(now);
         for id in std::mem::take(&mut self.moved) {
             let p = self.place(&id);
             if let Some(p) = &p {
@@ -538,7 +565,12 @@ impl Board {
                 Some(Line::Game(g)) => Some(g.pilot),
                 _ => None,
             });
-            who.collect::<HashSet<_>>().len().min(9999) as u16
+            let mut who = who.collect::<HashSet<_>>();
+            let tag = far::tag(c);
+            let away = self.far.iter();
+            let there = away.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
+            who.extend(there.map(|f| *f.0));
+            who.len().min(9999) as u16
         };
         Down::Channels(g.channels.iter().map(|c| (c.clone(), count(c))).collect())
     }
@@ -579,6 +611,8 @@ impl Board {
         self.look_away(l);
         match self.lines.remove(&l) {
             Some(Line::Game(g)) => {
+                let (pilot, device) = (g.pilot, g.device);
+                self.to_far.push((None, Body::Off { pilot, device }));
                 if let Some(all) = self.games.get_mut(&g.pilot) {
                     all.retain(|x| *x != l);
                     if all.is_empty() {
@@ -593,6 +627,16 @@ impl Board {
             Some(Line::Zone(z)) => {
                 if self.zones.get(&z.print) == Some(&l) {
                     self.zones.remove(&z.print);
+                    self.to_far.push((
+                        None,
+                        Body::Zone {
+                            print: z.print,
+                            name: z.name,
+                            all: true,
+                            here: Vec::new(),
+                            gone: Vec::new(),
+                        },
+                    ));
                 }
                 self.moved.extend(z.here.into_keys());
             }
@@ -619,7 +663,7 @@ impl Board {
                     return Err(not.into());
                 }
                 let (name, devices) = b.pilot(&id, now).ok_or(not)?;
-                self.enter(l, id, name, &devices, key, been, now)
+                self.enter(l, id, name, &devices, key, been, b, now)
             }
             (None, Up::Zone { cert, sig, name }) => {
                 if !signed_by(&cert, &zone_words(connection), &sig) {
@@ -666,6 +710,7 @@ impl Board {
         devices: &[Id],
         key: BoxKey,
         been: Vec<Fingerprint>,
+        b: &Books,
         now: u64,
     ) -> Result<(), String> {
         let device = key.device;
@@ -677,20 +722,21 @@ impl Board {
         if let Some(old) = old {
             self.gone(old, now);
         }
-        let p = self.person(&id)?;
-        let before = (p.keys.len(), p.waiting.len());
-        p.keys.retain(|k| devices.contains(&k.device));
-        let mut news = before.0 != p.keys.len();
-        if !p.keys.contains(&key) {
+        // (Not `person`: `boxes` is written to meanwhile.)
+        self.person(&id)?;
+        let p = self.people.get_mut(&id).ok_or(FIRST)?;
+        let before = p.waiting.len();
+        let known = b.people.boxes(&id).iter().find(|k| k.device == device);
+        if known.is_some_and(|k| k.key != key.key) {
             // (Letters locked for the key before can't be opened any more.)
             p.waiting.retain(|w| w.device != device);
-            p.keys.retain(|k| k.device != device);
-            p.keys.push(key);
-            news = true;
+        }
+        if known != Some(&key) {
+            self.boxes.push((id, key));
         }
         p.waiting
             .retain(|w| devices.contains(&w.device) && now < w.time + KEPT);
-        news |= before.1 != p.waiting.len();
+        let mut news = before != p.waiting.len();
         (p.seen, p.changed) = (now, true);
         for z in been.into_iter().take(ZONES) {
             news |= p.knows(z);
@@ -720,6 +766,7 @@ impl Board {
         );
         self.games.entry(id).or_default().push(l);
         self.moved.insert(id);
+        self.say_on(l);
         Ok(())
     }
 
@@ -729,6 +776,16 @@ impl Board {
         };
         match up {
             Up::People { all, here, gone } => {
+                self.to_far.push((
+                    None,
+                    Body::Zone {
+                        print: z.print,
+                        name: z.name.clone(),
+                        all,
+                        here: here.iter().take(far::AT_ONCE).copied().collect(),
+                        gone: gone.iter().take(far::AT_ONCE).copied().collect(),
+                    },
+                ));
                 if all {
                     z.here.retain(|i, _| {
                         here.contains(i) || {
@@ -773,6 +830,7 @@ impl Board {
                 }
                 // (Said to be here only once it is on the disk.)
                 let none = whose.is_empty();
+                self.played.extend(whose.iter());
                 for id in whose {
                     if !self.save_or_say(&id) {
                         // (It tells them again with its next line.)
@@ -843,6 +901,7 @@ impl Board {
                     }
                 }
                 self.moved.insert(me);
+                self.say_on(l);
             }
             Up::Look { name, id } => {
                 if self.over(me, 0, 60, now) {
@@ -866,37 +925,17 @@ impl Board {
                 self.out.push((l, Down::Fate { id, fate }));
             }
             Up::Got(all) => {
-                let p = self.person(&me)?;
-                let mut from = Vec::new();
-                p.waiting.retain(|w| {
-                    let got = w.device == device && all.contains(&w.id);
-                    if got {
-                        from.push((w.from, w.id));
+                self.got(me, device, &all)?;
+                for id in all {
+                    // (It was another directory's to keep.)
+                    if let Some(by) = self.lent.remove(&id) {
+                        let got = Body::Got {
+                            pilot: me,
+                            device,
+                            all: vec![id],
+                        };
+                        self.to_far.push((Some(by), got));
                     }
-                    !got
-                });
-                if !from.is_empty() {
-                    self.save(&me)?;
-                }
-                for (writer, id) in from.into_iter().filter(|f| f.0 != me) {
-                    let Ok(w) = self.person(&writer) else {
-                        continue;
-                    };
-                    if w.arrived.contains(&id) {
-                        continue;
-                    }
-                    w.arrived.push(id);
-                    if w.arrived.len() > ARRIVED {
-                        w.arrived.remove(0);
-                    }
-                    // (Lost in a crash: the writer's game asks and sends it
-                    // again, and the reader's knows it.)
-                    w.changed = true;
-                    let d = Down::Fate {
-                        id,
-                        fate: Fate::Arrived,
-                    };
-                    self.send_all(&writer, None, &d);
                 }
             }
             Up::Fates(all) => {
@@ -922,6 +961,13 @@ impl Board {
             }
             Up::Read { with, until } => {
                 self.send_all(&me, Some(l), &Down::Read { with, until });
+                let there = self.far.get(&me).into_iter().flatten();
+                let there: HashSet<Id> = there.map(|f| f.1.by).collect();
+                let read = |by| {
+                    let pilot = me;
+                    (Some(by), Body::Read { pilot, with, until })
+                };
+                self.to_far.extend(there.into_iter().map(read));
             }
             Up::Channels(all) => {
                 if self.over(me, 2, 20, now) {
@@ -942,6 +988,7 @@ impl Board {
                 }
                 let d = self.his_channels(l);
                 self.out.push((l, d));
+                self.say_on(l);
             }
             Up::Members => {
                 if self.over(me, 4, 20, now) {
@@ -954,12 +1001,16 @@ impl Board {
                 let mut out = Vec::new();
                 for c in &g.channels {
                     let all = self.channels.get(c).into_iter().flatten();
-                    let names: BTreeSet<&str> = all
+                    let mut names: BTreeSet<String> = all
                         .filter_map(|l| match self.lines.get(l) {
-                            Some(Line::Game(g)) => Some(&g.name[..]),
+                            Some(Line::Game(g)) => Some(g.name.clone()),
                             _ => None,
                         })
                         .collect();
+                    let tag = far::tag(c);
+                    let there = self.far.iter();
+                    let there = there.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
+                    names.extend(there.filter_map(|f| b.people.shown(f.0)));
                     // (As the original's billing server told it.)
                     let mut t = format!("{c}: ");
                     for n in names {
@@ -969,7 +1020,7 @@ impl Board {
                         if !t.ends_with(' ') {
                             t.push(',');
                         }
-                        t += n;
+                        t += &n;
                     }
                     out.push(t);
                     if out.len() > 40 {
@@ -987,6 +1038,10 @@ impl Board {
                 let all = self.channels.get(&c).cloned().unwrap_or_default();
                 if !all.contains(&l) || text.is_empty() {
                     return Ok(());
+                }
+                if let Some(sealed) = far::close(&c, name, &text) {
+                    let tag = far::tag(&c);
+                    self.to_far.push((None, Body::Speak { tag, sealed }));
                 }
                 let d = Down::Heard {
                     channel: c,
@@ -1038,7 +1093,7 @@ impl Board {
     fn pilot(&mut self, asked: &str, id: &Id, b: &Books, now: u64) -> Option<Down> {
         let (_, devices) = b.pilot(id, now)?;
         let told = b.people.story(id)?.told().write(W(Vec::new())).0;
-        let mut keys = self.person(id).ok()?.keys.clone();
+        let mut keys = b.people.boxes(id).to_vec();
         keys.retain(|k| devices.contains(&k.device));
         (told.len() <= PAGE).then(|| Down::Pilot {
             name: asked.to_owned(),
@@ -1060,21 +1115,21 @@ impl Board {
     ) -> Result<Fate, String> {
         let (his_name, his_all) = b.pilot(&to, now).ok_or("There is no such pilot.")?;
         let (_, my_all) = b.pilot(&me, now).ok_or(FIRST)?;
-        let has = |all: &[BoxKey], devices: &[Id]| -> Vec<Id> {
-            let all = all.iter().map(|k| k.device);
+        let has = |id: &Id, devices: &[Id]| -> Vec<Id> {
+            let all = b.people.boxes(id).iter().map(|k| k.device);
             all.filter(|d| devices.contains(d)).collect()
         };
         if self.person(&me)?.arrived.contains(&id) {
             return Ok(Fate::Arrived);
         }
-        let his = has(&self.person(&to)?.keys, &his_all);
+        let his = has(&to, &his_all);
         if his.is_empty() {
             return Ok(Fate::Later(format!(
                 "{} hasn't been online with a version that has chats. It waits here until he was.",
                 his_name
             )));
         }
-        let own = has(&self.person(&me)?.keys, &my_all);
+        let own = has(&me, &my_all);
         let mut need: Vec<(Id, Id)> = his.iter().map(|d| (to, *d)).collect();
         need.extend(own.iter().filter(|d| **d != device).map(|d| (me, *d)));
         need.sort_unstable();
@@ -1140,6 +1195,7 @@ impl Board {
                     self.out.push((l, Down::Letter { id, sealed }));
                 }
             }
+            self.lend(c.pilot, c.device, id, &c.sealed);
         }
         Ok(Fate::Waits)
     }
@@ -1159,17 +1215,17 @@ impl Board {
         if low.is_empty() {
             return "Type ?find and a name, or a part of one.".into();
         }
-        let mut best: Option<(usize, &str, Id)> = None;
-        for id in self.games.keys() {
-            let Some(Line::Game(g)) = self.games[id].first().and_then(|l| self.lines.get(l)) else {
+        let mut best: Option<(usize, String, Id)> = None;
+        for id in self.games.keys().chain(self.far.keys()) {
+            let Some(name) = b.people.shown(id) else {
                 continue;
             };
-            let n = g.name.to_ascii_lowercase();
+            let n = name.to_ascii_lowercase();
             let Some(at) = n.find(&low) else { continue };
             // (Of two alike the first by name, so that it is always the same.)
             let score = if n == low { 0 } else { at + 1 };
-            if best.is_none_or(|b| (score, &g.name[..]) < (b.0, b.1)) {
-                best = Some((score, &g.name, *id));
+            if best.as_ref().is_none_or(|b| (score, &name) < (b.0, &b.1)) {
+                best = Some((score, name, *id));
             }
         }
         let known = b.people.named(who);
@@ -1213,9 +1269,17 @@ impl Board {
             return Ok(vec![format!("There is no pilot called {who}.")]);
         };
         let session = self.zone_of(&id).map(|z| (z.1, now));
-        let first = b.since(&id).unwrap_or(0);
+        let there = b.people.played(&id).iter().map(|p| p.first);
+        let first = there.chain(b.since(&id)).min().unwrap_or(0);
         let total = match self.person(&id) {
-            Ok(k) => k.total(session),
+            Ok(k) => {
+                // (Nobody plays more than all day, whatever a directory says.)
+                let own = b.people.played(&id).iter().find(|p| p.by == b.key);
+                let ours = k.total(session).max(own.map_or(0, |p| p.seconds));
+                let there = b.people.played(&id).iter().filter(|p| p.by != b.key);
+                let all = there.fold(ours, |a, p| a.saturating_add(p.seconds));
+                all.min(now.saturating_sub(first)).max(ours)
+            }
             Err(e) => return Ok(vec![e]),
         };
         let mut out = Vec::new();
@@ -1229,6 +1293,303 @@ impl Board {
         out.push(format!("total:   {}", clock(total)));
         out.push(format!("first played: {}", date(first)));
         Ok(out)
+    }
+}
+
+/// Other directories.
+impl Board {
+    /// These letters are on this computer of his: whoever wrote them hears
+    /// of it.
+    fn got(&mut self, me: Id, device: Id, all: &[LetterId]) -> Result<(), String> {
+        let p = self.person(&me)?;
+        let mut from = Vec::new();
+        p.waiting.retain(|w| {
+            let got = w.device == device && all.contains(&w.id);
+            if got {
+                from.push((w.from, w.id));
+            }
+            !got
+        });
+        if !from.is_empty() {
+            self.save(&me)?;
+        }
+        for (writer, id) in from.into_iter().filter(|f| f.0 != me) {
+            let Ok(w) = self.person(&writer) else {
+                continue;
+            };
+            if w.arrived.contains(&id) {
+                continue;
+            }
+            w.arrived.push(id);
+            if w.arrived.len() > ARRIVED {
+                w.arrived.remove(0);
+            }
+            // (Lost in a crash: the writer's game asks and sends it again,
+            // and the reader's knows it.)
+            w.changed = true;
+            let fate = Fate::Arrived;
+            self.send_all(&writer, None, &Down::Fate { id, fate });
+        }
+        Ok(())
+    }
+
+    fn on(&self, l: LineId) -> Option<Body> {
+        let Some(Line::Game(g)) = self.lines.get(&l) else {
+            return None;
+        };
+        Some(Body::On {
+            pilot: g.pilot,
+            device: g.device,
+            at: g.at,
+            tags: g.channels.iter().map(|c| far::tag(c)).collect(),
+        })
+    }
+
+    fn say_on(&mut self, l: LineId) {
+        let on = self.on(l);
+        self.to_far.extend(on.map(|b| (None, b)));
+    }
+
+    /// Everybody here, for a directory that is new, and for all once in a
+    /// while.
+    pub fn announce(&mut self, now: u64) {
+        self.announced = now;
+        let all = self.lines.keys().filter_map(|l| self.on(*l));
+        let mut out: Vec<Body> = all.collect();
+        for l in self.lines.values() {
+            let Line::Zone(z) = l else { continue };
+            let here: Vec<Id> = z.here.keys().copied().collect();
+            let parts = here.chunks(far::AT_ONCE).count().max(1);
+            for i in 0..parts {
+                out.push(Body::Zone {
+                    print: z.print,
+                    name: z.name.clone(),
+                    all: i == 0,
+                    here: here
+                        .chunks(far::AT_ONCE)
+                        .nth(i)
+                        .unwrap_or_default()
+                        .to_vec(),
+                    gone: Vec::new(),
+                });
+            }
+        }
+        self.to_far.extend(out.into_iter().map(|b| (None, b)));
+    }
+
+    /// His computer is at another directory: it gets the letter there.
+    fn lend(&mut self, pilot: Id, device: Id, id: LetterId, sealed: &[u8]) {
+        let there = self.far.get(&pilot).and_then(|f| f.get(&device));
+        if let Some(a) = there {
+            let letter = Body::Letter {
+                pilot,
+                device,
+                id,
+                sealed: sealed.to_vec(),
+            };
+            self.to_far.push((Some(a.by), letter));
+        }
+    }
+
+    fn forget_far(&mut self, now: u64) {
+        let mut gone = Vec::new();
+        self.far.retain(|id, all| {
+            let n = all.len();
+            all.retain(|_, a| now < a.until);
+            if all.len() < n {
+                gone.push(*id);
+            }
+            !all.is_empty()
+        });
+        self.far_zones.retain(|_, z| {
+            let stays = now < z.until;
+            if !stays {
+                gone.extend(z.here.keys());
+            }
+            stays
+        });
+        self.moved.extend(gone);
+    }
+
+    /// This directory can't be reached any more.
+    pub fn lost_far(&mut self, by: &Id) {
+        for a in self.far.values_mut().flat_map(HashMap::values_mut) {
+            if a.by == *by {
+                a.until = 0;
+            }
+        }
+        for z in self.far_zones.values_mut().filter(|z| z.by == *by) {
+            z.until = 0;
+        }
+    }
+
+    /// What the directory `by` says.
+    pub fn hear_far(&mut self, by: Id, body: Body, b: &Books, now: u64) {
+        match body {
+            Body::On {
+                pilot,
+                device,
+                at,
+                tags,
+            } => {
+                let his = b.pilot(&pilot, now).is_some_and(|p| p.1.contains(&device));
+                if !his || self.far.len() >= MOST_FAR && !self.far.contains_key(&pilot) {
+                    return;
+                }
+                let all = self.far.entry(pilot).or_default();
+                let new = Away {
+                    by,
+                    at,
+                    tags,
+                    until: now + LASTS,
+                };
+                let tags = new.tags.clone();
+                let was = all.insert(device, new);
+                let changed: Vec<Tag> = match &was {
+                    Some(w) => {
+                        let one = |a: &[Tag], b: &[Tag]| -> Vec<Tag> {
+                            a.iter().filter(|t| !b.contains(t)).copied().collect()
+                        };
+                        [one(&tags, &w.tags), one(&w.tags, &tags)].concat()
+                    }
+                    None => tags,
+                };
+                self.stir(&changed);
+                if was.as_ref().is_none_or(|w| w.at != at) {
+                    self.moved.insert(pilot);
+                }
+                // He was there, he says himself.
+                if let (Some(z), Ok(p)) = (at, self.person(&pilot)) {
+                    if p.knows(z) {
+                        self.played.push(pilot);
+                        self.save_or_say(&pilot);
+                    }
+                }
+                // What waits here for that computer.
+                if was.is_none_or(|w| w.by != by) {
+                    let Ok(p) = self.person(&pilot) else { return };
+                    let mail = p.waiting.iter().filter(|w| w.device == device);
+                    let mail: Vec<_> = mail.map(|w| (w.id, w.sealed.clone())).collect();
+                    for (id, sealed) in mail {
+                        self.lend(pilot, device, id, &sealed);
+                    }
+                }
+            }
+            Body::Off { pilot, device } => {
+                let Some(all) = self.far.get_mut(&pilot) else {
+                    return;
+                };
+                if all.get(&device).is_none_or(|a| a.by != by) {
+                    return;
+                }
+                let was = all.remove(&device);
+                if all.is_empty() {
+                    self.far.remove(&pilot);
+                }
+                self.stir(&was.map(|w| w.tags).unwrap_or_default());
+                if let Ok(p) = self.person(&pilot) {
+                    (p.seen, p.changed) = (now, true);
+                }
+                self.moved.insert(pilot);
+            }
+            Body::Zone {
+                print,
+                name,
+                all,
+                here,
+                gone,
+            } => {
+                // (One that reports to us we know better.)
+                if self.zones.contains_key(&print)
+                    || self.far_zones.len() >= 5000 && !self.far_zones.contains_key(&print)
+                {
+                    return;
+                }
+                let z = self.far_zones.entry(print).or_insert(FarZone {
+                    by,
+                    name: String::new(),
+                    here: HashMap::new(),
+                    until: 0,
+                });
+                (z.by, z.name, z.until) = (by, name, now + LASTS);
+                if all {
+                    let moved = &mut self.moved;
+                    z.here.retain(|i, _| {
+                        here.contains(i) || {
+                            moved.insert(*i);
+                            false
+                        }
+                    });
+                }
+                for i in gone {
+                    z.here.remove(&i);
+                    self.moved.insert(i);
+                }
+                for i in here {
+                    if z.here.len() < IN_ZONE && !z.here.contains_key(&i) {
+                        z.here.insert(i, now);
+                        self.moved.insert(i);
+                    }
+                }
+            }
+            Body::Speak { tag, sealed } => {
+                let Some(c) = self.channels.keys().find(|c| far::tag(c) == tag).cloned() else {
+                    return;
+                };
+                let Some((from, text)) = far::open(&c, &sealed) else {
+                    return;
+                };
+                for l in self.channels.get(&c).into_iter().flatten() {
+                    let d = Down::Heard {
+                        channel: c.clone(),
+                        from: from.clone(),
+                        text: text.clone(),
+                    };
+                    self.out.push((*l, d));
+                }
+            }
+            Body::Letter {
+                pilot,
+                device,
+                id,
+                sealed,
+            } => {
+                for l in self.lines_of(&pilot) {
+                    let is = |g: &Line| matches!(g, Line::Game(g) if g.device == device);
+                    if self.lines.get(&l).is_some_and(is) {
+                        if self.lent.len() > MOST_FAR {
+                            self.lent.clear();
+                        }
+                        self.lent.insert(id, by);
+                        let sealed = sealed.clone();
+                        self.out.push((l, Down::Letter { id, sealed }));
+                    }
+                }
+            }
+            Body::Got { pilot, device, all } => {
+                // (Only from where he is.)
+                let there = self.far.get(&pilot).and_then(|f| f.get(&device));
+                if there.is_some_and(|a| a.by == by) {
+                    if let Err(e) = self.got(pilot, device, &all) {
+                        self.log.push(format!("ERROR {e}"));
+                    }
+                }
+            }
+            Body::Read { pilot, with, until } => {
+                self.send_all(&pilot, None, &Down::Read { with, until });
+            }
+        }
+    }
+
+    /// Channels with other people in them than before.
+    fn stir(&mut self, tags: &[Tag]) {
+        let all = self.channels.keys().filter(|c| tags.contains(&far::tag(c)));
+        self.stirred.extend(all.cloned().collect::<Vec<_>>());
+    }
+
+    /// Seconds he played in zones that report here.
+    pub fn total(&mut self, id: &Id) -> Option<u64> {
+        self.person(id).ok().map(|p| p.total(None))
     }
 }
 

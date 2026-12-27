@@ -4,11 +4,12 @@
 
 use crate::board::{Board, Books};
 use crate::book::{good_name, By, Deed, NAME_TAKEN};
+use crate::far::Far;
 use crate::lock::mark;
 use crate::lock::worked;
 use crate::login::{Asked, Lodge};
 use crate::mail::clean_address;
-use crate::people::{Parcel, People, Sealed, Word};
+use crate::people::{Parcel, People, Played, Sealed, Word};
 use crate::say::{
     lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Secret, Tell,
     PAGE, SPEAKS,
@@ -31,6 +32,8 @@ mod links;
 pub use links::{Connect, Linked, Shown as LinkShown};
 
 const MINUTE: u64 = 60;
+/// Time played is told so long after it changed.
+const TELL: u64 = 5 * MINUTE;
 const DAY: u64 = 24 * 3600;
 /// Seconds without a word; zones ask more often.
 const PATIENCE: u64 = 400;
@@ -310,6 +313,11 @@ pub struct Desk {
     late: Vec<(u64, Tell)>,
     /// Groups heard of just now: the other directories are told.
     learned: Vec<(Id, Vec<u8>, Proof)>,
+    /// Whose time played is to be told, not before.
+    playing: HashMap<Id, u64>,
+    far: links::Ways,
+    /// Messages of other directories for others, and where they came from.
+    passing: Vec<(Far, u64)>,
     pub log: Vec<String>,
 }
 
@@ -414,6 +422,9 @@ impl Desk {
             news: Vec::new(),
             late: Vec::new(),
             learned: Vec::new(),
+            playing: HashMap::new(),
+            far: links::Ways::new(now),
+            passing: Vec::new(),
             log,
         })
     }
@@ -469,6 +480,35 @@ impl Desk {
         veil::write(&self.file(id), Lock::default(), &b).inspect_err(|_| {
             self.private.remove(id);
         })
+    }
+
+    /// How long somebody played here goes to the other directories, and into
+    /// every copy: it mustn't be lost with one of them.
+    fn see_to_played(&mut self, now: u64) {
+        for id in std::mem::take(&mut self.board.played) {
+            self.playing.entry(id).or_insert(now + TELL);
+        }
+        let due: Vec<Id> = (self.playing.iter())
+            .filter(|p| *p.1 <= now)
+            .map(|p| *p.0)
+            .collect();
+        for id in due {
+            self.playing.remove(&id);
+            let since = self
+                .people
+                .story(&id)
+                .and_then(|s| s.seen().first().copied());
+            let (Some(first), Some(t)) = (since, self.board.total(&id)) else {
+                continue;
+            };
+            if t == 0 {
+                continue;
+            }
+            let p = Played::new(&self.key, &id, t, first);
+            if self.people.beside(&id, Vec::new(), vec![p], now) == Ok(true) {
+                self.news.push((id, 0));
+            }
+        }
     }
 
     fn visitor(&mut self, link: Box<dyn Link>, from: SocketAddr, now: u64) -> Visitor {
@@ -556,6 +596,11 @@ impl Desk {
             }
         }
         self.board.tick(now);
+        self.see_to_played(now);
+        for (f, from) in std::mem::take(&mut self.passing) {
+            self.pass_on(&f, from);
+        }
+        self.see_to_far();
         let out = self.board.take();
         if !out.is_empty() {
             let at: HashMap<u64, usize> = (self.visitors.iter().enumerate())
@@ -675,7 +720,7 @@ impl Desk {
                 });
                 let done = mate.hear(&b, &mut self.people, self.links.clock(now));
                 let fine = self.swapped(v, done);
-                self.about_names(v);
+                self.about_names(v, now);
                 return fine;
             }
             Say::Join(c) => return self.joined_by(v, *c, now),
@@ -714,10 +759,18 @@ impl Desk {
         }
         let books = Books {
             people: &self.people,
+            key: self.key.id(),
         };
         let done = up.ok_or_else(|| JUNK.to_owned());
         let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
         v.line |= done.is_ok();
+        for (id, k) in std::mem::take(&mut self.board.boxes) {
+            match self.people.beside(&id, vec![k], Vec::new(), now) {
+                Ok(true) => self.news.push((id, 0)),
+                Ok(false) => {}
+                Err(e) => self.log.push(format!("ERROR {e}")),
+            }
+        }
         if let Err(why) = done {
             v.link.close(&why);
             return false;
@@ -1017,13 +1070,13 @@ impl Desk {
         self.is_free(&n.name)?;
         let id = n.steps[0].signed.pilot;
         let p = Parcel {
-            told: Told {
+            sealed: vec![n.sealed],
+            ..Parcel::only(Told {
                 mark: n.mark,
                 work: n.work,
                 steps: n.steps.clone(),
                 seen: None,
-            },
-            sealed: vec![n.sealed],
+            })
         };
         let c = self.people.bring(&p, Word::None, now)?;
         if let Some(why) = c.took.why {
@@ -1148,13 +1201,13 @@ impl Desk {
             return Err("Too many changes to this pilot today. Try again tomorrow.".into());
         }
         let p = Parcel {
-            told: Told {
+            sealed: sealed.into_iter().collect(),
+            ..Parcel::only(Told {
                 mark: s.mark,
                 work,
                 steps: s.steps().to_vec(),
                 seen: None,
-            },
-            sealed: sealed.into_iter().collect(),
+            })
         };
         clock = clock.max(1);
         let c = self.people.bring(&p, Word::None, clock)?;

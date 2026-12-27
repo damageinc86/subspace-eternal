@@ -105,10 +105,10 @@ impl Line {
     /// `been`: zones he was in lately.
     pub fn begin(t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
         let link = t.into_link();
-        let secret = a.letter_key()?;
+        let (secret, made) = a.letter_box()?;
         let c = (link.connection()).ok_or("The connection isn't there yet.")?;
         let me = Up::Me {
-            key: BoxKey::new(&a.book, &a.id, &a.key, &secret),
+            key: BoxKey::new(&a.book, &a.id, &a.key, (&secret, made)),
             proof: prove_computer(&a.key, &c),
             been,
         };

@@ -79,10 +79,7 @@ pub fn take_over(at: &Path, mark: Id, p: &mut People, now: u64) -> Option<(usize
     let (mut came, mut cut) = (0, 0);
     // (In their order: who had a name first keeps it.)
     for id in order {
-        let parcel = Parcel {
-            told: told(mark, &his[&id]),
-            sealed: Vec::new(),
-        };
+        let parcel = Parcel::only(told(mark, &his[&id]));
         let word = Word::Good { from: 0, to: now };
         match p.bring(&parcel, word, now) {
             Ok(c) => {

@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// All is compared again this often, in seconds: should ever something not
 /// have arrived.
 const COMPARE: u64 = 120;
+/// After pilots went over the line.
+const SOON: u64 = 5;
 /// Pilots asked for at once.
 const AT_ONCE: usize = 64;
 /// Ids in one message, and in one heap.
@@ -50,6 +52,8 @@ pub enum Say {
         number: u32,
         taken: bool,
     },
+    /// [`crate::far::Far`]: who is where, and what is said.
+    Far(Vec<u8>),
     /// What passwords of a group are proven with, in the hand of whoever
     /// began it.
     Lodge {
@@ -70,6 +74,7 @@ impl Say {
             Say::Want(all) => W(vec![3]).list(all, |w, id| w.raw(id)).0,
             Say::Name { number, name, id } => W(vec![5]).u32(*number).text(name).raw(id).0,
             Say::Named { number, taken } => W(vec![6]).u32(*number).u8(u8::from(*taken)).0,
+            Say::Far(b) => W(vec![8]).raw(b).0,
             Say::Lodge { mark, lodge, sig } => W(vec![7]).raw(mark).bytes(lodge).raw(sig).0,
             Say::Part { id, last, data } => (W(vec![4]).raw(id).u8(u8::from(*last))).bytes(data).0,
         }
@@ -99,6 +104,7 @@ impl Say {
                 number: r.u32()?,
                 taken: r.flag()?,
             },
+            8 => Say::Far(std::mem::take(&mut r.0).to_vec()),
             7 => Say::Lodge {
                 mark: r.take()?,
                 lodge: r.bytes(1024)?,
@@ -129,10 +135,13 @@ pub struct Mate {
     /// So much of him was no use to us: until when not again.
     barren: HashMap<(Id, [u8; 16]), u64>,
     compared: Option<u64>,
+    /// Pilots came or went since: compare soon, to say that all is there.
+    moved: bool,
     /// Names the other end asked for, and its answers about ours.
     pub asks: Vec<(u32, String, Id)>,
     pub answers: Vec<(u32, bool)>,
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
+    pub far: Vec<Vec<u8>>,
     /// When the other had the same as we for the last time.
     pub same: Option<u64>,
     /// His heaps that differ from ours, still to come.
@@ -156,9 +165,11 @@ impl Mate {
             heap: Vec::new(),
             barren: HashMap::new(),
             compared: None,
+            moved: false,
             asks: Vec::new(),
             answers: Vec::new(),
             lodges: Vec::new(),
+            far: Vec::new(),
             same: None,
             coming: HashSet::new(),
             heard: false,
@@ -173,6 +184,10 @@ impl Mate {
             && self.due.is_empty()
             && self.rest.is_none()
             && self.out.is_empty())
+    }
+
+    pub fn far(&mut self, b: Vec<u8>) {
+        self.out.push_back(Say::Far(b).encode());
     }
 
     pub fn lodge(&mut self, mark: Id, lodge: Vec<u8>, sig: Proof) {
@@ -204,8 +219,10 @@ impl Mate {
     /// The next message, if there is one. To be asked while the line has
     /// room.
     pub fn next(&mut self, p: &People, now: u64) -> Option<Vec<u8>> {
-        if self.compared.is_none_or(|t| now >= t + COMPARE || now < t) {
-            self.compared = Some(now);
+        let soon = self.moved && !self.busy();
+        let wait = if soon { SOON } else { COMPARE };
+        if self.compared.is_none_or(|t| now >= t + wait || now < t) {
+            (self.compared, self.moved) = (Some(now), false);
             self.barren.retain(|_, until| now < *until);
             return Some(Say::Sums(p.sums().clone()).encode());
         }
@@ -239,6 +256,7 @@ impl Mate {
             if !last {
                 self.rest = Some((id, more));
             }
+            self.moved = true;
             return Some(Say::Part { id, last, data: b }.encode());
         }
         let heap = self.heaps.pop_front()?;
@@ -302,6 +320,7 @@ impl Mate {
                     self.answers.push((number, taken));
                 }
             }
+            Say::Far(b) => self.far.push(b),
             Say::Lodge { mark, lodge, sig } => {
                 if self.lodges.len() < crate::say::MOST_MARKS {
                     self.lodges.push((mark, lodge, sig));
@@ -324,6 +343,7 @@ impl Mate {
                 }
                 let all = self.part.take().expect("just put in").1;
                 let print = self.asked.remove(&id);
+                self.moved = true;
                 if all.is_empty() {
                     return Ok(None);
                 }

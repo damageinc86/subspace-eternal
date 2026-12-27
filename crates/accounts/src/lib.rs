@@ -7,6 +7,7 @@
 pub mod board;
 pub mod book;
 pub mod desk;
+pub mod far;
 pub mod line;
 pub mod lock;
 pub mod login;

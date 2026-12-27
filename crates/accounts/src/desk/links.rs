@@ -3,6 +3,8 @@
 //! and nobody is believed: every pilot's story proves itself.
 
 use super::{low, Desk, Naming, Visitor, JUNK};
+use crate::board::Books;
+use crate::far::Far;
 use crate::people::Word;
 use crate::say::{prove_directory, proven_directory, Card, Say, Tell, MOST_KNOWN};
 use crate::swap::Mate;
@@ -10,6 +12,7 @@ use net::directory::plain;
 use net::link::Link;
 use net::player::{random, Id, Key};
 use net::veil::{self, Lock};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Calls somebody: his address, and whether our owner typed it (then it may
@@ -46,6 +49,47 @@ pub struct Peer {
 impl Peer {
     pub fn we_called(&self) -> bool {
         self.called.is_some()
+    }
+}
+
+/// Messages of one directory whose numbers are remembered; and how many
+/// directories.
+const NUMBERS: usize = 1000;
+const ORIGINS: usize = 1000;
+
+/// How to reach directories, also those we have no line to.
+pub struct Ways {
+    /// Of our own last message.
+    number: u64,
+    /// Which line its newest message came by first, and those we had.
+    all: HashMap<Id, (u64, VecDeque<u64>)>,
+}
+
+impl Ways {
+    pub fn new(now: u64) -> Ways {
+        Ways {
+            // (More than before this start.)
+            number: now.saturating_mul(1_000_000),
+            all: HashMap::new(),
+        }
+    }
+
+    /// Whether it is the first time that we hear this.
+    fn is_new(&mut self, f: &Far, line: u64) -> bool {
+        if self.all.len() >= ORIGINS && !self.all.contains_key(&f.origin) {
+            return false;
+        }
+        let (by, had) = self.all.entry(f.origin).or_insert((line, VecDeque::new()));
+        let old = had.len() >= NUMBERS && had.front().is_some_and(|n| f.number < *n);
+        if old || had.contains(&f.number) {
+            return false;
+        }
+        *by = line;
+        had.push_back(f.number);
+        if had.len() > NUMBERS {
+            had.pop_front();
+        }
+        true
     }
 }
 
@@ -291,7 +335,7 @@ impl Desk {
         out
     }
 
-    fn peers(&self) -> usize {
+    pub(super) fn peers(&self) -> usize {
         let there = |v: &&Visitor| v.peer.as_ref().is_some_and(|p| p.key.is_some());
         self.visitors.iter().filter(there).count()
     }
@@ -394,7 +438,7 @@ impl Desk {
                     c.same = same.or(c.same);
                 }
                 let fine = self.swapped(v, done);
-                self.about_names(v);
+                self.about_names(v, now);
                 return fine;
             }
             Some(Tell::Elsewhere(a)) => {
@@ -539,6 +583,8 @@ impl Desk {
             called,
             since: now,
         });
+        // (He is to know who is here.)
+        self.board.announce(now);
         self.log.push(format!(
             "linked with the directory \"{}\"",
             plain(&c.name, 40)
@@ -557,6 +603,10 @@ impl Desk {
     }
 
     pub(super) fn link_ended(&mut self, number: u64, now: u64) {
+        let gone = self.far.all.iter().filter(|w| w.1 .0 == number);
+        for id in gone.map(|w| *w.0).collect::<Vec<_>>() {
+            self.board.lost_far(&id);
+        }
         for n in &mut self.naming {
             n.waits.remove(&number);
         }
@@ -589,8 +639,61 @@ impl Desk {
         }
     }
 
+    /// What the board has for other directories leaves.
+    pub(super) fn see_to_far(&mut self) {
+        for (to, b) in std::mem::take(&mut self.board.to_far) {
+            self.far.number += 1;
+            let f = Far::new(&self.key, to, self.far.number, &b);
+            self.pass_on(&f, 0);
+        }
+    }
+
+    /// To its goal, or to everybody but where it came from.
+    pub(super) fn pass_on(&mut self, f: &Far, from: u64) {
+        let way = f.to.map(|to| self.far.all.get(&to).map_or(0, |w| w.0));
+        for v in &mut self.visitors {
+            let goes = match way {
+                Some(w) => v.number == w,
+                None => v.number != from,
+            };
+            if let (true, Some(_), Some(m)) = (goes, &v.peer, &mut v.mate) {
+                m.far(f.encode());
+            }
+        }
+    }
+
+    /// From other directories. (While all are being served.)
+    fn hear_far(&mut self, line: u64, all: Vec<Vec<u8>>, now: u64) {
+        let me = self.key.id();
+        for f in all.iter().filter_map(|b| Far::decode(b)) {
+            // (Its own hand is looked at before it changes anything.)
+            if f.origin == me {
+                continue;
+            }
+            let Some(body) = f.body() else { continue };
+            if !self.far.is_new(&f, line) {
+                continue;
+            }
+            if f.to.is_none_or(|t| t == me) {
+                let b = Books {
+                    people: &self.people,
+                    key: me,
+                };
+                self.board.hear_far(f.origin, body, &b, now);
+            }
+            if f.to != Some(me) {
+                self.passing.push((f, line));
+            }
+        }
+    }
+
     /// Questions about names from the other end, and answers.
-    pub(super) fn about_names(&mut self, v: &mut Visitor) {
+    pub(super) fn about_names(&mut self, v: &mut Visitor, now: u64) {
+        let Some(m) = &mut v.mate else { return };
+        let far = std::mem::take(&mut m.far);
+        if v.peer.is_some() {
+            self.hear_far(v.number, far, now);
+        }
         let Some(m) = &mut v.mate else { return };
         let lodges = match v.peer {
             Some(_) => std::mem::take(&mut m.lodges),
