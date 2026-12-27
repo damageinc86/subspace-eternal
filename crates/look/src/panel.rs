@@ -352,8 +352,9 @@ fn put<H>(font: &BitmapFont, all: &[Drawn<H>], lit: bool) {
 pub fn draw<P: Pages>(app: &P, list: &mut List, fonts: &Fonts) {
     let size = (view::ui_w(), view::ui_h());
     clear_background(BLACK);
-    // The stars drift by slowly.
-    stars::draw((get_time() as f32 * 12.0, 4096.0), size);
+    // (They stand still: owner, 2026-12-27. A program for servers is to be
+    // light.)
+    stars::draw((4096.0, 4096.0), size);
     let name = concat!("Subspace Eternal ", env!("CARGO_PKG_VERSION"));
     draw_in_front(app, list, &fonts.text, Some(&fonts.heading), 0.88, name);
 }
@@ -522,15 +523,17 @@ pub async fn run<P: Pages>(app: &mut P) {
             get_screen_data().export_png(path);
             break;
         }
-        if slow {
-            // The processor draws, and a server has other things to do: so
-            // it draws only once a second until somebody touches the window.
-            let mouse = mouse_position();
-            if mouse != moved.0 || wheel != 0.0 || press_or_key() {
-                moved = (mouse, get_time());
-            }
-            let used = get_time() - moved.1 < 1.0;
-            crate::window::rest(if used { 30 } else { 1000 }, !used);
+        // Nothing moves by itself here, and these programs run all day beside
+        // others: once a second is enough until somebody touches the window.
+        let mouse = mouse_position();
+        if mouse != moved.0 || wheel != 0.0 || press_or_key() {
+            moved = (mouse, get_time());
+        }
+        if screenshot.is_some() {
+        } else if get_time() - moved.1 >= 1.0 {
+            crate::window::rest(1000, true);
+        } else if slow {
+            crate::window::rest(30, false);
         }
         next_frame().await;
     }

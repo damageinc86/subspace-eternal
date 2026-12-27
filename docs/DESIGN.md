@@ -3006,6 +3006,11 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
 `zonehost::app::far`.
 
+### Light hosts (owner, 2026-12-27)
+
+Directory Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn
+once a second until somebody touches it (`look::panel::run`).
+
 ### Backups, and one set of pilots (owner, 2026-12-26; step 5)
 
 Full text: `docs/superpowers/specs/2026-12-26-keepers-design.md`. Code: `accounts::book::Keepers`, `accounts::desk::keep`.

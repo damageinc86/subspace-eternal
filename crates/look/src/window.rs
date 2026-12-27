@@ -58,6 +58,7 @@ pub fn rest(ms: u32, wake: bool) {
         unsafe { MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, 0x04FF, 0x0004) };
         return;
     }
-    let _ = wake;
+    // (Elsewhere we can't wait for the window: so it is looked at more often.)
+    let ms = if wake { ms.min(100) } else { ms };
     std::thread::sleep(std::time::Duration::from_millis(ms.into()));
 }
