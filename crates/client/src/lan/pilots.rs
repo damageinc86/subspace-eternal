@@ -632,7 +632,7 @@ impl Window {
             return vec![Line::from(bad("That pilot isn't on this computer."))];
         };
         let from = match &self.directory_of(&w.0)[..] {
-            "" => "a directory that isn't in your list, or doesn't answer".to_owned(),
+            "" => "a directory that doesn't answer now, or isn't in your list".to_owned(),
             d => format!("the directory {d}"),
         };
         let mut out = vec![
@@ -652,7 +652,8 @@ impl Window {
         if devices <= 1 {
             out.push(Line::default());
             out.push(Line::from(bad(
-                "No other computer knows him. If you have forgotten the password, he is lost for good.",
+                "No other computer knows him. Without the password only email recovery or the 12 words \
+                 bring him back, if you turned them on.",
             )));
         }
         out.push(Line::default());
@@ -888,7 +889,9 @@ impl Window {
         for (a, k) in self.accounts.iter().zip(&self.known) {
             let at = match self.directory_of(&a.book) {
                 // (While they are being asked nobody knows.)
-                at if at.is_empty() && self.looking.is_none() => "no directory of yours".into(),
+                at if at.is_empty() && self.looking.is_none() => {
+                    "directory not found right now".into()
+                }
                 at => at,
             };
             let line = Line::from(text(format!("  {:<25}", a.name))).and(grey(format!("{at:<34}")));
