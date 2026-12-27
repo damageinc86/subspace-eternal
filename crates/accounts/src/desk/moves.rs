@@ -446,8 +446,12 @@ fn whoever_isnt_accepted_gets_nothing_and_whoever_is_removed_no_more() {
     w.settled(1);
     assert!(w.at(1).join("passwords.key").exists());
     w.with(0, |d| d.remove(&o.key, now)).unwrap();
-    w.pass(6);
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // (One that doesn't know yet is another test.)
+    until("it knows", || {
+        w.pass(1);
+        w.with(1, |d| !d.book.keepers.is_spare(&o.key))
+            .then_some(())
+    });
     w.stop(0);
     for _ in 0..40 {
         w.pass(60);
