@@ -1333,7 +1333,7 @@ impl Pages for App {
             Ask::Backup { at, aside, .. } => (
                 "Be a backup?",
                 format!(
-                    "This computer copies all pilots of the directory at {at}, and keeps the copy up to date. If its owner presses [Accept] there, this one also goes on by itself when that one is gone.{}\n\nDo \
+                    "This computer copies all pilots of the directory at {at}, and keeps the copy up to date. It starts at once: nobody there has to allow it.\n\nIf that directory is ever gone for good, you can carry on with your copy.{}\n\nDo \
                      you want that?",
                     if *aside {
                         "\n\nThe other pilots that are on this computer now are put aside (kept in a \
