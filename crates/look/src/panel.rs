@@ -552,14 +552,29 @@ fn drawn_by_processor() -> bool {
 
 /// What draws here, for the log.
 pub fn graphics() -> String {
+    let name = unsafe {
+        let p = miniquad::gl::glGetString(miniquad::gl::GL_RENDERER);
+        if p.is_null() {
+            String::new()
+        } else {
+            let p = std::ffi::CStr::from_ptr(p as *const _);
+            p.to_string_lossy().into_owned()
+        }
+    };
     let gl = unsafe { get_internal_gl() };
-    gl.quad_context.info().gl_version_string
+    format!("{name}, {}", gl.quad_context.info().gl_version_string)
 }
 
 /// Runs a program's window. If this computer can't open one, the player is
 /// told why. (The log must be open before: it says more.)
 pub fn open(conf: Conf, main: impl std::future::Future<Output = ()> + 'static) {
     let name = conf.window_title.clone();
+    // Where Mesa lies next to us it is to draw with the processor. By itself it
+    // takes Windows' Direct3D 12 first, and that ended the program at its first
+    // picture (seen on a server, 2026-12-26).
+    if cfg!(windows) && std::env::var_os("GALLIUM_DRIVER").is_none() {
+        std::env::set_var("GALLIUM_DRIVER", "llvmpipe");
+    }
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         macroquad::Window::from_config(conf, main);
     }));

@@ -214,7 +214,7 @@ jobs:
         run: |
           gh api repos/pal1000/mesa-dist-win/releases/tags/$MESA --jq '.assets[] | "\(.name) \(.size) \(.digest)"'
           curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA/mesa3d-$MESA-release-msvc.7z"
-          sha256sum mesa.7z
+          echo "351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695  mesa.7z" | sha256sum -c
           7z x -omesa mesa.7z > /dev/null
           ls mesa mesa/x64
           cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll "out/$NAME/"
