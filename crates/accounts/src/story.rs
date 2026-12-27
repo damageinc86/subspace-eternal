@@ -78,9 +78,9 @@ impl Step {
     }
 
     /// What a directory signs to say that his code by email was right.
-    pub fn vouched(&mut self, mark: &Id, by: &Key) {
-        let w = words(mark, &self.signed, self.hand.as_ref().map(|h| &h.0));
-        self.signed.sigs.push(by.sign_words(&w));
+    pub fn vouch(&self, mark: &Id, by: &Key) -> Proof {
+        let hand = self.hand.as_ref().map(|h| &h.0);
+        by.sign_words(&words(mark, &self.signed, hand))
     }
 
     /// What the next step names. (Of a step from before it is what it always
@@ -181,6 +181,15 @@ impl Face {
             return Ok(());
         }
         self.new_computer(d)
+    }
+
+    /// Every computer he ever had, or asked from.
+    pub fn ever(&self) -> &[Id] {
+        &self.ever
+    }
+
+    pub fn root(&self) -> &str {
+        self.before.first().unwrap_or(&self.name)
     }
 
     /// The request counts.
@@ -523,13 +532,29 @@ impl Story {
         &self.seen
     }
 
-    fn first_name(&self) -> &str {
-        self.face.before.first().unwrap_or(&self.face.name)
+    /// The name he was made with. His passwords are proven under it for ever,
+    /// so another name changes nothing about them.
+    pub fn root(&self) -> &str {
+        self.face.root()
+    }
+
+    /// How he is by this computer's clock: requests that waited long enough
+    /// count, though nothing says so yet ([`Deed::Count`]).
+    pub fn view(&self, now: u64) -> Face {
+        let mut f = self.face.clone();
+        while let Some(o) = (f.open.iter())
+            .filter(|o| self.due(o) <= now)
+            .min_by_key(|o| self.due(o))
+            .map(|o| o.ask)
+        {
+            f.count(&o);
+        }
+        f
     }
 
     /// The work for his first name. Whether that is news.
     pub fn show_work(&mut self, work: u64) -> bool {
-        let what = effort_for(&self.mark, &self.face.id, self.first_name());
+        let what = effort_for(&self.mark, &self.face.id, self.face.root());
         let news = !self.has_work() && worked(&what, work);
         if news {
             self.work = work;
@@ -539,7 +564,7 @@ impl Story {
 
     /// Without it no other directory takes him.
     pub fn has_work(&self) -> bool {
-        let what = effort_for(&self.mark, &self.face.id, self.first_name());
+        let what = effort_for(&self.mark, &self.face.id, self.face.root());
         worked(&what, self.work)
     }
 

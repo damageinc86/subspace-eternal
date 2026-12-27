@@ -1,21 +1,25 @@
-//! The database's side: it keeps the book, knows pilots by their password
-//! without knowing it, and sends recovery codes.
+//! The directory's side: it keeps pilots, knows them by their password
+//! without knowing it, and sends recovery codes. Other directories do the
+//! same with the same pilots ([`links`]).
 
 use crate::board::{Board, Books};
-use crate::book::{good_name, Book, By, Deed, Entry, Signed, NAME_TAKEN};
+use crate::book::{good_name, By, Deed, NAME_TAKEN};
 use crate::lock::mark;
 use crate::lock::worked;
-use crate::login::{keep, Asked, Lodge};
+use crate::login::{Asked, Lodge};
 use crate::mail::clean_address;
+use crate::people::{Parcel, People, Sealed, Word};
 use crate::say::{
-    prove_book, proven_computer, speaks, Computer, Mark, Say, Secret, Tell, PAGE, SPEAKS,
+    lodge_words, prove_directory, proven_computer, speaks, Computer, Named, Say, Secret, Tell,
+    PAGE, SPEAKS,
 };
-use crate::shelf::Shelf;
+use crate::story::{Step, Told, TOO_EARLY};
+use crate::swap::Mate;
 use crate::talk::Up;
 use net::directory::plain;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
-use net::player::{random, Id, Key};
+use net::player::{random, signed_words, Id, Key, Proof};
 use net::quic::one_home;
 use net::veil::{self, Lock};
 use std::collections::{HashMap, HashSet};
@@ -23,15 +27,17 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-mod keep;
-pub use keep::{code_of, prepare_spare, revive, which, Backup, Connect, Offer, State};
+mod links;
+pub use links::{Connect, Linked, Shown as LinkShown};
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 3600;
 /// Seconds without a word; zones ask more often.
-const PATIENCE: u64 = 180;
+const PATIENCE: u64 = 400;
 /// Messages of one visitor in ten seconds.
 const MOST_MESSAGES: u32 = 400;
+/// Of one that swaps pilots with us.
+const MOST_SWAPS: u32 = 6000;
 /// So many bytes wait for somebody who doesn't take them: he goes.
 const STUCK: usize = 1 << 20;
 /// Passwords tried for one name from one home in 15 minutes, and in a day
@@ -158,10 +164,10 @@ struct Visitor {
     number: u64,
     /// He stays on the line ([`Board`]).
     line: bool,
-    /// Somebody who copies the pilots, proven.
-    spare: Option<Id>,
-    /// The file he is getting in pieces; is it for a backup, all of it?
-    file: Option<(String, Vec<u8>, bool)>,
+    /// He keeps pilots too: a zone, a game that wants its copy, or
+    /// (`peer`) a directory.
+    mate: Option<Mate>,
+    peer: Option<links::Peer>,
     link: Box<dyn Link>,
     from: IpAddr,
     /// The same, whole.
@@ -169,7 +175,7 @@ struct Visitor {
     heard: u64,
     count: (u64, u32),
     /// Is proving the password of this pilot.
-    asked: Option<(Id, String, Asked)>,
+    asked: Option<(Id, Asked)>,
 }
 
 /// A code on its way to a pilot's mailbox.
@@ -233,47 +239,60 @@ fn work(jobs: &Receiver<Job>, done: &Sender<Did>, mut post: Post) {
     }
 }
 
-/// How the database is, for its owner.
+/// How the pilots are, for the directory's owner.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
     pub pilots: usize,
     /// Of them, online now.
     pub online: usize,
-    pub entries: u32,
     /// Codes sent today, and what the mail server said last if it failed.
     pub mails: u32,
     pub mail_trouble: Option<String>,
-    /// It can't save anything any more, and why.
+    /// It can't save anything any more, and why; or its clock is wrong.
     pub trouble: Option<String>,
-    /// Whether it keeps the book or waits as a backup.
-    pub state: State,
-    pub offers: Vec<Offer>,
-    pub backups: Vec<Backup>,
-    /// Which book it is, for all to see; and this computer's code.
-    pub book: Id,
-    pub code: String,
-    /// Why a backup gets nothing.
-    pub why: Option<String>,
-    pub address: String,
+    /// Other directories.
+    pub links: Vec<links::Shown>,
+}
+
+/// What the passwords of one group are proven with.
+struct Lodging {
+    lodge: Lodge,
+    bytes: Vec<u8>,
+    /// Of whoever began the group (zeros: he never said it).
+    sig: Proof,
+}
+
+/// Somebody waits for his name: other directories are asked for it.
+struct Naming {
+    visitor: u64,
+    number: u32,
+    until: u64,
+    /// Links that haven't answered.
+    waits: HashSet<u64>,
+    mark: Id,
+    steps: Vec<Step>,
+    sealed: Sealed,
+    work: u64,
+    label: String,
+    name: String,
+    from: IpAddr,
 }
 
 pub struct Desk {
     dir: PathBuf,
     key: Key,
-    lodge: Lodge,
-    pub book: Book,
-    shelf: Shelf,
-    all: Vec<Entry>,
-    /// Numbers of each pilot's entries.
-    own: HashMap<Id, Vec<u32>>,
+    /// The group its new pilots are of.
+    mark: Id,
+    lodges: HashMap<Id, Lodging>,
+    pub people: People,
     private: HashMap<Id, Private>,
     visitors: Vec<Visitor>,
     /// Visitors so far.
     came: u64,
     board: Board,
     tally: Tally,
-    /// Homes that proved this name's password.
-    right: HashSet<(String, IpAddr)>,
+    /// Homes that proved this pilot's password.
+    right: HashSet<(Id, IpAddr)>,
     codes: HashMap<Id, Code>,
     jobs: Sender<Job>,
     done: Receiver<Did>,
@@ -283,9 +302,14 @@ pub struct Desk {
     pub relay: bool,
     shown: Shown,
     mail_day: u64,
-    /// Something couldn't be written: nothing more is, until a new start.
-    broken: Option<String>,
-    keep: keep::Keep,
+    naming: Vec<Naming>,
+    links: links::Links,
+    /// Pilots with something new, and the visitor it came from.
+    news: Vec<(Id, u64)>,
+    /// Answers for visitors, once all were served.
+    late: Vec<(u64, Tell)>,
+    /// Groups heard of just now: the other directories are told.
+    learned: Vec<(Id, Vec<u8>, Proof)>,
     pub log: Vec<String>,
 }
 
@@ -293,47 +317,73 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-impl Desk {
-    /// The database in `dir`, or a new one.
-    pub fn open(dir: &Path, post: Post) -> Result<Desk, String> {
-        let at = dir.join("passwords.key");
-        // Without its own keys the book is worthless: never make new ones
-        // beside it.
-        let old = std::fs::metadata(dir.join("book.bin")).is_ok_and(|m| m.len() > 0);
-        let gone = |f: &str| {
-            format!(
-                "The database's file {f} is missing or damaged. Put back your last copy of the \
-                 folder {}.",
-                dir.display()
-            )
-        };
-        let key = if old {
-            Key::read(&dir.join("book.key")).ok_or_else(|| gone("book.key"))?
+/// (Such an ending tells two with one name apart.)
+fn is_numbered(name: &str) -> bool {
+    let end = name.rsplit_once('~').map(|n| n.1);
+    end.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The folder as it was before directories were equals is kept beside it.
+fn from_before(dir: &Path, mark: Id, now: u64, log: &mut Vec<String>) -> Result<People, String> {
+    let book = dir.join("book.bin");
+    let at = dir.join("people.bin");
+    let old = std::fs::metadata(&book).is_ok_and(|m| m.len() > 0);
+    if at.exists() || !old {
+        let (p, wrong) = People::open(&at)?;
+        log.extend(wrong);
+        return Ok(p);
+    }
+    let fail = |e: std::io::Error| format!("The pilots from before can't be kept ({e}).");
+    let mut kept = dir.as_os_str().to_owned();
+    kept.push("-before");
+    copy_all(dir, Path::new(&kept)).map_err(fail)?;
+    // (Another name until all of it is there.)
+    let half = dir.join("people.half");
+    let _ = std::fs::remove_file(&half);
+    let (mut p, _) = People::open(&half)?;
+    let came = crate::old::take_over(&book, mark, &mut p, now);
+    let (came, cut) = came.ok_or("The pilots from before can't be read.")?;
+    drop(p);
+    std::fs::rename(&half, &at).map_err(fail)?;
+    log.push(format!(
+        "{came} pilots were taken over from before ({cut} not whole); the old folder is kept"
+    ));
+    let (p, wrong) = People::open(&at)?;
+    log.extend(wrong);
+    Ok(p)
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let to = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_all(&e.path(), &to)?;
         } else {
-            Key::at(&dir.join("book.key"))?
-        };
-        let id = keep::which(dir).map_err(|f| gone(&f))?;
-        let id = id.unwrap_or(key.id());
-        let (shelf, book, all, wrong) = Shelf::open(&dir.join("book.bin"), id, Some(&key))?;
-        let keeping = keep::Keep::open(dir, &book, &key);
-        let ours = book.keepers.keeper() == key.id();
-        let lodge = match veil::read(&at, Lock::default()) {
-            Ok(b) => Lodge::from_bytes(&b).ok_or_else(|| gone("passwords.key"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !old && ours => {
-                let new = Lodge::default();
-                veil::write(&at, Lock::default(), &new.bytes())?;
-                new
-            }
-            // (It comes from the one that keeps the book.)
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !ours => Lodge::default(),
-            Err(_) => return Err(gone("passwords.key")),
-        };
-        let mut own: HashMap<Id, Vec<u32>> = HashMap::new();
-        for e in &all {
-            if !e.signed.deed.is_of_keepers() {
-                own.entry(e.signed.pilot).or_default().push(e.number);
-            }
+            std::fs::copy(e.path(), to)?;
         }
+    }
+    Ok(())
+}
+
+impl Desk {
+    /// The pilots in `dir`, or a new folder for them.
+    pub fn open(dir: &Path, post: Post, now: u64) -> Result<Desk, String> {
+        let mut log = Vec::new();
+        let key = Key::at(&dir.join("book.key"))?;
+        let mark = match veil::read(&dir.join("which.bin"), Lock::default()) {
+            Ok(b) => b
+                .try_into()
+                .map_err(|_| format!("The file which.bin in {} is damaged.", dir.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                veil::write(&dir.join("which.bin"), Lock::default(), &key.id())?;
+                key.id()
+            }
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        let people = from_before(dir, mark, now, &mut log)?;
+        let lodges = open_lodges(dir, mark, &key, &people)?;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
         std::thread::Builder::new()
@@ -341,12 +391,12 @@ impl Desk {
             .spawn(move || work(&todo, &tell, post))
             .map_err(|e| e.to_string())?;
         Ok(Desk {
+            links: links::Links::open(dir, now)?,
             dir: dir.to_owned(),
             key,
-            lodge,
-            shelf,
-            all,
-            own,
+            mark,
+            lodges,
+            people,
             private: HashMap::new(),
             visitors: Vec::new(),
             came: 0,
@@ -360,30 +410,30 @@ impl Desk {
             relay: false,
             shown: Shown::default(),
             mail_day: 0,
-            broken: None,
-            keep: keeping,
-            // (Its number is public; the owner sends it for `official.txt`.)
-            log: std::iter::once(format!("this is the pilot database {}", hex(&book.id)))
-                .chain(wrong)
-                .collect(),
-            book,
+            naming: Vec::new(),
+            news: Vec::new(),
+            late: Vec::new(),
+            learned: Vec::new(),
+            log,
         })
     }
 
-    pub fn shown(&self) -> Shown {
+    pub fn shown(&self, now: u64) -> Shown {
         Shown {
-            pilots: self.book.pilots(),
+            pilots: self.people.len(),
             online: self.board.online(),
-            entries: self.book.count(),
-            state: self.state(),
-            offers: self.offers(),
-            backups: self.backups(),
-            book: self.book.id,
-            code: code_of(&self.key.id()),
-            why: self.why(),
-            address: self.book.keepers.address.clone(),
+            links: self.links_shown(now),
+            trouble: (self.people.broken.clone()).or_else(|| self.links.clock_trouble()),
             ..self.shown.clone()
         }
+    }
+
+    pub fn key(&self) -> Id {
+        self.key.id()
+    }
+
+    pub fn mark(&self) -> Id {
+        self.mark
     }
 
     fn file(&self, id: &Id) -> PathBuf {
@@ -403,9 +453,11 @@ impl Desk {
             };
             let Some(p) = p else {
                 // (Taken for empty, it would be written over.)
-                self.log
-                    .push(format!("ERROR the file pilots/{} can't be read", hex(id)));
-                return Err("The database can't read your pilot's file just now.".into());
+                let line = format!("ERROR the file pilots/{} can't be read", hex(id));
+                if !self.log.contains(&line) {
+                    self.log.push(line);
+                }
+                return Err("This directory can't read your pilot's file just now.".into());
             };
             self.private.insert(*id, p);
         }
@@ -416,52 +468,91 @@ impl Desk {
         let b = self.private(id)?.bytes();
         veil::write(&self.file(id), Lock::default(), &b).inspect_err(|_| {
             self.private.remove(id);
-        })?;
-        self.keep.changes.note(format!("pilots/{}", hex(id)));
-        Ok(())
+        })
     }
 
-    /// Somebody whose first message was for us.
-    pub fn meet(&mut self, link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
-        if self.is_checking() {
-            self.keep.early.push((link, from, first.to_vec()));
-            return;
-        }
+    fn visitor(&mut self, link: Box<dyn Link>, from: SocketAddr, now: u64) -> Visitor {
         self.came += 1;
-        let mut v = Visitor {
+        Visitor {
             number: self.came,
             line: false,
-            spare: None,
-            file: None,
+            mate: None,
+            peer: None,
             link,
             from: one_home(from.ip()),
             at: from,
             heard: now,
             count: (now, 0),
             asked: None,
-        };
+        }
+    }
+
+    /// Somebody whose first message was for us.
+    pub fn meet(&mut self, link: Box<dyn Link>, from: SocketAddr, first: &[u8], now: u64) {
+        let mut v = self.visitor(link, from, now);
         if self.hear(&mut v, first, now) {
             self.visitors.push(v);
-        } else if v.line {
+        } else {
+            self.left(&v, now);
+        }
+    }
+
+    fn left(&mut self, v: &Visitor, now: u64) {
+        if v.line {
             self.board.gone(v.number, now);
+        }
+        if v.peer.is_some() {
+            self.link_ended(v.number, now);
         }
     }
 
     /// `now`: seconds since 1970.
     pub fn tick(&mut self, now: u64) {
-        self.see_to_keeping(now);
-        if self.is_checking() {
-            // (Whoever comes waits: we may not be the one.)
-            return;
-        }
         while let Ok(d) = self.done.try_recv() {
             self.did(d, now);
         }
+        self.see_to_links(now);
         for mut v in std::mem::take(&mut self.visitors) {
             if self.serve(&mut v, now) {
                 self.visitors.push(v);
-            } else if v.line {
-                self.board.gone(v.number, now);
+            } else {
+                self.left(&v, now);
+            }
+        }
+        self.see_to_names(now);
+        for (to, t) in std::mem::take(&mut self.late) {
+            self.tell(to, &t);
+        }
+        for (mark, bytes, sig) in std::mem::take(&mut self.learned) {
+            for v in self.visitors.iter_mut().filter(|v| v.peer.is_some()) {
+                if let Some(m) = &mut v.mate {
+                    m.lodge(mark, bytes.clone(), sig);
+                }
+            }
+        }
+        for (id, from) in std::mem::take(&mut self.news) {
+            for v in &mut self.visitors {
+                if let Some(m) = v.mate.as_mut().filter(|_| v.number != from) {
+                    m.tell(&id);
+                }
+            }
+        }
+        for v in &mut self.visitors {
+            let Some(m) = &mut v.mate else { continue };
+            let calls = v.peer.as_ref().is_some_and(|p| p.we_called());
+            for _ in 0..32 {
+                if v.link.queued() > STUCK / 8 {
+                    break;
+                }
+                let Some(b) = m.next(&self.people, now) else {
+                    break;
+                };
+                let b = if calls {
+                    Say::Swap(b).encode()
+                } else {
+                    Tell::Swap(b).encode()
+                };
+                v.link.send(true, b);
             }
         }
         self.board.tick(now);
@@ -478,9 +569,6 @@ impl Desk {
             }
         }
         self.log.append(&mut self.board.log);
-        for f in self.board.written.drain(..) {
-            self.keep.changes.note(f);
-        }
     }
 
     pub fn shut_down(&mut self, why: &str) {
@@ -515,7 +603,7 @@ impl Desk {
     }
 
     fn serve(&mut self, v: &mut Visitor, now: u64) -> bool {
-        for _ in 0..8 {
+        for _ in 0..32 {
             if v.link.queued() > STUCK {
                 v.link.close("");
                 return false;
@@ -526,7 +614,10 @@ impl Desk {
                     v.link.close("");
                     return false;
                 }
-                Some(LinkEvent::Closed(_)) => return false,
+                Some(LinkEvent::Closed(why)) => {
+                    self.closed(v, &why);
+                    return false;
+                }
                 Some(LinkEvent::Message(m)) => {
                     v.heard = now;
                     if !self.hear(v, &m, now) {
@@ -544,10 +635,8 @@ impl Desk {
             v.count = (now, 0);
         }
         v.count.1 += 1;
-        // (Somebody who copies the pilots asks for each file.)
-        let most = match &v.spare {
-            Some(k) if self.book.keepers.is_spare(k) => MOST_MESSAGES * 20,
-            Some(_) => MOST_MESSAGES * 3,
+        let most = match &v.mate {
+            Some(_) => MOST_SWAPS,
             None => MOST_MESSAGES,
         };
         if v.count.1 > most {
@@ -555,50 +644,75 @@ impl Desk {
             return false;
         }
         if speaks(m).is_some_and(|n| n != SPEAKS) {
-            v.link.close(
-                "This directory has another version than you: one of you needs a newer build of \
-                 Subspace Eternal.",
-            );
+            let why =
+                "This directory has another version than you: one of you needs a newer build \
+                       of Subspace Eternal.";
+            self.closed(v, why);
+            v.link.close(why);
             return false;
+        }
+        if v.peer.as_ref().is_some_and(|p| p.we_called()) {
+            return self.hear_called(v, m, now);
         }
         let Some(say) = Say::decode(m) else {
             v.link.close(JUNK);
             return false;
         };
-        if let Say::Line(b) = &say {
-            let connection = v.link.connection().unwrap_or_default();
-            if !self.may_write() {
-                return self.waits_with_us(v, b, &connection, now);
+        match say {
+            Say::Line(b) => return self.hear_line(v, &b, now),
+            Say::Swap(b) => {
+                // (A zone, or a game: they may bring pilots back that were
+                // lost here.)
+                let mate = v.mate.get_or_insert_with(|| Mate::new(Word::None));
+                let done = mate.hear(&b, &mut self.people, self.links.clock(now));
+                let fine = self.swapped(v, done);
+                self.about_names(v);
+                return fine;
             }
-            let (up, relay, home) = (Up::decode(b), self.relay, v.from);
-            let (all, own) = (&self.all, &self.own);
-            let own = |id: &Id| {
-                let n = own.get(id).into_iter().flatten();
-                n.filter_map(|n| all.get(*n as usize).cloned()).collect()
-            };
-            let books = Books {
-                id: self.book.id,
-                book: &self.book,
-                own: &own,
-            };
-            if let Some(Up::Zone { .. }) = &up {
-                // (Anybody can make up zones.)
-                if !relay && (self.tally).over(format!("zone|{home}"), 600, 60, now) {
-                    v.link.close("Too many zones from there. Try again later.");
-                    return false;
-                }
+            Say::Join(c) => return self.joined_by(v, *c, now),
+            _ => {}
+        }
+        match self.answer(v, say, now) {
+            Ok(Some(t)) => v.link.send(true, t.encode()),
+            Ok(None) => {}
+            Err(why) => v.link.send(true, Tell::No(why).encode()),
+        }
+        true
+    }
+
+    fn swapped(&mut self, v: &mut Visitor, done: Result<Option<Id>, String>) -> bool {
+        match done {
+            Ok(id) => {
+                self.news.extend(id.map(|id| (id, v.number)));
+                true
             }
-            let done = up.ok_or_else(|| JUNK.to_owned());
-            let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
-            v.line |= done.is_ok();
-            if let Err(why) = done {
+            Err(why) => {
                 v.link.close(&why);
+                false
+            }
+        }
+    }
+
+    fn hear_line(&mut self, v: &mut Visitor, b: &[u8], now: u64) -> bool {
+        let connection = v.link.connection().unwrap_or_default();
+        let (up, home) = (Up::decode(b), v.from);
+        if let Some(Up::Zone { .. }) = &up {
+            // (Anybody can make up zones.)
+            if self.home_over("zone", home, 600, 60, now) {
+                v.link.close("Too many zones from there. Try again later.");
                 return false;
             }
-            return true;
         }
-        let answer = self.answer(v, say, now).unwrap_or_else(Tell::No);
-        v.link.send(true, answer.encode());
+        let books = Books {
+            people: &self.people,
+        };
+        let done = up.ok_or_else(|| JUNK.to_owned());
+        let done = done.and_then(|up| self.board.hear(v.number, up, &connection, &books, now));
+        v.line |= done.is_ok();
+        if let Err(why) = done {
+            v.link.close(&why);
+            return false;
+        }
         true
     }
 
@@ -608,145 +722,133 @@ impl Desk {
         !self.relay && (self.tally).over(format!("{what}|{from}"), within, most, now)
     }
 
-    fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Tell, String> {
-        if matches!(say, Say::Which) {
-            self.keep.visited(now);
-        }
-        let reads = matches!(
-            say,
-            Say::Which | Say::Look | Say::Entries(_) | Say::Own(..) | Say::Changed { .. }
-        ) || matches!(
-            say,
-            Say::File { .. } | Say::GoOn { .. } | Say::Follow(_) | Say::Again { .. }
-        );
-        if !reads && !self.may_write() {
-            return Err(crate::pilot::WAITS.into());
-        }
-        match say {
-            Say::Which | Say::Look => Ok(Tell::Book {
-                id: self.book.id,
+    /// `None`: the answer comes later.
+    fn answer(&mut self, v: &mut Visitor, say: Say, now: u64) -> Result<Option<Tell>, String> {
+        let c = v.link.connection().unwrap_or_default();
+        Ok(Some(match say {
+            Say::Which => Tell::Here {
                 key: self.key.id(),
-                proof: prove_book(&self.key, &v.link.connection().unwrap_or_default()),
+                proof: prove_directory(&self.key, &c),
+                mark: self.mark,
+                marks: self.lodges.keys().copied().collect(),
                 mail: self.mails,
-                spare: self.is_spare(),
-                keepers: self.book.keepers.entries().to_vec(),
-                count: self.book.count(),
-                head: self.book.head(),
-            }),
-            s @ (Say::Offer { .. }
-            | Say::Changed { .. }
-            | Say::File { .. }
-            | Say::GoOn { .. }
-            | Say::Follow(_)
-            | Say::Again { .. }) => self.answer_spare(v, s, now),
-            Say::Entries(from) => {
-                let mut size = 0;
-                let rest = self.all.get(from as usize..).unwrap_or_default();
-                let all: Vec<Entry> = rest
-                    .iter()
-                    .take_while(|e| {
-                        size += e.write(W(Vec::new())).0.len();
-                        size <= PAGE
-                    })
-                    .cloned()
-                    .collect();
-                Ok(Tell::Entries {
-                    more: all.len() < rest.len(),
-                    all,
-                })
-            }
-            Say::Own(id, from) => Ok(self.own(&id, from as usize)),
-            Say::Free(name) => {
-                good_name(&name)?;
-                match self.book.named(&name) {
-                    Some(_) => Err(NAME_TAKEN.into()),
-                    None => Ok(Tell::Free),
+                pilots: self.people.len() as u32,
+            },
+            Say::Story(id, from) => {
+                // (Also one without the work: he is to see to that.)
+                let b = self.people.whole(&id).map_or(Vec::new(), |p| p.write());
+                let rest = b.get(from as usize..).unwrap_or_default();
+                let data = rest[..rest.len().min(PAGE)].to_vec();
+                Tell::Story {
+                    last: data.len() == rest.len(),
+                    data,
                 }
             }
-            Say::Who(name) => (self.book.named(&name).map(Tell::Is))
-                .ok_or_else(|| "There is no pilot of that name in this database.".into()),
-            Say::Set { name, request } => {
-                (self.lodge.set(&name, &request).map(Tell::Set)).ok_or_else(|| JUNK.into())
+            Say::Free(name) => {
+                self.is_free(&name)?;
+                Tell::Free
+            }
+            Say::Who(name) => {
+                let all = self.people.all_named(name.trim());
+                let named = |id: &Id| {
+                    let s = self.people.story(id)?;
+                    Some(Named {
+                        id: *id,
+                        mark: s.mark,
+                        root: s.root().to_owned(),
+                        name: self.people.shown(id)?,
+                    })
+                };
+                Tell::Are(all.iter().take(8).filter_map(named).collect())
+            }
+            Say::Set {
+                mark,
+                name,
+                request,
+            } => {
+                let l = &self.lodges.get(&mark).ok_or(ELSEWHERE)?.lodge;
+                Tell::Set(l.set(&name, &request).ok_or(JUNK)?)
             }
             Say::Register {
-                signed,
-                secret,
-                work,
                 mark,
+                steps,
+                sealed,
+                work,
                 label,
-            } => self.register(v.from, signed, secret, work, mark, &label, now),
-            Say::Login { name, request } => {
-                let low = name.to_ascii_lowercase();
-                // (Before anything is kept by a name he made up.)
-                if self.home_over("login", v.from, 15 * MINUTE, LOGINS, now) {
-                    return Err(SLOWLY.into());
-                }
-                // (Of names nobody has, nothing is kept.)
-                if self.book.named(&name).is_some() {
-                    let known = self.right.contains(&(low.clone(), v.from));
-                    // (Behind a relay all are one home.)
-                    let most = if self.relay { 10 * TRIES } else { TRIES };
-                    if (self.tally).over(format!("try|{low}|{}", v.from), 15 * MINUTE, most, now)
-                        || !known && (self.tally).over(format!("try|{low}"), DAY, TRIES_A_DAY, now)
-                    {
-                        return Err(SLOWLY.into());
-                    }
-                }
-                let id = self.book.named(&name);
-                let p = id.and_then(|id| self.book.pilot(&id, now));
-                let kept = match &p {
-                    Some(p) => {
-                        let all = &self.private(&p.id)?.secrets;
-                        let s = all.iter().find(|s| s.0 == p.state.master);
-                        s.map(|s| s.1.upload.clone())
-                    }
-                    None => None,
+            } => {
+                let new = Naming {
+                    visitor: v.number,
+                    number: 0,
+                    until: 0,
+                    waits: HashSet::new(),
+                    mark,
+                    steps,
+                    sealed,
+                    work,
+                    label,
+                    name: String::new(),
+                    from: v.from,
                 };
-                let (asked, answer) = (self.lodge)
-                    .ask(&name, kept.as_deref(), &request)
-                    .ok_or(JUNK)?;
-                v.asked = Some((id.unwrap_or_default(), low, asked));
-                Ok(Tell::Login(answer))
+                return self.register(new, now);
             }
+            Say::Login { id, request } => self.login(v, id, &request, now)?,
             Say::LoginEnd(last) => {
-                let (id, low, asked) = v.asked.take().ok_or(JUNK)?;
-                let p = self.book.pilot(&id, now);
-                let (true, Some(p)) = (asked.is_right(&last), p) else {
+                let (id, asked) = v.asked.take().ok_or(JUNK)?;
+                if !asked.is_right(&last) {
                     return Err("Name and password don't fit.".into());
-                };
-                self.tally.forget(&format!("try|{low}|{}", v.from));
+                }
+                self.tally.forget(&format!("try|{}|{}", hex(&id), v.from));
                 if self.right.len() > 100_000 {
                     self.right.clear();
                 }
-                self.right.insert((low, v.from));
-                let all = &self.private(&id)?.secrets;
-                let s = all.iter().find(|s| s.0 == p.state.master).ok_or(JUNK)?;
-                Ok(Tell::In {
-                    pilot: id,
-                    locked: s.1.locked.clone(),
-                    last: p.last,
-                })
+                self.right.insert((id, v.from));
+                Tell::In(self.sealed(&id, now)?.ok_or(JUNK)?)
             }
             Say::Do {
-                signed,
-                secret,
-                mark,
-                label,
-            } => self.act(signed, secret, mark, &label, now),
-            Say::Mail { name, email } => self.mail(v.from, &name, &email, now),
-            Say::Code {
-                code,
-                signed,
-                secret,
+                id,
+                steps,
+                sealed,
+                work,
                 label,
             } => {
-                let wrong = "That code isn't right, or it is too old.";
-                let id = signed.pilot;
-                if !matches!(signed.deed, Deed::Ask { by: By::Email, .. }) {
-                    return Err(JUNK.into());
+                self.act(&id, steps, sealed, work, &label, now)?;
+                Tell::Done
+            }
+            Say::Email {
+                device,
+                proof,
+                mark,
+            } => {
+                let id = self.his_own(&device, &proof, &c, now)?;
+                let me = self.key.id();
+                let named = self.people.view(&id, now);
+                let named = named.is_some_and(|f| f.vouch.contains(&me));
+                if mark.is_some() && !self.mails {
+                    return Err(NO_MAILS.into());
                 }
-                // (Junk doesn't use up a code.)
-                self.book.check(&signed, now)?;
+                if mark.is_some() && !named {
+                    return Err("That pilot didn't name this directory for recovery.".into());
+                }
+                if (self.tally).over(format!("deed|{}", hex(&id)), DAY, DEEDS, now) {
+                    return Err(SLOWLY.into());
+                }
+                self.private(&id)?.mark = mark;
+                self.save(&id)?;
+                Tell::Done
+            }
+            Say::Mail { id, email } => self.mail(v.from, &id, &email, now)?,
+            Say::Code { code, step } => {
+                let wrong = "That code isn't right, or it is too old.";
+                let id = step.signed.pilot;
+                let mine = self.people.story(&id).ok_or(JUNK)?;
+                let mark = mine.mark;
+                let f = mine.face();
+                if !matches!(step.signed.deed, Deed::Ask { by: By::Email, .. })
+                    || !f.vouch.contains(&self.key.id())
+                    || step.signed.after != f.last
+                {
+                    return Err("Something changed meanwhile. Try again.".into());
+                }
                 let over = self.home_over("code", v.from, CODE_LASTS, CODE_TRIES, now);
                 if over {
                     return Err(SLOWLY.into());
@@ -761,20 +863,15 @@ impl Desk {
                 if c.digits != typed {
                     return Err(wrong.into());
                 }
-                let done = self.write(signed, Some(secret), &label, now)?;
                 self.codes.remove(&id);
                 self.tally.forget(&format!("code|{}", v.from));
-                Ok(Tell::Done(done))
+                Tell::Vouched(step.vouch(&mark, &self.key))
             }
             // (Seen to before.)
-            Say::Line(_) => Err(JUNK.into()),
+            Say::Line(_) | Say::Swap(_) | Say::Join(_) => return Err(JUNK.into()),
             Say::Computers { device, proof } => {
-                let c = v.link.connection().unwrap_or_default();
-                let id = self.book.owner_of(&device).unwrap_or_default();
-                let p = self.book.pilot(&id, now);
-                let p = p.filter(|p| p.state.devices.contains(&device));
-                let p = p.filter(|_| proven_computer(&device, &c, &proof));
-                let p = p.ok_or("This computer isn't on that pilot's list.")?;
+                let id = self.his_own(&device, &proof, &c, now)?;
+                let f = self.people.view(&id, now).ok_or(JUNK)?;
                 let mine = self.private(&id)?;
                 let mut old = false;
                 if let Some(c) = mine.computers.iter_mut().find(|c| c.key == device) {
@@ -783,7 +880,7 @@ impl Desk {
                         c.seen = now;
                     }
                 }
-                let all = (p.state.devices.iter())
+                let all = (f.devices.iter())
                     .map(|d| {
                         let known = mine.computers.iter().find(|c| c.key == *d);
                         known.cloned().unwrap_or(Computer {
@@ -795,219 +892,278 @@ impl Desk {
                 if old {
                     let _ = self.save(&id);
                 }
-                Ok(Tell::Computers(all))
+                Tell::Computers(all)
             }
+        }))
+    }
+
+    /// Whose computer this is, proven.
+    fn his_own(&self, device: &Id, proof: &Proof, c: &[u8; 32], now: u64) -> Result<Id, String> {
+        let his = self.people.whose(device, now).filter(|w| w.1);
+        let his = his.filter(|_| proven_computer(device, c, proof));
+        his.map(|w| w.0)
+            .ok_or_else(|| "This computer isn't on that pilot's list.".into())
+    }
+
+    fn is_free(&self, name: &str) -> Result<(), String> {
+        good_name(name)?;
+        if is_numbered(name) {
+            return Err("A name can't end with ~ and a number.".into());
+        }
+        match self.people.named(name) {
+            Some(_) => Err(NAME_TAKEN.into()),
+            None => Ok(()),
         }
     }
 
-    fn own(&self, id: &Id, from: usize) -> Tell {
-        let mut size = 0;
-        let rest = self.own.get(id).and_then(|v| v.get(from..));
-        let rest = rest.unwrap_or_default();
-        let all: Vec<Entry> = (rest.iter())
-            .map(|n| self.all[*n as usize].clone())
-            .take_while(|e| {
-                size += e.write(W(Vec::new())).0.len();
-                size <= PAGE
-            })
-            .collect();
-        Tell::Own {
-            more: all.len() < rest.len(),
-            all,
+    /// What this pilot's password is proven with now.
+    fn sealed(&mut self, id: &Id, now: u64) -> Result<Option<Sealed>, String> {
+        let Some(f) = self.people.view(id, now) else {
+            return Ok(None);
+        };
+        let of = |s: &&Sealed| s.master == f.master;
+        if let Some(s) = self.people.sealed(id).iter().find(of) {
+            return Ok(Some(s.clone()));
         }
+        // (From before there were pilot codes: only here.)
+        let old = &self.private(id)?.secrets;
+        let s = old.iter().find(|s| s.0 == f.master);
+        Ok(s.map(|s| Sealed::bare(f.master, s.1.clone())))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn register(
-        &mut self,
-        from: IpAddr,
-        signed: Signed,
-        secret: Secret,
-        work: u64,
-        mark: Option<Mark>,
-        label: &str,
-        now: u64,
-    ) -> Result<Tell, String> {
-        let Deed::Register {
-            name,
-            master,
-            recovery,
-        } = &signed.deed
-        else {
+    fn login(&mut self, v: &mut Visitor, id: Id, b: &[u8], now: u64) -> Result<Tell, String> {
+        // (Before anything is kept by a name he made up.)
+        if self.home_over("login", v.from, 15 * MINUTE, LOGINS, now) {
+            return Err(SLOWLY.into());
+        }
+        let s = self.people.story(&id).ok_or("There is no such pilot.")?;
+        let (mark, root) = (s.mark, s.root().to_owned());
+        let known = self.right.contains(&(id, v.from));
+        // (Behind a relay all are one home.)
+        let most = if self.relay { 10 * TRIES } else { TRIES };
+        let who = hex(&id);
+        if (self.tally).over(format!("try|{who}|{}", v.from), 15 * MINUTE, most, now)
+            || !known && (self.tally).over(format!("try|{who}"), DAY, TRIES_A_DAY, now)
+        {
+            return Err(SLOWLY.into());
+        }
+        let kept = self.sealed(&id, now)?.ok_or(
+            "This directory doesn't have what this pilot's password is proven with. Try the one he \
+             was made at, or change the password on a computer that knows him.",
+        )?;
+        let l = &self.lodges.get(&mark).ok_or(ELSEWHERE)?.lodge;
+        let (asked, answer) = l.ask(&root, Some(&kept.secret.upload), b).ok_or(JUNK)?;
+        v.asked = Some((id, asked));
+        Ok(Tell::Login(answer))
+    }
+
+    fn register(&mut self, mut n: Naming, now: u64) -> Result<Option<Tell>, String> {
+        let Some(Step { signed, .. }) = n.steps.first() else {
             return Err(JUNK.into());
         };
-        if !worked(&effort_for(&self.book.id, &signed.pilot, name), work)
-            || mark.is_some() != *recovery
+        let Deed::Register { name, master, .. } = &signed.deed else {
+            return Err(JUNK.into());
+        };
+        let id = signed.pilot;
+        if !worked(&effort_for(&n.mark, &id, name), n.work)
+            || n.sealed.master != *master
+            || !n.sealed.is_real(&id)
+            || !self.lodges.contains_key(&n.mark)
         {
             return Err(JUNK.into());
         }
-        if *recovery && !self.mails {
-            return Err(NO_MAILS.into());
-        }
-        if self.book.named(name).is_some() {
-            return Err(NAME_TAKEN.into());
-        }
-        let _ = master;
-        let line = format!("new pilot \"{}\"", plain(name, 40));
+        self.is_free(name)?;
+        n.name.clone_from(name);
         // (Only what is right counts for the limits.)
-        self.book.check(&signed, now)?;
-        if self.home_over("new", from, DAY, NEW, now)
+        let told = |steps: &[Step]| Told {
+            mark: n.mark,
+            work: n.work,
+            steps: steps.to_vec(),
+            seen: None,
+        };
+        let (_, t) = told(&n.steps).story(now)?;
+        if let Some(why) = t.why {
+            return Err(why);
+        }
+        if self.home_over("new", n.from, DAY, NEW, now)
             || self.tally.over("new".into(), DAY, NEW_IN_ALL, now)
         {
             return Err("Too many new pilots today. Try again tomorrow.".into());
         }
-        let done = self.write_marked(signed, Some(secret), mark, label, now)?;
-        self.log.push(line);
-        Ok(Tell::Done(done))
+        if self.naming.iter().any(|x| low(&x.name) == low(&n.name)) {
+            return Err(NAME_TAKEN.into());
+        }
+        // The other directories may have it, or be giving it out just now.
+        self.ask_for_name(&mut n, id, now);
+        if n.waits.is_empty() {
+            return self.is_named(n, now).map(Some);
+        }
+        self.naming.push(n);
+        Ok(None)
     }
 
-    fn act(
-        &mut self,
-        signed: Signed,
-        secret: Option<Secret>,
-        mark: Option<Mark>,
-        label: &str,
-        now: u64,
-    ) -> Result<Tell, String> {
-        let id = signed.pilot;
-        let (needs, most, what) = match &signed.deed {
-            Deed::Register { .. } | Deed::Ask { by: By::Email, .. } => return Err(JUNK.into()),
-            Deed::Ask { .. } => (true, ASKS, "ask"),
-            Deed::Renew { .. } | Deed::ByWords { .. } => (true, DEEDS, "deed"),
-            Deed::Recovery(true) if !self.mails => return Err(NO_MAILS.into()),
-            _ => (false, DEEDS, "deed"),
+    /// Nobody else has the name.
+    fn is_named(&mut self, n: Naming, now: u64) -> Result<Tell, String> {
+        self.is_free(&n.name)?;
+        let id = n.steps[0].signed.pilot;
+        let p = Parcel {
+            told: Told {
+                mark: n.mark,
+                work: n.work,
+                steps: n.steps.clone(),
+                seen: None,
+            },
+            sealed: vec![n.sealed],
         };
-        let marks = signed.deed == Deed::Recovery(true);
-        if needs != secret.is_some() || marks != mark.is_some() {
-            return Err(JUNK.into());
+        let c = self.people.bring(&p, Word::None, now)?;
+        if let Some(why) = c.took.why {
+            return Err(why);
         }
-        // (Looked at first: only what is really his counts for the limit.)
-        self.book.check(&signed, now)?;
-        if (self.tally).over(format!("{what}|{}", hex(&id)), DAY, most, now) {
-            return Err("Too many changes to this pilot today. Try again tomorrow.".into());
-        }
-        let done = self.write_marked(signed, secret, mark, label, now)?;
-        Ok(Tell::Done(done))
+        self.labels(&id, &n.steps, &n.label, now);
+        self.news.push((id, 0));
+        self.log
+            .push(format!("new pilot \"{}\"", plain(&n.name, 40)));
+        Ok(Tell::Done)
     }
 
-    fn write(
-        &mut self,
-        signed: Signed,
-        secret: Option<Secret>,
-        label: &str,
-        now: u64,
-    ) -> Result<Entry, String> {
-        self.write_marked(signed, secret, None, label, now)
-    }
-
-    /// Into the book, on the disk, and what belongs to it.
-    fn write_marked(
-        &mut self,
-        signed: Signed,
-        secret: Option<Secret>,
-        mark: Option<Mark>,
-        label: &str,
-        now: u64,
-    ) -> Result<Entry, String> {
-        self.enter(signed, secret, mark, label, true, now)
-    }
-
-    /// `tidy`: what he can't use any more goes.
-    #[allow(clippy::too_many_arguments)]
-    fn enter(
-        &mut self,
-        signed: Signed,
-        secret: Option<Secret>,
-        mark: Option<Mark>,
-        label: &str,
-        tidy: bool,
-        now: u64,
-    ) -> Result<Entry, String> {
-        if self.broken.is_some() {
-            return Err("The pilot database can't save anything just now.".into());
-        }
-        let off = signed.deed == Deed::Recovery(false);
-        let id = signed.pilot;
-        let (master, device) = match &signed.deed {
-            Deed::Register { master, .. } => (Some(*master), Some(id)),
-            Deed::Device(d) => (None, Some(*d)),
-            Deed::Renew { master, .. } => (Some(*master), None),
-            Deed::Ask { master, device, .. } | Deed::ByWords { master, device } => {
-                (Some(*master), Some(*device))
+    fn see_to_names(&mut self, now: u64) {
+        for i in (0..self.naming.len()).rev() {
+            let n = &self.naming[i];
+            if !n.waits.is_empty() && now < n.until {
+                continue;
             }
-            _ => (None, None),
-        };
-        let secret = match secret {
-            Some(s) => Some(Secret {
-                upload: keep(&s.upload).ok_or(JUNK)?,
-                locked: s.locked,
-                coded: s.coded,
-            }),
-            None => None,
-        };
-        // His password first: an entry without it would lock him out.
-        self.book.check(&signed, now)?;
-        let old = self.private(&id)?.clone();
-        let p = self.private(&id)?;
-        if off || mark.is_some() {
-            p.mark = mark;
+            let n = self.naming.remove(i);
+            let to = n.visitor;
+            let t = self.is_named(n, now).unwrap_or_else(Tell::No);
+            self.tell(to, &t);
         }
-        if let (Some(m), Some(s)) = (master, secret) {
-            p.secrets.retain(|s| s.0 != m);
-            p.secrets.push((m, s));
+    }
+
+    fn tell(&mut self, to: u64, t: &Tell) {
+        if let Some(v) = self.visitors.iter_mut().find(|v| v.number == to) {
+            v.link.send(true, t.encode());
         }
-        if let Some(d) = device {
-            let label = plain(label, crate::say::MAX_LABEL);
+    }
+
+    /// Labels of his computers are only here.
+    fn labels(&mut self, id: &Id, steps: &[Step], label: &str, now: u64) {
+        let label = plain(label, crate::say::MAX_LABEL);
+        let devices: Vec<Id> = (steps.iter())
+            .filter_map(|s| match &s.signed.deed {
+                Deed::Register { .. } => Some(*id),
+                Deed::Device(d) | Deed::Ask { device: d, .. } | Deed::ByWords { device: d, .. } => {
+                    Some(*d)
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(f) = self.people.view(id, now) else {
+            return;
+        };
+        let mut masters = vec![f.master];
+        let mut his = f.devices.clone();
+        for o in &f.open {
+            if let Deed::Ask { master, device, .. } = o.deed {
+                masters.push(master);
+                his.push(device);
+            }
+        }
+        let Ok(p) = self.private(id) else { return };
+        let was = p.clone();
+        for d in devices {
             match p.computers.iter_mut().find(|c| c.key == d) {
                 Some(c) => c.seen = now,
                 None => p.computers.push(Computer {
                     key: d,
-                    label,
+                    label: label.clone(),
                     seen: now,
                 }),
             }
         }
-        self.save(&id)?;
-        let book = self.book.write(&self.key, signed, now);
-        let e = match book {
-            Ok(e) => e,
-            Err(why) => {
-                *self.private(&id)? = old;
-                self.save(&id)?;
-                return Err(why);
-            }
-        };
-        if let Err(why) = self.shelf.add(std::slice::from_ref(&e)) {
-            // The book in memory is ahead of the file: nothing more may be
-            // written, or the file would have a hole.
-            self.log.push(format!("ERROR {why}"));
-            self.shown.trouble = Some(why.clone());
-            self.broken = Some(why);
-            return Err("The pilot database can't save anything just now.".into());
-        }
-        self.own.entry(id).or_default().push(e.number);
-        self.all.push(e.clone());
         // What no password or computer of his needs any more goes.
-        if let Some(now) = self.book.pilot(&id, now).filter(|_| tidy) {
-            let mut masters = vec![now.state.master];
-            let mut devices = now.state.devices.clone();
-            for o in &now.open {
-                if let Deed::Ask { master, device, .. } = o.deed {
-                    masters.push(master);
-                    devices.push(device);
-                }
-            }
-            let p = self.private(&id)?;
-            p.secrets.retain(|s| masters.contains(&s.0));
-            p.computers.retain(|c| devices.contains(&c.key));
-            self.save(&id)?;
+        p.secrets.retain(|s| masters.contains(&s.0));
+        p.computers.retain(|c| his.contains(&c.key));
+        if f.vouch.is_empty() {
+            p.mark = None;
         }
-        Ok(e)
+        if *p != was {
+            if let Err(e) = self.save(id) {
+                self.log.push(format!("ERROR {e}"));
+            }
+        }
     }
 
-    fn mail(&mut self, from: IpAddr, name: &str, email: &str, now: u64) -> Result<Tell, String> {
+    fn act(
+        &mut self,
+        id: &Id,
+        steps: Vec<Step>,
+        sealed: Option<Sealed>,
+        work: u64,
+        label: &str,
+        now: u64,
+    ) -> Result<(), String> {
+        let mut s = self
+            .people
+            .story(id)
+            .ok_or("There is no such pilot.")?
+            .clone();
+        let asks = |s: &Step| matches!(s.signed.deed, Deed::Ask { .. });
+        let mut clock = self.links.clock(now);
+        for x in &steps {
+            // (Whoever is made here is asked for.)
+            if matches!(x.signed.deed, Deed::Register { .. }) {
+                return Err(JUNK.into());
+            }
+            if let Deed::Rename { name, .. } = &x.signed.deed {
+                self.is_free(name)?;
+            }
+            s.add(x, clock)?;
+        }
+        // A new password without what proves it would lock him out.
+        let needs = steps.iter().any(|s| {
+            matches!(
+                s.signed.deed,
+                Deed::Renew { .. } | Deed::Ask { .. } | Deed::ByWords { .. }
+            )
+        });
+        if needs && sealed.is_none() || sealed.as_ref().is_some_and(|s| !s.is_real(id)) {
+            return Err(JUNK.into());
+        }
+        // (Looked at first: only what is really his counts for the limit.)
+        let (most, what) = match steps.iter().any(asks) {
+            true => (ASKS, "ask"),
+            false => (DEEDS, "deed"),
+        };
+        if (self.tally).over(format!("{what}|{}", hex(id)), DAY, most, now) {
+            return Err("Too many changes to this pilot today. Try again tomorrow.".into());
+        }
+        let p = Parcel {
+            told: Told {
+                mark: s.mark,
+                work,
+                steps: s.steps().to_vec(),
+                seen: None,
+            },
+            sealed: sealed.into_iter().collect(),
+        };
+        clock = clock.max(1);
+        let c = self.people.bring(&p, Word::None, clock)?;
+        if c.took.waits.is_some() {
+            return Err(TOO_EARLY.into());
+        }
+        if let Some(why) = c.took.why {
+            return Err(why);
+        }
+        self.labels(id, &steps, label, now);
+        if c.news {
+            self.news.push((*id, 0));
+        }
+        Ok(())
+    }
+
+    fn mail(&mut self, from: IpAddr, id: &Id, email: &str, now: u64) -> Result<Tell, String> {
         if !self.mails {
-            return Err("This database sends no recovery emails.".into());
+            return Err("This directory sends no recovery emails.".into());
         }
         if now / DAY != self.mail_day {
             (self.mail_day, self.shown.mails) = (now / DAY, 0);
@@ -1016,21 +1172,16 @@ impl Desk {
             return Err("Too many emails were asked for today. Try again tomorrow.".into());
         }
         let address = clean_address(email).ok_or("That isn't an email address.")?;
-        let id = self.book.named(name);
-        let p = id.and_then(|id| self.book.pilot(&id, now));
-        let Some(p) = p.filter(|p| p.state.recovery) else {
-            // The answer is the same, whether there is one or not.
+        let me = self.key.id();
+        let f = self.people.view(id, now);
+        // The answer is the same, whether there is one or not.
+        let Some(f) = f.filter(|f| f.vouch.contains(&me)) else {
             return Ok(Tell::Sent);
         };
-        let Some(mark) = self.private(&p.id)?.mark else {
+        let Some(mark) = self.private(id)?.mark else {
             return Ok(Tell::Sent);
         };
-        if (self.tally).over(
-            format!("to|{}|{address}", hex(&p.id)),
-            DAY,
-            MAILS_TO_ONE,
-            now,
-        ) {
+        if (self.tally).over(format!("to|{}|{address}", hex(id)), DAY, MAILS_TO_ONE, now) {
             return Ok(Tell::Sent);
         }
         if self.tally.over("looks".into(), DAY, 10 * MAILS, now) {
@@ -1039,13 +1190,96 @@ impl Desk {
         let r = random()?;
         let n = u64::from_le_bytes(r[..8].try_into().expect("8 bytes")) % 100_000_000;
         let _ = self.jobs.send(Job::Check {
-            pilot: p.id,
-            name: p.name,
+            pilot: *id,
+            name: f.name,
             mark,
             address,
             digits: format!("{n:08}"),
         });
         Ok(Tell::Sent)
+    }
+}
+
+const ELSEWHERE: &str =
+    "This directory doesn't know that pilot's group yet. Try again in a minute.";
+
+fn low(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn read_lodges(b: &[u8]) -> Option<HashMap<Id, Lodging>> {
+    let mut r = R(b);
+    let all = r.list(|r| {
+        let (mark, bytes, sig) = (r.take()?, r.bytes(1024)?, r.take()?);
+        let lodge = Lodge::from_bytes(&bytes)?;
+        Some((mark, Lodging { lodge, bytes, sig }))
+    })?;
+    Some(all.into_iter().collect())
+}
+
+fn write_lodges(dir: &Path, all: &HashMap<Id, Lodging>) -> Result<(), String> {
+    let all: Vec<_> = all.iter().collect();
+    let w = W(Vec::new()).list(&all, |w, (m, l)| w.raw(*m).bytes(&l.bytes).raw(&l.sig));
+    veil::write(&dir.join("lodges.bin"), Lock::default(), &w.0)
+}
+
+fn open_lodges(
+    dir: &Path,
+    mark: Id,
+    key: &Key,
+    people: &People,
+) -> Result<HashMap<Id, Lodging>, String> {
+    let at = dir.join("lodges.bin");
+    let gone = || {
+        format!(
+            "The file lodges.bin is missing or damaged. Put back your last copy of the folder {}.",
+            dir.display()
+        )
+    };
+    match veil::read(&at, Lock::default()) {
+        Ok(b) => return read_lodges(&b).ok_or_else(gone),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(gone()),
+    }
+    let mut all = HashMap::new();
+    let old = veil::read(&dir.join("passwords.key"), Lock::default()).ok();
+    let bytes = match old {
+        Some(b) => Some(b),
+        None if mark == key.id() && people.is_empty() => Some(Lodge::default().bytes()),
+        None if mark == key.id() => return Err(gone()),
+        // (It comes from another directory.)
+        None => None,
+    };
+    if let Some(bytes) = bytes {
+        let sig = match mark == key.id() {
+            true => key.sign_words(&lodge_words(&mark, &bytes)),
+            false => [0; 64],
+        };
+        let lodge = Lodge::from_bytes(&bytes).ok_or_else(gone)?;
+        all.insert(mark, Lodging { lodge, bytes, sig });
+    }
+    write_lodges(dir, &all)?;
+    Ok(all)
+}
+
+impl Desk {
+    /// What passwords of a group are proven with, from another directory.
+    fn learn_lodge(&mut self, mark: Id, bytes: Vec<u8>, sig: Proof) {
+        let real = signed_words(&mark, &lodge_words(&mark, &bytes), &sig);
+        // (The word of whoever began it goes before anybody's.)
+        let better = match self.lodges.get(&mark) {
+            None => self.lodges.len() < crate::say::MOST_MARKS,
+            Some(l) => real && l.sig == [0; 64],
+        };
+        let Some(lodge) = Lodge::from_bytes(&bytes).filter(|_| better) else {
+            return;
+        };
+        let sig = if real { sig } else { [0; 64] };
+        self.learned.push((mark, bytes.clone(), sig));
+        self.lodges.insert(mark, Lodging { lodge, bytes, sig });
+        if let Err(e) = write_lodges(&self.dir, &self.lodges) {
+            self.log.push(format!("ERROR {e}"));
+        }
     }
 }
 
@@ -1055,4 +1289,4 @@ mod tests;
 #[cfg(test)]
 mod lines;
 #[cfg(test)]
-mod moves;
+mod many;

@@ -6,7 +6,7 @@
 //! the writer's. So neither the database nor a zone can read, change or
 //! invent one.
 
-use crate::book::{Book, Entry, Keepers};
+use crate::story::Told;
 use net::cert::{fingerprint_of, sha256, signed_by, Fingerprint, Identity};
 use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
@@ -171,28 +171,29 @@ pub struct Known {
 }
 
 impl Known {
-    /// `None`: these entries aren't a pilot of that book.
+    /// `None`: that isn't this pilot's story.
     pub fn check(
-        keepers: &Keepers,
         id: &Id,
-        entries: &[Entry],
+        shown: String,
+        told: &[u8],
         keys: Vec<BoxKey>,
         now: u64,
     ) -> Option<Known> {
-        let book = &keepers.book;
-        let mut b = Book::new(*book);
-        b.keepers = keepers.clone();
-        if b.chain(entries) != entries.len() {
+        let mut r = R(told);
+        let t = Told::read(&mut r).filter(|_| r.0.is_empty())?;
+        // (How long a request in it waited already is the directory's word.)
+        let (s, took) = t.story(now).ok()?;
+        if s.id() != *id || took.why.is_some() {
             return None;
         }
-        let p = b.pilot(id, now)?;
+        let f = s.view(now);
         let keys = (keys.into_iter())
-            .filter(|k| p.state.devices.contains(&k.device) && k.is_real(book, id))
+            .filter(|k| f.devices.contains(&k.device) && k.is_real(&s.mark, id))
             .collect();
         Some(Known {
             id: *id,
-            name: p.name,
-            devices: p.state.devices,
+            name: if shown.is_empty() { f.name } else { shown },
+            devices: f.devices,
             keys,
         })
     }
@@ -373,7 +374,10 @@ pub enum Down {
         /// As it was asked for.
         name: String,
         id: Id,
-        entries: Vec<Entry>,
+        /// How he is called there.
+        shown: String,
+        /// His story ([`Told`]).
+        told: Vec<u8>,
         keys: Vec<BoxKey>,
     },
     NoPilot(String),
@@ -402,8 +406,6 @@ pub enum Down {
     Places(Vec<(Id, Option<String>)>),
     /// Sessions up to this number are kept.
     GotSessions(u64),
-    /// Who keeps the book, or its backups, changed: the game asks.
-    Keepers,
 }
 
 impl std::fmt::Debug for Up {
@@ -537,10 +539,12 @@ impl Down {
             Down::Pilot {
                 name,
                 id,
-                entries,
+                shown,
+                told,
                 keys,
             } => (W::new(2).text(name).raw(id))
-                .list(entries, |w, e| e.write(w))
+                .text(shown)
+                .bytes(told)
                 .list(keys, |w, k| k.write(w)),
             Down::NoPilot(n) => W::new(3).text(n),
             Down::Letter { id, sealed } => W::new(4).raw(id).bytes(sealed),
@@ -569,7 +573,6 @@ impl Down {
                 (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
             }),
             Down::GotSessions(n) => W::new(11).u64(*n),
-            Down::Keepers => W::new(12),
         }
         .0
     }
@@ -581,7 +584,8 @@ impl Down {
             2 => Down::Pilot {
                 name: r.text(64)?,
                 id: r.take()?,
-                entries: r.list(Entry::read)?,
+                shown: net::directory::plain(&r.text(64)?, 64),
+                told: r.bytes(usize::from(u16::MAX))?,
                 keys: r.list(BoxKey::read)?,
             },
             3 => Down::NoPilot(r.text(64)?),
@@ -617,7 +621,6 @@ impl Down {
                 Some((i, on.then_some(p)))
             })?),
             11 => Down::GotSessions(r.u64()?),
-            12 => Down::Keepers,
             _ => return None,
         };
         r.0.is_empty().then_some(d)
@@ -735,7 +738,8 @@ mod tests {
             Down::Pilot {
                 name: "Dave".into(),
                 id: [1; 32],
-                entries: vec![],
+                shown: "Dave".into(),
+                told: vec![1, 2],
                 keys: vec![k],
             },
             Down::NoPilot("x".into()),
@@ -760,7 +764,6 @@ mod tests {
             Down::Say(vec!["one".into()]),
             Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
             Down::GotSessions(4),
-            Down::Keepers,
         ];
         for d in downs {
             assert_eq!(Down::decode(&d.encode()), Some(d));

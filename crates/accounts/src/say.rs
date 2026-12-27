@@ -1,30 +1,34 @@
-//! What games and zones say to a database of pilots, and what it answers.
-//! Over a connection of its own to the directory's port.
+//! What games, zones and directories say to a directory about pilots, on a
+//! connection of its own. The first byte tells these messages from those of
+//! the list of zones ([`net::directory`]).
 
-use crate::book::{Entry, Hash, Signed};
-use net::msg::{R, W};
+use crate::people::Sealed;
+use crate::story::Step;
+use net::msg::{cut, R, W};
 use net::player::{signed_words, Id, Key, Proof};
 
-/// Unlike the first byte of any other message there.
+/// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
-/// Raised when these messages change so that old ones can't be read.
-pub const SPEAKS: u16 = 4;
-/// Longest label of a computer.
+/// Raised with every change: only the same build understands it.
+pub const SPEAKS: u16 = 5;
+/// Bytes of a story, or of anything longer, in one message.
+pub const PAGE: usize = 48 * 1024;
+const MAX_NAME: usize = 64;
+const MAX_PART: usize = 1024;
 pub const MAX_LABEL: usize = 24;
 pub const MAX_EMAIL: usize = 120;
-const MAX_NAME: usize = 64;
-const MAX_WHY: usize = 300;
-/// Longest name of a file a spare fetches.
-const MAX_FILE: usize = 80;
-/// Longest part of the password's messages, or of what is locked.
-const MAX_PART: usize = 1024;
-/// Entries of one message weigh this much at most.
-pub const PAGE: usize = 40_000;
+pub const MAX_WHY: usize = 300;
+/// Steps signed at one time.
+const MOST_AT_ONCE: usize = 4;
+/// Groups of directories one of them knows.
+pub const MOST_MARKS: usize = 64;
+/// Other directories one of them tells of.
+pub const MOST_KNOWN: usize = 8;
 
-/// What the database keeps to know a password by, and the master key it
-/// opens.
+/// What a password is proven with, and the master key it opens.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Secret {
+    /// As the directory keeps it ([`crate::login::keep`]).
     pub upload: Vec<u8>,
     pub locked: Vec<u8>,
     /// A pilot code is in the password: anybody may have this.
@@ -38,58 +42,88 @@ impl std::fmt::Debug for Secret {
 }
 
 /// A pilot's email address, scrambled on his own computer
-/// ([`crate::lock::mark`]): the database never sees it before it has to send
-/// a code there.
+/// ([`crate::lock::mark`]): the directory never sees it before it has to
+/// send a code there.
 pub type Mark = [u8; 32];
+
+/// One directory about itself, to another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub key: Id,
+    /// To this connection only.
+    pub proof: Proof,
+    /// Of this start: who meets himself knows it.
+    pub run: u64,
+    /// Where it is reached. Empty: where it connects from, with that port.
+    pub address: String,
+    pub port: u16,
+    pub name: String,
+    /// Its clock.
+    pub time: u64,
+    /// The group its new pilots are of.
+    pub mark: Id,
+    /// What passwords of each group are proven with, in the hand of whoever
+    /// began it if he is there (else 64 zeros).
+    pub lodges: Vec<(Id, Vec<u8>, Proof)>,
+    /// Other directories it reached lately.
+    pub known: Vec<String>,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Say {
-    /// Whose book is here?
+    /// Who are you?
     Which,
-    /// The book from this entry on.
-    Entries(u32),
-    /// All entries of one pilot, but for so many we have.
-    Own(Id, u32),
+    /// This pilot's story, from that byte on.
+    Story(Id, u32),
     /// Is this name free?
     Free(String),
-    /// Which pilot has this name?
+    /// Which pilots have this name? ("Dave~2" too.)
     Who(String),
-    /// First step of setting a password.
+    /// First step of setting a password. `name`: his first one.
     Set {
+        mark: Id,
         name: String,
         request: Vec<u8>,
     },
+    /// A new pilot: his first steps.
     Register {
-        signed: Signed,
-        secret: Secret,
+        mark: Id,
+        steps: Vec<Step>,
+        sealed: Sealed,
         work: u64,
-        mark: Option<Mark>,
         label: String,
     },
     /// First step of proving a password.
     Login {
-        name: String,
+        id: Id,
         request: Vec<u8>,
     },
     LoginEnd(Vec<u8>),
-    /// Anything else in the pilot's hand. `mark`: for `Recovery`.
+    /// Anything else in the pilot's hand, in this order. No steps: only the
+    /// sealed things, or the work.
     Do {
-        signed: Signed,
-        secret: Option<Secret>,
-        mark: Option<Mark>,
+        id: Id,
+        steps: Vec<Step>,
+        sealed: Option<Sealed>,
+        work: u64,
         label: String,
+    },
+    /// Send codes for this pilot to this address, if it is his.
+    Email {
+        device: Id,
+        proof: Proof,
+        /// None: forget it.
+        mark: Option<Mark>,
     },
     /// Send a code to this address, if it is this pilot's.
     Mail {
-        name: String,
+        id: Id,
         email: String,
     },
-    /// The code that came, and the request it is for.
+    /// The code that came, and the request it is for: sign it.
     Code {
         code: String,
-        signed: Signed,
-        secret: Secret,
-        label: String,
+        step: Step,
     },
     /// I am this computer: tell me of my pilot's computers.
     Computers {
@@ -98,48 +132,10 @@ pub enum Say {
     },
     /// On a standing line ([`crate::talk::Up`]).
     Line(Vec<u8>),
-    /// [`Say::Which`], asked by another database.
-    Look,
-    /// The keeper to a backup that has more than he: "go on with it". (His
-    /// folder is an old one.)
-    GoOn {
-        key: Id,
-        proof: Proof,
-    },
-    /// To somebody who thinks he keeps the book: who does. It proves itself.
-    Follow(Vec<Entry>),
-    /// "May I be a spare?" With where I am, and my proof.
-    Offer {
-        key: Id,
-        proof: Proof,
-        /// Empty: where it connects from, with that port.
-        address: String,
-        port: u16,
-        /// Where it found the keeper.
-        you: String,
-        name: String,
-    },
-    /// A spare: which files changed since then? (`run`, `since`: as we told
-    /// last.)
-    Changed {
-        key: Id,
-        proof: Proof,
-        run: u64,
-        since: u64,
-    },
-    /// This file, from there on.
-    File {
-        name: String,
-        from: u32,
-    },
-    /// A keeper from before: what was written while two kept the book.
-    Again {
-        key: Id,
-        proof: Proof,
-        signed: Signed,
-        /// The pilot's own file here.
-        private: Vec<u8>,
-    },
+    /// Two of them keep each other up to date ([`crate::swap`]).
+    Swap(Vec<u8>),
+    /// A directory calls another.
+    Join(Box<Card>),
 }
 
 /// A computer of a pilot, for himself.
@@ -151,69 +147,52 @@ pub struct Computer {
     pub seen: u64,
 }
 
+/// A pilot, as asked for by a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub id: Id,
+    pub mark: Id,
+    /// His first name.
+    pub root: String,
+    /// How he is called there now.
+    pub name: String,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Tell {
-    /// This one, with the proof that its keeper is at this connection.
-    /// `mail`: it can send recovery codes.
-    Book {
-        id: Id,
-        /// Whoever proves it: the keeper, or (`spare`) one who only waits.
+    /// `mail`: it can send recovery codes. `mark`: the group of new pilots;
+    /// `marks`: all it knows.
+    Here {
         key: Id,
         proof: Proof,
+        mark: Id,
+        marks: Vec<Id>,
         mail: bool,
-        spare: bool,
-        /// Who keeps the book: [`crate::book::Keepers`].
-        keepers: Vec<Entry>,
-        /// How long the book is there, and the hash of its last entry.
-        count: u32,
-        head: Hash,
+        pilots: u32,
     },
-    /// This directory's zones use the book of another.
+    /// This directory's zones use the pilots of another.
     Elsewhere(String),
-    /// `more`: ask again at once.
-    Entries {
-        all: Vec<Entry>,
-        more: bool,
+    /// A piece of a [`crate::people::Parcel`]. Empty: no such pilot.
+    Story {
+        data: Vec<u8>,
+        last: bool,
     },
-    /// `more`: ask again.
-    Own {
-        all: Vec<Entry>,
-        more: bool,
-    },
-    Is(Id),
+    Are(Vec<Named>),
     Free,
     Set(Vec<u8>),
     Login(Vec<u8>),
     /// The password is right.
-    In {
-        pilot: Id,
-        locked: Vec<u8>,
-        last: Hash,
-    },
-    Done(Entry),
+    In(Sealed),
+    Done,
     Sent,
+    /// The directory's signature under the request.
+    Vouched(Proof),
     Computers(Vec<Computer>),
     /// On a standing line ([`crate::talk::Down`]).
     Line(Vec<u8>),
-    /// `names`: files to fetch. `yours`: the keeper hands the book over.
-    /// `zones`: those that report to it.
-    Changed {
-        run: u64,
-        since: u64,
-        names: Vec<String>,
-        more: bool,
-        yours: bool,
-        zones: Vec<Id>,
-    },
-    File {
-        data: Vec<u8>,
-        last: bool,
-        /// Nothing left out: for an accepted backup.
-        full: bool,
-    },
+    Swap(Vec<u8>),
+    Joined(Box<Card>),
     No(String),
-    /// Not now, not later: it doesn't fit.
-    Never(String),
 }
 
 /// (Nothing of what is inside is ever printed.)
@@ -233,30 +212,16 @@ impl std::fmt::Debug for Tell {
 }
 
 fn here(connection: &[u8; 32]) -> Vec<u8> {
-    let head = b"subspace-eternal: I keep this book, at this connection\0";
+    let head = b"subspace-eternal: I am this directory, at this connection\0";
     [&head[..], connection].concat()
 }
 
-/// The database's proof for [`Tell::Book`].
-pub fn prove_book(key: &Key, connection: &[u8; 32]) -> Proof {
+/// A directory's proof, whoever called.
+pub fn prove_directory(key: &Key, connection: &[u8; 32]) -> Proof {
     key.sign_words(&here(connection))
 }
 
-/// The proof of a spare, or of one who wants to be: to this connection only.
-pub fn prove_spare(key: &Key, connection: &[u8; 32]) -> Proof {
-    key.sign_words(&spare_words(connection))
-}
-
-pub fn proven_spare(key: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
-    signed_words(key, &spare_words(connection), proof)
-}
-
-fn spare_words(connection: &[u8; 32]) -> Vec<u8> {
-    let head = b"subspace-eternal: I am a spare of this book\0";
-    [&head[..], connection].concat()
-}
-
-pub fn proven_book(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
+pub fn proven_directory(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     signed_words(id, &here(connection), proof)
 }
 
@@ -274,7 +239,13 @@ pub fn proven_computer(id: &Id, connection: &[u8; 32], proof: &Proof) -> bool {
     signed_words(id, &mine(connection), proof)
 }
 
-/// Is this for a database? (Any version of these messages.)
+/// What who began a group signs about its passwords.
+pub fn lodge_words(mark: &Id, lodge: &[u8]) -> Vec<u8> {
+    let head = b"subspace-eternal: passwords of my group are proven with this\0";
+    [&head[..], mark, lodge].concat()
+}
+
+/// Is this about pilots? (Any version of these messages.)
 pub fn is_ours(m: &[u8]) -> bool {
     m.first() == Some(&OURS)
 }
@@ -284,18 +255,6 @@ pub fn speaks(m: &[u8]) -> Option<u16> {
     let mut r = R(m);
     r.u8().filter(|b| *b == OURS)?;
     r.u16()
-}
-
-fn secret(w: W, s: &Secret) -> W {
-    (w.bytes(&s.upload).bytes(&s.locked)).u8(u8::from(s.coded))
-}
-
-fn read_secret(r: &mut R) -> Option<Secret> {
-    Some(Secret {
-        upload: r.bytes(MAX_PART)?,
-        locked: r.bytes(MAX_PART)?,
-        coded: r.flag()?,
-    })
 }
 
 fn read_mark(r: &mut R) -> Option<Option<Mark>> {
@@ -316,78 +275,91 @@ fn start(m: &[u8]) -> Option<(u8, R<'_>)> {
     Some((r.u8()?, r))
 }
 
+fn read_steps(r: &mut R) -> Option<Vec<Step>> {
+    r.list(Step::read).filter(|s| s.len() <= MOST_AT_ONCE)
+}
+
+/// (It is shown to people, and called.)
+fn address(r: &mut R) -> Option<String> {
+    let t = r.text(net::directory::MAX_ADDRESS)?;
+    t.bytes().all(|b| (b'!'..=b'~').contains(&b)).then_some(t)
+}
+
+impl Card {
+    fn write(&self, w: W) -> W {
+        let w = (w.raw(&self.key).raw(&self.proof)).u64(self.run);
+        let w = w.text(&self.address).u16(self.port).text(&self.name);
+        let w = w.u64(self.time).raw(&self.mark);
+        let w = w.list(&self.lodges, |w, (m, l, p)| w.raw(m).bytes(l).raw(p));
+        w.list(&self.known, |w, a| w.text(a))
+    }
+
+    fn read(r: &mut R) -> Option<Card> {
+        Some(Card {
+            key: r.take()?,
+            proof: r.take()?,
+            run: r.u64()?,
+            address: address(r)?,
+            port: r.u16()?,
+            name: net::directory::plain(&r.text(200)?, net::directory::MAX_NAME),
+            time: r.u64()?,
+            mark: r.take()?,
+            lodges: (r.list(|r| Some((r.take()?, r.bytes(MAX_PART)?, r.take()?))))
+                .filter(|l| l.len() <= MOST_MARKS)?,
+            known: r.list(address).filter(|k| k.len() <= MOST_KNOWN)?,
+        })
+    }
+}
+
 impl Say {
     pub fn encode(&self) -> Vec<u8> {
+        let steps = |w: W, s: &[Step]| w.list(s, |w, s| s.write(w));
         match self {
             Say::Which => head(1),
-            Say::Entries(n) => head(2).u32(*n),
-            Say::Own(id, n) => head(3).raw(id).u32(*n),
-            Say::Free(n) => head(4).text(n),
-            Say::Set { name, request } => head(5).text(name).bytes(request),
+            Say::Story(id, n) => head(2).raw(id).u32(*n),
+            Say::Free(n) => head(3).text(n),
+            Say::Who(n) => head(4).text(n),
+            Say::Set {
+                mark,
+                name,
+                request,
+            } => head(5).raw(mark).text(name).bytes(request),
             Say::Register {
-                signed,
-                secret: s,
+                mark,
+                steps: s,
+                sealed,
                 work,
-                mark: m,
                 label,
-            } => secret(signed.write(head(6)), s)
-                .u64(*work)
-                .u8(u8::from(m.is_some()))
-                .raw(&m.unwrap_or_default())
-                .text(label),
-            Say::Login { name, request } => head(7).text(name).bytes(request),
+            } => (sealed.write(steps(head(6).raw(mark), s)).u64(*work)).text(label),
+            Say::Login { id, request } => head(7).raw(id).bytes(request),
             Say::LoginEnd(b) => head(8).bytes(b),
             Say::Do {
-                signed,
-                secret: s,
-                mark: m,
+                id,
+                steps: s,
+                sealed,
+                work,
                 label,
             } => {
-                let w = signed.write(head(9)).u8(u8::from(s.is_some()));
-                let w = match s {
-                    Some(s) => secret(w, s),
+                let w = steps(head(9).raw(id), s).u8(u8::from(sealed.is_some()));
+                let w = match sealed {
+                    Some(s) => s.write(w),
                     None => w,
                 };
-                w.u8(u8::from(m.is_some()))
-                    .raw(&m.unwrap_or_default())
-                    .text(label)
+                w.u64(*work).text(label)
             }
-            Say::Mail { name, email } => head(10).text(name).text(email),
-            Say::Code {
-                code,
-                signed,
-                secret: s,
-                label,
-            } => secret(signed.write(head(11).text(code)), s).text(label),
-            Say::Computers { device, proof } => head(12).raw(device).raw(proof),
-            Say::Who(n) => head(13).text(n),
+            Say::Email {
+                device,
+                proof,
+                mark,
+            } => (head(10).raw(device).raw(proof))
+                .u8(u8::from(mark.is_some()))
+                .raw(&mark.unwrap_or_default()),
+            Say::Mail { id, email } => head(11).raw(id).text(email),
+            Say::Code { code, step } => step.write(head(12).text(code)),
+            Say::Computers { device, proof } => head(13).raw(device).raw(proof),
             Say::Line(b) => head(14).raw(b),
-            Say::Look => head(19),
-            Say::GoOn { key, proof } => head(20).raw(key).raw(proof),
-            Say::Follow(k) => head(21).list(k, |w, e| e.write(w)),
-            Say::Offer {
-                key,
-                proof,
-                address,
-                port,
-                you,
-                name,
-            } => (head(15).raw(key).raw(proof).text(address).u16(*port))
-                .text(you)
-                .text(name),
-            Say::Changed {
-                key,
-                proof,
-                run,
-                since,
-            } => head(16).raw(key).raw(proof).u64(*run).u64(*since),
-            Say::File { name, from } => head(17).text(name).u32(*from),
-            Say::Again {
-                key,
-                proof,
-                signed,
-                private,
-            } => (signed.write(head(18).raw(key).raw(proof))).bytes(private),
+            Say::Swap(b) => head(15).raw(b),
+            Say::Join(c) => c.write(head(16)),
         }
         .0
     }
@@ -395,82 +367,59 @@ impl Say {
     pub fn decode(m: &[u8]) -> Option<Say> {
         let (kind, mut r) = start(m)?;
         let r = &mut r;
+        let rest = |r: &mut R| std::mem::take(&mut r.0).to_vec();
         let s = match kind {
             1 => Say::Which,
-            2 => Say::Entries(r.u32()?),
-            3 => Say::Own(r.take()?, r.u32()?),
-            4 => Say::Free(r.text(MAX_NAME)?),
+            2 => Say::Story(r.take()?, r.u32()?),
+            3 => Say::Free(r.text(MAX_NAME)?),
+            4 => Say::Who(r.text(MAX_NAME)?),
             5 => Say::Set {
+                mark: r.take()?,
                 name: r.text(MAX_NAME)?,
                 request: r.bytes(MAX_PART)?,
             },
             6 => Say::Register {
-                signed: Signed::read(r)?,
-                secret: read_secret(r)?,
+                mark: r.take()?,
+                steps: read_steps(r)?,
+                sealed: Sealed::read(r)?,
                 work: r.u64()?,
-                mark: read_mark(r)?,
                 label: r.text(MAX_LABEL)?,
             },
             7 => Say::Login {
-                name: r.text(MAX_NAME)?,
+                id: r.take()?,
                 request: r.bytes(MAX_PART)?,
             },
             8 => Say::LoginEnd(r.bytes(MAX_PART)?),
             9 => Say::Do {
-                signed: Signed::read(r)?,
-                secret: match r.flag()? {
-                    true => Some(read_secret(r)?),
+                id: r.take()?,
+                steps: read_steps(r)?,
+                sealed: match r.flag()? {
+                    true => Some(Sealed::read(r)?),
                     false => None,
                 },
-                mark: read_mark(r)?,
+                work: r.u64()?,
                 label: r.text(MAX_LABEL)?,
             },
-            10 => Say::Mail {
-                name: r.text(MAX_NAME)?,
+            10 => Say::Email {
+                device: r.take()?,
+                proof: r.take()?,
+                mark: read_mark(r)?,
+            },
+            11 => Say::Mail {
+                id: r.take()?,
                 email: r.text(MAX_EMAIL)?,
             },
-            11 => Say::Code {
-                code: r.text(16)?,
-                signed: Signed::read(r)?,
-                secret: read_secret(r)?,
-                label: r.text(MAX_LABEL)?,
+            12 => Say::Code {
+                code: r.text(64)?,
+                step: Step::read(r)?,
             },
-            12 => Say::Computers {
+            13 => Say::Computers {
                 device: r.take()?,
                 proof: r.take()?,
             },
-            13 => Say::Who(r.text(MAX_NAME)?),
-            14 => Say::Line(std::mem::take(&mut r.0).to_vec()),
-            19 => Say::Look,
-            20 => Say::GoOn {
-                key: r.take()?,
-                proof: r.take()?,
-            },
-            21 => Say::Follow(r.list(Entry::read)?),
-            15 => Say::Offer {
-                key: r.take()?,
-                proof: r.take()?,
-                address: r.text(net::directory::MAX_ADDRESS)?,
-                port: r.u16()?,
-                you: r.text(net::directory::MAX_ADDRESS)?,
-                name: net::directory::plain(&r.text(MAX_NAME)?, MAX_NAME),
-            },
-            16 => Say::Changed {
-                key: r.take()?,
-                proof: r.take()?,
-                run: r.u64()?,
-                since: r.u64()?,
-            },
-            17 => Say::File {
-                name: r.text(MAX_FILE)?,
-                from: r.u32()?,
-            },
-            18 => Say::Again {
-                key: r.take()?,
-                proof: r.take()?,
-                signed: Signed::read(r)?,
-                private: r.bytes(PAGE)?,
-            },
+            14 => Say::Line(rest(r)),
+            15 => Say::Swap(rest(r)),
+            16 => Say::Join(Box::new(Card::read(r)?)),
             _ => return None,
         };
         r.0.is_empty().then_some(s)
@@ -480,58 +429,36 @@ impl Say {
 impl Tell {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Tell::Book {
-                id,
+            Tell::Here {
                 key,
                 proof,
+                mark,
+                marks,
                 mail,
-                spare,
-                keepers,
-                count,
-                head: h,
-            } => (head(1).raw(id).raw(key).raw(proof))
+                pilots,
+            } => (head(1).raw(key).raw(proof).raw(mark))
+                .list(marks, |w, m| w.raw(m))
                 .u8(u8::from(*mail))
-                .u8(u8::from(*spare))
-                .list(keepers, |w, e| e.write(w))
-                .u32(*count)
-                .raw(h),
-            Tell::Elsewhere(address) => head(2).text(address),
-            Tell::Entries { all, more } => {
-                (head(3).list(all, |w, e| e.write(w))).u8(u8::from(*more))
-            }
-            Tell::Own { all, more } => (head(4).list(all, |w, e| e.write(w))).u8(u8::from(*more)),
+                .u32(*pilots),
+            Tell::Elsewhere(a) => head(2).text(a),
+            Tell::Story { data, last } => head(3).bytes(data).u8(u8::from(*last)),
+            Tell::Are(all) => head(4).list(all, |w, n| {
+                w.raw(&n.id).raw(&n.mark).text(&n.root).text(&n.name)
+            }),
             Tell::Free => head(5),
             Tell::Set(b) => head(6).bytes(b),
             Tell::Login(b) => head(7).bytes(b),
-            Tell::In {
-                pilot,
-                locked,
-                last,
-            } => head(8).raw(pilot).bytes(locked).raw(last),
-            Tell::Done(e) => e.write(head(9)),
+            Tell::In(s) => s.write(head(8)),
+            Tell::Done => head(9),
             Tell::Sent => head(10),
+            Tell::Vouched(p) => head(11).raw(p),
             Tell::Computers(all) => {
-                head(11).list(all, |w, c| w.raw(&c.key).text(&c.label).u64(c.seen))
+                head(12).list(all, |w, c| w.raw(&c.key).text(&c.label).u64(c.seen))
             }
-            Tell::Is(id) => head(13).raw(id),
-            Tell::Line(b) => head(14).raw(b),
-            Tell::Changed {
-                run,
-                since,
-                names,
-                more,
-                yours,
-                zones,
-            } => (head(15).u64(*run).u64(*since))
-                .list(names, |w, n| w.text(n))
-                .u8(u8::from(*more))
-                .u8(u8::from(*yours))
-                .list(zones, |w, z| w.raw(z)),
-            Tell::File { data, last, full } => {
-                (head(16).bytes(data).u8(u8::from(*last))).u8(u8::from(*full))
-            }
-            Tell::No(why) => head(12).text(net::msg::cut(why, MAX_WHY)),
-            Tell::Never(why) => head(17).text(net::msg::cut(why, MAX_WHY)),
+            Tell::Line(b) => head(13).raw(b),
+            Tell::Swap(b) => head(14).raw(b),
+            Tell::Joined(c) => c.write(head(15)),
+            Tell::No(why) => head(16).text(cut(why, MAX_WHY)),
         }
         .0
     }
@@ -539,60 +466,48 @@ impl Tell {
     pub fn decode(m: &[u8]) -> Option<Tell> {
         let (kind, mut r) = start(m)?;
         let r = &mut r;
+        let rest = |r: &mut R| std::mem::take(&mut r.0).to_vec();
+        let plain = net::directory::plain;
         let t = match kind {
-            1 => Tell::Book {
-                id: r.take()?,
+            1 => Tell::Here {
                 key: r.take()?,
                 proof: r.take()?,
+                mark: r.take()?,
+                marks: r.list(|r| r.take())?,
                 mail: r.flag()?,
-                spare: r.flag()?,
-                keepers: r.list(Entry::read)?,
-                count: r.u32()?,
-                head: r.take()?,
+                pilots: r.u32()?,
             },
             2 => Tell::Elsewhere(r.text(net::directory::MAX_ADDRESS)?),
-            3 => Tell::Entries {
-                all: r.list(Entry::read)?,
-                more: r.flag()?,
+            3 => Tell::Story {
+                data: r.bytes(PAGE)?,
+                last: r.flag()?,
             },
-            4 => Tell::Own {
-                all: r.list(Entry::read)?,
-                more: r.flag()?,
-            },
+            4 => Tell::Are(r.list(|r| {
+                Some(Named {
+                    id: r.take()?,
+                    mark: r.take()?,
+                    root: r.text(MAX_NAME)?,
+                    name: plain(&r.text(MAX_NAME)?, MAX_NAME),
+                })
+            })?),
             5 => Tell::Free,
             6 => Tell::Set(r.bytes(MAX_PART)?),
             7 => Tell::Login(r.bytes(MAX_PART)?),
-            8 => Tell::In {
-                pilot: r.take()?,
-                locked: r.bytes(MAX_PART)?,
-                last: r.take()?,
-            },
-            9 => Tell::Done(Entry::read(r)?),
+            8 => Tell::In(Sealed::read(r)?),
+            9 => Tell::Done,
             10 => Tell::Sent,
-            11 => Tell::Computers(r.list(|r| {
+            11 => Tell::Vouched(r.take()?),
+            12 => Tell::Computers(r.list(|r| {
                 Some(Computer {
                     key: r.take()?,
-                    label: net::directory::plain(&r.text(MAX_LABEL)?, MAX_LABEL),
+                    label: plain(&r.text(MAX_LABEL)?, MAX_LABEL),
                     seen: r.u64()?,
                 })
             })?),
-            12 => Tell::No(net::directory::plain(&r.text(MAX_WHY)?, MAX_WHY)),
-            13 => Tell::Is(r.take()?),
-            14 => Tell::Line(std::mem::take(&mut r.0).to_vec()),
-            15 => Tell::Changed {
-                run: r.u64()?,
-                since: r.u64()?,
-                names: r.list(|r| r.text(MAX_FILE))?,
-                more: r.flag()?,
-                yours: r.flag()?,
-                zones: r.list(|r| r.take())?,
-            },
-            17 => Tell::Never(net::directory::plain(&r.text(MAX_WHY)?, MAX_WHY)),
-            16 => Tell::File {
-                data: r.bytes(PAGE)?,
-                last: r.flag()?,
-                full: r.flag()?,
-            },
+            13 => Tell::Line(rest(r)),
+            14 => Tell::Swap(rest(r)),
+            15 => Tell::Joined(Box::new(Card::read(r)?)),
+            16 => Tell::No(plain(&r.text(MAX_WHY)?, MAX_WHY)),
             _ => return None,
         };
         r.0.is_empty().then_some(t)

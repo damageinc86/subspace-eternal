@@ -3,6 +3,7 @@
 
 use net::player::{random, Id, Key};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use zeroize::{Zeroize, Zeroizing};
 
 /// A key's 32 bytes; wiped when done with.
@@ -239,9 +240,16 @@ pub fn key_of_words(typed: &str) -> Result<Key, String> {
     Ok(Key::from_seed(&seed))
 }
 
-/// Bits that must be 0: a second or two of a computer's time for every new
-/// pilot, so that nobody takes names by the thousand.
-pub const EFFORT: u32 = 20;
+/// Bits that must be 0: about 20 seconds of a computer's time for every new
+/// pilot, so that nobody takes names by the thousand. All see it, whoever
+/// made him.
+static EFFORT: AtomicU32 = AtomicU32::new(if cfg!(test) { 12 } else { 24 });
+
+/// For tests of other parts, which make many.
+#[doc(hidden)]
+pub fn light_work() {
+    EFFORT.store(8, Relaxed);
+}
 
 fn effort(what: &[u8; 32], n: u64) -> u32 {
     let h = net::cert::sha256(&[&what[..], &n.to_le_bytes()].concat());
@@ -250,11 +258,12 @@ fn effort(what: &[u8; 32], n: u64) -> u32 {
 
 /// The number that shows the work was done for `what`.
 pub fn work(what: &[u8; 32]) -> u64 {
-    (0..).find(|n| effort(what, *n) >= EFFORT).unwrap_or(0)
+    let bits = EFFORT.load(Relaxed);
+    (0..).find(|n| effort(what, *n) >= bits).unwrap_or(0)
 }
 
 pub fn worked(what: &[u8; 32], n: u64) -> bool {
-    effort(what, n) >= EFFORT
+    effort(what, n) >= EFFORT.load(Relaxed)
 }
 
 #[cfg(test)]

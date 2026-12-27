@@ -2,7 +2,7 @@
 //! letters that wait, channels, time played. No sockets here
 //! ([`crate::desk`] has them).
 
-use crate::book::{Book, Entry};
+use crate::people::People;
 use crate::say::{proven_computer, PAGE};
 use crate::talk::{channel_name, BoxKey, Down, Fate, LetterId, Session, Up};
 use net::cert::{fingerprint_of, signed_by, Fingerprint};
@@ -40,12 +40,22 @@ const IN_ZONE: usize = 1000;
 /// A line, by the number its visitor has.
 pub type LineId = u64;
 
-/// What the board needs of the book.
+/// What the board needs to know of pilots.
 pub struct Books<'a> {
-    pub id: Id,
-    pub book: &'a Book,
-    /// All entries of one pilot.
-    pub own: &'a dyn Fn(&Id) -> Vec<Entry>,
+    pub people: &'a People,
+}
+
+impl Books<'_> {
+    /// A name for people, and his computers.
+    fn pilot(&self, id: &Id, now: u64) -> Option<(String, Vec<Id>)> {
+        let f = self.people.view(id, now)?;
+        Some((self.people.shown(id)?, f.devices))
+    }
+
+    /// Since when he is known here.
+    fn since(&self, id: &Id) -> Option<u64> {
+        self.people.story(id)?.seen().first().copied()
+    }
 }
 
 struct Waiting {
@@ -601,14 +611,15 @@ impl Board {
     ) -> Result<(), String> {
         match (self.lines.get(&l), up) {
             (None, Up::Me { key, proof, been }) => {
-                let id = b.book.owner_of(&key.device).unwrap_or_default();
-                let p = b.book.pilot(&id, now);
-                let p = p.filter(|p| p.state.devices.contains(&key.device));
-                let good =
-                    proven_computer(&key.device, connection, &proof) && key.is_real(&b.id, &id);
-                let p = p.filter(|_| good);
-                let p = p.ok_or("This computer isn't on that pilot's list.")?;
-                self.enter(l, id, p.name, &p.state.devices, key, been, now)
+                let not = "This computer isn't on that pilot's list.";
+                let his = b.people.whose(&key.device, now).filter(|w| w.1);
+                let id = his.ok_or(not)?.0;
+                let mark = b.people.story(&id).ok_or(not)?.mark;
+                if !proven_computer(&key.device, connection, &proof) || !key.is_real(&mark, &id) {
+                    return Err(not.into());
+                }
+                let (name, devices) = b.pilot(&id, now).ok_or(not)?;
+                self.enter(l, id, name, &devices, key, been, now)
             }
             (None, Up::Zone { cert, sig, name }) => {
                 if !signed_by(&cert, &zone_words(connection), &sig) {
@@ -751,7 +762,7 @@ impl Board {
                             return Err(FIRST.into());
                         }
                         // (Nobody played before he had his pilot.)
-                        let since = (b.own)(&s.pilot).first().map(|e| e.time);
+                        let since = b.since(&s.pilot);
                         if let Some(since) = since {
                             if self.session(&print, &s, since, now) {
                                 whose.insert(s.pilot);
@@ -840,7 +851,7 @@ impl Board {
                 let id = if name.is_empty() {
                     Some(id)
                 } else {
-                    b.book.named(name.trim())
+                    b.people.named(name.trim())
                 };
                 let d = id.and_then(|id| self.pilot(&name, &id, b, now));
                 self.out.push((l, d.unwrap_or(Down::NoPilot(name))));
@@ -1007,7 +1018,7 @@ impl Board {
                 }
                 self.look_away(l);
                 let mut places = Vec::new();
-                for i in all.into_iter().filter(|i| b.book.has(i)) {
+                for i in all.into_iter().filter(|i| b.people.story(i).is_some()) {
                     self.watchers.entry(i).or_default().insert(l);
                     let p = self.place(&i);
                     // (Others who watch him are told with the next tick.)
@@ -1025,15 +1036,15 @@ impl Board {
     }
 
     fn pilot(&mut self, asked: &str, id: &Id, b: &Books, now: u64) -> Option<Down> {
-        let p = b.book.pilot(id, now)?;
-        let entries = (b.own)(id);
-        let size: usize = entries.iter().map(|e| e.write(W(Vec::new())).0.len()).sum();
+        let (_, devices) = b.pilot(id, now)?;
+        let told = b.people.story(id)?.told().write(W(Vec::new())).0;
         let mut keys = self.person(id).ok()?.keys.clone();
-        keys.retain(|k| p.state.devices.contains(&k.device));
-        (size <= PAGE).then(|| Down::Pilot {
+        keys.retain(|k| devices.contains(&k.device));
+        (told.len() <= PAGE).then(|| Down::Pilot {
             name: asked.to_owned(),
             id: *id,
-            entries,
+            shown: b.people.shown(id).unwrap_or_default(),
+            told,
             keys,
         })
     }
@@ -1047,8 +1058,8 @@ impl Board {
         b: &Books,
         now: u64,
     ) -> Result<Fate, String> {
-        let him = b.book.pilot(&to, now).ok_or("There is no such pilot.")?;
-        let mine = b.book.pilot(&me, now).ok_or(FIRST)?;
+        let (his_name, his_all) = b.pilot(&to, now).ok_or("There is no such pilot.")?;
+        let (_, my_all) = b.pilot(&me, now).ok_or(FIRST)?;
         let has = |all: &[BoxKey], devices: &[Id]| -> Vec<Id> {
             let all = all.iter().map(|k| k.device);
             all.filter(|d| devices.contains(d)).collect()
@@ -1056,14 +1067,14 @@ impl Board {
         if self.person(&me)?.arrived.contains(&id) {
             return Ok(Fate::Arrived);
         }
-        let his = has(&self.person(&to)?.keys, &him.state.devices);
+        let his = has(&self.person(&to)?.keys, &his_all);
         if his.is_empty() {
             return Ok(Fate::Later(format!(
                 "{} hasn't been online with a version that has chats. It waits here until he was.",
-                him.name
+                his_name
             )));
         }
-        let own = has(&self.person(&me)?.keys, &mine.state.devices);
+        let own = has(&self.person(&me)?.keys, &my_all);
         let mut need: Vec<(Id, Id)> = his.iter().map(|d| (to, *d)).collect();
         need.extend(own.iter().filter(|d| **d != device).map(|d| (me, *d)));
         need.sort_unstable();
@@ -1077,7 +1088,7 @@ impl Board {
         if to != me && his.iter().all(|d| self.is_full(&to, d, &me)) {
             return Ok(Fate::Later(format!(
                 "{}'s mailbox is full. It waits here until he was online.",
-                him.name
+                his_name
             )));
         }
         let mut out = Vec::new();
@@ -1161,7 +1172,7 @@ impl Board {
                 best = Some((score, &g.name, *id));
             }
         }
-        let known = b.book.named(who);
+        let known = b.people.named(who);
         // (Somebody offline by that very name comes before a part of another.)
         if let Some((score, name, id)) = best {
             if score == 0 || known.is_none() {
@@ -1171,12 +1182,13 @@ impl Board {
                 };
             }
         }
-        let Some(p) = known.and_then(|id| b.book.pilot(&id, now)) else {
+        let known = known.and_then(|id| Some((id, b.pilot(&id, now)?.0)));
+        let Some((id, name)) = known else {
             return format!("There is no pilot called {who}.");
         };
-        match self.person(&p.id) {
+        match self.person(&id) {
             Err(e) => e,
-            Ok(k) if k.seen == 0 => format!("{} is not online.", p.name),
+            Ok(k) if k.seen == 0 => format!("{} is not online.", name),
             Ok(k) => {
                 let place = if k.place.is_empty() {
                     String::new()
@@ -1184,7 +1196,7 @@ impl Board {
                     format!(" in {}", k.place)
                 };
                 let since = ago(now.saturating_sub(k.seen));
-                format!("{} is not online, last seen {since}{place}.", p.name)
+                format!("{} is not online, last seen {since}{place}.", name)
             }
         }
     }
@@ -1194,20 +1206,21 @@ impl Board {
         let id = if who.is_empty() {
             Some(me)
         } else {
-            b.book.named(who)
+            b.people.named(who)
         };
-        let Some(p) = id.and_then(|id| b.book.pilot(&id, now)) else {
+        let known = id.and_then(|id| Some((id, b.pilot(&id, now)?.0)));
+        let Some((id, name)) = known else {
             return Ok(vec![format!("There is no pilot called {who}.")]);
         };
-        let session = self.zone_of(&p.id).map(|z| (z.1, now));
-        let first = (b.own)(&p.id).first().map_or(0, |e| e.time);
-        let total = match self.person(&p.id) {
+        let session = self.zone_of(&id).map(|z| (z.1, now));
+        let first = b.since(&id).unwrap_or(0);
+        let total = match self.person(&id) {
             Ok(k) => k.total(session),
             Err(e) => return Ok(vec![e]),
         };
         let mut out = Vec::new();
-        if p.id != me {
-            out.push(format!("usage: {}:", p.name));
+        if id != me {
+            out.push(format!("usage: {}:", name));
         }
         out.push(format!(
             "session: {}",

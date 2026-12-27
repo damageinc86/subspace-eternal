@@ -1,0 +1,622 @@
+//! Other directories. Whoever has an address calls; from then on both do the
+//! same: what is new at one the other has a moment later. Nobody is asked,
+//! and nobody is believed: every pilot's story proves itself.
+
+use super::{low, Desk, Naming, Visitor, JUNK};
+use crate::people::Word;
+use crate::say::{prove_directory, proven_directory, Card, Say, Tell, MOST_KNOWN};
+use crate::swap::Mate;
+use net::directory::plain;
+use net::link::Link;
+use net::player::{random, Id, Key};
+use net::veil::{self, Lock};
+use std::path::{Path, PathBuf};
+
+/// Calls somebody: his address, and whether our owner typed it (then it may
+/// be in our own home).
+pub type Connect = Box<dyn FnMut(&str, bool) -> Result<Box<dyn Link>, String> + Send>;
+
+/// Seconds until an address is called again, at first and at most.
+const AGAIN: u64 = 5;
+const LONGEST: u64 = 300;
+/// An address that leads to ourselves.
+const OURSELVES: u64 = 3600;
+/// Somebody called has to say who he is.
+const PATIENCE: u64 = 20;
+/// Addresses heard of are called only while fewer directories are there.
+const ENOUGH: usize = 3;
+/// How often it is written down that we are on.
+const STAMP: u64 = 60;
+/// For the others' answers about a name.
+const NAMES: u64 = 3;
+/// Clocks further apart than this are wrong.
+const APART: u64 = 3600;
+
+/// A directory at the other end of a line.
+pub struct Peer {
+    /// Unknown until he said it.
+    key: Option<Id>,
+    run: u64,
+    pub name: String,
+    /// The address we called.
+    called: Option<String>,
+    since: u64,
+}
+
+impl Peer {
+    pub fn we_called(&self) -> bool {
+        self.called.is_some()
+    }
+}
+
+/// An address.
+struct Call {
+    address: String,
+    typed: bool,
+    /// Who was there last.
+    key: Option<Id>,
+    name: String,
+    again: u64,
+    wait: u64,
+    /// Why not, last time.
+    why: String,
+    /// When it had the same pilots as we last.
+    same: Option<u64>,
+    reached: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linked {
+    No,
+    /// Pilots are on their way.
+    Busy,
+    Same,
+}
+
+/// For the directory's owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// Empty: it called us from somewhere.
+    pub address: String,
+    pub name: String,
+    /// The owner typed the address.
+    pub typed: bool,
+    pub linked: Linked,
+    pub why: String,
+    /// Seconds since both had the same.
+    pub same: Option<u64>,
+}
+
+pub struct Links {
+    dir: PathBuf,
+    connect: Option<Connect>,
+    calls: Vec<Call>,
+    /// Of this start.
+    run: u64,
+    /// When we were on last, before this start; and the start.
+    off: (u64, u64),
+    stamped: u64,
+    /// How we can be reached, and are called.
+    port: u16,
+    address: String,
+    name: String,
+    /// So far another's clock, whose address was typed, is behind ours.
+    slow: Vec<(Id, i64)>,
+    asks: u32,
+}
+
+impl Links {
+    pub fn open(dir: &Path, now: u64) -> Result<Links, String> {
+        let read = |f: &str| veil::read_text(&dir.join(f), Lock::default()).unwrap_or_default();
+        let last = read("on.txt").trim().parse().unwrap_or(0);
+        let mut l = Links {
+            dir: dir.to_owned(),
+            connect: None,
+            calls: Vec::new(),
+            run: u64::from_le_bytes(random()?[..8].try_into().expect("8 of 32")),
+            off: (last, now),
+            stamped: 0,
+            port: 0,
+            address: String::new(),
+            name: String::new(),
+            slow: Vec::new(),
+            asks: 0,
+        };
+        for a in read("known.txt").lines().take(MOST_KNOWN) {
+            l.hear_of(a.trim());
+        }
+        Ok(l)
+    }
+
+    fn hear_of(&mut self, a: &str) {
+        let known = self.calls.iter().any(|c| c.address == a);
+        if a.is_empty() || known || a == self.address {
+            return;
+        }
+        let found = self.calls.iter().filter(|c| !c.typed).count();
+        if found >= MOST_KNOWN {
+            // (One nobody ever answered at makes room.)
+            let Some(i) = self.calls.iter().position(|c| !c.typed && !c.reached) else {
+                return;
+            };
+            self.calls.remove(i);
+        }
+        self.calls.push(Call::new(a, false));
+    }
+
+    fn save(&self) {
+        let good = self.calls.iter().filter(|c| c.reached && !c.typed);
+        let all: Vec<&str> = good.map(|c| &c.address[..]).collect();
+        let _ = veil::write(
+            &self.dir.join("known.txt"),
+            Lock::default(),
+            all.join("\n").as_bytes(),
+        );
+    }
+
+    /// The time requests count by. Never later than it is at a directory the
+    /// owner chose: a clock that is years ahead must not let everything
+    /// through.
+    pub fn clock(&self, now: u64) -> u64 {
+        let ahead = self.slow.iter().map(|s| s.1).max().unwrap_or(0);
+        match ahead > APART as i64 {
+            true => now.saturating_sub(ahead as u64),
+            false => now,
+        }
+    }
+
+    pub fn clock_trouble(&self) -> Option<String> {
+        let far = self.slow.iter().find(|s| s.1.unsigned_abs() > APART)?;
+        let way = if far.1 > 0 { "ahead of" } else { "behind" };
+        Some(format!(
+            "This computer's clock is {} hours {way} another directory's. Set the right date and \
+             time in Windows.",
+            (far.1.unsigned_abs() + 1800) / 3600
+        ))
+    }
+}
+
+impl Call {
+    fn new(address: &str, typed: bool) -> Call {
+        Call {
+            address: address.to_owned(),
+            typed,
+            key: None,
+            name: String::new(),
+            again: 0,
+            wait: AGAIN,
+            why: String::new(),
+            same: None,
+            reached: false,
+        }
+    }
+
+    fn failed(&mut self, why: &str, now: u64) {
+        why.clone_into(&mut self.why);
+        self.again = now + self.wait;
+        self.wait = (self.wait * 2).min(LONGEST);
+    }
+}
+
+impl Desk {
+    #[cfg(test)]
+    pub(super) fn links_test_ahead(&mut self, by: i64) {
+        self.links.slow.push(([1; 32], by));
+    }
+
+    pub fn connect_by(&mut self, c: Connect) {
+        self.links.connect = Some(c);
+    }
+
+    /// The addresses its owner typed.
+    pub fn link_to(&mut self, typed: &[String]) {
+        let l = &mut self.links;
+        l.calls.retain(|c| !c.typed || typed.contains(&c.address));
+        for a in typed {
+            match l.calls.iter_mut().find(|c| c.address == *a) {
+                Some(c) => c.typed = true,
+                None => l.calls.push(Call::new(a, true)),
+            }
+        }
+        for v in &mut self.visitors {
+            let called = v.peer.as_ref().and_then(|p| p.called.as_ref());
+            if called.is_some_and(|a| !l.calls.iter().any(|c| c.address == *a)) {
+                v.link.close("");
+            }
+        }
+    }
+
+    /// Where this directory is reached (empty: others see it themselves),
+    /// and its name.
+    pub fn is_at(&mut self, address: &str, port: u16, name: &str) {
+        let l = &mut self.links;
+        if (&l.address[..], l.port, &l.name[..]) != (address, port, name) {
+            (l.port, l.address, l.name) = (port, address.to_owned(), name.to_owned());
+        }
+    }
+
+    pub(super) fn links_shown(&self, now: u64) -> Vec<Shown> {
+        let live = |k: &Id| {
+            (self.visitors.iter()).find(|v| v.peer.as_ref().is_some_and(|p| p.key == Some(*k)))
+        };
+        let state = |v: Option<&Visitor>| match v.and_then(|v| v.mate.as_ref()) {
+            None => (Linked::No, None),
+            Some(m) => {
+                let same = m.same.map(|t| now.saturating_sub(t));
+                let l = match m.busy() || m.same.is_none() {
+                    true => Linked::Busy,
+                    false => Linked::Same,
+                };
+                (l, same)
+            }
+        };
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        for c in &self.links.calls {
+            let (linked, same) = state(c.key.as_ref().and_then(live));
+            if !c.typed && linked == Linked::No {
+                continue;
+            }
+            seen.extend(c.key);
+            out.push(Shown {
+                address: c.address.clone(),
+                name: c.name.clone(),
+                typed: c.typed,
+                linked,
+                why: c.why.clone(),
+                same: same.or(c.same.map(|t| now.saturating_sub(t))),
+            });
+        }
+        for v in &self.visitors {
+            let Some(p) = &v.peer else { continue };
+            if p.key.is_none_or(|k| seen.contains(&k)) {
+                continue;
+            }
+            let (linked, same) = state(Some(v));
+            out.push(Shown {
+                address: String::new(),
+                name: p.name.clone(),
+                typed: false,
+                linked,
+                why: String::new(),
+                same,
+            });
+        }
+        out
+    }
+
+    fn peers(&self) -> usize {
+        let there = |v: &&Visitor| v.peer.as_ref().is_some_and(|p| p.key.is_some());
+        self.visitors.iter().filter(there).count()
+    }
+
+    pub(super) fn see_to_links(&mut self, now: u64) {
+        if now >= self.links.stamped + STAMP || now < self.links.stamped {
+            self.links.stamped = now;
+            let at = self.dir.join("on.txt");
+            let _ = veil::write(&at, Lock::default(), now.to_string().as_bytes());
+        }
+        // Who was called and says nothing.
+        for v in &mut self.visitors {
+            let mute = |p: &Peer| p.key.is_none() && now >= p.since + PATIENCE;
+            if v.peer.as_ref().is_some_and(mute) {
+                v.heard = 0;
+            }
+        }
+        let enough = self.peers() >= ENOUGH;
+        for i in 0..self.links.calls.len() {
+            let c = &self.links.calls[i];
+            if now < c.again || !c.typed && enough {
+                continue;
+            }
+            let there = |v: &Visitor| {
+                v.peer.as_ref().is_some_and(|p| {
+                    p.called.as_ref() == Some(&c.address) || p.key.is_some() && p.key == c.key
+                })
+            };
+            if self.visitors.iter().any(there) {
+                continue;
+            }
+            let Some(connect) = &mut self.links.connect else {
+                return;
+            };
+            let (address, typed) = (c.address.clone(), c.typed);
+            match connect(&address, typed) {
+                Err(e) => self.links.calls[i].failed(&e, now),
+                Ok(mut link) => {
+                    // (Its answer proves who it is; then we prove who we are.)
+                    link.send(true, Say::Which.encode());
+                    let mut v = self.visitor(link, ([0, 0, 0, 0], 0).into(), now);
+                    v.peer = Some(Peer {
+                        key: None,
+                        run: 0,
+                        name: String::new(),
+                        called: Some(address),
+                        since: now,
+                    });
+                    self.visitors.push(v);
+                }
+            }
+        }
+    }
+
+    fn card(&self, link: &dyn Link, now: u64) -> Box<Card> {
+        let l = &self.links;
+        let c = link.connection().unwrap_or_default();
+        let known = l.calls.iter().filter(|c| c.reached);
+        Box::new(Card {
+            key: self.key.id(),
+            proof: prove_directory(&self.key, &c),
+            run: l.run,
+            address: l.address.clone(),
+            port: l.port,
+            name: l.name.clone(),
+            time: now,
+            mark: self.mark,
+            lodges: (self.lodges.iter())
+                .map(|(m, l)| (*m, l.bytes.clone(), l.sig))
+                .collect(),
+            known: (known.take(MOST_KNOWN))
+                .map(|c| c.address.clone())
+                .collect(),
+        })
+    }
+
+    fn call(&mut self, address: &str) -> Option<&mut Call> {
+        self.links.calls.iter_mut().find(|c| c.address == address)
+    }
+
+    /// One we called says something. `false`: it is over.
+    pub(super) fn hear_called(&mut self, v: &mut Visitor, m: &[u8], now: u64) -> bool {
+        let address = v.peer.as_ref().and_then(|p| p.called.clone());
+        let address = address.unwrap_or_default();
+        let why = match Tell::decode(m) {
+            Some(Tell::Here { .. }) if v.mate.is_none() => {
+                let card = self.card(&*v.link, now);
+                v.link.send(true, Say::Join(card).encode());
+                return true;
+            }
+            Some(Tell::Joined(c)) if v.mate.is_none() => match self.met(v, *c, now) {
+                Ok(()) => return true,
+                Err(why) => why,
+            },
+            Some(Tell::Swap(b)) => {
+                let clock = self.links.clock(now);
+                let Some(mate) = &mut v.mate else {
+                    return false;
+                };
+                let done = mate.hear(&b, &mut self.people, clock);
+                let same = mate.same;
+                if let Some(c) = self.call(&address) {
+                    c.same = same.or(c.same);
+                }
+                let fine = self.swapped(v, done);
+                self.about_names(v);
+                return fine;
+            }
+            Some(Tell::Elsewhere(a)) => {
+                format!("That directory has no pilots of its own: it uses those of {a}.")
+            }
+            Some(Tell::No(why)) => why,
+            _ => JUNK.into(),
+        };
+        self.closed(v, &why);
+        v.link.close("");
+        false
+    }
+
+    /// A directory calls us.
+    pub(super) fn joined_by(&mut self, v: &mut Visitor, c: Card, now: u64) -> bool {
+        if v.mate.is_some() || self.home_over("join", v.from, 600, 60, now) {
+            v.link.close(super::SLOWLY);
+            return false;
+        }
+        let ip = v.at.ip().to_canonical();
+        let seen = (ip != std::net::IpAddr::from([0, 0, 0, 0]) && c.port >= 1024)
+            .then(|| std::net::SocketAddr::from((ip, c.port)).to_string());
+        let there = match &c.address[..] {
+            "" if !self.relay => seen,
+            "" => None,
+            a => Some(a.to_owned()),
+        };
+        v.peer = Some(Peer {
+            key: None,
+            run: 0,
+            name: String::new(),
+            called: None,
+            since: now,
+        });
+        // (Our card first: it has to know who we are even if we hang up.)
+        let card = self.card(&*v.link, now);
+        v.link.send(true, Tell::Joined(card).encode());
+        match self.met(v, c, now) {
+            Ok(()) => {
+                if let Some(a) = there {
+                    self.links.hear_of(&a);
+                    let key = v.peer.as_ref().and_then(|p| p.key);
+                    if let Some(c) = self.call(&a) {
+                        c.key = key;
+                    }
+                }
+                true
+            }
+            Err(why) => {
+                v.link.close(&why);
+                false
+            }
+        }
+    }
+
+    /// Who the other one is. `Err`: no line with him, and why.
+    fn met(&mut self, v: &mut Visitor, c: Card, now: u64) -> Result<(), String> {
+        let connection = v.link.connection().unwrap_or_default();
+        if !proven_directory(&c.key, &connection, &c.proof) {
+            return Err("That directory couldn't prove who it is.".into());
+        }
+        let called = v.peer.as_ref().and_then(|p| p.called.clone());
+        if c.key == self.key.id() {
+            if c.run == self.links.run {
+                if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
+                    call.wait = OURSELVES;
+                }
+                return Err("That address is this directory itself.".into());
+            }
+            // The folder was copied: two can't be the same one.
+            if called.is_some() {
+                self.key = Key::from_seed(&random()?);
+                let at = self.dir.join("book.key");
+                std::fs::remove_file(&at).map_err(|e| e.to_string())?;
+                self.key = Key::at(&at)?;
+                self.log.push(
+                    "this folder is a copy of another directory's: it has its own key now".into(),
+                );
+            }
+            return Err("This directory's folder is a copy of the other's.".into());
+        }
+        // Two lines between the same two: that of the smaller key stays.
+        let ours = self.key.id();
+        let old = self.visitors.iter_mut().find(|x| {
+            let p = x.peer.as_ref().filter(|p| p.key == Some(c.key));
+            p.is_some_and(|p| p.run == c.run)
+        });
+        let good = |we_called: bool| we_called == (ours < c.key);
+        if let Some(o) = old {
+            let was = o.peer.as_ref().is_some_and(Peer::we_called);
+            if good(was) || !good(called.is_some()) {
+                if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
+                    (call.key, call.name, call.reached) = (Some(c.key), c.name, true);
+                    call.why.clear();
+                    call.wait = AGAIN;
+                }
+                return Err(String::new());
+            }
+            o.link.close("");
+            o.heard = 0;
+        }
+        let typed = |a: &String| {
+            let c = self.links.calls.iter().find(|c| c.address == *a);
+            c.is_some_and(|c| c.typed)
+        };
+        let by_key = |c2: &Call| c2.typed && c2.key == Some(c.key);
+        let chosen = called.as_ref().is_some_and(typed) || self.links.calls.iter().any(by_key);
+        let word = match chosen {
+            true => Word::Good {
+                from: self.links.off.0,
+                to: self.links.off.1,
+            },
+            false => Word::None,
+        };
+        if chosen {
+            let apart = now as i64 - c.time as i64;
+            self.links.slow.retain(|s| s.0 != c.key);
+            self.links.slow.push((c.key, apart));
+        }
+        // We are new: our pilots are of his group.
+        if chosen && self.people.is_empty() && self.mark != c.mark {
+            self.mark = c.mark;
+            veil::write(&self.dir.join("which.bin"), Lock::default(), &c.mark)?;
+        }
+        for (mark, bytes, sig) in c.lodges {
+            self.learn_lodge(mark, bytes, sig);
+        }
+        for a in &c.known {
+            self.links.hear_of(a);
+        }
+        if let Some(call) = called.as_ref().and_then(|a| self.call(a)) {
+            (call.key, call.name, call.reached) = (Some(c.key), c.name.clone(), true);
+            (call.wait, call.again) = (AGAIN, 0);
+            call.why.clear();
+        }
+        self.links.save();
+        v.mate = Some(Mate::new(word));
+        v.peer = Some(Peer {
+            key: Some(c.key),
+            run: c.run,
+            name: c.name.clone(),
+            called,
+            since: now,
+        });
+        self.log.push(format!(
+            "linked with the directory \"{}\"",
+            plain(&c.name, 40)
+        ));
+        Ok(())
+    }
+
+    /// The line ends, or never stood.
+    pub(super) fn closed(&mut self, v: &Visitor, why: &str) {
+        let Some(a) = v.peer.as_ref().and_then(|p| p.called.clone()) else {
+            return;
+        };
+        if let Some(c) = self.call(&a) {
+            why.clone_into(&mut c.why);
+        }
+    }
+
+    pub(super) fn link_ended(&mut self, number: u64, now: u64) {
+        for n in &mut self.naming {
+            n.waits.remove(&number);
+        }
+        let live: Vec<String> = (self.visitors.iter())
+            .filter_map(|v| v.peer.as_ref()?.called.clone())
+            .collect();
+        for c in &mut self.links.calls {
+            // (The one that just went.)
+            if !live.contains(&c.address) && c.again <= now {
+                let why = match &c.why[..] {
+                    "" => "It doesn't answer.".to_owned(),
+                    w => w.to_owned(),
+                };
+                c.failed(&why, now);
+            }
+        }
+    }
+
+    /// Does any of the others know this name, or gives it out just now?
+    pub(super) fn ask_for_name(&mut self, n: &mut Naming, id: Id, now: u64) {
+        self.links.asks = self.links.asks.wrapping_add(1);
+        n.number = self.links.asks;
+        n.until = now + NAMES;
+        for v in &mut self.visitors {
+            let peer = v.peer.is_some();
+            if let Some(m) = v.mate.as_mut().filter(|_| peer) {
+                m.ask(n.number, &n.name, id);
+                n.waits.insert(v.number);
+            }
+        }
+    }
+
+    /// Questions about names from the other end, and answers.
+    pub(super) fn about_names(&mut self, v: &mut Visitor) {
+        let Some(m) = &mut v.mate else { return };
+        let lodges = match v.peer {
+            Some(_) => std::mem::take(&mut m.lodges),
+            None => Vec::new(),
+        };
+        for (number, name, id) in std::mem::take(&mut m.asks) {
+            let known = self.people.named(&name).is_some_and(|x| x != id);
+            // (Two at the same moment: the smaller number has it.)
+            let soon = self.naming.iter().any(|n| {
+                let other = n.steps[0].signed.pilot;
+                low(&n.name) == low(&name) && other < id
+            });
+            m.answer(number, known || soon);
+        }
+        let answers = std::mem::take(&mut m.answers);
+        for (mark, bytes, sig) in lodges {
+            self.learn_lodge(mark, bytes, sig);
+        }
+        for (number, taken) in answers {
+            let Some(i) = self.naming.iter().position(|n| n.number == number) else {
+                continue;
+            };
+            if !self.naming[i].waits.remove(&v.number) || !taken {
+                continue;
+            }
+            let n = self.naming.remove(i);
+            let no = Tell::No(crate::book::NAME_TAKEN.into());
+            // (While all are being served, he isn't in the list.)
+            self.late.push((n.visitor, no));
+        }
+    }
+}

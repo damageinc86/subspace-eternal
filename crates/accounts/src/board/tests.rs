@@ -1,6 +1,7 @@
 use super::*;
-use crate::book::{Deed, Signed};
+use crate::book::Deed;
 use crate::say::prove_computer;
+use crate::story::Step;
 use crate::talk::{seal, Copy, Letter};
 use net::cert::Identity;
 use net::player::{random, Key};
@@ -48,9 +49,8 @@ fn a_thousand_lines() {
     const N: usize = 1000;
     let dir = std::env::temp_dir().join(format!("sse-board-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let db = Key::from_seed(&random().unwrap());
-    let mut book = Book::new(db.id());
-    let mut own: HashMap<Id, Vec<Entry>> = HashMap::new();
+    let mark = [9; 32];
+    let mut known = People::new();
     let mut all = Vec::new();
     let now = 1_798_270_000;
     for i in 0..N {
@@ -61,17 +61,11 @@ fn a_thousand_lines() {
             master: master.id(),
             recovery: false,
         };
-        let s = Signed::new(&book.id, pc.id(), [0; 32], deed, &[&master, &pc]);
-        let e = book.write(&db, s, now).unwrap();
-        own.insert(pc.id(), vec![e]);
+        let s = Step::new(&mark, pc.id(), [0; 32], deed, &[&master, &pc], None);
+        known.add(mark, 0, &s, now).unwrap();
         all.push((pc, StaticSecret::from(random().unwrap())));
     }
-    let find = |id: &Id| own.get(id).cloned().unwrap_or_default();
-    let b = Books {
-        id: db.id(),
-        book: &book,
-        own: &find,
-    };
+    let b = Books { people: &known };
     let c = [5; 32];
     let mut board = Board::open(&dir);
     let took = |what: &str, t: Instant, out: Vec<(LineId, Down)>| {
@@ -85,7 +79,7 @@ fn a_thousand_lines() {
     let mut keys = Vec::new();
     let t = Instant::now();
     for (i, (k, s)) in all.iter().enumerate() {
-        let key = BoxKey::new(&b.id, &k.id(), k, s);
+        let key = BoxKey::new(&mark, &k.id(), k, s);
         keys.push(key.clone());
         let proof = prove_computer(k, &c);
         let been = vec![];
@@ -131,7 +125,7 @@ fn a_thousand_lines() {
             time: now,
             text: "x".repeat(100),
         };
-        let sealed = seal(&b.id, &l, &all[i].0, &keys[j]).unwrap();
+        let sealed = seal(&mark, &l, &all[i].0, &keys[j]).unwrap();
         letters.push(Up::Letter {
             id: l.id,
             to: ids[j],

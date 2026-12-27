@@ -3,14 +3,15 @@
 //! knows how the messages travel, and nothing the other says is believed:
 //! every story proves itself.
 
+use crate::book::LONGEST_NAME;
 use crate::people::{Parcel, People, Sums, Word};
 use net::msg::{R, W};
-use net::player::Id;
+use net::player::{Id, Proof};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// All is compared again this often, in seconds: should ever something not
 /// have arrived.
-const COMPARE: u64 = 600;
+const COMPARE: u64 = 120;
 /// Pilots asked for at once.
 const AT_ONCE: usize = 64;
 /// Ids in one message, and in one heap.
@@ -39,6 +40,23 @@ pub enum Say {
         last: bool,
         data: Vec<u8>,
     },
+    /// Somebody new here wants this name: is it free?
+    Name {
+        number: u32,
+        name: String,
+        id: Id,
+    },
+    Named {
+        number: u32,
+        taken: bool,
+    },
+    /// What passwords of a group are proven with, in the hand of whoever
+    /// began it.
+    Lodge {
+        mark: Id,
+        lodge: Vec<u8>,
+        sig: Proof,
+    },
 }
 
 impl Say {
@@ -50,6 +68,9 @@ impl Say {
                 w.list(all, |w, (id, p)| w.raw(id).raw(p)).0
             }
             Say::Want(all) => W(vec![3]).list(all, |w, id| w.raw(id)).0,
+            Say::Name { number, name, id } => W(vec![5]).u32(*number).text(name).raw(id).0,
+            Say::Named { number, taken } => W(vec![6]).u32(*number).u8(u8::from(*taken)).0,
+            Say::Lodge { mark, lodge, sig } => W(vec![7]).raw(mark).bytes(lodge).raw(sig).0,
             Say::Part { id, last, data } => (W(vec![4]).raw(id).u8(u8::from(*last))).bytes(data).0,
         }
     }
@@ -68,6 +89,20 @@ impl Say {
                 id: r.take()?,
                 last: r.flag()?,
                 data: r.bytes(PIECE)?,
+            },
+            5 => Say::Name {
+                number: r.u32()?,
+                name: r.text(LONGEST_NAME)?,
+                id: r.take()?,
+            },
+            6 => Say::Named {
+                number: r.u32()?,
+                taken: r.flag()?,
+            },
+            7 => Say::Lodge {
+                mark: r.take()?,
+                lodge: r.bytes(1024)?,
+                sig: r.take()?,
             },
             _ => return None,
         };
@@ -94,8 +129,15 @@ pub struct Mate {
     /// So much of him was no use to us: until when not again.
     barren: HashMap<(Id, [u8; 16]), u64>,
     compared: Option<u64>,
+    /// Names the other end asked for, and its answers about ours.
+    pub asks: Vec<(u32, String, Id)>,
+    pub answers: Vec<(u32, bool)>,
+    pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     /// When the other had the same as we for the last time.
     pub same: Option<u64>,
+    /// His heaps that differ from ours, still to come.
+    coming: HashSet<u8>,
+    heard: bool,
 }
 
 const JUNK: &str = "That didn't look like a directory.";
@@ -114,7 +156,12 @@ impl Mate {
             heap: Vec::new(),
             barren: HashMap::new(),
             compared: None,
+            asks: Vec::new(),
+            answers: Vec::new(),
+            lodges: Vec::new(),
             same: None,
+            coming: HashSet::new(),
+            heard: false,
         }
     }
 
@@ -126,6 +173,25 @@ impl Mate {
             && self.due.is_empty()
             && self.rest.is_none()
             && self.out.is_empty())
+    }
+
+    pub fn lodge(&mut self, mark: Id, lodge: Vec<u8>, sig: Proof) {
+        self.out.push_back(Say::Lodge { mark, lodge, sig }.encode());
+    }
+
+    /// Is this name free there?
+    pub fn ask(&mut self, number: u32, name: &str, id: Id) {
+        let name = name.to_owned();
+        self.out.push_front(Say::Name { number, name, id }.encode());
+    }
+
+    pub fn answer(&mut self, number: u32, taken: bool) {
+        self.out.push_front(Say::Named { number, taken }.encode());
+    }
+
+    /// The other end told all its heaps once, and those that differ came.
+    pub fn heard_all(&self) -> bool {
+        self.heard
     }
 
     /// Something of this pilot is new here.
@@ -200,6 +266,8 @@ impl Mate {
                 if other.is_empty() {
                     self.same = Some(now);
                 }
+                self.coming = other.iter().copied().collect();
+                self.heard = other.is_empty();
                 for n in other {
                     if !self.heaps.contains(&n) {
                         self.heaps.push_back(n);
@@ -212,6 +280,7 @@ impl Mate {
                 }
                 self.heap.extend(all);
                 if last {
+                    self.heard |= self.coming.remove(&heap) && self.coming.is_empty();
                     let all = std::mem::take(&mut self.heap);
                     let waits: HashSet<Id> = self.wants.iter().map(|w| w.0).collect();
                     for (id, print) in all {
@@ -221,6 +290,21 @@ impl Mate {
                             self.wants.push_back((id, print));
                         }
                     }
+                }
+            }
+            Say::Name { number, name, id } => {
+                if self.asks.len() < LINES {
+                    self.asks.push((number, name, id));
+                }
+            }
+            Say::Named { number, taken } => {
+                if self.answers.len() < LINES {
+                    self.answers.push((number, taken));
+                }
+            }
+            Say::Lodge { mark, lodge, sig } => {
+                if self.lodges.len() < crate::say::MOST_MARKS {
+                    self.lodges.push((mark, lodge, sig));
                 }
             }
             Say::Want(ids) => {
@@ -245,6 +329,7 @@ impl Mate {
                 }
                 let parcel = Parcel::read(&all).filter(|p| p.id() == Some(id));
                 let done = p.take(&parcel.ok_or(JUNK)?, self.word, now);
+
                 if let Some(why) = &p.broken {
                     return Err(why.clone());
                 }

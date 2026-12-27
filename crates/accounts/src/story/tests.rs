@@ -223,12 +223,15 @@ fn email_needs_everybody_he_named() {
     };
     let mut a = did(&s, deed, &[&pc, &new], None);
     assert!(s.clone().add(&a, T).is_err());
-    a.vouched(&MARK, &d1);
+    let p = a.vouch(&MARK, &d1);
+    a.signed.sigs.push(p);
     assert!(s.clone().add(&a, T).is_err());
     let mut twice = a.clone();
-    twice.vouched(&MARK, &d1);
+    let p = twice.vouch(&MARK, &d1);
+    twice.signed.sigs.push(p);
     assert!(s.clone().add(&twice, T).is_err());
-    a.vouched(&MARK, &d2);
+    let p = a.vouch(&MARK, &d2);
+    a.signed.sigs.push(p);
     s.clone().add(&a, T).unwrap();
     let same = Deed::Vouch(vec![d1.id(), d1.id()]);
     assert!(s
@@ -282,44 +285,36 @@ fn written_and_read() {
 /// What a book from before holds is a story, with the same signatures.
 #[test]
 fn an_old_books_entries_are_a_story() {
-    use crate::book::Book;
-    let (dir, me) = (key(), Me::new().0);
-    let mark = dir.id();
-    let mut b = Book::new(mark);
-    let mut steps = Vec::new();
-    let mut last = [0; 32];
+    let (mark, me) = (key().id(), Me::new().0);
     let new = key();
+    let (id, by) = (me.pc.id(), By::Device);
+    let begin = Deed::Register {
+        name: "Dave".into(),
+        master: me.master.id(),
+        recovery: true,
+    };
+    let ask = Deed::Ask {
+        by,
+        master: new.id(),
+        device: id,
+    };
+    // (In the book the request went through by the clock.)
     let deeds: [(Deed, Vec<&Key>); 3] = [
-        (
-            Deed::Register {
-                name: "Dave".into(),
-                master: me.master.id(),
-                recovery: true,
-            },
-            vec![&me.master, &me.pc],
-        ),
-        (
-            Deed::Ask {
-                by: By::Device,
-                master: new.id(),
-                device: me.pc.id(),
-            },
-            vec![&me.pc, &new],
-        ),
-        // (In the book the request went through by the clock.)
+        (begin, vec![&me.master, &me.pc]),
+        (ask, vec![&me.pc, &new]),
         (Deed::Recovery(false), vec![&new]),
     ];
-    for (i, (deed, keys)) in deeds.into_iter().enumerate() {
-        let s = Signed::new(&mark, me.pc.id(), last, deed, &keys);
+    let (mut steps, mut last) = (Vec::new(), [0; 32]);
+    for (deed, keys) in deeds {
+        let s = Signed::new(&mark, id, last, deed, &keys);
         last = s.link();
-        b.write(&dir, s.clone(), T + 8 * DAY * i as u64).unwrap();
         steps.push(Step::old(s));
     }
     let told = [T, T + 8 * DAY, T + 16 * DAY];
     let (s, t) = Story::new(mark, 0, &steps, Some(&told), T + 20 * DAY).unwrap();
     assert_eq!((t.news, t.why, t.waits), (3, None, None));
     assert_eq!(s.face().master, new.id());
-    assert_eq!(s.face().last, b.pilot(&me.pc.id(), T).unwrap().last);
+    assert_eq!(s.face().last, last);
 }
 
 struct Dice(u64);

@@ -1,0 +1,448 @@
+//! Several directories: each with a clock and folder of its own, and lines
+//! between them that can be cut.
+use super::tests::until;
+use super::*;
+use crate::pilot::{self, make, recover, unix, Account, Found, Talk, LATER};
+use net::memory::Net;
+use std::sync::{Arc, Mutex, Weak};
+
+const PASSWORD: &str = "seven red tigers";
+const CODE: &str = "test-code";
+
+struct Place {
+    net: Net,
+    desk: Option<Desk>,
+    door: Option<Box<dyn net::link::Acceptor>>,
+    new: Vec<Box<dyn Link>>,
+    runs: bool,
+    /// The other directories can't get there, though it runs.
+    cut: bool,
+}
+
+type Places = Arc<Mutex<Vec<Place>>>;
+
+/// Between two directories.
+struct Wire(Box<dyn Link>, Weak<Mutex<Vec<Place>>>, [usize; 2]);
+
+impl Link for Wire {
+    fn send(&mut self, reliable: bool, data: Vec<u8>) {
+        self.0.send(reliable, data);
+    }
+    fn poll(&mut self) -> Option<LinkEvent> {
+        let all = self.1.upgrade()?;
+        let all = all.lock().unwrap();
+        if self.2.iter().any(|i| all[*i].cut || !all[*i].runs) {
+            return Some(LinkEvent::Closed(String::new()));
+        }
+        drop(all);
+        self.0.poll()
+    }
+    fn close(&mut self, why: &str) {
+        self.0.close(why);
+    }
+    fn connection(&self) -> Option<[u8; 32]> {
+        self.0.connection()
+    }
+}
+
+struct World {
+    all: Places,
+    /// Later by so much; and stop.
+    clock: Arc<Mutex<(u64, bool)>>,
+    letters: Arc<Mutex<Vec<(usize, String)>>>,
+    dir: PathBuf,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn address(i: usize) -> String {
+    format!("place{i}.org:7400")
+}
+
+impl World {
+    fn new(name: &str, n: usize) -> World {
+        let dir = std::env::temp_dir().join(format!("sse-many-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        LATER.with(|l| l.set(0));
+        let place = |_| Place {
+            net: Net::new(1, 0, 0, 0),
+            desk: None,
+            door: None,
+            new: vec![],
+            runs: false,
+            cut: false,
+        };
+        let all: Places = Arc::new(Mutex::new((0..n).map(place).collect()));
+        let clock = Arc::new(Mutex::new((0, false)));
+        let (a, c) = (all.clone(), clock.clone());
+        let thread = std::thread::spawn(move || loop {
+            let (later, stop) = *c.lock().unwrap();
+            if stop {
+                return;
+            }
+            let now = unix() + later;
+            // (One at a time: they connect to each other.)
+            for i in 0..n {
+                let (mut d, mut door, mut new, net) = {
+                    let mut all = a.lock().unwrap();
+                    let p = &mut all[i];
+                    p.net.advance();
+                    let (Some(d), Some(door)) = (p.desk.take(), p.door.take()) else {
+                        continue;
+                    };
+                    (d, door, std::mem::take(&mut p.new), p.net.clone())
+                };
+                new.extend(std::iter::from_fn(|| door.accept()));
+                new.retain_mut(|l| match l.poll() {
+                    Some(LinkEvent::Message(m)) => {
+                        let link = std::mem::replace(l, Box::new(net.pair().0));
+                        d.meet(link, ([9, 9, 9, 9], 1).into(), &m, now);
+                        false
+                    }
+                    e => e.is_none(),
+                });
+                d.tick(now);
+                let mut all = a.lock().unwrap();
+                (all[i].desk, all[i].door, all[i].new) = (Some(d), Some(door), new);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        World {
+            all,
+            clock,
+            letters: Arc::default(),
+            dir,
+            thread: Some(thread),
+        }
+    }
+
+    fn at(&self, i: usize) -> PathBuf {
+        self.dir.join(format!("db{i}"))
+    }
+
+    fn pc(&self, n: &str) -> PathBuf {
+        self.dir.join(n)
+    }
+
+    fn now(&self) -> u64 {
+        unix()
+    }
+
+    /// `to`: the addresses its owner typed.
+    fn start(&self, i: usize, to: &[usize]) {
+        let letters = self.letters.clone();
+        let post = move |_: &str, _: &str, text: &str| {
+            let at = text.find("code is: ").unwrap() + 9;
+            letters.lock().unwrap().push((i, text[at..at + 9].into()));
+            Ok(())
+        };
+        let mut d = Desk::open(&self.at(i), Box::new(post), self.now()).unwrap();
+        d.mails = true;
+        d.is_at(&address(i), 7400, &format!("D{i}"));
+        let all = Arc::downgrade(&self.all);
+        d.connect_by(Box::new(move |a, _| {
+            let there = all.upgrade().ok_or("gone")?;
+            let there = there.lock().unwrap();
+            let j = (0..there.len())
+                .find(|j| address(*j) == a)
+                .ok_or("no such place")?;
+            if !there[j].runs || there[j].cut || there[i].cut {
+                return Err("No answer.".into());
+            }
+            let l = there[j].net.connect();
+            Ok(Box::new(Wire(Box::new(l), all.clone(), [i, j])))
+        }));
+        let to: Vec<String> = to.iter().map(|i| address(*i)).collect();
+        d.link_to(&to);
+        let mut all = self.all.lock().unwrap();
+        let p = &mut all[i];
+        p.net = Net::new(1, 0, 0, 0);
+        p.door = Some(Box::new(p.net.acceptor()));
+        (p.desk, p.runs) = (Some(d), true);
+    }
+
+    fn stop(&self, i: usize) {
+        until(|| {
+            let mut all = self.all.lock().unwrap();
+            let p = &mut all[i];
+            p.runs = false;
+            p.new.clear();
+            p.door = None;
+            p.desk.take().map(|mut d| d.shut_down(""))
+        });
+    }
+
+    fn cut(&self, i: usize, cut: bool) {
+        self.all.lock().unwrap()[i].cut = cut;
+    }
+
+    fn with<T>(&self, i: usize, f: impl Fn(&mut Desk) -> T) -> T {
+        until(|| self.all.lock().unwrap()[i].desk.as_mut().map(&f))
+    }
+
+    fn pass(&self, t: u64) {
+        self.clock.lock().unwrap().0 += t;
+        LATER.with(|l| l.set(l.get() + t));
+    }
+
+    fn talk(&self, i: usize) -> Talk {
+        let l = self.all.lock().unwrap()[i].net.connect();
+        match Talk::begin(Box::new(l)).unwrap() {
+            Found::Here(t) => t,
+            Found::Elsewhere(_) => panic!(),
+        }
+    }
+
+    fn pilot(&self, i: usize, pc: &str, name: &str) -> Account {
+        make(
+            &self.pc(pc),
+            &mut self.talk(i),
+            (name, PASSWORD, ""),
+            "PC",
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Those that run know the same.
+    fn even(&self, which: &[usize]) {
+        until(|| {
+            // (Whoever waits to call again does so now.)
+            self.pass(1);
+            let all: Vec<_> = which
+                .iter()
+                .map(|i| self.with(*i, |d| (d.people.sums().clone(), d.people.len())))
+                .collect();
+            all.iter().all(|s| *s == all[0]).then_some(())
+        });
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.clock.lock() {
+            c.1 = true;
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The owner's wish: whoever starts a second one and types the address of the
+/// first has all pilots, both ways, and nobody clicks anything. Also if it was
+/// there only once.
+#[test]
+fn a_second_directory_needs_only_the_address() {
+    let w = World::new("second", 3);
+    w.start(0, &[]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    w.start(1, &[0]);
+    w.even(&[0, 1]);
+    assert_eq!(w.with(1, |d| d.people.len()), 1);
+    // Both ways: made there, he is here.
+    let zed = w.pilot(1, "b", "Zed");
+    assert_eq!(zed.book, dave.book, "they are one group");
+    w.even(&[0, 1]);
+    // Any of them takes him, with his password; and changes it.
+    pilot::enter(&w.pc("a2"), &mut w.talk(1), ("Dave", PASSWORD, CODE), "").unwrap();
+    let new = "eight blue whales";
+    dave.change(&mut w.talk(1), PASSWORD, new).unwrap();
+    w.even(&[0, 1]);
+    // The first is gone for ever; a third one only knows the second.
+    w.stop(0);
+    std::fs::remove_dir_all(w.at(0)).unwrap();
+    w.start(2, &[1]);
+    w.even(&[1, 2]);
+    let who = ("Dave", new, CODE);
+    pilot::enter(&w.pc("a3"), &mut w.talk(2), who, "").unwrap();
+    assert!(
+        dave.refresh(&mut w.talk(2)).unwrap(),
+        "he has a computer more"
+    );
+    let e = pilot::enter(&w.pc("x"), &mut w.talk(2), ("Dave", PASSWORD, CODE), "");
+    assert!(e.is_err(), "the old password is over there too");
+    // An empty one at the old address with a folder of its own is filled too.
+    w.start(0, &[]);
+    w.even(&[0, 1, 2]);
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+}
+
+#[test]
+fn a_name_is_given_once() {
+    let w = World::new("names", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    w.pilot(0, "a", "Dave");
+    w.even(&[0, 1]);
+    let try_it = |i, pc: &str, n| make(&w.pc(pc), &mut w.talk(i), (n, PASSWORD, ""), "", None);
+    assert_eq!(try_it(1, "b", "DAVE").err().unwrap(), NAME_TAKEN);
+    // At the same moment at both.
+    let one = |i: usize| {
+        let (t, at) = (w.talk(i), w.pc(&format!("same{i}")));
+        std::thread::spawn(move || {
+            let mut t = t;
+            make(&at, &mut t, ("Rex", PASSWORD, ""), "", None).map(|a| a.id)
+        })
+    };
+    let all = [one(0), one(1)].map(|t| t.join().unwrap());
+    assert!(all.iter().filter(|r| r.is_ok()).count() <= 1, "{all:?}");
+    w.even(&[0, 1]);
+}
+
+/// Two groups with a Dave each meet. Nobody loses anything, and one of them
+/// takes another name.
+#[test]
+fn two_groups_meet() {
+    let w = World::new("groups", 3);
+    w.start(0, &[]);
+    w.start(1, &[]);
+    let a = w.pilot(0, "a", "Dave");
+    let mut b = w.pilot(1, "b", "Dave");
+    let c = w.pilot(1, "c", "Zed");
+    assert_ne!(a.book, b.book);
+    w.start(2, &[0, 1]);
+    w.even(&[0, 1, 2]);
+    assert_eq!(w.with(0, |d| d.people.named("Dave")), Some(a.id));
+    assert_eq!(w.with(1, |d| d.people.named("Dave")), Some(b.id));
+    assert_eq!(w.with(0, |d| d.people.shown(&b.id)).unwrap(), "Dave~2");
+    // Each still gets in everywhere, under the name both have.
+    for (i, id) in [(0, b.id), (1, a.id)] {
+        // (The same password: the first of the two is taken. So by number.)
+        let who = ("Dave~2", PASSWORD, CODE);
+        let l = pilot::enter(&w.pc(&format!("l{i}")), &mut w.talk(i), who, "").unwrap();
+        assert_eq!(l.id, id);
+    }
+    let _ = c;
+    b.refresh(&mut w.talk(1)).unwrap();
+    assert!(!b.clash);
+    b.refresh(&mut w.talk(0)).unwrap();
+    assert!(b.clash, "his game can tell him");
+    assert!(b.rename(&mut w.talk(0), PASSWORD, "Zed").is_err());
+    b.rename(&mut w.talk(0), PASSWORD, "Max").unwrap();
+    w.even(&[0, 1, 2]);
+    for i in 0..3 {
+        assert_eq!(w.with(i, |d| d.people.shown(&a.id)).unwrap(), "Dave");
+        assert_eq!(w.with(i, |d| d.people.named("max")), Some(b.id));
+    }
+    // The password is as it was.
+    let who = ("Max", PASSWORD, CODE);
+    pilot::enter(&w.pc("m"), &mut w.talk(1), who, "").unwrap();
+}
+
+/// Both go on while they can't reach each other; then all is put together.
+#[test]
+fn cut_and_joined() {
+    let w = World::new("cut", 2);
+    w.start(0, &[1]);
+    w.start(1, &[0]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    w.even(&[0, 1]);
+    w.cut(1, true);
+    w.pilot(0, "b", "Bob");
+    w.pilot(1, "c", "Cat");
+    dave.change(&mut w.talk(1), PASSWORD, "eight blue whales")
+        .unwrap();
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+    // His own game carries it over, too.
+    dave.refresh(&mut w.talk(0)).unwrap();
+    let who = ("Dave", "eight blue whales", CODE);
+    until(|| pilot::enter(&w.pc("d"), &mut w.talk(0), who, "").ok());
+    w.cut(1, false);
+    w.even(&[0, 1]);
+    assert_eq!(w.with(1, |d| d.people.len()), 3);
+    // Only one line stands between them, whoever called.
+    until(|| {
+        let n = |i| {
+            w.with(i, |d| {
+                d.visitors.iter().filter(|v| v.mate.is_some()).count()
+            })
+        };
+        (n(0) == 1 && n(1) == 1).then_some(())
+    });
+}
+
+/// Neither of two can say alone that somebody asked by email.
+#[test]
+fn email_needs_two() {
+    let w = World::new("email", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    w.even(&[0, 1]);
+    let to = Some("dave@mail.com");
+    dave.email(&mut w.talk(0), Some(&mut w.talk(1)), PASSWORD, to)
+        .unwrap();
+    w.even(&[0, 1]);
+    let both = || [w.talk(1), w.talk(0)];
+    let new = "nine green parrots";
+    assert!(pilot::mail(&mut [w.talk(0)], "Dave", "dave@mail.com").is_err());
+    assert_eq!(pilot::mail(&mut both(), "Dave", "dave@mail.com"), Ok(2));
+    let codes = until(|| {
+        let l = w.letters.lock().unwrap();
+        (l.len() == 2).then(|| l.clone())
+    });
+    until(|| {
+        let got = |i| w.with(i, |d| d.codes.len() == 1);
+        (got(0) && got(1)).then_some(())
+    });
+    let one = |i: usize| codes.iter().find(|c| c.0 == i).unwrap().1.clone();
+    let e = recover(&w.pc("n"), &mut both(), ("Dave", &one(0), new), "");
+    assert!(e.err().unwrap().contains("type both"));
+    let text = format!("{} {}", one(1), one(0));
+    let r = recover(&w.pc("n"), &mut both(), ("Dave", &text, new), "").unwrap();
+    assert!(!r.is_in(unix()));
+    w.pass(crate::book::WAIT + 1);
+    assert!(r.is_in(unix()));
+    // The address is only where he told it.
+    let all = |i: usize| w.with(i, |d| d.private(&dave.id).unwrap().mark.is_some());
+    assert!(all(0) && all(1));
+}
+
+/// Somebody copied the whole folder to a second computer.
+#[test]
+fn a_copied_folder_becomes_another_directory() {
+    let w = World::new("copied", 2);
+    w.start(0, &[]);
+    w.pilot(0, "a", "Dave");
+    w.stop(0);
+    super::copy_all(&w.at(0), &w.at(1)).unwrap();
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    until(|| {
+        w.pass(1);
+        (w.with(0, |d| d.key()) != w.with(1, |d| d.key())).then_some(())
+    });
+    w.pilot(1, "b", "Zed");
+    w.even(&[0, 1]);
+    assert_eq!(w.with(0, |d| d.people.len()), 2);
+}
+
+#[test]
+fn an_address_that_leads_to_itself() {
+    let w = World::new("self", 1);
+    w.start(0, &[0]);
+    until(|| {
+        let now = w.now();
+        let l = w.with(0, |d| d.shown(now).links);
+        l[0].why.contains("itself").then_some(())
+    });
+    w.pilot(0, "a", "Dave");
+}
+
+/// (Else requests of thieves would count at once.)
+#[test]
+fn a_clock_years_ahead_lets_nothing_through() {
+    let w = World::new("clock", 2);
+    w.start(0, &[]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    w.start(1, &[0]);
+    w.even(&[0, 1]);
+    let ahead = 3 * crate::book::WAIT;
+    // (As if its own clock were wrong: the other tells another time.)
+    w.with(1, |d| d.links_test_ahead(ahead as i64));
+    dave.ask_here(&mut w.talk(1), "eight blue whales").unwrap();
+    let now = w.now();
+    let t = w.with(1, |d| d.shown(now).trouble);
+    assert!(t.unwrap().contains("clock"));
+}

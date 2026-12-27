@@ -60,6 +60,15 @@ impl Sealed {
         })
     }
 
+    /// Nobody signed it: from before.
+    pub fn bare(master: Id, secret: Secret) -> Sealed {
+        Sealed {
+            master,
+            secret,
+            sig: [0; 64],
+        }
+    }
+
     fn hash(&self) -> [u8; 32] {
         sha256(&self.write(W(Vec::new())).0)
     }
@@ -149,6 +158,8 @@ pub struct People {
     all: HashMap<Id, One>,
     /// Who has or had a name, in the order it was first known here.
     names: HashMap<String, Vec<Id>>,
+    /// Every computer that is or was somebody's.
+    computers: HashMap<Id, Vec<Id>>,
     sums: Sums,
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
@@ -184,6 +195,7 @@ impl People {
         People {
             all: HashMap::new(),
             names: HashMap::new(),
+            computers: HashMap::new(),
             sums: vec![[0; 16]; 256],
             file: None,
             broken: None,
@@ -301,6 +313,12 @@ impl People {
         let f = o.story.face();
         let mut his: Vec<String> = f.before.iter().map(|n| low(n)).collect();
         his.push(low(&f.name));
+        for d in f.ever() {
+            let all = self.computers.entry(*d).or_default();
+            if !all.contains(id) {
+                all.push(*id);
+            }
+        }
         if o.story.lost_names() {
             self.names.retain(|n, all| {
                 if !his.contains(n) {
@@ -332,6 +350,38 @@ impl People {
         self.all.get(id).map(|o| &o.story)
     }
 
+    /// How he is now.
+    pub fn view(&self, id: &Id, now: u64) -> Option<Face> {
+        self.story(id).map(|s| s.view(now))
+    }
+
+    /// Whose computer this is now; else whose it was, or may be soon.
+    pub fn whose(&self, device: &Id, now: u64) -> Option<(Id, bool)> {
+        let all = self.computers.get(device)?;
+        let is = |id: &&Id| {
+            let f = self.view(id, now);
+            f.is_some_and(|f| f.devices.contains(device))
+        };
+        let id = all.iter().find(is).map(|id| (*id, true));
+        id.or(all.first().map(|id| (*id, false)))
+    }
+
+    /// Everybody of that name, who has it here first; also by "Dave~2".
+    pub fn all_named(&self, name: &str) -> Vec<Id> {
+        let one = |n: &str| self.called(n).copied().collect::<Vec<_>>();
+        let all = one(name);
+        if !all.is_empty() {
+            return all;
+        }
+        if let Some((n, i)) = name.rsplit_once('~') {
+            let i = i.parse::<usize>().ok().filter(|i| *i > 1);
+            if let Some(id) = i.and_then(|i| one(n).get(i - 1).copied()) {
+                return vec![id];
+            }
+        }
+        self.names.get(&low(name)).cloned().unwrap_or_default()
+    }
+
     pub fn sealed(&self, id: &Id) -> &[Sealed] {
         self.all.get(id).map_or(&[], |o| &o.sealed)
     }
@@ -350,8 +400,7 @@ impl People {
     /// Whose name it is here: his who had it first. If nobody is called so
     /// any more, his who was: it isn't free.
     pub fn named(&self, name: &str) -> Option<Id> {
-        let was = || self.names.get(&low(name)).and_then(|all| all.first());
-        self.called(name).next().or_else(was).copied()
+        self.all_named(name).first().copied()
     }
 
     /// How he is called here: somebody else with his name may have been known
@@ -404,6 +453,15 @@ impl People {
 
     pub fn print(&self, id: &Id) -> Option<[u8; 16]> {
         self.all.get(id).map(One::print)
+    }
+
+    /// All of him, also without the work.
+    pub fn whole(&self, id: &Id) -> Option<Parcel> {
+        let o = self.all.get(id)?;
+        Some(Parcel {
+            told: o.story.told(),
+            sealed: o.sealed.clone(),
+        })
     }
 
     /// To hand on; `None`: nobody would take him yet, or he isn't here.
@@ -471,6 +529,11 @@ impl People {
     /// What another directory has of a pilot.
     pub fn take(&mut self, p: &Parcel, word: Word, now: u64) -> Result<Change, String> {
         self.put(p, word, now, false)
+    }
+
+    /// The same from our own folder: also those without the work.
+    pub fn bring(&mut self, p: &Parcel, word: Word, now: u64) -> Result<Change, String> {
+        self.put(p, word, now, true)
     }
 
     /// `home`: also a new pilot without the work for his name.

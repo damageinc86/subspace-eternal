@@ -1,7 +1,6 @@
 //! A game's standing line to the pilot database: letters, channels, where
 //! others are.
 
-use crate::book::Keepers;
 use crate::pilot::{Account, Talk};
 use crate::say::{prove_computer, Say, Tell};
 use crate::talk::{open, seal, BoxKey, Copy, Down, Fate, Known, Letter, LetterId, Up, MOST_ASKED};
@@ -59,8 +58,6 @@ pub enum Event {
     },
     Say(Vec<String>),
     Places(Vec<(Id, Option<String>)>),
-    /// Who keeps the book, or its backups, changed.
-    Keepers,
 }
 
 struct Outgoing {
@@ -83,10 +80,11 @@ struct Unchecked {
     need: Vec<Id>,
 }
 
+/// (Two pilots may be of different groups of directories.)
+const LETTERS: Id = [0; 32];
+
 pub struct Line {
     link: Box<dyn Link>,
-    book: Id,
-    keepers: Keepers,
     pub me: Id,
     key: Key,
     secret: StaticSecret,
@@ -106,19 +104,16 @@ pub struct Line {
 impl Line {
     /// `been`: zones he was in lately.
     pub fn begin(t: Talk, a: &Account, been: Vec<Fingerprint>) -> Result<Line, String> {
-        let (book, keepers) = (t.book, t.keepers.clone());
         let link = t.into_link();
         let secret = a.letter_key()?;
         let c = (link.connection()).ok_or("The connection isn't there yet.")?;
         let me = Up::Me {
-            key: BoxKey::new(&book, &a.id, &a.key, &secret),
+            key: BoxKey::new(&a.book, &a.id, &a.key, &secret),
             proof: prove_computer(&a.key, &c),
             been,
         };
         let mut l = Line {
             link,
-            book,
-            keepers,
             me: a.id,
             key: a.key.again(),
             secret,
@@ -261,7 +256,7 @@ impl Line {
                     Some(Copy {
                         pilot,
                         device: k.device,
-                        sealed: seal(&self.book, &o.letter, &self.key, k).ok()?,
+                        sealed: seal(&LETTERS, &o.letter, &self.key, k).ok()?,
                     })
                 })
                 .collect();
@@ -321,11 +316,12 @@ impl Line {
             Down::Pilot {
                 name,
                 id,
-                entries,
+                shown,
+                told,
                 keys,
             } => {
                 self.asked.retain(|a| a.0 != id);
-                let Some(k) = Known::check(&self.keepers, &id, &entries, keys, now) else {
+                let Some(k) = Known::check(&id, shown, &told, keys, now) else {
                     return;
                 };
                 if !name.is_empty() && k.name.eq_ignore_ascii_case(name.trim()) {
@@ -350,7 +346,7 @@ impl Line {
             }
             Down::NoPilot(name) if name.is_empty() => {}
             Down::NoPilot(name) => self.events.push(Event::NoPilot(name)),
-            Down::Letter { id, sealed } => match open(&self.book, &self.secret, &sealed) {
+            Down::Letter { id, sealed } => match open(&LETTERS, &self.secret, &sealed) {
                 Some((l, device)) if l.id == id => self.check(l, device, true),
                 // (Nobody can ever read it: away with it.)
                 _ => self.got(vec![id]),
@@ -407,7 +403,6 @@ impl Line {
             Down::Say(all) => self.events.push(Event::Say(all)),
             Down::Places(all) => self.events.push(Event::Places(all)),
             Down::GotSessions(_) => {}
-            Down::Keepers => self.events.push(Event::Keepers),
         }
     }
 
