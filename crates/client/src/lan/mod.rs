@@ -2879,7 +2879,7 @@ mod tests {
         use look::panel::{Input, Pages};
         wait(|| {
             Pages::update(w, Input::default());
-            (w.note() != Some("One moment...")).then_some(())
+            (!w.is_busy()).then_some(())
         });
     }
 

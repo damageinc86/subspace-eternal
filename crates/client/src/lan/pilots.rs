@@ -415,6 +415,11 @@ impl Window {
         w
     }
 
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     fn job(&mut self, f: impl FnOnce() -> Result<Done, String> + Send + 'static) {
         if self.job.is_none() {
             (self.note, self.typing) = (None, None);
