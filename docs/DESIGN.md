@@ -3015,37 +3015,44 @@ prevented, so cheating has to be useless.
 Built:
 - **Pilot code** (`lock::make_code`, e.g. K7QF-29XM): 40 bits by chance, mixed into the password; asked for on a new
   computer only, shown on "Your pilot". With it a database's files are no use for guessing passwords.
-- **Anybody may copy the pilots without asking** (`desk::keep::for_all`), also behind a closed port, and carry on from
-  that copy. Not in it: marks of email addresses, names of computers, letters that wait, passwords from before pilot codes.
 - [Hide] is gone from Directory Host.
+- **Directories as equals** (owner's idea, 2026-12-27; next section).
 
-To build: directories as equals that swap pilots both ways, in place of turns (design:
-`docs/superpowers/specs/2026-12-27-equal-directories-design.md`); recovery by email needs two directories
-(today `By::Email` is only the host's word); kick and ban in Zone Host. **Don't accept backups by themselves before
-that exists:** who is on the list may take the book over at any time.
+To build: kick and ban in Zone Host.
+
+### Directories as equals (owner, 2026-12-27)
+
+Full text, with what can go wrong and what is done about it:
+`docs/superpowers/specs/2026-12-27-equal-directories-design.md`. It replaces main one and backups, [Accept], and the one
+official set of pilots (`2026-12-26-keepers-design.md` is history).
+
+- All directories that know each other have the same pilots, both ways. None is the main one, nobody accepts anybody. One
+  address typed at one of the two is enough. Private groups are allowed.
+- **A pilot is a story** (`accounts::story`): his signed steps, each naming the one before. Whether a step counts depends on
+  the story alone, so every program comes to the same end in any order: twelve words before password before computer.
+  What is known for 7 days is never undone.
+- `accounts::people` keeps all pilots of a computer in one growing file; `accounts::swap` compares two of them (256 sums,
+  then what differs) and is used by directories, zones and games alike. So every one of them is a whole copy:
+  what passwords are proven with (`lodges`) and time played are in it too.
+- **Names:** each directory stays with the pilot it knew first; the other is `Dave~2` there and may take a new name
+  (`Rename`). Passwords are proven under a pilot's *first* name, so a new name changes nothing about them.
+- **Work:** a new name costs 10 to 30 seconds of a computer (`lock::work`), which all check. For pilots of older builds their
+  directory does it in the background.
+- **Email recovery** needs the word of the two directories the pilot named, if he knew two.
+- Chats, whereabouts and letters go between directories (`accounts::far`): signed, numbered, passed on once.
+- A folder of the build before is taken over at the first start and kept as `pilots-before`. No way back.
+- A server without a window: `directories.txt` beside its settings, one address a line; "remove ADDRESS" takes one away.
+
+### Progress bars (owner, 2026-12-27)
+
+What takes longer than a few seconds shows the bar of the Base Duel map scan: making a pilot or taking a new name, a
+directory catching up, older pilots made ready, a zone's download, a beacon fetched or sent, a zone brought home.
+The bar for a new name shows how probable it was to be done by now, as that work is luck: it always moves, and may end early.
 
 ### Light hosts (owner, 2026-12-27)
 
 Directory Host and Zone Host are "to be as lightweight as possible": their stars stand still, and the window is drawn
 once a second until somebody touches it (`look::panel::run`).
-
-### Backups, and one set of pilots (owner, 2026-12-26; step 5)
-
-Full text: `docs/superpowers/specs/2026-12-26-keepers-design.md`. Code: `accounts::book::Keepers`, `accounts::desk::keep`.
-
-- One database keeps the book at a time; backups copy everything (files first, then the entries that need them) and
-  go on by themselves: after 3 minutes without the main one if most of its zones come, after 10 if anybody comes.
-- Who keeps the book stands in the book. Everybody comes to the same end (`Keepers::against`): who took over goes before
-  the one before him; not if that one had removed him; of two at once the first in the list.
-- Changes made on both sides are put in again. So what a pilot signs follows on what he *signed* before
-  (`Signed::link`), not on where it stood in the book. What can't fit (one name given twice) is kept in `lost.bin`.
-- Backups are accepted by hand (same code on both screens), and only if the main one reaches them at their address.
-- Any copy can carry on when all are gone; zones and games take that after 30 days of looking in vain.
-- Every game with a pilot keeps the whole book (`online/pilots/*/book.bin`).
-- **No islands:** `accounts/src/official.txt` holds the number of the one book; empty until the owner sends it. Then no
-  program takes another, and Directory Host doesn't offer a new one.
-- On a server without a window: a file `backups.txt` beside the directory's settings, with "accept CODE", "remove CODE" or
-  "hand over CODE".
 
 ### Files nobody can read with an editor (owner, 2026-12-26)
 

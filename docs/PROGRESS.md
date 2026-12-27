@@ -2146,7 +2146,7 @@ Done:
 - Independent review: 4 critical and 11 important findings, all fixed with tests but for those in L40.
 - Tried with the real programs (two Directory Hosts, a zone, two games): the main one killed, the backup went on after
   3 minutes, chats came back.
-- Guide for the owner: `docs/BACKUP-TEST-GUIDE.md`.
+- Guide for the owner: gone, see `docs/TWO-DIRECTORIES-TEST-GUIDE.md`.
 
 Next:
 - His test. His database's number for `accounts/src/official.txt` (it is in Directory Host's log).
@@ -2161,7 +2161,7 @@ Next:
 - After an independent review: copies follow whoever keeps the pilots now; a file says itself whether anything was left
   out of it, so a removed backup keeps what it had; strangers who copy get less of the computer's time; carrying on
   from a copy that was never accepted needs "Its address"; a pilot whose code is on another computer can type it.
-- Guide: `docs/BACKUP-TEST-GUIDE.md`. Then kick and ban, squads.
+- Guide: `docs/TWO-DIRECTORIES-TEST-GUIDE.md` (the older guide is gone). Then kick and ban, squads.
 - "Your pilot": [Delete...] takes a pilot off this computer (`Window::delete`, `Account::forget`).
 - **Directories as equals** (approved; design `specs/2026-12-27-equal-directories-design.md`, its order of building, step
   numbers from there). **Done:** the rules, `accounts::story` (step 1); all pilots of a directory, on disk, with names and signed

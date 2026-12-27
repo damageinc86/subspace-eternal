@@ -51,23 +51,10 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q36. Renaming a pilot** (asked 2026-12-26 after he wondered why a new name didn't count). Now a name is
   for good and a new name is a new pilot, as in the original. Should a pilot be able to take a new name and
   keep record, squad and chats, with the old one reserved for him?
-- **Q35.** Settled: backups with automatic succession, one set of pilots (step 5, built 2026-12-26; see `docs/DESIGN.md`).
-  Several equal keepers were proposed and not chosen: he can't count on three people.
-- **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). He said yes to the pilot code and to backups that
-  copy without asking; both are built (see `docs/DESIGN.md`). [Hide] is gone. Rest, in this order: directories take turns
-  writing; recovery by email needs two directories; kick and ban in Zone Host. Then squads.
-  Small: a directory that carried on by itself doesn't step back when the old main one returns. After carrying on from
-  an open copy pilots still show "Email recovery: on", though it must be turned on again.
-- **Q39. Directories as equals instead of turns.** Settled 2026-12-27: yes, with the rule that each directory stays with the
-  pilot it knew first. Being built (`docs/superpowers/specs/2026-12-27-equal-directories-design.md`). Replaces "turns" and
-  "email by two" of Q38, and Q37.
+- **Q38. Nobody may have power over the pilots** (owner, 2026-12-27). Built: pilot code, directories as equals, email recovery
+  by two. Rest: kick and ban in Zone Host. Then squads.
 - **L42. The file of pilots only grows** (`accounts::people`): every change adds a piece, nothing is ever packed. Fine for
   many thousand pilots; pack it one day at a start.
-- **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
-  set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
-  **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;
-  outside zones and players point to it. Its number (from *its* log) goes into `official.txt`.
-
 **Arenas and packs**
 
 - **Q1. Arena pack names.** Arena names inside zones are all lowercase
@@ -326,15 +313,8 @@ that it still happens before fixing it.
      (the zone's way would let its owner read it). To people in your list it waits and goes later.
   3. A computer of yours that is off for a year loses letters that waited for it; so does one with
      more than 500 waiting. Your other computers have them.
-- **L40. Backups, small things** (2026-12-26, from building and reviewing step 5):
-  - Two people carry on a lost book at the same time: each zone and game stays with the one it found first. Wanted:
-    the one most zones follow.
-  - After everybody was gone, an old main one that comes back doesn't learn of whoever carried on.
-  - The 30 days can't be cut short by a zone's owner.
-  - Letters that waited only on the cut-off main one come through when their writer's game is online again, not before.
-  - After an old folder of a database *without* a backup is put back, zones refuse it if they know more.
-  - A computer's clock set back by hours delays looking for each other by as long.
-  - [Carry on a lost directory...] takes the longest copy without asking which.
+- **L40. Directories as equals, small things** (2026-12-27): a computer added to a pilot at one directory is "(unknown)" in
+  the list of computers at another, as names of computers aren't swapped.
 - **L41. Windows servers without a graphics card** (2026-12-26: Directory Host closed at once on his friend's VM).
   A download of its own brings Mesa, which draws with the processor; tried on GitHub's Windows machine. His
   friend found it used 25% of the processor (2026-12-27): it draws once a second now while nobody touches it. Rest: two client
@@ -345,6 +325,9 @@ that it still happens before fixing it.
   computer with his chats, after a page that says so. In the database he stays.
 
 ## Settled
+
+- **Q35, Q37, Q39. Backups, one official set of pilots, directories as equals** (2026-12-26 and 27): directories as equals, no
+  official set, private groups allowed. Built 2026-12-27; `docs/DESIGN.md`.
 
 - **L29. A zone behind a relay in the online list** (2026-12-25): **yes**, "Address players
   use" in Zone Host, any address or name, not one service's only. Built with step 2;
