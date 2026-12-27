@@ -53,6 +53,12 @@ LAN host altering stats, round results and rankings. In the design; all built bu
   keep record, squad and chats, with the old one reserved for him?
 - **Q35.** Settled: backups with automatic succession, one set of pilots (step 5, built 2026-12-26; see `docs/DESIGN.md`).
   Several equal keepers were proposed and not chosen: he can't count on three people.
+- **Q38. A main directory whose owner won't accept backups** (asked by him 2026-12-27: "what if the person hosting the
+  first ever directory server gets an inflated sense of ego and doesn't click [accept]"). Today nothing helps: the 30 days
+  count only while the main one is away. Proposed, waiting for his answer: (1) every directory that shares the pilots
+  copies the public book by itself, with no click, and is in line to go on; (2) the click stays only for what checks
+  passwords; (3) most of the established zones can move the pilots away from a main one that is there but unfair;
+  (4) the founder can always take the pilots back; he starts the real set himself.
 - **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
   set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
   **2026-12-26:** no: a new start on a friend's Windows VM, whose Directory Host holds a brand new set of pilots;
