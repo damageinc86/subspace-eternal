@@ -2161,4 +2161,5 @@ Next:
 - After an independent review: copies follow whoever keeps the pilots now; a file says itself whether anything was left
   out of it, so a removed backup keeps what it had; strangers who copy get less of the computer's time; carrying on
   from a copy that was never accepted needs "Its address"; a pilot whose code is on another computer can type it.
-- Guide: `docs/BACKUP-TEST-GUIDE.md`. Next: turns (Q38), then email by two, kick and ban, squads.
+- Guide: `docs/BACKUP-TEST-GUIDE.md`. Next: directories as equals (Q39; the design waits
+  for the owner's yes), then kick and ban, squads.

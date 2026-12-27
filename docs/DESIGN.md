@@ -3019,9 +3019,10 @@ Built:
   that copy. Not in it: marks of email addresses, names of computers, letters that wait, passwords from before pilot codes.
 - [Hide] is gone from Directory Host.
 
-To build: directories take turns writing (no main one, no [Accept], no [Hand over]); recovery by email needs two directories
-(today `By::Email` is only the host's word); kick and ban in Zone Host. **Don't accept backups by themselves before the
-turns exist:** who is on the list may take the book over at any time.
+To build: directories as equals that swap pilots both ways, in place of turns (design:
+`docs/superpowers/specs/2026-12-27-equal-directories-design.md`); recovery by email needs two directories
+(today `By::Email` is only the host's word); kick and ban in Zone Host. **Don't accept backups by themselves before
+that exists:** who is on the list may take the book over at any time.
 
 ### Light hosts (owner, 2026-12-27)
 
