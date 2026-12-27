@@ -3006,6 +3006,31 @@ Code: `accounts::{book,lock,login,desk,pilot}`, `server::pilots`, `client::lan::
 Code: `zones::{away,home,hosted}`, `headless`, `net::control`, `server::control` (`Grounds`),
 `zonehost::app::far`.
 
+### Backups, and one set of pilots (owner, 2026-12-26; step 5)
+
+Full text: `docs/superpowers/specs/2026-12-26-keepers-design.md`. Code: `accounts::book::Keepers`, `accounts::desk::keep`.
+
+- One database keeps the book at a time; backups copy everything (files first, then the entries that need them) and
+  go on by themselves: after 3 minutes without the main one if most of its zones come, after 10 if anybody comes.
+- Who keeps the book stands in the book. Everybody comes to the same end (`Keepers::against`): who took over goes before
+  the one before him; not if that one had removed him; of two at once the first in the list.
+- Changes made on both sides are put in again. So what a pilot signs follows on what he *signed* before
+  (`Signed::link`), not on where it stood in the book. What can't fit (one name given twice) is kept in `lost.bin`.
+- Backups are accepted by hand (same code on both screens), and only if the main one reaches them at their address.
+- Any copy can carry on when all are gone; zones and games take that after 30 days of looking in vain.
+- Every game with a pilot keeps the whole book (`online/pilots/*/book.bin`).
+- **No islands:** `accounts/src/official.txt` holds the number of the one book; empty until the owner sends it. Then no
+  program takes another, and Directory Host doesn't offer a new one.
+- On a server without a window: a file `backups.txt` beside the directory's settings, with "accept CODE", "remove CODE" or
+  "hand over CODE".
+
+### Files nobody can read with an editor (owner, 2026-12-26)
+
+`net::veil`: AES-256-GCM with a key in the program (against looking and changing by hand, not against a programmer), or
+with a pilot's own key (chats). All files of game, zone and directory but: logs, which pilot was flown last, the zone's own
+network certificate, and what players edit (maps, ship settings, arena packs, bots, graphics). Old plain files are read, and
+written the new way next time; older builds can't read them then.
+
 ### Chats between zones (owner, 2026-12-26; step 4a)
 
 Design: `docs/superpowers/specs/2026-12-26-records-and-commands-design.md`. Test:

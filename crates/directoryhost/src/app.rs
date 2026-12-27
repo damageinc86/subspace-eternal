@@ -807,6 +807,9 @@ impl App {
                 bright("a backup, with everything: it goes on if the main one is gone")
             }
         }));
+        if let Some(why) = &p.why {
+            out.push(label("").and(bad(why.clone())));
+        }
         out.push(label("Its code:").and(text(p.code.clone())));
         let address = if self.settings.address.is_empty() {
             grey("as others see it")

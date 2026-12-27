@@ -2136,3 +2136,18 @@ After his test (2026-12-26): a waiting message arrives; note now "(player curren
 return)"; `::`, `:::` cycle through the last five who wrote (nullspace `ChatController`); `?usage` is always your own,
 `/?usage` the ticked player's; your own channel lines show in the usual chat like the others'. `#` and `:#sqd:`
 come with the squads (4b); until then they are never sent to everybody.
+
+## 2026-12-26 — Internet step 5: backups; hidden files
+
+Done:
+- Files of game, zone and directory can't be read or changed with an editor (`net::veil`).
+- Backups of the pilot database: be one, accept, copy, take over, give way, hand over, carry on from any copy.
+  Zones and games find whoever goes on; zones are also listed at the backup's directory; games keep the book.
+- Independent review: 4 critical and 11 important findings, all fixed with tests but for those in L40.
+- Tried with the real programs (two Directory Hosts, a zone, two games): the main one killed, the backup went on after
+  3 minutes, chats came back.
+- Guide for the owner: `docs/BACKUP-TEST-GUIDE.md`.
+
+Next:
+- His test. His database's number for `accounts/src/official.txt` (it is in Directory Host's log).
+- Then squads (4b), then records of all zones (4c).

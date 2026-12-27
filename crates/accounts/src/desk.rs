@@ -248,6 +248,8 @@ pub struct Shown {
     /// Which book it is, for all to see; and this computer's code.
     pub book: Id,
     pub code: String,
+    /// Why a backup gets nothing.
+    pub why: Option<String>,
     pub address: String,
 }
 
@@ -356,7 +358,10 @@ impl Desk {
             mail_day: 0,
             broken: None,
             keep: keeping,
-            log: wrong.into_iter().collect(),
+            // (Its number is public; the owner sends it for `official.txt`.)
+            log: std::iter::once(format!("this is the pilot database {}", hex(&book.id)))
+                .chain(wrong)
+                .collect(),
             book,
         })
     }
@@ -371,6 +376,7 @@ impl Desk {
             backups: self.backups(),
             book: self.book.id,
             code: code_of(&self.key.id()),
+            why: self.why(),
             address: self.book.keepers.address.clone(),
             ..self.shown.clone()
         }

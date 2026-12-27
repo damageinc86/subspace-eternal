@@ -422,6 +422,13 @@ impl Desk {
         }
     }
 
+    /// For its owner, while it waits.
+    pub(super) fn why(&self) -> Option<String> {
+        let waits = matches!(&self.keep.role, Role::Spare(m) if !m.accepted);
+        let said = self.keep.said.as_ref().filter(|_| waits)?;
+        Some(said.trim_start_matches("ERROR ").to_owned())
+    }
+
     pub(super) fn offers(&self) -> Vec<Offer> {
         let mut all = self.keep.offers.clone();
         for o in &mut all {
@@ -900,6 +907,11 @@ impl Desk {
                 let ip = v.at.ip().to_canonical();
                 let given = !address.is_empty();
                 if !given && (self.relay || ip.is_loopback()) {
+                    if self.book.keepers.is_spare(&key) {
+                        // (As it stands in the book.)
+                        self.keep.asked.insert(key, now);
+                        return Ok(Tell::Sent);
+                    }
                     return Err(
                         "The main directory can't see where you are: type the address \
                                 others reach this computer at."
@@ -1286,7 +1298,7 @@ impl Desk {
         }
         self.visitors.clear();
         self.log
-            .push("the main directory is gone: this one keeps the pilots now".into());
+            .push("this directory is the main one now: it keeps the pilots".into());
         // What we once wrote ourselves and could hand to nobody.
         for (s, p) in std::mem::take(&mut self.keep.orphans) {
             match self.again(s.clone(), &p, now) {
@@ -1529,6 +1541,7 @@ impl Desk {
             ) => {
                 m.heard = now;
                 m.accepted = true;
+                self.keep.said = None;
                 (m.run, m.told, m.more, m.zones) = (run, since, more, zones);
                 if !names.is_empty() {
                     m.ready = false;

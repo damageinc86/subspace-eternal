@@ -417,7 +417,7 @@ fn a_damaged_book_keeps_what_is_good() {
     w.start();
     let x = w.halt();
     assert_eq!(x.book.pilots(), 1);
-    assert!(x.log[0].contains("damaged") && w.dir.join("db/book.damaged").is_file());
+    assert!(x.log.iter().any(|l| l.contains("damaged")) && w.dir.join("db/book.damaged").is_file());
     // (So does a signature that never got to the disk.)
     let mut zeroed = b.clone();
     let n = b.len();

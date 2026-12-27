@@ -51,24 +51,10 @@ LAN host altering stats, round results and rankings. In the design; all built bu
 - **Q36. Renaming a pilot** (asked 2026-12-26 after he wondered why a new name didn't count). Now a name is
   for good and a new name is a new pilot, as in the original. Should a pilot be able to take a new name and
   keep record, squad and chats, with the old one reserved for him?
-- **Q35. No main pilot database at all: several equal keepers** (2026-12-26; his main concern, to be settled
-  before squads). Proposed instead of "one main and spares" (Q32): 3 to 5 pilot databases run by
-  different people hold the same book. A new name, a password change and later a squad count
-  once more than half of them have signed. The others go on when fewer than half are gone. Games and
-  zones use whichever answers; keepers pass letters, channels and whereabouts on to each other. More
-  than half add or remove a keeper, also the first one. If most are gone for good: Q32's rule (zones
-  confirm, books that grew apart merge). Directories stay lists only, as many as anybody likes, and
-  can turn a zone away; keepers can't, as zones only read the book. Costs: people must run
-  them; new names wait while most are gone; each keeper could guess at weak passwords.
-  Not chosen: names per directory ("Dave@daves"), a blockchain. Built before 4b if he agrees.
-  **His answer (2026-12-26):** he can't count on three people; perhaps one or two would run a backup, and for a
-  long time all of it will be his. He wants something automatic, blockchain-like without its weight.
-  **Proposed instead:** one keeper at a time (Q32's spares), and nobody needed for it to go on: zones
-  and every pilot's game hold the book, compare it and countersign its newest page by
-  themselves; a spare can be his own second computer; with main and spares silent for 30 days
-  anybody carries on from a copy, and zones and games follow the book most known zones hold; new players may
-  play under a name not yet confirmed while no keeper answers. Equal keepers stay possible later with the
-  same book. Step 5 would come before 4b. **Yes (2026-12-26).** Being built as step 5, before 4b.
+- **Q35.** Settled: backups with automatic succession, one set of pilots (step 5, built 2026-12-26; see `docs/DESIGN.md`).
+  Several equal keepers were proposed and not chosen: he can't count on three people.
+- **Q37. The number of his pilot database** (2026-12-26): needed for `accounts/src/official.txt`, so that no other
+  set of pilots can exist. It stands in Directory Host's log. Are the present ones the test pilots to go on with?
 
 **Arenas and packs**
 
@@ -328,6 +314,16 @@ that it still happens before fixing it.
      (the zone's way would let its owner read it). To people in your list it waits and goes later.
   3. A computer of yours that is off for a year loses letters that waited for it; so does one with
      more than 500 waiting. Your other computers have them.
+- **L40. Backups, small things** (2026-12-26, from building and reviewing step 5):
+  - Two people carry on a lost book at the same time: each zone and game stays with the one it found first. Wanted:
+    the one most zones follow.
+  - After everybody was gone, an old main one that comes back doesn't learn of whoever carried on.
+  - The 30 days can't be cut short by a zone's owner.
+  - Letters that waited only on the cut-off main one come through when their writer's game is online again, not before.
+  - After an old folder of a database *without* a backup is put back, zones refuse it if they know more.
+  - A computer's clock set back by hours delays looking for each other by as long.
+  - [Carry on a lost directory...] takes the longest copy without asking which.
+
 - **Q34. Chats after "remove this pilot"** (2026-12-26). If somebody takes a pilot off a computer, his
   chats stay readable there in the folder. Delete them too, keep them, or ask each time?
 
