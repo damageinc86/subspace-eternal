@@ -272,6 +272,32 @@ fn a_second_directory_needs_only_the_address() {
     assert_eq!(w.with(0, |d| d.people.len()), 2);
 }
 
+/// Pilots of older builds come without the work, and their owner may never
+/// play again: their directory does it for them.
+#[test]
+fn pilots_from_before_reach_the_others_without_their_owners() {
+    let w = World::new("nowork", 2);
+    w.start(0, &[]);
+    let dave = w.pilot(0, "a", "Dave");
+    w.stop(0);
+    let at = w.at(0).join("people.bin");
+    let mut p = People::open(&at).unwrap().0.whole(&dave.id).unwrap();
+    std::fs::remove_file(&at).unwrap();
+    p.told.work = (0..)
+        .find(|n| !worked(&effort_for(&dave.book, &dave.id, "Dave"), *n))
+        .unwrap();
+    let mut without = People::open(&at).unwrap().0;
+    without.bring(&p, Word::None, unix()).unwrap();
+    assert!(without.parcel(&dave.id).is_none());
+    drop(without);
+    w.start(1, &[]);
+    w.start(0, &[1]);
+    until(|| {
+        w.pass(1);
+        (w.with(1, |d| d.people.len()) == 1).then_some(())
+    });
+}
+
 #[test]
 fn a_name_is_given_once() {
     let w = World::new("names", 2);

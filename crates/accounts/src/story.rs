@@ -552,9 +552,14 @@ impl Story {
         f
     }
 
+    /// What the work is done for: his first name.
+    pub fn what_work(&self) -> [u8; 32] {
+        effort_for(&self.mark, &self.face.id, self.face.root())
+    }
+
     /// The work for his first name. Whether that is news.
     pub fn show_work(&mut self, work: u64) -> bool {
-        let what = effort_for(&self.mark, &self.face.id, self.face.root());
+        let what = self.what_work();
         let news = !self.has_work() && worked(&what, work);
         if news {
             self.work = work;
@@ -564,8 +569,7 @@ impl Story {
 
     /// Without it no other directory takes him.
     pub fn has_work(&self) -> bool {
-        let what = effort_for(&self.mark, &self.face.id, self.face.root());
-        worked(&what, self.work)
+        worked(&self.what_work(), self.work)
     }
 
     /// From when on this open request may count here.

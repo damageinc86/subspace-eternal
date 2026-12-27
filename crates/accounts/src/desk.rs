@@ -204,6 +204,8 @@ enum Did {
     /// The code is out, or why not.
     Sent(Id, String, Result<(), String>),
     NotHis,
+    /// The work for the name of a pilot from before.
+    Worked(Id, u64),
 }
 
 fn letter(name: &str, digits: &str) -> String {
@@ -375,6 +377,28 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Pilots from before have no work to show, and nobody else would take them.
+/// Their owners may never come again, so it is done here, one by one.
+fn see_to_work(people: &People, done: Sender<Did>) -> Result<(), String> {
+    let of = |id: Id| people.story(&id).map(|s| (id, s.what_work()));
+    let all: Vec<_> = people.without_work().into_iter().filter_map(of).collect();
+    if all.is_empty() {
+        return Ok(());
+    }
+    let run = move || {
+        for (id, what) in all {
+            if done
+                .send(Did::Worked(id, crate::lock::work(&what)))
+                .is_err()
+            {
+                return;
+            }
+        }
+    };
+    let t = std::thread::Builder::new().name("work".into()).spawn(run);
+    t.map(drop).map_err(|e| e.to_string())
+}
+
 impl Desk {
     /// The pilots in `dir`, or a new folder for them.
     pub fn open(dir: &Path, post: Post, now: u64) -> Result<Desk, String> {
@@ -394,6 +418,7 @@ impl Desk {
         let lodges = open_lodges(dir, mark, &key, &people)?;
         let (jobs, todo) = channel();
         let (tell, done) = channel();
+        see_to_work(&people, tell.clone())?;
         std::thread::Builder::new()
             .name("mail".into())
             .spawn(move || work(&todo, &tell, post))
@@ -640,6 +665,15 @@ impl Desk {
             Did::Sent(_, _, Err(e)) => {
                 self.log.push("ERROR a recovery code wasn't sent".into());
                 self.shown.mail_trouble = Some(e);
+            }
+            Did::Worked(id, work) => {
+                if self.people.show_work(&id, work, now) == Ok(true) {
+                    self.news.push((id, 0));
+                }
+                if self.people.without_work().is_empty() {
+                    let line = "all pilots from before can go to other directories now";
+                    self.log.push(line.into());
+                }
             }
             Did::NotHis => self
                 .log

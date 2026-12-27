@@ -657,6 +657,23 @@ impl People {
         self.put(p, word, now, true)
     }
 
+    /// Those of older builds without the work: no other directory takes them.
+    pub fn without_work(&self) -> Vec<Id> {
+        let of = self.all.iter().filter(|o| !o.1.story.has_work());
+        of.map(|o| *o.0).collect()
+    }
+
+    /// The work for his first name, done for him. Whether it is news.
+    pub fn show_work(&mut self, id: &Id, work: u64, now: u64) -> Result<bool, String> {
+        let Some(s) = self.story(id) else {
+            return Ok(false);
+        };
+        let mut told = s.told();
+        told.work = work;
+        let p = Parcel::only(told);
+        self.put(&p, Word::None, now, true).map(|c| c.news)
+    }
+
     /// Something beside his story. Whether it is news.
     pub fn beside(
         &mut self,
