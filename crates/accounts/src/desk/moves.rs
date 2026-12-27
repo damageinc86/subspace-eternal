@@ -302,7 +302,20 @@ fn the_backup_goes_on_and_the_old_one_comes_back_as_its_backup() {
     let w = World::new("over", 2);
     w.start(0);
     let dave = w.pilot(0, "Dave");
+    let mut line = crate::line::Line::begin(w.talk(0, None).unwrap(), &dave, vec![]).unwrap();
+    until("ready", || {
+        assert_eq!(line.poll(unix()), None);
+        line.events.pop()
+    });
     w.backup(1);
+    // His game hears of it at once.
+    until("news", || {
+        assert_eq!(line.poll(unix()), None);
+        line.events
+            .contains(&crate::line::Event::Keepers)
+            .then_some(())
+    });
+    line.close();
     // While it waits it says so, and takes nothing.
     let e = w.talk(1, None).err().unwrap();
     assert!(e.contains("backup"), "{e}");

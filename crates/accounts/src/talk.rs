@@ -402,6 +402,8 @@ pub enum Down {
     Places(Vec<(Id, Option<String>)>),
     /// Sessions up to this number are kept.
     GotSessions(u64),
+    /// Who keeps the book, or its backups, changed: the game asks.
+    Keepers,
 }
 
 impl std::fmt::Debug for Up {
@@ -567,6 +569,7 @@ impl Down {
                 (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
             }),
             Down::GotSessions(n) => W::new(11).u64(*n),
+            Down::Keepers => W::new(12),
         }
         .0
     }
@@ -614,6 +617,7 @@ impl Down {
                 Some((i, on.then_some(p)))
             })?),
             11 => Down::GotSessions(r.u64()?),
+            12 => Down::Keepers,
             _ => return None,
         };
         r.0.is_empty().then_some(d)
@@ -756,6 +760,7 @@ mod tests {
             Down::Say(vec!["one".into()]),
             Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
             Down::GotSessions(4),
+            Down::Keepers,
         ];
         for d in downs {
             assert_eq!(Down::decode(&d.encode()), Some(d));

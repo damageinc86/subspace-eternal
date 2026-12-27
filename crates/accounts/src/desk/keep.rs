@@ -8,7 +8,7 @@ use crate::book::{Against, Book, Deed, Entry, Keepers, Signed, Spare, MOST_SPARE
 use crate::login::Lodge;
 use crate::say::{prove_spare, proven_book, proven_spare, Say, Tell, PAGE};
 use crate::shelf::Shelf;
-use crate::talk::Up;
+use crate::talk::{Down, Up};
 use net::cert::sha256;
 use net::link::{Link, LinkEvent};
 use net::msg::{R, W};
@@ -428,7 +428,9 @@ impl Desk {
         if !self.may_write() {
             return Err("Only the main database can do that.".into());
         }
-        self.write_deed(Deed::Keep { address, spares }, now)
+        self.write_deed(Deed::Keep { address, spares }, now)?;
+        self.board.tell_games(&Down::Keepers);
+        Ok(())
     }
 
     /// The owner takes somebody as a backup.

@@ -59,6 +59,8 @@ pub enum Event {
     },
     Say(Vec<String>),
     Places(Vec<(Id, Option<String>)>),
+    /// Who keeps the book, or its backups, changed.
+    Keepers,
 }
 
 struct Outgoing {
@@ -405,6 +407,7 @@ impl Line {
             Down::Say(all) => self.events.push(Event::Say(all)),
             Down::Places(all) => self.events.push(Event::Places(all)),
             Down::GotSessions(_) => {}
+            Down::Keepers => self.events.push(Event::Keepers),
         }
     }
 

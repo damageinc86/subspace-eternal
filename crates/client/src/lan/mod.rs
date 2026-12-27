@@ -1173,6 +1173,11 @@ impl Lan {
         self.dialog = Some(Dialog::Pilot(dialog::PilotWindow(Rc::new(RefCell::new(w)))));
     }
 
+    /// Now, not in an hour.
+    pub fn look_for_news(&mut self) {
+        self.news_at = None;
+    }
+
     /// Every frame: does anybody else want one of our pilots? `now`: he may
     /// be told.
     fn watch_pilots(&mut self) {

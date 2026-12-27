@@ -392,6 +392,12 @@ impl Board {
         r.1 > most
     }
 
+    /// To every game.
+    pub fn tell_games(&mut self, d: &Down) {
+        let all = self.games.values().flatten();
+        self.out.extend(all.map(|l| (*l, d.clone())));
+    }
+
     /// Zones on the line now.
     pub fn zones(&self) -> Vec<Id> {
         self.zones.keys().copied().collect()

@@ -95,6 +95,8 @@ pub struct Chats {
     late_at: Instant,
     /// Whom the database watches for us.
     watched: Vec<Id>,
+    /// Who keeps the pilots may have changed: our game looks.
+    pub keepers: bool,
     pub window: window::Window,
 }
 
@@ -139,6 +141,7 @@ impl Default for Chats {
             wait: 0,
             asked: Vec::new(),
             late: 0,
+            keepers: false,
             late_at: Instant::now(),
             watched: Vec::new(),
             window: Default::default(),
@@ -367,8 +370,10 @@ impl Chats {
 
     fn happened(&mut self, e: Event, chat: &mut Chat) {
         match e {
+            Event::Keepers => self.keepers = true,
             Event::Ready => {
                 event("chats: the line to the pilot database stands");
+                self.keepers = true;
                 self.wait = 0;
                 let zone = self.flown.as_ref().and_then(|f| f.zone);
                 let names: Vec<_> = self.channels.iter().map(|c| c.name.clone()).collect();
