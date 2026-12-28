@@ -469,7 +469,9 @@ impl Ship {
         }
         let radius = settings.radius_pixels();
         let bounce = arena.effective_bounce_factor();
-        self.bounced = if map.walls().is_some() {
+        // (No real ship is that big; the round one would look at every tile
+        // under it.)
+        self.bounced = if map.walls().is_some() && radius <= 100 {
             glide(self, radius * UNITS_PER_PIXEL, bounce, map)
         } else {
             move_square(self, radius, bounce, map)
@@ -797,9 +799,19 @@ fn glide(ship: &mut Ship, r: i64, bounce: i64, map: &TileMap) -> bool {
         }
     }
 
-    let (x, y) = (ship.x + ship.vx, ship.y + ship.vy);
-    let Some(at) = map.touched(x, y, r, f) else {
-        (ship.x, ship.y) = (x, y);
+    // The first wall on a way from here, and where the ship touches it. A
+    // very fast ship looks every ship's radius, so as not to jump a thin one.
+    let ahead = |from: (i64, i64), by: (i64, i64)| {
+        let steps = (by.0.abs().max(by.1.abs()) / r + 1).min(1000);
+        (1..=steps).find_map(|k| {
+            let c = (from.0 + by.0 * k / steps, from.1 + by.1 * k / steps);
+            Some((c, map.touched(c.0, c.1, r, f)?))
+        })
+    };
+    let before = (ship.vx, ship.vy);
+    let Some(((x, y), at)) = ahead((ship.x, ship.y), before) else {
+        ship.x += ship.vx;
+        ship.y += ship.vy;
         return false;
     };
     let mut n = facing_ship(map, (x, y), at, f);
@@ -827,14 +839,23 @@ fn glide(ship: &mut Ship, r: i64, bounce: i64, map: &TileMap) -> bool {
         }
     }
     let along = bounce_off(ship, n, bounce);
-    let (x, y) = (ship.x + along.0, ship.y + along.1);
-    if let Some(to) = off_wall(&free, (x, y), n) {
+    let Some((c, at)) = ahead((ship.x, ship.y), along) else {
+        ship.x += along.0;
+        ship.y += along.1;
+        return true;
+    };
+    if let Some(to) = off_wall(&free, c, n) {
         (ship.x, ship.y) = to;
-    } else if let Some(at) = map.touched(x, y, r, f) {
-        // A second wall in a corner.
-        let n = facing_ship(map, (x, y), at, f);
+        return true;
+    }
+    // A second wall in a corner.
+    let second = facing_ship(map, c, at, f);
+    if into(ship, second) < 0 {
+        bounce_off(ship, second, bounce);
         if into(ship, n) < 0 {
-            bounce_off(ship, n, bounce);
+            // Into the first one again: in a notch, back the way it came.
+            let slower = |v: i64| -v * 16 / bounce;
+            (ship.vx, ship.vy) = (slower(before.0), slower(before.1));
         }
     }
     true

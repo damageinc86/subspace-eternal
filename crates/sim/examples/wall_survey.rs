@@ -19,20 +19,25 @@ fn main() {
     if quick {
         args.remove(0);
     }
+    let radius: i64 = std::env::var("RADIUS").map_or(14, |r| r.parse().unwrap());
     for path in args {
         let Ok(mut map) = TileMap::from_lvl(&std::fs::read(&path).unwrap()) else {
             println!("{path}\tunreadable");
             continue;
         };
         let start = std::time::Instant::now();
-        map.fit_walls(14);
+        map.fit_walls(radius);
         let ms = start.elapsed().as_millis();
-        let w = map.walls().unwrap();
+        let Some(w) = map.walls() else {
+            println!("{path}\t{ms} ms\tgiven up: whole squares");
+            continue;
+        };
         let bad = if quick { Vec::new() } else { beyond(&map) };
         println!(
-            "{path}\t{ms} ms\tcut {}\tkept {}\tbeyond {}\t{:?}",
+            "{path}\t{ms} ms\tcut {}\tkept {}\twork {}\tbeyond {}\t{:?}",
             w.cut,
             w.kept,
+            w.work,
             bad.len(),
             bad.first()
         );

@@ -1582,7 +1582,7 @@ impl World {
     /// `BrickSpan` long. Returns how many brick tiles were placed.
     pub(crate) fn drop_bricks(&mut self, i: usize) -> usize {
         let p = &self.players[i];
-        let (dropx, dropy) = (p.ship.x / UNITS_PER_TILE, p.ship.y / UNITS_PER_TILE);
+        let (dropx, dropy) = self.map.tile_to_lay_on(p.ship.x, p.ship.y);
         let (freq, direction) = (p.frequency, p.ship.direction() as i64);
         let weapons = self.arena.weapons;
         let length = weapons.brick_span as i64;

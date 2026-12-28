@@ -24,9 +24,15 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 }
 
 /// The pictures of tile ids 1 to 161 (index 0 = id 1). A tile outside the
-/// picture is full. `None` if the picture can't be read.
+/// picture is full. `None` if there is no picture; whole squares if there
+/// is one of a kind that isn't read here.
 pub fn wall_tiles(bytes: &[u8]) -> Option<Vec<Tile>> {
-    let (width, height, shows) = read(bytes)?;
+    if !bytes.starts_with(b"BM") {
+        return None;
+    }
+    let Some((width, height, shows)) = read(bytes) else {
+        return Some(vec![FULL; 161]);
+    };
     let tile = |i: usize| {
         let (x0, y0) = (i % COLUMNS * TILE, i / COLUMNS * TILE);
         if x0 + TILE > width || y0 + TILE > height {
@@ -43,9 +49,6 @@ pub fn wall_tiles(bytes: &[u8]) -> Option<Vec<Tile>> {
 
 /// Width, height and, from the top left, whether each pixel shows.
 fn read(b: &[u8]) -> Option<(usize, usize, Vec<bool>)> {
-    if !b.starts_with(b"BM") {
-        return None;
-    }
     let start = u32_at(b, 10)? as usize;
     let header = u32_at(b, 14)? as usize;
     if header < 40 {

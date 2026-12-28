@@ -22,17 +22,17 @@ the same results as before to the last unit. Bots' code is not changed.
 
 ## Tasks
 
-- [ ] 1. `bmp::opaque_tiles(&[u8]) -> Option<Vec<[u16; 16]>>`; test every format
+- [x] 1. `bmp::opaque_tiles(&[u8]) -> Option<Vec<[u16; 16]>>`; test every format
       against the client's own decoder on real tilesets.
-- [ ] 2. `walls::Walls::fit(...)`: free places before/after, leaks, filled
+- [x] 2. `walls::Walls::fit(...)`: free places before/after, leaks, filled
       shapes. Tests: a sealed hollow stays sealed, a slant opens, black stays
       solid, a fence is filled.
-- [ ] 3. Ships (`ship::glide`). Tests: flat walls equal the old rules over
+- [x] 3. Ships (`ship::glide`). Tests: flat walls equal the old rules over
       random flights; slanted corridor flown without touching; mirror bounce;
       random flights over real maps never enter a wall.
-- [ ] 4. Shots. Tests: pass the black half, bounce off a slope, equal to the
+- [x] 4. Shots. Tests: pass the black half, bounce off a slope, equal to the
       old rules on flat walls.
-- [ ] 5. World, log line, developer overlay `SSR_SHOW_WALLS`, network version,
+- [x] 5. World, log line, developer overlay `SSR_SHOW_WALLS`, network version,
       test builds, documents.
-- [ ] 6. Every map in the reference folder: loads, stays sealed, time taken.
-- [ ] 7. Independent review; fixes; build for the owner.
+- [x] 6. Every map in the reference folder: loads, stays sealed, time taken.
+- [x] 7. Independent review; fixes; build for the owner.

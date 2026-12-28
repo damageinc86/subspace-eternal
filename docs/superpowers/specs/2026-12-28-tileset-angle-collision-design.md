@@ -40,7 +40,7 @@ Continuum's physics on purpose; everything not named here stays as it was.
 ## Left to the builder
 
 - "Too small for a ship": the smallest ship radius in the arena's settings
-  (at most 16). The same filled-in shape is used for shots, so a bullet can't
+  (at most 15). The same filled-in shape is used for shots, so a bullet can't
   slip through a chain-link fence.
 - "A place they couldn't get to": two areas Continuum kept apart, or anywhere
   more than 40 pixels beyond where a ship could be.

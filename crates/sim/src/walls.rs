@@ -28,6 +28,11 @@ const KEPT: u32 = 1;
 /// Cells from here on are `shapes[cell - SHAPES]`.
 const SHAPES: u32 = 2;
 
+/// Pixels looked at before a map is given up on (it then has whole squares).
+/// The biggest real maps need under a half. A count, not a time: every
+/// computer in a game must decide alike.
+const PATIENCE: u64 = 20_000_000;
+
 /// The shape of every wall tile on a map.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Walls {
@@ -37,6 +42,10 @@ pub struct Walls {
     /// Tiles whose shape follows the artwork, and tiles kept square.
     pub cut: usize,
     pub kept: usize,
+    /// Pixels it took, for the curious.
+    pub work: u64,
+    /// Not a map to follow the artwork of: made to take forever.
+    pub given_up: bool,
 }
 
 /// How a wall tile meets things.
@@ -70,8 +79,15 @@ impl Walls {
     }
 
     /// The radius walls are worked out for, given the smallest ship's.
+    ///
+    /// A ship of exactly 8 or 16 pixels touches both sides of a gap one or
+    /// two tiles wide, so whether it fits hangs on nothing; one pixel less
+    /// settles it. Bigger ships fit into nothing these don't.
     pub fn working_radius(smallest: i64) -> i64 {
-        smallest.clamp(1, 16)
+        match smallest.clamp(1, 15) {
+            8 => 7,
+            r => r,
+        }
     }
 
     /// Work out the walls of a map. `solid(x, y)`: a tile that stops ships,
@@ -84,9 +100,17 @@ impl Walls {
     ) -> Self {
         let radius = Self::working_radius(smallest);
         let mut m = Fitting::new(radius as i32, solid, art);
-        m.seal();
-        let mut walls = m.shapes();
-        walls.radius = radius;
+        let done = if m.seal() { m.shapes() } else { None };
+        let mut walls = done.unwrap_or(Walls {
+            radius,
+            cells: Vec::new(),
+            shapes: Vec::new(),
+            cut: 0,
+            kept: 0,
+            work: 0,
+            given_up: true,
+        });
+        (walls.radius, walls.work) = (radius, m.work);
         walls
     }
 }
@@ -216,6 +240,8 @@ struct Fitting {
     /// The round ship taken 3/4 pixel small and large ([`spans`]).
     small: Vec<(i32, i32)>,
     large: Vec<(i32, i32)>,
+    /// A ship small enough to fit well inside a gap that another can pass.
+    inner: Vec<(i32, i32)>,
     solid: Vec<bool>,
     /// Pictures of the walls that aren't whole squares, one of each kind,
     /// and which one a tile has (0 = none).
@@ -229,6 +255,17 @@ struct Fitting {
     fresh: Vec<Tile>,
     /// Tile of each entry in `free`.
     places: Vec<(u16, u16)>,
+    /// Pixels looked at so far.
+    work: u64,
+}
+
+enum Settled {
+    /// It leads nowhere it shouldn't.
+    Yes,
+    /// Walls were made squares: look again.
+    Changed,
+    /// Nothing left to make square.
+    Never,
 }
 
 /// One pixel reached beyond Continuum's free places.
@@ -268,6 +305,7 @@ impl Fitting {
             radius,
             small: spans(4 * radius - 3),
             large: spans(4 * radius + 3),
+            inner: spans(2 * radius),
             before: Before::new(radius, &solid),
             solid,
             art,
@@ -277,6 +315,7 @@ impl Fitting {
             free: Vec::new(),
             fresh: Vec::new(),
             places: Vec::new(),
+            work: 0,
         };
         // The same few arrangements of walls come up again and again.
         let mut known = std::collections::HashMap::new();
@@ -391,8 +430,8 @@ impl Fitting {
     }
 
     /// Look at every place that has become free, and shut the ways into
-    /// places that were sealed.
-    fn seal(&mut self) {
+    /// places that were sealed. False if it can't be done, or not in time.
+    fn seal(&mut self) -> bool {
         // The step that reached a pixel, by entry in `free`; made as needed.
         let mut seen: Vec<Option<Box<[u32; 256]>>> = Vec::new();
         seen.resize_with(self.free.len(), || None);
@@ -403,10 +442,21 @@ impl Fitting {
                     let x = i32::from(tx) * 16 + self.fresh[e][k].trailing_zeros() as i32;
                     let y = i32::from(ty) * 16 + k as i32;
                     let patch = self.take_patch(x, y);
-                    while !self.settle(&patch, &mut seen) {}
+                    loop {
+                        self.work += patch.len() as u64;
+                        if self.work > PATIENCE {
+                            return false;
+                        }
+                        match self.settle(&patch, &mut seen) {
+                            Settled::Yes => break,
+                            Settled::Changed => {}
+                            Settled::Never => return false,
+                        }
+                    }
                 }
             }
         }
+        true
     }
 
     /// All fresh pixels connected with this one.
@@ -414,7 +464,7 @@ impl Fitting {
         let mut patch = Vec::new();
         let mut i = 0;
         self.take(x, y, &mut patch);
-        while let Some(&(x, y)) = patch.get(i) {
+        while let Some(&(x, y)) = patch.get(i).filter(|_| i as u64 <= PATIENCE / 4) {
             i += 1;
             for (dx, dy) in AROUND {
                 self.take(x + dx, y + dy, &mut patch);
@@ -457,11 +507,11 @@ impl Fitting {
         area != 0 && patch.iter().all(|&(x, y)| self.is_free(x, y))
     }
 
-    /// Walk into a patch from Continuum's free places. True if it is fine as
-    /// it is now; otherwise the walls at fault have been made squares.
-    fn settle(&mut self, patch: &[(i32, i32)], seen: &mut [Option<Box<[u32; 256]>>]) -> bool {
+    /// Walk into a patch from Continuum's free places, and make the walls
+    /// squares that let it lead somewhere it shouldn't.
+    fn settle(&mut self, patch: &[(i32, i32)], seen: &mut [Option<Box<[u32; 256]>>]) -> Settled {
         if self.is_nook(patch) {
-            return true;
+            return Settled::Yes;
         }
         let at = |x: i32, y: i32| ((y & 15) * 16 + (x & 15)) as usize;
         let mut steps: Vec<Step> = Vec::new();
@@ -538,12 +588,12 @@ impl Fitting {
             }
         }
         for s in &steps {
-            if let Some(b) = &mut seen[self.entry(s.x, s.y)] {
-                b[at(s.x, s.y)] = 0;
-            }
+            // (Given back, or a big map would hold a gigabyte of them.)
+            let e = self.entry(s.x, s.y);
+            seen[e] = None;
         }
         if bad.is_empty() {
-            return true;
+            return Settled::Yes;
         }
         let r = self.before.radius;
         let mut changed = Vec::new();
@@ -561,9 +611,8 @@ impl Fitting {
                 }
             }
         }
-        // Nothing left to make square: leave it (can't happen, see tests).
         if changed.is_empty() {
-            return true;
+            return Settled::Never;
         }
         let mut around: Vec<(i32, i32)> = changed
             .iter()
@@ -583,18 +632,22 @@ impl Fitting {
                 }
             }
         }
-        false
+        Settled::Changed
     }
 
     /// The final walls: the artwork, plus all black no ship can cover.
-    fn shapes(&self) -> Walls {
+    /// `None` if it takes too long.
+    fn shapes(&mut self) -> Option<Walls> {
         let mut walls = Walls {
             radius: 0,
             cells: vec![SQUARE; N * N],
             shapes: Vec::new(),
             cut: 0,
             kept: 0,
+            work: 0,
+            given_up: false,
         };
+        let mut open = std::collections::HashMap::new();
         let mut known = std::collections::HashMap::new();
         for y in 0..N {
             for x in 0..N {
@@ -603,7 +656,19 @@ impl Fitting {
                     walls.cells[i] = KEPT;
                     walls.kept += 1;
                 } else if self.kind[i] != 0 {
-                    let covered = self.covered_in(x as i32, y as i32);
+                    let free = self.free_around(x as i32, y as i32);
+                    let covered = match open.get(&free) {
+                        Some(c) => *c,
+                        None => {
+                            let (covered, looks) = self.covered_in(&free);
+                            self.work += looks;
+                            if self.work > PATIENCE {
+                                return None;
+                            }
+                            open.insert(free, covered);
+                            covered
+                        }
+                    };
                     let art = self.art[self.kind[i] as usize];
                     let shape: Tile = core::array::from_fn(|k| art[k] | !covered[k]);
                     if shape == FULL {
@@ -617,12 +682,11 @@ impl Fitting {
                 }
             }
         }
-        walls
+        Some(walls)
     }
 
-    /// The pixels of a tile some ship can cover. The ship is taken 3/4 pixel
-    /// large, so the filling never touches one that flies between pixels.
-    fn covered_in(&self, tx: i32, ty: i32) -> Tile {
+    /// Where ships can be on a tile and the 8 around it, 48 x 48 pixels.
+    fn free_around(&self, tx: i32, ty: i32) -> [u64; 48] {
         let mut free = [0u64; 48];
         for j in 0..3 {
             for i in 0..3 {
@@ -641,10 +705,19 @@ impl Fitting {
                 }
             }
         }
-        core::array::from_fn(|k| {
+        free
+    }
+
+    /// The pixels of the middle tile some ship can cover. The ship is taken
+    /// 3/4 pixel large, so the filling never touches one that flies between
+    /// pixels. Not open are gaps in a thin wall, which ships on either side
+    /// cover but none can go through. Also how many pixels that took.
+    fn covered_in(&self, free: &[u64; 48]) -> (Tile, u64) {
+        let mut looks = 1;
+        let covered = |spans: &[(i32, i32)], k: usize| {
             let y = 16 + k as i32;
             let mut covered = 0;
-            for &(dy, m) in &self.large {
+            for &(dy, m) in spans {
                 let m = m.min(15);
                 if let Some(row) = usize::try_from(y - dy).ok().and_then(|r| free.get(r)) {
                     if *row != 0 {
@@ -653,7 +726,68 @@ impl Fitting {
                 }
             }
             (covered >> 16) as u16
-        })
+        };
+        let tile = core::array::from_fn(|k| {
+            let mut open = covered(&self.large, k);
+            // Well inside where a ship can be, there is no gap to mind.
+            let mut look = open & !covered(&self.inner, k);
+            while look != 0 {
+                let x = look.trailing_zeros();
+                look &= look - 1;
+                looks += 1;
+                if self.is_gap(free, 16 + x as i32, 16 + k as i32) {
+                    open &= !(1 << x);
+                }
+            }
+            open
+        });
+        (tile, looks)
+    }
+
+    /// Whether the ships that cover this pixel are in places apart from each
+    /// other: it is in a gap between them.
+    fn is_gap(&self, free: &[u64; 48], x: i32, y: i32) -> bool {
+        // Those ships, a row of pixels each.
+        let mut ships = [0u64; 48];
+        for &(dy, m) in &self.large {
+            let m = m.min(15);
+            if let Some(r) = usize::try_from(y - dy).ok().filter(|r| *r < 48) {
+                // Centres from x - m to x + m + 1.
+                let width = (1u64 << (2 * m + 2)) - 1;
+                ships[r] = free[r] & (width << (x - m));
+            }
+        }
+        let Some(first) = ships.iter().position(|r| *r != 0) else {
+            return false;
+        };
+        // All that hang together with the first.
+        let mut one = [0u64; 48];
+        one[first] = ships[first] & ships[first].wrapping_neg();
+        loop {
+            let mut grown = false;
+            for down in [true, false] {
+                for i in 0..48 {
+                    let r = if down { i } else { 47 - i };
+                    let beside = one[r]
+                        | if r > 0 { one[r - 1] } else { 0 }
+                        | if r < 47 { one[r + 1] } else { 0 };
+                    let mut row = (beside | beside << 1 | beside >> 1) & ships[r];
+                    // Along the row as far as it goes.
+                    loop {
+                        let more = (row | row << 1 | row >> 1) & ships[r];
+                        if more == row {
+                            break;
+                        }
+                        row = more;
+                    }
+                    grown |= row != one[r];
+                    one[r] = row;
+                }
+            }
+            if !grown {
+                return one != ships;
+            }
+        }
     }
 }
 
@@ -759,7 +893,8 @@ mod tests {
 
     /// A map whose tileset has a slant from bottom left to top right with
     /// the wall below it (1), its mirror image with the wall above (2), a
-    /// full wall (3), nothing at all (4), a mesh (5) and a thin line (6).
+    /// full wall (3), nothing at all (4), a mesh (5), a thin line (6), the same
+    /// dashed (8), and one pixel in the lower right corner (7).
     fn map(rows: &[(i64, i64, u8)]) -> TileMap {
         let shows = |id: usize, x: usize, y: usize| match id {
             1 => x + y >= 15,
@@ -767,6 +902,8 @@ mod tests {
             3 => true,
             5 => (x + y).is_multiple_of(8) || (x + 16 - y).is_multiple_of(8),
             6 => y == 8,
+            7 => x == 15 && y == 15,
+            8 => y == 8 && x % 8 < 4,
             _ => false,
         };
         let (w, h) = (304usize, 160usize);
@@ -948,6 +1085,76 @@ mod tests {
             for _ in 0..100 {
                 ship.integrate(&s, &a, &m);
                 assert!(ship.y < 502 * 16 * PX);
+            }
+        }
+    }
+
+    #[test]
+    fn gaps_in_a_thin_wall_are_filled_in() {
+        let m = map(&[(510, 510, 8), (511, 510, 8), (512, 510, 8)]);
+        let y = 510 * 16 + 8;
+        assert!((510 * 16..512 * 16 + 12).all(|x| m.is_wall_pixel(x, y, 0)));
+        assert!(!m.is_wall_pixel(511 * 16, y - 4, 0));
+    }
+
+    #[test]
+    fn ships_as_wide_as_a_corridor_keep_the_slants() {
+        // Corridors of exactly one and two tiles beside the slanted one.
+        let mut t = Vec::new();
+        for i in 0..30 {
+            let (x, y) = (500 + i, 520 - i);
+            t.extend([(x, y, 1), (x + 1, y, 3), (x + 2, y, 3), (x + 4, y, 3)]);
+            t.push((x + 7, y, 3));
+        }
+        for radius in [7, 8, 14, 15, 16, 30] {
+            let mut m = map(&t);
+            m.fit_walls(radius);
+            assert!(m.is_cut(510, 510), "radius {radius}");
+        }
+    }
+
+    #[test]
+    fn a_map_made_to_take_forever_gets_whole_squares() {
+        let t: Vec<_> = (0..MAP_TILES * MAP_TILES)
+            .map(|i| (i % MAP_TILES, i / MAP_TILES, 7))
+            .collect();
+        let mut m = map(&t);
+        m.fit_walls(2);
+        assert!(m.walls().is_none());
+        assert!(m.is_wall_pixel(500 * 16, 500 * 16, 0) && !m.is_cut(500, 500));
+        // And flying there works.
+        let (s, a) = settings();
+        let mut ship = Ship::spawn(&s, 500 * 16, 500 * 16);
+        ship.vx = 3000;
+        ship.integrate(&s, &a, &m);
+        m.set(500, 500, 0);
+    }
+
+    #[test]
+    fn from_the_open_part_of_a_wall_things_are_laid_beside_it() {
+        // The ship can be over the black part of a tile whose picture is
+        // one far corner.
+        let m = map(&[(510, 510, 7), (511, 510, 3), (510, 511, 3)]);
+        let (x, y) = (510 * 16, 510 * 16 + 1);
+        assert!(m.touched(x * PX, y * PX, 14 * PX, 0).is_none());
+        assert_eq!(m.tile_to_lay_on(x * PX, y * PX), (509, 510));
+        assert_eq!(m.tile_to_lay_on(500 * 16 * PX, y * PX), (500, 510));
+        assert_eq!(m.tile_to_lay_on(511 * 16 * PX, y * PX), (511, 510));
+    }
+
+    #[test]
+    fn very_fast_ships_dont_jump_a_thin_wall() {
+        let (s, a) = settings();
+        let t: Vec<_> = (480..540).map(|x| (x, 510, 6)).collect();
+        let m = map(&t);
+        for v in [20_000, 45_000, 65_000] {
+            for y in 0..60 {
+                let mut ship = Ship::spawn(&s, 510 * 16, 507 * 16 - y);
+                ship.vy = v;
+                for _ in 0..6 {
+                    ship.integrate(&s, &a, &m);
+                    assert!(ship.y < 510 * 16 * PX, "{v}");
+                }
             }
         }
     }

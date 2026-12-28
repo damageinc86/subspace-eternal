@@ -2901,15 +2901,21 @@ Spec: `docs/superpowers/specs/2026-12-28-tileset-angle-collision-design.md`.
 - **Shots** pass the black part, hit the picture and bounce on its slope. They fly in
   steps of half a pixel by such walls, so they can't skip a thin line.
 - **Black no ship fits into is solid**, for shots too: chain-link holes, insides of
-  letters, sharp inner corners. Counted with the smallest ship of the arena's settings
-  (at most 16 px).
+  letters, sharp inner corners, gaps in a thin wall. Counted with the smallest ship of
+  the arena's settings (at most 15 px, and 7 for 8: a ship exactly as wide as a corridor
+  can't be told to fit or not).
 - **Sealed stays sealed**: where open black would join two places Continuum keeps
   apart, or lead more than 40 px beyond where a ship could be, the walls responsible
   are met exactly as in Continuum (square ship, square tile).
 - **Bots** still plan and look around whole squares; their ships and shots follow the
   new rules like everybody's.
-- Worked out when a world is made (`TileMap::fit_walls`, 0.1-0.5 s, on huge maps up to
-  about 1.5 s) and again if the smallest ship changes. A map made in code, or
+- **Hostile maps** (they come from LAN hosts): the work is counted and given up at a
+  limit twice what the biggest real map needs; such a map has Continuum's squares. So
+  has one whose tileset picture is of a kind `sim::bmp` can't read.
+- Bricks and flags dropped by a ship over the open part of a wall tile go on the
+  nearest empty tile.
+- Worked out when a world is made (`TileMap::fit_walls`, 0.1-0.5 s, the most crowded
+  maps 1-3 s) and again if the smallest ship changes. A map made in code, or
   `TileMap::with_square_walls`, has Continuum's rules unchanged.
 - Session log: a `walls:` line per game. Developer option `SSR_SHOW_WALLS=1` tints what
   is solid, red where kept square. `cargo run --release -p sim --example wall_survey --

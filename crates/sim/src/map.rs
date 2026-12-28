@@ -206,7 +206,25 @@ impl TileMap {
 
     /// The wall shapes, if they were worked out.
     pub fn walls(&self) -> Option<&Walls> {
-        self.walls.as_deref()
+        self.walls.as_deref().filter(|w| !w.given_up)
+    }
+
+    /// The tile something at `(x, y)` (units) is laid on: the one it is
+    /// over, or, from the open part of a wall tile, the nearest empty one.
+    pub fn tile_to_lay_on(&self, x: i64, y: i64) -> (i64, i64) {
+        let (tx, ty) = (x.div_euclid(UNITS_PER_TILE), y.div_euclid(UNITS_PER_TILE));
+        if !self.is_cut(tx, ty) || !tile_is_solid(self.get(tx, ty)) {
+            return (tx, ty);
+        }
+        let far = |t: i64, at: i64| {
+            let start = t * UNITS_PER_TILE;
+            at - at.clamp(start, start + UNITS_PER_TILE - 1)
+        };
+        (ty - 1..=ty + 1)
+            .flat_map(|j| (tx - 1..=tx + 1).map(move |i| (i, j)))
+            .filter(|&(i, j)| self.get(i, j) == 0 && !self.is_solid(i, j))
+            .min_by_key(|&(i, j)| far(i, x).pow(2) + far(j, y).pow(2))
+            .unwrap_or((tx, ty))
     }
 
     /// Whether the wall pixel `(px, py)` stops team `frequency`.
@@ -221,7 +239,7 @@ impl TileMap {
 
     /// The shape of a tile that is a wall. A brick on it is a whole square.
     fn shape(&self, x: i64, y: i64) -> Shape<'_> {
-        match &self.walls {
+        match self.walls() {
             Some(w) if self.bricks.is_empty() || self.brick_at(x, y).is_none() => w.shape(x, y),
             _ => Shape::Square,
         }
@@ -379,7 +397,7 @@ impl TileMap {
     pub fn set(&mut self, x: i64, y: i64, id: u8) {
         if let Some(i) = Self::index(x, y) {
             std::sync::Arc::make_mut(&mut self.tiles)[i] = id;
-            if let Some(w) = &mut self.walls {
+            if let Some(w) = self.walls.as_mut().filter(|w| !w.given_up) {
                 std::sync::Arc::make_mut(w).forget(x, y);
             }
         }

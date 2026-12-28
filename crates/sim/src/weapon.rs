@@ -831,10 +831,15 @@ fn fly_along_walls(map: &TileMap, w: &mut Weapon) -> Option<bool> {
         if map.get(px >> 4, py >> 4) == TILE_WEAPON_KILLER {
             return None;
         }
-        if !wall(px, py) {
+        // Between two wall pixels that touch at their corners there is no
+        // way through either.
+        let (qx, qy) = (pixel(w.x), pixel(w.y));
+        let corner = px != qx && py != qy && wall(px, qy) && wall(qx, py);
+        if !wall(px, py) && !corner {
             (w.x, w.y) = (x, y);
             continue;
         }
+        let (px, py) = if corner { (px, qy) } else { (px, py) };
         // The sides it can have come in by, the one it crossed first.
         let across = (-w.vx.signum(), 0);
         let down = (0, -w.vy.signum());
@@ -1668,6 +1673,39 @@ mod wall_tests {
         }
         assert_eq!((w.vx, w.vy), (0, -2700));
         assert_eq!(w.kind, WeaponKind::Burst { active: true });
+    }
+
+    #[test]
+    fn shots_never_slip_between_two_pixels_of_a_line() {
+        // A slant one pixel wide: only the edge of the usual one.
+        let mut b = vec![0u8; 54 + 304 * 160 * 4];
+        b[..2].copy_from_slice(b"BM");
+        let size = b.len() as u32;
+        b[2..6].copy_from_slice(&size.to_le_bytes());
+        (b[10], b[14], b[28]) = (54, 40, 32);
+        b[18..22].copy_from_slice(&304i32.to_le_bytes());
+        b[22..26].copy_from_slice(&(-160i32).to_le_bytes());
+        for x in 0..16 {
+            b[54 + ((15 - x) * 304 + x) * 4] = 1;
+        }
+        for i in 0..40u32 {
+            b.extend_from_slice(&((490 + i) | (530 - i) << 12 | 1 << 24).to_le_bytes());
+        }
+        let mut m = TileMap::from_lvl(&b).unwrap();
+        m.fit_walls(14);
+        for dx in 0..300 {
+            for v in [(3000, 3000), (3000, 2100), (700, 4100), (5300, 5290)] {
+                let mut w = shot(bullet(), 505 * 16 + 8, 507 * 16, v.0, v.1);
+                w.x += dx * 97;
+                let end = loop {
+                    match fly(&m, &mut w, 0) {
+                        Flight::Flying if w.y < 520 * UNITS_PER_TILE => {}
+                        end => break end,
+                    }
+                };
+                assert_eq!(end, Flight::Wall, "{dx} at {v:?}");
+            }
+        }
     }
 
     #[test]
