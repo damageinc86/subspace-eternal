@@ -2178,3 +2178,14 @@ Next:
   guide with the real programs: also found that zones and games never heard of the second directory (fixed: told at once).
   When the first is killed the zone goes over in 2 s, chats in 21 s.
 - **Next:** his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`). Then kick and ban in Zone Host, squads (4b), records (4c).
+
+## 2026-12-27 — Kick and ban, and squads (step 4b)
+
+Done (nobody has tried it yet; checked in the real programs on one computer):
+- Kick and ban in Zone Host (`server::bans`): for now, for a time, for good; [Let in again]; also for who left.
+- Squads (`accounts::squads`): all ten commands, squad chat, a line in Chats, the Squad column. No directory decides anything about them.
+- An older pilot's first step no longer waits for work the directory does anyway.
+- PROTOCOL 18, SPEAKS 6: everybody updates. The build before (run 52201148581) can be skipped.
+
+Next: his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, then `docs/SQUADS-TEST-GUIDE.md`) once he can reach his friend's server; records of all zones (4c).
+Open: Q36, Q40, Q41.

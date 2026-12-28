@@ -745,11 +745,6 @@ impl Account {
             self.there,
             self.off,
         );
-        // His directory has kept him without it, others won't.
-        if !mine.has_work() {
-            let n = work(&effort_for(&self.book, &self.id, mine.root()));
-            mine.show_work(n);
-        }
         // What he asked for here counts now: said once, so that all know.
         let me = self.key.id();
         let due = (mine.face().open.iter()).find(|o| {
@@ -774,6 +769,11 @@ impl Account {
         for round in 0..2 {
             let theirs = t.story(&self.id)?;
             let mine = self.story.as_mut().ok_or(ODD)?;
+            // (A directory that has him does that itself: [`crate::desk`].)
+            if theirs.is_none() && !mine.has_work() {
+                let n = work(&effort_for(&self.book, &self.id, mine.root()));
+                mine.show_work(n);
+            }
             let mut lacks = true;
             if let Some(p) = &theirs {
                 let took = mine.take(&p.told.steps, None, now);

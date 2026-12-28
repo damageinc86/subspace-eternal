@@ -1174,7 +1174,7 @@ impl Board {
                     let tag = far::tag(&c);
                     self.to_far.push((None, Body::Speak { tag, sealed }));
                 }
-                self.to_squad(&c, Some(l), name, &text);
+                self.tell_squad(&c, Some(l), name, &text);
             }
             Up::Find(who) => {
                 let t = if self.over(me, 4, 20, now) {
@@ -1680,7 +1680,7 @@ impl Board {
                     return;
                 };
                 if c.starts_with('#') {
-                    self.to_squad(&c, None, &from, &text);
+                    self.tell_squad(&c, None, &from, &text);
                     return;
                 }
                 for l in self.channels.get(&c).into_iter().flatten() {
@@ -1750,7 +1750,7 @@ impl Board {
         his && signed_words(device, words, sig)
     }
 
-    fn to_squad(&mut self, c: &str, but: Option<LineId>, from: &str, text: &str) {
+    fn tell_squad(&mut self, c: &str, but: Option<LineId>, from: &str, text: &str) {
         for l in self.channels.get(c).into_iter().flatten() {
             let Some(Line::Game(g)) = self.lines.get(l) else {
                 continue;

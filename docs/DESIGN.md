@@ -3018,7 +3018,29 @@ Built:
 - [Hide] is gone from Directory Host.
 - **Directories as equals** (owner's idea, 2026-12-27; next section).
 
-To build: kick and ban in Zone Host.
+
+### Kick and ban (owner, 2026-12-27)
+
+In Zone Host, page Players (also from far away, by the control link): [Kick...], a reason he is told, and how long: only now, 10 minutes to 30 days, or
+for good; "Kept out" with [Let in again]; "Left lately" with [Keep out...] for who is gone already. For this zone only. Words as in ASSS's
+`auth_ban.c`. A pilot is kept out on all his computers; so is his computer with any other pilot, and from his home (internet addresses only)
+everybody without an account or with a pilot newer than the ban. Owners can't be kicked. (`server::bans`)
+
+### Squads (owner, 2026-12-26 and 27; step 4b)
+
+Commands and words as in the original's billing servers; `?squad...` in F1. `#text` to one's squad, `:#name:text` to any squad (as in the
+original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its own, and in the F2 box's Squad column.
+
+- **Nobody runs them but their owners.** Everything is a signed step in the story of the pilot who does it (`accounts::squads`), so squads are at
+  every directory the pilots are at, and each works out alone who is in which.
+- **The password is kept nowhere.** It opens a key, and joining is signed with that key. Like any password that others can check without asking
+  somebody, a weak one can be guessed by a computer that has the pilots: whoever does is in the squad until he is kicked, no more.
+- A kicked pilot can come back with today's password. Once the password is changed after that, he needs the new one, even if he was let in
+  in between. The others needn't type it.
+- A squad lasts as long as its owner is in it: he gives it away (`?squadgrant`) or dissolves it. Alone in it, `?squadleave` does. Its name is free
+  then.
+- Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
+- What a squad writes goes through the directories like channels: their owners could read it. Private chats they can't.
 
 ### Directories as equals (owner, 2026-12-27)
 
