@@ -33,7 +33,9 @@ can't read the new files. (The old folder of pilots is kept beside the new one a
 8. Type A's address, as in the game's list of directories, and press Enter.
 9. After some seconds B says **"the same pilots"**, and shows the same names as A. On A a line for B appears by itself.
 
-B needs no open port for this. Only if others are to use B as *their* directory must it be reachable, as A is.
+B needs no open port for having the pilots. But zones and players can only *go over* to B if B can be reached from outside, as
+A can. A tries B's address by itself and tells everybody of it only if it works. If both computers are in the same home, type B's address on
+A as well (**[Add another directory...]**).
 
 ## Both ways
 
@@ -45,7 +47,8 @@ B needs no open port for this. Only if others are to use B as *their* directory 
 ## Switch the first one off
 
 12. Leave zone and game running, and close Directory Host on **A**.
-13. Flying goes on. Within about a minute **Chats** works again by way of B, if the zone's owner or the game knows B.
+13. Flying goes on. If B can be reached (see above), zones go over to B within seconds, and **Chats** within half a minute.
+    Nobody clicks anything.
 14. Change the password of your new pilot (**Your pilot...**, **[Open]**, **[Change]**).
 15. Start A again. Soon both say "the same pilots".
 
@@ -55,6 +58,8 @@ B needs no open port for this. Only if others are to use B as *their* directory 
   It must be turned on again for that ("Your pilot").
 - **Two pilots with one name**, when groups of directories meet: both keep everything. Where the other one was known first, yours shows as
   `Dave~2`, and the game offers you to take another name.
+- **Never copy a directory's folder to a second computer** to get a second directory: use step 7. If it happened, both say so, and you click
+  **[This is the copy]** on the computer it was copied *to*.
 - **All directories gone?** Directory Host, page Pilots, **[All directories are gone: go on from a copy...]**: any game's folder will do.
 
 If something is off, send me the newest file from the folder `logs` of each program that was running.

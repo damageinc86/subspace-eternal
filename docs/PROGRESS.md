@@ -2174,3 +2174,7 @@ Next:
   have the same pilots. Found and fixed: pilots of older builds stayed at their first directory until their owner played
   again; now that directory does the work for them. The work was 10 times lighter than meant: 27 bits now.
 - Progress bars (owner's wish) for all that takes longer than a few seconds.
+- Independent review: 5 critical and 8 important findings, all fixed with tests but for what is in L40. Walk-through of the
+  guide with the real programs: also found that zones and games never heard of the second directory (fixed: told at once).
+  When the first is killed the zone goes over in 2 s, chats in 21 s.
+- **Next:** his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`). Then kick and ban in Zone Host, squads (4b), records (4c).
