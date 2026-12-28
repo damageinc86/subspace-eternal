@@ -620,6 +620,21 @@ impl Clerk {
         self.swap()
     }
 
+    /// Other directories, as the one at the other end says. Only our own ones'
+    /// word counts.
+    fn learn_places(&mut self, known: Vec<String>) {
+        let all = self.places();
+        let at = all[self.turn % all.len()].clone();
+        // (A directory that just began knows nobody yet: what we know stays.)
+        if known.is_empty() || self.known == known || !self.directories.contains(&at) {
+            return;
+        }
+        self.known = known;
+        // (Places are counted by their number: ours don't move.)
+        let to = self.roll.dir.join("known.txt");
+        let _ = veil::write(&to, Lock::default(), self.known.join("\n").as_bytes());
+    }
+
     /// What we have to say about pilots.
     fn swap(&mut self) -> Result<(), String> {
         let (Some(l), Step::Swap(m)) = (&mut self.link, &mut self.step) else {
@@ -672,11 +687,15 @@ impl Clerk {
                 i.now.pilots = i.people.len() as u32;
                 let done = m.heard_all() && !m.busy();
                 drop(i);
+                let places = m.places.take();
                 if !m.lodges.is_empty() {
                     accounts::desk::keep_lodges(&self.roll.dir, std::mem::take(&mut m.lodges));
                 }
                 if done {
                     self.tell("in use");
+                }
+                if let Some(all) = places {
+                    self.learn_places(all);
                 }
             }
             (
@@ -703,11 +722,7 @@ impl Clerk {
                 if own || self.roll.about().0.is_none() {
                     self.roll.follow(mark)?;
                 }
-                if self.known != known && own {
-                    self.known = known;
-                    let at = self.roll.dir.join("known.txt");
-                    let _ = veil::write(&at, Lock::default(), self.known.join("\n").as_bytes());
-                }
+                self.learn_places(known);
                 let word = match own {
                     true => Word::Good {
                         from: self.roll.off.0,

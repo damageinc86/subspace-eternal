@@ -230,7 +230,12 @@ fn talks(dir: &Path, directories: &[String]) -> (Vec<(String, Talk)>, Option<Str
     }
     // (Only what our own directories say counts.)
     let own = found.iter().filter(|f| directories.contains(&f.0));
-    let mut known: Vec<String> = own.flat_map(|f| f.1.known.clone()).collect();
+    note(dir, own.flat_map(|f| f.1.known.clone()).collect());
+    (found, why)
+}
+
+/// For the day our own directories are gone.
+fn note(dir: &Path, mut known: Vec<String>) {
     known.sort();
     known.dedup();
     known.truncate(accounts::say::MOST_KNOWN);
@@ -241,7 +246,6 @@ fn talks(dir: &Path, directories: &[String]) -> (Vec<(String, Talk)>, Option<Str
             known.join("\n").as_bytes(),
         );
     }
-    (found, why)
 }
 
 /// All directories that have pilots of this group.
@@ -265,6 +269,7 @@ pub fn talk(dir: &Path, directories: &[String], book: &Id) -> Result<Talk, Strin
     for d in directories {
         if let Ok(t) = talk_by(d, Reach::Anywhere) {
             if t.marks.contains(book) {
+                note(dir, t.known.clone());
                 return Ok(t);
             }
         }

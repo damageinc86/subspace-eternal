@@ -67,6 +67,8 @@ pub enum Say {
     },
     /// Up to when we know what each directory said of time played.
     Times(Vec<(Id, u64)>),
+    /// Other directories we reach, for a zone or game: should we be gone.
+    Places(Vec<String>),
     /// What is newer.
     Played {
         last: bool,
@@ -95,6 +97,7 @@ impl Say {
             Say::Name { number, name, id } => W(vec![5]).u32(*number).text(name).raw(id).0,
             Say::Named { number, proof } => W(vec![6]).u32(*number).bytes(proof).0,
             Say::Times(all) => W(vec![9]).list(all, |w, (id, t)| w.raw(id).u64(*t)).0,
+            Say::Places(all) => W(vec![11]).list(all, |w, a| w.text(a)).0,
             Say::Played { last, all } => {
                 let w = W(vec![10]).u8(u8::from(*last));
                 w.list(all, |w, (id, p)| p.write(w.raw(id))).0
@@ -130,6 +133,10 @@ impl Say {
                 proof: r.bytes(PIECE)?,
             },
             9 => Say::Times(r.list(|r| Some((r.take()?, r.u64()?)))?),
+            11 => Say::Places(
+                (r.list(|r| r.text(net::directory::MAX_ADDRESS)))
+                    .filter(|a| a.len() <= crate::say::MOST_KNOWN)?,
+            ),
             10 => Say::Played {
                 last: r.flag()?,
                 all: r.list(|r| Some((r.take()?, Played::read(r)?)))?,
@@ -173,6 +180,10 @@ pub struct Mate {
     pub answers: Vec<(u32, Vec<u8>)>,
     pub lodges: Vec<(Id, Vec<u8>, Proof)>,
     pub far: Vec<Vec<u8>>,
+    /// Other directories, as he told last.
+    pub places: Option<Vec<String>>,
+    /// The same of ours, as we told him.
+    pub told_places: Vec<String>,
     /// When the other had the same as we for the last time.
     pub same: Option<u64>,
     /// His heaps that differ from ours, still to come.
@@ -216,6 +227,8 @@ impl Mate {
             answers: Vec::new(),
             lodges: Vec::new(),
             far: Vec::new(),
+            places: None,
+            told_places: Vec::new(),
             same: None,
             coming: HashSet::new(),
             heard: false,
@@ -266,6 +279,14 @@ impl Mate {
 
     pub fn far(&mut self, b: Vec<u8>) {
         self.out.push_back(Say::Far(b).encode());
+    }
+
+    /// Told again only if something changed.
+    pub fn tell_places(&mut self, all: Vec<String>) {
+        if self.told_places != all {
+            self.out.push_back(Say::Places(all.clone()).encode());
+            self.told_places = all;
+        }
     }
 
     pub fn lodge(&mut self, mark: Id, lodge: Vec<u8>, sig: Proof) {
@@ -451,6 +472,7 @@ impl Mate {
                 self.all_played |= last;
             }
             Say::Far(b) => self.far.push(b),
+            Say::Places(all) => self.places = Some(all),
             Say::Lodge { mark, lodge, sig } => {
                 if self.lodges.len() < crate::say::MOST_MARKS {
                     self.lodges.push((mark, lodge, sig));

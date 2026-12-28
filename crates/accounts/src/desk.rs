@@ -624,8 +624,14 @@ impl Desk {
                 }
             }
         }
-        for v in &mut self.visitors {
+        let (near, all) = (self.links.known(true), self.links.known(false));
+        let home: Vec<bool> = (self.visitors.iter()).map(|v| self.is_home(v.at)).collect();
+        for (v, home) in self.visitors.iter_mut().zip(home) {
             let Some(m) = &mut v.mate else { continue };
+            // (Directories hear it when they meet.)
+            if v.peer.is_none() {
+                m.tell_places(if home { near.clone() } else { all.clone() });
+            }
             let calls = v.peer.as_ref().is_some_and(|p| p.we_called());
             for _ in 0..32 {
                 if v.link.queued() > STUCK / 8 {

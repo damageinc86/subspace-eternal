@@ -686,10 +686,25 @@ fn a_strangers_word_gives_way() {
 fn the_first_tells_of_the_second() {
     let w = World::new("tells", 2);
     w.start(0, &[]);
+    // A zone that is there already, and stays.
+    let mut zone = w.all.lock().unwrap()[0].net.connect();
+    until(|| zone.connection());
+    let sums = crate::swap::Say::Sums(vec![[0; 16]; 256]);
+    zone.send(true, Say::Swap(sums.encode()).encode());
     w.start(1, &[0]);
     until(|| {
         w.pass(1);
         (w.talk(0).known == [address(1)]).then_some(())
+    });
+    until(|| match zone.poll()? {
+        LinkEvent::Message(m) => match Tell::decode(&m)? {
+            Tell::Swap(b) => match crate::swap::Say::decode(&b)? {
+                crate::swap::Say::Places(all) => (all == [address(1)]).then_some(()),
+                _ => None,
+            },
+            _ => None,
+        },
+        LinkEvent::Closed(why) => panic!("{why}"),
     });
 }
 
