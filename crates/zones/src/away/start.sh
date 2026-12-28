@@ -22,6 +22,21 @@ if ! ./"$program" --version; then
     exit 1
 fi
 
+# The download for a new directory: two questions, once.
+if [ -f new-directory.txt ] && [ ! -f made.txt ]; then
+    echo
+    echo "This makes a new directory here. Two questions:"
+    printf 'What is it called, for players? (Enter: My directory) '
+    read -r called || called=
+    echo "Is there another directory whose pilots it should have too? Type its address,"
+    printf 'or only press Enter if this is the first one: '
+    read -r other || other=
+    ./"$program" --new-directory "${called:-My directory}" "$other" || exit 1
+    # (Whoever put the folder here runs it, not the administrator.)
+    [ "$(id -u)" != 0 ] || chown -R "$(stat -c %u:%g "$program")" made.txt data
+    echo
+fi
+
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     if [ "$(id -u)" != 0 ]; then
         if command -v sudo >/dev/null 2>&1; then

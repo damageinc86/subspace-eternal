@@ -119,6 +119,13 @@ impl Keeper {
         }
     }
 
+    fn is_quiet(&self) -> bool {
+        match self {
+            Keeper::Here(d) => d.is_quiet(),
+            _ => true,
+        }
+    }
+
     pub fn shown(&self) -> Option<accounts::desk::Shown> {
         match self {
             Keeper::Here(d) => Some(d.shown(accounts::pilot::unix())),
@@ -255,6 +262,11 @@ impl List {
             .collect();
         all.sort_by_key(|i| (i.card.name.to_lowercase(), i.fingerprint));
         all
+    }
+
+    /// Nobody is connected.
+    pub fn is_quiet(&self) -> bool {
+        self.visitors.is_empty() && self.leaving.is_empty() && self.pilots.is_quiet()
     }
 
     pub fn tick(&mut self, now: u64) {
@@ -1079,7 +1091,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
         assert_eq!((got[0].address.as_str(), got[0].port), ("", outside.port()));
-        assert_eq!(d.shown().zones.len(), 1);
+        // (What is shown is put together anew once somebody looks.)
+        while d.shown().zones.len() != 1 {
+            assert!(began.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(d);
         let _ = std::fs::remove_dir_all(&dir);
     }

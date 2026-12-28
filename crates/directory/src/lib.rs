@@ -26,6 +26,10 @@ const SETTINGS: &str = "directory.txt";
 const MAIL: &str = "mail.txt";
 /// Games and zones connected at most.
 const MOST: usize = 5000;
+/// How often it looks after everybody; and after nobody.
+const BUSY: Duration = Duration::from_millis(20);
+const QUIET: Duration = Duration::from_millis(100);
+const TOLD: Duration = Duration::from_secs(5);
 
 /// Where the pilots of its zones are known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,6 +231,8 @@ pub struct Running {
     copy: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
     shown: Arc<Mutex<Shown>>,
+    /// Somebody looks at it: else it is only put together now and then.
+    seen: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -359,6 +365,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
     let was = settings.pilots.clone();
     let settings = Arc::new(Mutex::new(settings.clone()));
     let (shown, log) = (Arc::<Mutex<Shown>>::default(), Arc::default());
+    let seen = Arc::new(AtomicBool::new(true));
     let stop = Arc::<AtomicBool>::default();
     let look = Arc::<Mutex<String>>::default();
     let copy = Arc::<AtomicBool>::default();
@@ -368,10 +375,12 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         let (mail, dir, mut was) = (mail.clone(), dir.to_owned(), was);
         let (look, failed, copy) = (look.clone(), failed.clone(), copy.clone());
         let log: Arc<Mutex<Vec<String>>> = Arc::clone(&log);
+        let seen = seen.clone();
         std::thread::Builder::new()
             .name(format!("directory-{port}"))
             .spawn(move || {
                 let (began, mut looked, mut linked) = (Instant::now(), None, None);
+                let mut told = None;
                 while !stop.load(Relaxed) {
                     let wanted = held(&settings).pilots.clone();
                     if wanted != was {
@@ -422,15 +431,20 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
                         }
                     }
                     list.tick(began.elapsed().as_millis() as u64);
-                    *held(&shown) = Shown {
-                        zones: list.infos(),
-                        games: list.games(),
-                        pilots: list.pilots.shown(),
-                        names: list.pilots.names(&held(&look)),
-                    };
+                    let old = told.is_none_or(|t: Instant| t.elapsed() >= TOLD);
+                    if seen.swap(false, Relaxed) || old {
+                        told = Some(Instant::now());
+                        *held(&shown) = Shown {
+                            zones: list.infos(),
+                            games: list.games(),
+                            pilots: list.pilots.shown(),
+                            names: list.pilots.names(&held(&look)),
+                        };
+                    }
                     list.pilots.take_log(&mut list.log);
                     held(&log).append(&mut list.log);
-                    std::thread::sleep(Duration::from_millis(20));
+                    // (Nobody there: he who comes waits a moment longer.)
+                    std::thread::sleep(if list.is_quiet() { QUIET } else { BUSY });
                 }
                 list.shut_down();
             })
@@ -446,6 +460,7 @@ pub fn start(dir: &Path, settings: &Settings) -> Result<Running, String> {
         copy,
         failed,
         shown,
+        seen,
         log,
         stop,
         thread: Some(thread),
@@ -463,6 +478,7 @@ impl Running {
     }
 
     pub fn shown(&self) -> Shown {
+        self.seen.store(true, Relaxed);
         held(&self.shown).clone()
     }
 

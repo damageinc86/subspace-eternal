@@ -1,5 +1,6 @@
 //! Running what the folder holds until it is told to stop.
 
+use accounts::desk::Linked;
 use server::End;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -14,6 +15,8 @@ const STATUS: &str = "status.txt";
 const STOP: &str = "stop.txt";
 const LOOK: Duration = Duration::from_millis(100);
 const SIGN: Duration = Duration::from_secs(60);
+/// A directory's file says how it is after so long.
+const HOW: Duration = Duration::from_secs(10);
 
 /// For the screen, and for [`last`].
 pub fn note(root: &Path, text: &str) {
@@ -42,6 +45,14 @@ impl<'a> Alive<'a> {
             root,
             text,
             told: Instant::now(),
+        }
+    }
+
+    /// Written only if it is something else.
+    fn now(&mut self, text: String) {
+        if self.text != text {
+            keep(self.root, &text);
+            (self.text, self.told) = (text, Instant::now());
         }
     }
 
@@ -231,6 +242,55 @@ fn run_zone(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, String> 
     }
 }
 
+/// This folder becomes a new directory with pilots; `other`: the address of
+/// one whose pilots it has too, or nothing.
+pub fn new_directory(root: &Path, name: &str, other: &str) -> Result<String, String> {
+    let mut s = directory::Settings {
+        pilots: directory::Pilots::Here,
+        ..Default::default()
+    };
+    let name = net::directory::plain(name, net::directory::MAX_NAME);
+    if !name.trim().is_empty() {
+        s.name = name.trim().to_owned();
+    }
+    if !other.trim().is_empty() {
+        let at = net::quic::Target::read(other.trim(), net::directory::PORT)
+            .map_err(|e| format!("\"{}\" is no address ({e}). Start again.", other.trim()))?;
+        s.links.push(at.text());
+    }
+    zones::away::begin_directory(root, &s.name, |dir| directory::prepare(dir, &s))?;
+    Ok(format!("The directory \"{}\" is made.", s.name))
+}
+
+/// For `status.txt`: who is there, and how it is with the other directories.
+fn how(s: &directory::Shown) -> String {
+    let mut out = format!("Zones: {}. Games: {}.", s.zones.len(), s.games);
+    if let Some(p) = &s.pilots {
+        out += &format!("\nPilots: {}, {} of them online.", p.pilots, p.online);
+        for l in &p.links {
+            let state = match l.linked {
+                Linked::Same => "the same pilots".into(),
+                Linked::Busy => "catching up...".into(),
+                Linked::But(n) => format!("the same pilots but for {n}"),
+                Linked::No => "not reached now".into(),
+            };
+            let at = match &l.address[..] {
+                "" => "(it calls this one)",
+                a => a,
+            };
+            let name = match &l.name[..] {
+                "" => String::new(),
+                n => format!(" \"{n}\""),
+            };
+            out += &format!("\nOther directory{name}, {at}: {state}");
+        }
+        if let Some(t) = &p.trouble {
+            out += &format!("\nERROR {t}");
+        }
+    }
+    out
+}
+
 fn run_directory(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, String> {
     let (dir, warning) = take_in(root, m)?;
     if let Some(w) = warning {
@@ -242,14 +302,13 @@ fn run_directory(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, Str
     if d.port() != settings.port {
         event(format_args!("ERROR port {} is in use", settings.port));
     }
-    let mut alive = Alive::new(
-        root,
-        format!(
-            "The directory \"{}\" runs on port {}.",
-            settings.name,
-            d.port()
-        ),
+    let first = format!(
+        "The directory \"{}\" runs on port {}.",
+        settings.name,
+        d.port()
     );
+    let mut alive = Alive::new(root, first.clone());
+    let mut looked = Instant::now();
     let write = || {
         for l in d.take_log() {
             event(format_args!("directory: {l}"));
@@ -257,6 +316,10 @@ fn run_directory(root: &Path, m: &Made, quit: &AtomicBool) -> Result<String, Str
     };
     while !told_to_end(root, quit) && d.alive() {
         write();
+        if looked.elapsed() >= HOW {
+            looked = Instant::now();
+            alive.now(format!("{first}\n{}", how(&d.shown())));
+        }
         alive.tick();
         std::thread::sleep(LOOK);
     }

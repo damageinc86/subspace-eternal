@@ -1,5 +1,6 @@
 //! The whole life of a server folder, over the real network.
 
+use crate::run;
 use crate::run::{last, port, run};
 use net::cert::Fingerprint;
 use net::control::{Order, Remote};
@@ -596,5 +597,50 @@ fn real_2_reach() {
         }
         assert!(Instant::now() < end, "can't be reached");
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The download for a new directory: made where it runs, with nothing from home.
+#[test]
+fn a_directory_begins_on_the_server() {
+    let base = testzone::folder("headless-new-directory");
+    let (one, two) = (base.join("one"), base.join("two"));
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    assert!(run::new_directory(&two, "Two", "no address at all").is_err());
+    assert!(!two.join("made.txt").exists());
+    run::new_directory(&one, " Dave's list ", "").unwrap();
+    // (Its own port, for the test.)
+    let dir = one.join("data/directory");
+    let mut s = directory::Settings::open(&dir);
+    assert_eq!((&s.name[..], s.links.len()), ("Dave's list", 0));
+    s.port = 29411;
+    s.save(&dir).unwrap();
+    assert!(run::new_directory(&one, "Again", "").is_err(), "it stays");
+    run::new_directory(&two, "Two", "127.0.0.1:29411").unwrap();
+    let dir = two.join("data/directory");
+    let mut s = directory::Settings::open(&dir);
+    s.port = 29412;
+    s.save(&dir).unwrap();
+    let quit = Arc::<AtomicBool>::default();
+    let run_it = |at: &Path| {
+        let (at, quit) = (at.to_owned(), quit.clone());
+        std::thread::spawn(move || run::run(&at, &quit))
+    };
+    let all = [run_it(&one), run_it(&two)];
+    let end = Instant::now() + Duration::from_secs(60);
+    let same = |at: &Path| run::last(at).contains("the same pilots");
+    while !(same(&one) && same(&two)) {
+        assert!(
+            Instant::now() < end,
+            "{}\n{}",
+            run::last(&one),
+            run::last(&two)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    quit.store(true, Relaxed);
+    for a in all {
+        assert_eq!(a.join().unwrap().unwrap(), "Stopped.");
     }
 }

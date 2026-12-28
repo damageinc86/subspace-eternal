@@ -30,6 +30,20 @@ fn main() -> std::process::ExitCode {
             println!("{}", run::last(&root));
             0.into()
         }
+        // (Of the start script: a name, and perhaps another one's address.)
+        Some("--new-directory") => {
+            let arg = |n| std::env::args().nth(n).unwrap_or_default();
+            match run::new_directory(&root, &arg(2), &arg(3)) {
+                Ok(t) => {
+                    println!("{t}");
+                    0.into()
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1.into()
+                }
+            }
+        }
         Some(_) => {
             eprintln!("Run it without anything behind its name. See \"START HERE.txt\".");
             2.into()

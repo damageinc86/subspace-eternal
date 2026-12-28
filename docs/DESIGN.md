@@ -3052,6 +3052,15 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 - Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
 - What a squad writes goes through the directories like channels: their owners could read it. Private chats they can't.
 
+### A directory for a Linux server, by itself (owner, 2026-12-28)
+
+A download of one `.tar.gz` (CI artifact `subspace-eternal-linux-directory-server`): the server program, `start.sh`, `stop.sh`, `START HERE.txt`. No
+Directory Host is needed: `sh start.sh` asks once for a name and for another directory's address (or none), makes the directory with a key
+of its own there, and starts it (systemd, else cron). `status.txt` says how many zones, games and pilots there are, and how it is with the other
+directories. Newer versions are unpacked over it. It doesn't send recovery emails.
+At rest it needs about 0.15 % of one core and 11 MB: with nobody connected it looks ten times a second instead of fifty, and what a window
+would show is only put together when somebody looks (Directory Host too).
+
 ### Records of all zones (owner, 2026-12-26 and 27; step 4c)
 
 `?stats all` (also to a player), [All zones] on a pilot's page in the Records window, and in the hangar Data Terminal, "Pilot records", "Your

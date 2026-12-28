@@ -371,6 +371,27 @@ pub(crate) fn write_by_kind(path: &Path, data: &[u8]) -> Result<(), String> {
     }
 }
 
+/// On the server itself: a folder that holds nothing yet becomes a directory's
+/// (`put` makes what it needs in the folder it is given).
+pub fn begin_directory(
+    root: &Path,
+    name: &str,
+    put: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Made, String> {
+    if root.join(MADE).exists() || root.join("data").exists() {
+        return Err("There is something in this folder already: it stays as it is.".into());
+    }
+    let m = Made::new(Kind::Directory, "directory", name, None)?;
+    let dir = m.dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("The folder can't be made ({e})."))?;
+    close_to_others(&root.join("data"));
+    put(&dir)?;
+    write_whole(&dir.join(TAKEN), m.upload.as_bytes())?;
+    // Last: without it the folder isn't one.
+    write_whole(&root.join(MADE), m.text().as_bytes())?;
+    Ok(m)
+}
+
 /// What came from home, if all of it is there.
 fn whole(from: &Path) -> Result<Vec<String>, String> {
     let no = |f: &str| {

@@ -2199,3 +2199,8 @@ Done (tried in the real programs on one computer; matches of several people only
 
 Next: his tests once he can reach his friend's server (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, `docs/SQUADS-TEST-GUIDE.md`,
 `docs/RECORDS-TEST-GUIDE.md`); then the rest of the internet design (staff, troublemakers). Open: Q36.
+
+## 2026-12-28 — A directory for Linux servers
+
+Owner's friend has a Linux server: a download that sets itself up (`docs/LINUX-DIRECTORY-START.txt`, see DESIGN). Talks to the build of run
+52230562272 (PROTOCOL 19, SPEAKS 7): nobody else has to update. The three tests of 2026-12-27 are still to come.

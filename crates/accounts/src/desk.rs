@@ -616,6 +616,11 @@ impl Desk {
     }
 
     /// `now`: seconds since 1970.
+    /// Nobody is connected.
+    pub fn is_quiet(&self) -> bool {
+        self.visitors.is_empty()
+    }
+
     pub fn tick(&mut self, now: u64) {
         self.people.doubt = self.links.clock_trouble().is_some();
         while let Ok(d) = self.done.try_recv() {
