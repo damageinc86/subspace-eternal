@@ -27,6 +27,7 @@
 //! `0..40`) is `rotation / 1000`.
 
 pub mod attach;
+pub mod bmp;
 pub mod cfg;
 pub mod doors;
 pub mod elvl;
@@ -43,6 +44,7 @@ pub mod ship;
 pub mod sniper;
 pub mod spawn;
 pub mod trig;
+pub mod walls;
 pub mod weapon;
 pub mod world;
 

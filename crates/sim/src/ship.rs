@@ -34,6 +34,7 @@
 use crate::map::{TileMap, TILE_WORMHOLE};
 use crate::settings::{ArenaSettings, ShipSettings};
 use crate::trig::scaled;
+use crate::walls::Facing;
 use crate::{isqrt, ROTATION_FULL_TURN, UNITS_PER_PIXEL, UNITS_PER_TILE};
 
 /// Tile id of the safe zone: no damage and no firing while the ship's centre
@@ -468,9 +469,11 @@ impl Ship {
         }
         let radius = settings.radius_pixels();
         let bounce = arena.effective_bounce_factor();
-        let bx = move_axis(self, Axis::X, radius, bounce, map);
-        let by = move_axis(self, Axis::Y, radius, bounce, map);
-        self.bounced = bx || by;
+        self.bounced = if map.walls().is_some() {
+            glide(self, radius * UNITS_PER_PIXEL, bounce, map)
+        } else {
+            move_square(self, radius, bounce, map)
+        };
         self.safe = map.is_safe_tile(self.tile(map));
     }
 
@@ -749,6 +752,144 @@ fn cap_speed(ship: &mut Ship, max: i64) {
 enum Axis {
     X,
     Y,
+}
+
+/// Continuum's move: a square ship among square tiles.
+fn move_square(ship: &mut Ship, radius: i64, bounce: i64, map: &TileMap) -> bool {
+    let bx = move_axis(ship, Axis::X, radius, bounce, map);
+    let by = move_axis(ship, Axis::Y, radius, bounce, map);
+    bx || by
+}
+
+/// How far a ship is nudged off a wall to get over a bump in it.
+const BUMP: i64 = 2;
+
+/// Move a round ship among walls as solid as they look
+/// ([`crate::walls`]). Straight walls bounce it exactly as [`move_axis`]
+/// does: the move into the wall is undone, that speed is reversed, both
+/// speeds lose `16 / BounceFactor`, and the move along the wall goes on.
+/// Slanted walls do the same along their slant. Returns whether it bounced.
+fn glide(ship: &mut Ship, r: i64, bounce: i64, map: &TileMap) -> bool {
+    let f = ship.frequency;
+    let free = |x, y| map.touched(x, y, r, f).is_none();
+    if !free(ship.x, ship.y) {
+        // Inside a wall: a door has shut, a brick was dropped, or the ship
+        // is a bigger one now. A small step out if that will do, else as
+        // Continuum: out the way it is flying, once clear ahead.
+        let step = (1..=4).flat_map(|k| {
+            [
+                (0, -k),
+                (0, k),
+                (-k, 0),
+                (k, 0),
+                (-k, -k),
+                (k, -k),
+                (-k, k),
+                (k, k),
+            ]
+        });
+        let out = step
+            .map(|(x, y)| (ship.x + x * UNITS_PER_PIXEL, ship.y + y * UNITS_PER_PIXEL))
+            .find(|&(x, y)| free(x, y));
+        match out {
+            Some((x, y)) => (ship.x, ship.y) = (x, y),
+            None => return move_square(ship, r / UNITS_PER_PIXEL, bounce, map),
+        }
+    }
+
+    let (x, y) = (ship.x + ship.vx, ship.y + ship.vy);
+    let Some(at) = map.touched(x, y, r, f) else {
+        (ship.x, ship.y) = (x, y);
+        return false;
+    };
+    let mut n = facing_ship(map, (x, y), at, f);
+    // Flying along the wall, and only a bump in the way: over it.
+    if into(ship, n) >= 0 {
+        if let Some(to) = off_wall(&free, (x, y), n) {
+            (ship.x, ship.y) = to;
+            return false;
+        }
+        n = if free(x, ship.y) && ship.vy != 0 {
+            (0, -ship.vy.signum())
+        } else if ship.vx != 0 {
+            (-ship.vx.signum(), 0)
+        } else {
+            (0, -ship.vy.signum())
+        };
+    }
+    // In a corner of straight walls Continuum looks at the x wall first.
+    if n.0 == 0 {
+        if let Some(at) = map.touched(x, ship.y, r, f) {
+            let side = facing_ship(map, (x, ship.y), at, f);
+            if side.1 == 0 && into(ship, side) < 0 {
+                n = side;
+            }
+        }
+    }
+    let along = bounce_off(ship, n, bounce);
+    let (x, y) = (ship.x + along.0, ship.y + along.1);
+    if let Some(to) = off_wall(&free, (x, y), n) {
+        (ship.x, ship.y) = to;
+    } else if let Some(at) = map.touched(x, y, r, f) {
+        // A second wall in a corner.
+        let n = facing_ship(map, (x, y), at, f);
+        if into(ship, n) < 0 {
+            bounce_off(ship, n, bounce);
+        }
+    }
+    true
+}
+
+/// Below 0 if the ship flies towards a wall facing `n`.
+fn into(ship: &Ship, n: Facing) -> i64 {
+    ship.vx * n.0 + ship.vy * n.1
+}
+
+/// Turn the ship's speed round on a wall facing `n`, with the loss. Returns
+/// the part of this tick's move that goes along the wall.
+fn bounce_off(ship: &mut Ship, n: Facing, bounce: i64) -> (i64, i64) {
+    let slower = |v: i64| v * 16 / bounce;
+    if n.0 == 0 {
+        // (Continuum moves along x before y loses speed.)
+        let along = (ship.vx, 0);
+        (ship.vx, ship.vy) = (slower(ship.vx), slower(-ship.vy));
+        return along;
+    }
+    if n.1 == 0 {
+        (ship.vx, ship.vy) = (slower(-ship.vx), slower(ship.vy));
+        return (0, ship.vy);
+    }
+    let v = crate::walls::mirror((ship.vx, ship.vy), n);
+    (ship.vx, ship.vy) = (slower(v.0), slower(v.1));
+    let len = n.0 * n.0 + n.1 * n.1;
+    let out = into(ship, n);
+    (ship.vx - out * n.0 / len, ship.vy - out * n.1 / len)
+}
+
+/// `(x, y)`, or the nearest free place up to [`BUMP`] pixels off the wall.
+fn off_wall(free: &impl Fn(i64, i64) -> bool, (x, y): (i64, i64), n: Facing) -> Option<(i64, i64)> {
+    let len = isqrt((n.0 * n.0 + n.1 * n.1) as u128) as i64;
+    const STEP: i64 = UNITS_PER_PIXEL / 4;
+    (0..=BUMP * UNITS_PER_PIXEL / STEP)
+        .map(|k| (x + n.0 * k * STEP / len, y + n.1 * k * STEP / len))
+        .find(|&(x, y)| free(x, y))
+}
+
+/// How the wall faces that a ship at `c` touches at the wall pixel `at`.
+fn facing_ship(map: &TileMap, c: (i64, i64), at: (i64, i64), frequency: u16) -> Facing {
+    let far = |c: i64, p: i64| c - crate::walls::nearest(c, p, p);
+    let (dx, dy) = (far(c.0, at.0), far(c.1, at.1));
+    let (first, second) = if dx.abs() > dy.abs() {
+        ((dx.signum(), 0), (0, dy.signum()))
+    } else {
+        ((0, dy.signum()), (dx.signum(), 0))
+    };
+    let wall = |x, y| map.is_wall_pixel(x, y, frequency);
+    [first, second]
+        .into_iter()
+        .filter(|s| *s != (0, 0))
+        .find_map(|s| crate::walls::facing(wall, at.0, at.1, s))
+        .unwrap_or(if first == (0, 0) { (0, -1) } else { first })
 }
 
 /// Move along one axis. If the leading edge of the ship lands in a solid

@@ -799,6 +799,62 @@ fn tile_at(map: &TileMap, x: i64, y: i64) -> (i64, i64, u8) {
     (tx, ty, map.get(tx, ty))
 }
 
+/// Whether this tick's move comes by a wall that isn't a whole square.
+fn near_cut_wall(map: &TileMap, w: &Weapon) -> bool {
+    if map.walls().is_none() {
+        return false;
+    }
+    let tiles = |p: i64, v: i64| {
+        let (a, b) = (p.min(p + v), p.max(p + v));
+        a.div_euclid(UNITS_PER_TILE)..=b.div_euclid(UNITS_PER_TILE)
+    };
+    tiles(w.y, w.vy).any(|ty| {
+        tiles(w.x, w.vx).any(|tx| map.is_cut(tx, ty) && map.is_solid_for(tx, ty, w.frequency))
+    })
+}
+
+/// A shot's move among walls as solid as they look ([`crate::walls`]):
+/// straight ahead in steps of at most half a pixel, so that it can't skip a
+/// thin line. At a wall it stays just before it and turns round on the
+/// wall's slope. Returns whether it hit, or `None` if something swallowed it.
+fn fly_along_walls(map: &TileMap, w: &mut Weapon) -> Option<bool> {
+    let wall = |px: i64, py: i64| {
+        let id = map.get(px >> 4, py >> 4);
+        id == TILE_THOR_KILLER || id == TILE_WEAPON_SOLID || map.is_wall_pixel(px, py, w.frequency)
+    };
+    let pixel = |v: i64| v.div_euclid(UNITS_PER_PIXEL);
+    let steps = w.vx.abs().max(w.vy.abs()) / (UNITS_PER_PIXEL / 2) + 1;
+    let (x0, y0) = (w.x, w.y);
+    for k in 1..=steps {
+        let (x, y) = (x0 + w.vx * k / steps, y0 + w.vy * k / steps);
+        let (px, py) = (pixel(x), pixel(y));
+        if map.get(px >> 4, py >> 4) == TILE_WEAPON_KILLER {
+            return None;
+        }
+        if !wall(px, py) {
+            (w.x, w.y) = (x, y);
+            continue;
+        }
+        // The sides it can have come in by, the one it crossed first.
+        let across = (-w.vx.signum(), 0);
+        let down = (0, -w.vy.signum());
+        let sides = if px != pixel(w.x) && (py == pixel(w.y) || w.vx.abs() >= w.vy.abs()) {
+            [across, down]
+        } else {
+            [down, across]
+        };
+        let turned = sides
+            .into_iter()
+            .filter(|s| *s != (0, 0) && !wall(px + s.0, py + s.1))
+            .filter_map(|s| crate::walls::facing(wall, px, py, s))
+            .find(|n| w.vx * n.0 + w.vy * n.1 < 0)
+            .map(|n| crate::walls::mirror((w.vx, w.vy), n));
+        (w.vx, w.vy) = turned.unwrap_or((-w.vx, -w.vy));
+        return Some(true);
+    }
+    Some(false)
+}
+
 /// Wormhole gravity, then the move with wall reactions.
 fn integrate(map: &TileMap, w: &mut Weapon, gravity: i16) -> Outcome {
     if gravity != 0 {
@@ -829,7 +885,14 @@ fn integrate(map: &TileMap, w: &mut Weapon, gravity: i16) -> Outcome {
 
     let thor = matches!(w.kind, WeaponKind::Thor(_));
     let mut hit_wall = false;
-    for axis in 0..2 {
+    let follow = !thor && near_cut_wall(map, w);
+    if follow {
+        match fly_along_walls(map, w) {
+            Some(hit) => hit_wall = hit,
+            None => return Outcome::TimedOut,
+        }
+    }
+    for axis in 0..if follow { 0 } else { 2 } {
         let prev = if axis == 0 { w.x } else { w.y };
         if axis == 0 {
             w.x += w.vx;
@@ -1521,5 +1584,112 @@ mod projection_tests {
             }
         }
         assert_eq!(actual, Some((predicted.0, predicted.1)));
+    }
+}
+
+#[cfg(test)]
+mod wall_tests {
+    use super::*;
+
+    fn bullet() -> WeaponKind {
+        WeaponKind::Bullet(BulletWeapon {
+            level: 1,
+            multi: false,
+            link: None,
+        })
+    }
+
+    /// Tiles whose picture is only the lower right half, and full ones.
+    fn slanted() -> TileMap {
+        let mut b = vec![0u8; 54 + 304 * 160 * 4];
+        b[..2].copy_from_slice(b"BM");
+        let size = b.len() as u32;
+        b[2..6].copy_from_slice(&size.to_le_bytes());
+        (b[10], b[14], b[28]) = (54, 40, 32);
+        b[18..22].copy_from_slice(&304i32.to_le_bytes());
+        b[22..26].copy_from_slice(&(-160i32).to_le_bytes());
+        for i in 0..512 {
+            let (x, y) = (i % 32, i / 32);
+            b[54 + (y * 304 + x) * 4] = u8::from(x > 15 || x + y >= 15);
+        }
+        for i in 0..20u32 {
+            let (x, y) = (500 + i, 520 - i);
+            for (x, id) in [(x, 1u32), (x + 1, 2), (x + 2, 2)] {
+                b.extend_from_slice(&(x | y << 12 | id << 24).to_le_bytes());
+            }
+        }
+        let mut m = TileMap::from_lvl(&b).unwrap();
+        m.fit_walls(14);
+        m
+    }
+
+    fn shot(kind: WeaponKind, x: i64, y: i64, vx: i64, vy: i64) -> Weapon {
+        Weapon {
+            kind,
+            x: x * UNITS_PER_PIXEL,
+            y: y * UNITS_PER_PIXEL,
+            vx,
+            vy,
+            owner: 0,
+            frequency: 0,
+            remaining_ticks: 1000,
+            age: 0,
+            harmless: false,
+            fired_tick: 0,
+        }
+    }
+
+    #[test]
+    fn shots_pass_the_black_part_and_hit_the_artwork() {
+        let m = slanted();
+        // Down along x = 4 in tile (510, 510): the picture begins at y = 11.
+        let mut w = shot(bullet(), 510 * 16 + 4, 505 * 16, 0, 3000);
+        while fly(&m, &mut w, 0) == Flight::Flying {}
+        let y = w.y / UNITS_PER_PIXEL - 510 * 16;
+        assert_eq!(y, 10);
+        // Along the slant, 3 pixels off it: past every tile of it.
+        let mut w = shot(bullet(), 503 * 16 + 4, 517 * 16 + 8, 5000, -5000);
+        for _ in 0..40 {
+            assert_eq!(fly(&m, &mut w, 0), Flight::Flying);
+        }
+        // In Continuum it goes off at the first square.
+        let old = m.with_square_walls();
+        let mut w = shot(bullet(), 503 * 16 + 4, 517 * 16 + 8, 5000, -5000);
+        assert_eq!(fly(&old, &mut w, 0), Flight::Wall);
+    }
+
+    #[test]
+    fn a_burst_bounces_off_the_slope() {
+        let m = slanted();
+        let kind = WeaponKind::Burst { active: false };
+        let mut w = shot(kind, 508 * 16, 510 * 16 + 5, 2700, 0);
+        while w.vx != 0 {
+            assert_eq!(fly(&m, &mut w, 0), Flight::Flying);
+        }
+        assert_eq!((w.vx, w.vy), (0, -2700));
+        assert_eq!(w.kind, WeaponKind::Burst { active: true });
+    }
+
+    #[test]
+    fn fast_shots_never_skip_a_thin_line() {
+        // The fences of Continuum's own tileset, thin crossing lines.
+        let mut m = TileMap::from_lvl(&[]).unwrap();
+        for x in 500..520 {
+            m.set(x, 500, 106);
+        }
+        m.fit_walls(14);
+        assert!(m.is_cut(510, 500) || m.is_solid(510, 500));
+        for dx in 0..160 {
+            for v in [2100, 6300, 15700] {
+                let mut w = shot(bullet(), 505 * 16 + dx, 497 * 16, 0, v);
+                let end = loop {
+                    match fly(&m, &mut w, 0) {
+                        Flight::Flying if w.y < 502 * UNITS_PER_TILE => {}
+                        end => break end,
+                    }
+                };
+                assert_eq!(end, Flight::Wall, "{dx} at {v}");
+            }
+        }
     }
 }

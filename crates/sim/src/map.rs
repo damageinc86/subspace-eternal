@@ -1,5 +1,8 @@
 //! The 1024 x 1024 tile map.
 
+use crate::walls::{nearest, Shape, Walls};
+use crate::{UNITS_PER_PIXEL, UNITS_PER_TILE};
+
 /// Map width and height in tiles.
 pub const MAP_TILES: i64 = 1024;
 
@@ -75,6 +78,17 @@ pub const TILE_WEAPON_SOLID: u8 = 191;
 /// Tile id that stops thors too.
 pub const TILE_THOR_KILLER: u8 = 242;
 
+/// Continuum's own tileset, for maps without one.
+fn built_in_art() -> Option<std::sync::Arc<Vec<crate::bmp::Tile>>> {
+    static ART: std::sync::OnceLock<Option<std::sync::Arc<Vec<crate::bmp::Tile>>>> =
+        std::sync::OnceLock::new();
+    ART.get_or_init(|| {
+        crate::bmp::wall_tiles(include_bytes!("../../../assets/graphics/tiles.bm2"))
+            .map(std::sync::Arc::new)
+    })
+    .clone()
+}
+
 /// A full-size map. Coordinates outside the map count as solid walls.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TileMap {
@@ -91,6 +105,11 @@ pub struct TileMap {
     pub sniper_safe_tiles: bool,
     /// The map's extended data (regions, map editor chunks), if any.
     pub elvl: std::sync::Arc<crate::elvl::Elvl>,
+    /// Which pixels the pictures of tiles 1-161 show; `None` for a map made
+    /// in code, whose walls are plain squares.
+    art: Option<std::sync::Arc<Vec<crate::bmp::Tile>>>,
+    /// Walls as solid as they look, once [`TileMap::fit_walls`] has run.
+    walls: Option<std::sync::Arc<Walls>>,
 }
 
 impl core::fmt::Debug for TileMap {
@@ -151,7 +170,114 @@ impl TileMap {
             doors_closed: 0xFF,
             sniper_safe_tiles: false,
             elvl: Default::default(),
+            art: None,
+            walls: None,
         }
+    }
+
+    /// This map with walls that are whole squares, exactly as in Continuum.
+    pub fn with_square_walls(mut self) -> Self {
+        (self.art, self.walls) = (None, None);
+        self
+    }
+
+    /// Work out the wall shapes from the tileset for ships of at least
+    /// `smallest` pixels radius ([`crate::walls`]). Takes a moment on a big
+    /// map, so it is done when a world is made, not whenever a map is read.
+    pub fn fit_walls(&mut self, smallest: i64) {
+        let Some(art) = &self.art else { return };
+        if self.walls.as_ref().map(|w| w.radius()) == Some(Walls::working_radius(smallest)) {
+            return;
+        }
+        let n = MAP_TILES as usize;
+        let walls = Walls::fit(
+            smallest,
+            |x, y| {
+                let id = self.tiles[y * n + x];
+                tile_is_solid(id) && !self.is_safe_tile(id)
+            },
+            |x, y| match self.tiles[y * n + x] {
+                id @ 1..=161 => art[id as usize - 1],
+                _ => crate::bmp::FULL,
+            },
+        );
+        self.walls = Some(std::sync::Arc::new(walls));
+    }
+
+    /// The wall shapes, if they were worked out.
+    pub fn walls(&self) -> Option<&Walls> {
+        self.walls.as_deref()
+    }
+
+    /// Whether the wall pixel `(px, py)` stops team `frequency`.
+    pub fn is_wall_pixel(&self, px: i64, py: i64, frequency: u16) -> bool {
+        let (x, y) = (px >> 4, py >> 4);
+        self.is_solid_for(x, y, frequency)
+            && match self.shape(x, y) {
+                Shape::Cut(t) => t[(py & 15) as usize] >> (px & 15) & 1 == 1,
+                _ => true,
+            }
+    }
+
+    /// The shape of a tile that is a wall. A brick on it is a whole square.
+    fn shape(&self, x: i64, y: i64) -> Shape<'_> {
+        match &self.walls {
+            Some(w) if self.bricks.is_empty() || self.brick_at(x, y).is_none() => w.shape(x, y),
+            _ => Shape::Square,
+        }
+    }
+
+    /// Whether the tile's shape follows its artwork.
+    pub fn is_cut(&self, x: i64, y: i64) -> bool {
+        matches!(self.shape(x, y), Shape::Cut(_))
+    }
+
+    /// The wall pixel nearest to a round ship's centre `(x, y)`, if it
+    /// touches one; `radius` in units, like the position.
+    pub fn touched(&self, x: i64, y: i64, radius: i64, frequency: u16) -> Option<(i64, i64)> {
+        let mut best = None;
+        let mut least = radius * radius;
+        for ty in (y - radius).div_euclid(UNITS_PER_TILE)..=(y + radius).div_euclid(UNITS_PER_TILE)
+        {
+            for tx in
+                (x - radius).div_euclid(UNITS_PER_TILE)..=(x + radius).div_euclid(UNITS_PER_TILE)
+            {
+                if !self.is_solid_for(tx, ty, frequency) {
+                    continue;
+                }
+                let mut look = |x0: i64, x1: i64, y0: i64, y1: i64, square: bool| {
+                    let (nx, ny) = (nearest(x, x0, x1), nearest(y, y0, y1));
+                    let (dx, dy) = ((x - nx).abs(), (y - ny).abs());
+                    let far = if square {
+                        dx.max(dy) * dx.max(dy)
+                    } else {
+                        dx * dx + dy * dy
+                    };
+                    if far <= least && (far < least || best.is_none()) {
+                        least = far;
+                        best = Some((nx / UNITS_PER_PIXEL, ny / UNITS_PER_PIXEL));
+                    }
+                };
+                let (px, py) = (tx * 16, ty * 16);
+                match self.shape(tx, ty) {
+                    Shape::Square => look(px, px + 15, py, py + 15, false),
+                    Shape::Kept => look(px, px + 15, py, py + 15, true),
+                    Shape::Cut(t) => {
+                        // Each row's stretches of wall.
+                        for (row, y) in t.iter().zip(py..) {
+                            let mut left = u32::from(*row);
+                            while left != 0 {
+                                let a = left.trailing_zeros();
+                                let n = (left >> a).trailing_ones();
+                                look(px + i64::from(a), px + i64::from(a + n) - 1, y, y, false);
+                                left &= !(((1 << n) - 1) << a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// The map's regions (none for a map without eLVL data).
@@ -169,8 +295,8 @@ impl TileMap {
     /// square (a wormhole's ring gets [`TILE_WEAPON_KILLER`], its centre
     /// keeps the wormhole id), and leftover bytes at the end are ignored.
     /// The eLVL data inside the bitmap is kept in [`TileMap::elvl`] (its
-    /// `TILE` chunks join the tiles); the tileset is skipped (the client
-    /// reads it).
+    /// `TILE` chunks join the tiles). Of the tileset only the shapes of the
+    /// walls are kept (the client reads the picture).
     pub fn from_lvl(bytes: &[u8]) -> Result<Self, LvlError> {
         let mut offset = 0;
         if bytes.starts_with(b"BM") {
@@ -198,6 +324,9 @@ impl TileMap {
             map.place_record(u32::from_le_bytes(*rec));
         }
         map.elvl = std::sync::Arc::new(elvl);
+        map.art = crate::bmp::wall_tiles(bytes)
+            .map(std::sync::Arc::new)
+            .or_else(built_in_art);
         Ok(map)
     }
 
@@ -250,6 +379,9 @@ impl TileMap {
     pub fn set(&mut self, x: i64, y: i64, id: u8) {
         if let Some(i) = Self::index(x, y) {
             std::sync::Arc::make_mut(&mut self.tiles)[i] = id;
+            if let Some(w) = &mut self.walls {
+                std::sync::Arc::make_mut(w).forget(x, y);
+            }
         }
     }
 
@@ -308,7 +440,8 @@ mod tests {
         let rec = 300u32 | (400u32 << 12) | ((TILE_LARGE_ASTEROID as u32) << 24);
         bytes.extend_from_slice(&rec.to_le_bytes());
         let with_object = TileMap::from_lvl(&bytes).unwrap();
-        assert_eq!(TileMap::from_lvl(&m.to_lvl()).unwrap(), m);
+        let again = TileMap::from_lvl(&m.to_lvl()).unwrap();
+        assert_eq!(again.with_square_walls(), m);
         assert_eq!(
             TileMap::from_lvl(&with_object.to_lvl()).unwrap(),
             with_object

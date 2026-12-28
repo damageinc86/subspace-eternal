@@ -20,6 +20,8 @@ impl Hash {
 
 fn play() -> (u64, usize, usize) {
     let map = TileMap::from_lvl(include_bytes!("../../../testdata/svs/svs.lvl")).unwrap();
+    // With Continuum's square walls, as when this was recorded.
+    let map = map.with_square_walls();
     let mut w = World::new(map);
     w.apply_cfg(&sim::cfg::Cfg::parse(include_str!(
         "../../../assets/ships/svs.conf"
