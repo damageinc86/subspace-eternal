@@ -695,8 +695,8 @@ async fn main() {
         h.panel = hangar::panels::Panel::dev(&v);
         if v == "records" {
             record_books = lan.record_books();
-            records.pilots = lan.own_pilots();
             records.open_hangar(record_books.iter().map(|b| b.1.clone()).collect());
+            records.pilots = lan.own_pilots();
         }
     }
     let mut asked_to_keep_window = false;
@@ -1524,8 +1524,8 @@ async fn main() {
                             freeze_log::event("Pilot records opened");
                             record_books = lan.record_books();
                             let lines = record_books.iter().map(|b| b.1.clone()).collect();
-                            records.pilots = lan.own_pilots();
                             records.open_hangar(lines);
+                            records.pilots = lan.own_pilots();
                         }
                         Some(hangar::HangarEvent::OpenZoneCrateBuilder) => {
                             freeze_log::event("Storage Depot Zone crate builder opened");

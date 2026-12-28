@@ -3052,6 +3052,23 @@ original); shown as `(#Aces)(Dave)>text`. In the Chats window as a line of its o
 - Two groups of directories meet, each with an "Aces": the one known later is shown as `Aces~2`, as with pilots.
 - What a squad writes goes through the directories like channels: their owners could read it. Private chats they can't.
 
+### Records of all zones (owner, 2026-12-26 and 27; step 4c)
+
+`?stats all` (also to a player), [All zones] on a pilot's page in the Records window, and in the hangar Data Terminal, "Pilot records", "Your
+pilots, online". Code: `accounts::results`, `server::results`, `client::world_records`. Every directory has all of it; none decides anything.
+
+- **Sums.** Each zone signs what a pilot did in each arena (this season, all time, points); the newest counts. It offers what changed when he
+  goes, every five minutes while he is there, and all of it to a directory that is new. A zone can only tell of pilots whose own computer said
+  "I was in this zone" (signed, once for each zone).
+- **Matches.** When a Base Duel match, turf round or flag game ends, the zone signs the final table and shows it to every game that is there. Each
+  pilot's game compares it by itself with what it saw (pages of the zone's record, as in LAN beacons) and tells its *directory* yes or no. So the zone
+  can't hide a no. Without anybody's word a match isn't kept. "9 of 10": so many pilots' games confirmed it; "3 yes 2 NO" in red: some denied it.
+- **Never added up over zones:** an owner may write what he likes about his own.
+- Kept: the newest 1,000 matches of each zone (64 MB of all zones), 64 arenas of a pilot. Each pilot's game keeps his last 200 matches with its
+  word on them, and brings back what a directory lacks; so matches count that were played while no directory could be reached.
+- Limits: an owner with pilots of his own in a match can still confirm himself. A changed game can deny what is true: hence the numbers, not a verdict.
+- LAN records and keys still never go online. Visits aren't told to directories.
+
 ### Directories as equals (owner, 2026-12-27)
 
 Full text, with what can go wrong and what is done about it:

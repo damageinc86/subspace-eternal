@@ -2189,3 +2189,13 @@ Done (nobody has tried it yet; checked in the real programs on one computer):
 
 Next: his test (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, then `docs/SQUADS-TEST-GUIDE.md`) once he can reach his friend's server; records of all zones (4c).
 Open: Q36, Q40, Q41.
+
+## 2026-12-27, evening — `?kick` in the game, words in macros, records of all zones (step 4c)
+
+Done (tried in the real programs on one computer; matches of several people only in tests, also over bad connections):
+- `?kick`, `?listkick`, `?delkick` for zone owners while they play; `%tickname` and the other words in messages and macros (Q40, Q41: yes).
+- Records of all zones: signed sums and matches at every directory, confirmed by the pilots' games; `?stats all`, [All zones], Data Terminal.
+- PROTOCOL 19, SPEAKS 7: everybody updates. The builds before (52201148581, 52214548712) can be skipped.
+
+Next: his tests once he can reach his friend's server (`docs/TWO-DIRECTORIES-TEST-GUIDE.md`, `docs/SQUADS-TEST-GUIDE.md`,
+`docs/RECORDS-TEST-GUIDE.md`); then the rest of the internet design (staff, troublemakers). Open: Q36.

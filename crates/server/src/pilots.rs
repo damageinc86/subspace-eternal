@@ -41,6 +41,7 @@ const LOOK: u32 = 100;
 /// they are told no sooner than after so long; and so many each second.
 const OFFER: u64 = 5;
 const HERE: u64 = 300;
+const SOON: u64 = 20;
 const SHEETS: usize = 20;
 /// All of them again: a pilot may have said only now that he was here.
 const ALL: u64 = 6 * 3600;
@@ -395,10 +396,10 @@ pub struct Clerk {
     has: Option<u64>,
     /// The most any directory had.
     counted: u64,
-    /// The zone's records; whose the directory was offered, and when; and
-    /// which it wants.
+    /// The zone's records; whose the directory was offered, when, how new,
+    /// and whether it wanted them; and which it wants now.
     pub book: Option<std::sync::Arc<Book>>,
-    offered: HashMap<(Id, usize), (u64, u64)>,
+    offered: HashMap<(Id, usize), (u64, u64, bool)>,
     wanted: VecDeque<(Id, usize)>,
     looked: u64,
     /// Why stays can't be written.
@@ -586,9 +587,11 @@ impl Clerk {
         let mut all = Vec::new();
         for (who, place, time) in book.known() {
             let old = self.offered.get(&(who, place));
-            let due = old.is_none_or(|(at, was)| {
+            let due = old.is_none_or(|(at, was, wanted)| {
                 let new = *was != time && (!here.contains(&who) || now >= at + HERE);
-                new || !(*at..at + ALL).contains(&now)
+                // (His game may not have said yet that he is here.)
+                let early = !wanted && here.contains(&who) && now >= at + SOON;
+                new || early || !(*at..at + ALL).contains(&now)
             });
             if !due || self.roll.since(&who) == 0 {
                 continue;
@@ -596,7 +599,7 @@ impl Clerk {
             let Some(arena) = book.head(place).map(|h| h.0) else {
                 continue;
             };
-            self.offered.insert((who, place), (now, time));
+            self.offered.insert((who, place), (now, time, false));
             all.push((who, arena, time));
         }
         for some in all.chunks(MOST_OFFERED) {
@@ -753,7 +756,12 @@ impl Clerk {
                             .filter_map(|i| Some((b.head(i)?.0, i)))
                             .collect();
                         let all = all.iter().filter_map(|(w, a)| Some((*w, *at.get(a)?)));
-                        self.wanted.extend(all);
+                        for w in all {
+                            if let Some(o) = self.offered.get_mut(&w) {
+                                o.2 = true;
+                            }
+                            self.wanted.push_back(w);
+                        }
                         self.wanted.truncate(100_000);
                     }
                 }

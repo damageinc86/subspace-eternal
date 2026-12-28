@@ -308,7 +308,7 @@ that it still happens before fixing it.
 
 - **L39. Chats, small things** (2026-12-26, from building step 4a):
   1. A zone a pilot was in can claim he was there longer than he was, back to the day he made his
-     pilot. Goes with confirmed results (4c): his own game should confirm the time too.
+     pilot. His own game could confirm the time too, as it does with matches since 4c.
   2. While the pilot database is away, a private message to a pilot you never wrote to can't be sent
      (the zone's way would let its owner read it). To people in your list it waits and goes later.
   3. A computer of yours that is off for a year loses letters that waited for it; so does one with
@@ -333,6 +333,13 @@ that it still happens before fixing it.
 - **L42. Squads, small things** (2026-12-27): lines written while you are offline are lost, as with channels; the Chats window
   doesn't list who is online of your squad; a squad of more than 500 pilots shows 500 in `?squadlist`; the button "Stats for last match" covers
   the end of the F2 box's Full view on a window 1541 wide.
+- **L43. Records of all zones, small things** (2026-12-27): a zone whose matches are often denied isn't marked as a whole yet (each such match is
+  red); no ranking over several zones; the `%area` names of Continuum are right, but where one part of the map ends is our reading (five equal parts);
+  `%red` means the nearest enemy carrier on our radar, also our reading.
+
+- **Q34.** Settled by building it (owner asked for the button 2026-12-27): [Delete...] on "Your pilot" takes a pilot off the
+  computer with his chats, after a page that says so. In the database he stays.
+
 ## Settled
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
