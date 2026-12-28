@@ -333,15 +333,9 @@ that it still happens before fixing it.
 - **L42. Squads, small things** (2026-12-27): lines written while you are offline are lost, as with channels; the Chats window
   doesn't list who is online of your squad; a squad of more than 500 pilots shows 500 in `?squadlist`; the button "Stats for last match" covers
   the end of the F2 box's Full view on a window 1541 wide.
-- **Q40. `?kick` while playing** (asked 2026-12-27): ASSS lets staff type `?kick [-s|-m] [time] [message]` to a player, `?listkick` and `?delkick`.
-  Now it is only in Zone Host. Should zone owners have it in the game?
-- **Q41. Words in macros** (asked 2026-12-27): `%tickname`, `%selfname`, `%squad`, `%freq`, `%bounty`, `%coord` and so on are put in by Continuum
-  when a line is sent. Ours lists them in F1, but sends them as typed.
-
-- **Q34.** Settled by building it (owner asked for the button 2026-12-27): [Delete...] on "Your pilot" takes a pilot off the
-  computer with his chats, after a page that says so. In the database he stays.
-
 ## Settled
+
+- **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.
 
 - **Q35, Q37, Q39. Backups, one official set of pilots, directories as equals** (2026-12-26 and 27): directories as equals, no
   official set, private groups allowed. Built 2026-12-27; `docs/DESIGN.md`.

@@ -1707,9 +1707,14 @@ impl App {
                 0 => "for good".to_owned(),
                 t => format!("{} left", server::bans::left(t.saturating_sub(now))),
             };
+            let why = match (&b.by[..], &b.reason[..]) {
+                ("", r) => r.to_owned(),
+                (by, "") => format!("by {by}"),
+                (by, r) => format!("{r} (by {by})"),
+            };
             let line = Line::from(text(format!("  {:<26}{long:<16}", b.name)));
             out.push(
-                line.and(grey(look::text::fit_text(&b.reason, 240.0)))
+                line.and(grey(look::text::fit_text(&why, 240.0)))
                     .end(button("[Let in again]", Hit::Lift(b.number))),
             );
         }

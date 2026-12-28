@@ -983,6 +983,22 @@ impl Session {
         None
     }
 
+    /// `?kick`, to a player. What is wrong with it, if anything.
+    pub fn kick(
+        &mut self,
+        line: &Sent,
+        selected: Option<u16>,
+        game: &Game,
+    ) -> Option<&'static str> {
+        let Some(to) = self.told(line, selected, game) else {
+            return Some("That player isn't here.");
+        };
+        let text = cut(&line.text, MAX_TEXT).to_owned();
+        let kind = ChatKind::Private;
+        self.send(true, &ToServer::Chat { kind, to, text });
+        None
+    }
+
     /// `?lag`, in Continuum's form.
     pub fn lag_text(&self) -> String {
         let [now, ave, low, high] = self.clock.ping_ms().unwrap_or_default();

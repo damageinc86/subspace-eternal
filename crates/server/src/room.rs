@@ -796,15 +796,104 @@ impl Room {
                     "No owner is here just now. It was written down for them.".into()
                 }]
             }
+            // (As ASSS's `auth_ban.c`; who may not is not answered there.)
+            "?kick" if self.players[i].host => {
+                vec!["This command only operates when targeting one specific player.".into()]
+            }
+            "?listkick" if self.players[i].host => {
+                let now = unix();
+                let mut out = vec!["Active kicks:".to_owned()];
+                for b in self.config.bans.shown(now).1 {
+                    let by = if b.by.is_empty() { "Zone Host" } else { &b.by };
+                    let left = match b.until {
+                        0 => "for good".into(),
+                        u => format!("{} left", bans::left(u.saturating_sub(now))),
+                    };
+                    let one = format!("{} {} by {by} ({}) ({left})", b.number, b.name, b.reason);
+                    match out.last_mut() {
+                        Some(l) if out_of(l, &one) => *l = format!("{l}, {one}"),
+                        _ => out.push(one),
+                    }
+                }
+                out.truncate(20);
+                out
+            }
+            "?delkick" | "?liftkick" if self.players[i].host => {
+                let n = rest.trim().parse::<u32>().ok();
+                vec![match n.map(|n| self.config.bans.lift(n)) {
+                    Some(Ok(name)) => {
+                        self.log.push(format!("\"{name}\" is let in again"));
+                        format!("{name} may come in again.")
+                    }
+                    Some(Err(e)) => e,
+                    None => {
+                        "Type ?delkick and the number in front of his name in ?listkick.".into()
+                    }
+                }]
+            }
             _ => return,
         };
-        for text in answers {
+        self.answer(i, answers);
+    }
+
+    fn answer(&mut self, i: usize, all: Vec<String>) {
+        for text in all {
             let m = ToClient::Chat {
                 kind: ChatKind::Arena,
                 from: u16::MAX,
                 text,
             };
             self.players[i].link.send(true, m.encode());
+        }
+    }
+
+    /// `?kick [-s SECONDS | -m MINUTES | SECONDS] [message]`, sent to a player
+    /// (ASSS `auth_ban.c`, `Ckick`).
+    fn kick(&mut self, i: usize, to: u16, params: &str, now: u32) {
+        let me = &self.players[i];
+        if !me.host || me.id == to {
+            return;
+        }
+        let Some(t) = self.players.iter().position(|p| p.id == to) else {
+            return self.answer(i, vec!["This command only works on players.".into()]);
+        };
+        let (secs, message) = kick_time(params);
+        let (his, mine) = (self.players[t].name.clone(), self.players[i].name.clone());
+        if self.players[t].host {
+            self.answer(
+                i,
+                vec!["You don't have permission to use ?kick on that player.".into()],
+            );
+            return self.answer(t, vec![format!("{mine} tried to use ?kick on you.")]);
+        }
+        let who = &self.players[t].who;
+        let bans = &self.config.bans;
+        let (secs, done) = match bans.add_for(who, secs, message, &mine, unix()) {
+            // (He goes at least.)
+            Err(e) if secs > 0 => {
+                let done = bans.add_for(who, 0, message, &mine, unix());
+                self.answer(i, vec![e]);
+                (0, done)
+            }
+            done => (secs, done),
+        };
+        match done {
+            Err(e) => self.answer(i, vec![e]),
+            Ok(why) => {
+                self.log
+                    .push(format!("\"{mine}\" kicked \"{his}\" for {secs} s"));
+                let (m, s) = (secs / 60, secs % 60);
+                self.answer(
+                    i,
+                    vec![match secs {
+                        120.. => format!("Kicked '{his}' for {m} minutes and {s} second(s)."),
+                        60.. => format!("Kicked '{his}' for 1 minute and {s} second(s)."),
+                        2.. => format!("Kicked '{his}' for {s} seconds."),
+                        _ => format!("Kicked '{his}'."),
+                    }],
+                );
+                self.let_go(t, now, &why);
+            }
         }
     }
 
@@ -1802,6 +1891,9 @@ impl Room {
                 if kind == ChatKind::Public && text.starts_with('?') {
                     return self.command(i, &text);
                 }
+                if kind == ChatKind::Private && text.split(' ').next() == Some("?kick") {
+                    return self.kick(i, to, text[5..].trim(), now);
+                }
                 let freq = p.flying.freq;
                 let m = ToClient::Chat {
                     kind,
@@ -1856,6 +1948,26 @@ impl Room {
             }
         }
     }
+}
+
+/// Whether another one still fits in this line of a list.
+fn out_of(line: &str, one: &str) -> bool {
+    !line.ends_with(':') && line.len() + one.len() + 2 <= net::msg::MAX_TEXT
+}
+
+/// Seconds, and what is left of the line: the message.
+fn kick_time(params: &str) -> (u64, &str) {
+    let (each, rest) = match (params.get(..2), params.get(2..)) {
+        (Some("-s" | "-t"), Some(r)) => (1, r.trim_start()),
+        (Some("-m"), Some(r)) => (60, r.trim_start()),
+        _ => (1, params),
+    };
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    // (As long as a computer can count in the original: 68 years.)
+    let n = rest[..end].parse::<u64>().unwrap_or(0).min(1 << 31);
+    ((n * each).min(1 << 31), rest[end..].trim())
 }
 
 #[cfg(test)]
@@ -2370,6 +2482,55 @@ pub(crate) mod tests {
             t.say(&mut l[0], chat(ChatKind::Public, 0, &i.to_string()));
         }
         assert!(heard(&mut l[1]).len() < 25, "chatterboxes are cut short");
+    }
+
+    #[test]
+    fn owners_kick_while_they_play() {
+        assert_eq!(kick_time("-m 5 bad words"), (300, "bad words"));
+        assert_eq!(kick_time("-s90"), (90, ""));
+        assert_eq!(kick_time("30 x"), (30, "x"));
+        assert_eq!(kick_time("just go"), (0, "just go"));
+        let mut t = Test::new();
+        let mut l: Vec<MemLink> = [("a", 99), ("b", 0), ("c", 0), ("d", 99)]
+            .map(|(n, s)| t.hello(Who::Guest(n.into()), PROTOCOL, s))
+            .into();
+        l.iter_mut().for_each(|l| drop(all(l)));
+        let chat = |kind, to, text: &str| ToServer::Chat {
+            kind,
+            to,
+            text: text.into(),
+        };
+        let heard = |l: &mut MemLink| -> Vec<String> {
+            let f = |m: ToClient| match m {
+                ToClient::Chat { text, .. } => Some(text),
+                _ => None,
+            };
+            all(l).into_iter().filter_map(f).collect()
+        };
+        let private = ChatKind::Private;
+        // Who isn't an owner can't; nor can owners kick each other.
+        t.say(&mut l[1], chat(private, 2, "?kick x"));
+        assert!(heard(&mut l[1]).is_empty() && heard(&mut l[2]).is_empty());
+        t.say(&mut l[0], chat(private, 3, "?kick"));
+        assert!(heard(&mut l[0])[0].contains("don't have permission"));
+        assert_eq!(heard(&mut l[3]), ["a tried to use ?kick on you."]);
+        t.room.players[1].who.key = [5; 32];
+        t.say(&mut l[0], chat(private, 1, "?kick -m 5 bad words"));
+        assert_eq!(t.room.players(), 3);
+        let said = heard(&mut l[0]);
+        assert_eq!(said, ["Kicked 'b' for 5 minutes and 0 second(s)."]);
+        let why = end(&mut l[1]);
+        assert!(
+            why.starts_with("You have been temporarily kicked for bad words."),
+            "{why}"
+        );
+        t.say(&mut l[0], chat(ChatKind::Public, 0, "?listkick"));
+        let said = heard(&mut l[0]);
+        assert!(said[1].contains("b by a (bad words) ("), "{said:?}");
+        let n = said[1].split(' ').next().unwrap();
+        let back = format!("?delkick {n}");
+        t.say(&mut l[0], chat(ChatKind::Public, 0, &back));
+        assert_eq!(heard(&mut l[0]), ["b may come in again."]);
     }
 
     #[test]

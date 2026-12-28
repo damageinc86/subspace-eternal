@@ -30,6 +30,7 @@ mod hud_graphics;
 mod join;
 mod lan;
 mod lighting;
+mod message_words;
 mod mode_builder;
 mod mode_details;
 mod mode_editor;
@@ -637,6 +638,7 @@ async fn main() {
     let mut details = mode_details::ModeDetails::default();
     let mut records = records_window::RecordsWindow::default();
     let mut bots_window = lan::bots_window::BotsWindow::default();
+    let mut last_kills = message_words::Last::default();
     let mut chats = chats::Chats::default();
     // `?zone NAME`: where to, once back in the hangar.
     let mut zone_wish: Option<String> = None;
@@ -1089,6 +1091,10 @@ async fn main() {
             actions = controls::Actions::default();
         } else if !menu.selectable() && matches!(screen, Screen::Playing) {
             let me = game.my_name.as_deref().unwrap_or("You");
+            if keyboard_macro(&options, &keyboard) {
+                chat.words =
+                    message_words::words(&game, &last_kills, statbox.selected_id(&roster(&game)));
+            }
             run_macros(&options, &keyboard, &mut chat, me);
         }
         use options::Action as A;
@@ -2197,6 +2203,10 @@ async fn main() {
             && !settings.open
             && matches!(screen, Screen::Playing)
             && chats.keys(&keyboard);
+        if chat.input.contains('%') {
+            chat.words =
+                message_words::words(&game, &last_kills, statbox.selected_id(&roster(&game)));
+        }
         chat.update(
             !ours
                 && !menu_had_keyboard
@@ -2271,6 +2281,16 @@ async fn main() {
                 }
                 continue;
             }
+            if commands::word(&line.text) == "?kick" {
+                let e = match &mut lan.session {
+                    Some(s) => s.kick(&line, ticked, &game),
+                    None => Some("?kick works where others play with you."),
+                };
+                if let Some(e) = e {
+                    chat.add(chat::Kind::Arena, "", e);
+                }
+                continue;
+            }
             let e = match &mut lan.session {
                 Some(s) => s.ask_stats(&line, ticked, &game),
                 None => Some(commands::NO_STATS),
@@ -2307,7 +2327,10 @@ async fn main() {
                 continue;
             }
             if let Some(s) = &mut lan.session {
-                if lan_online && matches!(&word[..], "?cheater" | "?getnews") {
+                let bans = ["?kick", "?listkick", "?delkick", "?liftkick"];
+                if lan_online && matches!(&word[..], "?cheater" | "?getnews")
+                    || bans.contains(&&word[..])
+                {
                     s.command(&command);
                     continue;
                 }
@@ -2421,6 +2444,7 @@ async fn main() {
             ed.targets.after_frame(&mut game);
         }
         log_kills(&game);
+        last_kills.follow(&game);
         let sim_us = perf_start.elapsed().as_micros() as u64;
         freeze_log.stage("effects_audio", game.tick);
         if perf_trace {
@@ -2910,6 +2934,11 @@ async fn main() {
         lan.leave();
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
+}
+
+fn keyboard_macro(o: &options::Options, keys: &controls::Keyboard) -> bool {
+    let mut all = o.macros.iter();
+    all.any(|m| m.text.contains('%') && m.bind.pressed(keys))
 }
 
 /// Chat macros (Settings > Macros): a key sends its line as if typed. A

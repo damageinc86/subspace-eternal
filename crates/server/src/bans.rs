@@ -154,8 +154,24 @@ impl Bans {
 
     /// `Ok`: what he is told. `minutes`: 0: only now.
     pub fn add(&self, w: &Who, minutes: u32, reason: &str, now: u64) -> Result<String, String> {
+        let secs = match minutes {
+            FOR_GOOD => u64::MAX,
+            m => 60 * u64::from(m),
+        };
+        self.add_for(w, secs, reason, "", now)
+    }
+
+    /// `secs`: 0: only now; `u64::MAX`: for good. `by`: his name.
+    pub fn add_for(
+        &self,
+        w: &Who,
+        secs: u64,
+        reason: &str,
+        by: &str,
+        now: u64,
+    ) -> Result<String, String> {
         let reason = net::directory::plain(reason, net::control::MAX_REASON);
-        if minutes == 0 {
+        if secs == 0 {
             return Ok(match &reason[..] {
                 "" => "You have been kicked from this zone.".into(),
                 r => format!("You have been kicked from this zone for {r}."),
@@ -194,11 +210,12 @@ impl Bans {
             shown: Banned {
                 number: all.number,
                 name: w.name.clone(),
-                until: match minutes {
-                    FOR_GOOD => 0,
-                    m => now + 60 * u64::from(m),
+                until: match secs {
+                    u64::MAX => 0,
+                    s => now.saturating_add(s),
                 },
                 reason,
+                by: by.into(),
             },
             since: now,
             keys,
@@ -272,9 +289,14 @@ impl Bans {
 }
 
 fn write(all: &[Ban]) -> Vec<u8> {
-    let w = W::new(1).list(all, |w, b| {
+    let w = W::new(2).list(all, |w, b| {
         let s = &b.shown;
-        let w = w.u32(s.number).text(&s.name).u64(s.until).text(&s.reason);
+        let w = w
+            .u32(s.number)
+            .text(&s.name)
+            .u64(s.until)
+            .text(&s.reason)
+            .text(&s.by);
         let w = w.u64(b.since).list(&b.keys, |w, k| w.raw(k));
         w.text(&b.home.map_or(String::new(), |h| h.to_string()))
     });
@@ -283,9 +305,8 @@ fn write(all: &[Ban]) -> Vec<u8> {
 
 fn read(b: &[u8]) -> Option<Vec<Ban>> {
     let mut r = R(b);
-    if r.u8()? != 1 {
-        return None;
-    }
+    // (1: without who did it.)
+    let kind = r.u8().filter(|k| [1, 2].contains(k))?;
     let all = r.list(|r| {
         Some(Ban {
             shown: Banned {
@@ -293,6 +314,10 @@ fn read(b: &[u8]) -> Option<Vec<Ban>> {
                 name: r.text(256)?,
                 until: r.u64()?,
                 reason: r.text(1000)?,
+                by: match kind {
+                    1 => String::new(),
+                    _ => r.text(256)?,
+                },
             },
             since: r.u64()?,
             keys: r.list(|r| r.take())?,

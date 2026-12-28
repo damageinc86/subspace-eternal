@@ -3026,6 +3026,16 @@ for good; "Kept out" with [Let in again]; "Left lately" with [Keep out...] for w
 `auth_ban.c`. A pilot is kept out on all his computers; so is his computer with any other pilot, and from his home (internet addresses only)
 everybody without an account or with a pilot newer than the ban. Owners can't be kicked. (`server::bans`)
 
+**While playing** (owner, 2026-12-27: as ASSS): an owner sends `?kick [-s SECONDS | -m MINUTES | SECONDS] [message]` to a player (`/?kick -m 5 spam`
+to the ticked one, `:name:?kick`), `?listkick` lists, `?delkick NUMBER` (or `?liftkick`) lets in again; ASSS's words. Ours, not ASSS's: the list
+has a number and the name where ASSS has the machine id, and it is the same list as in Zone Host. Who isn't an owner gets no answer, as there.
+
+### Words in messages and macros (owner, 2026-12-27)
+
+`%tickname %selfname %squad %freq %bounty %flags %energy %killer %killed %coord %area %red %redname %redbounty %redflags` are put in as a line is sent,
+typed or by a macro, as in Continuum (`client/src/message_words.rs`). Commands with passwords stay as typed. `%area` has Continuum's 25 names; that the
+map is cut into 5 x 5 equal parts, and that `%red` means the nearest *enemy* carrier our radar shows, is our reading.
+
 ### Squads (owner, 2026-12-26 and 27; step 4b)
 
 Commands and words as in the original's billing servers; `?squad...` in F1. `#text` to one's squad, `:#name:text` to any squad (as in the

@@ -111,6 +111,8 @@ pub struct Chat {
     pub no_pub_chat: bool,
     /// Settings > Game screen > Ignore macros.
     pub ignore_macros: bool,
+    /// What `%squad` and the like stand for now ([`crate::message_words`]).
+    pub words: crate::message_words::Words,
     /// `?log`: every message added is also written here.
     pub log: Option<std::fs::File>,
     /// Our name in a LAN game (else "You").
@@ -310,6 +312,11 @@ impl Chat {
     /// Send the typed line (shown locally until the server exists).
     pub fn send(&mut self, me: &str) {
         let line = std::mem::take(&mut self.input);
+        let mut line = crate::message_words::fill(&line, &self.words);
+        // (Words are longer than their signs.)
+        while line.len() > MAX_INPUT {
+            line.pop();
+        }
         if line.trim().is_empty() {
             return;
         }
@@ -365,7 +372,7 @@ impl Chat {
             return;
         }
         let word = crate::commands::word(text);
-        if kind == Kind::Private && matches!(&word[..], "?stats" | "?usage") {
+        if kind == Kind::Private && matches!(&word[..], "?stats" | "?usage" | "?kick") {
             self.about.push(Sent {
                 kind,
                 to,

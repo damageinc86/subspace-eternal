@@ -191,6 +191,8 @@ pub struct Banned {
     /// Until when, in seconds since 1970; 0: for good.
     pub until: u64,
     pub reason: String,
+    /// The owner who did it in the game; empty: in Zone Host.
+    pub by: String,
 }
 
 /// Somebody who left lately.
@@ -424,6 +426,7 @@ impl Told {
                 (w.u32(b.number).text(cut(&b.name, MAX_NAME)))
                     .u64(b.until)
                     .text(cut(&b.reason, MAX_REASON))
+                    .text(&b.by)
             }))
             .list(gone, |w, g| {
                 (w.u32(g.number).text(cut(&g.name, MAX_NAME))).u64(g.at)
@@ -483,6 +486,7 @@ impl Told {
                         name: r.text(MAX_NAME)?,
                         until: r.u64()?,
                         reason: r.text(MAX_REASON)?,
+                        by: r.text(MAX_NAME)?,
                     })
                 })?,
                 r.list(|r| {
@@ -931,6 +935,7 @@ mod tests {
                     name: "Eve".into(),
                     until: 5,
                     reason: "cheating".into(),
+                    by: "Dave".into(),
                 }],
                 vec![Gone {
                     number: 2,

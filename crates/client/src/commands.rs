@@ -144,6 +144,22 @@ pub const ALL: &[(&str, Kind, &str)] = &[
         Online,
         "?chat=NAME,NAME: your channels; alone: who is in them. Talk with ;text or ;2;text",
     ),
+    (
+        "?kick",
+        Online,
+        "/?kick -m MINUTES REASON: puts the ticked player out (zone owners)",
+    ),
+    (
+        "?listkick",
+        Online,
+        "who is kept out of the zone (zone owners)",
+    ),
+    (
+        "?delkick",
+        Online,
+        "?delkick NUMBER: lets him in again (zone owners)",
+    ),
+    ("?liftkick", Online, "the same as ?delkick"),
     ("?cheater", Online, "?cheater TEXT: tells the zone's owners"),
     (
         "?usage",
@@ -718,6 +734,8 @@ mod tests {
             "?cheater x",
             "?usage",
             "?getnews",
+            "?kick -m 5 x",
+            "?delkick 1",
             "?message a:b",
             "?messages",
             "?squadjoin=a:b",
