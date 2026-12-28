@@ -12,6 +12,7 @@ use crate::book::{
 };
 use crate::desk::effort_for;
 use crate::lock::worked;
+use crate::squads::{self, Membership, SquadDeed};
 use net::cert::sha256;
 use net::msg::{R, W};
 use net::player::{signed_words, Id, Key, Proof};
@@ -20,6 +21,8 @@ use std::cmp::Reverse;
 /// Steps without the password in a row: whoever has a stolen computer can't
 /// fill the story up.
 pub const MOST_WEAK: usize = 20;
+/// And about squads, between two with the password.
+const MOST_SQUADS: usize = 200;
 /// Steps of one pilot.
 pub const MOST_STEPS: usize = 2000;
 /// Names one pilot had.
@@ -146,6 +149,9 @@ pub struct Face {
     pub last: Hash,
     pub steps: usize,
     weak: usize,
+    squads: usize,
+    /// The squad he says he is in.
+    pub squad: Option<Membership>,
 }
 
 /// Which of two steps after the same one goes before the other: the greater
@@ -251,6 +257,8 @@ fn first(mark: &Id, s: &Step) -> Result<Next, String> {
             last: link,
             steps: 1,
             weak: 0,
+            squads: 0,
+            squad: None,
         },
         rank: Rank {
             standing: 2,
@@ -442,6 +450,31 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
             }
             f.before.push(std::mem::replace(&mut f.name, name.clone()));
         }
+        Deed::Squad(d) => {
+            if s.hand.is_none() {
+                return Err(REFUSED.into());
+            }
+            standing = 1;
+            let gate = match d {
+                SquadDeed::Join { gate, .. } => Some(*gate),
+                _ => None,
+            };
+            by(gate.as_slice())?;
+            let into = |squad| Membership {
+                squad,
+                step: link,
+                gate,
+            };
+            match d {
+                SquadDeed::Create { name, .. } => {
+                    squads::good_name(name)?;
+                    f.squad = Some(into(link));
+                }
+                SquadDeed::Join { squad, .. } => f.squad = Some(into(*squad)),
+                SquadDeed::Leave => f.squad = None,
+                _ => {}
+            }
+        }
         // (Whether the second one is right only he knows who has that end.)
         Deed::Unite(_) => {
             let w = words(mark, &s.signed, s.hand.as_ref().map(|h| &h.0));
@@ -455,7 +488,16 @@ fn step(mark: &Id, mut f: Face, s: &Step) -> Result<Next, String> {
     }
     // (What counts must always fit: each needs a request before it.)
     if standing > 1 {
-        f.weak = 0;
+        (f.weak, f.squads) = (0, 0);
+    } else if let Deed::Squad(_) = deed {
+        f.squads += 1;
+        if f.squads > MOST_SQUADS {
+            return Err(
+                "Too much was changed about squads without the password. Change your password, and \
+                 it goes on."
+                    .into(),
+            );
+        }
     } else if !matches!(deed, Deed::Count(_)) {
         f.weak += 1;
         if f.weak > MOST_WEAK {

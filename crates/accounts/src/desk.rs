@@ -888,6 +888,14 @@ impl Desk {
                 };
                 Tell::Are(all.iter().take(8).filter_map(named).collect())
             }
+            Say::Squad { of, name } => {
+                let s = match &of {
+                    Some(id) => self.people.squad_of(id),
+                    None => self.people.squads.named(name.trim()),
+                };
+                let first = of.unwrap_or_default();
+                Tell::Squad(s.map(|s| Box::new(self.people.squad_told(s, &first))))
+            }
             Say::Set {
                 mark,
                 name,
@@ -1245,6 +1253,9 @@ impl Desk {
             }
             if let Deed::Rename { name, .. } = &x.signed.deed {
                 self.is_free(name)?;
+            }
+            if let Deed::Squad(d) = &x.signed.deed {
+                self.people.squads.may(id, &s, d)?;
             }
             s.add(x, now)?;
         }

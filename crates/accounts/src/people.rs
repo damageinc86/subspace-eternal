@@ -276,6 +276,7 @@ pub struct People {
     /// Every computer that is or was somebody's.
     computers: HashMap<Id, Vec<Id>>,
     sums: Sums,
+    pub squads: crate::squads::Squads,
     file: Option<Growing>,
     /// It couldn't be written: nothing is taken any more.
     pub broken: Option<String>,
@@ -319,6 +320,7 @@ impl People {
             names: HashMap::new(),
             computers: HashMap::new(),
             sums: vec![[0; 16]; 256],
+            squads: Default::default(),
             file: None,
             broken: None,
             doubt: false,
@@ -475,6 +477,8 @@ impl People {
         if let Some(o) = self.all.get_mut(id) {
             o.story.names_told();
         }
+        let all = &self.all;
+        (self.squads).follow(id, |i| all.get(i).map(|o| &o.story));
     }
 
     pub fn len(&self) -> usize {

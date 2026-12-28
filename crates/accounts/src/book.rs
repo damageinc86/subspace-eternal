@@ -86,6 +86,8 @@ pub enum Deed {
     /// Two ends of his story, made where directories couldn't reach each
     /// other: this one counts, not the one that ended so.
     Unite(Hash),
+    /// About squads: the computer's hand is enough.
+    Squad(crate::squads::SquadDeed),
 }
 
 /// Somebody who goes on with the book if its keeper is gone.
@@ -137,6 +139,7 @@ impl Deed {
             Deed::Rename { name, work } => w.u8(12).text(name).u64(*work),
             Deed::Vouch(all) => w.u8(13).list(all, |w, k| w.raw(k)),
             Deed::Unite(h) => w.u8(14).raw(h),
+            Deed::Squad(d) => d.write(w.u8(15)),
         }
     }
 
@@ -185,6 +188,7 @@ impl Deed {
             },
             13 => Deed::Vouch((r.list(|r| r.take())).filter(|k| k.len() <= 2)?),
             14 => Deed::Unite(r.take()?),
+            15 => Deed::Squad(crate::squads::SquadDeed::read(r)?),
             _ => return None,
         })
     }

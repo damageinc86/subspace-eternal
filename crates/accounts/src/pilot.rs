@@ -10,6 +10,7 @@ use crate::people::{Parcel, People, Sealed, Word};
 use crate::say::{
     prove_computer, proven_directory, Computer, Mark, Named, Say, Secret, Tell, PAGE,
 };
+use crate::squads::SquadDeed;
 use crate::story::{Face, Step, Story, Told};
 use crate::swap::{self, Mate};
 use net::link::{Link, LinkEvent};
@@ -122,7 +123,7 @@ impl Talk {
         }
     }
 
-    fn ask(&mut self, s: &Say) -> Result<Tell, String> {
+    pub(crate) fn ask(&mut self, s: &Say) -> Result<Tell, String> {
         ask(&mut self.link, s)
     }
 
@@ -1061,6 +1062,18 @@ impl Account {
         self.act(t, vec![s], None, "")?;
         (self.name, self.clash) = (name.to_owned(), false);
         self.save()
+    }
+
+    /// Something about squads ([`crate::squads::command`]). `gate`: the key
+    /// a squad's password opened.
+    pub(crate) fn do_squad(
+        &mut self,
+        t: &mut Talk,
+        d: SquadDeed,
+        gate: Option<&Key>,
+    ) -> Result<(), String> {
+        let s = self.sign(Deed::Squad(d), gate.as_slice());
+        self.act(t, vec![s], None, "")
     }
 
     /// Recovery by email, on (to this address) or off. `second`: another

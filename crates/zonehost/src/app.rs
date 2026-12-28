@@ -435,6 +435,8 @@ impl App {
             } else if i.esc {
                 self.typing = None;
             }
+        } else if i.esc && self.kicking.is_some() {
+            self.kicking = None;
         } else if i.esc {
             match self.page {
                 Page::Start if self.choosing => self.press(Hit::Go(Page::Zone)),

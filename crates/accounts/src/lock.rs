@@ -100,6 +100,20 @@ pub fn stretch_with(
     Ok(s)
 }
 
+/// The key a squad's password opens. Lighter than a pilot's: it is known to
+/// many anyway, and whoever guesses it is only in the squad until its owner
+/// sees him.
+pub fn gate(salt: &[u8; 16], password: &str) -> Result<Key, String> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    let salt = net::cert::sha256(&[&b"subspace-eternal: password of a squad\0"[..], salt].concat());
+    let mut out = Zeroizing::new([0u8; 32]);
+    let p = Params::new(MEMORY, ROUNDS, 1, Some(32)).map_err(|e| e.to_string())?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, p)
+        .hash_password_into(password.as_bytes(), &salt, &mut out[..])
+        .map_err(|_| "This computer has too little free memory for that.")?;
+    Ok(Key::from_seed(&out))
+}
+
 impl Stretched {
     fn key(&self) -> LessSafeKey {
         let k = UnboundKey::new(&AES_256_GCM, &self.lock[..]).expect("32 bytes are a key");

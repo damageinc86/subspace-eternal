@@ -10,7 +10,7 @@ use net::player::{signed_words, Id, Key, Proof};
 /// (Those of the list of zones begin with other bytes.)
 const OURS: u8 = 0xa7;
 /// Raised with every change: only the same build understands it.
-pub const SPEAKS: u16 = 5;
+pub const SPEAKS: u16 = 6;
 /// Bytes of a story, or of anything longer, in one message.
 pub const PAGE: usize = 48 * 1024;
 const MAX_NAME: usize = 64;
@@ -79,6 +79,11 @@ pub enum Say {
     Free(String),
     /// Which pilots have this name? ("Dave~2" too.)
     Who(String),
+    /// The squad of this pilot, or of that name.
+    Squad {
+        of: Option<Id>,
+        name: String,
+    },
     /// First step of setting a password. `name`: his first one.
     Set {
         mark: Id,
@@ -180,6 +185,7 @@ pub enum Tell {
         last: bool,
     },
     Are(Vec<Named>),
+    Squad(Option<Box<crate::squads::Told>>),
     Free,
     Set(Vec<u8>),
     Login(Vec<u8>),
@@ -321,6 +327,9 @@ impl Say {
             Say::Story(id, n) => head(2).raw(id).u32(*n),
             Say::Free(n) => head(3).text(n),
             Say::Who(n) => head(4).text(n),
+            Say::Squad { of, name } => (head(17).u8(u8::from(of.is_some())))
+                .raw(&of.unwrap_or_default())
+                .text(name),
             Say::Set {
                 mark,
                 name,
@@ -375,6 +384,13 @@ impl Say {
             2 => Say::Story(r.take()?, r.u32()?),
             3 => Say::Free(r.text(MAX_NAME)?),
             4 => Say::Who(r.text(MAX_NAME)?),
+            17 => Say::Squad {
+                of: {
+                    let (is, id) = (r.flag()?, r.take()?);
+                    is.then_some(id)
+                },
+                name: r.text(MAX_NAME)?,
+            },
             5 => Say::Set {
                 mark: r.take()?,
                 name: r.text(MAX_NAME)?,
@@ -449,6 +465,8 @@ impl Tell {
             Tell::Are(all) => head(4).list(all, |w, n| {
                 w.raw(&n.id).raw(&n.mark).text(&n.root).text(&n.name)
             }),
+            Tell::Squad(None) => head(18),
+            Tell::Squad(Some(s)) => s.write(head(19)),
             Tell::Free => head(5),
             Tell::Set(b) => head(6).bytes(b),
             Tell::Login(b) => head(7).bytes(b),
@@ -512,6 +530,8 @@ impl Tell {
             13 => Tell::Line(rest(r)),
             14 => Tell::Swap(rest(r)),
             15 => Tell::Joined(Box::new(Card::read(r)?)),
+            18 => Tell::Squad(None),
+            19 => Tell::Squad(Some(Box::new(crate::squads::Told::read(r)?))),
             16 => Tell::No(plain(&r.text(MAX_WHY)?, MAX_WHY)),
             _ => return None,
         };

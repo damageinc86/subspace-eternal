@@ -16,6 +16,7 @@ pub mod old;
 pub mod people;
 pub mod pilot;
 pub mod say;
+pub mod squads;
 pub mod story;
 pub mod swap;
 pub mod talk;

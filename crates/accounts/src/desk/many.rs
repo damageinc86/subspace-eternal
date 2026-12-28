@@ -893,3 +893,102 @@ fn whereabouts_and_time_played_are_known_everywhere() {
     let t = said(&mut z);
     assert!(t[2].contains("1:00:00"), "{t:?}");
 }
+
+fn squad(w: &World, i: usize, a: &mut Account, line: &str) -> String {
+    match crate::squads::command(a, &mut w.talk(i), line) {
+        Ok(t) => t,
+        Err(e) => format!("ERR {e}"),
+    }
+}
+
+/// All commands, at two directories; and everybody knows the same.
+#[test]
+fn squads_are_the_same_everywhere() {
+    let w = World::new("squads", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    let mut ann = w.pilot(0, "b", "Ann");
+    let mut bob = w.pilot(1, "c", "Bob");
+    w.even(&[0, 1]);
+    let no = "You are not currently on any squad.";
+    assert_eq!(squad(&w, 0, &mut dave, "?squad"), no);
+    let t = squad(&w, 0, &mut dave, "?squadcreate=The Aces:tiger");
+    assert_eq!(t, "Squad successfully created.");
+    w.even(&[0, 1]);
+    assert_eq!(squad(&w, 0, &mut dave, "?squad"), "Squad: The Aces");
+    let t = squad(&w, 1, &mut bob, "?squadcreate=the aces:x");
+    assert_eq!(t, "ERR Sorry, this squad already exists.");
+    let t = squad(&w, 1, &mut bob, "?squadjoin=The Aces:lion");
+    assert_eq!(t, "ERR Invalid password for the specified squad.");
+    let t = squad(&w, 1, &mut bob, "?squadjoin=the aces:tiger");
+    assert_eq!(t, "Your squad has been successfully changed.");
+    squad(&w, 0, &mut ann, "?squadjoin The Aces:tiger");
+    w.even(&[0, 1]);
+    for i in 0..2 {
+        let t = squad(&w, i, &mut dave, "?squadlist");
+        assert_eq!(t, "Members: Dave, Ann, Bob");
+        assert_eq!(
+            w.with(i, |d| d.people.squad_name(&bob.id)).unwrap(),
+            "The Aces"
+        );
+    }
+    assert_eq!(squad(&w, 0, &mut ann, "?squad bob"), "Squad: The Aces");
+    assert_eq!(
+        squad(&w, 0, &mut ann, "?squadowner the aces"),
+        "Owner is Dave"
+    );
+    // Only its owner changes it.
+    for c in [
+        "?squadkick=Dave",
+        "?squadpassword=x",
+        "?squadgrant=Ann",
+        "?squaddissolve",
+    ] {
+        assert_eq!(squad(&w, 0, &mut ann, c), "ERR You do not own this squad.");
+    }
+    // Kicked: back only with the password that counts then.
+    squad(&w, 0, &mut dave, "?squadkick=bob");
+    w.even(&[0, 1]);
+    assert_eq!(squad(&w, 1, &mut bob, "?squad"), no);
+    squad(&w, 1, &mut bob, "?squadjoin=The Aces:tiger");
+    w.even(&[0, 1]);
+    squad(&w, 0, &mut dave, "?squadkick=bob");
+    squad(&w, 0, &mut dave, "?squadpassword=zebra");
+    w.even(&[0, 1]);
+    let t = squad(&w, 1, &mut bob, "?squadjoin=The Aces:tiger");
+    assert!(t.contains("Invalid password"), "{t}");
+    // (The others needn't join again.)
+    assert_eq!(squad(&w, 1, &mut ann, "?squad"), "Squad: The Aces");
+    // Its owner can't just go; he gives it away, and is only a member.
+    let t = squad(&w, 0, &mut dave, "?squadleave");
+    assert!(t.contains("?squadgrant"), "{t}");
+    let t = squad(&w, 0, &mut dave, "?squadgrant=bob");
+    assert_eq!(t, "ERR This player is not on your squad.");
+    squad(&w, 0, &mut dave, "?squadgrant=ann");
+    w.even(&[0, 1]);
+    assert_eq!(
+        squad(&w, 1, &mut bob, "?squadowner The Aces"),
+        "Owner is Ann"
+    );
+    let t = squad(&w, 0, &mut dave, "?squadkick=ann");
+    assert_eq!(t, "ERR You do not own this squad.");
+    squad(&w, 1, &mut ann, "?squadpassword=lamp");
+    w.even(&[0, 1]);
+    squad(&w, 0, &mut bob, "?squadjoin=The Aces:lamp");
+    assert_eq!(squad(&w, 0, &mut dave, "?squadleave"), "Left squad.");
+    w.even(&[0, 1]);
+    assert_eq!(squad(&w, 1, &mut ann, "?squadlist"), "Members: Ann, Bob");
+    // All that is still so after a new start.
+    w.stop(1);
+    w.start(1, &[0]);
+    assert_eq!(squad(&w, 1, &mut ann, "?squadlist"), "Members: Ann, Bob");
+    // Dissolved: nobody is in it, and its name is free.
+    assert_eq!(squad(&w, 1, &mut ann, "?squaddissolve"), "Squad dissolved.");
+    w.even(&[0, 1]);
+    assert_eq!(squad(&w, 0, &mut bob, "?squad"), no);
+    let t = squad(&w, 0, &mut bob, "?squadcreate=THE ACES:none");
+    assert_eq!(t, "Squad successfully created.");
+    let t = squad(&w, 0, &mut dave, "?squadjoin=the aces:");
+    assert_eq!(t, "Your squad has been successfully changed.");
+}
