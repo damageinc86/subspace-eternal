@@ -496,7 +496,9 @@ impl Desk {
                     return false;
                 };
                 let done = mate.hear(&b, &mut self.people, now);
-                let same = mate.same;
+                // (Compared once, and all that was missing came.)
+                let all = mate.compared() && !mate.busy() && mate.differ == 0;
+                let same = if all { Some(now) } else { mate.same };
                 if let Some(c) = self.call(&address) {
                     c.same = same.or(c.same);
                 }
