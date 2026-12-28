@@ -680,6 +680,24 @@ fn a_strangers_word_gives_way() {
     });
 }
 
+/// Addresses in our own home are only for those who are in it.
+#[test]
+fn home_addresses_stay_at_home() {
+    let w = World::new("home", 1);
+    w.start(0, &[]);
+    w.with(0, |d| {
+        for a in ["192.168.0.7:7700", "8.8.8.8:7700"] {
+            d.links.reached_test(a);
+        }
+        assert_eq!(d.links.known(false), ["8.8.8.8:7700"]);
+        assert_eq!(d.links.known(true).len(), 2);
+        let at = |a: &str| a.parse().unwrap();
+        assert!(d.is_home(at("192.168.0.9:5")) && !d.is_home(at("9.9.9.9:5")));
+        d.relay = true;
+        assert!(!d.is_home(at("127.0.0.1:5")));
+    });
+}
+
 /// A folder without the note when it was on last.
 #[test]
 fn without_a_note_nobodys_times_count() {

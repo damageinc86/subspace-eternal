@@ -853,7 +853,7 @@ impl Desk {
                 marks: self.lodges.keys().copied().collect(),
                 mail: self.mails,
                 pilots: self.people.len() as u32,
-                known: self.links.known(),
+                known: self.links.known(self.is_home(v.at)),
             },
             Say::Story(id, from) => {
                 // (Also one without the work: he is to see to that.)

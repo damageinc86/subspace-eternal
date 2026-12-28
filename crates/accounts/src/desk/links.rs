@@ -240,11 +240,17 @@ impl Links {
         self.calls.push(Call::new(a, false));
     }
 
-    /// Those we reached.
-    pub fn known(&self) -> Vec<String> {
-        // (Not those in our own home: nobody else gets there.)
+    #[cfg(test)]
+    pub(super) fn reached_test(&mut self, a: &str) {
+        self.hear_of(a);
+        self.calls.iter_mut().for_each(|c| c.reached = true);
+    }
+
+    /// Those we reached. `home`: also those in our own home, for somebody who is
+    /// in it: nobody else gets there.
+    pub fn known(&self, home: bool) -> Vec<String> {
         let good = (self.calls.iter())
-            .filter(|c| c.reached && is_public(&c.address))
+            .filter(|c| c.reached && (home || is_public(&c.address)))
             .take(MOST_KNOWN);
         good.map(|c| c.address.clone()).collect()
     }
@@ -454,7 +460,13 @@ impl Desk {
         }
     }
 
-    fn card(&self, link: &dyn Link, now: u64) -> Box<Card> {
+    /// (By way of a relay everybody seems to be.)
+    pub(super) fn is_home(&self, at: std::net::SocketAddr) -> bool {
+        let ip = at.ip().to_canonical();
+        !self.relay && !ip.is_unspecified() && !net::quic::is_outside(ip)
+    }
+
+    fn card(&self, link: &dyn Link, home: bool, now: u64) -> Box<Card> {
         let l = &self.links;
         let c = link.connection().unwrap_or_default();
         Box::new(Card {
@@ -469,7 +481,7 @@ impl Desk {
             lodges: (self.lodges.iter())
                 .map(|(m, l)| (*m, l.bytes.clone(), l.sig))
                 .collect(),
-            known: l.known(),
+            known: l.known(home),
         })
     }
 
@@ -483,7 +495,7 @@ impl Desk {
         let address = address.unwrap_or_default();
         let why = match Tell::decode(m) {
             Some(Tell::Here { .. }) if v.mate.is_none() => {
-                let card = self.card(&*v.link, now);
+                let card = self.card(&*v.link, !is_public(&address), now);
                 v.link.send(true, Say::Join(card).encode());
                 return true;
             }
@@ -540,7 +552,7 @@ impl Desk {
             far: (now, 0),
         });
         // (Our card first: it has to know who we are even if we hang up.)
-        let card = self.card(&*v.link, now);
+        let card = self.card(&*v.link, self.is_home(v.at), now);
         v.link.send(true, Tell::Joined(card).encode());
         match self.met(v, c, now) {
             Ok(()) => {
