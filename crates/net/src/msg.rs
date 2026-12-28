@@ -476,6 +476,8 @@ pub enum ToClient {
     },
     /// How many are in each arena.
     Arenas(Vec<u16>),
+    /// The squads of players here; empty: he is in none now.
+    Squads(Vec<(u16, String)>),
     /// You're in: your id, your name here, the zone and your team.
     Welcome {
         id: u16,
@@ -1326,6 +1328,7 @@ impl ToClient {
                 w.u8(u8::from(*last)).bytes(data)
             }
             ToClient::Arenas(n) => W::new(27).list(n, |w, n| w.u16(*n)),
+            ToClient::Squads(all) => W::new(39).list(all, |w, (i, s)| w.u16(*i).text(s)),
             ToClient::Welcome {
                 id,
                 name,
@@ -1497,6 +1500,7 @@ impl ToClient {
                 data: r.bytes(PIECE)?,
             },
             27 => ToClient::Arenas(r.list(R::u16)?),
+            39 => ToClient::Squads(r.list(|r| Some((r.u16()?, r.text(MAX_NAME)?)))?),
             2 => ToClient::Entered {
                 id: r.u16()?,
                 name: r.text(MAX_NAME)?,
@@ -1878,6 +1882,7 @@ mod tests {
                 data: vec![1, 2, 3],
             },
             ToClient::Arenas(vec![4, 0]),
+            ToClient::Squads(vec![(3, "The Aces".into()), (4, String::new())]),
             ToClient::Book {
                 id: [1; 32],
                 entries: 9,

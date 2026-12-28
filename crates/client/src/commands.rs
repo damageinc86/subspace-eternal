@@ -2,7 +2,7 @@
 //! to be added later). The list follows minegoboom.com's server command
 //! page (player and Continuum client commands):
 //! - **Offline**: work in a local game.
-//! - **NeedsOnline**: squads, passwords, billing, files, other zones: they
+//! - **NeedsOnline**: passwords, billing, files, other zones: they
 //!   answer that they need online play.
 //! - **Admin**: arena owner commands; need Zone Admin rights.
 //! - **Test**: this game's own test commands (`?bot`, `?prize`, ...).
@@ -114,16 +114,16 @@ pub const ALL: &[(&str, Kind, &str)] = &[
     ("?packetloss", Offline, "packet loss"),
     ("?loadmacro", Offline, "loads your macros"),
     ("?savemacro", Offline, "saves your macros"),
-    ("?squadjoin", NeedsOnline, "joins a squad"),
-    ("?squadcreate", NeedsOnline, "creates a squad"),
-    ("?squadleave", NeedsOnline, "leaves your squad"),
-    ("?squaddissolve", NeedsOnline, "deletes your squad"),
-    ("?squadpassword", NeedsOnline, "changes the squad password"),
-    ("?squadkick", NeedsOnline, "removes a squad member"),
-    ("?squad", NeedsOnline, "a player's squad"),
-    ("?squadowner", NeedsOnline, "a squad's owner"),
-    ("?squadgrant", NeedsOnline, "gives squad ownership"),
-    ("?squadlist", NeedsOnline, "lists squad members"),
+    ("?squadjoin", Online, "joins a squad"),
+    ("?squadcreate", Online, "creates a squad"),
+    ("?squadleave", Online, "leaves your squad"),
+    ("?squaddissolve", Online, "deletes your squad"),
+    ("?squadpassword", Online, "changes the squad password"),
+    ("?squadkick", Online, "removes a squad member"),
+    ("?squad", Online, "a player's squad"),
+    ("?squadowner", Online, "a squad's owner"),
+    ("?squadgrant", Online, "gives squad ownership"),
+    ("?squadlist", Online, "lists squad members"),
     (
         "?password",
         Offline,
@@ -708,13 +708,7 @@ mod tests {
         ] {
             assert_eq!(kind(c), Some(Offline), "{c}");
         }
-        for c in [
-            "?squadjoin=a:b",
-            "?squad",
-            "?getfile x",
-            "?putfile x",
-            "?adduser a:b",
-        ] {
+        for c in ["?getfile x", "?putfile x", "?adduser a:b"] {
             assert_eq!(kind(c), Some(NeedsOnline), "{c}");
         }
         for c in [
@@ -726,6 +720,8 @@ mod tests {
             "?getnews",
             "?message a:b",
             "?messages",
+            "?squadjoin=a:b",
+            "?squad",
         ] {
             assert_eq!(kind(c), Some(Online), "{c}");
         }
@@ -745,10 +741,10 @@ mod tests {
     #[test]
     fn online_only_commands_answer_politely() {
         let (mut g, mut c, mut s) = setup();
-        run("?squadjoin=aces:pw", &mut g, &mut c, &mut s, true);
+        run("?getfile x", &mut g, &mut c, &mut s, true);
         assert_eq!(
             last(&c),
-            "?squadjoin needs online play (coming with servers)."
+            "?getfile needs online play (coming with servers)."
         );
     }
 

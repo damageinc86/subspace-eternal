@@ -174,7 +174,8 @@ impl Body {
                     let (is, at) = (r.flag()?, r.take()?);
                     is.then_some(at)
                 },
-                tags: (r.list(|r| r.take())).filter(|t| t.len() <= crate::talk::MOST_CHANNELS)?,
+                tags: (r.list(|r| r.take()))
+                    .filter(|t| t.len() <= crate::talk::MOST_CHANNELS + 1)?,
             },
             2 => Body::Off {
                 pilot: r.take()?,

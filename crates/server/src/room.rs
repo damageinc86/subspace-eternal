@@ -141,6 +141,8 @@ struct Player {
     moved: bool,
     /// The zone knows pilots, and he is none.
     guest: bool,
+    /// The name of his squad, as everybody was told.
+    squad: String,
     flying: Flying,
     link: Box<dyn Link>,
     /// Newest position passed on.
@@ -479,6 +481,24 @@ impl Room {
     }
 
     /// One hundredth of a second; `now` is the zone's clock.
+    /// Who came into a squad, or left it: everybody is told.
+    fn see_to_squads(&mut self) {
+        let Some(roll) = &self.config.roll else {
+            return;
+        };
+        let all: Vec<Id> = self.players.iter().map(|p| p.who.key).collect();
+        let mut news = Vec::new();
+        for (p, s) in self.players.iter_mut().zip(roll.squads(&all)) {
+            if !p.guest && p.squad != s {
+                news.push((p.id, s.clone()));
+                p.squad = s;
+            }
+        }
+        if !news.is_empty() {
+            self.tell_others(usize::MAX, true, &ToClient::Squads(news));
+        }
+    }
+
     pub fn tick(&mut self, now: u32) {
         self.now = now;
         self.ran = self.ran.wrapping_add(1);
@@ -518,6 +538,7 @@ impl Room {
             self.serve(i, now);
         }
         if now.is_multiple_of(100) {
+            self.see_to_squads();
             self.feel_lines(now.is_multiple_of(6000));
             self.tell_counts();
             self.follow_reset(now);
@@ -1421,6 +1442,7 @@ impl Room {
             },
             moved: false,
             guest,
+            squad: String::new(),
             flying,
             link,
             at: None,
@@ -1493,6 +1515,11 @@ impl Room {
         }
         for m in self.arena.show(id) {
             new.link.send(true, m.encode());
+        }
+        let squads = self.players.iter().filter(|p| !p.squad.is_empty());
+        let squads: Vec<_> = squads.map(|p| (p.id, p.squad.clone())).collect();
+        if !squads.is_empty() {
+            new.link.send(true, ToClient::Squads(squads).encode());
         }
         new.link
             .send(true, ToClient::Arenas(self.counts.clone()).encode());

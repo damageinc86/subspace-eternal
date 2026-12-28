@@ -459,6 +459,18 @@ impl Session {
                 }
             }
             ToClient::Arenas(n) => game.arena_counts = n,
+            ToClient::Squads(all) => {
+                for (id, name) in all {
+                    let Some(here) = self.anyone(id, game) else {
+                        continue;
+                    };
+                    game.squads.retain(|s| s.0 != here);
+                    if !name.is_empty() {
+                        let name = net::directory::plain(&name, 32);
+                        game.squads.push((here, name));
+                    }
+                }
+            }
             ToClient::Entered {
                 id,
                 name,
@@ -505,6 +517,7 @@ impl Session {
                 }
                 game.world.outside(|w| w.remove_player(here));
                 game.names.retain(|(i, _)| *i != here);
+                game.squads.retain(|s| s.0 != here);
                 self.others.retain(|o| o.server != id);
             }
             ToClient::Position { id, at } => {

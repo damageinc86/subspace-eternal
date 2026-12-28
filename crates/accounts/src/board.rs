@@ -180,6 +180,8 @@ struct Game {
     there: There,
     at: Option<Fingerprint>,
     channels: Vec<String>,
+    /// The channel of his squad ([`squad_channel`]), and its name.
+    squad: Option<(String, String)>,
 }
 
 struct Zone {
@@ -256,6 +258,12 @@ pub struct Board {
     pub boxes: Vec<(Id, BoxKey)>,
     pub played: Vec<Id>,
     pub log: Vec<String>,
+}
+
+/// A squad's lines go like a channel's, but nobody can join this one: no
+/// channel's name is that long.
+fn squad_channel(id: &crate::book::Hash) -> String {
+    format!("#{}", hex(id))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -532,7 +540,11 @@ impl Board {
         }
         for c in std::mem::take(&mut self.stirred) {
             for l in self.channels.get(&c).cloned().unwrap_or_default() {
-                let d = self.his_channels(l);
+                let d = if c.starts_with('#') {
+                    self.his_squad(l)
+                } else {
+                    self.his_channels(l)
+                };
                 self.out.push((l, d));
             }
         }
@@ -565,20 +577,73 @@ impl Board {
         let Some(Line::Game(g)) = self.lines.get(&l) else {
             return Down::Channels(Vec::new());
         };
-        let count = |c: &String| {
-            let all = self.channels.get(c).into_iter().flatten();
-            let who = all.filter_map(|l| match self.lines.get(l) {
-                Some(Line::Game(g)) => Some(g.pilot),
-                _ => None,
-            });
-            let mut who = who.collect::<HashSet<_>>();
-            let tag = far::tag(c);
-            let away = self.far.iter();
-            let there = away.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
-            who.extend(there.map(|f| *f.0));
-            who.len().min(9999) as u16
+        let all = g.channels.iter();
+        Down::Channels(all.map(|c| (c.clone(), self.count(c))).collect())
+    }
+
+    /// How many are in a channel.
+    fn count(&self, c: &str) -> u16 {
+        let all = self.channels.get(c).into_iter().flatten();
+        let who = all.filter_map(|l| match self.lines.get(l) {
+            Some(Line::Game(g)) => Some(g.pilot),
+            _ => None,
+        });
+        let mut who = who.collect::<HashSet<_>>();
+        let tag = far::tag(c);
+        let away = self.far.iter();
+        let there = away.filter(|f| f.1.values().any(|a| a.tags.contains(&tag)));
+        who.extend(there.map(|f| *f.0));
+        who.len().min(9999) as u16
+    }
+
+    fn his_squad(&self, l: LineId) -> Down {
+        Down::MySquad(match self.lines.get(&l) {
+            Some(Line::Game(g)) => {
+                (g.squad.as_ref()).map(|(c, name)| (name.clone(), self.count(c)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Whoever came into a squad, or left it, now hears its lines, or no
+    /// longer. (Once in a while: squads change with the pilots' stories.)
+    pub fn see_to_squads(&mut self, b: &Books) {
+        let all: Vec<LineId> = self.games.values().flatten().copied().collect();
+        for l in all {
+            self.see_to_squad(l, b);
+        }
+    }
+
+    fn see_to_squad(&mut self, l: LineId, b: &Books) {
+        let Some(Line::Game(g)) = self.lines.get_mut(&l) else {
+            return;
         };
-        Down::Channels(g.channels.iter().map(|c| (c.clone(), count(c))).collect())
+        let s = b.people.squad_of(&g.pilot);
+        let now = s.map(|s| (squad_channel(&s.id), b.people.squads.shown(s)));
+        if g.squad == now {
+            return;
+        }
+        let was = std::mem::replace(&mut g.squad, now.clone());
+        if let Some((c, _)) = was {
+            self.quit(l, c);
+        }
+        if let Some((c, _)) = now {
+            self.channels.entry(c.clone()).or_default().insert(l);
+            self.stirred.insert(c);
+        }
+        let d = self.his_squad(l);
+        self.out.push((l, d));
+        self.say_on(l);
+    }
+
+    fn quit(&mut self, l: LineId, c: String) {
+        if let Some(all) = self.channels.get_mut(&c) {
+            all.remove(&l);
+            if all.is_empty() {
+                self.channels.remove(&c);
+            }
+        }
+        self.stirred.insert(c);
     }
 
     fn leave_channels(&mut self, l: LineId) {
@@ -586,13 +651,7 @@ impl Board {
             return;
         };
         for c in std::mem::take(&mut g.channels) {
-            if let Some(all) = self.channels.get_mut(&c) {
-                all.remove(&l);
-                if all.is_empty() {
-                    self.channels.remove(&c);
-                }
-            }
-            self.stirred.insert(c);
+            self.quit(l, c);
         }
     }
 
@@ -614,6 +673,11 @@ impl Board {
 
     pub fn gone(&mut self, l: LineId, now: u64) {
         self.leave_channels(l);
+        if let Some(Line::Game(g)) = self.lines.get_mut(&l) {
+            if let Some((c, _)) = g.squad.take() {
+                self.quit(l, c);
+            }
+        }
         self.look_away(l);
         match self.lines.remove(&l) {
             Some(Line::Game(g)) => {
@@ -780,12 +844,14 @@ impl Board {
                 there,
                 at: None,
                 channels: Vec::new(),
+                squad: None,
                 watching: Vec::new(),
             }),
         );
         self.games.entry(id).or_default().push(l);
         self.moved.insert(id);
         self.say_on(l);
+        self.see_to_squad(l, b);
         Ok(())
     }
 
@@ -1085,6 +1151,31 @@ impl Board {
                 self.out
                     .extend(all.into_iter().filter(|x| *x != l).map(|x| (x, d.clone())));
             }
+            // (To any squad, as in the original.)
+            Up::Squad { name: to, text } => {
+                if self.over(me, 3, 15, now) {
+                    say(self, SLOWLY.into());
+                    return Ok(());
+                }
+                let to = to.trim();
+                let (s, not) = match to {
+                    "" => (b.people.squad_of(&me), "You are not on a squad."),
+                    n => (b.people.squads.named(n), "This squad does not exist."),
+                };
+                let Some(s) = s else {
+                    say(self, not.into());
+                    return Ok(());
+                };
+                if text.is_empty() {
+                    return Ok(());
+                }
+                let c = squad_channel(&s.id);
+                if let Some(sealed) = far::close(&c, name, &text) {
+                    let tag = far::tag(&c);
+                    self.to_far.push((None, Body::Speak { tag, sealed }));
+                }
+                self.to_squad(&c, Some(l), name, &text);
+            }
             Up::Find(who) => {
                 let t = if self.over(me, 4, 20, now) {
                     SLOWLY.into()
@@ -1375,7 +1466,9 @@ impl Board {
             pilot: g.pilot,
             there: g.there.clone(),
             at: g.at,
-            tags: g.channels.iter().map(|c| far::tag(c)).collect(),
+            tags: (g.channels.iter().chain(g.squad.iter().map(|s| &s.0)))
+                .map(|c| far::tag(c))
+                .collect(),
         })
     }
 
@@ -1586,6 +1679,10 @@ impl Board {
                 let Some((from, text)) = far::open(&c, &sealed) else {
                     return;
                 };
+                if c.starts_with('#') {
+                    self.to_squad(&c, None, &from, &text);
+                    return;
+                }
                 for l in self.channels.get(&c).into_iter().flatten() {
                     let d = Down::Heard {
                         channel: c.clone(),
@@ -1651,6 +1748,23 @@ impl Board {
     ) -> bool {
         let his = b.pilot(pilot, now).is_some_and(|p| p.1.contains(device));
         his && signed_words(device, words, sig)
+    }
+
+    fn to_squad(&mut self, c: &str, but: Option<LineId>, from: &str, text: &str) {
+        for l in self.channels.get(c).into_iter().flatten() {
+            let Some(Line::Game(g)) = self.lines.get(l) else {
+                continue;
+            };
+            let Some((_, name)) = g.squad.as_ref().filter(|_| Some(*l) != but) else {
+                continue;
+            };
+            let d = Down::Squad {
+                name: name.clone(),
+                from: from.to_owned(),
+                text: text.to_owned(),
+            };
+            self.out.push((*l, d));
+        }
     }
 
     /// Channels with other people in them than before.

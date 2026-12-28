@@ -59,6 +59,14 @@ pub enum Event {
         from: String,
         text: String,
     },
+    /// Said to a squad.
+    Squad {
+        name: String,
+        from: String,
+        text: String,
+    },
+    /// Ours, and how many of it are online.
+    MySquad(Option<(String, u16)>),
     Say(Vec<String>),
     Places(Vec<(Id, Option<String>)>),
 }
@@ -187,6 +195,14 @@ impl Line {
     pub fn speak(&mut self, channel: &str, text: &str) {
         self.say(&Up::Speak {
             channel: channel.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+
+    /// No name: to ours.
+    pub fn speak_to_squad(&mut self, name: &str, text: &str) {
+        self.say(&Up::Squad {
+            name: name.to_owned(),
             text: text.to_owned(),
         });
     }
@@ -421,6 +437,10 @@ impl Line {
                 from,
                 text,
             }),
+            Down::Squad { name, from, text } => {
+                self.events.push(Event::Squad { name, from, text });
+            }
+            Down::MySquad(s) => self.events.push(Event::MySquad(s)),
             Down::Say(all) => self.events.push(Event::Say(all)),
             Down::Places(all) => self.events.push(Event::Places(all)),
             Down::GotSessions(_) => {}

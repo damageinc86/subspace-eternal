@@ -425,6 +425,11 @@ pub enum Up {
     Fates(Vec<(LetterId, Id)>),
     /// Who is in my channels?
     Members,
+    /// To a squad. No name: his own.
+    Squad {
+        name: String,
+        text: String,
+    },
 }
 
 /// How a letter fared.
@@ -483,6 +488,14 @@ pub enum Down {
     Places(Vec<(Id, Option<String>)>),
     /// Sessions up to this number are kept.
     GotSessions(u64),
+    /// Said to a squad; its name.
+    Squad {
+        name: String,
+        from: String,
+        text: String,
+    },
+    /// His squad, and how many of it are online.
+    MySquad(Option<(String, u16)>),
 }
 
 impl std::fmt::Debug for Up {
@@ -543,6 +556,7 @@ impl Up {
             Up::People { all, here, gone } => ids(ids(W::new(14).u8(u8::from(*all)), here), gone),
             Up::Sessions(all) => W::new(15).list(all, |w, s| s.write(w)),
             Up::Members => W::new(17),
+            Up::Squad { name, text } => W::new(19).text(name).text(cut(text, MOST_TEXT)),
             Up::Fates(all) => W::new(16).list(all, |w, (l, to)| w.raw(l).raw(to)),
         }
         .0
@@ -615,6 +629,10 @@ impl Up {
             ),
             17 => Up::Members,
             18 => Up::There(There::read(&mut r)?),
+            19 => Up::Squad {
+                name: r.text(64)?,
+                text: plain(&r.text(MOST_TEXT)?),
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(u)
@@ -662,6 +680,11 @@ impl Down {
                 (w.raw(i).u8(u8::from(p.is_some()))).text(p.as_deref().unwrap_or_default())
             }),
             Down::GotSessions(n) => W::new(11).u64(*n),
+            Down::Squad { name, from, text } => {
+                (W::new(12).text(name).text(from)).text(cut(text, MOST_TEXT))
+            }
+            Down::MySquad(None) => W::new(13),
+            Down::MySquad(Some((name, n))) => W::new(14).text(name).u16(*n),
         }
         .0
     }
@@ -710,6 +733,13 @@ impl Down {
                 Some((i, on.then_some(p)))
             })?),
             11 => Down::GotSessions(r.u64()?),
+            12 => Down::Squad {
+                name: plain(&r.text(64)?),
+                from: plain(&r.text(64)?),
+                text: plain(&r.text(MOST_TEXT)?),
+            },
+            13 => Down::MySquad(None),
+            14 => Down::MySquad(Some((plain(&r.text(64)?), r.u16()?))),
             _ => return None,
         };
         r.0.is_empty().then_some(d)
@@ -815,6 +845,10 @@ mod tests {
                 gone: vec![],
             },
             Up::Members,
+            Up::Squad {
+                name: "The Aces".into(),
+                text: "hello".into(),
+            },
             Up::Fates(vec![([1; 16], [2; 32])]),
             Up::Sessions(vec![Session::new(
                 &Identity::make().unwrap(),
@@ -860,6 +894,13 @@ mod tests {
             Down::Say(vec!["one".into()]),
             Down::Places(vec![([1; 32], None), ([2; 32], Some("Night".into()))]),
             Down::GotSessions(4),
+            Down::Squad {
+                name: "The Aces".into(),
+                from: "Dave".into(),
+                text: "hi".into(),
+            },
+            Down::MySquad(None),
+            Down::MySquad(Some(("The Aces".into(), 2))),
         ];
         for d in downs {
             assert_eq!(Down::decode(&d.encode()), Some(d));

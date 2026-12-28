@@ -32,6 +32,7 @@ pub enum View {
     List,
     With(Id),
     Channel(String),
+    Squad,
     /// With whom?
     New,
 }
@@ -363,11 +364,15 @@ impl Chats {
                     out.push(button(next, buttons, t, Hit::Ignore));
                 }
             }
-            View::Channel(name) => {
-                let c = self.channels.iter().find(|c| c.name == *name);
+            View::Channel(_) | View::Squad => {
+                let c = self.room(&w.view);
+                let squad = w.view == View::Squad;
+                let sign = if squad { "#" } else { "" };
+                let name = c.map_or("your squad", |c| &c.name[..]);
+                let name = &format!("{sign}{name}");
                 out.push(cell(after, top, &short(name, room), TextColour::Yellow));
                 let people = c.map_or(0, |c| c.people);
-                let t = format!("{people} here");
+                let t = format!("{people} {}", if squad { "online" } else { "here" });
                 let at = after + (name.chars().count().min(room) + 1) as f32 * W;
                 out.push(cell(at, top, &t, TextColour::Blue));
                 let said = c.map_or(&[][..], |c| &c.said);
@@ -378,7 +383,12 @@ impl Chats {
                 });
                 self.lines(f, line_y, lay_out(all, self.columns(f), now), &mut out);
                 self.field(Rect::new(x, line_y, f.w - 16.0, 18.0), blink, &mut out);
-                out.push(button(x, buttons, "Leave channel", Hit::Leave));
+                if squad {
+                    let t = "?squadlist lists its pilots.";
+                    out.push(cell(x, buttons, t, TextColour::Green));
+                } else {
+                    out.push(button(x, buttons, "Leave channel", Hit::Leave));
+                }
             }
         }
         if let Some(n) = &w.note {
@@ -393,6 +403,14 @@ impl Chats {
             }
         }
         out
+    }
+
+    fn room(&self, v: &View) -> Option<&super::Channel> {
+        match v {
+            View::Channel(n) => self.channels.iter().find(|c| c.name == *n),
+            View::Squad => self.squad.as_ref(),
+            _ => None,
+        }
     }
 
     /// Enough of a chat to fill the window: each line takes a row at least.
@@ -515,6 +533,22 @@ impl Chats {
             all.push(head("  No chats yet."));
         }
         all.push(head(""));
+        all.push(head("Squad"));
+        all.push(match &self.squad {
+            None => head("  None. ?squadjoin=NAME:PASSWORD joins one."),
+            Some(c) => Item {
+                text: [
+                    format!("#{}", c.name),
+                    format!("{} online", c.people),
+                    news(c.new),
+                    c.said.last().map_or(String::new(), |s| when(s.time, now)),
+                ],
+                view: Some(View::Squad),
+                new: c.new > 0,
+                gone: false,
+            },
+        });
+        all.push(head(""));
         all.push(head("Channels"));
         for (i, c) in self.channels.iter().enumerate() {
             let last = c.said.last().map_or(String::new(), |s| when(s.time, now));
@@ -596,7 +630,7 @@ impl Chats {
             View::New => 0,
             View::List => {
                 let n = self.store.as_ref().map_or(0, |s| s.chats.len()).max(1);
-                (n + self.channels.len().max(1) + 3).saturating_sub(Self::list_rows(f))
+                (n + self.channels.len().max(1) + 6).saturating_sub(Self::list_rows(f))
             }
             v => {
                 let n = self.lines_of(v, self.columns(f));
@@ -626,8 +660,8 @@ impl Chats {
                 });
                 lay_out(all, columns, 0).len()
             }
-            View::Channel(n) => {
-                let c = self.channels.iter().find(|c| c.name == *n);
+            View::Channel(_) | View::Squad => {
+                let c = self.room(v);
                 let all = c.iter().flat_map(|c| &c.said).map(|s| {
                     let who = if s.from.is_empty() { "You" } else { &s.from };
                     (s.time, who, s.from.is_empty(), &s.text[..], "")
@@ -732,6 +766,7 @@ impl Chats {
                 done
             }
             View::Channel(n) => self.speak_in(&n, &text),
+            View::Squad => self.speak_to_squad("", &text),
         };
         self.window.first = 0;
         // (What couldn't be sent stays in the line.)

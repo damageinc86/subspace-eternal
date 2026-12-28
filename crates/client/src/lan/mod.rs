@@ -3030,6 +3030,18 @@ mod tests {
             let mut all = chat.messages.iter();
             all.any(|m| m.text == "Ann is in Night.").then_some(())
         });
+        // Her squad shows in the player list.
+        chats.command("?squadcreate=The Aces:tiger");
+        let t = std::time::Instant::now();
+        wait(|| {
+            chats.frame(g.flown(), true, &mut chat);
+            let now = g.now();
+            let s = g.session.as_mut().unwrap();
+            assert_eq!(s.poll(&mut game, &mut chat, now), None);
+            let me = game.player().id;
+            (game.squads == [(me, "The Aces".to_owned())]).then_some(())
+        });
+        println!("the zone knew after {:?}", t.elapsed());
         chats.close();
         // Another choice counts from the next time he joins, and says so.
         g.open_pilots(View::One((known, a.id)));

@@ -765,6 +765,7 @@ fn heard(l: &mut Line) -> String {
     wait(l, |e| match e {
         Event::Letter { letter, .. } => Some(letter.text.clone()),
         Event::Heard { text, from, .. } => Some(format!("{from}: {text}")),
+        Event::Squad { name, from, text } => Some(format!("(#{name}){from}: {text}")),
         _ => None,
     })
 }
@@ -991,4 +992,50 @@ fn squads_are_the_same_everywhere() {
     assert_eq!(t, "Squad successfully created.");
     let t = squad(&w, 0, &mut dave, "?squadjoin=the aces:");
     assert_eq!(t, "Your squad has been successfully changed.");
+}
+
+/// Wherever its people are; and whoever is kicked hears no more.
+#[test]
+fn a_squad_talks_across_directories() {
+    let w = World::new("squad-talk", 2);
+    w.start(0, &[]);
+    w.start(1, &[0]);
+    let mut dave = w.pilot(0, "a", "Dave");
+    let mut zed = w.pilot(1, "b", "Zed");
+    let ann = w.pilot(1, "c", "Ann");
+    w.even(&[0, 1]);
+    squad(&w, 0, &mut dave, "?squadcreate=The Aces:tiger");
+    let mut d = line(&w, 0, &dave);
+    let mut z = line(&w, 1, &zed);
+    let mut a = line(&w, 1, &ann);
+    w.even(&[0, 1]);
+    squad(&w, 1, &mut zed, "?squadjoin=the aces:tiger");
+    let is = |l: &mut Line, n: Option<u16>| {
+        until(|| {
+            l.poll(unix());
+            let my = |e: &Event| matches!(e, Event::MySquad(s) if s.as_ref().map(|s| s.1) == n);
+            let last = l.events.iter().rfind(|e| matches!(e, Event::MySquad(_)));
+            last.is_some_and(my).then_some(())
+        });
+    };
+    is(&mut d, Some(2));
+    is(&mut z, Some(2));
+    d.speak_to_squad("", "hi all");
+    assert_eq!(heard(&mut z), "(#The Aces)Dave: hi all");
+    // Somebody who isn't in it: he may speak to it, but hears nothing.
+    a.speak_to_squad("the aces", "any room?");
+    assert_eq!(heard(&mut d), "(#The Aces)Ann: any room?");
+    assert_eq!(heard(&mut z), "(#The Aces)Ann: any room?");
+    a.speak_to_squad("", "x");
+    assert_eq!(said(&mut a), ["You are not on a squad."]);
+    squad(&w, 0, &mut dave, "?squadkick=zed");
+    is(&mut z, None);
+    is(&mut d, Some(1));
+    d.speak_to_squad("", "he is gone");
+    d.speak_to_squad("nobodies", "x");
+    assert_eq!(said(&mut d), ["This squad does not exist."]);
+    a.poll(unix());
+    z.poll(unix());
+    let none = |l: &Line| !l.events.iter().any(|e| matches!(e, Event::Squad { .. }));
+    assert!(none(&a) && none(&z));
 }

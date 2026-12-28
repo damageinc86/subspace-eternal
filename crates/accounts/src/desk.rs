@@ -303,6 +303,8 @@ pub struct Desk {
     /// Visitors so far.
     came: u64,
     board: Board,
+    /// The second in which it saw to squads last.
+    squads_seen: u64,
     tally: Tally,
     /// Homes that proved this pilot's password.
     right: HashSet<(Id, IpAddr)>,
@@ -445,6 +447,7 @@ impl Desk {
             visitors: Vec::new(),
             came: 0,
             board: Board::open(dir),
+            squads_seen: 0,
             tally: Tally::default(),
             right: HashSet::new(),
             codes: HashMap::new(),
@@ -647,6 +650,14 @@ impl Desk {
                 };
                 v.link.send(true, b);
             }
+        }
+        if self.squads_seen != now {
+            self.squads_seen = now;
+            let books = Books {
+                people: &self.people,
+                key: self.key.id(),
+            };
+            self.board.see_to_squads(&books);
         }
         self.board.tick(now);
         self.see_to_played(now);

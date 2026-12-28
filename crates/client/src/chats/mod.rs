@@ -19,7 +19,7 @@ use net::cert::Fingerprint;
 use net::msg::{R, W};
 use net::player::Id;
 use net::veil::{self, Lock};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -61,6 +61,29 @@ pub struct Channel {
     pub new: usize,
 }
 
+impl Channel {
+    fn new(name: String) -> Channel {
+        Channel {
+            name,
+            people: 0,
+            said: Vec::new(),
+            new: 0,
+        }
+    }
+
+    fn hear(&mut self, from: &str, text: &str, new: bool) {
+        self.said.push(Heard {
+            time: unix(),
+            from: from.to_owned(),
+            text: text.to_owned(),
+        });
+        if self.said.len() > CHANNEL_LINES {
+            self.said.remove(0);
+        }
+        self.new += usize::from(new);
+    }
+}
+
 enum Wire {
     No,
     Making(JoinHandle<Result<Line, String>>),
@@ -78,10 +101,17 @@ pub struct Chats {
     /// What we said, for the zone's chat: in which channel (0: to one
     /// pilot, in the window), and what.
     spoken: Vec<(usize, String)>,
+    /// And to which squad.
+    to_squad: Vec<(String, String)>,
     /// Who wrote to us, the newest last, for `::` in the zone's chat.
     wrote: Vec<String>,
     pub store: Option<Store>,
     pub channels: Vec<Channel>,
+    /// Ours, once the directory told of it.
+    pub squad: Option<Channel>,
+    /// `?squad...` typed, done one after the other.
+    orders: VecDeque<String>,
+    doing: Option<JoinHandle<Result<String, String>>>,
     /// Where the others are. Not in it: we don't know.
     pub places: HashMap<Id, Option<String>>,
     wire: Wire,
@@ -131,9 +161,13 @@ impl Default for Chats {
             again_here: Vec::new(),
             ignore_news: Vec::new(),
             spoken: Vec::new(),
+            to_squad: Vec::new(),
             wrote: Vec::new(),
             store: None,
             channels: Vec::new(),
+            squad: None,
+            orders: VecDeque::new(),
+            doing: None,
             places: HashMap::new(),
             wire: Wire::No,
             again: Instant::now(),
@@ -211,7 +245,7 @@ impl Chats {
         self.wire = Wire::No;
         self.places.clear();
         self.watched.clear();
-        for c in &mut self.channels {
+        for c in self.channels.iter_mut().chain(&mut self.squad) {
             c.people = 0;
         }
     }
@@ -225,6 +259,8 @@ impl Chats {
             if self.flown.as_ref().is_none_or(|o| o.who != f.who) {
                 self.hang_up();
                 self.asked.clear();
+                self.squad = None;
+                self.orders.clear();
                 self.window = Default::default();
                 self.flown = Some(f);
                 (self.again, self.wait) = (Instant::now(), 0);
@@ -309,6 +345,12 @@ impl Chats {
             let me = format!("{i}:{me}");
             chat.add_quiet(Kind::Channel, &me, &text);
         }
+        for (squad, text) in std::mem::take(&mut self.to_squad) {
+            let me = chat.me.as_deref().unwrap_or("You");
+            let t = format!("(#{squad})({me})>{text}");
+            chat.add_quiet(Kind::Squad, "", &t);
+        }
+        self.see_to_orders(chat);
         for n in std::mem::take(&mut self.wrote) {
             chat.wrote(&n);
         }
@@ -327,13 +369,49 @@ impl Chats {
                 }
             }
         }
-        if let window::View::Channel(n) = &self.window.view {
-            if self.window.open {
-                if let Some(c) = self.channels.iter_mut().find(|c| c.name == *n) {
-                    c.new = 0;
-                }
+        if self.window.open {
+            if let Some(c) = self.room_mut() {
+                c.new = 0;
             }
         }
+    }
+
+    /// The channel (or squad) the window shows.
+    fn room_mut(&mut self) -> Option<&mut Channel> {
+        match &self.window.view {
+            window::View::Channel(n) => self.channels.iter_mut().find(|c| c.name == *n),
+            window::View::Squad => self.squad.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// `?squad...`: with the directory, beside the game.
+    fn see_to_orders(&mut self, chat: &mut Chat) {
+        match self.doing.take() {
+            Some(j) if !j.is_finished() => {
+                self.doing = Some(j);
+                return;
+            }
+            Some(j) => {
+                let (kind, t) = match j.join() {
+                    Ok(Ok(t)) => (Kind::Arena, t),
+                    Ok(Err(e)) => (Kind::Notice, e),
+                    Err(_) => (Kind::Notice, "ERROR it crashed".into()),
+                };
+                event(format_args!("chats: ?squad command done ({kind:?})"));
+                chat.add_quiet(kind, "", &t);
+            }
+            None => {}
+        }
+        let (Some(f), Some(line)) = (&self.flown, self.orders.pop_front()) else {
+            return;
+        };
+        let f = f.clone();
+        self.doing = Some(std::thread::spawn(move || {
+            let mut a = pilots::open(&f.folder, f.who)?;
+            let mut t = pilots::talk(&f.folder, &f.directories, &f.who.0)?;
+            accounts::squads::command(&mut a, &mut t, &line)
+        }));
     }
 
     fn lost(&mut self, why: &str) {
@@ -500,14 +578,32 @@ impl Chats {
                 text,
             } => {
                 let at = self.channels.iter().position(|c| c.name == channel);
-                let ignored = (self.store.iter()).any(|s| {
-                    let mut all = s.ignored.iter();
-                    all.any(|i| i.1.eq_ignore_ascii_case(&from))
-                }) || chat.ignored.iter().any(|n| n.eq_ignore_ascii_case(&from));
+                let ignored = self.is_ignored(&from, chat);
                 if let Some(i) = at.filter(|_| !ignored) {
                     // As the original shows it: the channel's number first.
                     chat.add_quiet(Kind::Channel, &format!("{}:{from}", i + 1), &text);
-                    self.hear(i, &from, &text, true);
+                    self.channels[i].hear(&from, &text, true);
+                }
+            }
+            Event::MySquad(s) => match s {
+                Some((name, people)) => {
+                    let c = self
+                        .squad
+                        .get_or_insert_with(|| Channel::new(String::new()));
+                    if c.name != name {
+                        *c = Channel::new(name);
+                    }
+                    c.people = people;
+                }
+                None => self.squad = None,
+            },
+            Event::Squad { name, from, text } => {
+                if self.is_ignored(&from, chat) {
+                    return;
+                }
+                chat.add_quiet(Kind::Squad, "", &format!("(#{name})({from})>{text}"));
+                if let Some(c) = self.squad.as_mut().filter(|c| c.name == name) {
+                    c.hear(&from, &text, true);
                 }
             }
             Event::Say(all) => {
@@ -519,17 +615,10 @@ impl Chats {
         }
     }
 
-    fn hear(&mut self, i: usize, from: &str, text: &str, new: bool) {
-        let c = &mut self.channels[i];
-        c.said.push(Heard {
-            time: unix(),
-            from: from.to_owned(),
-            text: text.to_owned(),
-        });
-        if c.said.len() > CHANNEL_LINES {
-            c.said.remove(0);
-        }
-        c.new += usize::from(new);
+    fn is_ignored(&self, from: &str, chat: &Chat) -> bool {
+        let ours = self.store.iter().flat_map(|s| &s.ignored).map(|i| &i.1);
+        let mut all = ours.chain(&chat.ignored);
+        all.any(|n| n.eq_ignore_ascii_case(from))
     }
 
     pub fn open(&mut self, id: Id, name: &str) {
@@ -620,9 +709,34 @@ impl Chats {
         }
         self.line().ok_or(NO_LINE)?.speak(name, &text);
         if let Some(i) = self.channels.iter().position(|c| c.name == name) {
-            self.hear(i, "", &text, false);
+            self.channels[i].hear("", &text, false);
             self.spoken.push((i + 1, text));
         }
+        Ok(())
+    }
+
+    /// `#text` goes to our squad, `:#name:text` to that one.
+    pub fn speak_to_squad(&mut self, to: &str, text: &str) -> Result<(), String> {
+        if !self.is_here() {
+            return Err(self.window.missing.text().into());
+        }
+        let text = plain(text);
+        let ours = self.squad.as_ref().map(|s| s.name.clone());
+        let mine = to.is_empty() || ours.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(to));
+        let name = if mine {
+            ours.ok_or("You are not on a squad.")?
+        } else {
+            to.to_owned()
+        };
+        let l = self.line().ok_or(NO_LINE)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        l.speak_to_squad(if mine { "" } else { to }, &text);
+        if let Some(c) = self.squad.as_mut().filter(|_| mine) {
+            c.hear("", &text, false);
+        }
+        self.to_squad.push((name, text));
         Ok(())
     }
 
@@ -636,12 +750,7 @@ impl Chats {
             let was = old.iter().position(|c| c.name == n);
             self.channels.push(match was {
                 Some(i) => old.remove(i),
-                None => Channel {
-                    name: n,
-                    people: 0,
-                    said: Vec::new(),
-                    new: 0,
-                },
+                None => Channel::new(n),
             });
         }
     }
@@ -699,7 +808,9 @@ impl Chats {
 
     pub fn new_lines(&self) -> usize {
         self.store.as_ref().map_or(0, Store::new_lines)
-            + self.channels.iter().map(|c| c.new).sum::<usize>()
+            + (self.channels.iter().chain(&self.squad))
+                .map(|c| c.new)
+                .sum::<usize>()
     }
 
     /// Commands that are ours; `Some`: what to say to them, if anything.
@@ -709,7 +820,8 @@ impl Chats {
         if !matches!(
             &word[..],
             "?find" | "?usage" | "?chat" | "?message" | "?messages"
-        ) {
+        ) && !accounts::squads::is_command(&word)
+        {
             return None;
         }
         if !self.is_here() {
@@ -717,6 +829,11 @@ impl Chats {
         }
         let mut say = Vec::new();
         match &word[..] {
+            w if w.starts_with("?squad") => {
+                if self.orders.len() < ASKED {
+                    self.orders.push_back(line.to_owned());
+                }
+            }
             "?messages" => {
                 let n = self.store.as_ref().map_or(0, Store::new_lines);
                 self.window.go(window::View::List);
@@ -907,6 +1024,38 @@ mod tests {
         assert!(a.chats.speak("3;x").is_err());
         a.chats.command("?find zed").unwrap();
         until(&mut [&mut a, &mut b2], |s| s[0].heard("Zed is online"));
+        // Squads: `#` before there is one, commands, chat, the window.
+        assert!(a.chats.speak_to_squad("", "x").is_err());
+        a.chats.press(Hit::Go(View::List));
+        assert!(a.shows("?squadjoin="));
+        a.chats.command("?squadcreate=The Aces:tiger").unwrap();
+        until(&mut [&mut a, &mut b2], |s| s[0].shows("1 online"));
+        assert!(a.heard("successfully created") && a.shows("#The Aces"));
+        b2.chats.command("?squadjoin=the aces:lion").unwrap();
+        b2.chats.command("?squadjoin=the aces:tiger").unwrap();
+        until(&mut [&mut a, &mut b2], |s| s[0].shows("2 online"));
+        assert!(b2.heard("Invalid password") && b2.heard("successfully changed"));
+        until(&mut [&mut a, &mut b2], |s| s[1].chats.squad.is_some());
+        let before = b2.chats.new_lines();
+        a.chat.send_line("#hi aces");
+        for s in std::mem::take(&mut a.chat.sent) {
+            assert_eq!((s.kind, s.to), (Kind::Squad, None));
+            a.chats.speak_to_squad("", &s.text).unwrap();
+        }
+        until(&mut [&mut a, &mut b2], |s| {
+            s[1].heard("(#The Aces)(Dave)>hi aces")
+        });
+        assert!(a.heard("(#The Aces)(You)>hi aces"));
+        assert_eq!(b2.chats.new_lines(), before + 1);
+        b2.chats.press(Hit::Go(View::Squad));
+        b2.frame();
+        assert!(b2.shows("Dave>") && b2.shows("hi aces") && b2.chats.new_lines() == before);
+        b2.chats.write("hello Dave");
+        until(&mut [&mut a, &mut b2], |s| {
+            s[0].heard("(#The Aces)(Zed)>hello Dave")
+        });
+        a.chats.command("?squadkick zed").unwrap();
+        until(&mut [&mut a, &mut b2], |s| s[1].chats.squad.is_none());
         // Ignored, then deleted; both last.
         b2.chats.press(Hit::Go(View::With(a.flown.who.1)));
         b2.chats.press(Hit::Ignore);

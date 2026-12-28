@@ -4,7 +4,7 @@
 //! word wrapping, 8 lines normally and up to three quarters of the screen
 //! while the menus are open.
 //!
-//! Prefixes as in Continuum: `'` or `//` team, `"` frequency, `;` channel,
+//! Prefixes as in Continuum: `#` squad, `'` or `//` team, `"` frequency, `;` channel,
 //! `:name:` private, `/` private to the selected player, `?` and `*`
 //! commands. Until the server exists (Milestone 3) messages are only shown
 //! locally.
@@ -28,6 +28,9 @@ pub enum Kind {
     Frequency,
     Private,
     Channel,
+    /// "(#Aces)(Dave)>hi", as ASSS's `chat.c` writes it: the name is in the
+    /// text.
+    Squad,
     /// Messages from the zone/arena (green, no name).
     Arena,
     /// Game notices such as "Not enough energy to warp." (yellow, no name).
@@ -42,6 +45,8 @@ impl Kind {
             Some(b'\'') => Kind::Team,
             Some(b'/') if b.get(1) == Some(&b'/') => Kind::Team,
             Some(b'/') => Kind::Private,
+            Some(b'#') => Kind::Squad,
+            Some(b':') if b.get(1) == Some(&b'#') && input[1..].contains(':') => Kind::Squad,
             Some(b':') if input[1..].contains(':') => Kind::Private,
             Some(b';') => Kind::Channel,
             Some(b'"') => Kind::Frequency,
@@ -53,7 +58,7 @@ impl Kind {
         match self {
             Kind::Public => TextColour::Blue,
             Kind::Team | Kind::Notice => TextColour::Yellow,
-            Kind::Frequency | Kind::Private | Kind::Arena => TextColour::Green,
+            Kind::Frequency | Kind::Private | Kind::Squad | Kind::Arena => TextColour::Green,
             Kind::Channel => TextColour::Red,
         }
     }
@@ -69,7 +74,7 @@ impl Kind {
     fn input_colour(self) -> TextColour {
         match self {
             Kind::Team => TextColour::Yellow,
-            Kind::Private => TextColour::Green,
+            Kind::Private | Kind::Squad => TextColour::Green,
             Kind::Channel => TextColour::Red,
             _ => TextColour::White,
         }
@@ -203,7 +208,8 @@ impl Chat {
 
     pub fn add(&mut self, kind: Kind, sender: &str, text: &str) {
         // (What people write to each other alone is nobody's business.)
-        let secret = self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel);
+        let secret = kind == Kind::Squad
+            || self.me.is_some() && matches!(kind, Kind::Private | Kind::Channel);
         self.put(kind, sender, text, secret);
     }
 
@@ -322,12 +328,25 @@ impl Chat {
             );
             return;
         }
-        if line.starts_with('#') || line.starts_with(":#") {
+        if line.starts_with(":#") && Kind::of_input(&line) != Kind::Squad {
             // (Never to everybody by mistake.)
-            self.add(Kind::Notice, "", "You are in no squad.");
+            self.add(Kind::Notice, "", "To another squad: :#ITS NAME:text");
             return;
         }
         let kind = Kind::of_input(&line);
+        if kind == Kind::Squad {
+            // (Shown once it is on its way: `Chats::speak_to_squad`.)
+            let other = line.strip_prefix(":#").and_then(|t| t.split_once(':'));
+            let (to, text) = match other {
+                Some((to, t)) => (Some(to.trim().to_owned()), t),
+                None => (None, &line[1..]),
+            };
+            let text = text.trim().to_owned();
+            if !text.is_empty() {
+                self.sent.push(Sent { kind, to, text });
+            }
+            return;
+        }
         let text = match kind {
             Kind::Team if line.starts_with("//") => &line[2..],
             Kind::Private if line.starts_with(':') => {
@@ -371,6 +390,12 @@ impl Chat {
         }
     }
 
+    #[cfg(test)]
+    pub fn send_line(&mut self, t: &str) {
+        self.input = t.to_owned();
+        self.send("You");
+    }
+
     /// Draw the input line at `bottom` (top of the line below it) and the
     /// messages above it, within `width` pixels from the left edge.
     pub fn draw(&self, font: &BitmapFont, bottom: f32, width: f32, full: bool) {
@@ -405,7 +430,7 @@ impl Chat {
             if shown >= max_lines {
                 break;
             }
-            if m.kind == Kind::Arena || m.kind == Kind::Notice {
+            if matches!(m.kind, Kind::Arena | Kind::Notice | Kind::Squad) {
                 for line in wrap(&m.text, (width / fw) as usize).iter().rev() {
                     font.draw(line, left, y, m.kind.text_colour());
                     y -= fh;
@@ -513,6 +538,8 @@ mod tests {
         assert_eq!(Kind::of_input(":bob:hi"), Kind::Private);
         assert_eq!(Kind::of_input(":not private"), Kind::Public);
         assert_eq!(Kind::of_input(";1;hi"), Kind::Channel);
+        assert_eq!(Kind::of_input("#hi"), Kind::Squad);
+        assert_eq!(Kind::of_input(":#aces:hi"), Kind::Squad);
         assert_eq!(Kind::of_input("\"freq"), Kind::Frequency);
     }
 

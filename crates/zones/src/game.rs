@@ -90,6 +90,8 @@ pub struct Game {
     pub scripted: Vec<(u16, Input)>,
     /// Names of players no bot drives (the editor's targets: their ships).
     pub names: Vec<(u16, String)>,
+    /// Their squads, of who has one (online zones).
+    pub squads: Vec<(u16, String)>,
     /// While spectating: the free-roaming view (moved with the arrow keys;
     /// while watching someone it keeps to them, so roaming starts there).
     roam: Option<Ship>,
@@ -339,6 +341,7 @@ impl Game {
             spawn_override: None,
             scripted: Vec::new(),
             names: Vec::new(),
+            squads: Vec::new(),
             roam: None,
             pressed: Input::NONE,
             accumulator: 0.0,

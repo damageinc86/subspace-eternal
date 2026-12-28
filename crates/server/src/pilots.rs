@@ -301,6 +301,13 @@ impl Roll {
         s.and_then(|s| s.seen().first().copied()).unwrap_or(0)
     }
 
+    /// The squads of these pilots; empty: none.
+    pub fn squads(&self, all: &[Id]) -> Vec<String> {
+        let i = self.inner();
+        let one = |id| i.people.squad_name(id).unwrap_or_default();
+        all.iter().map(one).collect()
+    }
+
     /// The pilot of that name.
     pub fn named(&self, name: &str) -> Option<Id> {
         self.inner().people.named(name)

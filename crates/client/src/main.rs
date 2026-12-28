@@ -111,6 +111,8 @@ fn roster(game: &Game) -> Vec<statbox::RosterPlayer> {
         .map(|p| statbox::RosterPlayer {
             id: p.id,
             name: game.player_name(p.id),
+            squad: (game.squads.iter().find(|s| s.0 == p.id))
+                .map_or(String::new(), |s| s.1.clone()),
             freq: p.frequency,
             points: p.points,
             kill_points: p.kill_points,
@@ -2210,6 +2212,13 @@ async fn main() {
             &keyboard,
         );
         for line in std::mem::take(&mut chat.sent) {
+            if line.kind == chat::Kind::Squad {
+                let to = line.to.as_deref().unwrap_or_default();
+                if let Err(e) = chats.speak_to_squad(to, &line.text) {
+                    chat.add(chat::Kind::Notice, "", &e);
+                }
+                continue;
+            }
             if line.kind == chat::Kind::Channel {
                 if chats.is_here() {
                     if let Err(e) = chats.speak(&line.text) {
@@ -2281,7 +2290,8 @@ async fn main() {
             }
             // (Or something meant for one person.)
             let word = commands::word(&command);
-            if matches!(&word[..], "?message" | "?chat" | "?cheater") {
+            if matches!(&word[..], "?message" | "?chat" | "?cheater") || word.starts_with("?squad")
+            {
                 freeze_log::event(format_args!("command {word}"));
             } else {
                 freeze_log::event(format_args!("command {command}"));
