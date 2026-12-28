@@ -114,6 +114,23 @@ pub enum Order {
         name: String,
         is: bool,
     },
+    /// He goes, and stays away for so many minutes (0: he may come back at
+    /// once; [`FOR_GOOD`]). The reason is told to him.
+    Kick {
+        arena: u16,
+        player: u16,
+        name: String,
+        minutes: u32,
+        reason: String,
+    },
+    /// The same for one who left lately ([`Gone::number`]).
+    Ban {
+        number: u32,
+        minutes: u32,
+        reason: String,
+    },
+    /// He may come in again ([`Banned::number`]).
+    Lift(u32),
     /// To everybody in the zone.
     Say(String),
     ShutDown,
@@ -161,6 +178,29 @@ pub struct Person {
     pub lost: u16,
 }
 
+/// Of [`Order::Kick`].
+pub const FOR_GOOD: u32 = u32::MAX;
+/// Longest reason (ASSS has 63).
+pub const MAX_REASON: usize = 100;
+
+/// Somebody who is kept out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Banned {
+    pub number: u32,
+    pub name: String,
+    /// Until when, in seconds since 1970; 0: for good.
+    pub until: u64,
+    pub reason: String,
+}
+
+/// Somebody who left lately.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gone {
+    pub number: u32,
+    pub name: String,
+    pub at: u64,
+}
+
 /// How it stands with the pilots a zone knows ("in use", or what is wrong).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PilotsNow {
@@ -205,6 +245,8 @@ pub enum Told {
     /// The directories, and how it stands with each.
     Listing(Vec<(String, State)>),
     Pilots(PilotsNow),
+    /// Who is kept out, and who left lately.
+    Bans(Vec<Banned>, Vec<Gone>),
     /// Of a zone on a server: the hashes of its beacon and its settings.
     Files {
         beacon: [u8; 32],
@@ -246,6 +288,22 @@ impl Order {
             Order::Fetch { what, at } => W::new(12).u8(*what as u8).u32(*at),
             Order::Part(p) => p.write(W::new(13)),
             Order::Got => W::new(14),
+            Order::Kick {
+                arena,
+                player,
+                name,
+                minutes,
+                reason,
+            } => (W::new(15).u16(*arena).u16(*player))
+                .text(cut(name, MAX_NAME))
+                .u32(*minutes)
+                .text(cut(reason, MAX_REASON)),
+            Order::Ban {
+                number,
+                minutes,
+                reason,
+            } => (W::new(16).u32(*number).u32(*minutes)).text(cut(reason, MAX_REASON)),
+            Order::Lift(n) => W::new(17).u32(*n),
         }
         .0
     }
@@ -292,6 +350,19 @@ impl Order {
             },
             13 => Order::Part(Part::read(&mut r)?),
             14 => Order::Got,
+            15 => Order::Kick {
+                arena: r.u16()?,
+                player: r.u16()?,
+                name: r.text(MAX_NAME)?,
+                minutes: r.u32()?,
+                reason: r.text(MAX_REASON)?,
+            },
+            16 => Order::Ban {
+                number: r.u32()?,
+                minutes: r.u32()?,
+                reason: r.text(MAX_REASON)?,
+            },
+            17 => Order::Lift(r.u32()?),
             _ => return None,
         };
         r.0.is_empty().then_some(o)
@@ -304,6 +375,7 @@ impl Order {
             | Order::Rule { arena, .. }
             | Order::KeepBots { arena }
             | Order::StartingBots { arena }
+            | Order::Kick { arena, .. }
             | Order::Owner { arena, .. } => Some(*arena),
             _ => None,
         }
@@ -348,6 +420,14 @@ impl Told {
                 .u8(u8::from(p.guests)),
             Told::Files { beacon, settings } => W::new(7).raw(beacon).raw(settings),
             Told::Part(p) => p.write(W::new(8)),
+            Told::Bans(all, gone) => (W::new(9).list(all, |w, b| {
+                (w.u32(b.number).text(cut(&b.name, MAX_NAME)))
+                    .u64(b.until)
+                    .text(cut(&b.reason, MAX_REASON))
+            }))
+            .list(gone, |w, g| {
+                (w.u32(g.number).text(cut(&g.name, MAX_NAME))).u64(g.at)
+            }),
             Told::Listing(l) => W::new(5).list(l, |w, (d, s)| s.write(w.text(cut(d, MAX_ADDRESS)))),
         }
         .0
@@ -396,6 +476,23 @@ impl Told {
                 settings: r.take()?,
             },
             8 => Told::Part(Part::read(&mut r)?),
+            9 => Told::Bans(
+                r.list(|r| {
+                    Some(Banned {
+                        number: r.u32()?,
+                        name: r.text(MAX_NAME)?,
+                        until: r.u64()?,
+                        reason: r.text(MAX_REASON)?,
+                    })
+                })?,
+                r.list(|r| {
+                    Some(Gone {
+                        number: r.u32()?,
+                        name: r.text(MAX_NAME)?,
+                        at: r.u64()?,
+                    })
+                })?,
+            ),
             _ => return None,
         };
         r.0.is_empty().then_some(t)
@@ -516,6 +613,8 @@ pub struct Remote {
     /// The directories, and how it stands with each.
     pub listing: Vec<(String, State)>,
     pub pilots: PilotsNow,
+    pub bans: Vec<Banned>,
+    pub gone: Vec<Gone>,
     beacon: Copy,
     settings: Copy,
     /// A new beacon on its way there, and how much of it left.
@@ -551,6 +650,8 @@ impl Remote {
             refused: Vec::new(),
             listing: Vec::new(),
             pilots: PilotsNow::default(),
+            bans: Vec::new(),
+            gone: Vec::new(),
             beacon: Copy::default(),
             settings: Copy::default(),
             sending: None,
@@ -684,6 +785,7 @@ impl Remote {
                 },
                 Some(Told::Listing(l)) => self.listing = l,
                 Some(Told::Pilots(p)) => self.pilots = p,
+                Some(Told::Bans(b, g)) => (self.bans, self.gone) = (b, g),
                 None => return Err("The zone answered something this program can't read.".into()),
             }
         }
@@ -754,6 +856,19 @@ mod tests {
                 name: "Dave".into(),
                 is: true,
             },
+            Order::Kick {
+                arena: 1,
+                player: 3,
+                name: "Eve".into(),
+                minutes: FOR_GOOD,
+                reason: "cheating".into(),
+            },
+            Order::Ban {
+                number: 4,
+                minutes: 60,
+                reason: String::new(),
+            },
+            Order::Lift(7),
             Order::Say("Hello".into()),
             Order::ShutDown,
             Order::Listing(Wish::Add("dir.example.com".into())),
@@ -810,6 +925,19 @@ mod tests {
             }),
             Told::Log(vec!["x".into(), "y".into()]),
             Told::No("why".into()),
+            Told::Bans(
+                vec![Banned {
+                    number: 1,
+                    name: "Eve".into(),
+                    until: 5,
+                    reason: "cheating".into(),
+                }],
+                vec![Gone {
+                    number: 2,
+                    name: "Mal".into(),
+                    at: 6,
+                }],
+            ),
             Told::Listing(vec![
                 ("a".into(), State::Listed),
                 ("b".into(), State::No("closed".into())),
@@ -839,7 +967,7 @@ mod tests {
         for _ in 0..50_000 {
             let mut b: Vec<u8> = (0..rng.below(80)).map(|_| rng.below(256) as u8).collect();
             if let Some(k) = b.first_mut() {
-                *k = rng.below(16) as u8;
+                *k = rng.below(20) as u8;
             }
             let _ = (Order::decode(&b), Told::decode(&b));
         }

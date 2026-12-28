@@ -6,6 +6,7 @@
 //! window holds up the others.
 
 pub mod arena;
+pub mod bans;
 pub mod book;
 pub mod chain;
 pub mod control;
@@ -60,6 +61,8 @@ pub struct Public {
     pub owner: Id,
     /// Who has the owner's rights in the game.
     pub owners: Arc<Owners>,
+    /// Whom he keeps out.
+    pub bans: Arc<bans::Bans>,
     pub description: String,
     /// What `?getnews` tells.
     pub news: String,
@@ -189,6 +192,7 @@ impl Beacon {
             .as_ref()
             .map(|p| p.owners.clone())
             .unwrap_or_default();
+        let bans = (public.as_ref()).map_or_else(Default::default, |p| p.bans.clone());
         let (roll, keep_guests) = match public.as_mut().and_then(|p| p.roll.take()) {
             Some((r, k)) => (Some(r), Some(k)),
             None => (None, None),
@@ -229,6 +233,7 @@ impl Beacon {
                 door: Some(back.clone()),
                 book: (book.as_ref()).and_then(|(b, at)| Some((b.clone(), *at.get(i)?))),
                 owners: owners.clone(),
+                bans: bans.clone(),
                 roll: roll.clone(),
                 most,
             };
@@ -304,7 +309,9 @@ impl Beacon {
                 Box::new(move || house.people()),
                 p.listed,
             ));
-            Desk::new(p.owner, name, version, lines, b.stop.clone(), p.grounds)
+            let mut d = Desk::new(p.owner, name, version, lines, b.stop.clone(), p.grounds);
+            d.bans = p.bans;
+            d
         });
         let latest = b.latest.clone();
         b.spawn(format!("lan-door-{port}"), move || {
@@ -594,6 +601,7 @@ mod tests {
             most,
             owner: key(&dir, "owner").id(),
             owners: Arc::new(Owners::new(&[], changed)),
+            bans: Default::default(),
             description: String::new(),
             news: String::new(),
             listed: Default::default(),

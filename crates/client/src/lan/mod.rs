@@ -2788,6 +2788,7 @@ mod tests {
             })
             .collect();
         let public = server::Public {
+            bans: Default::default(),
             roll: None,
             grounds: None,
             port: 47350,
@@ -2924,6 +2925,7 @@ mod tests {
             .collect();
         let roll = Arc::new(server::pilots::Roll::open(&h.base.join("roll"), true).0);
         let public = server::Public {
+            bans: Default::default(),
             roll: Some((roll.clone(), Box::new(|_| Ok(())))),
             grounds: None,
             port: 47360,

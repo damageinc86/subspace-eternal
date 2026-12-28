@@ -47,6 +47,8 @@ pub enum Field {
     Port,
     Most,
     Say,
+    /// Why somebody is kicked.
+    Reason,
     /// One more directory, and where players go.
     Directory,
     Address,
@@ -74,6 +76,14 @@ pub enum Hit {
     Guests(bool),
     /// Arena and player: an owner or no longer.
     Owner(u16, u16, bool),
+    /// Arena and player: put him out; the same for one who left lately.
+    Kick(u16, u16),
+    KeepOut(u32),
+    /// For so many minutes.
+    Minutes(u32),
+    NoKick,
+    /// He may come in again.
+    Lift(u32),
     /// Of the page Bots.
     Arena(usize),
     AddSet(usize),
@@ -206,6 +216,15 @@ pub struct Found {
     place: String,
 }
 
+/// Somebody the owner wants out, not for how long yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Kicking {
+    /// Arena and number; or the number of one who left lately.
+    who: Result<(u16, u16), u32>,
+    name: String,
+    reason: String,
+}
+
 type Line = panel::Line<Hit>;
 type Piece = panel::Piece<Hit>;
 type Input = panel::Input<Hit>;
@@ -239,6 +258,7 @@ pub struct App {
     keeping: Option<usize>,
     /// Which arena the page Bots shows.
     arena: usize,
+    kicking: Option<Kicking>,
     pub typing: Option<(Field, look::widgets::TextField)>,
     pub ask: Option<Ask>,
     pub log: VecDeque<String>,
@@ -269,6 +289,7 @@ impl App {
             again: None,
             keeping: None,
             arena: 0,
+            kicking: None,
             typing: None,
             ask: None,
             log: VecDeque::new(),
@@ -625,6 +646,12 @@ impl App {
             }
             return;
         }
+        if field == Field::Reason {
+            if let Some(k) = &mut self.kicking {
+                k.reason = t;
+            }
+            return;
+        }
         if field == Field::Say {
             if t.is_empty() {
                 return;
@@ -880,6 +907,10 @@ impl App {
             (Field::Port, Some(s)) => T::new(&s.port.to_string(), 5),
             (Field::Most, Some(s)) => T::new(&s.most.to_string(), 3),
             (Field::Say, _) => T::new("", 200),
+            (Field::Reason, _) => {
+                let r = self.kicking.as_ref().map_or("", |k| &k.reason);
+                T::new(r, net::control::MAX_REASON)
+            }
             (Field::Pilot, _) => T::new("", 24),
             (Field::Server, _) => {
                 let a = self.loaded.as_ref().and_then(|l| l.away.as_ref());
@@ -894,6 +925,7 @@ impl App {
     pub fn press(&mut self, h: Hit) {
         match h {
             Hit::Go(p) => {
+                self.kicking = None;
                 self.page = p;
                 self.looked = None;
                 if p != Page::Start {
@@ -970,6 +1002,53 @@ impl App {
                         name,
                         is,
                     });
+                }
+            }
+            Hit::Kick(arena, player) => {
+                let r = self.remote.as_ref();
+                let a = r.and_then(|r| r.arenas.get(arena as usize));
+                let p = a.and_then(|a| a.1.people.iter().find(|p| p.id == player));
+                if let Some(p) = p {
+                    self.kicking = Some(Kicking {
+                        who: Ok((arena, player)),
+                        name: p.name.clone(),
+                        reason: String::new(),
+                    });
+                }
+            }
+            Hit::KeepOut(n) => {
+                let mut gone = self.remote.iter().flat_map(|r| &r.gone);
+                if let Some(g) = gone.find(|g| g.number == n) {
+                    self.kicking = Some(Kicking {
+                        who: Err(n),
+                        name: g.name.clone(),
+                        reason: String::new(),
+                    });
+                }
+            }
+            Hit::NoKick => self.kicking = None,
+            Hit::Minutes(minutes) => {
+                if let (Some(k), Some(r)) = (self.kicking.take(), self.controls()) {
+                    let (name, reason) = (k.name, k.reason);
+                    r.order(&match k.who {
+                        Ok((arena, player)) => Order::Kick {
+                            arena,
+                            player,
+                            name,
+                            minutes,
+                            reason,
+                        },
+                        Err(number) => Order::Ban {
+                            number,
+                            minutes,
+                            reason,
+                        },
+                    });
+                }
+            }
+            Hit::Lift(n) => {
+                if let Some(r) = self.controls() {
+                    r.order(&Order::Lift(n));
                 }
             }
             Hit::Arena(i) => self.arena = i.min(self.arenas().len().saturating_sub(1)),
@@ -1567,7 +1646,88 @@ impl App {
         );
     }
 
+    fn kick_page(&self, k: &Kicking) -> Vec<Line> {
+        let typing = matches!(self.typing, Some((Field::Reason, _)));
+        let reason = Line::from(text("Reason (he is told): "));
+        let mut out = vec![
+            head(format!("Kick {}", k.name)),
+            Line::default(),
+            match (typing, &k.reason[..]) {
+                (true, _) => reason.and(self.value(Field::Reason, String::new())),
+                (_, "") => reason.and(button("[Type...]", Hit::Type(Field::Reason))),
+                (_, r) => (reason.and(text(r)))
+                    .and(text("  "))
+                    .and(button("[Change]", Hit::Type(Field::Reason))),
+            },
+            Line::default(),
+        ];
+        if k.who.is_ok() {
+            out.push(
+                Line::from(button("[Only now]", Hit::Minutes(0)))
+                    .and(grey("  He is put out, and may come back at once.")),
+            );
+        }
+        let mut times = Line::from(text(""));
+        for (label, m) in [
+            ("[10 minutes]", 10),
+            ("[1 hour]", 60),
+            ("[1 day]", 1440),
+            ("[1 week]", 7 * 1440),
+            ("[30 days]", 30 * 1440),
+        ] {
+            times = times.and(button(label, Hit::Minutes(m))).and(text(" "));
+        }
+        out.extend([
+            times,
+            Line::from(button("[For good]", Hit::Minutes(net::control::FOR_GOOD)))
+                .and(grey("  Until you let him in again, on this page.")),
+            Line::default(),
+            Line::from(button("[Cancel]", Hit::NoKick)),
+            Line::default(),
+            Line::from(grey(
+                "This counts for your zone only. A pilot is kept out on all his computers and under \
+                 any name. Meanwhile nobody comes in from his home without an account, or with a new \
+                 one; others who live there and have had one before still can.",
+            )),
+        ]);
+        out
+    }
+
+    /// Those kept out, and those who left lately.
+    fn kept_out(&self, out: &mut Vec<Line>) {
+        let Some(r) = &self.remote else { return };
+        let now = accounts::pilot::unix();
+        if !r.bans.is_empty() {
+            out.extend([Line::default(), head("Kept out")]);
+        }
+        for b in &r.bans {
+            let long = match b.until {
+                0 => "for good".to_owned(),
+                t => format!("{} left", server::bans::left(t.saturating_sub(now))),
+            };
+            let line = Line::from(text(format!("  {:<26}{long:<16}", b.name)));
+            out.push(
+                line.and(grey(look::text::fit_text(&b.reason, 240.0)))
+                    .end(button("[Let in again]", Hit::Lift(b.number))),
+            );
+        }
+        if !r.gone.is_empty() {
+            out.extend([Line::default(), head("Left lately")]);
+        }
+        for g in &r.gone {
+            let ago = now.saturating_sub(g.at) / 60;
+            let line = Line::from(text(format!("  {:<26}", g.name)));
+            out.push(
+                line.and(grey(format!("{ago} min ago")))
+                    .end(button("[Keep out...]", Hit::KeepOut(g.number))),
+            );
+        }
+    }
+
     fn players_page(&self) -> Vec<Line> {
+        if let Some(k) = &self.kicking {
+            return self.kick_page(k);
+        }
         let mut out = vec![Line::from(grey(
             "An owner has Zone Admin in the game: he changes the bots while playing.",
         ))];
@@ -1604,9 +1764,14 @@ impl App {
                 } else {
                     ("[Make owner]", true)
                 };
+                let line = match p.owner {
+                    true => line,
+                    false => line.end(button("[Kick...]", Hit::Kick(i as u16, p.id))),
+                };
                 out.push(line.end(button(label, Hit::Owner(i as u16, p.id, is))));
             }
         }
+        self.kept_out(&mut out);
         out
     }
 
@@ -2323,6 +2488,44 @@ mod tests {
         quit.store(true, Relaxed);
     }
 
+    /// Somebody who stays.
+    fn enter(port: u16, key: &net::player::Key, who: net::msg::Who) -> net::quic::QuicLink {
+        use net::link::Link;
+        let to = net::quic::Target::read("127.0.0.1", port).unwrap();
+        let mut l = net::quic::connect(to, None).unwrap();
+        let c = loop {
+            match l.connection() {
+                Some(c) => break c,
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        let hello = net::msg::ToServer::Hello {
+            protocol: net::msg::PROTOCOL,
+            version: "x".into(),
+            arena: 0,
+            who,
+            ship: 0,
+            host_secret: 0,
+            key: key.id(),
+            proof: key.prove(&c),
+        };
+        l.send(true, hello.encode());
+        l
+    }
+
+    fn end_of(l: &mut net::quic::QuicLink) -> String {
+        use net::link::{Link, LinkEvent};
+        let began = Instant::now();
+        loop {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            match l.poll() {
+                Some(LinkEvent::Closed(why)) => return why,
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
+
     /// Somebody at the zone's door: what he is let in as, or why not; and
     /// what he is told first.
     fn knock(
@@ -2445,6 +2648,54 @@ mod tests {
                 .any(|k| k.rule.as_ref().is_some_and(|r| r.pilots.is_empty()))
         });
         assert!(!may(&dave.key, Who::Pass(dave.pass().encode())));
+        // Kicked: he knows why, and for how long; then he is let in again.
+        press(&mut a, Hit::Go(Page::Players));
+        let inside = |a: &mut App, k, w| {
+            // (The one from before has to be gone.)
+            until(a, |a| !all_text(a).contains("[Kick...]"));
+            let l = enter(port, k, w);
+            until(a, |a| all_text(a).contains("[Kick...]"));
+            l
+        };
+        let pass = || Who::Pass(dave.pass().encode());
+        let mut l = inside(&mut a, &dave.key, pass());
+        let id = a.remote.as_ref().unwrap().arenas[0].1.people[0].id;
+        press(&mut a, Hit::Kick(0, id));
+        write(&mut a, Field::Reason, "bad words");
+        assert!(all_text(&a).contains("Kick Dave") && all_text(&a).contains("bad words"));
+        press(&mut a, Hit::Minutes(10));
+        until(&mut a, |a| {
+            all_text(a).contains("9m") && all_text(a).contains("[Let in again]")
+        });
+        let why = end_of(&mut l);
+        assert!(
+            why.starts_with("You have been temporarily kicked for bad words."),
+            "{why}"
+        );
+        let no = as_dave(&dave).unwrap_err();
+        assert!(no.contains("You may log in again in 9m"), "{no}");
+        let n = a.remote.as_ref().unwrap().bans[0].number;
+        press(&mut a, Hit::Lift(n));
+        until(&mut a, |a| !all_text(a).contains("[Let in again]"));
+        assert_eq!(as_dave(&dave).unwrap(), "Dave");
+        // One who has left already.
+        until(&mut a, |a| {
+            let r = a.remote.as_ref().unwrap();
+            r.gone.iter().any(|g| g.name == "Dave")
+        });
+        let r = a.remote.as_ref().unwrap();
+        let n = r.gone.iter().find(|g| g.name == "Dave").unwrap().number;
+        press(&mut a, Hit::KeepOut(n));
+        assert!(!all_text(&a).contains("[Only now]"));
+        press(&mut a, Hit::Minutes(net::control::FOR_GOOD));
+        until(&mut a, |a| all_text(a).contains("for good"));
+        assert_eq!(
+            as_dave(&dave).unwrap_err(),
+            "You have been banned from this zone."
+        );
+        let n = a.remote.as_ref().unwrap().bans[0].number;
+        press(&mut a, Hit::Lift(n));
+        until(&mut a, |a| !all_text(a).contains("[Let in again]"));
         // Without an account nobody is an owner, whatever his key says.
         let r = a.controls().unwrap();
         r.order(&Order::Owner {

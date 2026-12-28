@@ -1,6 +1,8 @@
 //! The zone's side of its owner's controls ([`net::control`]): one [`Desk`]
 //! for the zone, at the door, and a [`Wire`] from it to each arena.
 
+use crate::bans::Bans;
+use accounts::pilot::unix;
 use net::cert::sha256;
 use net::control::{log_messages, ArenaNow, Order, Part, PilotsNow, Told, What, Wish, MOST_BEACON};
 use net::directory::State;
@@ -167,6 +169,7 @@ struct Seat {
     /// And of the listing.
     saw_listing: Option<u32>,
     saw_pilots: Option<u32>,
+    saw_bans: Option<u32>,
     saw_files: Option<Files>,
     /// The settings as they were when he began to fetch them.
     settings: Vec<u8>,
@@ -192,6 +195,8 @@ pub struct Desk {
     pub wanted: Vec<(u32, Wish)>,
     /// The pilots it knows, by a number for each change.
     pilots: (u32, PilotsNow),
+    /// Whom he keeps out.
+    pub bans: Arc<Bans>,
     /// Set to end the zone.
     stop: Arc<Stop>,
     /// Of a zone on a server.
@@ -220,6 +225,7 @@ impl Desk {
             listing: (0, Vec::new()),
             wanted: Vec::new(),
             pilots: Default::default(),
+            bans: Default::default(),
             stop,
             grounds,
             files: None,
@@ -256,6 +262,7 @@ impl Desk {
                 saw: vec![None; self.arenas.len()],
                 saw_listing: None,
                 saw_pilots: None,
+                saw_bans: None,
                 saw_files: None,
                 settings: Vec::new(),
                 coming: Vec::new(),
@@ -367,6 +374,13 @@ impl Desk {
                         continue;
                     }
                 };
+                if let Order::Ban { .. } | Order::Lift(_) = &o {
+                    if let Err(why) = banned(&self.bans, &o) {
+                        said.push(format!("order refused: {why}"));
+                        s.link.send(true, Told::No(why).encode());
+                    }
+                    continue;
+                }
                 match o.arena() {
                     Some(a) => {
                         let sent = (arenas.get(a as usize))
@@ -386,7 +400,16 @@ impl Desk {
             }
             true
         });
+        let looks = self.ticks % LOOK == 1 || self.seats.iter().any(|s| s.saw_bans.is_none());
+        let bans = looks.then(|| self.bans.shown(unix()));
         for s in &mut self.seats {
+            if let Some((n, all, gone)) = &bans {
+                if s.saw_bans != Some(*n) && s.link.queued() < QUEUE {
+                    s.saw_bans = Some(*n);
+                    s.link
+                        .send(true, Told::Bans(all.clone(), gone.clone()).encode());
+                }
+            }
             if s.saw_pilots != Some(self.pilots.0) && s.link.queued() < QUEUE {
                 s.saw_pilots = Some(self.pilots.0);
                 s.link
@@ -436,6 +459,26 @@ impl Desk {
             s.link.close(why);
         }
         self.seats.clear();
+    }
+}
+
+/// Somebody who isn't in the zone just now is kept out, or let in again.
+fn banned(bans: &Bans, o: &Order) -> Result<(), String> {
+    match o {
+        Order::Ban {
+            number,
+            minutes,
+            reason,
+        } => {
+            let who = bans.who_left(*number);
+            let who = who.ok_or("That one isn't on the list of those who left any more.")?;
+            if *minutes == 0 {
+                return Err("He has left already.".into());
+            }
+            bans.add(&who, *minutes, reason, unix()).map(drop)
+        }
+        Order::Lift(n) => bans.lift(*n).map(drop),
+        _ => Ok(()),
     }
 }
 

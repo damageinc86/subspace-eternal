@@ -495,7 +495,9 @@ fn run(
         let change = change.clone();
         Box::new(move |may| change(&mut |s| s.guests = may))
     };
+    let bans = Arc::new(server::bans::Bans::open(dir)?);
     let public = Public {
+        bans,
         roll: Some((Arc::new(roll), keep_guests)),
         port: settings.port,
         most: settings.most.into(),

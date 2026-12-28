@@ -6,13 +6,14 @@
 
 use crate::arena::BotOrder;
 use crate::arena::{Arena, House, To};
+use crate::bans::{self, Bans};
 use crate::book::{Book, PageIn};
 use crate::chain::Sig;
 use crate::control::{Owners, Wire};
 use crate::door::{different, Guest};
 use crate::pilots::{Roll, Taken};
 use crate::records::Period;
-use accounts::pilot::Pass;
+use accounts::pilot::{unix, Pass};
 use net::control::{ArenaNow, Order, Person};
 use net::link::Nobody;
 use net::link::{Acceptor, Link, LinkEvent};
@@ -121,6 +122,8 @@ pub struct Config {
     pub book: Option<(Arc<Book>, usize)>,
     /// Players who have the host's rights because of who they are.
     pub owners: Arc<Owners>,
+    /// Who is kept out.
+    pub bans: Arc<Bans>,
     /// The pilots the zone knows; none in a LAN beacon.
     pub roll: Option<Arc<Roll>>,
     /// People in the whole zone at most.
@@ -132,6 +135,10 @@ struct Player {
     /// Whose record this is; `None`: nobody's.
     key: Option<Id>,
     name: String,
+    /// For the owner, should he want him out.
+    who: bans::Who,
+    /// He went on to another arena.
+    moved: bool,
     /// The zone knows pilots, and he is none.
     guest: bool,
     flying: Flying,
@@ -430,6 +437,27 @@ impl Room {
                     if *is { "an" } else { "no longer an" }
                 ));
                 self.arena.set_host(*player, *is);
+                Ok(())
+            }
+            Order::Kick {
+                player,
+                name,
+                minutes,
+                reason,
+                ..
+            } => {
+                let his = |p: &Player| p.id == *player && p.name == *name;
+                let i = self.players.iter().position(his);
+                let i = i.ok_or("He has left the arena.")?;
+                if self.players[i].host {
+                    return Err(format!(
+                        "{name} is an owner of this zone. Press [No longer owner] first."
+                    ));
+                }
+                let who = &self.players[i].who;
+                let why = (self.config.bans).add(who, *minutes, reason, unix())?;
+                let now = self.now;
+                self.let_go(i, now, &why);
                 Ok(())
             }
             Order::Say(t) => {
@@ -1263,6 +1291,7 @@ impl Room {
 
     fn admit(&mut self, mut link: Box<dyn Link>, hello: &[u8], now: u32) {
         let connection = link.connection().unwrap_or_default();
+        let home = bans::Who::home_of(link.from());
         let mut refuse = |why: String| {
             self.log.push(format!("refused somebody: {why}"));
             link.close(&why);
@@ -1309,6 +1338,11 @@ impl Room {
             None => Taken::AsTyped(wanted.clone()),
         };
         // A pilot is the same with each of his computers.
+        let hand = key;
+        let known = match (&self.config.roll, &taken) {
+            (Some(r), Taken::Pilot { id, .. }) => r.since(id),
+            _ => 0,
+        };
         let mut told = (Vec::new(), Vec::new());
         let (key, name, pilot, guest) = match taken {
             Taken::AsTyped(n) => (key, n, false, false),
@@ -1325,6 +1359,19 @@ impl Room {
         };
         // (An owner gets in all the same.)
         let owner = self.config.owners.has(&key) && !guest;
+        let who = bans::Who {
+            name: name.clone(),
+            key,
+            hand,
+            home,
+            guest,
+            known,
+        };
+        let bans = &self.config.bans;
+        if let Some(why) = bans.keeps_out(&who, unix()).filter(|_| !owner) {
+            return refuse(why);
+        }
+        bans.is_here(&who);
         let full = self.config.house.people() >= self.config.most && !owner;
         if full || self.players.len() >= MOST_PLAYERS {
             return refuse("This zone is full.".into());
@@ -1368,6 +1415,11 @@ impl Room {
             id,
             key: mine.then_some(key),
             name: name.clone(),
+            who: bans::Who {
+                name: name.clone(),
+                ..who
+            },
+            moved: false,
             guest,
             flying,
             link,
@@ -1527,7 +1579,7 @@ impl Room {
                 // His name is his there too.
                 self.part(i);
                 let p = &mut self.players[i];
-                p.key = None;
+                (p.key, p.moved) = (None, true);
                 let link = std::mem::replace(&mut p.link, Box::new(Nobody));
                 let _ = door.send((link, m.encode()));
                 p.heard = now.wrapping_sub(SILENCE);
@@ -1770,6 +1822,11 @@ impl Room {
             self.log
                 .push(format!("player {} \"{}\" left", p.id, p.name));
             self.tell_others(usize::MAX, true, &ToClient::Left { id: p.id });
+            // (Not one who only went to another arena.)
+            let bans = &self.config.bans;
+            if !p.moved && bans.keeps_out(&p.who, unix()).is_none() {
+                bans.left_now(p.who, unix());
+            }
         }
     }
 }
@@ -1791,6 +1848,7 @@ pub(crate) mod tests {
             door: None,
             book: None,
             owners: Default::default(),
+            bans: Default::default(),
             roll: None,
             most: MOST_PLAYERS,
         }

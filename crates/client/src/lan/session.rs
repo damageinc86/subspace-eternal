@@ -1139,6 +1139,7 @@ mod tests {
             let book = std::sync::Arc::new(book);
             let places = book.places(&zone.numbered_arenas());
             let config = server::Config {
+                bans: Default::default(),
                 zone: zone.key.clone(),
                 zone_name: zone.name().into(),
                 version: "x".into(),

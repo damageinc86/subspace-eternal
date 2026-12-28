@@ -294,6 +294,13 @@ impl Roll {
         }
     }
 
+    /// Since when this pilot is known here; 0: he isn't.
+    pub fn since(&self, id: &Id) -> u64 {
+        let i = self.inner();
+        let s = i.people.story(id);
+        s.and_then(|s| s.seen().first().copied()).unwrap_or(0)
+    }
+
     /// The pilot of that name.
     pub fn named(&self, name: &str) -> Option<Id> {
         self.inner().people.named(name)
