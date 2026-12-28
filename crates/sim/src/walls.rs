@@ -57,6 +57,14 @@ pub enum Shape<'a> {
 }
 
 impl Walls {
+    /// The cell for a tile of this shape.
+    fn name(&mut self, known: &mut std::collections::HashMap<Tile, u32>, shape: Tile) -> u32 {
+        *known.entry(shape).or_insert_with(|| {
+            self.shapes.push(shape);
+            self.shapes.len() as u32 - 1 + SHAPES
+        })
+    }
+
     /// The ship radius the walls were worked out for.
     pub fn radius(&self) -> i64 {
         self.radius
@@ -675,12 +683,50 @@ impl Fitting {
                         continue;
                     }
                     walls.cut += 1;
-                    walls.cells[i] = *known.entry(shape).or_insert_with(|| {
-                        walls.shapes.push(shape);
-                        walls.shapes.len() as u32 - 1 + SHAPES
-                    });
+                    walls.cells[i] = walls.name(&mut known, shape);
                 }
             }
+        }
+        // Around corners of a thin fence the filling can leave a pixel all
+        // by itself. Nothing should catch on that.
+        let mut lone = Vec::new();
+        for (i, kind) in self.kind.iter().enumerate() {
+            let (x, y) = ((i % N) as i64, (i / N) as i64);
+            let Shape::Cut(shape) = walls.shape(x, y) else {
+                continue;
+            };
+            if *kind == 0 {
+                continue;
+            }
+            let art = self.art[*kind as usize];
+            let stops = |px: i64, py: i64| {
+                let (x, y) = (px >> 4, py >> 4);
+                self.is_solid(x as i32, y as i32)
+                    && match walls.shape(x, y) {
+                        Shape::Cut(t) => t[(py & 15) as usize] >> (px & 15) & 1 == 1,
+                        _ => true,
+                    }
+            };
+            let clean: Tile = core::array::from_fn(|k| {
+                let mut row = shape[k];
+                let mut filled = row & !art[k];
+                while filled != 0 {
+                    let b = filled.trailing_zeros();
+                    filled &= filled - 1;
+                    let (px, py) = (x * 16 + i64::from(b), y * 16 + k as i64);
+                    let near = |(dx, dy): &(i32, i32)| stops(px + *dx as i64, py + *dy as i64);
+                    if !AROUND.iter().any(near) {
+                        row &= !(1 << b);
+                    }
+                }
+                row
+            });
+            if clean != *shape {
+                lone.push((i, clean));
+            }
+        }
+        for (i, clean) in lone {
+            walls.cells[i] = walls.name(&mut known, clean);
         }
         Some(walls)
     }
@@ -745,7 +791,8 @@ impl Fitting {
     }
 
     /// Whether the ships that cover this pixel are in places apart from each
-    /// other: it is in a gap between them.
+    /// other, on opposite sides of it: it is in a gap between them. (On one
+    /// side alone, places can seem apart only because pixels are coarse.)
     fn is_gap(&self, free: &[u64; 48], x: i32, y: i32) -> bool {
         // Those ships, a row of pixels each.
         let mut ships = [0u64; 48];
@@ -785,9 +832,25 @@ impl Fitting {
                 }
             }
             if !grown {
-                return one != ships;
+                break;
             }
         }
+        // Which way each lot is from here, all told (in half pixels, from
+        // the middle of the pixel).
+        let way = |lot: &dyn Fn(usize) -> u64| {
+            let mut sum = (0i64, 0i64);
+            for r in 0..48 {
+                let mut row = lot(r);
+                while row != 0 {
+                    sum.0 += 2 * (i64::from(row.trailing_zeros()) - i64::from(x)) - 1;
+                    sum.1 += 2 * (r as i64 - i64::from(y)) - 1;
+                    row &= row - 1;
+                }
+            }
+            sum
+        };
+        let (a, b) = (way(&|r| one[r]), way(&|r| ships[r] & !one[r]));
+        a.0 * b.0 + a.1 * b.1 < 0
     }
 }
 
@@ -1136,7 +1199,7 @@ mod tests {
         // one far corner.
         let m = map(&[(510, 510, 7), (511, 510, 3), (510, 511, 3)]);
         let (x, y) = (510 * 16, 510 * 16 + 1);
-        assert!(m.touched(x * PX, y * PX, 14 * PX, 0).is_none());
+        assert_eq!(m.touched(x * PX, y * PX, 14 * PX, 0), None);
         assert_eq!(m.tile_to_lay_on(x * PX, y * PX), (509, 510));
         assert_eq!(m.tile_to_lay_on(500 * 16 * PX, y * PX), (500, 510));
         assert_eq!(m.tile_to_lay_on(511 * 16 * PX, y * PX), (511, 510));
@@ -1235,6 +1298,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What is filled in hangs together with the walls: no specks in the
+    /// open for ships to catch on.
+    #[test]
+    fn filling_leaves_no_specks() {
+        for lvl in [
+            &include_bytes!("../../../testdata/bdeg/bdeg.lvl")[..],
+            &include_bytes!("../../../testdata/svs/svs.lvl")[..],
+            &include_bytes!("../../../assets/maps/trench.lvl")[..],
+            &include_bytes!("../../../assets/maps/editor-preview.lvl")[..],
+        ] {
+            assert_eq!(specks(lvl, 14), 0);
+        }
+    }
+
+    /// `WALL_MAPS=<folder>`: the same for all maps in it.
+    #[test]
+    #[ignore = "needs maps"]
+    fn filling_leaves_no_specks_anywhere() {
+        for f in std::fs::read_dir(std::env::var("WALL_MAPS").unwrap()).unwrap() {
+            let f = f.unwrap().path();
+            for r in [7, 14] {
+                let n = specks(&std::fs::read(&f).unwrap(), r);
+                assert!(n == 0, "{f:?}, radius {r}: {n}");
+            }
+        }
+    }
+
+    /// Filled-in pixels with nothing beside or above them.
+    fn specks(lvl: &[u8], radius: i64) -> usize {
+        let mut m = TileMap::from_lvl(lvl).unwrap();
+        let art = crate::bmp::wall_tiles(lvl)
+            .or_else(|| {
+                crate::bmp::wall_tiles(include_bytes!("../../../assets/graphics/tiles.bm2"))
+            })
+            .unwrap();
+        m.fit_walls(radius);
+        let mut n = 0;
+        for i in 0..MAP_TILES * MAP_TILES {
+            let (tx, ty) = (i % MAP_TILES, i / MAP_TILES);
+            if !m.is_cut(tx, ty) {
+                continue;
+            }
+            let picture = art[usize::from(m.get(tx, ty)) - 1];
+            for p in 0..256 {
+                let (x, y) = (tx * 16 + p % 16, ty * 16 + p / 16);
+                let filled =
+                    picture[p as usize / 16] >> (p % 16) & 1 == 0 && m.is_wall_pixel(x, y, 0);
+                let alone = AROUND
+                    .iter()
+                    .all(|(dx, dy)| !m.is_wall_pixel(x + i64::from(*dx), y + i64::from(*dy), 0));
+                if filled && alone {
+                    eprintln!("SPECK {x} {y}");
+                }
+                n += usize::from(filled && alone);
+            }
+        }
+        n
     }
 
     /// Wild flights over real maps: never into a wall, never stuck.
