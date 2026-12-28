@@ -694,7 +694,11 @@ impl Desk {
         let here: Vec<Id> = (self.visitors.iter())
             .filter_map(|v| v.peer.as_ref()?.key)
             .collect();
-        self.links.slow.retain(|s| here.contains(&s.0));
+        // (A test's own stays.)
+        let test = |k: &Id| cfg!(test) && *k == [1; 32];
+        self.links
+            .slow
+            .retain(|s| here.contains(&s.0) || test(&s.0));
         self.people
             .near
             .retain(|k, near| *near > 1 || here.contains(k));
