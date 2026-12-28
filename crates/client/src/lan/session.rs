@@ -3256,12 +3256,10 @@ mod tests {
                     // (Those off the screen are told less often.)
                     let (dx, dy) = (real.ship.x - me.x, real.ship.y - me.y);
                     let near = dx.abs().max(dy.abs()) < 1200 * UNITS_PER_PIXEL;
-                    if near
-                        && real.remote.is_none()
-                        && real.in_game
-                        && !real.is_dead()
-                        && !q.is_dead()
-                    {
+                    // (Still where it appeared: attached or warped away since.)
+                    let fresh = (q.ship.vx, q.ship.vy) == (0, 0);
+                    let there = real.in_game && !real.is_dead() && !q.is_dead();
+                    if near && real.remote.is_none() && there && !fresh {
                         let off = (real.ship.x - q.ship.x).abs() / UNITS_PER_PIXEL;
                         worst = worst.max(off);
                         looks += 1;
@@ -3275,7 +3273,7 @@ mod tests {
             assert!(kills > 0, "bots fight");
         }
         println!("{kills} kills, bots at most {worst} px off, {far} of {looks} looks over 40");
-        // Only one who has just appeared somewhere else is far off.
+        // Only one who has just gone somewhere else is far off.
         // (The longer the way, the longer one is still seen where he was.)
         // (Few looks, only at those on the screen: about 5 of 350 whether or
         // not the far ones are told less often.)

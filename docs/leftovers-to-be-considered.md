@@ -340,6 +340,14 @@ that it still happens before fixing it.
 - **Q34.** Settled by building it (owner asked for the button 2026-12-27): [Delete...] on "Your pilot" takes a pilot off the
   computer with his chats, after a page that says so. In the database he stays.
 
+- **L44. Bots that use slanted walls** (owner, 2026-12-28: "for a later idea"). Bouncing
+  bombs and bullets now turn on a wall's real slope, so a shot can be banked round a
+  corner on purpose, and shots pass the open half of a wall tile. The bots' own shots do
+  so too, but they still plan and look around whole squares: teach them to bank shots off
+  slants, to fire and see through the open half, and to expect it from players. See
+  `docs/DESIGN.md`, "Walls as solid as they look". (Numbered after L43, the last one on
+  the `internet-multiplayer` branch.)
+
 ## Settled
 
 - **Q40, Q41. `?kick` while playing, words in macros** (2026-12-27): **yes** to both. Built the same day.

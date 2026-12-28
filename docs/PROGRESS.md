@@ -2207,3 +2207,38 @@ Owner's friend has a Linux server: a download that sets itself up (`docs/LINUX-D
 
 The owner says it works for him (2026-12-28, 13:05). Squads and internet test 9 wait for his friend. (The failed Linux check of run 52331672150 was a test
 that looked too early; fixed, the programs are the same.)
+
+## 2026-12-28 — Walls as solid as they look (branch `tileset-angle-collision`)
+
+The owner's idea: pilots no longer catch on the black half of slanted tiles. From `main`,
+beside the internet work. Design, plan and `docs/DESIGN.md`, "Walls as solid as they
+look". Protocol 12.
+
+Checked on 57 of his reference maps besides ours: no ship gets anywhere it couldn't
+before. A fresh reviewer found eight things, all fixed: maps made to take forever, ships
+of exactly 8 or 16 px, shots slipping through thin and dashed walls, tilesets of kinds we
+can't read, a brick wasted over the open part of a tile, a ship caught in a notch,
+enormous radii, very fast ships.
+
+The owner flew it (2026-12-28): ships glide along slants and bounce at the real angle,
+bouncing bombs and bullets too; "felt really good". Next: merge. When this meets `internet-multiplayer`: take that branch's
+protocol number plus one.
+
+## 2026-12-28 — `main` brought into `internet-multiplayer`
+
+- The angled and rounded walls (#30 on `main`) are now in this branch too, so
+  zones over the internet have them. Everything of both branches is kept.
+- Clashes: the three documents (both texts kept), when tests run by themselves
+  (`ci.yml`), the network version, and one test's condition. `art.rs` and
+  `game.rs` had moved to other crates here; `main`'s changes went with them.
+- Network version 20 (this branch had 19, `main` 12). Every game and every
+  Zone Host needs this build; directories don't check this number, and their
+  own language is still 7.
+- Checked: a minute of SVS and of Trench Wars with bots gives the very same
+  numbers on `main` alone and here (`the_same_game_as_before`, recorded anew:
+  the new walls change it on purpose).
+- Each arena of a zone has a thread of its own, so working out the walls
+  (up to a few seconds on a crowded map) can't hold up another arena.
+
+Next: the owner's results of the squads test and internet test 9, both with
+this build.

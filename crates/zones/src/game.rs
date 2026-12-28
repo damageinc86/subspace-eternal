@@ -319,6 +319,16 @@ impl Game {
     }
 
     fn build(mut world: World, kind: ShipKind, near: Option<(i64, i64)>) -> Self {
+        crate::freeze_log::event(&match world.map.walls() {
+            Some(w) => format!(
+                "walls: {} tiles follow their picture, {} kept square to seal a place, \
+                 worked out for ships of {} px",
+                w.cut,
+                w.kept,
+                w.radius()
+            ),
+            None => "walls: whole squares".to_owned(),
+        });
         let me = world.add_player(kind, 0);
         let mut game = Self {
             world,
@@ -1491,12 +1501,14 @@ mod tests {
 
     /// The whole game of a built-in zone, bots, greens and mode, as it was
     /// when the parts that run a zone moved out of the game's program
-    /// (owner, 2026-12-25: playing alone must not change).
+    /// (owner, 2026-12-25: playing alone must not change). Recorded anew when
+    /// walls became as solid as they look: `main` before the two branches met
+    /// gives the very same numbers (2026-12-28).
     #[test]
     fn the_same_game_as_before() {
         for (file, as_before) in [
-            ("svs", 0x111ad5253a65deeeu64),
-            ("trench", 0xb11ea324d1eefabe),
+            ("svs", 0x6f61_6d1d_485e_4cc9u64),
+            ("trench", 0x1a6b_0d83_06a1_fe58),
         ] {
             let mut g = from_builtin(file);
             g.world.greens.set_seed(4711);
